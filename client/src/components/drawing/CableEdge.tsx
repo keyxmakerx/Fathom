@@ -146,6 +146,8 @@ export function CableEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProp
   if (!data || shape == null) return null;
   const lit = litByHover || data.troubleLit === true;
   const { cable, onSelect, onHoverChange, portPairLabel, endLabels, stub, onPanTo, dashed } = data;
+  // `data.ends` goes by the ends that are ports, in order (`Drawing.tsx`).
+  const endPortIds = cable.ends.flatMap((e) => ('portId' in e ? [e.portId] : []));
   // Checks' Show fades the whole edge already: do not dim it a second time.
   // The cable under the pointer never dims, even beside a selected one: it draws on top instead.
   const dimmed = data.checksFaded !== true && ((litCableId != null && !lit && !hovered) || offKey);
@@ -250,7 +252,7 @@ export function CableEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProp
       ) : (
         <path d={d} fill="none" stroke={colour} strokeWidth={strokeWidth} strokeLinecap="round" strokeDasharray={dashArray} {...pull} />
       )}
-      {portsHidden && data.ends?.map((end, i) => (end != null ? <PortPip key={`pip-${i}`} end={end} colour={colour} /> : null))}
+      {portsHidden && data.ends?.map((end, i) => (end != null ? <PortPip key={`pip-${i}`} end={end} colour={colour} portId={endPortIds[i]} /> : null))}
       {style === 'tied' && data.ties?.map((t, i) => (
         <line key={i} x1={t.x1} y1={t.y1} x2={t.x2} y2={t.y2} className="drawing-cable__tie" />
       ))}
@@ -340,9 +342,10 @@ export function CableEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProp
 
 /** Where a cable meets its device while the ports are too small to draw: the port's own box, in the
  * cable's colour, held at its 100% size on screen so you can still see which port it is. */
-function PortPip({ end, colour }: { end: PortPoint; colour: string }) {
+function PortPip({ end, colour, portId }: { end: PortPoint; colour: string; portId: string | undefined }) {
+  // It names its port, so the spot laid over it on the device knows the end is drawn (`cableEndSpot.ts`).
   return (
-    <g style={{ transform: `translate(${end.x + end.w / 2}px, ${end.y + end.h / 2}px) scale(var(--cable-k, 1))` }} className="drawing-cable__pip">
+    <g style={{ transform: `translate(${end.x + end.w / 2}px, ${end.y + end.h / 2}px) scale(var(--cable-k, 1))` }} className="drawing-cable__pip" data-pip-port={portId}>
       <rect x={-end.w / 2} y={-end.h / 2} width={end.w} height={end.h} fill={colour} stroke="var(--ink)" strokeWidth={0.6} />
     </g>
   );

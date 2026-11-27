@@ -19,6 +19,7 @@ import '../../styles/canvas-aids.css';
 import type { Document } from '../../document/model';
 import { openAbove } from '../shell/clickAnswer';
 import { pointerAtRest } from '../shell/hints';
+import { cableEndOf } from './cableEndSpot';
 import type { ClosetView } from './contract';
 import { portPeek } from './portPeek';
 import { thingPeek, type PeekTarget } from './thingPeek';
@@ -73,10 +74,14 @@ function after(value: string | undefined, prefix: string): string | undefined {
 
 export type Target = { el: HTMLElement; kind: 'port' } | { el: HTMLElement; kind: PeekTarget['kind']; id: string };
 
-/** What the pointer is over, on the canvas: a port first, then the most specific thing. */
+/** What the pointer is over, on the canvas: a port first, then the most specific thing. Far out, a cable's
+ * coloured end on a device is the cable (`cableEndSpot.ts`). That is for pointing only: a press there is the
+ * device's, which is why `thingOf` does not know it. */
 export function targetOf(target: EventTarget | null): Target | null {
   const port = portOf(target);
   if (port != null) return { el: port, kind: 'port' };
+  const end = target instanceof Element ? cableEndOf(target as HTMLElement) : null;
+  if (end != null) return { el: end.el, kind: 'cable', id: end.id };
   return thingOf(target);
 }
 
@@ -189,6 +194,8 @@ export function PortPeek({ doc, view }: { doc: Document | null; view: ClosetView
       if (t == null || e.buttons !== 0) return;
       // The quick card is already up for this thing (`QuickCard.tsx`): a peek would say the same again.
       if (t.el.hasAttribute('data-quick')) return;
+      // The same for a cable's coloured end, whose card is up on the cable itself.
+      if (t.kind === 'cable' && t.el.hasAttribute('data-cable-end') && document.querySelector(`${CANVAS_SELECTOR} [data-cable-id="${CSS.escape(t.id)}"][data-quick]`) != null) return;
       schedule(t, t.kind === 'rack' || t.kind === 'shelf' ? BIG_DELAY_MS : PEEK_DELAY_MS, { x: e.clientX, y: e.clientY });
     };
     const onOver = (e: PointerEvent) => {

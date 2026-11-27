@@ -77,6 +77,13 @@
 .drawing-chassis__ports--undrawn {
   visibility: hidden;
 }
+/* There, each cable ends in a coloured square where its port is, held at its 100% size (`CableEdge.tsx`). This
+   lies over the square, unseen, so that pointing at it is pointing at the cable (`cableEndSpot.ts`). */
+.drawing-chassis__cable-end {
+  position: absolute;
+  visibility: visible;
+  transform: scale(var(--cable-k, 1));
+}
 
 /* A port glyph at about its true size: CSS `zoom` (not `transform`, which
    would not reflow the row) counter-scales it by the band, `1 / var(--zoom)`. */
