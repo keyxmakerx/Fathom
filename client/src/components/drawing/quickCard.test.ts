@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ChassisView, ClosetView } from './contract';
-import { quickCard, quickPortCard, roleWord } from './quickCard';
+import { OPENS_HINT, quickCard, quickPortCard, roleWord } from './quickCard';
 
 const port = (id: string, cabled: boolean) =>
   ({ id, label: id, connector: 'rj45', face: 'front', cable: cabled ? { cableId: 'k1', farPortId: 'p9', farChassisId: 'c2', outsideCloset: false } : null }) as unknown as ChassisView['ports'][number];
@@ -56,7 +56,7 @@ describe('quickCard', () => {
     expect(card.kind).toBe('Switch');
     expect(card.title).toBe('sweetch');
     expect(card.address).toBe('10.0.0.2');
-    expect(card.opens).toBe(true);
+    expect(card.opens).toBe('inside');
     expect(card.rows.map((r) => r.key)).toEqual(['Model', 'Where', 'Ports']);
   });
 
@@ -69,7 +69,7 @@ describe('quickCard', () => {
   it('gives a device on a wall the same: its kind, its address to copy, and its ports', () => {
     const card = quickCard(VIEW, { kind: 'device', id: 'c7' })!;
     // A double-click opens a device on a wall as it does one in a rack, and the card says so.
-    expect(card).toMatchObject({ kind: 'Access point', title: 'ap-01', address: '10.0.0.7', opens: true });
+    expect(card).toMatchObject({ kind: 'Access point', title: 'ap-01', address: '10.0.0.7', opens: 'inside' });
     expect(card.rows.map((r) => [r.key, r.value])).toEqual([
       ['Model', 'arista 7050SX3'],
       ['Where', 'Outside wall'],
@@ -79,7 +79,7 @@ describe('quickCard', () => {
 
   it('gives a device on a shelf the same, and says where its shelf is', () => {
     const card = quickCard(VIEW, { kind: 'device', id: 'c5' })!;
-    expect(card).toMatchObject({ kind: 'Server', title: 'nas-01', address: '10.0.0.5', opens: true });
+    expect(card).toMatchObject({ kind: 'Server', title: 'nas-01', address: '10.0.0.5', opens: 'inside' });
     expect(card.rows.map((r) => [r.key, r.value])).toEqual([
       ['Model', 'DS224+'],
       ['Where', 'Rack 1 · Shelf'],
@@ -87,9 +87,10 @@ describe('quickCard', () => {
     ]);
   });
 
-  it('says what a shelf is and what is on it, with nothing to copy', () => {
+  it('says what a shelf is and what is on it, with nothing to copy, and that a double-click opens it', () => {
     const card = quickCard(VIEW, { kind: 'shelf', id: 's1' })!;
-    expect(card).toMatchObject({ kind: 'Shelf', title: 'Shelf', address: null, opens: false });
+    expect(card).toMatchObject({ kind: 'Shelf', title: 'Shelf', address: null, opens: 'shelf' });
+    expect(OPENS_HINT[card.opens!]).toBe('Double-click to open the shelf');
     expect(card.rows.map((r) => [r.key, r.value])).toEqual([
       ['Where', 'Rack 1 · U6'],
       ['On it', 'nas-01'],
@@ -101,8 +102,8 @@ describe('quickCard', () => {
   });
 
   it('says what a rack or a cable is, with nothing to open or copy', () => {
-    expect(quickCard(VIEW, { kind: 'rack', id: 'r1' })).toMatchObject({ kind: 'Rack', title: 'Rack 1', address: null, opens: false });
-    expect(quickCard(VIEW, { kind: 'cable', id: 'k1' })).toMatchObject({ kind: 'Cable', address: null, opens: false });
+    expect(quickCard(VIEW, { kind: 'rack', id: 'r1' })).toMatchObject({ kind: 'Rack', title: 'Rack 1', address: null, opens: null });
+    expect(quickCard(VIEW, { kind: 'cable', id: 'k1' })).toMatchObject({ kind: 'Cable', address: null, opens: null });
   });
 
   it('is nothing for a thing that is gone', () => {
@@ -122,7 +123,7 @@ describe('quickPortCard (r116: a click on a port has a card of its own)', () => 
     expect(card.kind).toBe('Port');
     expect(card.title).toBe('p1');
     expect(card.address).toBeNull();
-    expect(card.opens).toBe(false);
+    expect(card.opens).toBeNull();
     expect(card.rows.map((r) => r.key)).toEqual(['To', 'VLAN', 'Cable']);
     expect(card.rows.find((r) => r.key === 'To')!.value).toContain('painite');
   });

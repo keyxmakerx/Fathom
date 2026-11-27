@@ -20,7 +20,7 @@ import { SHOW_DETAILS_EVENT } from '../shell/useRightTab';
 import type { ClosetView } from './contract';
 import { OWN_PRESS_EVENT } from './ownPress';
 import { thingOf } from './PortPeek';
-import { quickCard, quickPortCard, type QuickCardFacts } from './quickCard';
+import { OPENS_HINT, quickCard, quickPortCard, type QuickCardFacts } from './quickCard';
 import { cardAnchor, placeCard, type Placed, type Row } from './quickCardPlace';
 import type { PeekTarget } from './thingPeek';
 
@@ -140,6 +140,11 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
       e.stopPropagation();
       close();
     };
+    // A double-click anywhere but on the card itself, where it selects a word to copy.
+    const onDouble = (e: MouseEvent) => {
+      if (e.target instanceof Node && cardRef.current?.contains(e.target)) return;
+      close();
+    };
     // A thing that stops its own click sends it on by name (`ownPress.ts`).
     const onOwnPress = (e: Event) => {
       const click = (e as CustomEvent<MouseEvent>).detail;
@@ -148,14 +153,16 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('click', onClick);
     window.addEventListener(OWN_PRESS_EVENT, onOwnPress);
-    document.addEventListener('dblclick', close);
+    // Heard on the way down: a name keeps its double-click to itself (`NameEdit.tsx`), and the card still goes, so
+    // that the first Escape after it is the name box's.
+    document.addEventListener('dblclick', onDouble, true);
     document.addEventListener('contextmenu', close, true);
     window.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('click', onClick);
       window.removeEventListener(OWN_PRESS_EVENT, onOwnPress);
-      document.removeEventListener('dblclick', close);
+      document.removeEventListener('dblclick', onDouble, true);
       document.removeEventListener('contextmenu', close, true);
       window.removeEventListener('keydown', onKey, true);
     };
@@ -268,7 +275,7 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
           <button type="button" className="quick-card__details" onClick={showDetails}>
             Details
           </button>
-          {facts.opens && <span className="quick-card__hint">Double-click to open inside</span>}
+          {facts.opens != null && <span className="quick-card__hint">{OPENS_HINT[facts.opens]}</span>}
         </div>
       </div>
     </>,
