@@ -15,6 +15,7 @@ import { TONE_COLOUR, type PlanEdgeMark } from './plansMarks';
 import { StubTags } from './StubTags';
 import type { StubEnd } from './stubs';
 import { prefersReducedMotion } from './motion';
+import { ownPress } from './ownPress';
 import { needsHairlineOutline, SHEATH_VAR } from './sheath';
 import '../../styles/cable-motion.css';
 
@@ -190,10 +191,12 @@ export function CableEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProp
   }
 
   function handleClick(event: ReactMouseEvent) {
-    event.stopPropagation();
     // Where cables cross, the click selects the one the pointer picked (nearest, or Tabbed to).
     const picked = store.getState().hoveredCableId;
-    onSelect(picked != null && store.getState().hoverStack.includes(picked) ? picked : cable.id);
+    const id = picked != null && store.getState().hoverStack.includes(picked) ? picked : cable.id;
+    // The cable's own press, not the canvas's; its card still comes, for the cable picked (`ownPress.ts`).
+    ownPress(event, { kind: 'cable', id });
+    onSelect(id);
   }
   function handlePointer(event: ReactMouseEvent) {
     hoverCablesAt(store, rf.screenToFlowPosition({ x: event.clientX, y: event.clientY }));

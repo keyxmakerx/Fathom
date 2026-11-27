@@ -17,6 +17,7 @@ import {
   stretchRange,
 } from './looseEnd';
 import { prefersReducedMotion } from './motion';
+import { ownPress } from './ownPress';
 import { SHEATH_VAR } from './sheath';
 import '../../styles/missing-links.css';
 
@@ -66,7 +67,8 @@ export function LooseCableNode({ data }: NodeProps<LooseCableNodeType>) {
   const label = needs ? NEEDS_FINISHING : FAR_END_UNKNOWN;
 
   function handleClick(event: ReactMouseEvent) {
-    event.stopPropagation();
+    // The cable's own press, not the canvas's; its card still comes (`ownPress.ts`).
+    ownPress(event);
     onSelect(cable.id);
   }
 

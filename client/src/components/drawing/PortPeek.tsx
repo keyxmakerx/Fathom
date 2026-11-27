@@ -60,6 +60,8 @@ const THINGS: readonly { kind: PeekTarget['kind']; selector: string; id: (el: HT
   { kind: 'device', selector: '[data-device-chassis]', id: (el) => el.dataset.deviceChassis },
   { kind: 'device', selector: '.react-flow__node-chassis', id: (el) => after(el.dataset.id, 'chassis:') },
   { kind: 'device', selector: '.react-flow__node-freeBox', id: (el) => after(el.dataset.id, 'free:') },
+  // A box in the Diagram look, whose id is its device's (`DiagramDrawing.tsx`).
+  { kind: 'device', selector: '.react-flow__node-diagramBox', id: (el) => el.dataset.id },
   { kind: 'cable', selector: '[data-cable-id]', id: (el) => el.dataset.cableId },
   { kind: 'shelf', selector: '.react-flow__node-shelf', id: (el) => after(el.dataset.id, 'shelf:') },
   { kind: 'rack', selector: '.react-flow__node-rack', id: (el) => after(el.dataset.id, 'rack:') },
