@@ -5,6 +5,7 @@ import { EdgeLabelRenderer, useReactFlow, type Edge, type EdgeProps } from '@xyf
 import { CableCheckBadge } from '../checks/CheckBadge';
 import type { PlacedLabel, PortPoint } from './cableEnds';
 import { cableShapes, hoverCablesAt, shapeOf } from './cableHover';
+import { passToWallThing } from './cableYield';
 import { pointAlong, polylineLength, type Pt, type Tie, type TiedRoute, type Waypoint } from './cableRoute';
 import { cableShape, FadedTips, useCableSway } from './cableShape';
 import type { CableView } from './contract';
@@ -191,6 +192,8 @@ export function CableEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProp
   }
 
   function handleClick(event: ReactMouseEvent) {
+    // Over a port or a device on a wall the press is that thing's (`cableYield.ts`).
+    if (passToWallThing(event.nativeEvent)) return event.stopPropagation();
     // Where cables cross, the click selects the one the pointer picked (nearest, or Tabbed to).
     const picked = store.getState().hoveredCableId;
     const id = picked != null && store.getState().hoverStack.includes(picked) ? picked : cable.id;
@@ -199,6 +202,8 @@ export function CableEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProp
     onSelect(id);
   }
   function handlePointer(event: ReactMouseEvent) {
+    // On a port or a device on a wall the pointer is that thing's, not the cable's over it (`cableYield.ts`).
+    if (store.getState().cablesYield) return;
     hoverCablesAt(store, rf.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
   }
 
@@ -212,7 +217,7 @@ export function CableEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProp
     >
       {/* Everything that draws the cable sits in one group the top layer can repeat
           (`CableOverlayEdge.tsx`), so the cable being pointed at draws over the others. */}
-      <g id={visualGroupId(cable.id)}>
+      <g id={visualGroupId(cable.id)} className="drawing-cable__drawn">
       {lit && !thick && (
         <path
           d={d}
@@ -261,6 +266,7 @@ export function CableEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProp
         stroke="transparent"
         strokeWidth={12}
         pointerEvents="stroke"
+        className="drawing-cable__hit"
         onMouseEnter={handlePointer}
         onMouseMove={handlePointer}
         onMouseLeave={handlePointer}

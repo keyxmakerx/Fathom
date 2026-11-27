@@ -80,6 +80,8 @@ import { ChassisNode, INLET_ANCHOR_HANDLE_ID, type ChassisNodeData, type Chassis
 import { BundleEdge, type BundleEdgeData, type BundleEdgeType } from './BundleEdge';
 import { CableEdge, type CableEdgeData, type CableEdgeType } from './CableEdge';
 import { CableCrossingKeys, CableFocus, CableOverlayEdge, CableTopLayer, CABLE_OVERLAY_EDGE_ID, type CableOverlayEdgeType } from './CableOverlayEdge';
+import { CablesYield } from './CablesYield';
+import { passToWallThing } from './cableYield';
 import { planTies, type TieInput, type Waypoint } from './cableRoute';
 import { CableRunActionsContext, type CableRunActions } from './CableRunMarks';
 import { pointOnRun, rackRunLine, runUnder, type RackBox, type RunSegment } from './runGeometry';
@@ -710,7 +712,10 @@ function DrawingInner({
   );
   const handleNodeContextMenu: NodeMouseHandler = useCallback(
     (event, node) => {
-      if (node.type === 'looseCable') return openMenu(event, { kind: 'cable', id: (node.data as LooseCableNodeData).cable.id });
+      if (node.type === 'looseCable') {
+        if (passToWallThing(event.nativeEvent)) return;
+        return openMenu(event, { kind: 'cable', id: (node.data as LooseCableNodeData).cable.id });
+      }
       // r116: a portal tray has a menu of its own, and so has a port, not its device's.
       if (node.type === 'tray') return openMenu(event, { kind: 'tray', far: (node.data as PortalTrayNodeType['data']).far });
       const onPort = (event.target as Element | null)?.closest?.('[data-port-id]')?.getAttribute('data-port-id');
@@ -740,8 +745,11 @@ function DrawingInner({
     [openMenu, paneTarget, view.racks, rackPositions],
   );
   const handleEdgeContextMenu: EdgeMouseHandler = useCallback(
-    (event, edge) =>
-      openMenu(event, edge.type === 'cable' ? { kind: 'cable', id: edge.id } : edge.type === 'line' ? { kind: 'line', id: edge.id.replace(/^line:/, '') } : paneTarget(event)),
+    (event, edge) => {
+      // Over a port or a device on a wall the menu is that thing's (`cableYield.ts`).
+      if (passToWallThing(event.nativeEvent)) return;
+      openMenu(event, edge.type === 'cable' ? { kind: 'cable', id: edge.id } : edge.type === 'line' ? { kind: 'line', id: edge.id.replace(/^line:/, '') } : paneTarget(event));
+    },
     [openMenu, paneTarget],
   );
   const handlePaneContextMenu = useCallback(
@@ -1820,6 +1828,8 @@ function DrawingInner({
   );
   const handleCableDoubleClick = useCallback(
     (event: ReactMouseEvent) => {
+      // Over a port or a device on a wall the double-click is that thing's (`cableYield.ts`).
+      if (passToWallThing(event.nativeEvent)) return;
       const cableId = (event.target as Element | null)?.closest?.('[data-cable-id]')?.getAttribute('data-cable-id');
       if (cableId && doubleClickAnswer('cable') === 'panel') openPanelFor({ kind: 'cable', id: cableId });
     },
@@ -2298,6 +2308,7 @@ function DrawingInner({
     >
       <CableCrossingKeys />
       <CableFocus container={containerRef} />
+      <CablesYield container={containerRef} />
       <ReactFlow
         nodes={shownNodes}
         edges={shown.edges}

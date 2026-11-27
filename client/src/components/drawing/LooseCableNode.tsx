@@ -17,6 +17,7 @@ import {
   stretchRange,
 } from './looseEnd';
 import { prefersReducedMotion } from './motion';
+import { passToWallThing } from './cableYield';
 import { ownPress } from './ownPress';
 import { SHEATH_VAR } from './sheath';
 import '../../styles/missing-links.css';
@@ -67,6 +68,8 @@ export function LooseCableNode({ data }: NodeProps<LooseCableNodeType>) {
   const label = needs ? NEEDS_FINISHING : FAR_END_UNKNOWN;
 
   function handleClick(event: ReactMouseEvent) {
+    // Over a port or a device on a wall the press is that thing's (`cableYield.ts`).
+    if (passToWallThing(event.nativeEvent)) return event.stopPropagation();
     // The cable's own press, not the canvas's; its card still comes (`ownPress.ts`).
     ownPress(event);
     onSelect(cable.id);
@@ -136,7 +139,7 @@ export function LooseCableNode({ data }: NodeProps<LooseCableNodeType>) {
         strokeWidth={14}
         pointerEvents="stroke"
         style={{ cursor: 'pointer' }}
-        className="nodrag nopan"
+        className="drawing-cable__hit nodrag nopan"
         onClick={handleClick}
       >
         <title>{label}</title>

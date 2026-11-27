@@ -980,6 +980,12 @@
   transition: none;
 }
 
+/* On a wall the cables are drawn over the things fixed there. While the pointer is on a port or a device there
+   the cables give way (`cableYield.ts`), so the hover, the press and the drag are that thing's. */
+.drawing[data-cables-yield] :is(.drawing-cable__hit, .drawing-cable__drawn, .drawing-cable__drawn *, .drawing-stub__run, .drawing-bundle, .drawing-bundle *) {
+  pointer-events: none;
+}
+
 /* Every cable draws once more above the devices (`CableTopLayer`, Key Maker, 31 October); a cable pointed
    at or selected comes last, and every piece of equipment not on its path dims. */
 .drawing-cable-top {
