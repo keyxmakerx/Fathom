@@ -85,6 +85,13 @@ export function targetOf(target: EventTarget | null): Target | null {
   return thingOf(target);
 }
 
+/** What a target stands for when its card comes. A coloured end stood for its cable when the pointer came to it;
+ * if the end has gone since (its band closed over it), the device under it answers, as wherever no end is drawn. */
+export function targetWhenShown(t: Target): Target | null {
+  if (t.kind !== 'cable' || t.el.dataset.cableEnd == null) return t;
+  return cableEndOf(t.el) != null ? t : thingOf(t.el);
+}
+
 /** The most specific thing (not a port) at or around `target`, on the canvas. */
 export function thingOf(target: EventTarget | null): Exclude<Target, { kind: 'port' }> | null {
   if (!(target instanceof Element) || target.closest(CANVAS_SELECTOR) == null) return null;
@@ -171,6 +178,14 @@ export function PortPeek({ doc, view }: { doc: Document | null; view: ClosetView
       timer = setTimeout(() => {
         timer = null;
         if (!el.isConnected || busy()) return;
+        // The coloured end the pointer came to has gone while it waited there (its band closed): the device answers.
+        const now = targetWhenShown(t);
+        if (now !== t) {
+          if (on != null && on.el === el) on = now;
+          if (now != null) schedule(now, 0, at);
+          else hide();
+          return;
+        }
         if (t.kind === 'port') {
           const id = idOf(el);
           const card = id != null ? portPeek(latest.current.doc, latest.current.view, id) : null;

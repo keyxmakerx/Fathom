@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { cableEndIsDrawn, cableEndOf } from './cableEndSpot';
-import { targetOf, thingOf } from './PortPeek';
+import { targetOf, targetWhenShown, thingOf, type Target } from './PortPeek';
 
 class FakeElement {
   readonly dataset: Record<string, string>;
@@ -67,5 +67,21 @@ describe("a cable's coloured end on a device", () => {
   it('is the device for pointing too when its square is not drawn', () => {
     const { spot, device } = spotOn([]);
     expect(targetOf(spot as unknown as EventTarget)).toEqual({ el: device, kind: 'device', id: 'dev-1' });
+  });
+
+  it('gives its card to the device when the square has gone by the time the card comes', () => {
+    // The pointer came off an open band onto the end; the band closed over the cable before the pause was up.
+    const came = { el: spotOn([pip('p1')]).spot, kind: 'cable', id: 'c1' } as unknown as Target;
+    expect(targetWhenShown(came)).toBe(came);
+    const { spot, device } = spotOn([]);
+    expect(targetWhenShown({ el: spot, kind: 'cable', id: 'c1' } as unknown as Target)).toEqual({ el: device, kind: 'device', id: 'dev-1' });
+  });
+
+  it('leaves every other target as it was when the card comes', () => {
+    // A cable pointed at on its own line, and a device: neither is a coloured end.
+    const line = { el: new FakeElement({}, { cableId: 'c1' }), kind: 'cable', id: 'c1' } as unknown as Target;
+    const box = { el: new FakeElement({}, { id: 'chassis:dev-1' }), kind: 'device', id: 'dev-1' } as unknown as Target;
+    expect(targetWhenShown(line)).toBe(line);
+    expect(targetWhenShown(box)).toBe(box);
   });
 });

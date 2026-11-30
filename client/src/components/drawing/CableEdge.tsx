@@ -4,7 +4,7 @@ import { EdgeLabelRenderer, useReactFlow, type Edge, type EdgeProps } from '@xyf
 
 import { CableCheckBadge } from '../checks/CheckBadge';
 import type { PlacedLabel, PortPoint } from './cableEnds';
-import { cableShapes, hoverCablesAt, shapeOf } from './cableHover';
+import { cableGone, cableShapes, hoverCablesAt, shapeOf } from './cableHover';
 import { passToWallThing } from './cableYield';
 import { pointAlong, polylineLength, type Pt, type Tie, type TiedRoute, type Waypoint } from './cableRoute';
 import { cableShape, FadedTips, useCableSway } from './cableShape';
@@ -137,6 +137,8 @@ export function CableEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProp
       shapes.delete(cableId);
     };
   }, [store, cableId, shape?.d, drawnWhole]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Once it is no longer drawn on its own it is not the cable pointed at (`cableHover.ts`).
+  useEffect(() => () => cableGone(store, cableId), [store, cableId]);
   useEffect(() => {
     if (!playing) return undefined;
     markCablePlayed(cableId);

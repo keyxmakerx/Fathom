@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { cablesUnder, cycle, hoverCablesAt, cableShapes, pickAfterMove, shapeOf } from './cableHover';
+import { cableGone, cablesUnder, cycle, hoverCablesAt, cableShapes, pickAfterMove, shapeOf } from './cableHover';
 import { createLiveStore } from './liveStore';
 
 // Three cables crossing near the origin: a horizontal, a vertical, and a diagonal a little off.
@@ -56,5 +56,23 @@ describe('hoverCablesAt', () => {
     hoverCablesAt(store, { x: 120, y: 120 });
     expect(store.getState().hoveredCableId).toBeNull();
     expect(store.getState().hoverStack).toEqual([]);
+  });
+});
+
+describe('a cable that is no longer drawn on its own', () => {
+  it('is no longer the one pointed at', () => {
+    // Its band closed over it while its coloured end had it lit.
+    const store = createLiveStore();
+    store.setState({ hoveredCableId: 'h', hoverStack: ['h', 'v'] });
+    cableGone(store, 'h');
+    expect(store.getState().hoveredCableId).toBeNull();
+    expect(store.getState().hoverStack).toEqual([]);
+  });
+  it('leaves another cable pointed at', () => {
+    const store = createLiveStore();
+    store.setState({ hoveredCableId: 'v', hoverStack: ['v', 'h'] });
+    cableGone(store, 'h');
+    expect(store.getState().hoveredCableId).toBe('v');
+    expect(store.getState().hoverStack).toEqual(['v', 'h']);
   });
 });

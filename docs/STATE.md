@@ -723,8 +723,11 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   pause, shows the cable's peek: where it goes. In the Faded style that is its whole run. A press, a double-click,
   a right-click and a drag there are still the device's (`thingOf` does not know the spot; `targetOf` does), and a
   finger, which has no hover, lights nothing. A spot with no square (the cable is hidden, runs in a band, is cut
-  to a stub, or is a power lead that goes to the rail) says what the device says. `cableEndSpot.test.ts` and
-  `ChassisNode.render.test.ts` hold it; `drive-sample.mjs` drives both kinds of spot.
+  to a stub, or is a power lead that goes to the rail) says what the device says. So does a spot whose square
+  goes from under the pointer: off an open band and onto one of its ends, the band closes, the cable is no longer
+  the one pointed at (`cableHover.ts` `cableGone`) and the peek is the device's (`PortPeek.tsx`
+  `targetWhenShown`). `cableEndSpot.test.ts`, `cableHover.test.ts` and `ChassisNode.render.test.ts` hold it;
+  `drive-sample.mjs` drives both kinds of spot and the way off an open band.
 - **A shelf and the things on it answer like a device in a rack** (`drawing/ShelfPlate.tsx`; `Drawing.tsx`
   `onSelectOccupant`). A press on a shelf gets the shelf's card: where it is and what is on it. A press on a
   device on it gets the device's. Such a press selects and leaves the camera where it is. It once glided to the
