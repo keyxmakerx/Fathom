@@ -107,6 +107,7 @@ import { SHOW_DETAILS_EVENT } from '../shell/useRightTab';
 import { CableRunAsk, RackSizeAsk } from './AskCard';
 import { menuItemsFor, type MenuActions, type MenuTarget } from './contextMenuItems';
 import { doubleClickAnswer, holderDoubleClick } from './doubleClick';
+import { useOwnDoubleClick } from './ownDoubleClick';
 import { cableEndsOf, portFactsOf } from './menuFacts';
 import { holderOf } from './editorChanges';
 import { createLiveStore, EMPTY_STRING_SET, LiveStoreProvider, useLive, type LiveStore } from './liveStore';
@@ -583,6 +584,8 @@ function DrawingInner({
   // it into the page coordinates the colour picker's `position: fixed`
   // overlay actually needs.
   const containerRef = useRef<HTMLDivElement>(null);
+  // A double-click on a thing is the thing's own, and never the canvas's zoom (`ownDoubleClick.ts`).
+  useOwnDoubleClick(containerRef);
   // r159: G takes the keyboard to the drawing.
   useToDrawingKey(containerRef, selected);
   // What a plain left-drag on empty canvas does. Pan by default; Shift+drag draws a selection box either way.
