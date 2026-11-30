@@ -704,6 +704,8 @@ three chain levels are the admin design's §7.1; the migration is `0009_chains_a
 | `fathom/plan/approval/v1` | `plan_approval_bytes`, one person's approval of a plan as it reads (`before`), an emergency start with its reason, or an approval after one — card r102 version 2 | 0072, `plan_approval.rs` |
 | `fathom/plan/digest/v1` | hash tag of `plan_digest`, what an approval is over: the plan's title, window and team and its steps' words, steps in id order | 0072, `plan_approval.rs` |
 | `fathom/plan/approval/text/v1` | AEAD associated-data tag sealing an emergency reason or an ask's note under the organisation content key, bound to its table, row and key epoch | 0072, `plan_approval.rs` |
+| `fathom/verify-count/v1` | AEAD associated-data tag sealing a Verify count's note under the organisation content key: `LP(tag) ‖ LP(tenant) ‖ LP(id) ‖ LP(design) ‖ LP(scope_kind) ‖ LP(scope) ‖ LP(started_by) ‖ u32(key_epoch)` | 0082, `counts.rs` |
+| `fathom/verify-scan/v1` | AEAD associated-data tag sealing what one scan read, in the same shape: `LP(tag) ‖ LP(tenant) ‖ LP(id) ‖ LP(count_id) ‖ LP(scanned_by) ‖ LP(bucket) ‖ LP(node, empty when none) ‖ u32(key_epoch)` | 0082, `counts.rs` |
 | `fathom/session/bind/v1` | the sign-in challenge binding the fresh session public key to the account key that signs it (admin §4.2) | 0013, `sessions.rs` |
 | `fathom/session/evidence/v1` | the assurance evidence sealed onto the session row (admin §4.2) | 0013 |
 | `fathom/session/req/v1` | the canonical per-request signature message: method, path, body digest, nonce, time (admin §4.1) | 0013 |

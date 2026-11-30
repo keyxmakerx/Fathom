@@ -404,6 +404,27 @@ const TABLES: &[TableClaim] = &[
               state and the decision, none of which holds typed words.",
     },
     TableClaim {
+        name: "verify_counts",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "one run of Verify over a room, rack, store or site (migration 0082, ADR-0094): the \
+              optional note a person typed, one sealed blob. The plaintext columns are ids, the \
+              scope's node id, who started it, its state and decision and the times, none of \
+              which holds typed words.",
+    },
+    TableClaim {
+        name: "verify_scans",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "one thing read in a count (migration 0082): the text a camera or a person read off \
+              a label, one sealed blob. The plaintext columns are ids, who scanned, when, the \
+              bucket word and the matched node's id, none of which holds what was read.",
+    },
+    TableClaim {
         name: "org_content_keys",
         protection: Protection::KeyProtected {
             columns: &["wrapped_key"],

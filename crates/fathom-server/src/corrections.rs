@@ -233,7 +233,7 @@ impl Opener<'_> {
 
 /// Authorise `needed` on the design's own scope; on the organisation when there is no such
 /// design, so both failures are the identical `NotAuthorised`.
-async fn authorise(
+pub(crate) async fn authorise(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     design: DesignId,
@@ -246,7 +246,7 @@ async fn authorise(
         .map_err(DesignError::Authority)
 }
 
-async fn design_scope(
+pub(crate) async fn design_scope(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     design: DesignId,
@@ -271,7 +271,7 @@ async fn design_scope(
 
 /// A caller who cleared `read` is told when the design is not there; one who did not never
 /// reaches this.
-async fn require_design(
+pub(crate) async fn require_design(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     design: DesignId,
