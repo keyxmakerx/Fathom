@@ -297,6 +297,8 @@ export function portOpacity(zoomPercent: number): number {
  * percent; ports fade in over the 100-200 bands. */
 export const ZOOM_BANDS = [50, 77.5, 100, 125, 150, 175, 200, 250, 300, 400] as const;
 export type ZoomBand = (typeof ZOOM_BANDS)[number];
+/** The zoom band, in percent, from which ports are drawn (`Drawing.tsx`'s `showPortGlyphs`). */
+export const PORTS_SHOWN_FROM_BAND = 125;
 
 /** The band a zoom percentage falls in; anything below 77.5 is the lowest. */
 export function zoomBandAt(zoomPercent: number): ZoomBand {
