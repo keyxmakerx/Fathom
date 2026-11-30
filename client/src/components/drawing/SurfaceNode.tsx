@@ -4,7 +4,7 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 
 import '../../styles/drawing.css';
 
-import { PORT_GLYPHS } from '../ports';
+import { GLYPH_SIZE, PORT_GLYPHS } from '../ports';
 // `FixtureView`/`SurfaceView` come from `document/view.ts`, the one place
 // they are declared; `./contract.ts` does not re-export them yet.
 import type { FixtureView } from '../../document/view';
@@ -16,7 +16,7 @@ import { portKindFor } from './portGlyph';
 import { isOneFitted, isSingleFed, pduUsage, pduUsageLabel } from './power';
 import type { SurfacePlacement } from './rows';
 import { mmRailTicks, mmToPx } from './rows';
-import { SURFACE_HEADER_PX } from './geometry';
+import { PORTS_SHOWN_FROM_BAND, SURFACE_HEADER_PX } from './geometry';
 import { portSays } from './faceplate';
 import { isLoosePort, portHandleFlags } from './missingLinks';
 import { ownPress } from './ownPress';
@@ -100,6 +100,27 @@ const FIXTURE_MIN_HEIGHT_PX = 34;
 const FLOOR_FIXTURE_WIDTH_PX = 40;
 const FLOOR_FIXTURE_HEIGHT_PX = 64;
 const BOARD_PADDING_PX = 14;
+/** The fixture box's side padding and border (`drawing.css` `.drawing-surface__fixture`), both sides together. */
+const FIXTURE_INSET_PX = 2 * 3 + 2 * 1;
+/** The gap between two port glyphs in a row (`.drawing-surface__port-group`), and between its two groups. */
+const PORT_GAP_PX = 2;
+
+/** How wide a fixture box is drawn: the usual box, or wider when the catalogue says its ports are one row
+ * (sign-off r160, 30 November 2026: "the desk switch draws its eight ports in one row"). The catalogue's
+ * `layout: single_row` reaches each port as `rowKind: 'single'`; a rack device already draws it so. Wide
+ * enough for the whole row from the zoom where ports are first drawn, where a glyph is largest; nearer, a
+ * glyph only gets smaller. A hand-typed port has no row, so a box with one keeps the usual width. */
+export function fixtureWidthPx(ports: readonly PortView[]): number {
+  if (ports.length === 0 || !ports.every((p) => p.rowKind === 'single')) return FIXTURE_WIDTH_PX;
+  const glyphScale = Math.min(1, 100 / PORTS_SHOWN_FROM_BAND);
+  let row = 0;
+  for (const p of ports) {
+    const kind = portKindFor(p.connector);
+    if (kind != null) row += GLYPH_SIZE[kind].w * glyphScale;
+  }
+  row += PORT_GAP_PX * (ports.length - 1);
+  return Math.max(FIXTURE_WIDTH_PX, Math.ceil(row + FIXTURE_INSET_PX + 4));
+}
 const BOARD_MIN_WIDTH_PX = 150;
 const BOARD_MIN_HEIGHT_PX = 70;
 
@@ -399,7 +420,7 @@ function FixtureBox({
         .filter(Boolean)
         .join(' ')}
       style={{
-        width: upright ? FLOOR_FIXTURE_WIDTH_PX : FIXTURE_WIDTH_PX,
+        width: upright ? FLOOR_FIXTURE_WIDTH_PX : fixtureWidthPx(fixture.ports),
         minHeight: upright ? FLOOR_FIXTURE_HEIGHT_PX : FIXTURE_MIN_HEIGHT_PX,
         cursor: 'pointer',
       }}

@@ -57,6 +57,7 @@ import {
   FIT_PADDING,
   MAX_ZOOM,
   MIN_ZOOM,
+  PORTS_SHOWN_FROM_BAND,
   RACK_HEADER_PX,
   RACK_INNER_PX,
   U_PX,
@@ -1196,7 +1197,7 @@ function DrawingInner({
   // `liveStore.ts` below so `ChassisNode.tsx` applies its own dim class.
   const dimmedChassisId = configDrawerContent != null ? (selectedChassis?.id ?? null) : null;
   // Glyphs draw once a port is big enough to read; close in, a bundle is its separate cables.
-  const showPortGlyphs = zoomBand >= 125;
+  const showPortGlyphs = zoomBand >= PORTS_SHOWN_FROM_BAND;
   const splitBundles = zoomBand >= 200;
 
   // ADR-0052 §1, item 2 — resolves `litPortLabel` to a port id on the
