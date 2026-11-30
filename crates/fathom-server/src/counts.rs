@@ -76,6 +76,9 @@ const MAX_DECIDED_LISTED: i64 = 100;
 
 const WIFI_REFUSED: &str = "That is a Wi-Fi sign-in code. It carries the network's password, so \
      it was not kept. Scan another label, or type what is printed on this one.";
+const OTP_REFUSED: &str = "That is a sign-in code for an authenticator app. It carries the \
+     account's one-time-password secret, so it was not kept. Scan another label, or type what is \
+     printed on this one.";
 const READ_SECRET_REFUSED: &str = "That looks as if it carries a password or key, so it was not \
      kept. A word such as key, secret, password or community next to a value is refused. If this \
      is a label, type the serial printed on it instead.";
@@ -291,7 +294,13 @@ pub fn clean_note(raw: &str) -> Result<String, DesignError> {
 /// So this check refuses, in order:
 /// 1. text starting `WIFI:` in any case: a Wi-Fi join code names the network's password
 ///    (`WIFI:T:WPA;S:closet;P:hunter2-pass;;`) and the gate has no rule that sees it;
-/// 2. what the gate's bare check refuses once every run of 24 or more letters, digits, `+` and `/`
+/// 2. text starting `otpauth` in any case: an authenticator app's set-up code,
+///    `otpauth://TYPE/LABEL?secret=...` with the shared secret in Base32 (Google Authenticator's
+///    "Key Uri Format", github.com/google/google-authenticator/wiki/Key-Uri-Format, as quoted by
+///    the libreauth crate's `key_uri.rs` and draft-linuxgemini-otpauth-uri-03, read 2026-11-30),
+///    and its export form `otpauth-migration://`. The gate's `word=value` rule does not see
+///    `?secret=` because the word is not a separate token there;
+/// 3. what the gate's bare check refuses once every run of 24 or more letters, digits, `+` and `/`
 ///    is set aside: a secret word (key, secret, password, community, psk...) within two words
 ///    before a value as device syntax writes it (`enable secret cisco123`), `word: value` and
 ///    `word=value` forms, a URL carrying a password, a crypt hash prefix. The bare check is the
@@ -299,7 +308,7 @@ pub fn clean_note(raw: &str) -> Result<String, DesignError> {
 ///
 /// What this lets through that corrections' check would not: a bare run of 24 or more letters and
 /// digits, and a bare 32-digit hex string. A value of that kind that sits beside a secret word is
-/// still refused (2). The text is sealed under the organisation content key and is emptied when a
+/// still refused (3). The text is sealed under the organisation content key and is emptied when a
 /// count is dismissed; it is not shown to anyone without `read` on the design.
 pub fn clean_read(raw: &str) -> Result<String, DesignError> {
     let t = collapse(
@@ -311,6 +320,11 @@ pub fn clean_read(raw: &str) -> Result<String, DesignError> {
     }
     if t.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("wifi:")) {
         return Err(DesignError::CountTextRefused(WIFI_REFUSED));
+    }
+    if t.get(..7)
+        .is_some_and(|h| h.eq_ignore_ascii_case("otpauth"))
+    {
+        return Err(DesignError::CountTextRefused(OTP_REFUSED));
     }
     if fathom_ingest::redact::looks_like_credential_bare(&without_bare_shapes(&t)) {
         return Err(DesignError::CountTextRefused(READ_SECRET_REFUSED));
@@ -1189,6 +1203,24 @@ mod tests {
         // Only a code that STARTS so; a part number that merely holds the letters is a label.
         assert!(clean_read("WIFI-AP-6E").is_ok());
         assert!(clean_read("AP WIFI:6E").is_ok());
+    }
+
+    #[test]
+    fn an_authenticator_set_up_code_is_refused_and_says_so() {
+        for t in [
+            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP",
+            "otpauth://totp/GitHub:user@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY&issuer=GitHub",
+            "OTPAUTH://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1",
+            "otpauth-migration://offline?data=CjEKCkhlbGxvId6tvu8SGA",
+        ] {
+            let e = clean_read(t).unwrap_err();
+            assert!(
+                matches!(&e, DesignError::CountTextRefused(w) if w.contains("authenticator")),
+                "{t}: {e:?}"
+            );
+        }
+        // A part number that only holds the letters further in is a label.
+        assert!(clean_read("KIT-OTPAUTH-2").is_ok());
     }
 
     #[test]
