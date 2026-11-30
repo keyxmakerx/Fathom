@@ -17,6 +17,7 @@ yanked = "deny"
 unmaintained = "workspace"
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa 0.10.0-rc.18, Marvin: private-key timing. The reader checks RSA host keys and never signs with an RSA private key; ssh::Login::key refuses one (r87-reader-packages, first tick)." },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 5.0.0: wrong results only from the AVX-512 backend. Fathom builds on stable Rust 1.94.1 with no RUSTFLAGS, so that backend is never compiled (5.0.0 needs --cfg curve25519_dalek_backend=avx512 or AVX-512 target features). Accepted 2026-11-30 on sign-off rustsec-2026-0620-curve25519 (A); goes when the reader takes 5.1.0, allowed by the 7-day cooldown from 2026-12-06. #384." },
 ]
 
 [licenses]
