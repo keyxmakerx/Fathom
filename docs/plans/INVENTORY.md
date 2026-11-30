@@ -245,6 +245,10 @@ before/after screenshots for each fix. Re-run INV-0's timings and add them to th
 Build on the recommended default. The owner may override on the Sign-offs page; if they do, the change
 comes as a comment on the task's issue.
 
+**Decided 30 Nov 2026.** Key Maker approved the Sign-offs card for this plan (r164,
+`inventory-plan-defaults`) with every recommended pick: Q1 A, Q2 A, Q3 A, Q4 A, Q5 A, Q6 A, Q7 A. The
+defaults below are now decisions, not guesses. INV-4 goes ahead.
+
 | # | Question | Recommended default | Other option |
 |---|---|---|---|
 | Q1 | Tracking numbers: typed only, or fetched from the carrier? | **Typed only.** No outside service, no credentials, no outbound network from the server. | Fetch status from carriers (needs an ADR on outbound calls and keys). |
