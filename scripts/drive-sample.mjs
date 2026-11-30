@@ -1817,22 +1817,30 @@ try {
     // Far out, each cable ends on a rack device in a coloured square where its port is. An unseen spot lies over
     // every cabled port there, and stands for the cable while that cable's square is drawn.
     await park();
-    const ends = await page.evaluate(() =>
-      [...document.querySelectorAll('.react-flow__node-chassis [data-cable-end]')].map((spot) => {
-        const r = spot.getBoundingClientRect();
-        const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-        return {
-          ...at,
-          cable: spot.getAttribute('data-cable-end'),
-          drawn: document.querySelector(`.drawing-cable__pip[data-pip-port="${CSS.escape(spot.getAttribute('data-cable-end-port'))}"]`) != null,
-          onTop: document.elementFromPoint(at.x, at.y) === spot,
-          inPort: spot.closest('[data-port-id]') != null,
-          device: (spot.closest('.react-flow__node-chassis')?.querySelector('.drawing-chassis__hostname')?.textContent ?? '').trim(),
-        };
-      }),
-    );
+    const spots = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('.react-flow__node-chassis [data-cable-end]')].map((spot) => {
+          const r = spot.getBoundingClientRect();
+          const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+          const device = spot.closest('.react-flow__node-chassis');
+          return {
+            ...at,
+            cable: spot.getAttribute('data-cable-end'),
+            port: spot.getAttribute('data-cable-end-port'),
+            drawn: document.querySelector(`.drawing-cable__pip[data-pip-port="${CSS.escape(spot.getAttribute('data-cable-end-port'))}"]`) != null,
+            onTop: document.elementFromPoint(at.x, at.y) === spot,
+            inPort: spot.closest('[data-port-id]') != null,
+            device: (device?.querySelector('.drawing-chassis__hostname')?.textContent ?? '').trim(),
+            deviceLeft: device?.getBoundingClientRect().x ?? at.x,
+          };
+        }),
+      );
+    const ends = await spots();
     const squares = await page.locator('.drawing-cable__pip').count();
-    const end = ends.find((e) => e.drawn && e.onTop) ?? null;
+    // The spots come in no fixed order, so each one tried is picked by where it is. This one stands farthest
+    // from any other: nothing else is near enough to answer in its place.
+    const apart = (e, others) => Math.min(Infinity, ...others.filter((o) => o !== e).map((o) => Math.hypot(o.x - e.x, o.y - e.y)));
+    const end = ends.filter((e) => e.drawn && e.onTop).sort((a, b) => apart(b, ends) - apart(a, ends))[0] ?? null;
     check(
       "far out, a spot lies over each cable's coloured end on a rack device, on top there and part of no port",
       squares > 0 && ends.filter((e) => e.drawn).length === squares && ends.every((e) => e.onTop && !e.inPort),
@@ -1853,9 +1861,13 @@ try {
       await park();
       check('and the cable goes dark when the pointer leaves', (await litCable()) == null, String(await litCable()));
     }
-    const dark = ends.find((e) => !e.drawn && e.onTop) ?? null;
+    // Where no square is drawn, the leftmost such spot. The pointer comes to it along its own device, from the
+    // name: by any other way it could cross a cable or open a band first.
+    const dark = ends.filter((e) => !e.drawn && e.onTop).sort((a, b) => a.x - b.x || a.y - b.y)[0] ?? null;
     if (dark != null) {
-      await pointAt(dark);
+      await page.mouse.move(dark.deviceLeft + 14, dark.y);
+      await page.mouse.move(dark.x, dark.y, { steps: 8 });
+      await page.waitForTimeout(250);
       const atOnce = await litCable();
       await page.waitForTimeout(900);
       const darkPeek = await peekSays();
@@ -1863,8 +1875,86 @@ try {
       await park();
     }
 
-    // Close in, on the desk: a cabled port of the switch there that its cable is drawn over. A pick in Search
-    // opens Details, and the panel then answers a press in place of the card: fold it first.
+    // Pointing at a band opens it into its cables, each with its coloured ends, and it closes when the pointer
+    // leaves it. Off the open band and onto one of those ends, the band closes and the square goes from under the
+    // pointer: the device answers there too. The end once went on standing for its cable, which stayed lit.
+    const onBand = await page.evaluate(() => {
+      for (const band of document.querySelectorAll('.drawing-bundle[data-bundle-key]')) {
+        const hit = [...band.querySelectorAll('path')].find((path) => path.getAttribute('stroke') === 'transparent');
+        const m = hit?.getScreenCTM();
+        if (hit == null || m == null) continue;
+        // The middle of the longest stretch of the band with nothing over it: at either end of that stretch the
+        // pointer would be on the very edge of a device.
+        const length = hit.getTotalLength();
+        let run = [];
+        let longest = [];
+        for (let i = 0; i <= 80; i += 1) {
+          const p = hit.getPointAtLength((length * i) / 80);
+          const at = { x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f };
+          run = document.elementFromPoint(at.x, at.y) === hit ? [...run, at] : [];
+          if (run.length > longest.length) longest = run;
+        }
+        if (longest.length >= 3) return longest[Math.floor(longest.length / 2)];
+      }
+      return null;
+    });
+    // A cable of the band has an end with no square on each of two devices. Of those ends, the nearest to the
+    // place on the band: the pointer goes straight from the one to the other.
+    const banded = ends.filter((e) => !e.drawn && e.onTop && ends.some((o) => o.cable === e.cable && o.device !== e.device && !o.drawn));
+    const member = onBand != null ? (banded.sort((a, b) => Math.hypot(a.x - onBand.x, a.y - onBand.y) - Math.hypot(b.x - onBand.x, b.y - onBand.y))[0] ?? null) : null;
+    check(
+      'far out, the cables that two rack devices share are drawn as one band, in reach of the pointer',
+      onBand != null && member != null,
+      `on the band ${JSON.stringify(onBand)}; ${banded.length} ends of its cables${member != null ? `, the nearest on ${member.device}` : ''}`,
+    );
+    if (onBand != null && member != null) {
+      // The band opens a moment after the pointer is on it, and as often as not shuts again by itself a moment
+      // later (on main too). So the page says when the end is drawn and the pointer goes on at once, and the page
+      // notes whether the end was still drawn when the pointer came. Whichever way that falls, the device must
+      // answer once the pointer is there.
+      const endDrawn = page.evaluate((port) => {
+        const drawn = () => document.querySelector(`.drawing-cable__pip[data-pip-port="${CSS.escape(port)}"]`) != null;
+        window.__endMet = null;
+        const note = (event) => {
+          if (!(event.target instanceof Element) || event.target.closest(`[data-cable-end-port="${CSS.escape(port)}"]`) == null) return;
+          window.__endMet = drawn();
+          document.removeEventListener('pointerover', note, true);
+        };
+        document.addEventListener('pointerover', note, true);
+        return new Promise((resolve) => {
+          const seen = new MutationObserver(() => {
+            if (!drawn()) return;
+            seen.disconnect();
+            resolve(true);
+          });
+          seen.observe(document.querySelector('.react-flow') ?? document.body, { childList: true, subtree: true });
+          setTimeout(() => {
+            seen.disconnect();
+            resolve(false);
+          }, 1_000);
+        });
+      }, member.port);
+      await page.mouse.move(onBand.x, onBand.y);
+      await endDrawn;
+      await page.mouse.move(member.x, member.y);
+      const met = await page.evaluate(() => window.__endMet);
+      await page.waitForTimeout(250);
+      const atOnce = await litCable();
+      await page.waitForTimeout(900);
+      const closed = !(await spots()).some((e) => e.port === member.port && e.drawn);
+      const peek = await peekSays();
+      check(
+        'off an open band and onto the end of one of its cables, the band closes and the device answers: no cable is left lit',
+        closed && atOnce == null && member.device !== '' && peek.startsWith(member.device),
+        `the end was drawn when the pointer came: ${met}; closed ${closed}; lit ${atOnce}; on ${member.device}: ${peek.slice(0, 50)}`,
+      );
+      await shot(page, 'SN-18b-off-an-open-band-the-device-answers');
+      await park();
+      check('and nothing is lit once the pointer is away', (await litCable()) == null, String(await litCable()));
+    }
+
+    // Close in, on the desk: a port of the switch there with a cable drawn over it. A pick in Search opens
+    // Details, and the panel then answers a press in place of the card: fold it first.
     const foldDetails = async () => {
       const tab = page.getByTestId('dock-details');
       if ((await tab.getAttribute('aria-expanded')) === 'true') await tab.click();
@@ -1879,14 +1969,35 @@ try {
     await foldDetails();
     await putAway();
     await park();
+    // Where a cable lies over a port depends on how the cables are drawn. The middle of a cabled port comes
+    // first, then the middle of any port, then a grid of spots inside each port: a cable that ends on the
+    // edge of its own port still crosses that port's corner.
     const covered = () =>
       page.evaluate(() => {
         const box = [...document.querySelectorAll('.drawing-surface__fixture')].find((f) => (f.textContent ?? '').includes('switch-2'));
-        for (const port of box?.querySelectorAll('button[data-port-id][class*="__port--cabled"]') ?? []) {
+        const cableAt = (x, y) => document.elementFromPoint(x, y)?.closest('g.drawing-cable[data-cable-id]')?.getAttribute('data-cable-id') ?? null;
+        const found = (port, at) => {
+          const cable = cableAt(at.x, at.y);
+          return cable == null ? null : { ...at, port: port.getAttribute('data-port-id'), cable };
+        };
+        const middle = (port) => {
           const r = port.getBoundingClientRect();
-          const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-          const over = document.elementFromPoint(at.x, at.y)?.closest('g.drawing-cable[data-cable-id]');
-          if (over != null) return { ...at, port: port.getAttribute('data-port-id'), cable: over.getAttribute('data-cable-id') };
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        };
+        const cabled = [...(box?.querySelectorAll('button[data-port-id][class*="__port--cabled"]') ?? [])];
+        const every = [...(box?.querySelectorAll('button[data-port-id]') ?? [])];
+        for (const port of [...cabled, ...every]) {
+          const hit = found(port, middle(port));
+          if (hit != null) return hit;
+        }
+        for (const port of every) {
+          const r = port.getBoundingClientRect();
+          for (let i = 0; i <= 4; i += 1) {
+            for (let j = 0; j <= 4; j += 1) {
+              const hit = found(port, { x: Math.round(r.x + 3 + ((r.width - 6) * i) / 4), y: Math.round(r.y + 3 + ((r.height - 6) * j) / 4) });
+              if (hit != null) return hit;
+            }
+          }
         }
         return null;
       });
