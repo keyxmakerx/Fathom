@@ -4,7 +4,7 @@
 // keeps it off: caniuse "BarcodeDetector API", read 2026-10-26), the sheet says so and the person
 // types instead. A Fathom label still opens from the phone's own Camera app on every phone.
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import './phone.css';
 import { useModal } from '../shell/useModal';
 
@@ -37,9 +37,13 @@ export interface ScanSheetProps {
   onClose(): void;
   /** Shown under the camera, e.g. why the last read did not open anything. */
   message?: string | null;
+  /** The sheet's name; Verify's count mode says what is being counted (ADR-0094). */
+  title?: string;
+  /** Count mode keeps its results here, under the camera and above the typing box. */
+  children?: ReactNode;
 }
 
-export function ScanSheet({ onResult, onClose, message }: ScanSheetProps) {
+export function ScanSheet({ onResult, onClose, message, title = 'Scan', children }: ScanSheetProps) {
   const [state, setState] = useState<CameraState>('starting');
   const [typed, setTyped] = useState('');
   const video = useRef<HTMLVideoElement>(null);
@@ -117,13 +121,16 @@ export function ScanSheet({ onResult, onClose, message }: ScanSheetProps) {
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const t = typed.trim();
-    if (t) onResult(t);
+    if (t) {
+      onResult(t);
+      setTyped('');
+    }
   };
 
   return (
-    <div className="phone-scan" role="dialog" aria-modal="true" aria-label="Scan a label" ref={dialogRef}>
+    <div className="phone-scan" role="dialog" aria-modal="true" aria-label={title === 'Scan' ? 'Scan a label' : title} ref={dialogRef}>
       <div className="phone-scan__head">
-        <span className="phone-scan__title">Scan</span>
+        <span className="phone-scan__title">{title}</span>
         <button type="button" className="phone-scan__close" onClick={onClose}>
           Close
         </button>
@@ -151,6 +158,7 @@ export function ScanSheet({ onResult, onClose, message }: ScanSheetProps) {
           {message}
         </p>
       )}
+      {children}
       <form className="phone-scan__type" onSubmit={submit}>
         <label htmlFor={fieldId}>Or type the label or serial</label>
         <div className="phone-scan__row">

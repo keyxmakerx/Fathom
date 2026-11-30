@@ -43,6 +43,10 @@ export interface ItemPageProps {
   onTab: (tab: string) => void;
   /** Corrections from the floor (a cable page sends or settles them). Absent: none shown. */
   corrections?: CorrectionsApi;
+  /** A rack page's "Verify this rack" (ADR-0094). Absent: not offered. */
+  onVerify?: () => void;
+  /** Why the last Verify did not start, said under the head. */
+  verifyMessage?: string | null;
   /** Writes a document change (the Ports tab's "Tie interfaces"). Absent: read only, no tie list. */
   onApply?: (next: Document) => void;
   actor?: string;
@@ -107,7 +111,7 @@ function portsOf(view: ClosetView, selection: Selection): PortView[] {
 }
 
 export function ItemPage(props: ItemPageProps) {
-  const { doc, view, selection, ownerId, title, actions, palette, accountId, designId, onShowOnCanvas, tab: tabText, onTab, idx, onSetWhere, corrections, onApply, actor, deviceMenu } = props;
+  const { doc, view, selection, ownerId, title, actions, palette, accountId, designId, onShowOnCanvas, tab: tabText, onTab, idx, onSetWhere, corrections, onApply, actor, deviceMenu, onVerify, verifyMessage } = props;
   const tab: TabKey = tabText === 'ports' || tabText === 'notes' || tabText === 'history' ? tabText : 'overview';
   const setTab = (t: TabKey) => onTab(t === 'overview' ? '' : t);
   const isDevice = selection.kind === 'chassis' || selection.kind === 'occupant' || selection.kind === 'fixture';
@@ -188,10 +192,20 @@ export function ItemPage(props: ItemPageProps) {
     <aside className="shell-editor inv-page" aria-label={`${title} page`}>
       <div className="inv-page__head">
         <span className="inv-page__title">{title}</span>
+        {onVerify ? (
+          <button type="button" onClick={onVerify}>
+            Verify this rack
+          </button>
+        ) : null}
         <button type="button" onClick={onShowOnCanvas}>
           Show on canvas
         </button>
       </div>
+      {verifyMessage ? (
+        <p className="inv-corr__refused" role="alert">
+          {verifyMessage}
+        </p>
+      ) : null}
       <div className="inv-page__tabs" role="tablist">
         {tabs.map((t) => (
           <button

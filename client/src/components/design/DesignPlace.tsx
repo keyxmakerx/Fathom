@@ -84,6 +84,9 @@ import { ReadingContext, type ReadingPlace } from '../reading/store';
 import { usePhone } from '../phone/usePhone';
 import { PhoneTabs } from '../phone/PhoneTabs';
 import { ScanSheet } from '../phone/ScanSheet';
+import { VerifyOffer } from '../verify/VerifyOffer';
+import { VerifySheet } from '../verify/VerifySheet';
+import { offerFor, offerForCloset, useVerify } from '../verify/useVerify';
 import { canvasSelectionOf, parseScannedText, scanHash, type ScanTarget } from '../phone/scan';
 
 /** A download with no server round trip. The object URL is revoked a few
@@ -113,7 +116,7 @@ export interface DesignPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | '
   /** A device to open on arrival (Home's Recent row). */
   openDevice?: string;
   /** A scanned label's node to open once the design has loaded (ADR-0075); a fresh object each time. */
-  scanRequest?: { designId: string; nodeId: string } | null;
+  scanRequest?: { designId: string; nodeId: string; /** A door label: `nodeId` is the Room on the floor plan, and this design is the closet it names. */ door?: boolean } | null;
   /** A label scanned in here that belongs to another design: the app opens that one. */
   onOpenScan?: (target: ScanTarget) => void;
 }
@@ -687,6 +690,9 @@ export function DesignPlace(props: DesignPlaceProps) {
   // ADR-0075: the field view. A scanned label opens its item's ordinary Inventory page, the way
   // openFirmwareModel lands on a model; anything that is not a label is looked up in Find.
   const phone = usePhone();
+  // Verify (ADR-0094): counts, the count open in the sheet, and the offer a scanned label leaves.
+  const verify = useVerify({ organisationId, designId, accountId, canDraw: session.canDraw });
+  const verifyCtx = useMemo(() => ({ origin: window.location.origin, designId }), [designId]);
   const [scanning, setScanning] = useState(false);
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const goToInventory = useCallback(
@@ -725,8 +731,10 @@ export function DesignPlace(props: DesignPlaceProps) {
       setScanning(false);
       setScanMessage(null);
       goToInventory(hash);
+      // ADR-0094: a rack or bin label offers Verify beside opening it.
+      if (session.doc) verify.setOffer(offerFor(session.doc, window.location.origin, designId, target.nodeId));
     },
-    [designId, onOpenScan, session.doc, goToInventory],
+    [designId, onOpenScan, session.doc, goToInventory, verify],
   );
   const requestPlan = useCallback(
     (id: string) => {
@@ -740,6 +748,11 @@ export function DesignPlace(props: DesignPlaceProps) {
   useEffect(() => {
     if (scanRequest == null || scanRequest.designId !== designId || scanDoc == null || handledScan.current === scanRequest) return;
     handledScan.current = scanRequest;
+    // #378: a door label opened this closet's design; Verify counts it as a whole (ADR-0094 decision 2).
+    if (scanRequest.door) {
+      verify.setOffer(offerForCloset(scanDoc));
+      return;
+    }
     // Sign-off r74: a plan from the Work tab opens on the canvas, in its plan panel.
     if (isNodeOfKind(scanRequest.nodeId, 'MaintenancePlan')) {
       const plan = findNode(scanDoc, scanRequest.nodeId);
@@ -748,12 +761,15 @@ export function DesignPlace(props: DesignPlaceProps) {
       return;
     }
     const hash = scanHash(scanDoc, scanRequest.nodeId);
-    if (hash != null) goToInventory(hash, true);
-    else {
+    if (hash != null) {
+      goToInventory(hash, true);
+      // ADR-0094 decision 9: a label opened from the Camera app offers "Count it in …" to a person who has a count open.
+      verify.setOffer(offerFor(scanDoc, window.location.origin, designId, scanRequest.nodeId));
+    } else {
       setScanMessage('That label is for something no longer in this design.');
       setScanning(true);
     }
-  }, [scanRequest, designId, scanDoc, goToInventory, requestPlan]);
+  }, [scanRequest, designId, scanDoc, goToInventory, requestPlan, verify]);
 
   const requestUpgrade = useCallback(
     (template: UpgradeTemplate) => {
@@ -1186,6 +1202,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         accountId={accountId}
         organisationId={organisationId}
         loadFirstSave={loadFirstSave}
+        verify={verify}
       />
     );
 
@@ -1297,7 +1314,19 @@ export function DesignPlace(props: DesignPlaceProps) {
           {aiIdeasContent}
         </div>
       )}
-      {scanning && (
+      {verify.active && session.doc ? (
+        <VerifySheet
+          key={verify.active.id}
+          doc={session.doc}
+          ctx={verifyCtx}
+          store={verify.store}
+          count={verify.active}
+          canDraw={session.canDraw}
+          onClose={verify.close}
+        />
+      ) : null}
+      {verify.offer && !verify.active && !scanning && session.doc ? <VerifyOffer api={verify} doc={session.doc} ctx={verifyCtx} /> : null}
+      {scanning && !verify.active && (
         <ScanSheet
           onResult={handleScanned}
           message={scanMessage}

@@ -51,6 +51,7 @@ import {
   seedSingleDevice,
   seedTagsScene,
   seedUnplacedDevice,
+  seedVerifyScene,
 } from './drive-seed';
 
 const ORG_ID = 'org-drive';
@@ -141,6 +142,11 @@ declare global {
     __savedPositionU__: (hostname: string) => number | null;
     /** The cable ids of the scene, when it was opened with corrections=1. */
     __cableIds__: string[];
+    /** The Verify scene's node ids, by name (r1, r2, a, b, c, shelf, store, optic), and the counts this mocked backend holds. */
+    __verifyIds__?: Record<string, string>;
+    __counts__?: Array<Record<string, unknown>>;
+    /** A drive sets this to make every count request fail the way a phone with no signal does. */
+    __noSignal__?: boolean;
     /** A drive sets this to make every save answer 503, to prove what the client does then. */
     __failSaves__?: boolean;
     /** The design's AI ideas, as the server lists them (ADR-0072); none unless a script sets some. */
@@ -212,6 +218,7 @@ async function main() {
   else if (scene === 'sweetch') doc = seedSweetchScene(catalogue, ME);
   else if (scene === 'sweetch-cross') doc = seedSweetchCrossScene(catalogue, ME);
   else if (scene === 'trace') doc = await seedTraceScene(catalogue);
+  else if (scene === 'verify') doc = seedVerifyScene(ME);
   else if (scene === 'estate') doc = seedBulkEstate(ME, 0.15);
   else if (scene === 'scale') doc = seedBulkEstate(ME, Number(params.get('scale') ?? '1'));
   else if (scene === 'cable-groups') doc = seedCableGroupsScene(catalogue, ME);
@@ -299,6 +306,27 @@ async function main() {
     );
     window.__cableIds__ = cableIds;
   }
+  // Verify counts (the server's `counts.rs`, in miniature): a Draw reader lists every open and finished count, a Read
+  // reader only their own; Read may start, scan and finish their own; only Draw decides; a stale version is a 409.
+  type MockScan = { id: string; countId: string; bucket: string; node: string | null; read: string; scannedBy: string; scannedByName: string; createdAt: number };
+  type MockCount = Record<string, unknown> & { id: string; startedBy: string; state: string; version: number; scans: MockScan[] };
+  const counts: MockCount[] = [];
+  window.__counts__ = counts;
+  if (scene === 'verify') {
+    const v = viewOf(doc, catalogue);
+    const ids: Record<string, string> = {};
+    for (const r of v.racks) ids[r.label.toLowerCase()] = r.id;
+    for (const r of v.racks) for (const c of r.chassis) ids[c.hostname.replace('sw-', '').replace('fw-', '')] = c.id;
+    ids.shelf = doc.nodes.find((n) => n.id.startsWith('passive-node:'))!.id;
+    ids.store = doc.nodes.find((n) => n.id.startsWith('store:'))!.id;
+    ids.optic = doc.nodes.find((n) => n.id.startsWith('stock-item:'))!.id;
+    ids.premises = v.premisesId;
+    window.__verifyIds__ = ids;
+  }
+  const countJson = (c: MockCount, withScans: boolean) => {
+    const { scans, ...rest } = c;
+    return { ...rest, startedByName: c.startedBy === ME ? 'Drive User' : 'Ann Floor', scanCount: scans.length, ...(withScans ? { scans } : {}) };
+  };
   window.__requests__ = [];
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -492,6 +520,48 @@ async function main() {
         hit.decidedAt = Date.now();
         hit.version += 1;
         return json(hit);
+      }
+    }
+    if (p === `${org}/designs/${DESIGN_ID}/counts` || p.startsWith(`${org}/designs/${DESIGN_ID}/counts/`) || p === `${org}/designs/${DESIGN_ID}/verified`) {
+      if (window.__noSignal__) throw new TypeError('Failed to fetch');
+      const drawer = capability !== 'read';
+      const rest = p.slice(`${org}/designs/${DESIGN_ID}/counts`.length).split('/').filter(Boolean);
+      if (p.endsWith('/verified')) return json([]);
+      const sent = requestBody.length > 0 ? JSON.parse(new TextDecoder().decode(requestBody)) : {};
+      if (method === 'GET' && rest.length === 0) return json((drawer ? counts : counts.filter((c) => c.startedBy === ME)).map((c) => countJson(c, false)));
+      if (method === 'POST' && rest.length === 0) {
+        const made: MockCount = {
+          id: `01JCOUNT00000000000000000${counts.length + 1}`, scope: sent.scope, scopeKind: sent.scopeKind, note: String(sent.note ?? ''),
+          startedBy: ME, createdAt: Date.now(), state: 'open', finishedAt: null, decidedBy: null, decidedAt: null, version: 1, scans: [],
+        };
+        counts.unshift(made);
+        return json(countJson(made, false));
+      }
+      const hit = counts.find((c) => c.id === rest[0]);
+      if (!hit || (!drawer && hit.startedBy !== ME)) return new Response('no such count\n', { status: 404 });
+      if (method === 'GET' && rest.length === 1) return json(countJson(hit, true));
+      if (method === 'POST' && rest[1] === 'scans') {
+        if (hit.state !== 'open') return new Response('that count is not open\n', { status: 409 });
+        const scan: MockScan = { id: `01JSCAN0000000000000000${String(hit.scans.length + 10)}`, countId: hit.id, bucket: sent.bucket, node: sent.node ?? null, read: sent.read, scannedBy: ME, scannedByName: 'Drive User', createdAt: Date.now() };
+        hit.scans.push(scan);
+        return json(scan);
+      }
+      if (method === 'POST' && (rest[1] === 'finish' || rest[1] === 'accept' || rest[1] === 'dismiss')) {
+        if (rest[1] !== 'finish' && !drawer) return new Response('not authorised\n', { status: 403 });
+        const want = rest[1] === 'finish' ? 'open' : 'finished';
+        if (hit.state !== want || hit.version !== sent.ifVersion) return new Response(`that count is ${hit.state}\n`, { status: 409 });
+        hit.state = rest[1] === 'finish' ? 'finished' : rest[1] === 'accept' ? 'accepted' : 'dismissed';
+        if (rest[1] === 'finish') hit.finishedAt = Date.now();
+        else {
+          hit.decidedBy = ME;
+          hit.decidedAt = Date.now();
+        }
+        if (hit.state === 'dismissed') {
+          hit.note = '';
+          hit.scans = hit.scans.map((x) => ({ ...x, read: '' }));
+        }
+        hit.version += 1;
+        return json(countJson(hit, false));
       }
     }
     if (method === 'GET' && p === '/catalogue/models') {

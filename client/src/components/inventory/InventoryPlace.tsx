@@ -57,6 +57,9 @@ import { placeLabel, type ListState } from './listState';
 import { FindBox } from './FindBox';
 import { buildSearchIndex, type Hit } from './search';
 import { WhereBar } from './WhereBar';
+import type { VerifyApi } from '../verify/useVerify';
+import type { CountScope } from '../verify/classify';
+import { verifyScopeFromWhere } from '../verify/scope';
 import { buildPlaceIndex, hasWhere, inWhere, NO_WHERE, whereOptions } from './placeIndex';
 import { FilterLine } from './FilterLine';
 import { ListHead } from './ListHead';
@@ -157,6 +160,8 @@ export interface InventoryPlaceProps extends Omit<ShellProps, 'editor' | 'rail' 
   aiTargets?: ReadonlySet<string>;
   /** The design as its first save made it, for the Sample chip's reset. */
   loadFirstSave?: () => Promise<Document>;
+  /** Verify (ADR-0094): the counts store and the sheet's controls, held in DesignPlace. Absent in tests: no Verify. */
+  verify?: VerifyApi;
 }
 
 /** Lets the page paint before the next step of a long job. */
@@ -210,7 +215,7 @@ function writeSession(key: string, value: string | null): void {
  * beside it. Every edit goes through the same document commands the canvas editor uses.
  */
 export function InventoryPlace(props: InventoryPlaceProps) {
-  const { session, onShowOnRack, onShowIssue, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, ...shellProps } = props;
+  const { session, onShowOnRack, onShowIssue, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, handleEdit, applyDocChange, reloadDesign } = session;
 
   const { ls, go, back: stepBack, backLabel, moves } = useListState();
@@ -745,6 +750,15 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   };
   const cableLabels = useMemo(() => new Map(view.cables.map((cb) => [cb.id, cb.label] as const)), [view]);
 
+  // Verify (ADR-0094): start a count from the Where bar, a rack's page or a store's page; review counts here.
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
+  const verifyHere = verify && doc ? verifyScopeFromWhere(where, placeIdx) : null;
+  const startVerify = (scope: CountScope) => {
+    if (!verify) return;
+    setVerifyMsg(null);
+    void verify.begin(scope).then((refused) => setVerifyMsg(refused));
+  };
+
   const afterIpamWrite = (next: typeof doc, openNext?: string) => {
     if (!next) return;
     applyDocChange(next);
@@ -888,6 +902,8 @@ export function InventoryPlace(props: InventoryPlaceProps) {
         tab={ls.tab}
         onTab={(t) => go({ tab: t })}
         corrections={correctionsApi}
+        onVerify={verify && pageSelection.kind === 'rack' ? () => startVerify({ kind: 'rack', id: pageSelection.id }) : undefined}
+        verifyMessage={verifyMsg}
         onApply={canDraw ? applyDocChange : undefined}
         actor={ctx.actor ?? undefined}
       />
@@ -976,7 +992,21 @@ export function InventoryPlace(props: InventoryPlaceProps) {
           />
           {sheet ? null : (
           <>
-          <WhereBar where={where} options={whereOpts} onChange={(w) => go({ where: w })} />
+          <WhereBar
+            where={where}
+            options={whereOpts}
+            onChange={(w) => go({ where: w })}
+            verify={
+              verify && verifyHere
+                ? {
+                    words: verifyHere.scope ? verifyHere.words : '',
+                    why: verifyHere.scope ? undefined : verifyHere.why,
+                    onStart: () => verifyHere.scope && startVerify(verifyHere.scope),
+                    message: verifyMsg,
+                  }
+                : undefined
+            }
+          />
           <div className="inv-find-slot" ref={setFindSlot} />
           </>
           )}
@@ -1024,6 +1054,16 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                     >
                       Print bin label
                     </button>
+                  ) : null}
+                  {verify ? (
+                    <button type="button" className="btn-quiet" onClick={() => startVerify({ kind: 'store', id: openKey })}>
+                      Verify this store
+                    </button>
+                  ) : null}
+                  {verifyMsg ? (
+                    <p className="inv-corr__refused" role="alert">
+                      {verifyMsg}
+                    </p>
                   ) : null}
                   <StoreBinPage doc={doc} storeId={openKey} canDraw={canDraw} onChange={applyDocChange} onBack={stepBack} fieldDefs={fieldDefs} />
                 </>

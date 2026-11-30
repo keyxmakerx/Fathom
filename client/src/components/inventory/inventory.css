@@ -1355,6 +1355,7 @@
 }
 
 .inv-where select,
+.inv-where__verify,
 .inv-where__clear {
   font: inherit;
   font-size: var(--t-small);
@@ -1365,10 +1366,16 @@
   padding: 2px var(--s1);
 }
 
-.inv-where__clear {
+.inv-where__clear,
+.inv-where__verify {
   border-color: var(--ink);
   cursor: pointer;
   padding: 2px var(--s2);
+}
+.inv-where__verify:disabled {
+  border-color: var(--hairline);
+  color: var(--muted);
+  cursor: default;
 }
 
 .inventory-place__body {

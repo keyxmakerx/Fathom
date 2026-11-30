@@ -226,7 +226,7 @@ export default function App() {
   const [pendingScan, setPendingScan] = useState<ScanTarget | null>(() =>
     typeof window === 'undefined' ? null : scanFromLocation(window.location),
   );
-  const [scanRequest, setScanRequest] = useState<{ designId: string; nodeId: string } | null>(null);
+  const [scanRequest, setScanRequest] = useState<{ designId: string; nodeId: string; door?: boolean } | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   useEffect(() => {
     if (typeof window !== 'undefined' && scanFromLocation(window.location) !== null) window.history.replaceState(null, '', '/');
@@ -718,6 +718,8 @@ export default function App() {
             setPendingScan(null);
             if (door.kind === 'open') {
               setScanNotice(null);
+              // ADR-0094: the closet opens, and offers "Verify this closet" beside it.
+              setScanRequest({ designId: door.design.designId, nodeId: target.nodeId, door: true });
               setView({ kind: 'place', place: 'inventory', organisation, design: door.design });
             } else setScanNotice(doorScanNotice(door));
             return;

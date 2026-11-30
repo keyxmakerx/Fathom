@@ -28,6 +28,7 @@ import { bulkEstate } from './components/inventory/bulkEstate';
 import { tagObject } from './document/tags';
 import { addEdge, addNode, begin, createFreeBox, finish, setNodeField } from './document/freeform';
 import { setFirmwareHold, setTarget } from './document/firmware';
+import { addStock, addStore } from './document/stock';
 import { newUlid } from './document/ulid';
 import { naturalLabelCompare, viewOf } from './document/view';
 
@@ -1259,4 +1260,33 @@ export function seedRoutingNatScene(catalogue: CatalogueModel[], me: string): Do
   rule(inbound, 0, 'web', { 'NatRule.match_destination': ['203.0.113.2/32'], 'NatRule.match_destination_port': ['443'], 'NatRule.then': { pool: 'web' } });
   rule(inbound, 1, 'keep-nas', { 'NatRule.match_destination': ['10.10.11.30/32'], 'NatRule.then': 'off' });
   return finish(b, 'NAT on edge-fw');
+}
+
+/**
+ * The Verify drive (ADR-0094): a closet of two racks. R1 holds sw-a, sw-b and a shelf; R2 holds fw-c.
+ * Every box has a serial, and a store called Spares holds an optic. Counting R1 can then land one thing in
+ * each bucket: sw-a found, fw-c somewhere else, a stranger not in Fathom, sw-a again already counted;
+ * sw-b and the shelf are left not seen.
+ */
+export function seedVerifyScene(me: string): Document {
+  const premises = createPremises(emptyDocument(), { actor: me });
+  let doc = premises.doc;
+  const rackIds: Record<string, string> = {};
+  for (const label of ['R1', 'R2']) {
+    const before = doc;
+    doc = createRack(doc, premises.premisesId, { label, heightU: 42, unitNumbering: 'ascending', actor: me });
+    rackIds[label] = newestNode(before, doc, 'Rack');
+  }
+  const box = (hostname: string, rack: string, positionU: number, serial: string) => {
+    const made = newSketchDevice(doc, hostname, me);
+    doc = movePlacement(made.doc, made.chassisId, { kind: 'rack', rackId: rackIds[rack]!, positionU, face: 'front' }, { actor: me });
+    doc = setChassisField(doc, made.chassisId, 'serial', serial, { actor: me });
+  };
+  box('sw-a', 'R1', 40, 'SN-AAA-1');
+  box('sw-b', 'R1', 38, 'SN-BBB-2');
+  box('fw-c', 'R2', 30, 'SN-CCC-3');
+  doc = createShelf(doc, rackIds.R1!, { positionU: 10, label: 'Shelf 1', actor: me });
+  const store = addStore(doc, { name: 'Spares' }, { actor: me });
+  doc = addStock(store.doc, [{ part: 'optic', name: 'SFP+ LR', serial: 'OPT-1', storeId: store.id, bin: 'bin 3' }], { actor: me }).doc;
+  return doc;
 }

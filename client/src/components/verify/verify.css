@@ -1,0 +1,177 @@
+/* Verify (ADR-0094): count mode on a phone, the offer a scanned label leaves, and a count's page at a
+   desk. Flat look: ink and hairline, no radius, no shadow. The risk colours stay with risk, so a bucket
+   is told apart by its word and its weight, never by a colour. */
+
+.verify-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+.verify-sheet__tally,
+.verify-sheet__headline {
+  margin: 0;
+  font-size: 15px;
+}
+.verify-sheet__headline {
+  font-weight: 700;
+  font-size: 18px;
+}
+.verify-sheet__muted {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.verify-sheet__head {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+}
+.verify-sheet__go,
+.verify-offer__go {
+  min-height: 48px;
+  padding: 0 var(--s4);
+  border: var(--rule-hair) solid var(--ink);
+  background: var(--ink);
+  color: var(--page);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.verify-sheet__go:disabled,
+.verify-offer__go:disabled {
+  background: var(--surface);
+  border-color: var(--hairline);
+  color: var(--muted);
+  cursor: default;
+}
+
+.verify-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: var(--rule-hair) solid var(--hairline);
+}
+.verify-row {
+  display: grid;
+  grid-template-columns: minmax(0, 8.5em) minmax(0, 1fr);
+  gap: var(--s1) var(--s3);
+  padding: var(--s2) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+  font-size: 14px;
+}
+.verify-row__bucket {
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+}
+.verify-row--found .verify-row__bucket {
+  color: var(--ink);
+  font-weight: 700;
+}
+.verify-row--elsewhere .verify-row__bucket,
+.verify-row--unknown .verify-row__bucket {
+  color: var(--ink);
+  font-weight: 700;
+}
+/* Rows that want a person's eye carry a rule on the left, not a colour. */
+.verify-row--elsewhere,
+.verify-row--unknown {
+  border-left: var(--rule-sel) solid var(--ink);
+  padding-left: var(--s2);
+}
+.verify-row__what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.verify-row__mono {
+  grid-column: 2;
+  font-family: var(--mono, monospace);
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+/* On Finish the "Not seen" rows put the title first and the prompt last. */
+.verify-sheet .verify-row:has(> .verify-row__what:first-child) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.verify-sheet .verify-row:has(> .verify-row__what:first-child) .verify-row__mono {
+  grid-column: 1;
+}
+
+/* The offer: beside the page a scanned label opened, above the phone's tabs. */
+.verify-offer {
+  position: fixed;
+  z-index: var(--z-egress);
+  right: var(--s4);
+  bottom: var(--s4);
+  left: var(--s4);
+  max-width: 34rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  background: var(--page);
+  color: var(--ink);
+  border: var(--rule-hair) solid var(--ink);
+}
+@media (max-width: 760px) {
+  .verify-offer {
+    bottom: calc(52px + var(--s2) + env(safe-area-inset-bottom, 0px));
+    right: var(--s2);
+    left: var(--s2);
+  }
+}
+.verify-offer p {
+  margin: 0;
+}
+.verify-offer__say {
+  font-weight: 700;
+}
+.verify-offer__muted,
+.verify-offer__said {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 13px;
+}
+.verify-offer__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.verify-offer__buttons button {
+  min-height: 44px;
+  padding: 0 var(--s3);
+  border: var(--rule-hair) solid var(--ink);
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.verify-offer__buttons .verify-offer__go {
+  background: var(--ink);
+  color: var(--page);
+}
+
+/* A count's page at a desk. */
+.verify-page__head {
+  margin: var(--s4) 0 var(--s1);
+  font-size: 12px;
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+  padding-bottom: var(--s1);
+}
+.verify-page__ticks label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.verify-page__actions {
+  margin-top: var(--s4);
+  align-items: center;
+}
+.verify-list__title {
+  font-weight: 700;
+}
