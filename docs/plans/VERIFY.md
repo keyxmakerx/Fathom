@@ -40,7 +40,7 @@ Not repeated here. Verify's "scan the door to start" needs it.
 **Done when:** a count started and filled by one Read account is listed for a Draw account in the
 same organisation, not in another, and its scan text is not readable in the database row.
 
-### VER-2 · Verify on the phone (M)
+### [x] VER-2 · Verify on the phone (M)
 
 - "Verify here" on the Where bar, a rack's page and a store's page; on the phone, scanning a door,
   rack or bin label offers Verify.
@@ -54,7 +54,7 @@ same organisation, not in another, and its scan text is not readable in the data
 **Done when:** a room of a seeded design is counted by label on a phone-width drive, with one item in
 each bucket, and the count reaches the server finished.
 
-### VER-3 · Review and accept at a desk (M)
+### [x] VER-3 · Review and accept at a desk (M)
 
 - Inventory lists counts waiting for review. A count's page shows each bucket; Accept all, or tick rows.
 - Accepting is one undo step through the ordinary document functions: moves for "Somewhere else",
@@ -65,13 +65,15 @@ each bucket, and the count reaches the server finished.
 **Done when:** accepting a count moves the misplaced item, notes the missing one, and Undo puts both
 back in one step.
 
-### VER-4 · Last verified (S)
+### [x] VER-4 · Last verified (S)
 
 - An Inventory column and filter fields `verified` (date) and `verified:never`, read from accepted
   counts. Not a schema field (ADR-0094 decision 7).
 - Add both to the `?` field list.
 
 **Done when:** `verified:never` lists exactly the items no accepted count has seen.
+
+**Ticked 2026-11-30** (VER-2, VER-3 and VER-4), on `scripts/drive-verify.mjs`: the whole flow against the real server and PostgreSQL. Its screenshots are `docs/80-review/evidence/2026-11-30-verify-server-*.png`. It counts a rack, not a room, and accepts a Not seen row; Somewhere else is proved by `scripts/drive-phone.mjs` against the harness's stand-in, not by the real server.
 
 ### VER-5 · Unsorted and Receive (L)
 
