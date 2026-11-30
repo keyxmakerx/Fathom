@@ -8,7 +8,7 @@ import type { InletView, PortView } from './contract';
 import { LiveStoreProvider, createLiveStore, type LiveState } from './liveStore';
 import type { SurfacePlacement } from './rows';
 import { mmToPx } from './rows';
-import { SurfaceNode, type SurfaceNodeData, type SurfaceNodeType } from './SurfaceNode';
+import { SurfaceNode, fixtureWidthPx, type SurfaceNodeData, type SurfaceNodeType } from './SurfaceNode';
 
 // Render-to-string smoke tests only, per `ShelfPlate.render.test.ts`'s own
 // precedent (that file's own note: no DOM testing library is installed).
@@ -370,5 +370,34 @@ describe('SurfaceNode (render-to-string)', () => {
     expect(markup).toContain('bottom:0"');
     expect(markup).not.toContain('drawing-surface__unmeasured-name');
     expect(markup).toContain('y not measured');
+  });
+});
+
+// Sign-off r160 (30 November 2026): "the desk switch draws its eight ports in one row". The catalogue says
+// `layout: single_row`; the fixture box is drawn wide enough to keep that one row from the zoom where ports are
+// first drawn.
+describe('a fixture whose catalogue ports are one row', () => {
+  const eight = (rowKind?: PortView['rowKind']) =>
+    Array.from({ length: 8 }, (_, i) => port({ id: `p${i + 1}`, label: String(i + 1), column: i, rowKind }));
+
+  it('is drawn wide enough for its eight RJ45 ports side by side', () => {
+    // An RJ45 glyph is 23 wide at true size, drawn at 100/125 of it where ports first show, 2 apart.
+    const row = 8 * 23 * (100 / 125) + 7 * 2;
+    expect(fixtureWidthPx(eight('single'))).toBeGreaterThanOrEqual(Math.ceil(row + 8));
+  });
+
+  it('keeps the usual width when its ports are hand-typed (no catalogue row)', () => {
+    expect(fixtureWidthPx(eight())).toBe(92);
+  });
+
+  it('keeps the usual width for a two-row faceplate, and for a short row that already fits', () => {
+    expect(fixtureWidthPx(eight().map((p, i) => ({ ...p, rowKind: i < 4 ? ('top' as const) : ('bottom' as const) })))).toBe(92);
+    expect(fixtureWidthPx(eight('single').slice(0, 3))).toBe(92);
+  });
+
+  it('draws that width on the box', () => {
+    const f = fixture({ id: 'switch-2', label: 'switch-2', kind: 'chassis', model: 'TL-SG108E', xMm: 300, yMm: 300, ports: eight('single') });
+    const html = renderSurface(baseData({ placement: placement(surface({ id: 'desk', label: 'desk', form: 'desk', fixtures: [f] })) }));
+    expect(html).toContain(`width:${fixtureWidthPx(eight('single'))}px`);
   });
 });
