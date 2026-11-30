@@ -84,6 +84,15 @@ describe('ChassisNode (render-to-string)', () => {
     expect(near).not.toContain('drawing-chassis__port--bare');
   });
 
+  // A cable's coloured end is drawn under the device, so a spot over it stands for the cable (`cableEndSpot.ts`).
+  it('lays a spot over the end of a cabled port while the ports are not drawn, beside the port and never in it', () => {
+    const far = renderChassis();
+    expect(far.match(/data-cable-end="/g)?.length).toBe(1);
+    // After the port's own element has closed: a press on the spot is not a press on a port.
+    expect(far).toMatch(/<div data-port-id="sw-p1"[^>]*><div[^>]*><\/div><\/div><span class="drawing-chassis__cable-end" data-cable-end="k1" data-cable-end-port="sw-p1"/);
+    expect(renderChassis({ showPortGlyphs: true })).not.toContain('data-cable-end');
+  });
+
   it('keeps the device name in reach at every zoom', () => {
     for (const markup of [renderChassis(), renderChassis({ showPortGlyphs: true })]) {
       expect(markup).toContain('switch-1');

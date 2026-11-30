@@ -18,9 +18,9 @@ import { clickAnswer, nextEscape, openAbove, useDetailsOpen } from '../shell/cli
 import { useGhostRef } from '../shell/ghost';
 import { SHOW_DETAILS_EVENT } from '../shell/useRightTab';
 import type { ClosetView } from './contract';
-import { OWN_PRESS_EVENT } from './ownPress';
+import { OWN_PRESS_EVENT, type OwnPress, type PressedThing } from './ownPress';
 import { thingOf } from './PortPeek';
-import { quickCard, quickPortCard, type QuickCardFacts } from './quickCard';
+import { OPENS_HINT, quickCard, quickPortCard, type QuickCardFacts } from './quickCard';
 import { cardAnchor, placeCard, type Placed, type Row } from './quickCardPlace';
 import type { PeekTarget } from './thingPeek';
 
@@ -28,6 +28,8 @@ import type { PeekTarget } from './thingPeek';
 type CardTarget = PeekTarget | { kind: 'port'; id: string };
 
 const CANVAS_SELECTOR = '.shell__drawing';
+/** The Diagram look's drawing (`DiagramDrawing.tsx`). */
+const DIAGRAM_SELECTOR = '[data-look="diagram"]';
 /** A press that moves further than this is a drag or a pan, not a click. */
 const CLICK_SLOP_PX = 4;
 
@@ -44,7 +46,7 @@ function refind(target: CardTarget): HTMLElement | null {
   const id = CSS.escape(target.id);
   const selectors =
     target.kind === 'device'
-      ? [`[data-device-chassis="${id}"]`, `.react-flow__node[data-id="chassis:${id}"]`, `.react-flow__node[data-id="free:${id}"]`]
+      ? [`[data-device-chassis="${id}"]`, `.react-flow__node[data-id="chassis:${id}"]`, `.react-flow__node[data-id="free:${id}"]`, `.react-flow__node-diagramBox[data-id="${id}"]`]
       : target.kind === 'cable'
         ? [`[data-cable-id="${id}"]`]
         : target.kind === 'port'
@@ -110,7 +112,7 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
     const onDown = (e: PointerEvent) => {
       down = { x: e.clientX, y: e.clientY };
     };
-    const onClick = (e: MouseEvent) => {
+    const onClick = (e: MouseEvent, named?: PressedThing) => {
       const at = down;
       down = null;
       if (!(e.target instanceof Element)) return;
@@ -123,7 +125,10 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
       // A port has its own card; any other click on a device's plate is the device's.
       const portEl = e.target.closest<HTMLElement>('[data-port-id]');
       const portId = portEl?.dataset.portId;
-      const t = portEl != null && portId != null && portEl.closest(CANVAS_SELECTOR) != null ? { el: portEl, kind: 'port' as const, id: portId } : thingOf(e.target);
+      const landed = portEl != null && portId != null && portEl.closest(CANVAS_SELECTOR) != null ? { el: portEl, kind: 'port' as const, id: portId } : thingOf(e.target);
+      // Where cables cross, the press is for the one the pointer picked, which need not be the one it landed on.
+      const picked = named != null ? refind(named) : null;
+      const t = named == null ? landed : picked != null ? { el: picked, kind: named.kind, id: named.id } : null;
       if (t == null) return close();
       const r = t.el.getBoundingClientRect();
       const fx = r.width > 0 ? (e.clientX - r.left) / r.width : 0.5;
@@ -140,22 +145,29 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
       e.stopPropagation();
       close();
     };
+    // A double-click anywhere but on the card itself, where it selects a word to copy.
+    const onDouble = (e: MouseEvent) => {
+      if (e.target instanceof Node && cardRef.current?.contains(e.target)) return;
+      close();
+    };
     // A thing that stops its own click sends it on by name (`ownPress.ts`).
     const onOwnPress = (e: Event) => {
-      const click = (e as CustomEvent<MouseEvent>).detail;
-      if (click != null) onClick(click);
+      const press = (e as CustomEvent<OwnPress | null>).detail;
+      if (press?.click != null) onClick(press.click, press.thing);
     };
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('click', onClick);
     window.addEventListener(OWN_PRESS_EVENT, onOwnPress);
-    document.addEventListener('dblclick', close);
+    // Heard on the way down: a name keeps its double-click to itself (`NameEdit.tsx`), and the card still goes, so
+    // that the first Escape after it is the name box's.
+    document.addEventListener('dblclick', onDouble, true);
     document.addEventListener('contextmenu', close, true);
     window.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('click', onClick);
       window.removeEventListener(OWN_PRESS_EVENT, onOwnPress);
-      document.removeEventListener('dblclick', close);
+      document.removeEventListener('dblclick', onDouble, true);
       document.removeEventListener('contextmenu', close, true);
       window.removeEventListener('keydown', onKey, true);
     };
@@ -214,6 +226,8 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
     window.setTimeout(() => setCopied(null), 2000);
   };
   const hidden = placed == null || placed.hidden;
+  // In the Diagram look a double-click opens nothing, so the card does not say it does.
+  const opens = pinned.el.closest(DIAGRAM_SELECTOR) != null ? null : facts.opens;
   return createPortal(
     <>
       {!hidden && (
@@ -268,7 +282,7 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
           <button type="button" className="quick-card__details" onClick={showDetails}>
             Details
           </button>
-          {facts.opens && <span className="quick-card__hint">Double-click to open inside</span>}
+          {opens != null && <span className="quick-card__hint">{OPENS_HINT[opens]}</span>}
         </div>
       </div>
     </>,

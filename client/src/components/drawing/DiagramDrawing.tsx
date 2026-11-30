@@ -24,6 +24,7 @@ import { DIAGRAM_MAX_ZOOM, MIN_ZOOM, U_PX, zoomBandAt } from './geometry';
 import { DeviceIcon, ICON_H, ICON_W, iconForRole, type IconKind } from './deviceIcons';
 import type { DiagramStyle } from './diagramStyle';
 import { CableCheckBadge, CheckBadge } from '../checks/CheckBadge';
+import { ownPress } from './ownPress';
 import { StubTags } from './StubTags';
 import { cableCandidates, placeLabels, type LayerWords } from './layerLabels';
 import { CollabLayer } from '../collab/CollabLayer';
@@ -157,7 +158,8 @@ function DiagramLineEdge({ data }: EdgeProps<Edge<LineData, 'diagramLine'>>) {
       data-cable-id={cable.id}
       style={{ cursor: 'pointer', opacity }}
       onClick={(event) => {
-        event.stopPropagation();
+        // The line's own press, not the canvas's; its card still comes (`ownPress.ts`).
+        ownPress(event);
         onSelect(cable.id);
       }}
       onMouseEnter={() => onHover(cable.id)}

@@ -19,6 +19,7 @@ import '../../styles/canvas-aids.css';
 import type { Document } from '../../document/model';
 import { openAbove } from '../shell/clickAnswer';
 import { pointerAtRest } from '../shell/hints';
+import { cableEndOf } from './cableEndSpot';
 import type { ClosetView } from './contract';
 import { portPeek } from './portPeek';
 import { thingPeek, type PeekTarget } from './thingPeek';
@@ -60,6 +61,8 @@ const THINGS: readonly { kind: PeekTarget['kind']; selector: string; id: (el: HT
   { kind: 'device', selector: '[data-device-chassis]', id: (el) => el.dataset.deviceChassis },
   { kind: 'device', selector: '.react-flow__node-chassis', id: (el) => after(el.dataset.id, 'chassis:') },
   { kind: 'device', selector: '.react-flow__node-freeBox', id: (el) => after(el.dataset.id, 'free:') },
+  // A box in the Diagram look, whose id is its device's (`DiagramDrawing.tsx`).
+  { kind: 'device', selector: '.react-flow__node-diagramBox', id: (el) => el.dataset.id },
   { kind: 'cable', selector: '[data-cable-id]', id: (el) => el.dataset.cableId },
   { kind: 'shelf', selector: '.react-flow__node-shelf', id: (el) => after(el.dataset.id, 'shelf:') },
   { kind: 'rack', selector: '.react-flow__node-rack', id: (el) => after(el.dataset.id, 'rack:') },
@@ -71,11 +74,22 @@ function after(value: string | undefined, prefix: string): string | undefined {
 
 export type Target = { el: HTMLElement; kind: 'port' } | { el: HTMLElement; kind: PeekTarget['kind']; id: string };
 
-/** What the pointer is over, on the canvas: a port first, then the most specific thing. */
+/** What the pointer is over, on the canvas: a port first, then the most specific thing. Far out, a cable's
+ * coloured end on a device is the cable (`cableEndSpot.ts`). That is for pointing only: a press there is the
+ * device's, which is why `thingOf` does not know it. */
 export function targetOf(target: EventTarget | null): Target | null {
   const port = portOf(target);
   if (port != null) return { el: port, kind: 'port' };
+  const end = target instanceof Element ? cableEndOf(target as HTMLElement) : null;
+  if (end != null) return { el: end.el, kind: 'cable', id: end.id };
   return thingOf(target);
+}
+
+/** What a target stands for when its card comes. A coloured end stood for its cable when the pointer came to it;
+ * if the end has gone since (its band closed over it), the device under it answers, as wherever no end is drawn. */
+export function targetWhenShown(t: Target): Target | null {
+  if (t.kind !== 'cable' || t.el.dataset.cableEnd == null) return t;
+  return cableEndOf(t.el) != null ? t : thingOf(t.el);
 }
 
 /** The most specific thing (not a port) at or around `target`, on the canvas. */
@@ -164,6 +178,14 @@ export function PortPeek({ doc, view }: { doc: Document | null; view: ClosetView
       timer = setTimeout(() => {
         timer = null;
         if (!el.isConnected || busy()) return;
+        // The coloured end the pointer came to has gone while it waited there (its band closed): the device answers.
+        const now = targetWhenShown(t);
+        if (now !== t) {
+          if (on != null && on.el === el) on = now;
+          if (now != null) schedule(now, 0, at);
+          else hide();
+          return;
+        }
         if (t.kind === 'port') {
           const id = idOf(el);
           const card = id != null ? portPeek(latest.current.doc, latest.current.view, id) : null;
@@ -187,6 +209,8 @@ export function PortPeek({ doc, view }: { doc: Document | null; view: ClosetView
       if (t == null || e.buttons !== 0) return;
       // The quick card is already up for this thing (`QuickCard.tsx`): a peek would say the same again.
       if (t.el.hasAttribute('data-quick')) return;
+      // The same for a cable's coloured end, whose card is up on the cable itself.
+      if (t.kind === 'cable' && t.el.hasAttribute('data-cable-end') && document.querySelector(`${CANVAS_SELECTOR} [data-cable-id="${CSS.escape(t.id)}"][data-quick]`) != null) return;
       schedule(t, t.kind === 'rack' || t.kind === 'shelf' ? BIG_DELAY_MS : PEEK_DELAY_MS, { x: e.clientX, y: e.clientY });
     };
     const onOver = (e: PointerEvent) => {

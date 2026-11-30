@@ -4,7 +4,8 @@ import { EdgeLabelRenderer, useInternalNode, useReactFlow, type Edge, type EdgeP
 
 import { CableCheckBadge } from '../checks/CheckBadge';
 import type { PlacedLabel, PortPoint } from './cableEnds';
-import { cableShapes, hoverCablesAt, shapeOf } from './cableHover';
+import { cableGone, cableShapes, hoverCablesAt, shapeOf } from './cableHover';
+import { passToWallThing } from './cableYield';
 import { pointAlong, polylineLength, type Pt, type Tie, type TiedRoute, type Waypoint } from './cableRoute';
 import { cableShape, FadedTips, useCableSway } from './cableShape';
 import type { CableView } from './contract';
@@ -15,6 +16,7 @@ import { TONE_COLOUR, type PlanEdgeMark } from './plansMarks';
 import { StubTags } from './StubTags';
 import type { StubEnd } from './stubs';
 import { prefersReducedMotion } from './motion';
+import { ownPress } from './ownPress';
 import { needsHairlineOutline, SHEATH_VAR } from './sheath';
 import '../../styles/cable-motion.css';
 
@@ -158,6 +160,8 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
       shapes.delete(cableId);
     };
   }, [store, cableId, shape?.d, drawnWhole]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Once it is no longer drawn on its own it is not the cable pointed at (`cableHover.ts`).
+  useEffect(() => () => cableGone(store, cableId), [store, cableId]);
   useEffect(() => {
     if (!playing) return undefined;
     markCablePlayed(cableId);
@@ -167,6 +171,8 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
   if (!data || shape == null) return null;
   const lit = litByHover || data.troubleLit === true;
   const { cable, onSelect, onHoverChange, portPairLabel, endLabels, stub, onPanTo, dashed } = data;
+  // `data.ends` goes by the ends that are ports, in order (`Drawing.tsx`).
+  const endPortIds = cable.ends.flatMap((e) => ('portId' in e ? [e.portId] : []));
   // Checks' Show fades the whole edge already: do not dim it a second time.
   // The cable under the pointer never dims, even beside a selected one: it draws on top instead.
   const dimmed = data.checksFaded !== true && ((litCableId != null && !lit && !hovered) || offKey);
@@ -214,12 +220,18 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
 
   const hitClipId = `cable-hit-${cable.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
   function handleClick(event: ReactMouseEvent) {
-    event.stopPropagation();
+    // Over a port or a device on a wall the press is that thing's (`cableYield.ts`).
+    if (passToWallThing(event.nativeEvent)) return event.stopPropagation();
     // Where cables cross, the click selects the one the pointer picked (nearest, or Tabbed to).
     const picked = store.getState().hoveredCableId;
-    onSelect(picked != null && store.getState().hoverStack.includes(picked) ? picked : cable.id);
+    const id = picked != null && store.getState().hoverStack.includes(picked) ? picked : cable.id;
+    // The cable's own press, not the canvas's; its card still comes, for the cable picked (`ownPress.ts`).
+    ownPress(event, { kind: 'cable', id });
+    onSelect(id);
   }
   function handlePointer(event: ReactMouseEvent) {
+    // On a port or a device on a wall the pointer is that thing's, not the cable's over it (`cableYield.ts`).
+    if (store.getState().cablesYield) return;
     hoverCablesAt(store, rf.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
   }
 
@@ -233,7 +245,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
     >
       {/* Everything that draws the cable sits in one group the top layer can repeat
           (`CableOverlayEdge.tsx`), so the cable being pointed at draws over the others. */}
-      <g id={visualGroupId(cable.id)}>
+      <g id={visualGroupId(cable.id)} className="drawing-cable__drawn">
       {lit && !thick && (
         <path
           d={d}
@@ -266,7 +278,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
       ) : (
         <path d={d} fill="none" stroke={colour} strokeWidth={strokeWidth} strokeLinecap="round" strokeDasharray={dashArray} {...pull} />
       )}
-      {portsHidden && data.ends?.map((end, i) => (end != null ? <PortPip key={`pip-${i}`} end={end} colour={colour} /> : null))}
+      {portsHidden && data.ends?.map((end, i) => (end != null ? <PortPip key={`pip-${i}`} end={end} colour={colour} portId={endPortIds[i]} /> : null))}
       {style === 'tied' && data.ties?.map((t, i) => (
         <line key={i} x1={t.x1} y1={t.y1} x2={t.x2} y2={t.y2} className="drawing-cable__tie" />
       ))}
@@ -287,6 +299,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
         stroke="transparent"
         strokeWidth={12}
         pointerEvents="stroke"
+        className="drawing-cable__hit"
         clipPath={`url(#${hitClipId})`}
         onMouseEnter={handlePointer}
         onMouseMove={handlePointer}
@@ -361,9 +374,10 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
 
 /** Where a cable meets its device while the ports are too small to draw: the port's own box, in the
  * cable's colour, held at its 100% size on screen so you can still see which port it is. */
-function PortPip({ end, colour }: { end: PortPoint; colour: string }) {
+function PortPip({ end, colour, portId }: { end: PortPoint; colour: string; portId: string | undefined }) {
+  // It names its port, so the spot laid over it on the device knows the end is drawn (`cableEndSpot.ts`).
   return (
-    <g style={{ transform: `translate(${end.x + end.w / 2}px, ${end.y + end.h / 2}px) scale(var(--cable-k, 1))` }} className="drawing-cable__pip">
+    <g style={{ transform: `translate(${end.x + end.w / 2}px, ${end.y + end.h / 2}px) scale(var(--cable-k, 1))` }} className="drawing-cable__pip" data-pip-port={portId}>
       <rect x={-end.w / 2} y={-end.h / 2} width={end.w} height={end.h} fill={colour} stroke="var(--ink)" strokeWidth={0.6} />
     </g>
   );

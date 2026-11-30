@@ -1,8 +1,9 @@
-import { useMemo, type MouseEvent } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 
 import { PORT_GLYPHS } from '../ports';
 import { CheckBadge } from '../checks/CheckBadge';
+import { cableEndIsDrawn } from './cableEndSpot';
 import { ABSENT, UNNAMED_HOSTNAME, type ChassisView, type InletView, type PortView, type Sheath } from './contract';
 import type { Facing } from './elevation';
 import { cardFrames, faceplateLayoutFor, plateItems, portSays, portWhere, type PortBox } from './faceplate';
@@ -93,6 +94,36 @@ export type ChassisNodeType = Node<ChassisNodeData, 'chassis'>;
 
 /** The live drag's fixed end and every port still a valid target. */
 export type LiveDrag = { fromPortId: string; livePortIds: ReadonlySet<string> } | null;
+
+/** While the ports are not drawn, the unseen spot over a cable's coloured end (`cableEndSpot.ts`): pointing at it
+ * lights the cable, as pointing at the cable does, and the hover card is the cable's (`PortPeek.tsx`). It is no
+ * part of a port, so a press there is the device's. */
+function CableEndSpot({ cableId, portId, box }: { cableId: string; portId: string; box: PortBox }) {
+  const store = useLiveStore();
+  // Whether it lit the cable. It goes when the ports are drawn, and hears no leave then.
+  const lit = useRef(false);
+  const unlight = useCallback(() => {
+    if (!lit.current) return;
+    lit.current = false;
+    if (store.getState().hoveredCableId === cableId) store.setState({ hoveredCableId: null });
+  }, [store, cableId]);
+  useEffect(() => unlight, [unlight]);
+  return (
+    <span
+      className="drawing-chassis__cable-end"
+      data-cable-end={cableId}
+      data-cable-end-port={portId}
+      style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+      onPointerEnter={(event) => {
+        // A finger has no hover, and nothing is lit while something is dragged across it.
+        if (event.pointerType === 'touch' || event.buttons !== 0 || !cableEndIsDrawn(event.currentTarget, portId)) return;
+        lit.current = true;
+        store.setState({ hoveredCableId: cableId, hoverStack: [] });
+      }}
+      onPointerLeave={unlight}
+    />
+  );
+}
 
 /** One port on the plate, drawn where the unit has it. Zoomed out it is only
  * its handle, so a cable still has somewhere to end and no glyph is drawn; it
@@ -311,20 +342,23 @@ export function ChassisNode({ data }: NodeProps<ChassisNodeType>) {
                 const port = itemById.get(box.id)!;
                 const inlet = inletIds.get(port.id) ?? null;
                 return (
-                  <PlatePort
-                    key={port.id}
-                    box={box}
-                    port={port}
-                    inlet={inlet}
-                    glyphs={glyphs}
-                    scale={layout.scale}
-                    liveDrag={liveDrag}
-                    portSheath={portSheath}
-                    litCableId={litCableId}
-                    tip={glyphs ? portSays(port, portWhere(layout, port.id), inlet) : ''}
-                    onSelectPort={onSelectPort}
-                    faded={data.checksFaded === true}
-                  />
+                  <Fragment key={port.id}>
+                    <PlatePort
+                      box={box}
+                      port={port}
+                      inlet={inlet}
+                      glyphs={glyphs}
+                      scale={layout.scale}
+                      liveDrag={liveDrag}
+                      portSheath={portSheath}
+                      litCableId={litCableId}
+                      tip={glyphs ? portSays(port, portWhere(layout, port.id), inlet) : ''}
+                      onSelectPort={onSelectPort}
+                      faded={data.checksFaded === true}
+                    />
+                    {/* Beside the port, never in it: a press there is the device's. */}
+                    {!glyphs && port.cable != null && <CableEndSpot cableId={port.cable.cableId} portId={port.id} box={box} />}
+                  </Fragment>
                 );
               })}
             </div>

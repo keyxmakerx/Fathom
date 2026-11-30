@@ -708,9 +708,35 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   and the faceplate stop, and a drag from a free one drew a cable out of it. They keep their place, so every cable
   ends where it did (the cables' ends were read before and after and are the same). Drawn, a pressed port sends
   its press on to the quick card (`ownPress`), in a rack, on a wall and on a thing opened beside its shelf; it
-  once kept the press. Far out, pointing at a cable's coloured end on a plate shows the device's peek and no
-  longer the port's, as on a wall; pointing at the cable itself still shows the cable's, and in the Faded style
-  its whole run.
+  once kept the press. Far out, a cable's coloured end on a plate stands for its cable when pointed at (the entry
+  after next); a press there is the device's.
+- **On a wall a cable gives way to what it is drawn over** (`drawing/cableYield.ts`, `drawing/CablesYield.tsx`;
+  `drawing.css` `[data-cables-yield]`). A wall, a desk or a ceiling is one node under every cable, and a cable
+  ends on its own port, so a cable's wide unseen hit stroke took the pointer wherever it ran over a port, a device
+  or a board's name there: pointing lit the cable and showed its peek, a press selected it, and a double-click
+  opened its panel. While the pointer is on such a thing the cables now give way: the drawing is marked, the style
+  sheet takes the pointer off what a cable draws and off its hit stroke, and the hover, the press, the menu, the
+  double-click and the drag are the thing's, as in a rack, where a device is drawn over the cables. A cable's
+  tags, badges and tie grips stay in reach. Along the rest of its run a cable is pointed at and pressed as before,
+  and it lights as soon as the pointer leaves the thing. A press that no pointer movement came before (a finger, a
+  click straight after the camera moved) lands on the cable, which passes it on to the thing under it as the same
+  event at the same place (`passToWallThing`); the same for a double-click and a right-click. Not done: a band of
+  cables over a wall thing does not fan out again until the pointer moves. `cableYield.test.ts` holds the rule;
+  `drive-sample.mjs` drives a covered port of the desk's switch with the pointer, a right-click, a double-click
+  and a tap.
+- **Far out, a cable's coloured end stands for its cable** (`drawing/cableEndSpot.ts`; `ChassisNode.tsx`
+  `CableEndSpot`). Below the 125% band each cable ends on a rack device in a coloured square where its port is.
+  The square is part of the cable's drawing, which lies under the device, so pointing at one said only what the
+  device is. The device now lays an unseen spot over each of its cabled ports while they are not drawn, beside the
+  port and never in it. Pointing at a spot whose square is drawn lights the cable at once and, after the usual
+  pause, shows the cable's peek: where it goes. In the Faded style that is its whole run. A press, a double-click,
+  a right-click and a drag there are still the device's (`thingOf` does not know the spot; `targetOf` does), and a
+  finger, which has no hover, lights nothing. A spot with no square (the cable is hidden, runs in a band, is cut
+  to a stub, or is a power lead that goes to the rail) says what the device says. So does a spot whose square
+  goes from under the pointer: off an open band and onto one of its ends, the band closes, the cable is no longer
+  the one pointed at (`cableHover.ts` `cableGone`) and the peek is the device's (`PortPeek.tsx`
+  `targetWhenShown`). `cableEndSpot.test.ts`, `cableHover.test.ts` and `ChassisNode.render.test.ts` hold it;
+  `drive-sample.mjs` drives both kinds of spot and the way off an open band.
 - **A shelf and the things on it answer like a device in a rack** (`drawing/ShelfPlate.tsx`; `Drawing.tsx`
   `onSelectOccupant`). A press on a shelf gets the shelf's card: where it is and what is on it. A press on a
   device on it gets the device's. Such a press selects and leaves the camera where it is. It once glided to the
@@ -767,9 +793,16 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   click on a device (or one of its ports), rack, shelf, cable or free box also puts a small card beside
   it on a dotted line: what it is, its name, the management address with Copy, model, place and ports,
   and Details, which shows the panel even when it was folded. A racked device, a rack, a shelf, a device on a
-  shelf or a wall, and a port once it is drawn get the card. A cable gets none, since its line keeps its press
-  to itself and the card never hears it; nor does a passive thing on a shelf or a wall. It follows the camera and goes on Esc, a
-  click on empty canvas, a double-click or a drag. A pause over a thing shows a peek card. The pause has to
+  shelf or a wall, a port once it is drawn and a cable get the card. A cable's line keeps its press to itself,
+  so it sends the press on by name (`ownPress`), with the cable the pointer picked where two cross; a cable once
+  got no card. In the Diagram look a box gets its device's card and a line its cable's (`PortPeek.tsx` `THINGS`);
+  a box's card leaves out the double-click line, since a box has no inside there. A shelf's card ends
+  "Double-click to open the shelf", as a device's ends "Double-click to open inside" (`quickCard.ts`
+  `OPENS_HINT`). A passive thing on a shelf or a wall gets none. The card follows the camera and goes on Esc, a
+  click on empty canvas, a double-click anywhere but on the card, or a drag. A double-click on a word in the card
+  selects the word. One on a device's name puts the card away as the name box opens, so the first Esc after it
+  closes the box: the name keeps its double-click to itself, so the card hears it on the way down. `drive-sample.mjs`
+  drives the cable's card, the crossing, the Diagram look, the shelf's line and the name box. A pause over a thing shows a peek card. The pause has to
   be the person's: after a press, a key or the wheel nothing shows until the pointer has moved, so what a
   gliding camera brings under a resting pointer puts up no card (r149).
 - **Shelves** (r56, `scripts/drive-shelf-room.mjs`). A shelf draws as a tray: hairline sides, an ink lip
