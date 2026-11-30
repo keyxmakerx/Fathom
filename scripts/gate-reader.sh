@@ -32,8 +32,10 @@ echo "== cargo-deny (finds helpers/reader/deny.toml beside the manifest)"
 cargo-deny --manifest-path $H/Cargo.toml --locked check
 
 echo "== cargo-audit"
-# The same one as deny.toml's [advisories] ignore, whose reason is written there.
-cargo-audit audit --file $LOCK --ignore RUSTSEC-2023-0071
+# The same two as deny.toml's [advisories] ignore, whose reasons are written there.
+cargo-audit audit --file $LOCK \
+    --ignore RUSTSEC-2023-0071 \
+    --ignore RUSTSEC-2026-0620
 
 echo "== cooldown"
 COOLDOWN_LOCK=$LOCK COOLDOWN_EXCEPTIONS=$H/deps/decisions/00-COOLDOWN-EXCEPTIONS.md \
