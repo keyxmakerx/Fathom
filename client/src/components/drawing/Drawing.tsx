@@ -1325,6 +1325,7 @@ function DrawingInner({
       cameraStop,
       elevationFor,
       canDraw,
+      racksStay: tool === 'pan',
       portSheath,
       dragOverride,
       selectedChassisId: selectedChassis?.id ?? null,
@@ -2322,6 +2323,7 @@ function DrawingInner({
       ref={containerRef}
       data-camera-stop={cameraStop}
       data-zoom-band={zoomBand}
+      data-canvas-tool={tool}
       data-node-drag={nodeDragging ? '' : undefined}
       onDrop={handleDrop}
       onDragOver={handleDragOver}
