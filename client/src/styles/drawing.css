@@ -1055,11 +1055,12 @@
   opacity: 0.4;
 }
 
-/* Where cables cross under the pointer: how many, which one is lit, and the key that moves on. */
+/* Where cables cross under the pointer: how many, which one is lit, and the key that moves on. Above the zoom
+   pill, as the empty design's note is (`.drawing-empty-hint`): the pill lay over its middle (sign-off r167). */
 .drawing-cable-crossing {
   position: absolute;
   left: 50%;
-  bottom: var(--s2);
+  bottom: calc(var(--s3) + var(--control-h, 28px) + var(--s4));
   z-index: 6;
   transform: translateX(-50%);
   padding: 2px var(--s2);
