@@ -11,6 +11,7 @@ import { generateKeyPair } from './crypto/keys';
 import { readPlain, SCHEMA_VERSION, writePlain } from './document/plain';
 import { viewOf } from './document/view';
 import { newUlid } from './document/ulid';
+import { notesOf } from './document/notes';
 import { Engine } from './engine/engine';
 import { Mirror } from './engine/mirror';
 import { setSession } from './state/sessionState';
@@ -145,6 +146,9 @@ declare global {
     /** The Verify scene's node ids, by name (r1, r2, a, b, c, shelf, store, optic), and the counts this mocked backend holds. */
     __verifyIds__?: Record<string, string>;
     __counts__?: Array<Record<string, unknown>>;
+    /** The note texts on a device, rack or stock item as the last save holds them, and how many undo steps that save holds. */
+    __savedNotes__?: (name: string) => string[];
+    __savedBatches__?: () => number;
     /** A drive sets this to make every count request fail the way a phone with no signal does. */
     __noSignal__?: boolean;
     /** A drive sets this to make every save answer 503, to prove what the client does then. */
@@ -282,6 +286,17 @@ async function main() {
     const saved = viewOf(readPlain(designs.get(DESIGN_ID)!.bytes), catalogue);
     return saved.racks.flatMap((r) => r.chassis).find((c) => c.hostname === hostname)?.positionU ?? null;
   };
+
+  // The notes on a device (by hostname), a rack (by label) or a stock item (by name), as the last save holds them.
+  window.__savedNotes__ = (name) => {
+    const saved = readPlain(designs.get(DESIGN_ID)!.bytes);
+    const v = viewOf(saved, catalogue);
+    const deviceId = saved.nodes.find((n) => n.id.startsWith('device:') && n.fields['Device.hostname']?.value === name)?.id;
+    const rackId = v.racks.find((r) => r.label === name)?.id;
+    const owner = deviceId ?? rackId;
+    return owner ? notesOf(saved, owner).map((n) => n.text) : [];
+  };
+  window.__savedBatches__ = () => readPlain(designs.get(DESIGN_ID)!.bytes).batches.length;
 
   const fieldDefs: Array<Record<string, unknown> & { id: string; version: number; archived: boolean }> =
     scene === 'inventory' ? [{ id: COST_CENTRE.id, kind: 'device', name: 'Cost centre', type: 'text', choices: [], version: 1, createdBy: ME, archived: false }] : [];

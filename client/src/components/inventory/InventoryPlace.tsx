@@ -53,13 +53,15 @@ import { fieldState, joinUnits, quoteValue, setField, units } from './query';
 import { useListState } from './useListState';
 import { linkTarget } from './links';
 import { listKey, loadMemory, saveMemory, type ListMemory } from './listView';
-import { placeLabel, type ListState } from './listState';
+import { parseHash, placeLabel, type ListState } from './listState';
 import { FindBox } from './FindBox';
 import { buildSearchIndex, type Hit } from './search';
 import { WhereBar } from './WhereBar';
+import { CountPage, CountsList } from '../verify/CountsPage';
 import type { VerifyApi } from '../verify/useVerify';
 import type { CountScope } from '../verify/classify';
 import { verifyScopeFromWhere } from '../verify/scope';
+import { scanHash } from '../phone/scan';
 import { buildPlaceIndex, hasWhere, inWhere, NO_WHERE, whereOptions } from './placeIndex';
 import { FilterLine } from './FilterLine';
 import { ListHead } from './ListHead';
@@ -425,6 +427,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     addresses: kind === 'addresses' ? baseRows.length : (background?.addresses ?? null),
     issues: doc ? listIssues(doc).length : 0,
     tags: doc ? listTags(doc, { includeEmpty: true }).length : 0,
+    counts: verify ? verify.store.list.filter((c) => c.state === 'finished').length : 0,
     models: modelCount,
     firmware: firmwareCount,
     passwords: vaultCount,
@@ -536,7 +539,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
 
   useEffect(() => {
     if (!onPrintableChange) return undefined;
-    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
+    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'counts' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
       onPrintableChange(null);
       return undefined;
     }
@@ -758,6 +761,13 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     setVerifyMsg(null);
     void verify.begin(scope).then((refused) => setVerifyMsg(refused));
   };
+  const openCount = (id: string) => push({ kind: 'counts', q: '', sorts: [], view: '', open: id, tab: '' });
+  const openCountedItem = (nodeId: string) => {
+    const hash = doc ? scanHash(doc, nodeId) : null;
+    const st = hash ? parseHash(hash) : null;
+    if (st) push({ kind: st.kind, q: '', sorts: [], view: '', open: st.open, tab: '' });
+    else setVerifyMsg('That thing has no page of its own to open.');
+  };
 
   const afterIpamWrite = (next: typeof doc, openNext?: string) => {
     if (!next) return;
@@ -951,7 +961,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     applyDocChange(restoreTo(doc, first, 'Reset the sample', { actor: accountId, now: Date.now() }));
   };
   // Back is the tool row's, first in it, only while there is a page to go back from.
-  const framed = Boolean(adding || (openKey && (ipamPage || page || (kind === 'addresses' && openRow))));
+  const framed = Boolean(adding || (openKey && (ipamPage || page || (kind === 'addresses' && openRow) || kind === 'counts')));
   const backWord = adding || backLabel === undefined || backLabel === '' ? kindLabel : backLabel;
   // ADR-0091 as built: Checks is a tab on the edge here too, first, as on the canvas.
   const checksTab: SideTab = {
@@ -1026,7 +1036,27 @@ export function InventoryPlace(props: InventoryPlaceProps) {
           />
           )}
 
-          {kind === 'networks' ? (
+          {kind === 'counts' ? (
+            <div className="inventory-place__main">
+              {!verify || !session.designId ? (
+                <p className="inventory-place__muted">Counts are kept with a saved design.</p>
+              ) : openKey ? (
+                <CountPage
+                  api={verify}
+                  doc={doc}
+                  getDoc={() => liveDoc.current}
+                  ctx={{ origin: window.location.origin, designId: session.designId }}
+                  countId={openKey}
+                  actor={ctx.actor ?? undefined}
+                  apply={(next) => session.applyAndConfirm(next)}
+                  onOpenItem={openCountedItem}
+                  onBack={stepBack}
+                />
+              ) : (
+                <CountsList api={verify} doc={doc} onOpen={openCount} />
+              )}
+            </div>
+          ) : kind === 'networks' ? (
             <div className="inventory-place__main inventory-place__main--flush">
               <NetworksPanel doc={doc} derived={networksDerived} view={view} applyDocChange={applyDocChange} canDraw={canDraw} />
             </div>

@@ -1323,6 +1323,10 @@ export function DesignPlace(props: DesignPlaceProps) {
           count={verify.active}
           canDraw={session.canDraw}
           onClose={verify.close}
+          onReview={(id) => {
+            verify.close();
+            goToInventory(formatHash({ ...EMPTY_STATE, kind: 'counts', open: id }));
+          }}
         />
       ) : null}
       {verify.offer && !verify.active && !scanning && session.doc ? <VerifyOffer api={verify} doc={session.doc} ctx={verifyCtx} /> : null}

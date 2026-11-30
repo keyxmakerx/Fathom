@@ -25,7 +25,7 @@ import { formatLastChange, groupDeviceRows, whereText, type DeviceRow } from './
 import type { Place, PlaceIndex } from './placeIndex';
 import type { FacetSpec } from './rowQuery';
 
-export type Kind = 'devices' | 'ports' | 'parts' | 'racks' | 'cables' | 'networks' | 'prefixes' | 'vlans' | 'addresses' | 'models' | 'firmware' | 'passwords' | 'issues' | 'tags' | 'everywhere';
+export type Kind = 'devices' | 'ports' | 'parts' | 'racks' | 'cables' | 'networks' | 'prefixes' | 'vlans' | 'addresses' | 'models' | 'firmware' | 'passwords' | 'issues' | 'tags' | 'counts' | 'everywhere';
 /** The side list's kinds in quiet groups. Docs and Maintenance are not built, so not listed. Issues has its own body. */
 export const KIND_GROUPS: ReadonlyArray<ReadonlyArray<{ key: Kind; label: string }>> = [
   [
@@ -48,6 +48,8 @@ export const KIND_GROUPS: ReadonlyArray<ReadonlyArray<{ key: Kind; label: string
     { key: 'firmware', label: 'Firmware' },
     { key: 'passwords', label: 'Passwords' },
     { key: 'issues', label: 'Issues' },
+    // ADR-0094: counts from Verify, waiting for someone with Draw to review. Its own body.
+    { key: 'counts', label: 'Counts' },
   ],
   // ADR-0079: every design this person may open, from the server's estate index.
   [{ key: 'everywhere', label: 'Every site' }],
@@ -250,6 +252,7 @@ const CORE_COLUMNS: Record<Kind, readonly Column[]> = {
   tags: [],
   firmware: [],
   passwords: [],
+  counts: [],
   everywhere: [],
   models: [
     core('model', 'Model', 170),

@@ -369,7 +369,71 @@ try {
     await vp.getByRole('button', { name: 'Done' }).click();
     check('verify: Done leaves the sheet; the design is untouched', (await vp.locator('.phone-scan').count()) === 0 && (await vp.evaluate(() => window.__saveCount__)) === 0);
 
+    // At a desk: review and accept.
+    await vp.setViewportSize({ width: 1440, height: 900 });
+    await vp.waitForTimeout(400);
+    check('desk: the side list has Counts with 1 waiting', /Counts\s*1/.test((await vp.locator('.inventory-place__rail').innerText()).replace(/\n/g, '')));
+    await vp.locator('.inventory-place__rail button', { hasText: /^Counts/ }).click();
+    await vp.waitForSelector('[data-testid=count-row]', { timeout: 10_000 });
+    check('desk: Counts lists the count waiting for review', /Counts waiting for review \(1\)/i.test(await vp.locator('.verify-list').innerText()));
+    await vp.locator('[data-testid=count-row] button', { hasText: /Count of rack R1/ }).click();
+    await vp.waitForSelector('[data-testid=count-page]', { timeout: 10_000 });
+    const pageText = await vp.locator('[data-testid=count-page]').innerText();
+    check('desk: the count says who and what', /Count of rack R1/i.test(pageText) && /Counted by You/.test(pageText), pageText.slice(0, 160));
+    check('desk: rows by bucket: Found, Somewhere else, Not in Fathom, Not seen', ['Found (1)', 'Somewhere else (1)', 'Not in Fathom (1)', 'Not seen (2)'].every((h) => pageText.toLowerCase().includes(h.toLowerCase())), pageText.slice(0, 400));
+    check('desk: Somewhere else says where the records put it, and the stranger stays listed', /The records put it at .* R2 .* U30/.test(pageText) && pageText.includes('MYSTERY-9'));
+    await vp.screenshot({ path: SHOTS + 'verify-05-desk-count.png' });
+    await vp.emulateMedia({ colorScheme: 'dark' });
+    await vp.screenshot({ path: SHOTS + 'verify-05-desk-count-dark.png' });
+    await vp.emulateMedia({ colorScheme: 'light' });
+
+    const batchesBefore = await vp.evaluate(() => window.__savedBatches__());
+    await vp.getByLabel('Note that fw-c was seen in R1').check();
+    await vp.getByLabel('Mark sw-b missing').check();
+    await vp.getByLabel('Mark Shelf 1 missing').check();
+    check('desk: Accept ticked counts the ticks', (await vp.getByRole('button', { name: /Accept ticked \(3\)/ }).count()) === 1);
+    await vp.getByRole('button', { name: /Accept ticked/ }).click();
+    await vp.waitForSelector('[data-testid=count-done]', { timeout: 15_000 });
+    const after = await vp.evaluate(() => ({
+      batches: window.__savedBatches__(),
+      c: window.__savedNotes__('fw-c'),
+      b: window.__savedNotes__('sw-b'),
+      shelf: window.__savedNotes__('R1'),
+      state: window.__counts__[0].state,
+      saves: window.__saveCount__,
+    }));
+    check('desk: accepting saved ONE undo step', after.batches === batchesBefore + 1 && after.saves === 1, JSON.stringify(after));
+    check('desk: the misplaced box carries "Seen in R1 on <date> by <name>"', after.c.length === 1 && /^Seen in R1 on \d{4}-\d\d-\d\d by Drive User$/.test(after.c[0]), JSON.stringify(after.c));
+    check('desk: the missing box carries a "Not seen" note', after.b.length === 1 && /^Not seen in the count of R1 on \d{4}-\d\d-\d\d, counted by Drive User$/.test(after.b[0]), JSON.stringify(after.b));
+    check('desk: the missing shelf is noted on its rack, naming it', after.shelf.length === 1 && /^Shelf 1: Not seen in the count of R1/.test(after.shelf[0]), JSON.stringify(after.shelf));
+    check('desk: the server then marks the count accepted', after.state === 'accepted');
+    check('desk: the page says it was accepted, and no decisions are left', /Accepted/i.test(await vp.locator('[data-testid=count-done]').innerText()) && (await vp.getByRole('button', { name: /Accept all/ }).count()) === 0);
+    await vp.screenshot({ path: SHOTS + 'verify-06-desk-accepted.png' });
+
+    // One Undo takes every note back.
+    await vp.locator('[data-testid=bar-undo]').click();
+    await vp.waitForFunction(() => window.__savedBatches__() >= 0, null, { timeout: 5_000 });
+    await vp.waitForTimeout(1500);
+    const undone = await vp.evaluate(() => ({ c: window.__savedNotes__('fw-c'), b: window.__savedNotes__('sw-b'), r: window.__savedNotes__('R1') }));
+    check('desk: one Undo takes all three notes back', undone.c.length === 0 && undone.b.length === 0 && undone.r.length === 0, JSON.stringify(undone));
     await vctx.close();
+
+    // A reader sees their own count read-only.
+    const rctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const rp = await rctx.newPage();
+    rp.on('pageerror', (e) => pageErrors.push(e.message));
+    await rp.goto(`${BASE}/drive.html?scene=verify&capability=read`);
+    await rp.waitForSelector('.drawing', { timeout: 240_000 });
+    await rp.locator('.shell-bar__tab', { hasText: /^Inventory$/i }).first().click();
+    await rp.waitForSelector('.inv-table__row', { timeout: 60_000 });
+    await rp.evaluate(() => {
+      const ids = window.__verifyIds__;
+      window.__counts__.push({ id: '01JCOUNT0000000000000000R1', scope: ids.r1, scopeKind: 'rack', note: '', startedBy: window.__driveActors__.me, createdAt: Date.now(), state: 'finished', finishedAt: Date.now(), decidedBy: null, decidedAt: null, version: 2, scans: [{ id: '01JSCAN00000000000000000R1', countId: '01JCOUNT0000000000000000R1', bucket: 'found', node: ids.a, read: 'x', scannedBy: window.__driveActors__.me, scannedByName: 'Drive User', createdAt: Date.now() }] });
+      window.location.hash = 'inventory?k=counts&o=01JCOUNT0000000000000000R1';
+    });
+    await rp.waitForSelector('[data-testid=count-page]', { timeout: 10_000 });
+    check('reader: their own count is read-only: no tick boxes, no Accept, no Dismiss', (await rp.locator('[data-testid=count-page] input[type=checkbox]').count()) === 0 && (await rp.getByRole('button', { name: /Accept|Dismiss/ }).count()) === 0 && /Someone who can draw will review this/.test(await rp.locator('[data-testid=count-page]').innerText()));
+    await rctx.close();
   }
 
   // ---- A computer is unchanged ----
