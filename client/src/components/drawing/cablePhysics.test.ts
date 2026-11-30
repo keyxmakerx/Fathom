@@ -114,7 +114,7 @@ describe('the canvas draws physics cables hanging', () => {
     expect(lowest(points) - 6).toBeGreaterThan(800 * 0.1);
   });
 
-  it('power hangs with the same slack as data: no cable keeps a lane apart (r164)', () => {
+  it('power hangs with the same slack as data: no cable keeps a lane apart (r166)', () => {
     expect(shape(port(0, 0, 1), port(800, 0, 1), 'power').d).toBe(shape(port(0, 0, 1), port(800, 0, 1)).d);
   });
 

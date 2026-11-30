@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { cableShape } from './cableShape';
 import type { PortPoint } from './cableEnds';
 
-// r164: in Physics a cable hangs by gravity from its port, whichever faceplate row the port is in, and
+// r166: in Physics a cable hangs by gravity from its port, whichever faceplate row the port is in, and
 // nothing else bends it: no hook up and over, no lane apart from another cable.
 const port = (x: number, y: number, row?: number): PortPoint => ({ x, y, w: 8, h: 8, ...(row != null ? { row } : {}) });
 const physics = (ends: [PortPoint, PortPoint], kind: 'copper' | 'power' = 'copper', id = 'c1') =>

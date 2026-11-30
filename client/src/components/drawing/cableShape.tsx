@@ -80,7 +80,7 @@ export function cableShape({ style, id, kind, ends, source, target, tied, waypoi
   const leads = hasEnds ? leadsFor(ends[0], ends[1], source, target) : null;
   if (style === 'physics') {
     // A real cable hangs between its ports under gravity (`cablePhysics.ts`), and nothing else shapes it
-    // (sign-off r164, 30 November 2026: "it doesn't need to dodge other cables"). It leaves the side of its
+    // (sign-off r166, 30 November 2026: "it doesn't need to dodge other cables"). It leaves the side of its
     // port that faces the way it goes, whichever row the port is in: a top-row port's cable to a device below
     // drops from the port's bottom edge across the row beneath, as a real one does, never hooking up and over.
     // Every kind carries the same slack, so no cable keeps a lane apart from another.
