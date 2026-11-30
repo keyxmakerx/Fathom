@@ -7,7 +7,7 @@ is a new migration sealed under the organisation content key, screenshots in lig
 for sign-off, and **draft PRs only; the owner merges**. Each task has its own issue under the
 tracking issue.
 
-Build after the alpha is tagged (#382), and after the owner confirms ADR-0094 on the Sign-offs page.
+ADR-0094 is accepted (sign-off `r29-verify`, 2026-11-30). **The owner asked for Verify before the alpha** (#382): VER-1 to VER-4 come first. Receive (VER-5, VER-6) follows.
 
 ## Why this order
 
@@ -97,9 +97,9 @@ code written here: size, what it reads (Code 128, Code 39, Data Matrix, EAN-13, 
 it is maintained, its advisories, and the dependency gates' rules. Every claim looked up with source
 and date (CLAUDE.md rule 1). Output: a proposed decision record. No code.
 
-## Open questions, with the default to build
+## Questions the owner answered (all as recommended, r29-verify)
 
-| # | Question | Default | Other option |
+| # | Question | Answer | Turned down |
 |---|---|---|---|
 | V1 | May a person with Draw accept their own count? | **Yes**: they could make the same edits by hand. | Always a second person. |
 | V2 | Where do counts live? | **A sealed server store**, like cable corrections. | In the design, as nodes. |

@@ -1,10 +1,10 @@
 # ADR-0094: Verify and Receive: counting what is there, and holding what is not sorted yet
 
-**Status:** proposed 2026-11-30. The owner asked for both on the work account: "scan boxes on my phone
+**Status:** accepted 2026-11-30. The owner asked for both on the work account: "scan boxes on my phone
 and go back later to inventory them", and a **Verify** in Inventory, "where I can start scanning stuff
-to see what we have against what is in Inventory". The defaults below are what to build; the owner
-confirms or changes them on the Sign-offs page. Nothing here is built. The tasks are in
-`docs/plans/VERIFY.md`.
+to see what we have against what is in Inventory". On the Sign-offs page they approved cards
+`r29-verify`, `r29-unsorted` and `r29-door` with every recommended pick, except one: **Verify is
+built before the alpha**, not after. The tasks are in `docs/plans/VERIFY.md`.
 
 ## What exists today
 
