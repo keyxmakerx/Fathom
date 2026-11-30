@@ -114,8 +114,8 @@ describe('the canvas draws physics cables hanging', () => {
     expect(lowest(points) - 6).toBeGreaterThan(800 * 0.1);
   });
 
-  it('power carries more slack than data, so the two never draw as one line', () => {
-    expect(shape(port(0, 0, 1), port(800, 0, 1), 'power').d).not.toBe(shape(port(0, 0, 1), port(800, 0, 1)).d);
+  it('power hangs with the same slack as data: no cable keeps a lane apart (r163)', () => {
+    expect(shape(port(0, 0, 1), port(800, 0, 1), 'power').d).toBe(shape(port(0, 0, 1), port(800, 0, 1)).d);
   });
 
   it('uses the slack a real patch cable has', () => {
