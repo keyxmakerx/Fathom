@@ -37,6 +37,7 @@ const count = (over: Partial<CountView> = {}): CountView => ({
 const store = (list: CountView[]): CountsStore => ({
   list,
   loaded: true,
+  verified: null,
   refresh: async () => {},
   start: async () => ({ refused: 'no' }),
   get: async () => ({ refused: 'no' }),

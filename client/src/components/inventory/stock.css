@@ -114,6 +114,15 @@
   cursor: pointer;
 }
 
+.stock__row-head--verified {
+  grid-template-columns: minmax(160px, 2fr) 1fr 1fr 1fr minmax(140px, 1.5fr) minmax(130px, 1fr);
+}
+
+.stock__verified {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
 .stock__row-head:hover {
   background: var(--control-bg-hover);
 }

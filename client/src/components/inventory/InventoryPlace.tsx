@@ -61,6 +61,7 @@ import { CountPage, CountsList } from '../verify/CountsPage';
 import type { VerifyApi } from '../verify/useVerify';
 import type { CountScope } from '../verify/classify';
 import { verifyScopeFromWhere } from '../verify/scope';
+import { withVerified } from './lastVerified';
 import { scanHash } from '../phone/scan';
 import { buildPlaceIndex, hasWhere, inWhere, NO_WHERE, whereOptions } from './placeIndex';
 import { FilterLine } from './FilterLine';
@@ -342,12 +343,17 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const where = ls.where;
   const whereOn = hasWhere(where);
   const whereOpts = useMemo(() => whereOptions(placeIdx.racks.values(), where), [placeIdx, where]);
+  // Last verified (ADR-0094 decision 7) is laid over the lists, not the search index: Find reads `rowsByKind`.
+  const verifiedAt = verify?.store.verified ?? null;
   const scoped = useMemo(() => {
-    if (!whereOn) return rowsByKind;
-    const out: Record<string, InvRow[]> = {};
-    for (const k of Object.keys(rowsByKind)) out[k] = rowsByKind[k]!.filter((r) => inWhere(r.places, where));
-    return out;
-  }, [rowsByKind, where, whereOn]);
+    let rowsHere = rowsByKind;
+    if (whereOn) {
+      const out: Record<string, InvRow[]> = {};
+      for (const k of Object.keys(rowsByKind)) out[k] = rowsByKind[k]!.filter((r) => inWhere(r.places, where));
+      rowsHere = out;
+    }
+    return withVerified(rowsHere, verifiedAt);
+  }, [rowsByKind, where, whereOn, verifiedAt]);
 
   const termix = useTermix();
   const presence = useTermixPresence(termix.url, kind === 'devices');
@@ -451,7 +457,11 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     push({ kind: h.kind, q: '', sorts: [], view: '', open: h.row.key, tab: '', find: '' });
   };
 
-  const columnsAll = useMemo(() => allColumns(kind, fieldDefs).filter((c) => c.key !== 'termix' || termix.url !== null), [kind, fieldDefs, termix.url]);
+  const verifyOn = verify !== undefined;
+  const columnsAll = useMemo(
+    () => allColumns(kind, fieldDefs).filter((c) => (c.key !== 'termix' || termix.url !== null) && (c.key !== 'verified' || verifyOn)),
+    [kind, fieldDefs, termix.url, verifyOn],
+  );
   const columns = useMemo<Column[]>(() => {
     const keys = prefs ?? loadColumnPrefs(kind) ?? defaultColumnKeys(kind, lens);
     const byKey = new Map(columnsAll.map((c) => [c.key, c]));
@@ -1095,7 +1105,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                       {verifyMsg}
                     </p>
                   ) : null}
-                  <StoreBinPage doc={doc} storeId={openKey} canDraw={canDraw} onChange={applyDocChange} onBack={stepBack} fieldDefs={fieldDefs} />
+                  <StoreBinPage doc={doc} storeId={openKey} canDraw={canDraw} onChange={applyDocChange} onBack={stepBack} fieldDefs={fieldDefs} verified={verifiedAt} />
                 </>
               ) : (
                 <p className="inventory-place__muted">That store is no longer in this design.</p>
@@ -1104,7 +1114,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
           ) : kind === 'parts' && onHand && doc && !openKey ? (
             <div className="inventory-place__main">
               <PartsSwitch onHand={onHand} onChange={setOnHand} />
-              <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} onOpenStore={(id) => push({ open: id, tab: '' })} />
+              <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} />
             </div>
           ) : kind === 'everywhere' ? (
             <div className="inventory-place__main">

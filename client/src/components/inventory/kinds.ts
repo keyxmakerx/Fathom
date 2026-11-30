@@ -208,6 +208,8 @@ const CORE_COLUMNS: Record<Kind, readonly Column[]> = {
     core('inlets', 'Inlets', 150),
     core('cables', 'Cables', 130),
     core('lastChange', 'Last change', 110),
+    // ADR-0094 decision 7: from accepted counts, on the server; filled in by `withVerified`, never written to the design.
+    core('verified', 'Last verified', 170, { type: 'date' }),
   ],
   racks: [
     core('name', 'Name', 150, { editable: true }),
@@ -217,6 +219,7 @@ const CORE_COLUMNS: Record<Kind, readonly Column[]> = {
     core('used', 'Used', 100),
     core('devices', 'Devices', 80),
     core('free', 'Free', 80),
+    core('verified', 'Last verified', 170, { type: 'date' }),
   ],
   cables: [
     core('name', 'Label', 140, { editable: true }),

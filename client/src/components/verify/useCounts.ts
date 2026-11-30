@@ -10,6 +10,7 @@ import {
   decideCount,
   fetchCount,
   fetchCounts,
+  fetchVerified,
   finishCount,
   startCount,
   type CountView,
@@ -17,6 +18,7 @@ import {
   type ScanView,
   type ScopeKind,
 } from '../../api/counts';
+import { verifiedMap, type VerifiedMap } from '../inventory/lastVerified';
 
 export type Refused = { refused: string; conflict?: boolean };
 
@@ -24,6 +26,12 @@ export interface CountsStore {
   list: readonly CountView[];
   /** True once the list has come back at least once. */
   loaded: boolean;
+  /**
+   * When an accepted count last found each node, and by whom (ADR-0094 decision 7), or null until it has
+   * come back (or if this person may not read it), so "never" is never claimed from a list that did not load.
+   * Read once for the design and again after a count is accepted.
+   */
+  verified: VerifiedMap | null;
   refresh(): Promise<void>;
   start(scope: { scopeKind: ScopeKind; scope: string }): Promise<Refused | CountView>;
   get(id: string): Promise<Refused | CountView>;
@@ -47,6 +55,21 @@ export const isRefused = (x: unknown): x is Refused => typeof x === 'object' && 
 export function useCounts(organisationId: string, designId: string | undefined): CountsStore {
   const [list, setList] = useState<readonly CountView[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [verified, setVerified] = useState<VerifiedMap | null>(null);
+
+  const refreshVerified = useCallback(async () => {
+    if (!designId) return;
+    try {
+      setVerified(verifiedMap(await fetchVerified(organisationId, designId)));
+    } catch {
+      // Keep what was read; the column shows nothing rather than "never" until it has been read once.
+    }
+  }, [organisationId, designId]);
+
+  useEffect(() => {
+    setVerified(null);
+    void refreshVerified();
+  }, [refreshVerified]);
 
   const refresh = useCallback(async () => {
     if (!designId) return;
@@ -71,6 +94,7 @@ export function useCounts(organisationId: string, designId: string | undefined):
     () => ({
       list,
       loaded,
+      verified,
       refresh,
       async start(scope) {
         if (!designId) return { refused: 'No design is open.' };
@@ -114,6 +138,8 @@ export function useCounts(organisationId: string, designId: string | undefined):
         try {
           const done = await decideCount(organisationId, designId, count, verb);
           put(done);
+          // An accepted count is what Last verified is made of.
+          if (verb === 'accept') void refreshVerified();
           return done;
         } catch (e) {
           void refresh();
@@ -121,6 +147,6 @@ export function useCounts(organisationId: string, designId: string | undefined):
         }
       },
     }),
-    [list, loaded, refresh, organisationId, designId, put],
+    [list, loaded, verified, refresh, refreshVerified, organisationId, designId, put],
   );
 }

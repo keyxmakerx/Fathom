@@ -218,7 +218,11 @@ export function Help(props: { schema: QuerySchema; rows: readonly InvRow[]; valu
             {schema.fields.map((f) => {
               const dv = valuesOf(f.key);
               const real = dv.keys.filter((k) => k !== BLANK);
-              const ex = f.numeric ? `a number, e.g. ${f.key}>${real[Math.floor(real.length / 2)] ?? 1}` : `${real.slice(0, 3).join(', ')}${dv.n > 3 ? ` … ${fmt(dv.n)} values` : ''}`;
+              const ex = f.date
+                ? `a date, e.g. ${f.key}<2026-06-01${f.key === 'verified' ? `, or ${f.key}:never` : ''}`
+                : f.numeric
+                  ? `a number, e.g. ${f.key}>${real[Math.floor(real.length / 2)] ?? 1}`
+                  : `${real.slice(0, 3).join(', ')}${dv.n > 3 ? ` … ${fmt(dv.n)} values` : ''}`;
               return (
                 <tr key={f.key}>
                   <td>

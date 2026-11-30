@@ -8,6 +8,8 @@ import {
   globMatcher,
   parseBound,
   fieldState,
+  isoDayNumber,
+  isoDayOf,
   parseQuery,
   readQuery,
   removeUnit,
@@ -389,5 +391,60 @@ describe('the "?" help on any', () => {
     const schema = schemaFor('devices', [{ key: 'role', label: 'Role', width: 100, editable: false, type: 'text' }]);
     const html = renderToStaticMarkup(createElement(Help, { schema, rows: [], valuesOf: () => ({ counts: new Map(), keys: [], n: 0 }), kindLabel: 'Devices', onField: () => {}, onClose: () => {} }));
     expect(html).toContain('role:any means the field has a value; role!=any means it is blank');
+  });
+
+  it('lists a date field with how to ask about it', async () => {
+    const { Help } = await import('./FilterLine');
+    const { schemaFor } = await import('./rowQuery');
+    const schema = schemaFor('devices', [{ key: 'verified', label: 'Last verified', width: 100, editable: false, type: 'date' }]);
+    const html = renderToStaticMarkup(createElement(Help, { schema, rows: [], valuesOf: () => ({ counts: new Map(), keys: [], n: 0 }), kindLabel: 'Devices', onField: () => {}, onClose: () => {} }));
+    expect(html).toContain('verified&lt;2026-06-01');
+    expect(html).toContain('verified:never');
+  });
+});
+
+describe('date fields', () => {
+  const DATED: FieldSpec[] = [...FIELDS, { key: 'verified', label: 'Last verified', date: true }];
+  const run = (q: string, rows: Row[]) => {
+    const parsed = parseQuery(q, DATED, 'devices');
+    const keep = compileQuery(parsed.terms, DATED);
+    // A row answers a date field with its day number, as Inventory rows do.
+    const dated = (r: Row): Probe => ({ ...probe(r), number: (f) => (f === 'verified' ? (isoDayNumber(String(r[f])) ?? undefined) : probe(r).number(f)) });
+    return { names: rows.filter((r) => keep(dated(r))).map((r) => r.name), errors: parsed.errors };
+  };
+  const DAYS: Row[] = [
+    { name: 'a', verified: '2026-05-20' },
+    { name: 'b', verified: '2026-11-30' },
+    { name: 'c', verified: 'never' },
+  ];
+
+  it('reads a day as days since 1970 and refuses what is not a real date', () => {
+    expect(isoDayNumber('1970-01-02')).toBe(1);
+    expect(isoDayNumber('2026-06-01')! - isoDayNumber('2026-05-31')!).toBe(1);
+    expect(isoDayNumber('2024-02-29')).not.toBeNull();
+    expect(isoDayNumber('2026-02-29')).toBeNull();
+    expect(isoDayNumber('2026-13-01')).toBeNull();
+    expect(isoDayNumber('2026-6-1')).toBeNull();
+    expect(isoDayNumber('yesterday')).toBeNull();
+  });
+
+  it('says a time in UTC as its day', () => {
+    expect(isoDayOf(Date.parse('2026-11-30T23:59:59Z'))).toBe('2026-11-30');
+    expect(isoDayOf(Date.parse('2026-12-01T00:00:00Z'))).toBe('2026-12-01');
+  });
+
+  it('takes < > <= >= against a date, and a row with no date matches none of them', () => {
+    expect(run('verified<2026-06-01', DAYS).names).toEqual(['a']);
+    expect(run('verified>2026-06-01', DAYS).names).toEqual(['b']);
+    expect(run('verified>=2026-05-20', DAYS).names).toEqual(['a', 'b']);
+    expect(run('verified<=2026-05-19', DAYS).names).toEqual([]);
+    expect(run('verified<2026-06-01', DAYS).errors).toEqual([]);
+  });
+
+  it('names a value that is not a date, and a number field still takes only numbers', () => {
+    expect(run('verified<soon', DAYS).errors[0]!.message).toMatch(/“soon” is not a date/);
+    expect(run('verified<2026-06', DAYS).errors).toHaveLength(1);
+    expect(run('name>5', DAYS).errors[0]!.message).toMatch(/holds text/);
+    expect(run('length>x', []).errors[0]!.message).toMatch(/not a number/);
   });
 });
