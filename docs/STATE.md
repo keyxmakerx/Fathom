@@ -407,7 +407,11 @@ focus styles stay inside the app, so a password manager's own controls keep thei
   is in its history; a save that lost a race says so and reloads. The CSP's `img-src` gains `blob:` for
   the picture. Not yet: a PDF page (needs a PDF reader argued through the dependency gate; export the
   page as an image), suggested rooms (ADR-0051: only if a real plan shows they beat tracing), DXF, room
-  furniture and outlets, and door labels. Proven by the same drive (R1 to R4).
+  furniture and outlets. **Door labels** (#378): Print door labels on the plan, or Print door label on a
+  room, prints each room with its building, floor and site and a code to the room
+  (`/scan#<plan>/<room>`); scanning it opens the closet folder named as the room at its latest design,
+  or says why not (no closet of that name, no design in it, room gone; `components/places/doorScan.ts`).
+  Proven by the same drive (R1 to R6).
   The account menu holds Your account, Signed-in browsers, theme and Sign out; an amber "Admin" pill
   shows beside the initials where the console answers. "New design" goes in the first Site the person may
   draw in. Names start as "Untitled design", sealed under the organisation key (`designs.name_*`); Rename
@@ -752,7 +756,7 @@ cables (two each) and ports on Brother TZe 36/24/18/12 mm, QL 62 mm or 29 × 90 
 Cables also print as a wrap (the name repeated round the cable, no code) or a flag (a code on each face),
 on 24 mm tape sized to the cable: slim patch, Cat5e/Cat6 or Cat6A. Cables default to the wrap.
 A store's bin label opens its page (Print bin label there); a Scan button fills serial fields on a phone.
-Not yet: door labels (rooms). Drive: `scripts/drive-phone.mjs`.
+Door labels print from the building's floor plan (above). Drive: `scripts/drive-phone.mjs`.
 
 **Cables list** (#54). From the lit Cables lens: groups by VLAN, tag, type or device, a count each; a ticked
 VLAN's trunks draw dashed; "Hide this cable" with a "n hidden · show" chip. Each person's own per design,

@@ -22,6 +22,10 @@ import { OPEN_ELSEWHERE_EVENT } from './api/estate';
 import { isPhoneNow } from './components/phone/usePhone';
 import { PhoneHomeScan } from './components/phone/PhoneHomeScan';
 import { buildScopeForest, fetchScopes, pathTo, type Scope, type ScopeTreeNode } from './api/scopes';
+import { openDesign } from './api/payload';
+import { readPlain } from './document/plain';
+import { isNodeOfKind } from './document/model';
+import { doorScan, doorScanNotice } from './components/places/doorScan';
 import { TermixOrganisation } from './components/termix/useTermix';
 import { TypeItYourself } from './components/typing/typeItYourself';
 import { Enrol, invitationFromLocation } from './components/Enrol';
@@ -704,6 +708,20 @@ export default function App() {
         for (const organisation of await fetchOrganisations()) {
           const designs = await fetchDesigns(organisation.organisationId).catch(() => [] as DesignSummary[]);
           const design = designs.find((d) => d.designId === target.designId);
+          if (design && !cancelled && isNodeOfKind(target.nodeId, 'Room')) {
+            // #378: a door label points at a room on the building's floor plan; it opens the closet
+            // named as the room, at its latest design, as clicking the room on the building stop does.
+            const opened = await openDesign(organisation.organisationId, design.designId);
+            const scopes = await fetchScopes(organisation.organisationId).catch(() => [] as Scope[]);
+            const door = doorScan(readPlain(opened.bytes), target.nodeId, design.scopeId, scopes, designs);
+            if (cancelled) return;
+            setPendingScan(null);
+            if (door.kind === 'open') {
+              setScanNotice(null);
+              setView({ kind: 'place', place: 'inventory', organisation, design: door.design });
+            } else setScanNotice(doorScanNotice(door));
+            return;
+          }
           if (design && !cancelled) {
             setPendingScan(null);
             setScanNotice(null);
