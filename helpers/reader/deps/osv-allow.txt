@@ -4,3 +4,4 @@
 RUSTSEC-2023-0071 | 2026-11-03 | rsa 0.10.0-rc.18, Marvin. Private-key timing; the reader checks RSA host keys and never signs with an RSA private key (r87-reader-packages, first tick).
 GHSA-c38w-74pg-36hr | 2026-11-03 | Alias of RUSTSEC-2023-0071 (rsa 0.10.0-rc.18), same reason.
 GHSA-4grx-2x9w-596c | 2026-11-03 | Alias of RUSTSEC-2023-0071 (rsa 0.10.0-rc.18), same reason.
+RUSTSEC-2026-0620 | 2026-11-30 | curve25519-dalek 5.0.0, AVX-512 backend only; needs --cfg or AVX-512 target features, and Fathom builds on stable 1.94.1 with neither. Accepted by Key Maker on sign-off rustsec-2026-0620-curve25519 (A); goes when the reader takes 5.1.0, from 2026-12-06 (#384).
