@@ -7536,6 +7536,1505 @@ async fn the_database_binds_the_sender_and_the_decider_to_the_session_account() 
 }
 
 // ---------------------------------------------------------------------------
+// Verify counts (ADR-0094, migration 0082)
+// ---------------------------------------------------------------------------
+
+const A_RACK: &str = "rack:01JABCDEFGHJKMNPQRSTVWXYZ0";
+
+/// A node id of a made-up chassis, distinct for each `n` in 0 to 9.
+fn a_node(n: u8) -> String {
+    format!("chassis:01JABCDEFGHJKMNPQRSTVWXYZ{n}")
+}
+
+fn counts_path(estate: &Estate, design: impl std::fmt::Display) -> String {
+    format!(
+        "/organisations/{}/designs/{}/counts",
+        estate.organisation, design
+    )
+}
+
+fn verified_path(estate: &Estate, design: impl std::fmt::Display) -> String {
+    format!(
+        "/organisations/{}/designs/{}/verified",
+        estate.organisation, design
+    )
+}
+
+fn count_body(scope_kind: &str, scope: &str, note: Option<&str>) -> Vec<u8> {
+    let mut fields = vec![("scopeKind", jstr(scope_kind)), ("scope", jstr(scope))];
+    if let Some(n) = note {
+        fields.push(("note", jstr(n)));
+    }
+    canon(fields)
+}
+
+fn scan_body(read: &str, bucket: &str, node: Option<&str>) -> Vec<u8> {
+    let mut fields = vec![("read", jstr(read)), ("bucket", jstr(bucket))];
+    if let Some(n) = node {
+        fields.push(("node", jstr(n)));
+    }
+    canon(fields)
+}
+
+/// Starts a count of `A_RACK` and returns its id.
+async fn start_count(addr: SocketAddr, who: &Person, path: &str, note: Option<&str>) -> String {
+    let (status, body) = call(addr, who, "POST", path, &count_body("rack", A_RACK, note)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    text_of(&parsed(&body), "id")
+}
+
+/// Adds a `found` scan of node `n`.
+async fn scan_found(addr: SocketAddr, who: &Person, path: &str, count: &str, read: &str, n: u8) {
+    let (status, body) = call(
+        addr,
+        who,
+        "POST",
+        &format!("{path}/{count}/scans"),
+        &scan_body(read, "found", Some(&a_node(n))),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+}
+
+/// `verb` is `finish`, `accept` or `dismiss`.
+async fn count_verb(
+    addr: SocketAddr,
+    who: &Person,
+    path: &str,
+    count: &str,
+    verb: &str,
+    version: i64,
+) -> (String, Vec<u8>) {
+    call(
+        addr,
+        who,
+        "POST",
+        &format!("{path}/{count}/{verb}"),
+        &decision_body(version),
+    )
+    .await
+}
+
+async fn expect_ok(r: (String, Vec<u8>)) -> Obj {
+    assert_eq!(r.0, "200", "{}", String::from_utf8_lossy(&r.1));
+    parsed(&r.1)
+}
+
+/// One statement or more as the app role, with the tenant and the account set as
+/// `open_tenant_context` sets them; commits only if every statement passes.
+type VcParams<'a> = &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)];
+async fn run_as_app(
+    pool: &Pool,
+    org: &str,
+    account: &str,
+    statements: &[(&str, VcParams<'_>)],
+) -> Result<(), tokio_postgres::Error> {
+    let mut conn = pool.get().await.unwrap();
+    let tx = conn.transaction().await.unwrap();
+    tx.execute(
+        "SELECT set_config('app.tenant_id', $1, true), set_config('app.account_id', $2, true)",
+        &[&org, &account],
+    )
+    .await
+    .unwrap();
+    for (sql, params) in statements {
+        tx.execute(*sql, params).await?;
+    }
+    tx.commit().await
+}
+
+#[tokio::test]
+async fn verify_refuses_a_caller_without_read_the_same_for_a_real_design_and_an_invented_one() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (other_scope, _other) = a_scope_and_design(&pool, &estate).await;
+    let ungranted = a_member_as(&pool, &ring, &estate, "ungranted", repo::Role::Member).await;
+    let elsewhere = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "elsewhere",
+        other_scope,
+        Capability::Read,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    let real = counts_path(&estate, design);
+    let fake = counts_path(&estate, a_design_id_nothing_was_ever_created_under());
+    let real_verified = verified_path(&estate, design);
+    let fake_verified = verified_path(&estate, a_design_id_nothing_was_ever_created_under());
+    let id = fathom_server::ids::new_ulid().to_string();
+    for who in [&ungranted, &elsewhere] {
+        // (method, real path, fake path, body)
+        let calls: Vec<(&str, String, String, Vec<u8>)> = vec![
+            (
+                "POST",
+                real.clone(),
+                fake.clone(),
+                count_body("rack", A_RACK, None),
+            ),
+            ("GET", real.clone(), fake.clone(), Vec::new()),
+            (
+                "GET",
+                format!("{real}/{id}"),
+                format!("{fake}/{id}"),
+                Vec::new(),
+            ),
+            (
+                "POST",
+                format!("{real}/{id}/scans"),
+                format!("{fake}/{id}/scans"),
+                scan_body("FOC2145X0AB", "unknown", None),
+            ),
+            (
+                "POST",
+                format!("{real}/{id}/finish"),
+                format!("{fake}/{id}/finish"),
+                decision_body(1),
+            ),
+            (
+                "POST",
+                format!("{real}/{id}/accept"),
+                format!("{fake}/{id}/accept"),
+                decision_body(1),
+            ),
+            (
+                "POST",
+                format!("{real}/{id}/dismiss"),
+                format!("{fake}/{id}/dismiss"),
+                decision_body(1),
+            ),
+            (
+                "GET",
+                real_verified.clone(),
+                fake_verified.clone(),
+                Vec::new(),
+            ),
+        ];
+        for (method, real_path, fake_path, body) in calls {
+            let (rs, rb) = call(addr, who, method, &real_path, &body).await;
+            let (fs, fb) = call(addr, who, method, &fake_path, &body).await;
+            assert_eq!(
+                rs,
+                "403",
+                "{method} {real_path}: {}",
+                String::from_utf8_lossy(&rb)
+            );
+            assert_eq!(
+                (rs, rb),
+                (fs, fb),
+                "{method}: a real and an invented design must read the same"
+            );
+        }
+    }
+    let client = support::superuser_client_on_test_database().await;
+    let n: i64 = client
+        .query_one(
+            "SELECT count(*) FROM verify_counts WHERE organisation_id = $1",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(n, 0, "the refused starts stored nothing");
+}
+
+#[tokio::test]
+async fn verify_a_reader_counts_and_a_drawer_reviews_and_one_reader_cannot_see_anothers_count() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let bob = a_member_with(&pool, &ring, &estate, "bob", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+
+    // Ann starts a count with a note and scans; Bob, who may read, splits the room with her.
+    let anns = start_count(addr, &ann, &path, Some("  IDF-2,\n second shelf ")).await;
+    let _bobs = start_count(addr, &bob, &path, None).await;
+    scan_found(addr, &ann, &path, &anns, "FOC2145X0AB", 1).await;
+    let r = expect_ok(
+        call(
+            addr,
+            &bob,
+            "POST",
+            &format!("{path}/{anns}/scans"),
+            &scan_body("7XK9Q53", "elsewhere", Some(&a_node(2))),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(text_of(&r, "scannedBy"), bob.account.to_string());
+    assert_eq!(text_of(&r, "scannedByName"), "bob");
+    assert_eq!(text_of(&r, "bucket"), "elsewhere");
+    assert_eq!(text_of(&r, "node"), a_node(2));
+    assert_eq!(text_of(&r, "read"), "7XK9Q53");
+    expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{anns}/scans"),
+            &scan_body("00:1A:2B:3C:4D:5E", "unknown", None),
+        )
+        .await,
+    )
+    .await;
+
+    // Each reader lists only the counts they started.
+    let (status, body) = call(addr, &ann, "GET", &path, b"").await;
+    assert_eq!(status, "200");
+    let mine = list_of(&body);
+    assert_eq!(mine.len(), 1);
+    assert_eq!(text_of(&mine[0], "id"), anns);
+    assert_eq!(text_of(&mine[0], "note"), "IDF-2, second shelf");
+    assert_eq!(text_of(&mine[0], "scopeKind"), "rack");
+    assert_eq!(text_of(&mine[0], "scope"), A_RACK);
+    assert_eq!(text_of(&mine[0], "startedByName"), "ann");
+    assert_eq!(int_of(&mine[0], "scanCount"), 3);
+    assert!(!mine[0].contains_key("scans"), "a list carries no scans");
+    let (_, body) = call(addr, &bob, "GET", &path, b"").await;
+    assert_eq!(list_of(&body).len(), 1);
+
+    // Bob cannot open Ann's count, and it reads as if it were not there.
+    let (status, body) = call(addr, &bob, "GET", &format!("{path}/{anns}"), b"").await;
+    assert_eq!(status, "404", "{}", String::from_utf8_lossy(&body));
+    // Nor finish it.
+    let (status, _) = count_verb(addr, &bob, &path, &anns, "finish", 1).await;
+    assert_eq!(status, "404");
+
+    // Ann opens her own, with its scans, oldest first.
+    let one = expect_ok(call(addr, &ann, "GET", &format!("{path}/{anns}"), b"").await).await;
+    let scans = match &one["scans"] {
+        fathom_canon::Json::Arr(items) => items.clone(),
+        other => panic!("scans: {other:?}"),
+    };
+    assert_eq!(scans.len(), 3);
+    let reads: Vec<String> = scans
+        .iter()
+        .map(|s| match s {
+            fathom_canon::Json::Obj(m) => text_of(m, "read"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(reads, ["FOC2145X0AB", "7XK9Q53", "00:1A:2B:3C:4D:5E"]);
+
+    // A Draw member sees both, and opens either.
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    assert_eq!(list_of(&body).len(), 2);
+    let seen = expect_ok(call(addr, &drawer, "GET", &format!("{path}/{anns}"), b"").await).await;
+    assert_eq!(text_of(&seen, "state"), "open");
+
+    // A reader decides nothing: not their own count, not another's, finished or not.
+    let fin = expect_ok(count_verb(addr, &ann, &path, &anns, "finish", 1).await).await;
+    assert_eq!(text_of(&fin, "state"), "finished");
+    for who in [&ann, &bob] {
+        for verb in ["accept", "dismiss"] {
+            let (status, _) = count_verb(addr, who, &path, &anns, verb, 2).await;
+            assert_eq!(status, "403", "{verb}");
+        }
+    }
+    let seen = expect_ok(call(addr, &drawer, "GET", &format!("{path}/{anns}"), b"").await).await;
+    assert_eq!(
+        text_of(&seen, "state"),
+        "finished",
+        "still waiting for a drawer"
+    );
+}
+
+#[tokio::test]
+async fn verify_counts_do_not_cross_organisations() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let other = bootstrap(&pool, &ring).await;
+    let (_s, other_design) = a_scope_and_design(&pool, &other).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+    let other_path = counts_path(&other, other_design);
+
+    let mine = start_count(addr, &ann, &path, None).await;
+    scan_found(addr, &ann, &path, &mine, "FOC2145X0AB", 1).await;
+    let theirs = start_count(addr, &other.steward, &other_path, None).await;
+
+    // The other organisation's steward lists their own design: only their own count.
+    let (status, body) = call(addr, &other.steward, "GET", &other_path, b"").await;
+    assert_eq!(status, "200");
+    let list = list_of(&body);
+    assert_eq!(list.len(), 1);
+    assert_eq!(text_of(&list[0], "id"), theirs);
+    // They cannot reach this organisation's design or count by any path.
+    for p in [
+        counts_path(&estate, design),
+        format!("{}/{mine}", counts_path(&estate, design)),
+        format!("{}/{mine}", counts_path(&other, design)),
+        counts_path(&other, design),
+        verified_path(&other, design),
+    ] {
+        let (status, _) = call(addr, &other.steward, "GET", &p, b"").await;
+        assert_ne!(status, "200", "{p}");
+    }
+
+    // Under the app role, the policies themselves: the tenant sees its own rows and no others.
+    let org = estate.organisation.to_string();
+    let other_org = other.organisation.to_string();
+    let visible = |tenant: Option<String>, table: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.get().await.unwrap();
+            let tx = conn.transaction().await.unwrap();
+            if let Some(t) = tenant {
+                tx.execute("SELECT set_config('app.tenant_id', $1, true)", &[&t])
+                    .await
+                    .unwrap();
+            }
+            let n: i64 = tx
+                .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+                .await
+                .unwrap()
+                .get(0);
+            n
+        }
+    };
+    assert_eq!(visible(Some(org.clone()), "verify_counts").await, 1);
+    assert_eq!(visible(Some(org.clone()), "verify_scans").await, 1);
+    assert_eq!(visible(Some(other_org.clone()), "verify_counts").await, 1);
+    assert_eq!(visible(Some(other_org.clone()), "verify_scans").await, 0);
+    assert_eq!(
+        visible(None, "verify_counts").await,
+        0,
+        "no tenant, no rows"
+    );
+    assert_eq!(visible(None, "verify_scans").await, 0, "no tenant, no rows");
+    // And a row cannot be written into another tenant.
+    let id = fathom_server::ids::new_ulid().to_string();
+    let insert = "INSERT INTO verify_counts \
+        (organisation_id, id, design_id, scope_kind, scope, started_by, ciphertext, nonce, \
+         key_epoch) \
+        VALUES ($1, $2, $3, 'rack', 'rack:01JABCDEFGHJKMNPQRSTVWXYZ0', $4, '\\x00'::bytea, \
+                decode('000000000000000000000000', 'hex'), 1)";
+    let (dsn, ann_id) = (design.to_string(), ann.account.to_string());
+    let attempt = run_as_app(
+        &pool,
+        &other_org,
+        &ann_id,
+        &[(insert, &[&org, &id, &dsn, &ann_id])],
+    )
+    .await;
+    assert!(attempt.is_err(), "another tenant's organisation id");
+}
+
+#[tokio::test]
+async fn verify_counts_are_capped_per_starter_per_design_and_while_waiting() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let bob = a_member_with(&pool, &ring, &estate, "bob", Some(Capability::Read)).await;
+    let carol = a_member_with(&pool, &ring, &estate, "carol", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+    let body = count_body("rack", A_RACK, None);
+
+    // Five open counts each, then the sixth is refused; someone else is not held back.
+    let mut first = String::new();
+    for n in 0..5 {
+        let id = start_count(addr, &ann, &path, None).await;
+        if n == 0 {
+            first = id;
+        }
+    }
+    let (status, text) = call(addr, &ann, "POST", &path, &body).await;
+    assert_eq!(status, "429", "{}", String::from_utf8_lossy(&text));
+    assert!(String::from_utf8_lossy(&text).contains("5 counts open"));
+    start_count(addr, &bob, &path, None).await;
+    // Finishing one frees a place.
+    expect_ok(count_verb(addr, &ann, &path, &first, "finish", 1).await).await;
+    start_count(addr, &ann, &path, None).await;
+
+    // The design-wide cap on open counts: fill it to 50 directly, then one more is refused.
+    let client = support::superuser_client_on_test_database().await;
+    let org = estate.organisation.to_string();
+    let fill = |state: &'static str, n: i64| {
+        let client = &client;
+        let (org, dsn, bob) = (org.clone(), design.to_string(), bob.account.to_string());
+        async move {
+            client
+                .execute(
+                    "INSERT INTO verify_counts \
+                     (organisation_id, id, design_id, scope_kind, scope, started_by, state, \
+                      finished_at, ciphertext, nonce, key_epoch) \
+                     SELECT $1, substr(md5(random()::text || g::text), 1, 26), $2, 'rack', \
+                            'rack:' || lpad(g::text, 26, '0'), $3, $4, \
+                            CASE WHEN $4 = 'open' THEN NULL ELSE now() END, '\\x00'::bytea, \
+                            decode('000000000000000000000000', 'hex'), 1 \
+                     FROM generate_series(1, $5::bigint) g",
+                    &[&org, &dsn, &bob, &state, &n],
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let open_now: i64 = client
+        .query_one(
+            "SELECT count(*) FROM verify_counts WHERE organisation_id = $1 AND state = 'open'",
+            &[&org],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    fill("open", 50 - open_now).await;
+    let (status, text) = call(addr, &carol, "POST", &path, &body).await;
+    assert_eq!(status, "429", "{}", String::from_utf8_lossy(&text));
+    assert!(String::from_utf8_lossy(&text).contains("as many counts open"));
+
+    // The ceiling on counts waiting, open or finished: finish the fillers, top up to 200.
+    client
+        .execute(
+            "UPDATE verify_counts SET state = 'finished', finished_at = now() \
+             WHERE organisation_id = $1 AND started_by = $2 AND state = 'open'",
+            &[&org, &bob.account.to_string()],
+        )
+        .await
+        .unwrap();
+    let waiting: i64 = client
+        .query_one(
+            "SELECT count(*) FROM verify_counts WHERE organisation_id = $1 \
+             AND state IN ('open', 'finished')",
+            &[&org],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    fill("finished", 200 - waiting).await;
+    let (status, text) = call(addr, &carol, "POST", &path, &body).await;
+    assert_eq!(status, "429", "{}", String::from_utf8_lossy(&text));
+    assert!(String::from_utf8_lossy(&text).contains("counts waiting"));
+}
+
+#[tokio::test]
+async fn verify_scans_are_capped_per_count() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+    let full = start_count(addr, &ann, &path, None).await;
+    let other = start_count(addr, &ann, &path, None).await;
+
+    // 2000 in one count, put there directly, then the next is refused.
+    let client = support::superuser_client_on_test_database().await;
+    client
+        .execute(
+            "INSERT INTO verify_scans \
+             (organisation_id, id, count_id, scanned_by, bucket, node, ciphertext, nonce, \
+              key_epoch) \
+             SELECT $1, lpad(g::text, 26, '0'), $2, $3, 'found', \
+                    'chassis:' || lpad(g::text, 26, '0'), '\\x00'::bytea, \
+                    decode('000000000000000000000000', 'hex'), 1 \
+             FROM generate_series(1, 2000) g",
+            &[
+                &estate.organisation.to_string(),
+                &full,
+                &ann.account.to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    let (status, text) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{full}/scans"),
+        &scan_body("FOC2145X0AB", "unknown", None),
+    )
+    .await;
+    assert_eq!(status, "429", "{}", String::from_utf8_lossy(&text));
+    assert!(String::from_utf8_lossy(&text).contains("2000 scans"));
+    // Another count is not held back by it.
+    scan_found(addr, &ann, &path, &other, "FOC2145X0AB", 1).await;
+}
+
+#[tokio::test]
+async fn verify_bodies_are_checked_real_labels_pass_and_a_wifi_code_is_refused() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+    let id = start_count(addr, &ann, &path, None).await;
+    let scans = format!("{path}/{id}/scans");
+    let u = "01JABCDEFGHJKMNPQRSTVWXYZ0";
+
+    // Starting: the scope is a node of the kind its scope kind names.
+    for (what, kind, scope, note, want) in [
+        ("a room", "room", format!("room:{u}"), None, "200"),
+        ("a store", "store", format!("store:{u}"), None, "200"),
+        (
+            "a site is its premises",
+            "site",
+            format!("premises:{u}"),
+            None,
+            "200",
+        ),
+        (
+            "a site named as a site",
+            "site",
+            format!("site:{u}"),
+            None,
+            "400",
+        ),
+        (
+            "a rack for a room",
+            "room",
+            format!("rack:{u}"),
+            None,
+            "400",
+        ),
+        (
+            "an unknown scope kind",
+            "floor",
+            format!("room:{u}"),
+            None,
+            "400",
+        ),
+        (
+            "lowercase ulid",
+            "rack",
+            format!("rack:{}", u.to_lowercase()),
+            None,
+            "400",
+        ),
+        ("no ulid", "rack", "rack:".to_string(), None, "400"),
+        ("an empty scope", "rack", String::new(), None, "400"),
+        (
+            "a secret in the note",
+            "rack",
+            A_RACK.to_string(),
+            Some("enable secret cisco123"),
+            "422",
+        ),
+        (
+            "a bidi note",
+            "rack",
+            A_RACK.to_string(),
+            Some("a\u{202e}b"),
+            "400",
+        ),
+        (
+            "a long note",
+            "rack",
+            A_RACK.to_string(),
+            Some(&format!("{}abc", "ab ".repeat(166))),
+            "400",
+        ),
+    ] {
+        // Each starts one (or is refused); an open count per starter is capped at 5, so finish
+        // what was made to keep the cap out of the way.
+        let (status, body) = call(addr, &ann, "POST", &path, &count_body(kind, &scope, note)).await;
+        assert_eq!(status, want, "{what}: {}", String::from_utf8_lossy(&body));
+        if status == "200" {
+            let made = text_of(&parsed(&body), "id");
+            let (s, _) = count_verb(addr, &ann, &path, &made, "finish", 1).await;
+            assert_eq!(s, "200");
+        }
+    }
+    // An unknown body key is malformed, not ignored; so is a missing scope.
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &path,
+        &canon(vec![
+            ("scopeKind", jstr("rack")),
+            ("scope", jstr(A_RACK)),
+            ("who", jstr("me")),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "400");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &path,
+        &canon(vec![("scopeKind", jstr("rack"))]),
+    )
+    .await;
+    assert_eq!(status, "400");
+
+    // What real labels carry is accepted as read.
+    let label = "https://fathom.example.org/scan#01JQZ0000000000000000000D1/rack:01JQZ0000000000000000000R1";
+    for read in [
+        "FOC2145X0AB",
+        "FDO21470LKQ",
+        "CW0216AF0123",
+        "7XK9Q53",
+        "00:1A:2B:3C:4D:5E",
+        "001A2B3C4D5E",
+        "012345678905",
+        "SFP-10G-LR",
+        "WS-C3850-48P",
+        label,
+    ] {
+        let (status, body) = call(
+            addr,
+            &ann,
+            "POST",
+            &scans,
+            &scan_body(read, "found", Some(&a_node(1))),
+        )
+        .await;
+        assert_eq!(status, "200", "{read}: {}", String::from_utf8_lossy(&body));
+        assert_eq!(text_of(&parsed(&body), "read"), read);
+    }
+    // A Wi-Fi join code is refused, and the words say so; so is a credential in device syntax.
+    let (status, body) = call(
+        addr,
+        &ann,
+        "POST",
+        &scans,
+        &scan_body("WIFI:T:WPA;S:closet;P:hunter2-pass;;", "unknown", None),
+    )
+    .await;
+    assert_eq!(status, "422");
+    assert!(String::from_utf8_lossy(&body).contains("Wi-Fi"));
+    for read in [
+        "wifi:T:WPA;S:closet;P:hunter2-pass;;",
+        "enable secret cisco123",
+        "snmp-server community public RO",
+    ] {
+        let (status, body) = call(
+            addr,
+            &ann,
+            "POST",
+            &scans,
+            &scan_body(read, "unknown", None),
+        )
+        .await;
+        assert_eq!(status, "422", "{read}: {}", String::from_utf8_lossy(&body));
+    }
+    // Shape: bucket and node agree; nothing blank, too long or invisible.
+    for (what, read, bucket, node) in [
+        ("an unknown bucket", "x1", "missing", Some(a_node(1))),
+        ("found with no node", "x1", "found", None),
+        ("unknown with a node", "x1", "unknown", Some(a_node(1))),
+        (
+            "a node that is no id",
+            "x1",
+            "found",
+            Some("chassis:x".to_string()),
+        ),
+        (
+            "an edge id",
+            "x1",
+            "found",
+            Some(format!("has-chassis:{u}")),
+        ),
+        (
+            "a made-up kind",
+            "x1",
+            "found",
+            Some(format!("nonsense:{u}")),
+        ),
+        ("nothing read", "  ", "unknown", None),
+        ("too long", &"1".repeat(201), "unknown", None),
+        ("a control character", "a\u{7}b", "unknown", None),
+        ("a bidi override", "a\u{202e}b", "unknown", None),
+    ] {
+        let (status, body) = call(
+            addr,
+            &ann,
+            "POST",
+            &scans,
+            &scan_body(read, bucket, node.as_deref()),
+        )
+        .await;
+        assert_eq!(status, "400", "{what}: {}", String::from_utf8_lossy(&body));
+    }
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &scans,
+        &canon(vec![("read", jstr("x1"))]),
+    )
+    .await;
+    assert_eq!(status, "400", "no bucket");
+    // A count id that is no ULID, and one that is not there.
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/not-a-ulid/scans"),
+        &scan_body("x1", "unknown", None),
+    )
+    .await;
+    assert_eq!(status, "400");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{}/scans", fathom_server::ids::new_ulid()),
+        &scan_body("x1", "unknown", None),
+    )
+    .await;
+    assert_eq!(status, "404");
+}
+
+#[tokio::test]
+async fn verify_a_scan_is_sealed_at_rest_and_bound_to_its_row() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+
+    let note = "Behind the Hartwell blanking plate";
+    let id = start_count(addr, &ann, &path, Some(note)).await;
+    let read = "ZQX-7741-UNIQUE-READ";
+    scan_found(addr, &ann, &path, &id, read, 3).await;
+    scan_found(addr, &ann, &path, &id, "ZQX-7742-OTHER-READ", 4).await;
+
+    let client = support::superuser_client_on_test_database().await;
+    let scans = client
+        .query(
+            "SELECT t::text, ciphertext, nonce, id FROM verify_scans t \
+             WHERE count_id = $1 ORDER BY created_at, id",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(scans.len(), 2);
+    let (rendered, ciphertext, nonce, first): (String, Vec<u8>, Vec<u8>, String) = (
+        scans[0].get(0),
+        scans[0].get(1),
+        scans[0].get(2),
+        scans[0].get(3),
+    );
+    let second: String = scans[1].get(3);
+    for needle in [read, "UNIQUE", "7741"] {
+        assert!(!rendered.contains(needle), "{needle} in {rendered}");
+        assert!(
+            !ciphertext
+                .windows(needle.len())
+                .any(|w| w == needle.as_bytes()),
+            "{needle} in the ciphertext"
+        );
+    }
+    assert!(rendered.contains("found"), "the bucket is a plain column");
+    assert!(rendered.contains(&a_node(3)), "the node is a plain column");
+    let counts = client
+        .query_one(
+            "SELECT t::text, ciphertext FROM verify_counts t WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let rendered: String = counts.get(0);
+    let count_ciphertext: Vec<u8> = counts.get(1);
+    for needle in ["Hartwell", "blanking", note] {
+        assert!(!rendered.contains(needle), "{needle} in {rendered}");
+        assert!(
+            !count_ciphertext
+                .windows(needle.len())
+                .any(|w| w == needle.as_bytes()),
+            "{needle} in the count's ciphertext"
+        );
+    }
+
+    // It opens, for those who may see it.
+    let one = expect_ok(call(addr, &drawer, "GET", &format!("{path}/{id}"), b"").await).await;
+    assert_eq!(text_of(&one, "note"), note);
+
+    // Sealed bytes moved onto another scan of the same count do not open.
+    client
+        .execute(
+            "UPDATE verify_scans SET ciphertext = $1, nonce = $2 WHERE id = $3",
+            &[&ciphertext, &nonce, &second],
+        )
+        .await
+        .unwrap();
+    let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{id}"), b"").await;
+    assert_eq!(status, "500");
+    // Put the second back as it was by moving the first's bytes home and re-reading both.
+    let other_bytes: Vec<u8> = scans[1].get(1);
+    let other_nonce: Vec<u8> = scans[1].get(2);
+    client
+        .execute(
+            "UPDATE verify_scans SET ciphertext = $1, nonce = $2 WHERE id = $3",
+            &[&other_bytes, &other_nonce, &second],
+        )
+        .await
+        .unwrap();
+    let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{id}"), b"").await;
+    assert_eq!(status, "200", "restored rows open again");
+    // The same bytes under another bucket, another node or another scanner do not open either.
+    for change in [
+        "UPDATE verify_scans SET bucket = 'repeat' WHERE id = $1",
+        "UPDATE verify_scans SET node = 'chassis:01JABCDEFGHJKMNPQRSTVWXYZ9' WHERE id = $1",
+        "UPDATE verify_scans SET scanned_by = (SELECT id FROM accounts WHERE id <> verify_scans.scanned_by LIMIT 1) WHERE id = $1",
+    ] {
+        let was = client
+            .query_one(
+                "SELECT bucket, node, scanned_by FROM verify_scans WHERE id = $1",
+                &[&first],
+            )
+            .await
+            .unwrap();
+        client.execute(change, &[&first]).await.unwrap();
+        let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{id}"), b"").await;
+        assert_eq!(status, "500", "{change}");
+        client
+            .execute(
+                "UPDATE verify_scans SET bucket = $2, node = $3, scanned_by = $4 WHERE id = $1",
+                &[
+                    &first,
+                    &was.get::<_, String>(0),
+                    &was.get::<_, Option<String>>(1),
+                    &was.get::<_, String>(2),
+                ],
+            )
+            .await
+            .unwrap();
+        let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{id}"), b"").await;
+        assert_eq!(status, "200", "restored after {change}");
+    }
+    // The count's note is bound to its scope.
+    client
+        .execute(
+            "UPDATE verify_counts SET scope = 'rack:01JABCDEFGHJKMNPQRSTVWXYZ9' WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let (status, _) = call(addr, &drawer, "GET", &path, b"").await;
+    assert_eq!(status, "500", "the scope is bound into the sealed note");
+}
+
+#[tokio::test]
+async fn verify_a_decision_needs_a_finished_count_at_its_version() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (_other_scope, other_design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let bob = a_member_with(&pool, &ring, &estate, "bob", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+
+    let one = start_count(addr, &ann, &path, None).await;
+    scan_found(addr, &ann, &path, &one, "FOC2145X0AB", 1).await;
+    // An open count cannot be decided, whoever asks.
+    for verb in ["accept", "dismiss"] {
+        let (status, _) = count_verb(addr, &drawer, &path, &one, verb, 1).await;
+        assert_eq!(status, "409", "{verb} of an open count");
+    }
+    // Finishing: a stale version, then another reader (it is not theirs), then the starter.
+    let (status, _) = count_verb(addr, &ann, &path, &one, "finish", 9).await;
+    assert_eq!(status, "409");
+    let (status, _) = count_verb(addr, &bob, &path, &one, "finish", 1).await;
+    assert_eq!(status, "404");
+    let fin = expect_ok(count_verb(addr, &ann, &path, &one, "finish", 1).await).await;
+    assert_eq!(text_of(&fin, "state"), "finished");
+    assert_eq!(int_of(&fin, "version"), 2);
+    assert!(matches!(fin["finishedAt"], fathom_canon::Json::Int(_)));
+    assert_eq!(fin["decidedBy"], fathom_canon::Json::Null);
+    // It is finished: no more scans, no second finish.
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{one}/scans"),
+        &scan_body("FDO21470LKQ", "unknown", None),
+    )
+    .await;
+    assert_eq!(status, "409", "a scan into a finished count");
+    let (status, _) = count_verb(addr, &ann, &path, &one, "finish", 2).await;
+    assert_eq!(status, "409");
+
+    // Deciding: a stale version changes nothing; a count of another design is not found.
+    let (status, _) = count_verb(addr, &drawer, &path, &one, "accept", 1).await;
+    assert_eq!(status, "409");
+    let (status, _) = count_verb(
+        addr,
+        &drawer,
+        &counts_path(&estate, other_design),
+        &one,
+        "accept",
+        2,
+    )
+    .await;
+    assert_eq!(status, "404");
+    let done = expect_ok(count_verb(addr, &drawer, &path, &one, "accept", 2).await).await;
+    assert_eq!(text_of(&done, "state"), "accepted");
+    assert_eq!(text_of(&done, "decidedBy"), drawer.account.to_string());
+    assert_eq!(int_of(&done, "version"), 3);
+    // Once decided, nothing more: not again, not the other way, by anyone with Draw.
+    for (verb, version) in [("accept", 2), ("accept", 3), ("dismiss", 3), ("finish", 3)] {
+        let (status, _) = count_verb(addr, &drawer, &path, &one, verb, version).await;
+        assert_eq!(status, "409", "{verb} at {version}");
+    }
+    // A scan into it is refused too.
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{one}/scans"),
+        &scan_body("FDO21470LKQ", "unknown", None),
+    )
+    .await;
+    assert_eq!(status, "409");
+
+    // No such count is a plain 404 to someone who may decide.
+    let (status, _) = count_verb(
+        addr,
+        &drawer,
+        &path,
+        &fathom_server::ids::new_ulid().to_string(),
+        "accept",
+        1,
+    )
+    .await;
+    assert_eq!(status, "404");
+
+    // Someone with Draw may finish another person's count, and accept their own (owner decision
+    // r29 q2: they could make the same edits by hand).
+    let two = start_count(addr, &ann, &path, None).await;
+    let fin = expect_ok(count_verb(addr, &drawer, &path, &two, "finish", 1).await).await;
+    assert_eq!(text_of(&fin, "state"), "finished");
+    let mine = start_count(addr, &drawer, &path, None).await;
+    expect_ok(count_verb(addr, &drawer, &path, &mine, "finish", 1).await).await;
+    let own = expect_ok(count_verb(addr, &drawer, &path, &mine, "accept", 2).await).await;
+    assert_eq!(text_of(&own, "state"), "accepted");
+    assert_eq!(text_of(&own, "startedBy"), text_of(&own, "decidedBy"));
+
+    // The Draw list: everything open or finished, and the decided ones, marked.
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    let states: Vec<String> = list_of(&body).iter().map(|c| text_of(c, "state")).collect();
+    assert_eq!(states, ["accepted", "finished", "accepted"]);
+}
+
+#[tokio::test]
+async fn verify_dismissing_a_count_empties_the_note_and_every_scan_but_keeps_the_rows_bound() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+
+    let gone = start_count(
+        addr,
+        &ann,
+        &path,
+        Some("Behind the Hartwell blanking plate"),
+    )
+    .await;
+    let kept = start_count(addr, &ann, &path, Some("Second shelf")).await;
+    scan_found(addr, &ann, &path, &gone, "ZQX-7741-UNIQUE-READ", 1).await;
+    scan_found(addr, &ann, &path, &gone, "ZQX-7742-OTHER-READ", 2).await;
+    scan_found(addr, &ann, &path, &kept, "ZQX-7743-KEPT-READ", 3).await;
+    for id in [&gone, &kept] {
+        expect_ok(count_verb(addr, &ann, &path, id, "finish", 1).await).await;
+    }
+
+    let client = support::superuser_client_on_test_database().await;
+    let bytes = |count: &'static str| {
+        let (client, gone, kept) = (&client, gone.clone(), kept.clone());
+        async move {
+            let mut out: Vec<Vec<u8>> = Vec::new();
+            for id in [&gone, &kept] {
+                let row = client
+                    .query_one("SELECT ciphertext FROM verify_counts WHERE id = $1", &[id])
+                    .await
+                    .unwrap();
+                out.push(row.get(0));
+                for s in client
+                    .query(
+                        "SELECT ciphertext FROM verify_scans WHERE count_id = $1 ORDER BY id",
+                        &[id],
+                    )
+                    .await
+                    .unwrap()
+                {
+                    out.push(s.get(0));
+                }
+            }
+            let _ = count;
+            out
+        }
+    };
+    let before = bytes("before").await;
+    assert_eq!(before.len(), 5);
+
+    let done = expect_ok(count_verb(addr, &drawer, &path, &gone, "dismiss", 2).await).await;
+    assert_eq!(text_of(&done, "state"), "dismissed");
+    assert_eq!(text_of(&done, "note"), "", "the answer carries no note");
+    assert_eq!(text_of(&done, "decidedBy"), drawer.account.to_string());
+
+    // Every sealed body of the dismissed count was replaced; the other count's were not.
+    let after = bytes("after").await;
+    assert_ne!(before[0], after[0], "the note was re-sealed");
+    assert_ne!(before[1], after[1], "a scan was re-sealed");
+    assert_ne!(before[2], after[2], "a scan was re-sealed");
+    assert_eq!(before[3], after[3], "the other count's note is untouched");
+    assert_eq!(before[4], after[4], "the other count's scan is untouched");
+
+    // It opens, and to nothing, for both the drawer and the reader who made it; its scans keep
+    // their bucket and node and read as empty.
+    for who in [&drawer, &ann] {
+        let one = expect_ok(call(addr, who, "GET", &format!("{path}/{gone}"), b"").await).await;
+        assert_eq!(text_of(&one, "state"), "dismissed");
+        assert_eq!(text_of(&one, "note"), "");
+        let scans = match &one["scans"] {
+            fathom_canon::Json::Arr(items) => items.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(scans.len(), 2);
+        for s in scans {
+            let fathom_canon::Json::Obj(s) = s else {
+                panic!()
+            };
+            assert_eq!(text_of(&s, "read"), "");
+            assert_eq!(text_of(&s, "bucket"), "found");
+            assert!(text_of(&s, "node").starts_with("chassis:"));
+        }
+        let live = expect_ok(call(addr, who, "GET", &format!("{path}/{kept}"), b"").await).await;
+        assert_eq!(text_of(&live, "note"), "Second shelf");
+    }
+    // What the rows hold now has no trace of what was read.
+    let rendered: String = client
+        .query_one(
+            "SELECT string_agg(t::text, ' ') FROM verify_scans t WHERE count_id = $1",
+            &[&gone],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!rendered.contains("UNIQUE") && !rendered.contains("OTHER"));
+}
+
+#[tokio::test]
+async fn verify_last_verified_comes_only_from_accepted_counts_and_found_or_elsewhere_scans() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (_other_scope, other_design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let bob = a_member_with(&pool, &ring, &estate, "bob", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+    let verified = verified_path(&estate, design);
+    let nodes = |body: &[u8]| -> Vec<(String, String)> {
+        list_of(body)
+            .iter()
+            .map(|v| (text_of(v, "node"), text_of(v, "byName")))
+            .collect()
+    };
+
+    // Nothing is verified until a count is accepted: not while open, not when finished.
+    let a = start_count(addr, &ann, &path, None).await;
+    scan_found(addr, &ann, &path, &a, "FOC2145X0AB", 1).await;
+    for (read, bucket, node) in [
+        ("7XK9Q53", "elsewhere", Some(a_node(2))),
+        ("012345678905", "unknown", None),
+        ("FDO21470LKQ", "repeat", Some(a_node(6))),
+        ("FOC2145X0AB", "repeat", Some(a_node(1))),
+    ] {
+        expect_ok(
+            call(
+                addr,
+                &ann,
+                "POST",
+                &format!("{path}/{a}/scans"),
+                &scan_body(read, bucket, node.as_deref()),
+            )
+            .await,
+        )
+        .await;
+    }
+    scan_found(addr, &ann, &path, &a, "CW0216AF0123", 5).await;
+    let (status, body) = call(addr, &drawer, "GET", &verified, b"").await;
+    assert_eq!(status, "200");
+    assert!(list_of(&body).is_empty(), "an open count verifies nothing");
+    expect_ok(count_verb(addr, &ann, &path, &a, "finish", 1).await).await;
+    let (_, body) = call(addr, &drawer, "GET", &verified, b"").await;
+    assert!(
+        list_of(&body).is_empty(),
+        "a finished count verifies nothing"
+    );
+
+    // A dismissed count and an open one verify nothing either.
+    let dismissed = start_count(addr, &bob, &path, None).await;
+    scan_found(addr, &bob, &path, &dismissed, "WS-C3850-48P", 7).await;
+    expect_ok(count_verb(addr, &bob, &path, &dismissed, "finish", 1).await).await;
+    expect_ok(count_verb(addr, &drawer, &path, &dismissed, "dismiss", 2).await).await;
+    let open = start_count(addr, &bob, &path, None).await;
+    scan_found(addr, &bob, &path, &open, "SFP-10G-LR", 8).await;
+    // And a count on another design is not this design's.
+    let elsewhere = {
+        let p = counts_path(&estate, other_design);
+        let id = start_count(addr, &ann, &p, None).await;
+        scan_found(addr, &ann, &p, &id, "FOC2145X0AB", 9).await;
+        expect_ok(count_verb(addr, &ann, &p, &id, "finish", 1).await).await;
+        expect_ok(count_verb(addr, &drawer, &p, &id, "accept", 2).await).await;
+        p
+    };
+    let _ = elsewhere;
+    let (_, body) = call(addr, &drawer, "GET", &verified, b"").await;
+    assert!(list_of(&body).is_empty());
+
+    // Accepted: only the found and elsewhere scans count, one row for each node.
+    expect_ok(count_verb(addr, &drawer, &path, &a, "accept", 2).await).await;
+    let (_, body) = call(addr, &drawer, "GET", &verified, b"").await;
+    assert_eq!(
+        nodes(&body),
+        [
+            (a_node(1), "ann".to_string()),
+            (a_node(2), "ann".to_string()),
+            (a_node(5), "ann".to_string()),
+        ],
+        "unknown and repeat scans, and node 6 seen only as a repeat, count for nothing"
+    );
+    let before = list_of(&body);
+    let first_at = int_of(&before[0], "at");
+    assert!(first_at > 0);
+    assert_eq!(text_of(&before[0], "by"), ann.account.to_string());
+
+    // A later accepted count that finds a node again is the newest, and by someone else.
+    let b = start_count(addr, &bob, &path, None).await;
+    scan_found(addr, &bob, &path, &b, "FOC2145X0AB", 1).await;
+    expect_ok(count_verb(addr, &bob, &path, &b, "finish", 1).await).await;
+    expect_ok(count_verb(addr, &drawer, &path, &b, "accept", 2).await).await;
+    // Any reader may ask, and sees every node.
+    let (status, body) = call(addr, &ann, "GET", &verified, b"").await;
+    assert_eq!(status, "200");
+    let after = list_of(&body);
+    assert_eq!(after.len(), 3);
+    assert_eq!(
+        (text_of(&after[0], "node"), text_of(&after[0], "byName")),
+        (a_node(1), "bob".to_string())
+    );
+    assert!(int_of(&after[0], "at") >= first_at);
+    assert_eq!(text_of(&after[1], "byName"), "ann");
+}
+
+#[tokio::test]
+async fn verify_the_app_role_cannot_delete_or_rewrite_a_count_or_a_scan() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = counts_path(&estate, design);
+    let count = start_count(addr, &ann, &path, None).await;
+    scan_found(addr, &ann, &path, &count, "FOC2145X0AB", 1).await;
+    let client = support::superuser_client_on_test_database().await;
+    let scan: String = client
+        .query_one("SELECT id FROM verify_scans WHERE count_id = $1", &[&count])
+        .await
+        .unwrap()
+        .get(0);
+
+    // Each statement in its own tenant-scoped transaction: a refused one aborts its own.
+    let attempt = |sql: String, id: String| {
+        let pool = pool.clone();
+        let tenant = estate.organisation.to_string();
+        async move {
+            let mut conn = pool.get().await.unwrap();
+            let tx = conn.transaction().await.unwrap();
+            tx.execute("SELECT set_config('app.tenant_id', $1, true)", &[&tenant])
+                .await
+                .unwrap();
+            tx.execute(sql.as_str(), &[&id]).await
+        }
+    };
+    assert!(attempt(
+        "DELETE FROM verify_counts WHERE id = $1".into(),
+        count.clone()
+    )
+    .await
+    .is_err());
+    assert!(attempt(
+        "DELETE FROM verify_scans WHERE id = $1".into(),
+        scan.clone()
+    )
+    .await
+    .is_err());
+    for column in [
+        "started_by",
+        "scope_kind",
+        "scope",
+        "design_id",
+        "created_at",
+        "organisation_id",
+        "id",
+    ] {
+        let sql = format!("UPDATE verify_counts SET {column} = {column} WHERE id = $1");
+        assert!(
+            attempt(sql, count.clone()).await.is_err(),
+            "the app role must not write verify_counts.{column}"
+        );
+    }
+    for column in [
+        "state",
+        "finished_at",
+        "decided_by",
+        "decided_at",
+        "version",
+        "ciphertext",
+        "nonce",
+        "key_epoch",
+    ] {
+        let sql = format!("UPDATE verify_counts SET {column} = {column} WHERE id = $1");
+        assert!(
+            attempt(sql, count.clone()).await.is_ok(),
+            "the app role writes verify_counts.{column}"
+        );
+    }
+    for column in [
+        "scanned_by",
+        "count_id",
+        "bucket",
+        "node",
+        "created_at",
+        "organisation_id",
+        "id",
+    ] {
+        let sql = format!("UPDATE verify_scans SET {column} = {column} WHERE id = $1");
+        assert!(
+            attempt(sql, scan.clone()).await.is_err(),
+            "the app role must not write verify_scans.{column}"
+        );
+    }
+    for column in ["ciphertext", "nonce", "key_epoch"] {
+        let sql = format!("UPDATE verify_scans SET {column} = {column} WHERE id = $1");
+        assert!(
+            attempt(sql, scan.clone()).await.is_ok(),
+            "the app role writes verify_scans.{column}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn verify_the_database_binds_the_starter_scanner_and_decider_to_the_session_account() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let bob = a_member_with(&pool, &ring, &estate, "bob", Some(Capability::Draw)).await;
+
+    let insert = "INSERT INTO verify_counts \
+        (organisation_id, id, design_id, scope_kind, scope, started_by, ciphertext, nonce, \
+         key_epoch) \
+        VALUES ($1, $2, $3, 'rack', 'rack:01JABCDEFGHJKMNPQRSTVWXYZ0', $4, '\\x00'::bytea, \
+                decode('000000000000000000000000', 'hex'), 1)";
+    let scan = "INSERT INTO verify_scans \
+        (organisation_id, id, count_id, scanned_by, bucket, node, ciphertext, nonce, key_epoch) \
+        VALUES ($1, $2, $3, $4, 'found', 'chassis:01JABCDEFGHJKMNPQRSTVWXYZ1', '\\x00'::bytea, \
+                decode('000000000000000000000000', 'hex'), 1)";
+    let finish = "UPDATE verify_counts SET state = 'finished', finished_at = now() WHERE id = $1";
+    let decide = "UPDATE verify_counts SET state = 'accepted', decided_by = $2, \
+                  decided_at = now() WHERE id = $1";
+    let org = estate.organisation.to_string();
+    let (ann_id, bob_id) = (ann.account.to_string(), bob.account.to_string());
+    let dsn = design.to_string();
+    let id1 = fathom_server::ids::new_ulid().to_string();
+    let scan1 = fathom_server::ids::new_ulid().to_string();
+
+    // Someone else's name as the starter: refused. Their own: accepted.
+    assert!(
+        run_as_app(
+            &pool,
+            &org,
+            &ann_id,
+            &[(insert, &[&org, &id1, &dsn, &bob_id])]
+        )
+        .await
+        .is_err(),
+        "a starter other than the session account"
+    );
+    run_as_app(
+        &pool,
+        &org,
+        &ann_id,
+        &[(insert, &[&org, &id1, &dsn, &ann_id])],
+    )
+    .await
+    .expect("own starter");
+    // The same for a scan.
+    assert!(
+        run_as_app(
+            &pool,
+            &org,
+            &ann_id,
+            &[(scan, &[&org, &scan1, &id1, &bob_id])]
+        )
+        .await
+        .is_err(),
+        "a scanner other than the session account"
+    );
+    run_as_app(
+        &pool,
+        &org,
+        &bob_id,
+        &[(scan, &[&org, &scan1, &id1, &bob_id])],
+    )
+    .await
+    .expect("own scanner, another person's count");
+    // A count is born open: one inserted already decided is refused by the policy.
+    let born_decided = "INSERT INTO verify_counts \
+        (organisation_id, id, design_id, scope_kind, scope, started_by, state, finished_at, \
+         decided_by, decided_at, ciphertext, nonce, key_epoch) \
+        VALUES ($1, $2, $3, 'rack', 'rack:01JABCDEFGHJKMNPQRSTVWXYZ0', $4, 'accepted', now(), \
+                $4, now(), '\\x00'::bytea, decode('000000000000000000000000', 'hex'), 1)";
+    let id2 = fathom_server::ids::new_ulid().to_string();
+    assert!(
+        run_as_app(
+            &pool,
+            &org,
+            &ann_id,
+            &[(born_decided, &[&org, &id2, &dsn, &ann_id])]
+        )
+        .await
+        .is_err(),
+        "a count born decided"
+    );
+    // Deciding it in anyone else's name: refused. In the session account's own: accepted.
+    run_as_app(&pool, &org, &ann_id, &[(finish, &[&id1])])
+        .await
+        .expect("finish");
+    assert!(
+        run_as_app(&pool, &org, &ann_id, &[(decide, &[&id1, &bob_id])])
+            .await
+            .is_err(),
+        "a decider other than the session account"
+    );
+    run_as_app(&pool, &org, &bob_id, &[(decide, &[&id1, &bob_id])])
+        .await
+        .expect("own decision");
+
+    // The database's own checks, whatever the policies say (as the superuser, which they do not bind).
+    let client = support::superuser_client_on_test_database().await;
+    let bad_count = |scope_kind: &'static str, scope: &'static str| {
+        let (client, org, dsn, ann_id) = (&client, org.clone(), dsn.clone(), ann_id.clone());
+        async move {
+            client
+                .execute(
+                    "INSERT INTO verify_counts \
+                     (organisation_id, id, design_id, scope_kind, scope, started_by, ciphertext, \
+                      nonce, key_epoch) \
+                     VALUES ($1, $2, $3, $4, $5, $6, '\\x00'::bytea, \
+                             decode('000000000000000000000000', 'hex'), 1)",
+                    &[
+                        &org,
+                        &fathom_server::ids::new_ulid().to_string(),
+                        &dsn,
+                        &scope_kind,
+                        &scope,
+                        &ann_id,
+                    ],
+                )
+                .await
+        }
+    };
+    assert!(
+        bad_count("site", "rack:01JABCDEFGHJKMNPQRSTVWXYZ0")
+            .await
+            .is_err(),
+        "a site is premises"
+    );
+    assert!(bad_count("room", "rack:01JABCDEFGHJKMNPQRSTVWXYZ0")
+        .await
+        .is_err());
+    assert!(bad_count("rack", "rack:01jabcdefghjkmnpqrstvwxyz0")
+        .await
+        .is_err());
+    assert!(bad_count("floor", "rack:01JABCDEFGHJKMNPQRSTVWXYZ0")
+        .await
+        .is_err());
+    assert!(bad_count("site", "premises:01JABCDEFGHJKMNPQRSTVWXYZ0")
+        .await
+        .is_ok());
+    let bad_scan = |bucket: &'static str, node: Option<&'static str>| {
+        let (client, org, id1, ann_id) = (&client, org.clone(), id1.clone(), ann_id.clone());
+        async move {
+            client
+                .execute(
+                    "INSERT INTO verify_scans \
+                     (organisation_id, id, count_id, scanned_by, bucket, node, ciphertext, nonce, \
+                      key_epoch) \
+                     VALUES ($1, $2, $3, $4, $5, $6, '\\x00'::bytea, \
+                             decode('000000000000000000000000', 'hex'), 1)",
+                    &[
+                        &org,
+                        &fathom_server::ids::new_ulid().to_string(),
+                        &id1,
+                        &ann_id,
+                        &bucket,
+                        &node,
+                    ],
+                )
+                .await
+        }
+    };
+    assert!(
+        bad_scan("unknown", Some("chassis:01JABCDEFGHJKMNPQRSTVWXYZ1"))
+            .await
+            .is_err()
+    );
+    assert!(bad_scan("found", None).await.is_err());
+    assert!(
+        bad_scan("missing", Some("chassis:01JABCDEFGHJKMNPQRSTVWXYZ1"))
+            .await
+            .is_err()
+    );
+    assert!(bad_scan("found", Some("not a node")).await.is_err());
+    assert!(bad_scan("unknown", None).await.is_ok());
+    assert!(
+        bad_scan("repeat", Some("chassis:01JABCDEFGHJKMNPQRSTVWXYZ1"))
+            .await
+            .is_ok()
+    );
+}
+
+// ---------------------------------------------------------------------------
 // The estate index (ADR-0079)
 // ---------------------------------------------------------------------------
 

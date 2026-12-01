@@ -128,12 +128,13 @@ try {
   check('scan: with no camera or reader the sheet says so in words', /can't read barcodes|No camera|not allowed/.test(say), say);
   await shot('phone-02-scan.png');
   await page.getByRole('button', { name: 'Close' }).click();
-  check('scan: Close takes the sheet away', (await page.locator('.phone-scan').count()) === 0);
+  // The sheet itself: closed, it leaves a still copy that fades for a moment (`shell/ghost.ts`).
+  check('scan: Close takes the sheet away', (await page.locator('.phone-scan:not([data-ghost])').count()) === 0);
 
   const origin = new URL(BASE).origin;
   await scanType(`${origin}/scan#design-drive/${cableIds[0]}`);
   await page.waitForSelector('.inv-page', { timeout: 10_000 });
-  check('scan: a label for this design opens its cable page', (await page.locator('.phone-scan').count()) === 0 && /THE RUN|the run/i.test(await page.locator('.inv-page').innerText()));
+  check('scan: a label for this design opens its cable page', (await page.locator('.phone-scan:not([data-ghost])').count()) === 0 && /THE RUN|the run/i.test(await page.locator('.inv-page').innerText()));
   check('scan: the address is the ordinary Inventory address', await page.evaluate((id) => decodeURIComponent(location.hash).includes(`o=cable:${id}`), cableIds[0]));
   check('scan: the cable page lists the corrections waiting, with Accept', /corrections waiting/i.test(await page.locator('.inv-corr').first().innerText()) && (await page.getByRole('button', { name: 'Accept' }).count()) > 0);
   check('scan: nothing scrolls sideways on the cable page', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
@@ -155,14 +156,19 @@ try {
   await page.waitForTimeout(800);
   check('canvas: the drawing tools are folded away', !(await shown('.shell-canvas-bar__group')));
   // r116: Undo is in the bar on every view (the bottom pill is the camera only); a narrow bar folds it into More.
+  // Greyed, it says why: in the bar as its tip, in More beside its name.
   const undoOff = async () => {
-    if ((await page.locator('[data-testid="bar-undo"]').count()) > 0) return page.locator('[data-testid="bar-undo"]').isDisabled();
+    const inBar = page.locator('[data-testid="bar-undo"]');
+    if ((await inBar.count()) > 0) return { off: await inBar.isDisabled(), why: await inBar.getAttribute('data-hint-more') };
     await page.locator('[data-testid="shell-more"]').click();
-    const off = await page.locator('.shell-popover__row', { hasText: /^Undo$/ }).first().isDisabled();
+    const row = page.locator('[data-testid="more-undo"]');
+    const found = { off: await row.isDisabled(), why: (await row.innerText()).replace(/\s+/g, ' ').replace(/^Undo\s*/, '').trim() };
     await page.keyboard.press('Escape');
-    return off;
+    return found;
   };
-  check('canvas: the bar says View only and Undo is off', (await page.getByText('View only').count()) > 0 && (await undoOff()));
+  const undoNow = await undoOff();
+  check('canvas: the bar says View only and Undo is off', (await page.getByText('View only').count()) > 0 && undoNow.off);
+  check('canvas: the greyed Undo says the Canvas is to look at on a phone', /Canvas is to look at/.test(undoNow.why ?? ''), JSON.stringify(undoNow));
   check('canvas: the minimap is folded away', !(await shown('.canvas-minimap')));
   await shot('phone-05-canvas.png');
   await context.close();
@@ -202,7 +208,8 @@ try {
     const click = (sel, text) => p4.evaluate(([q, t]) => { const el = [...document.querySelectorAll(q)].find((e) => !t || new RegExp(t, 'i').test(e.textContent)); el?.click(); return el != null; }, [sel, text]);
     await p4.goto(`${BASE}/drive.html?scene=canvas&capability=steward`);
     await p4.waitForSelector('.drawing', { timeout: 240_000 });
-    await click('[data-testid=shell-doing]');
+    // At 1280 wide the bar has folded Doing into More (UI-SPEC "The bar"); a wide bar still has its own Doing.
+    await click((await p4.locator('[data-testid=shell-doing]').count()) > 0 ? '[data-testid=shell-doing]' : '[data-testid=shell-more]');
     await click('[data-testid=doing-plan]');
     await click('.plans-btn', 'New plan');
     await p4.locator('.plans-new input').first().fill('Swap the core switch in rack A-04 for the new Juniper EX4400 before Friday');
@@ -291,6 +298,149 @@ try {
     });
     check('phone Find: the table fits its pane, no sideways scroll', t.scroll <= t.client + 1, JSON.stringify(t));
     await c3.close();
+  }
+
+  // ---- Verify (ADR-0094, VER-2 and VER-3): count a rack on a phone, then accept the count at a desk ----
+  // The backend here is the harness's in-memory stand-in for the server's counts routes (drive-lib/harness.tsx), so this
+  // proves the client end to end; the server's own side is proved by crates/fathom-server's counts tests.
+  {
+    const vctx = await browser.newContext(PHONE);
+    const vp = await vctx.newPage();
+    vp.on('pageerror', (e) => pageErrors.push(e.message));
+    const vshot = async (name) => { await vp.screenshot({ path: SHOTS + name }); console.log('    wrote ' + SHOTS + name); };
+    await vp.goto(`${BASE}/drive.html?scene=verify&capability=steward`);
+    await vp.waitForSelector('.phone-tabs', { timeout: 240_000 });
+    await vp.waitForSelector('.inv-table__row', { timeout: 60_000 });
+    const ids = await vp.evaluate(() => window.__verifyIds__);
+    const vorigin = new URL(BASE).origin;
+    const label = (id) => `${vorigin}/scan#design-drive/${id}`;
+    check('verify: the seeded closet has its racks, boxes, shelf and store', Boolean(ids.r1 && ids.r2 && ids.a && ids.b && ids.c && ids.shelf && ids.store), JSON.stringify(ids));
+
+    // Scan a rack label: the rack's page opens and Verify is offered beside it.
+    await vp.locator('.phone-tabs button', { hasText: /scan/i }).click();
+    await vp.waitForSelector('.phone-scan', { timeout: 5_000 });
+    await vp.getByLabel('Or type the label or serial').fill(label(ids.r1));
+    await vp.getByRole('button', { name: 'Go', exact: true }).click();
+    await vp.waitForSelector('[data-testid=verify-offer]', { timeout: 10_000 });
+    check('verify: scanning a rack label opens the rack and offers Verify this rack', (await vp.locator('.inv-page').count()) > 0 && (await vp.getByRole('button', { name: 'Verify this rack' }).count()) > 0);
+    check('verify: with no count open there is no "Count it in"', (await vp.getByRole('button', { name: /Count it in/ }).count()) === 0);
+    await vshot('verify-01-offer.png');
+
+    // Count mode: the Scan sheet stays open.
+    await vp.locator('[data-testid=verify-offer]').getByRole('button', { name: 'Verify this rack' }).click();
+    const sheet = vp.getByRole('dialog', { name: 'Counting R1' });
+    await sheet.waitFor({ timeout: 10_000 });
+    check('verify: the count of the rack starts, and the server holds it open', (await vp.evaluate(() => window.__counts__.map((c) => [c.scopeKind, c.state].join(':')))).join() === 'rack:open');
+    check('verify: the tally starts at 0 of 3 (two devices and a shelf are expected)', /0 of 3 seen/.test(await vp.locator('[data-testid=verify-tally]').innerText()));
+    const rowsNow = () => vp.locator('[data-testid=verify-rows] li').count();
+    const read = async (text, wantRows) => {
+      await vp.getByLabel('Or type the label or serial').fill(text);
+      await vp.getByRole('button', { name: 'Go', exact: true }).click();
+      await vp.waitForFunction((n) => document.querySelectorAll('[data-testid=verify-rows] li').length === n, wantRows, { timeout: 5_000 }).catch(() => {});
+    };
+    await read(label(ids.a), 1);
+    await read('SN-CCC-3', 2);
+    await read('MYSTERY-9', 3);
+    await read(label(ids.a), 4);
+    const rowTexts = await vp.locator('[data-testid=verify-rows] li').allInnerTexts();
+    const said = (bucket) => rowTexts.some((t) => t.toUpperCase().includes(bucket.toUpperCase()));
+    check('verify: one read in each bucket, in plain words', said('Found') && said('Somewhere else') && said('Not in Fathom') && said('Already counted'), rowTexts.join(' || '));
+    check('verify: the misplaced box says where the records put it', rowTexts.some((t) => /fw-c is down as .* R2 .* U30/.test(t)), rowTexts.join(' || '));
+    check('verify: the stranger is shown as read', rowTexts.some((t) => t.includes('MYSTERY-9')));
+    check('verify: the running tally says 1 of 3 seen, 1 somewhere else, 1 not in Fathom', /1 of 3 seen · 1 somewhere else · 1 not in Fathom/.test(await vp.locator('[data-testid=verify-tally]').innerText()), await vp.locator('[data-testid=verify-tally]').innerText());
+    check('verify: every read but the repeat of a stranger reached the server with its bucket', (await vp.evaluate(() => window.__counts__[0].scans.map((s) => s.bucket).join())) === 'found,elsewhere,unknown,repeat');
+    check('verify: nothing scrolls sideways in count mode', await vp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+    await vshot('verify-02-counting.png');
+    await vp.emulateMedia({ colorScheme: 'dark' });
+    await vshot('verify-02-counting-dark.png');
+    await vp.emulateMedia({ colorScheme: 'light' });
+
+    // No signal: said plainly, and nothing kept.
+    await vp.evaluate(() => { window.__noSignal__ = true; });
+    await vp.getByLabel('Or type the label or serial').fill('SN-BBB-2');
+    await vp.getByRole('button', { name: 'Go', exact: true }).click();
+    await vp.waitForSelector('.phone-scan__message', { timeout: 5_000 });
+    check('verify: with no signal the sheet says so, and keeps nothing on the phone', /could not be reached.*Nothing was kept on this phone/.test(await vp.locator('.phone-scan__message').innerText()) && (await rowsNow()) === 4);
+    check('verify: the failed read is not on the server either', (await vp.evaluate(() => window.__counts__[0].scans.length)) === 4);
+    await vshot('verify-03-no-signal.png');
+    await vp.evaluate(() => { window.__noSignal__ = false; });
+
+    // Finish: Not seen is what was expected and not met.
+    await vp.getByRole('button', { name: 'Finish the count' }).click();
+    await vp.waitForSelector('[data-testid=verify-finished]', { timeout: 10_000 });
+    check('verify: Finish says 1 of 3 seen', /R1: 1 of 3 seen/.test(await vp.locator('[data-testid=verify-finished]').innerText()));
+    const notSeen = await vp.locator('[data-testid=verify-not-seen] li').allInnerTexts();
+    check('verify: Not seen lists sw-b and the shelf, each as "Mark missing?"', notSeen.length === 2 && notSeen.every((t) => /Mark missing\?/i.test(t)) && notSeen.some((t) => t.includes('sw-b')) && notSeen.some((t) => t.includes('Shelf 1')), notSeen.join(' || '));
+    check('verify: the count reached the server finished, with four scans', (await vp.evaluate(() => window.__counts__[0].state + ':' + window.__counts__[0].scans.length)) === 'finished:4');
+    await vshot('verify-04-finished.png');
+    await vp.getByRole('button', { name: 'Done' }).click();
+    check('verify: Done leaves the sheet; the design is untouched', (await vp.locator('.phone-scan').count()) === 0 && (await vp.evaluate(() => window.__saveCount__)) === 0);
+
+    // At a desk: review and accept.
+    await vp.setViewportSize({ width: 1440, height: 900 });
+    await vp.waitForTimeout(400);
+    check('desk: the side list has Counts with 1 waiting', /Counts\s*1/.test((await vp.locator('.inventory-place__rail').innerText()).replace(/\n/g, '')));
+    await vp.locator('.inventory-place__rail button', { hasText: /^Counts/ }).click();
+    await vp.waitForSelector('[data-testid=count-row]', { timeout: 10_000 });
+    check('desk: Counts lists the count waiting for review', /Counts waiting for review \(1\)/i.test(await vp.locator('.verify-list').innerText()));
+    await vp.locator('[data-testid=count-row] button', { hasText: /Count of rack R1/ }).click();
+    await vp.waitForSelector('[data-testid=count-page]', { timeout: 10_000 });
+    const pageText = await vp.locator('[data-testid=count-page]').innerText();
+    check('desk: the count says who and what', /Count of rack R1/i.test(pageText) && /Counted by You/.test(pageText), pageText.slice(0, 160));
+    check('desk: rows by bucket: Found, Somewhere else, Not in Fathom, Not seen', ['Found (1)', 'Somewhere else (1)', 'Not in Fathom (1)', 'Not seen (2)'].every((h) => pageText.toLowerCase().includes(h.toLowerCase())), pageText.slice(0, 400));
+    check('desk: Somewhere else says where the records put it, and the stranger stays listed', /The records put it at .* R2 .* U30/.test(pageText) && pageText.includes('MYSTERY-9'));
+    await vp.screenshot({ path: SHOTS + 'verify-05-desk-count.png' });
+    await vp.emulateMedia({ colorScheme: 'dark' });
+    await vp.screenshot({ path: SHOTS + 'verify-05-desk-count-dark.png' });
+    await vp.emulateMedia({ colorScheme: 'light' });
+
+    const batchesBefore = await vp.evaluate(() => window.__savedBatches__());
+    await vp.getByLabel('Note that fw-c was seen in R1').check();
+    await vp.getByLabel('Mark sw-b missing').check();
+    await vp.getByLabel('Mark Shelf 1 missing').check();
+    check('desk: Accept ticked counts the ticks', (await vp.getByRole('button', { name: /Accept ticked \(3\)/ }).count()) === 1);
+    await vp.getByRole('button', { name: /Accept ticked/ }).click();
+    await vp.waitForSelector('[data-testid=count-done]', { timeout: 15_000 });
+    const after = await vp.evaluate(() => ({
+      batches: window.__savedBatches__(),
+      c: window.__savedNotes__('fw-c'),
+      b: window.__savedNotes__('sw-b'),
+      shelf: window.__savedNotes__('R1'),
+      state: window.__counts__[0].state,
+      saves: window.__saveCount__,
+    }));
+    check('desk: accepting saved ONE undo step', after.batches === batchesBefore + 1 && after.saves === 1, JSON.stringify(after));
+    check('desk: the misplaced box carries "Seen in R1 on <date> by <name>"', after.c.length === 1 && /^Seen in R1 on \d{4}-\d\d-\d\d by Drive User$/.test(after.c[0]), JSON.stringify(after.c));
+    check('desk: the missing box carries a "Not seen" note', after.b.length === 1 && /^Not seen in the count of R1 on \d{4}-\d\d-\d\d, counted by Drive User$/.test(after.b[0]), JSON.stringify(after.b));
+    check('desk: the missing shelf is noted on its rack, naming it', after.shelf.length === 1 && /^Shelf 1: Not seen in the count of R1/.test(after.shelf[0]), JSON.stringify(after.shelf));
+    check('desk: the server then marks the count accepted', after.state === 'accepted');
+    check('desk: the page says it was accepted, and no decisions are left', /Accepted/i.test(await vp.locator('[data-testid=count-done]').innerText()) && (await vp.getByRole('button', { name: /Accept all/ }).count()) === 0);
+    await vp.screenshot({ path: SHOTS + 'verify-06-desk-accepted.png' });
+
+    // One Undo takes every note back.
+    await vp.locator('[data-testid=bar-undo]').click();
+    await vp.waitForFunction(() => window.__savedBatches__() >= 0, null, { timeout: 5_000 });
+    await vp.waitForTimeout(1500);
+    const undone = await vp.evaluate(() => ({ c: window.__savedNotes__('fw-c'), b: window.__savedNotes__('sw-b'), r: window.__savedNotes__('R1') }));
+    check('desk: one Undo takes all three notes back', undone.c.length === 0 && undone.b.length === 0 && undone.r.length === 0, JSON.stringify(undone));
+    await vctx.close();
+
+    // A reader sees their own count read-only.
+    const rctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const rp = await rctx.newPage();
+    rp.on('pageerror', (e) => pageErrors.push(e.message));
+    await rp.goto(`${BASE}/drive.html?scene=verify&capability=read`);
+    await rp.waitForSelector('.drawing', { timeout: 240_000 });
+    await rp.locator('.shell-bar__tab', { hasText: /^Inventory$/i }).first().click();
+    await rp.waitForSelector('.inv-table__row', { timeout: 60_000 });
+    await rp.evaluate(() => {
+      const ids = window.__verifyIds__;
+      window.__counts__.push({ id: '01JCOUNT0000000000000000R1', scope: ids.r1, scopeKind: 'rack', note: '', startedBy: window.__driveActors__.me, createdAt: Date.now(), state: 'finished', finishedAt: Date.now(), decidedBy: null, decidedAt: null, version: 2, scans: [{ id: '01JSCAN00000000000000000R1', countId: '01JCOUNT0000000000000000R1', bucket: 'found', node: ids.a, read: 'x', scannedBy: window.__driveActors__.me, scannedByName: 'Drive User', createdAt: Date.now() }] });
+      window.location.hash = 'inventory?k=counts&o=01JCOUNT0000000000000000R1';
+    });
+    await rp.waitForSelector('[data-testid=count-page]', { timeout: 10_000 });
+    check('reader: their own count is read-only: no tick boxes, no Accept, no Dismiss', (await rp.locator('[data-testid=count-page] input[type=checkbox]').count()) === 0 && (await rp.getByRole('button', { name: /Accept|Dismiss/ }).count()) === 0 && /Someone who can draw will review this/.test(await rp.locator('[data-testid=count-page]').innerText()));
+    await rctx.close();
   }
 
   // ---- A computer is unchanged ----

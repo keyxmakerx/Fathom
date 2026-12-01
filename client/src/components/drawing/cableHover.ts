@@ -82,6 +82,12 @@ export function cycle(stack: readonly string[], current: string | null, back = f
   return stack[(at + (back ? n - 1 : 1)) % n]!;
 }
 
+/** A cable has stopped being drawn on its own: its band closed over it, or it was hidden. If it was the one
+ * pointed at, nothing is now. Its coloured end can light it just as the band closes (`cableEndSpot.ts`). */
+export function cableGone(store: LiveStore, cableId: string): void {
+  if (store.getState().hoveredCableId === cableId) store.setState({ hoveredCableId: null, hoverStack: [] });
+}
+
 const registries = new WeakMap<LiveStore, Map<string, CableShape>>();
 
 /** The drawn cables' lines for one drawing. */

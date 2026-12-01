@@ -92,6 +92,7 @@ use crate::authority::Capability;
 use crate::cable_views;
 use crate::chain;
 use crate::corrections;
+use crate::counts;
 use crate::crypto;
 use crate::crypto::hex;
 use crate::crypto::unhex;
@@ -342,6 +343,34 @@ pub fn router(state: DesignApiState) -> Router {
         .route(
             "/organisations/{organisation}/designs/{design}/corrections/{correction}/reopen",
             post(reopen_correction_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts",
+            get(list_counts_handler).post(start_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}",
+            get(get_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}/scans",
+            post(add_scan_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}/finish",
+            post(finish_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}/accept",
+            post(accept_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}/dismiss",
+            post(dismiss_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/verified",
+            get(last_verified_handler),
         )
         .route(
             "/organisations/{organisation}/designs/{design}/files",
@@ -786,6 +815,21 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
             } else {
                 format!("that correction was already {state}\n")
             },
+        )
+            .into_response(),
+        DesignError::InvalidCount(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::CountTextRefused(why) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, format!("{why}\n")).into_response()
+        }
+        DesignError::CountCap(why) => {
+            (StatusCode::TOO_MANY_REQUESTS, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchCount => (StatusCode::NOT_FOUND, "no such count\n").into_response(),
+        DesignError::CountConflict { state, version } => (
+            StatusCode::CONFLICT,
+            format!("that count is {state} (at version {version}); reload and try again\n"),
         )
             .into_response(),
         DesignError::NoSuchFile => (StatusCode::NOT_FOUND, "no such file\n").into_response(),
@@ -4827,6 +4871,238 @@ async fn reopen_correction_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     decide_correction(state, path, signed, corrections::Verb::Reopen).await
+}
+
+// ---- Verify: counts ----
+
+fn parse_count_id(text: &str) -> Result<String, SessionError> {
+    fathom_id::Ulid::decode(text)
+        .map(|u| u.to_string())
+        .map_err(|_| SessionError::Malformed("count id"))
+}
+
+/// `GET /organisations/{o}/designs/{d}/counts`: a `draw` caller sees every open and finished count
+/// and the newest decided ones, a `read` caller only the counts they started. See [`counts::list`].
+async fn list_counts_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let found = counts::list(&tx, &auth, design_id).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(Json::Arr(
+        found.iter().map(counts::Count::to_json).collect(),
+    )))
+}
+
+/// `POST /organisations/{o}/designs/{d}/counts`: body `{scopeKind, scope, note?}`. Needs `read` on
+/// the design's place; see [`counts::start`].
+async fn start_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let mut m = object_body(&signed.body, &["scopeKind", "scope", "note"])?;
+    let scope_kind =
+        str_field(&mut m, "scopeKind")?.ok_or(SessionError::Malformed("request body"))?;
+    let scope = str_field(&mut m, "scope")?.ok_or(SessionError::Malformed("request body"))?;
+    let note = str_field(&mut m, "note")?.unwrap_or_default();
+
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let made = counts::start(&tx, &auth, design_id, &scope_kind, &scope, &note).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(made.to_json()))
+}
+
+/// `GET .../counts/{id}`: one count with its scans, visible as in [`counts::list`].
+async fn get_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design, count)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let id = parse_count_id(&count)?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let found = counts::get(&tx, &auth, design_id, &id).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(found.to_json()))
+}
+
+/// `POST .../counts/{id}/scans`: body `{read, bucket, node?}`. Needs `read`; the count must be
+/// open. See [`counts::add_scan`].
+async fn add_scan_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design, count)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let id = parse_count_id(&count)?;
+    let mut m = object_body(&signed.body, &["read", "bucket", "node"])?;
+    let read = str_field(&mut m, "read")?.ok_or(SessionError::Malformed("request body"))?;
+    let bucket = str_field(&mut m, "bucket")?.ok_or(SessionError::Malformed("request body"))?;
+    let node = str_field(&mut m, "node")?;
+
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let made =
+        counts::add_scan(&tx, &auth, design_id, &id, &read, &bucket, node.as_deref()).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(made.to_json()))
+}
+
+/// What a count's `finish`, `accept` and `dismiss` have in common: the path, `{ifVersion}`, and
+/// the answer, the count as it now stands.
+#[derive(Clone, Copy)]
+enum CountCall {
+    Finish,
+    Decide(counts::Verb),
+}
+
+async fn call_count(
+    state: DesignApiState,
+    path: (String, String, String),
+    signed: Signed,
+    call: CountCall,
+) -> Result<Response, RouteError> {
+    let (organisation, design, count) = path;
+    let design_id = parse_design(&design)?;
+    let id = parse_count_id(&count)?;
+    let mut m = object_body(&signed.body, &["ifVersion"])?;
+    let if_version = if_version_field(&mut m)?;
+
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let done = match call {
+        CountCall::Finish => counts::finish(&tx, &auth, design_id, &id, if_version).await?,
+        CountCall::Decide(verb) => {
+            counts::decide(&tx, &auth, design_id, &id, if_version, verb).await?
+        }
+    };
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(done.to_json()))
+}
+
+/// `POST .../counts/{id}/finish`: body `{ifVersion}`. The starter, or anyone with `draw`.
+async fn finish_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(path): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    call_count(state, path, signed, CountCall::Finish).await
+}
+
+/// `POST .../counts/{id}/accept`: body `{ifVersion}`. Needs `draw`; the count must be finished.
+async fn accept_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(path): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    call_count(state, path, signed, CountCall::Decide(counts::Verb::Accept)).await
+}
+
+/// `POST .../counts/{id}/dismiss`: body `{ifVersion}`. Needs `draw`; the count must be finished.
+/// The note and every scan's text are scrubbed.
+async fn dismiss_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(path): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    call_count(
+        state,
+        path,
+        signed,
+        CountCall::Decide(counts::Verb::Dismiss),
+    )
+    .await
+}
+
+/// `GET /organisations/{o}/designs/{d}/verified`: for each node, when and by whom an accepted count
+/// last found it. `read` or `draw`. See [`counts::last_verified`].
+async fn last_verified_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let found = counts::last_verified(&tx, &auth, design_id).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(Json::Arr(
+        found.iter().map(counts::Verified::to_json).collect(),
+    )))
 }
 
 // ---- Response framing ----

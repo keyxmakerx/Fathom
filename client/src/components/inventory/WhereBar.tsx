@@ -6,9 +6,11 @@ export interface WhereBarProps {
   where: Where;
   options: WhereOptions;
   onChange: (w: Where) => void;
+  /** Verify (ADR-0094): count what the bar points at. `why` greys it with a reason; `message` says why a start was refused. */
+  verify?: { words: string; why?: string; onStart: () => void; message?: string | null };
 }
 
-export function WhereBar({ where, options, onChange }: WhereBarProps) {
+export function WhereBar({ where, options, onChange, verify }: WhereBarProps) {
   const set = (patch: Partial<Where>) => onChange({ ...where, ...patch });
   return (
     <div className="inv-where" role="group" aria-label="Where">
@@ -53,6 +55,22 @@ export function WhereBar({ where, options, onChange }: WhereBarProps) {
         </button>
       ) : null}
       <span className="inv-where__grow" />
+      {verify ? (
+        <button
+          type="button"
+          className="inv-where__verify"
+          disabled={verify.why !== undefined}
+          title={verify.why ?? `Count ${verify.words} against the records`}
+          onClick={verify.onStart}
+        >
+          Verify here
+        </button>
+      ) : null}
+      {verify?.message ? (
+        <span className="inv-corr__refused" role="alert">
+          {verify.message}
+        </span>
+      ) : null}
       <span className="inv-where__note">Counts, lists and search all follow this.</span>
     </div>
   );

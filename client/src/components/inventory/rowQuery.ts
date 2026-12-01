@@ -2,7 +2,7 @@
 // field, and filtering a list by the line. Pure.
 
 import type { Column, InvRow } from './kinds';
-import { compileQuery, parseQuery, type FieldSpec, type Parsed, type Probe } from './query';
+import { compileQuery, isoDayNumber, parseQuery, type FieldSpec, type Parsed, type Probe } from './query';
 
 /** A field a column does not show but the line can ask about. */
 export interface FacetSpec extends FieldSpec {
@@ -44,7 +44,7 @@ export function schemaFor(kindWord: string, columns: readonly Column[], facets: 
     const key = queryKeyOf(c, taken);
     if (key !== c.key) taken.add(key);
     cellOf.set(key, c.key);
-    fields.push({ key, label: c.label, numeric: c.type === 'number' || NUMERIC_CORE.has(c.key) });
+    fields.push({ key, label: c.label, numeric: c.type === 'number' || NUMERIC_CORE.has(c.key), ...(c.type === 'date' ? { date: true } : {}) });
   }
   for (const f of facets) {
     if (fields.some((x) => x.key === f.key)) continue;
@@ -86,7 +86,7 @@ export function probeOf(schema: QuerySchema, row: InvRow): Probe {
       const cell = schema.cellOf.get(field);
       const raw = cell ? (row.cells[cell] ?? '') : '';
       if (raw === '') return undefined;
-      const x = Number(raw);
+      const x = isoDayNumber(raw) ?? Number(raw);
       return Number.isFinite(x) ? x : undefined;
     },
     text: () => rowText(row),

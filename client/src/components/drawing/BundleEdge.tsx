@@ -5,7 +5,7 @@ import { SHEATH_VAR } from './sheath';
 import type { PortPoint } from './cableEnds';
 import { pointAlong, polylineLength } from './cableRoute';
 import { cableShape, FadedTips } from './cableShape';
-import { useLive } from './liveStore';
+import { useLive, useLiveStore } from './liveStore';
 import { PlanEdgeTag } from './PlanGhostEdge';
 import { TONE_COLOUR, type PlanEdgeMark } from './plansMarks';
 import { StubTags } from './StubTags';
@@ -62,6 +62,7 @@ export function BundleEdge({ sourceX, sourceY, targetX, targetY, data }: EdgePro
   const colourMode = useLive((s) => s.cableColour);
   const bundleLit = useLive((s) => (data ? data.bundle.members.some((m) => s.litCableIdSet.has(m.id)) : false));
   const pointedAt = useLive((s) => (data ? data.bundle.members.some((m) => m.id === s.hoveredCableId) : false));
+  const store = useLiveStore();
   if (!data) return null;
   const { bundle, fanned, onFan } = data;
   // A band draws in the person's cable style too; cable-tied bands run square, as a lone tied cable does.
@@ -106,7 +107,10 @@ export function BundleEdge({ sourceX, sourceY, targetX, targetY, data }: EdgePro
       className="drawing-bundle"
       data-bundle-key={bundle.key}
       style={{ opacity, cursor: 'pointer' }}
-      onMouseEnter={() => onFan(bundle.key)}
+      onMouseEnter={() => {
+        // On a port or a device on a wall the pointer is that thing's, not the band's over it (`cableYield.ts`).
+        if (!store.getState().cablesYield) onFan(bundle.key);
+      }}
       onMouseLeave={() => onFan(null)}
     >
       {!fanned && (

@@ -4,6 +4,7 @@ import type { DesignSummary } from '../../api/designs';
 import type { Scope } from '../../api/scopes';
 import { placeFormLabel, placeRoleLabel, takesRole } from '../organisation/place';
 import { BuildingPlan } from './BuildingPlan';
+import { closetsOf } from './doorScan';
 import { mapView, stopInside, type MapBox, type UpperStop } from './placesMap';
 import './places.css';
 
@@ -125,7 +126,8 @@ export function PlacesMap({ scopes, currentScopeId, stop, focusId, designScopeId
           key={view.place.scopeId}
           organisationId={floorPlan.organisationId}
           building={view.place}
-          closets={scopes.filter((s) => s.parentScopeId === view.place?.scopeId && s.kind === 'rack')}
+          closets={closetsOf(scopes, view.place.scopeId)}
+          siteName={scopes.find((s) => s.scopeId === view.place?.parentScopeId)?.displayName}
           designs={floorPlan.designs}
           onDesignMade={floorPlan.onDesignMade}
           onOpenCloset={(scopeId) => (scopeId === currentScopeId ? onBack() : onOpenScope(scopeId))}

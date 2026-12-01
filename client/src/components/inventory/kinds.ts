@@ -21,11 +21,12 @@ import { vlanLabel, type PrefixRow, type VlanKindRow } from '../../document/ipam
 import type { CableEnd, ClosetView, Selection } from '../drawing/contract';
 import { ABSENT, UNNAMED_HOSTNAME } from '../drawing/contract';
 import type { Lens } from '../shell/lens';
+import { headRoom } from './headRoom';
 import { formatLastChange, groupDeviceRows, whereText, type DeviceRow } from './rows';
 import type { Place, PlaceIndex } from './placeIndex';
 import type { FacetSpec } from './rowQuery';
 
-export type Kind = 'devices' | 'ports' | 'parts' | 'racks' | 'cables' | 'networks' | 'prefixes' | 'vlans' | 'addresses' | 'models' | 'firmware' | 'passwords' | 'issues' | 'tags' | 'everywhere';
+export type Kind = 'devices' | 'ports' | 'parts' | 'racks' | 'cables' | 'networks' | 'prefixes' | 'vlans' | 'addresses' | 'models' | 'firmware' | 'passwords' | 'issues' | 'tags' | 'counts' | 'everywhere';
 /** The side list's kinds in quiet groups. Docs and Maintenance are not built, so not listed. Issues has its own body. */
 export const KIND_GROUPS: ReadonlyArray<ReadonlyArray<{ key: Kind; label: string }>> = [
   [
@@ -48,6 +49,8 @@ export const KIND_GROUPS: ReadonlyArray<ReadonlyArray<{ key: Kind; label: string
     { key: 'firmware', label: 'Firmware' },
     { key: 'passwords', label: 'Passwords' },
     { key: 'issues', label: 'Issues' },
+    // ADR-0094: counts from Verify, waiting for someone with Draw to review. Its own body.
+    { key: 'counts', label: 'Counts' },
   ],
   // ADR-0079: every design this person may open, from the server's estate index.
   [{ key: 'everywhere', label: 'Every site' }],
@@ -178,10 +181,11 @@ export function placeFacets(places: readonly Place[]): Record<string, string[]> 
 // ---------------------------------------------------------------------------
 // Columns
 
+/** `width` is the least the column takes; it grows to whatever its head needs to show in full. */
 const core = (key: string, label: string, width: number, extra: Partial<Column> = {}): Column => ({
   key,
   label,
-  width,
+  width: Math.max(width, headRoom(label)),
   editable: false,
   type: 'text',
   ...extra,
@@ -206,6 +210,8 @@ const CORE_COLUMNS: Record<Kind, readonly Column[]> = {
     core('inlets', 'Inlets', 150),
     core('cables', 'Cables', 130),
     core('lastChange', 'Last change', 110),
+    // ADR-0094 decision 7: from accepted counts, on the server; filled in by `withVerified`, never written to the design.
+    core('verified', 'Last verified', 170, { type: 'date' }),
   ],
   racks: [
     core('name', 'Name', 150, { editable: true }),
@@ -215,6 +221,7 @@ const CORE_COLUMNS: Record<Kind, readonly Column[]> = {
     core('used', 'Used', 100),
     core('devices', 'Devices', 80),
     core('free', 'Free', 80),
+    core('verified', 'Last verified', 170, { type: 'date' }),
   ],
   cables: [
     core('name', 'Label', 140, { editable: true }),
@@ -250,6 +257,7 @@ const CORE_COLUMNS: Record<Kind, readonly Column[]> = {
   tags: [],
   firmware: [],
   passwords: [],
+  counts: [],
   everywhere: [],
   models: [
     core('model', 'Model', 170),
@@ -310,7 +318,7 @@ export function allColumns(kind: Kind, defs: readonly FieldDefView[]): Column[] 
       cols.push({
         key: `field:${def.id}`,
         label: def.name,
-        width: def.type === 'text' ? 140 : 100,
+        width: Math.max(def.type === 'text' ? 140 : 100, headRoom(def.name)),
         editable: true,
         type: def.type === 'choice' ? 'select' : def.type,
         options: def.type === 'choice' ? def.choices : undefined,

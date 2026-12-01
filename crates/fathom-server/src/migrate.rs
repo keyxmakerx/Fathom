@@ -485,6 +485,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0078_device_read_refusals.sql",
         sql: include_str!("../migrations/0078_device_read_refusals.sql"),
     },
+    // Verify: counts and their scans, sealed, shaped like cable corrections (ADR-0094). Numbered
+    // 0082: 0079 to 0081 belong to PRs still open.
+    Migration {
+        version: 82,
+        name: "0082_verify_counts.sql",
+        sql: include_str!("../migrations/0082_verify_counts.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

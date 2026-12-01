@@ -25,6 +25,9 @@ import { getSession } from '../../state/sessionState';
 import { ConditionalSave } from '../design/conditionalSave';
 import { canDrawFor, describeError } from '../design/useDesignSession';
 import { closesRoom, floorBox, labelAt, lengthWords, readDistance, snapPoint } from './roomTrace';
+import { sameRoomName } from './doorScan';
+import { LabelsPreview } from '../../print/LabelsPreview';
+import { roomLabel, type LabelItem } from '../../print/labels';
 
 /** The picture a person may drop in: what the server's file store takes as an image. */
 const PICTURE_TYPES = 'image/png,image/jpeg,image/webp,image/gif';
@@ -52,10 +55,11 @@ export interface BuildingPlanProps {
   onDesignMade: (design: DesignSummary) => void;
   /** Opens a closet folder, as its box does. */
   onOpenCloset: (scopeId: string) => void;
+  /** The site the building is in, printed on its door labels; absent when this account cannot read it. */
+  siteName?: string;
 }
 
 const hasPlan = (doc: Document) => floorPlansOf(doc).length > 0 || roomsOf(doc).length > 0;
-const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /**
  * ADR-0051 and ADR-0074 decision 4: the building's floor plan, drawn at the building stop. A picture
@@ -64,7 +68,7 @@ const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
  * closet folder opens that closet. The plan is a design in the building folder, so who may see or
  * change it follows the folder, and every change is in its history.
  */
-export function BuildingPlan({ organisationId, building, closets, designs, onDesignMade, onOpenCloset }: BuildingPlanProps) {
+export function BuildingPlan({ organisationId, building, closets, designs, onDesignMade, onOpenCloset, siteName }: BuildingPlanProps) {
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
   const [mode, setMode] = useState<Mode>({ kind: 'view' });
   const [busy, setBusy] = useState<string | null>(null);
@@ -74,6 +78,7 @@ export function BuildingPlan({ organisationId, building, closets, designs, onDes
   const [floor, setFloor] = useState<string | null>(null);
   const [pictureUrl, setPictureUrl] = useState<string | null>(null);
   const [pointer, setPointer] = useState<Point | null>(null);
+  const [labels, setLabels] = useState<LabelItem[] | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   // What the next save builds on, read at the moment of saving rather than from a render's closure.
   const current = useRef<Extract<Loaded, { status: 'ready' }> | null>(null);
@@ -274,8 +279,11 @@ export function BuildingPlan({ organisationId, building, closets, designs, onDes
     }
   }
 
-  const closetFor = (room: RoomView) => closets.find((c) => sameName(c.displayName, room.label)) ?? null;
+  const closetFor = (room: RoomView) => closets.find((c) => sameRoomName(c.displayName, room.label)) ?? null;
   const chosen = rooms.find((r) => r.id === selected) ?? null;
+  // #378: a door label's code points at the room in this plan design, so a plan not saved yet prints none.
+  const doorLabels = (list: readonly RoomView[]): LabelItem[] =>
+    designId == null ? [] : list.map((r) => roomLabel(r, { building: building.displayName, site: siteName }, window.location.origin, designId));
 
   if (loaded.status === 'loading') return <p className="places-map__note">Looking for this building&rsquo;s floor plan…</p>;
   if (loaded.status === 'error') return <p className="places-map__error">The floor plan could not be opened: {loaded.message}</p>;
@@ -325,6 +333,11 @@ export function BuildingPlan({ organisationId, building, closets, designs, onDes
         {mode.kind !== 'view' && (
           <button type="button" className="building-plan__btn" onClick={() => setMode({ kind: 'view' })}>
             Cancel
+          </button>
+        )}
+        {mode.kind === 'view' && designId != null && roomsHere.length > 0 && (
+          <button type="button" className="building-plan__btn" data-testid="building-plan-door-labels" onClick={() => setLabels(doorLabels(roomsHere))}>
+            Print door labels
           </button>
         )}
         {plan?.fileId && (
@@ -430,11 +443,19 @@ export function BuildingPlan({ organisationId, building, closets, designs, onDes
           closetHasDesign={designs.some((d) => d.scopeId === closetFor(chosen)?.scopeId)}
           canDraw={canDraw}
           onOpenCloset={onOpenCloset}
+          onPrintLabel={designId != null ? () => setLabels(doorLabels([chosen])) : null}
           onRename={(label) => void commit(renameRoom(current.current?.doc ?? doc, chosen.id, label, actor), 'Renaming the room…')}
           onRemove={() => void commit(removeRoom(current.current?.doc ?? doc, chosen.id, actor), 'Taking the room out…').then((ok) => ok && setSelected(null))}
           onClose={() => setSelected(null)}
         />
       )}
+      {labels ? (
+        <LabelsPreview
+          items={labels}
+          note="Stick each label beside its door at eye height. Scanning it opens the closet named as the room."
+          onClose={() => setLabels(null)}
+        />
+      ) : null}
     </section>
   );
 }
@@ -493,12 +514,14 @@ interface RoomPanelProps {
   closetHasDesign: boolean;
   canDraw: boolean;
   onOpenCloset: (scopeId: string) => void;
+  /** Prints this room's door label; `null` while the plan is not saved. */
+  onPrintLabel: (() => void) | null;
   onRename: (label: string) => void;
   onRemove: () => void;
   onClose: () => void;
 }
 
-function RoomPanel({ room, closet, closetHasDesign, canDraw, onOpenCloset, onRename, onRemove, onClose }: RoomPanelProps) {
+function RoomPanel({ room, closet, closetHasDesign, canDraw, onOpenCloset, onPrintLabel, onRename, onRemove, onClose }: RoomPanelProps) {
   const [label, setLabel] = useState(room.label);
   useEffect(() => setLabel(room.label), [room.label]);
   const area = areaM2(room.corners);
@@ -524,6 +547,11 @@ function RoomPanel({ room, closet, closetHasDesign, canDraw, onOpenCloset, onRen
         )
       ) : (
         <p className="places-map__note">No closet folder has this name. Name the room as a closet folder to open it from here.</p>
+      )}
+      {onPrintLabel && (
+        <button type="button" className="building-plan__btn" data-testid="building-plan-door-label" onClick={onPrintLabel}>
+          Print door label
+        </button>
       )}
       {canDraw && (
         <form

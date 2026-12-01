@@ -6,6 +6,7 @@ import { identityOfSlot, PRINCIPAL_KIND_OPERATOR } from './api/constants';
 import { appCodeEnrolmentRequired } from './api/credentials';
 import { ApiRefusal } from './api/errors';
 import { makePracticeSpace } from './components/home/practiceSpace';
+import { FIRST_SAMPLE_WORDS } from './components/home/PracticeWelcome';
 import { describeOwnNetworkFailure, makeOwnNetwork, OwnNetworkFailure, type OwnNetworkProgress, type PreparedOwnNetwork } from './components/home/ownNetwork';
 import {
   beginOperatorBootstrap,
@@ -22,6 +23,10 @@ import { OPEN_ELSEWHERE_EVENT } from './api/estate';
 import { isPhoneNow } from './components/phone/usePhone';
 import { PhoneHomeScan } from './components/phone/PhoneHomeScan';
 import { buildScopeForest, fetchScopes, pathTo, type Scope, type ScopeTreeNode } from './api/scopes';
+import { openDesign } from './api/payload';
+import { readPlain } from './document/plain';
+import { isNodeOfKind } from './document/model';
+import { doorScan, doorScanNotice } from './components/places/doorScan';
 import { TermixOrganisation } from './components/termix/useTermix';
 import { TypeItYourself } from './components/typing/typeItYourself';
 import { Enrol, invitationFromLocation } from './components/Enrol';
@@ -116,6 +121,9 @@ type OperatorSignInPending =
   | { kind: 'existing'; challenge: SignInChallenge }
   | { kind: 'bootstrap'; accountSession: ActiveSession; bootstrap: OperatorBootstrapChallenge };
 
+/** Under Admin's code field: where the code comes from, and why it is asked for. */
+const ADMIN_CODE_HINT = 'Six digits from your authenticator app. Admin asks for them before it opens.';
+
 /** ADR-0057 decision 2's step-up code prompt, drawn in Home's Admin tab
  * (ADR-0060 decision 7). Outside a popover `usePopoverClose` closes nothing,
  * so it stays put for a retry after a wrong code. */
@@ -152,6 +160,7 @@ function AdminCodePromptForm({
             inputMode="numeric"
             autoComplete="one-time-code"
             spellCheck={false}
+            aria-describedby="console-verification-code-hint"
             value={operatorCode}
             onChange={(event) => onCodeChange(event.target.value)}
             disabled={enteringConsole}
@@ -166,6 +175,10 @@ function AdminCodePromptForm({
           {enteringConsole ? 'Checking…' : 'Continue'}
         </button>
       </div>
+      {/* Says where the code comes from. Outside the input's box, as on the sign-in card. */}
+      <p id="console-verification-code-hint" className="admin-code__hint">
+        {ADMIN_CODE_HINT}
+      </p>
     </form>
   );
 }
@@ -222,7 +235,7 @@ export default function App() {
   const [pendingScan, setPendingScan] = useState<ScanTarget | null>(() =>
     typeof window === 'undefined' ? null : scanFromLocation(window.location),
   );
-  const [scanRequest, setScanRequest] = useState<{ designId: string; nodeId: string } | null>(null);
+  const [scanRequest, setScanRequest] = useState<{ designId: string; nodeId: string; door?: boolean } | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   useEffect(() => {
     if (typeof window !== 'undefined' && scanFromLocation(window.location) !== null) window.history.replaceState(null, '', '/');
@@ -594,7 +607,7 @@ export default function App() {
       if (!getSessionOn(OPERATOR_PLANE)) {
         await enterConsole(() => {});
         if (!getSessionOn(OPERATOR_PLANE)) {
-          setPracticeError('Admin needs your verification code first. Type it above, then press Open practice lab again.');
+          setPracticeError(`Admin needs your verification code first. Type it above, then press ${FIRST_SAMPLE_WORDS.open} again.`);
           return null;
         }
       }
@@ -704,6 +717,22 @@ export default function App() {
         for (const organisation of await fetchOrganisations()) {
           const designs = await fetchDesigns(organisation.organisationId).catch(() => [] as DesignSummary[]);
           const design = designs.find((d) => d.designId === target.designId);
+          if (design && !cancelled && isNodeOfKind(target.nodeId, 'Room')) {
+            // #378: a door label points at a room on the building's floor plan; it opens the closet
+            // named as the room, at its latest design, as clicking the room on the building stop does.
+            const opened = await openDesign(organisation.organisationId, design.designId);
+            const scopes = await fetchScopes(organisation.organisationId).catch(() => [] as Scope[]);
+            const door = doorScan(readPlain(opened.bytes), target.nodeId, design.scopeId, scopes, designs);
+            if (cancelled) return;
+            setPendingScan(null);
+            if (door.kind === 'open') {
+              setScanNotice(null);
+              // ADR-0094: the closet opens, and offers "Verify this closet" beside it.
+              setScanRequest({ designId: door.design.designId, nodeId: target.nodeId, door: true });
+              setView({ kind: 'place', place: 'inventory', organisation, design: door.design });
+            } else setScanNotice(doorScanNotice(door));
+            return;
+          }
           if (design && !cancelled) {
             setPendingScan(null);
             setScanNotice(null);

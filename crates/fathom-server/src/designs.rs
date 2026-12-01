@@ -186,6 +186,20 @@ pub enum DesignError {
         state: String,
         version: i64,
     },
+    /// A Verify count or scan (migration `0082`) that fails the scope, bucket, node or text rules.
+    InvalidCount(&'static str),
+    /// Typed or scanned Verify text that reads as a credential or a Wi-Fi sign-in code. The words
+    /// say which, and what to do.
+    CountTextRefused(&'static str),
+    /// Too many counts waiting, or too many scans in one count.
+    CountCap(&'static str),
+    /// No such count on this design (or not one the caller may see).
+    NoSuchCount,
+    /// A count in another state than the call needs, or changed since the caller read it.
+    CountConflict {
+        state: String,
+        version: i64,
+    },
     /// Larger than [`MAX_PAYLOAD_BYTES`].
     PayloadTooLarge {
         bytes: usize,
@@ -305,6 +319,13 @@ impl fmt::Display for DesignError {
             Self::InvalidCorrection(why) | Self::CorrectionCap(why) => f.write_str(why),
             Self::CorrectionLooksSecret => f.write_str("correction text looks like a credential"),
             Self::NoSuchCorrection => f.write_str("no such correction"),
+            Self::InvalidCount(why) | Self::CountTextRefused(why) | Self::CountCap(why) => {
+                f.write_str(why)
+            }
+            Self::NoSuchCount => f.write_str("no such count"),
+            Self::CountConflict { state, version } => {
+                write!(f, "that count is {state} at version {version}")
+            }
             Self::CorrectionConflict { state, version } => {
                 write!(f, "that correction is {state} at version {version}")
             }

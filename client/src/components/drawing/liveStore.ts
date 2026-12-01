@@ -45,6 +45,8 @@ export interface LiveState {
   cableColour: CableColour;
   /** Every cable under the pointer, nearest first (`cableHover.ts`); Tab moves through it. */
   hoverStack: readonly string[];
+  /** The pointer is on a port or a device on a wall, and the cables drawn over it give way (`cableYield.ts`). */
+  cablesYield: boolean;
 }
 
 export const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -67,6 +69,7 @@ export const INITIAL_LIVE_STATE: LiveState = {
   cableStyle: DEFAULT_CABLE_STYLE,
   cableColour: DEFAULT_CABLE_COLOUR,
   hoverStack: [],
+  cablesYield: false,
 };
 
 export interface LiveStore {
