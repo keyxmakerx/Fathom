@@ -49,11 +49,17 @@ function renderCable(style: CableStyle, state: Partial<LiveState> = {}, extra: P
 }
 
 function mainPath(html: string): string {
-  const m = /<g id="cable-v-c1">.*?<path d="([^"]+)"/.exec(html);
+  const m = /<g id="cable-v-c1"[^>]*>.*?<path d="([^"]+)"/.exec(html);
   return m?.[1] ?? '';
 }
 
 describe('cable styles on the canvas', () => {
+  it('marks what it draws and its unseen hit stroke, which give way over a thing on a wall', () => {
+    const html = renderCable('physics');
+    // `cableYield.ts` and `drawing.css` name these two.
+    expect(html).toContain('<g id="cable-v-c1" class="drawing-cable__drawn">');
+    expect(html).toMatch(/<path [^>]*stroke="transparent"[^>]*class="drawing-cable__hit"/);
+  });
   it('physics draws one sagging curve', () => {
     const html = renderCable('physics');
     expect(html).toContain('data-cable-style="physics"');

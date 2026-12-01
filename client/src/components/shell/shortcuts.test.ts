@@ -50,6 +50,19 @@ describe('the shortcuts table', () => {
     expect(matches(key('Enter'), 'rename')).toBe(false);
   });
 
+  it('lists holding Space to drag the view, which React Flow answers itself: on the sheet, with no key for a handler here', () => {
+    const hold = SHORTCUTS.find((s) => s.id === 'pan-hold');
+    expect(hold?.group).toBe('Canvas');
+    expect(hold?.keys).toEqual(['Space', 'Drag']);
+    expect(hold?.spec).toBeUndefined();
+    expect(matches(key(' '), 'pan-hold')).toBe(false);
+  });
+
+  it('says Escape clears the selection, and Escape alone is its key', () => {
+    expect(matches(key('Escape'), 'clear')).toBe(true);
+    expect(matches(key('Escape', { ctrlKey: true }), 'clear')).toBe(false);
+  });
+
   it('writes Cmd for Ctrl on a Mac', () => {
     expect(capsFor(['Ctrl', 'K'], true)).toEqual(['Cmd', 'K']);
     expect(shortcutText('find', false)).toBe('Ctrl+K');
@@ -60,5 +73,21 @@ describe('the shortcuts table', () => {
     expect(isTypingTarget({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget)).toBe(true);
     expect(isTypingTarget({ tagName: 'DIV' } as unknown as EventTarget)).toBe(false);
     expect(isTypingTarget(null)).toBe(false);
+  });
+});
+
+describe('the key that goes to the drawing (r159)', () => {
+  it('is G alone, listed in the Canvas group so the sheet and the key agree', () => {
+    expect(matches(key('g'), 'to-drawing')).toBe(true);
+    expect(matches(key('G', { shiftKey: true }), 'to-drawing')).toBe(false);
+    expect(matches(key('g', { ctrlKey: true }), 'to-drawing')).toBe(false);
+    expect(matches(key('g', { altKey: true }), 'to-drawing')).toBe(false);
+    expect(SHORTCUTS.find((s) => s.id === 'to-drawing')?.group).toBe('Canvas');
+    expect(shortcutText('to-drawing', false)).toBe('G');
+  });
+
+  it('is the only shortcut on G', () => {
+    const onG = SHORTCUTS.filter((s) => s.spec != null && matches(key('g'), s.id));
+    expect(onG.map((s) => s.id)).toEqual(['to-drawing']);
   });
 });

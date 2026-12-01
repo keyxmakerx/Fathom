@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 
 import './index.css';
 import App from './App';
+import { Hints } from './components/shell/Hints';
 import { concatBytes, lp, u64LE } from './crypto/bytes';
 import { generateKeyPair } from './crypto/keys';
 import { readPlain, SCHEMA_VERSION, writePlain } from './document/plain';
@@ -29,7 +30,10 @@ import {
   seedLinksScene,
   seedRoutingVrfScene,
   seedRoutingNatScene,
+  seedBesideChange,
   seedConflictingChange,
+  seedLongHistory,
+  seedUnnamedDevices,
   seedConnectedDevices,
   seedDockerScene,
   seedEmptyDesign,
@@ -204,6 +208,9 @@ async function main() {
   else if (scene === 'routing-vrf') doc = seedRoutingVrfScene(catalogue, ME);
   else if (scene === 'routing-nat') doc = seedRoutingNatScene(catalogue, ME);
   else if (scene === 'conflict') doc = seedConflictingChange(catalogue, ME, COLLEAGUE);
+  else if (scene === 'unnamed') doc = seedUnnamedDevices(catalogue, ME);
+  else if (scene === 'long') doc = seedLongHistory(catalogue, ME);
+  else if (scene === 'beside') doc = seedBesideChange(catalogue, ME, COLLEAGUE);
   else if (scene === 'note' || scene === 'typed') doc = seedSingleDevice(catalogue, ME);
   else if (scene === 'freestanding') doc = seedFreestanding(catalogue, ME);
   else if (scene === 'firmware') doc = seedFirmwareScene(catalogue, ME);
@@ -229,6 +236,7 @@ async function main() {
   else if (scene === 'cable-groups-speed') doc = seedCableGroupsSpeedScene(catalogue, ME, Number(params.get('count') ?? '2100'));
   else doc = seedEmptyDesign();
 
+  const faceplateTemplates: Array<{ id: string; name: string; role: string | null; ports: unknown[]; createdBy: string }> = [];
   // Every saved version of DESIGN_ID, for the History panel: `log[v - 1]`.
   const nowUnix = Math.floor(Date.now() / 1000);
   const log: { bytes: Uint8Array; atUnix: number; actor: string }[] = [];
@@ -369,6 +377,20 @@ async function main() {
     // "Could not get ..." alerts off the page, so a drive that counts alerts counts only its own.
     if (method === 'POST' && p.startsWith(`${org}/designs/`) && p.endsWith('/work')) {
       return json({ numbers: {}, people: {} });
+    }
+    // Faceplate templates ("Your models") live on the server, one list for the organisation (migration 0076).
+    if (p === `${org}/faceplate-templates` && method === 'GET') return json(faceplateTemplates);
+    if (p === `${org}/faceplate-templates` && method === 'POST') {
+      const sent = JSON.parse(new TextDecoder().decode(requestBody)) as { name: string; role?: string; ports: unknown[]; replaces?: string };
+      for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === sent.replaces) faceplateTemplates.splice(i, 1);
+      const made = { id: `01JTEMPLATE${String(faceplateTemplates.length + 1).padStart(15, '0')}`, name: sent.name, role: sent.role ?? null, ports: sent.ports, createdBy: ME };
+      faceplateTemplates.push(made);
+      return json(made);
+    }
+    if (p.startsWith(`${org}/faceplate-templates/`) && method === 'DELETE') {
+      const id = decodeURIComponent(p.slice(`${org}/faceplate-templates/`.length));
+      for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === id) faceplateTemplates.splice(i, 1);
+      return new Response(null, { status: 204 });
     }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });
@@ -606,9 +628,11 @@ async function main() {
   // `StrictMode` in dev a count is up to twice a production one.
   (window as unknown as { __cn: number }).__cn = 0;
 
+  // The same two the client's own entry draws (`main.tsx`): the app, and the one hint card for the page.
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <App />
+      <Hints />
     </StrictMode>,
   );
 }
