@@ -104,8 +104,8 @@ describe('the expected set: what Finish lists as Not seen', () => {
     expect(ids(rack1)).toEqual([c.chassis.a, c.chassis.b, c.shelf].sort());
   });
 
-  it('a store expects its stock items, spares out of it excluded', () => {
-    expect(ids(store)).toEqual([c.stock.optic, c.stock.leads].sort());
+  it('a store expects its stock items that can be scanned: spares out of it, and a pack with no serial, excluded (r30)', () => {
+    expect(ids(store)).toEqual([c.stock.optic]);
   });
 
   it('a site expects every device, passive thing and rack, and not stock', () => {

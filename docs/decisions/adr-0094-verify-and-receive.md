@@ -80,6 +80,12 @@ know yet.
 14. **The owner's standing rule holds:** practise on the home lab; no corporate data on the home server
     until Fathom runs at work and #104 is closed.
 
+## After it was built (sign-off r30, 2026-12-01)
+
+The owner approved the screens as built. A store count expects only stock items with a serial, so
+a counted pack with none never reads as Not seen. "Somewhere else" stays a note with an Open it
+link; nothing is moved automatically.
+
 ## Not decided here
 
 - The barcode decoder for iPhones (decision 9).

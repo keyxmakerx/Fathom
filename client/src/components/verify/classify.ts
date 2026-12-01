@@ -234,7 +234,11 @@ export function makeCounter(doc: Document, scope: CountScope, ctx: CounterContex
     if (inScopeLoc(id, locate(id))) expected.push({ id, kind, title: title(id), serial });
   };
   if (scope.kind === 'store') {
-    for (const i of stock.values()) if (i.storeId === scope.id && i.state !== 'retired') expected.push({ id: i.id, kind: 'stock', title: itemTitle(i), serial: i.serial });
+    // Sign-off r30 q2: only what a scan can meet is expected. A counted pack with no serial ("37 blue
+    // leads") cannot be scanned, so it would always read as Not seen.
+    for (const i of stock.values()) {
+      if (i.storeId === scope.id && i.state !== 'retired' && (i.serial ?? '').trim() !== '') expected.push({ id: i.id, kind: 'stock', title: itemTitle(i), serial: i.serial });
+    }
   } else {
     for (const n of doc.nodes) {
       if (n.absentSince !== undefined) continue;

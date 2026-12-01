@@ -73,9 +73,12 @@ describe('a finished count read against the design', () => {
     expect(r.notSeen.map((x) => x.kind).sort()).toEqual(['device', 'device', 'passive', 'rack', 'rack']);
   });
 
-  it('a store counts its stock; a stock item takes the note itself', () => {
-    const r = reviewCount(c.doc, count([scan(c.stock.optic, 'found', 'OPT-1')], { scopeKind: 'store', scope: c.store }), ctx)!;
-    expect(r.notSeen).toMatchObject([{ node: c.stock.leads, noteOn: c.stock.leads }]);
+  it('a store counts its stock that can be scanned; a stock item takes the note itself', () => {
+    const seen = reviewCount(c.doc, count([scan(c.stock.optic, 'found', 'OPT-1')], { scopeKind: 'store', scope: c.store }), ctx)!;
+    // r30: the pack of leads has no serial, so it is never expected.
+    expect(seen.notSeen).toEqual([]);
+    const r = reviewCount(c.doc, count([], { scopeKind: 'store', scope: c.store }), ctx)!;
+    expect(r.notSeen).toMatchObject([{ node: c.stock.optic, noteOn: c.stock.optic }]);
   });
 
   it('a thing removed since it was scanned stays with what Fathom does not know', () => {
@@ -123,9 +126,9 @@ describe('accepting a count', () => {
     expect(notesOf(next, deviceOf(c.chassis.c))).toEqual([]);
     expect(notesOf(next, deviceOf(c.chassis.b))).toHaveLength(1);
     expect(next.batches.length).toBe(c.doc.batches.length + 1);
-    const s = reviewCount(c.doc, count([scan(c.stock.optic, 'found')], { scopeKind: 'store', scope: c.store }), ctx)!;
-    const done = applyCount(c.doc, k, s, { ticked: new Set([missingKey(c.stock.leads)]) });
-    expect(notesOf(done, c.stock.leads)[0]!.text).toMatch(/^Not seen in the count of Spares/);
+    const s = reviewCount(c.doc, count([], { scopeKind: 'store', scope: c.store }), ctx)!;
+    const done = applyCount(c.doc, k, s, { ticked: new Set([missingKey(c.stock.optic)]) });
+    expect(notesOf(done, c.stock.optic)[0]!.text).toMatch(/^Not seen in the count of Spares/);
   });
 
   it('with nothing ticked the design is returned as it was', () => {
