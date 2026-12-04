@@ -44,6 +44,7 @@ import { OverlayCard, OverlayLayer } from './OverlayLayer';
 import type { RoutingMarks, RoutingWord } from './routingLens';
 import { speedText, speedWidth, TRUNK_MIN_W, type LinksLine, type LinksMarks } from './linksLens';
 import { enterOn, escapeClears, KEYS_SAID } from './nodeKey';
+import { useOwnDoubleClick } from './ownDoubleClick';
 import { useToDrawingKey } from './toDrawing';
 import { openAbove } from '../shell/clickAnswer';
 import { isTypingTarget } from '../shell/shortcuts';
@@ -249,6 +250,8 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
   const stubbedRef = useRef(new Set<string>());
   // r159: G takes the keyboard to the drawing, as on the Canvas.
   const rootRef = useRef<HTMLDivElement>(null);
+  // A box cannot be dragged here, so a double-click on one zoomed as bare canvas does (`ownDoubleClick.ts`).
+  useOwnDoubleClick(rootRef);
   useToDrawingKey(rootRef, selected);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [band, setBand] = useState(() => zoomBandAt(Math.max(zoom, 1)));

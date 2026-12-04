@@ -83,6 +83,7 @@ import { BundleEdge, type BundleEdgeData, type BundleEdgeType } from './BundleEd
 import { CableEdge, type CableEdgeData, type CableEdgeType } from './CableEdge';
 import { CableCrossingKeys, CableFocus, CableOverlayEdge, CableTopLayer, CABLE_OVERLAY_EDGE_ID, type CableOverlayEdgeType } from './CableOverlayEdge';
 import { CablesYield } from './CablesYield';
+import { cableMeant } from './cableMeant';
 import { passToWallThing } from './cableYield';
 import { planTies, type TieInput, type Waypoint } from './cableRoute';
 import { CableRunActionsContext, type CableRunActions } from './CableRunMarks';
@@ -106,6 +107,8 @@ import { SHOW_DETAILS_EVENT } from '../shell/useRightTab';
 import { CableRunAsk, RackSizeAsk } from './AskCard';
 import { menuItemsFor, type MenuActions, type MenuTarget } from './contextMenuItems';
 import { doubleClickAnswer, holderDoubleClick } from './doubleClick';
+import { dragLost, pointerAt } from './dragLost';
+import { useOwnDoubleClick } from './ownDoubleClick';
 import { cableEndsOf, portFactsOf } from './menuFacts';
 import { holderOf } from './editorChanges';
 import { createLiveStore, EMPTY_STRING_SET, LiveStoreProvider, useLive, type LiveStore } from './liveStore';
@@ -582,6 +585,8 @@ function DrawingInner({
   // it into the page coordinates the colour picker's `position: fixed`
   // overlay actually needs.
   const containerRef = useRef<HTMLDivElement>(null);
+  // A double-click on a thing is the thing's own, and never the canvas's zoom (`ownDoubleClick.ts`).
+  useOwnDoubleClick(containerRef);
   // r159: G takes the keyboard to the drawing.
   useToDrawingKey(containerRef, selected);
   // What a plain left-drag on empty canvas does. Pan by default; Shift+drag draws a selection box either way.
@@ -1321,6 +1326,7 @@ function DrawingInner({
       cameraStop,
       elevationFor,
       canDraw,
+      racksStay: tool === 'pan',
       portSheath,
       dragOverride,
       selectedChassisId: selectedChassis?.id ?? null,
@@ -1849,10 +1855,11 @@ function DrawingInner({
     (event: ReactMouseEvent) => {
       // Over a port or a device on a wall the double-click is that thing's (`cableYield.ts`).
       if (passToWallThing(event.nativeEvent)) return;
-      const cableId = (event.target as Element | null)?.closest?.('[data-cable-id]')?.getAttribute('data-cable-id');
-      if (cableId && doubleClickAnswer('cable') === 'panel') openPanelFor({ kind: 'cable', id: cableId });
+      const landed = (event.target as Element | null)?.closest?.('[data-cable-id]')?.getAttribute('data-cable-id');
+      // Where cables cross, Details opens on the one the pointer picked, as a press shows that one's card.
+      if (landed && doubleClickAnswer('cable') === 'panel') openPanelFor({ kind: 'cable', id: cableMeant(liveStore, landed) });
     },
-    [openPanelFor],
+    [openPanelFor, liveStore],
   );
 
   const handleNodeDoubleClick: NodeMouseHandler = useCallback(
@@ -1882,12 +1889,16 @@ function DrawingInner({
   const chassisHeightUFor = (node: FlowNode): number =>
     node.type === 'chassis' ? (node.data as ChassisNodeData).chassis.heightU : 1;
 
+  // Where the pointer last went down, and how far it had gone when React Flow began the drag (`dragLost.ts`).
+  const pressAtRef = useRef<{ x: number; y: number } | null>(null);
+  const dragLostRef = useRef({ x: 0, y: 0 });
   const handleNodeDragStart: OnNodeDrag = useCallback(
-    (_event, node, dragged) => {
+    (event, node, dragged) => {
+      dragLostRef.current = dragLost(pressAtRef.current, pointerAt(event), rf.getZoom());
       setNodeDragging(true);
       free.onNodeDragStart(node, dragged);
     },
-    [free.onNodeDragStart],
+    [free.onNodeDragStart, rf],
   );
 
   const settleView = settled.settle;
@@ -1899,23 +1910,25 @@ function DrawingInner({
       settleView(rf.getViewport());
       if (free.onNodeDrag(node, dragged)) return;
       const parsed = parseNodeId(node.id);
+      // Under the pointer as it was picked up, not a first step behind it (`dragLost.ts`).
+      const position = { x: node.position.x + dragLostRef.current.x, y: node.position.y + dragLostRef.current.y };
       if (parsed?.kind === 'rack') {
-        setRackDrag({ id: parsed.id, position: node.position });
+        setRackDrag({ id: parsed.id, position });
         return;
       }
       if (parsed?.kind !== 'chassis') return;
 
-      setDragOverride({ id: node.id, position: node.position });
+      setDragOverride({ id: node.id, position });
 
       const heightU = chassisHeightUFor(node as FlowNode);
-      const centre = { x: node.position.x + RACK_INNER_PX / 2, y: node.position.y + (heightU * U_PX) / 2 };
+      const centre = { x: position.x + RACK_INNER_PX / 2, y: position.y + (heightU * U_PX) / 2 };
       const rack = rackAtPoint<RackView>(view.racks, rackPositions, centre, RACK_NODE_WIDTH);
       if (rack == null) {
         setDropPreview({});
         return;
       }
       const rackPos = rackPositions[rack.id];
-      const offsetFromTop = node.position.y - rackPos.y - RACK_HEADER_PX;
+      const offsetFromTop = position.y - rackPos.y - RACK_HEADER_PX;
       const positionU = snapDropToU(rack.heightU, offsetFromTop, heightU);
       const valid = !overlapsRack(rack, { id: parsed.id, positionU, heightU });
       setDropPreview({ [rack.id]: { fromU: positionU, toU: positionU + heightU - 1, valid } });
@@ -1929,21 +1942,23 @@ function DrawingInner({
       if (free.onNodeDragStop(node)) return;
       const parsed = parseNodeId(node.id);
       if (parsed == null) return;
+      // Where it was drawn as it was let go (`dragLost.ts`).
+      const position = { x: node.position.x + dragLostRef.current.x, y: node.position.y + dragLostRef.current.y };
 
       if (parsed.kind === 'rack') {
-        setRackPositions((prev) => ({ ...prev, [parsed.id]: node.position }));
+        setRackPositions((prev) => ({ ...prev, [parsed.id]: position }));
         setRackDrag(null);
         // Saved as seen from the front, so a row shown from the rear stores
         // the mirror of where the rack was dropped. Read-only viewers have no
         // `onMoveFree`, and their drag lasts only this session.
         const layout = rowLayouts.find((l) => l.racks.some((r) => r.id === parsed.id));
         const frontX = layout?.elevation === 'rear'
-          ? mirroredRackX(node.position.x, layout.racks.length, RACK_NODE_WIDTH, RACK_GAP_PX)
-          : node.position.x;
+          ? mirroredRackX(position.x, layout.racks.length, RACK_NODE_WIDTH, RACK_GAP_PX)
+          : position.x;
         if (onMoveFree) {
           // Saved: the pin now speaks for this rack, and undoing the move
           // returns it to its bay slot.
-          onMoveFree([{ id: parsed.id, x: frontX, y: node.position.y }]);
+          onMoveFree([{ id: parsed.id, x: frontX, y: position.y }]);
           return;
         }
         // s6f #3: once a person has placed this rack by hand, the row-flip
@@ -1954,7 +1969,7 @@ function DrawingInner({
       }
 
       const heightU = chassisHeightUFor(node as FlowNode);
-      const centre = { x: node.position.x + RACK_INNER_PX / 2, y: node.position.y + (heightU * U_PX) / 2 };
+      const centre = { x: position.x + RACK_INNER_PX / 2, y: position.y + (heightU * U_PX) / 2 };
       const rack = rackAtPoint<RackView>(view.racks, rackPositions, centre, RACK_NODE_WIDTH);
 
       setDropPreview({});
@@ -1965,7 +1980,7 @@ function DrawingInner({
         return;
       }
       const rackPos = rackPositions[rack.id];
-      const offsetFromTop = node.position.y - rackPos.y - RACK_HEADER_PX;
+      const offsetFromTop = position.y - rackPos.y - RACK_HEADER_PX;
       const positionU = snapDropToU(rack.heightU, offsetFromTop, heightU);
       if (overlapsRack(rack, { id: parsed.id, positionU, heightU })) {
         triggerShake(rackNodeId(rack.id));
@@ -2317,11 +2332,15 @@ function DrawingInner({
       ref={containerRef}
       data-camera-stop={cameraStop}
       data-zoom-band={zoomBand}
+      data-canvas-tool={tool}
       data-node-drag={nodeDragging ? '' : undefined}
       onDrop={handleDrop}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDoubleClick={handleCableDoubleClick}
+      onPointerDownCapture={(event) => {
+        pressAtRef.current = { x: event.clientX, y: event.clientY };
+      }}
       onKeyDown={handleCanvasKey}
       {...free.containerProps}
     >

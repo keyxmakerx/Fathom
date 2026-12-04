@@ -92,6 +92,30 @@ export function targetWhenShown(t: Target): Target | null {
   return cableEndOf(t.el) != null ? t : thingOf(t.el);
 }
 
+/** Where cables cross under the pointer: the one picked, and the cables it was picked among. */
+export interface Crossing {
+  picked: string;
+  among: readonly string[];
+}
+
+/** The cable a card describes when the pointer is on the cable `id`, drawn in `el`. Where that cable is one of
+ * those crossing under the pointer it is the one picked, which is the one lit and need not be the one on top
+ * (`cableMeant.ts`). A coloured end stands for its own cable only. */
+export function cableShown(el: { dataset: DOMStringMap }, id: string, crossing: Crossing | null): string {
+  return crossing != null && el.dataset.cableEnd == null && crossing.among.includes(id) ? crossing.picked : id;
+}
+
+/** The crossing under the pointer, as its line has it (`CableCrossingKeys`). Null where no cables cross there. */
+function crossingNow(): Crossing | null {
+  const line = document.querySelector<HTMLElement>('.drawing-cable-crossing[data-picked]');
+  const picked = line?.dataset.picked;
+  return line != null && picked != null && picked !== '' ? { picked, among: (line.dataset.among ?? '').split(' ') } : null;
+}
+
+function quickCardUpFor(cableId: string): boolean {
+  return document.querySelector(`${CANVAS_SELECTOR} [data-cable-id="${CSS.escape(cableId)}"][data-quick]`) != null;
+}
+
 /** The most specific thing (not a port) at or around `target`, on the canvas. */
 export function thingOf(target: EventTarget | null): Exclude<Target, { kind: 'port' }> | null {
   if (!(target instanceof Element) || target.closest(CANVAS_SELECTOR) == null) return null;
@@ -194,7 +218,11 @@ export function PortPeek({ doc, view }: { doc: Document | null; view: ClosetView
           setShown({ card, kind: 'port', x: r.left + r.width / 2, top: r.top, bottom: r.bottom });
           return;
         }
-        const card = thingPeek(latest.current.view, { kind: t.kind, id: t.id });
+        // Read now, after the pause: by then the crossing has made its pick.
+        const id = t.kind === 'cable' ? cableShown(el, t.id, crossingNow()) : t.id;
+        // The picked cable's own card is up already (`QuickCard.tsx`): a peek would say the same again.
+        if (id !== t.id && quickCardUpFor(id)) return;
+        const card = thingPeek(latest.current.view, { kind: t.kind, id });
         if (card == null) return;
         // A rack is tall and a cable long: the card goes by the pointer, not the middle of the thing.
         const r = el.getBoundingClientRect();
@@ -210,7 +238,7 @@ export function PortPeek({ doc, view }: { doc: Document | null; view: ClosetView
       // The quick card is already up for this thing (`QuickCard.tsx`): a peek would say the same again.
       if (t.el.hasAttribute('data-quick')) return;
       // The same for a cable's coloured end, whose card is up on the cable itself.
-      if (t.kind === 'cable' && t.el.hasAttribute('data-cable-end') && document.querySelector(`${CANVAS_SELECTOR} [data-cable-id="${CSS.escape(t.id)}"][data-quick]`) != null) return;
+      if (t.kind === 'cable' && t.el.hasAttribute('data-cable-end') && quickCardUpFor(t.id)) return;
       schedule(t, t.kind === 'rack' || t.kind === 'shelf' ? BIG_DELAY_MS : PEEK_DELAY_MS, { x: e.clientX, y: e.clientY });
     };
     const onOver = (e: PointerEvent) => {
