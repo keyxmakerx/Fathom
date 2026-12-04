@@ -766,7 +766,7 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   crossing a press showed the card of the cable the pointer picked and a double-click opened Details on the one
   on top; both now mean the one picked (`cableMeant`). The hover card there described the cable on top while
   another was lit; it is the picked cable's as well (`PortPeek.tsx` `cableShown`, read from the crossing line's
-  `data-picked`). A double-click on a thing never zooms: React Flow zooms on
+  `data-picked` and `data-among`). A double-click on a thing never zooms: React Flow zooms on
   a double-click wherever a drag would move the view, which is every thing that cannot be dragged (a Diagram box,
   a rack under the Pan tool, a device in a save from History), so the thing is marked `nopan` for that
   one event and no longer, and a drag that starts on it still moves the view. A wall's bare part is ground and
@@ -778,8 +778,11 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   from there, so the thing trailed the pointer by that first step, and far out, where the step is more than half
   a rack unit, a device brought back to where it was pressed landed one unit off (`dragLost` adds the step back).
   Not done: a drag that starts on a shelf or on a device on a wall moves neither the view nor the thing, and with
-  Space held a drag that starts on a rack or a device moves the thing. The unit tests beside each file hold the
-  rules; `drive-sample.mjs` drives all five, and `drive-rack-place.mjs` picks the Select tool before its drag.
+  Space held a drag that starts on a rack or a device moves the thing. The hover card follows the pick only where
+  the cable under the pointer is one of those the crossing counts, so at the outer edge of a cable's unseen stroke,
+  where `cablesUnder` no longer reaches that cable, the card is still the one under the pointer. The unit tests
+  beside each file hold the rules; `drive-sample.mjs` drives all five and the hover card, and
+  `drive-rack-place.mjs` picks the Select tool before its drag.
 - **The arrow keys go through an open menu's rows** (`shell/menuKeys.ts`, wired in `shell/Popover.tsx`, so in every
   menu the bar opens: the design's, Sample, Doing, the account's, the lens's, Layers, Look, Views and the zoom
   stops; and in the ⋯ of the It's down panel, the one panel head that has rows). Down and Right step on, Up and

@@ -2266,33 +2266,74 @@ try {
     await shot(page, 'SN-21-the-crossing-line-clear-of-the-zoom-buttons');
 
     // The hover card there is the picked cable's: the one lit. It described the one on top while another was lit.
+    // A place to see it: on one cable's own line, where another cable's unseen stroke lies over it.
+    const beneath = await page.evaluate(() => {
+      const hits = [...document.querySelectorAll('.drawing:not(.drawing--diagram) g.drawing-cable[data-cable-id] path')].filter((path) => path.getAttribute('stroke') === 'transparent');
+      // Each cable's line on the screen, as points along it, and how much a flow pixel is there.
+      const lines = new Map(
+        hits.map((hit) => {
+          const length = hit.getTotalLength();
+          const m = hit.getScreenCTM();
+          const points = [];
+          for (let i = 0; i <= 400; i += 1) {
+            const p = hit.getPointAtLength((length * i) / 400);
+            points.push({ x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f });
+          }
+          return [hit, { points, scale: Math.hypot(m.a, m.b) }];
+        }),
+      );
+      const found = [];
+      for (const hit of hits) {
+        for (const p of lines.get(hit).points) {
+          const at = { x: Math.round(p.x), y: Math.round(p.y) };
+          if (at.x < 80 || at.y < 140 || at.x > 1360 || at.y > 740) continue;
+          const over = lines.get(document.elementFromPoint(at.x, at.y));
+          if (over == null || over === lines.get(hit)) continue;
+          // How far off the cable on top runs, in flow pixels. About three is best: this cable is plainly the
+          // nearer, and the one on top is plainly still within reach (`cableHover.ts`, six).
+          const off = Math.min(...over.points.map((q) => Math.hypot(q.x - at.x, q.y - at.y))) / over.scale;
+          found.push({ ...at, off: Math.round(off * 10) / 10 });
+        }
+      }
+      found.sort((a, b) => Math.abs(a.off - 3) - Math.abs(b.off - 3));
+      const kept = [];
+      for (const at of found) if (kept.length < 6 && !kept.some((k) => Math.hypot(k.x - at.x, k.y - at.y) < 12)) kept.push(at);
+      return kept;
+    });
     const hoverCardAt = async (at) => {
       await page.waitForTimeout(900);
       return page.evaluate(([x, y]) => {
         const ends = (id) => {
           const label = id == null ? '' : (document.querySelector(`g.drawing-cable[data-cable-id="${CSS.escape(id)}"]`)?.closest('.react-flow__edge')?.getAttribute('aria-label') ?? '');
-          const m = /^(.+) port (.+) to (.+) port (.+)$/.exec(label);
+          // "Office run, switch-1 port 7 to switch-2 port 1": a cable's name, when it has one, comes first.
+          const m = /^(?:.*, )?(.+) port (.+) to (.+) port (.+)$/.exec(label);
           return m != null ? [`${m[1]} · ${m[2]}`, `${m[3]} · ${m[4]}`] : null;
         };
         const lit = document.querySelector('.drawing')?.hasAttribute('data-cable-focus') ? (document.querySelector('[data-testid="cable-top-lit"]')?.getAttribute('href') ?? '').replace('#cable-v-', '') : null;
         const top = document.elementFromPoint(x, y)?.closest('g.drawing-cable[data-cable-id]')?.getAttribute('data-cable-id') ?? null;
+        // The cables the crossing's line counts: the place is a crossing of the one on top only if it is one of them.
+        const among = (document.querySelector('[data-testid="cable-crossing"]')?.getAttribute('data-among') ?? '').split(' ');
         const says = (document.querySelector('.port-peek')?.textContent ?? '').replace(/\s+/g, ' ').trim();
         const has = (pair) => pair != null && pair.every((end) => says.includes(end));
-        return { lit, top, says: says.slice(0, 90), ofLit: has(ends(lit)), ofTop: has(ends(top)) };
+        return { lit, top, crossed: top != null && among.includes(top), says: says.slice(0, 90), ofLit: has(ends(lit)), ofTop: has(ends(top)) };
       }, [at.x, at.y]);
     };
-    let hover = cross != null ? await hoverCardAt(cross) : null;
-    if (cross != null && hover.lit === hover.top) {
-      // The nearest is the one on top here. Tab to another, and stir the pointer: a key puts the card away.
-      await page.keyboard.press('Tab');
-      await page.waitForTimeout(200);
-      const stirred = { x: cross.x + 4, y: cross.y + 1 };
-      await page.mouse.move(stirred.x, stirred.y, { steps: 2 });
-      hover = await hoverCardAt(stirred);
+    let hover = null;
+    for (const at of beneath) {
+      await park();
+      await pointAt(at);
+      hover = { ...(await hoverCardAt(at)), at };
+      if (hover.crossed && hover.lit != null && hover.lit !== hover.top) break;
+    }
+    check(
+      "where cables cross, the hover card is the picked cable's, not the one on top",
+      hover != null && hover.crossed && hover.lit != null && hover.lit !== hover.top && hover.ofLit && !hover.ofTop,
+      `${beneath.length} places tried from; ${JSON.stringify(hover)}`,
+    );
+    if (cross != null) {
       await park();
       await pointAt(cross);
     }
-    check("where cables cross, the hover card is the picked cable's, not the one on top", hover != null && hover.lit != null && hover.lit !== hover.top && hover.ofLit && !hover.ofTop, JSON.stringify(hover));
 
     // The one picked is the nearest, or the one Tabbed to. It need not be the one on top.
     let picked = await litCable();
