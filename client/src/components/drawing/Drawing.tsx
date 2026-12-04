@@ -83,6 +83,7 @@ import { BundleEdge, type BundleEdgeData, type BundleEdgeType } from './BundleEd
 import { CableEdge, type CableEdgeData, type CableEdgeType } from './CableEdge';
 import { CableCrossingKeys, CableFocus, CableOverlayEdge, CableTopLayer, CABLE_OVERLAY_EDGE_ID, type CableOverlayEdgeType } from './CableOverlayEdge';
 import { CablesYield } from './CablesYield';
+import { cableMeant } from './cableMeant';
 import { passToWallThing } from './cableYield';
 import { planTies, type TieInput, type Waypoint } from './cableRoute';
 import { CableRunActionsContext, type CableRunActions } from './CableRunMarks';
@@ -1849,10 +1850,11 @@ function DrawingInner({
     (event: ReactMouseEvent) => {
       // Over a port or a device on a wall the double-click is that thing's (`cableYield.ts`).
       if (passToWallThing(event.nativeEvent)) return;
-      const cableId = (event.target as Element | null)?.closest?.('[data-cable-id]')?.getAttribute('data-cable-id');
-      if (cableId && doubleClickAnswer('cable') === 'panel') openPanelFor({ kind: 'cable', id: cableId });
+      const landed = (event.target as Element | null)?.closest?.('[data-cable-id]')?.getAttribute('data-cable-id');
+      // Where cables cross, Details opens on the one the pointer picked, as a press shows that one's card.
+      if (landed && doubleClickAnswer('cable') === 'panel') openPanelFor({ kind: 'cable', id: cableMeant(liveStore, landed) });
     },
-    [openPanelFor],
+    [openPanelFor, liveStore],
   );
 
   const handleNodeDoubleClick: NodeMouseHandler = useCallback(
