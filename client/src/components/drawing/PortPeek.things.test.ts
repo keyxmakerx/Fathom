@@ -59,17 +59,19 @@ describe('the cable a card describes', () => {
   const end = { dataset: { cableId: 'on-top', cableEnd: '' } as DOMStringMap };
 
   it('is the one picked where cables cross, which need not be the one the pointer is on', () => {
-    expect(cableShown(line, 'on-top', 'picked')).toBe('picked');
-    expect(cableShown(line, 'on-top', 'on-top')).toBe('on-top');
+    expect(cableShown(line, 'on-top', { picked: 'picked', among: ['picked', 'on-top'] })).toBe('picked');
+    expect(cableShown(line, 'on-top', { picked: 'on-top', among: ['on-top', 'picked'] })).toBe('on-top');
   });
 
-  it('is the one the pointer is on where nothing is picked', () => {
+  it('is the one the pointer is on where no cables cross', () => {
     expect(cableShown(line, 'on-top', null)).toBe('on-top');
-    expect(cableShown(line, 'on-top', undefined)).toBe('on-top');
-    expect(cableShown(line, 'on-top', '')).toBe('on-top');
   });
 
-  it('is its own cable for a coloured end, whatever is picked elsewhere', () => {
-    expect(cableShown(end, 'on-top', 'picked')).toBe('on-top');
+  it('is the one the pointer is on when it is not one of those crossing: a pick left from somewhere else', () => {
+    expect(cableShown(line, 'on-top', { picked: 'picked', among: ['picked', 'another'] })).toBe('on-top');
+  });
+
+  it('is its own cable for a coloured end, whatever is picked', () => {
+    expect(cableShown(end, 'on-top', { picked: 'picked', among: ['picked', 'on-top'] })).toBe('on-top');
   });
 });

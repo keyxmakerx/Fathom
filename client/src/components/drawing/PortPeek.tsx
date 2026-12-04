@@ -92,16 +92,24 @@ export function targetWhenShown(t: Target): Target | null {
   return cableEndOf(t.el) != null ? t : thingOf(t.el);
 }
 
-/** The cable a card describes when the pointer is on the cable `id`, drawn in `el`. Where cables cross it is the
- * one the pointer picked, which is the one lit and need not be the one on top (`cableMeant.ts`). A coloured end
- * stands for its own cable only. */
-export function cableShown(el: { dataset: DOMStringMap }, id: string, picked: string | null | undefined): string {
-  return picked != null && picked !== '' && el.dataset.cableEnd == null ? picked : id;
+/** Where cables cross under the pointer: the one picked, and the cables it was picked among. */
+export interface Crossing {
+  picked: string;
+  among: readonly string[];
 }
 
-/** The cable picked where cables cross, as the crossing's line has it (`CableCrossingKeys`). Null anywhere else. */
-function pickedAtCrossing(): string | null {
-  return document.querySelector<HTMLElement>(`${CANVAS_SELECTOR} .drawing-cable-crossing`)?.dataset.picked ?? null;
+/** The cable a card describes when the pointer is on the cable `id`, drawn in `el`. Where that cable is one of
+ * those crossing under the pointer it is the one picked, which is the one lit and need not be the one on top
+ * (`cableMeant.ts`). A coloured end stands for its own cable only. */
+export function cableShown(el: { dataset: DOMStringMap }, id: string, crossing: Crossing | null): string {
+  return crossing != null && el.dataset.cableEnd == null && crossing.among.includes(id) ? crossing.picked : id;
+}
+
+/** The crossing under the pointer, as its line has it (`CableCrossingKeys`). Null where no cables cross there. */
+function crossingNow(): Crossing | null {
+  const line = document.querySelector<HTMLElement>('.drawing-cable-crossing[data-picked]');
+  const picked = line?.dataset.picked;
+  return line != null && picked != null && picked !== '' ? { picked, among: (line.dataset.among ?? '').split(' ') } : null;
 }
 
 function quickCardUpFor(cableId: string): boolean {
@@ -211,7 +219,7 @@ export function PortPeek({ doc, view }: { doc: Document | null; view: ClosetView
           return;
         }
         // Read now, after the pause: by then the crossing has made its pick.
-        const id = t.kind === 'cable' ? cableShown(el, t.id, pickedAtCrossing()) : t.id;
+        const id = t.kind === 'cable' ? cableShown(el, t.id, crossingNow()) : t.id;
         // The picked cable's own card is up already (`QuickCard.tsx`): a peek would say the same again.
         if (id !== t.id && quickCardUpFor(id)) return;
         const card = thingPeek(latest.current.view, { kind: t.kind, id });
