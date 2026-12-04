@@ -2,7 +2,7 @@
 // an element is what `closest` finds for each selector, and its data attributes.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { thingOf } from './PortPeek';
+import { cableShown, thingOf } from './PortPeek';
 
 class FakeElement {
   private readonly found: Record<string, FakeElement>;
@@ -51,5 +51,25 @@ describe('the thing an element belongs to', () => {
     expect(thingOf(new FakeElement({ '.react-flow__node-chassis': node }) as unknown as EventTarget)).toBeNull();
     expect(thingOf(on({}))).toBeNull();
     expect(thingOf(null)).toBeNull();
+  });
+});
+
+describe('the cable a card describes', () => {
+  const line = { dataset: { cableId: 'on-top' } as DOMStringMap };
+  const end = { dataset: { cableId: 'on-top', cableEnd: '' } as DOMStringMap };
+
+  it('is the one picked where cables cross, which need not be the one the pointer is on', () => {
+    expect(cableShown(line, 'on-top', 'picked')).toBe('picked');
+    expect(cableShown(line, 'on-top', 'on-top')).toBe('on-top');
+  });
+
+  it('is the one the pointer is on where nothing is picked', () => {
+    expect(cableShown(line, 'on-top', null)).toBe('on-top');
+    expect(cableShown(line, 'on-top', undefined)).toBe('on-top');
+    expect(cableShown(line, 'on-top', '')).toBe('on-top');
+  });
+
+  it('is its own cable for a coloured end, whatever is picked elsewhere', () => {
+    expect(cableShown(end, 'on-top', 'picked')).toBe('on-top');
   });
 });

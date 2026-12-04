@@ -95,8 +95,9 @@ export function CableCrossingKeys() {
   }, [store, stack]);
   if (stack.length < 2) return null;
   const at = current == null ? 0 : stack.indexOf(current) + 1;
+  // The one picked, for the hover card, which is not drawn in here (`PortPeek.tsx` `pickedAtCrossing`).
   return (
-    <div className="drawing-cable-crossing" role="status" data-testid="cable-crossing">
+    <div className="drawing-cable-crossing" role="status" data-testid="cable-crossing" data-picked={at > 0 ? (current ?? undefined) : undefined}>
       {stack.length} cables here · {at} of {stack.length} · Tab for the next
     </div>
   );
