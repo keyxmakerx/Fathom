@@ -2265,6 +2265,35 @@ try {
     check('where cables cross, the line that says how many sits clear of the zoom buttons', cross != null && apart, `${places.length} crossings; ${JSON.stringify(laid)}`);
     await shot(page, 'SN-21-the-crossing-line-clear-of-the-zoom-buttons');
 
+    // The hover card there is the picked cable's: the one lit. It described the one on top while another was lit.
+    const hoverCardAt = async (at) => {
+      await page.waitForTimeout(900);
+      return page.evaluate(([x, y]) => {
+        const ends = (id) => {
+          const label = id == null ? '' : (document.querySelector(`g.drawing-cable[data-cable-id="${CSS.escape(id)}"]`)?.closest('.react-flow__edge')?.getAttribute('aria-label') ?? '');
+          const m = /^(.+) port (.+) to (.+) port (.+)$/.exec(label);
+          return m != null ? [`${m[1]} · ${m[2]}`, `${m[3]} · ${m[4]}`] : null;
+        };
+        const lit = document.querySelector('.drawing')?.hasAttribute('data-cable-focus') ? (document.querySelector('[data-testid="cable-top-lit"]')?.getAttribute('href') ?? '').replace('#cable-v-', '') : null;
+        const top = document.elementFromPoint(x, y)?.closest('g.drawing-cable[data-cable-id]')?.getAttribute('data-cable-id') ?? null;
+        const says = (document.querySelector('.port-peek')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+        const has = (pair) => pair != null && pair.every((end) => says.includes(end));
+        return { lit, top, says: says.slice(0, 90), ofLit: has(ends(lit)), ofTop: has(ends(top)) };
+      }, [at.x, at.y]);
+    };
+    let hover = cross != null ? await hoverCardAt(cross) : null;
+    if (cross != null && hover.lit === hover.top) {
+      // The nearest is the one on top here. Tab to another, and stir the pointer: a key puts the card away.
+      await page.keyboard.press('Tab');
+      await page.waitForTimeout(200);
+      const stirred = { x: cross.x + 4, y: cross.y + 1 };
+      await page.mouse.move(stirred.x, stirred.y, { steps: 2 });
+      hover = await hoverCardAt(stirred);
+      await park();
+      await pointAt(cross);
+    }
+    check("where cables cross, the hover card is the picked cable's, not the one on top", hover != null && hover.lit != null && hover.lit !== hover.top && hover.ofLit && !hover.ofTop, JSON.stringify(hover));
+
     // The one picked is the nearest, or the one Tabbed to. It need not be the one on top.
     let picked = await litCable();
     if (cross != null && picked === cross.top) {

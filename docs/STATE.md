@@ -764,13 +764,16 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   one thing meets another. The line that says how many cables cross (`.drawing-cable-crossing`) sat at the height
   of the zoom pill, which lay over its middle; it sits above the pill now, as the empty design's note does. At a
   crossing a press showed the card of the cable the pointer picked and a double-click opened Details on the one
-  on top; both now mean the one picked (`cableMeant`). A double-click on a thing never zooms: React Flow zooms on
+  on top; both now mean the one picked (`cableMeant`). The hover card there described the cable on top while
+  another was lit; it is the picked cable's as well (`PortPeek.tsx` `cableShown`, read from the crossing line's
+  `data-picked`). A double-click on a thing never zooms: React Flow zooms on
   a double-click wherever a drag would move the view, which is every thing that cannot be dragged (a Diagram box,
   a rack under the Pan tool, a device in a save from History), so the thing is marked `nopan` for that
   one event and no longer, and a drag that starts on it still moves the view. A wall's bare part is ground and
   still zooms, as bare canvas does. With the Pan tool, which the canvas opens with, a drag that starts on a rack
   moves the view and the rack stays; the pointer there is the hand bare canvas shows. A device in the rack is
-  picked up under either tool, and the Select tool (V) moves the rack as before. A dragged rack or rack device
+  picked up under either tool, and the Select tool (V) moves the rack as before; its hint says so
+  (`shell/hintWords.ts`). A dragged rack or rack device
   follows from where it was pressed: React Flow begins a drag at the first move past its threshold and measures
   from there, so the thing trailed the pointer by that first step, and far out, where the step is more than half
   a rack unit, a device brought back to where it was pressed landed one unit off (`dragLost` adds the step back).
