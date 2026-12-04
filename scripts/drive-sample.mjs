@@ -2160,6 +2160,246 @@ try {
     await context.close();
   }
 
+  // What a press means at the edges of things. The line that says how many cables cross sat at the height of the
+  // zoom buttons, which lay over its middle. At a crossing a double-click opened Details on the cable on top, not
+  // on the one picked. In the Diagram look a double-click on a box doubled the zoom, because a box cannot be
+  // dragged. With the Pan tool a drag that began on a rack moved the rack. And far out, a rack device dragged away
+  // and brought back to where the pointer pressed landed a unit off.
+  {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.waitForSelector('.home-sample', { timeout: 15_000 });
+    await page.getByRole('button', { name: 'Open sample' }).click();
+    await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
+    await page.waitForTimeout(2000);
+    const zoomSays = () => page.locator('.shell-pill__value').innerText();
+    const viewAt = () => page.evaluate(() => document.querySelector('.react-flow__viewport')?.style.transform ?? '');
+    const rackAt = () => page.evaluate(() => document.querySelector('.react-flow__node-rack')?.style.transform ?? '');
+    // The cable that is lit, by its id; null when none is.
+    const litCable = () =>
+      page.evaluate(() => (document.querySelector('.drawing')?.hasAttribute('data-cable-focus') ? (document.querySelector('[data-testid="cable-top-lit"]')?.getAttribute('href') ?? '').replace('#cable-v-', '') : null));
+    const park = async () => {
+      const at = await page.evaluate(() => {
+        for (let y = 800; y > 200; y -= 20) {
+          for (let x = 1340; x > 300; x -= 20) if (document.elementFromPoint(x, y)?.classList.contains('react-flow__pane')) return { x, y };
+        }
+        return { x: 700, y: 800 };
+      });
+      await page.mouse.move(at.x, at.y, { steps: 3 });
+      await page.waitForTimeout(300);
+      return at;
+    };
+    const pointAt = async (at) => {
+      await page.mouse.move(at.x - 40, at.y + 50);
+      await page.mouse.move(at.x, at.y, { steps: 8 });
+      await page.waitForTimeout(250);
+    };
+    // A person's double-click: two presses some way apart.
+    const doublePress = async (at) => {
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.down({ clickCount: 1 });
+      await page.mouse.up({ clickCount: 1 });
+      await page.waitForTimeout(220);
+      await page.mouse.down({ clickCount: 2 });
+      await page.mouse.up({ clickCount: 2 });
+      await page.waitForTimeout(1400);
+    };
+    const putAway = async () => {
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(400);
+      const tab = page.getByTestId('dock-details');
+      if ((await tab.count()) > 0 && (await tab.getAttribute('aria-expanded')) === 'true') await tab.click();
+      await page.waitForTimeout(500);
+    };
+    const dragBy = async (from, dx, dy) => {
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      for (let i = 1; i <= 8; i += 1) {
+        await page.mouse.move(from.x + (dx * i) / 8, from.y + (dy * i) / 8);
+        await page.waitForTimeout(15);
+      }
+      await page.mouse.up();
+      await page.waitForTimeout(800);
+    };
+
+    // Where cables cross: a place with two or more of their unseen hit strokes under it, and the one on top.
+    await page.keyboard.press('v');
+    const places = await page.evaluate(() => {
+      const hits = [...document.querySelectorAll('.drawing:not(.drawing--diagram) g.drawing-cable[data-cable-id]')]
+        .map((g) => ({ id: g.getAttribute('data-cable-id'), hit: [...g.querySelectorAll('path')].find((path) => path.getAttribute('stroke') === 'transparent') }))
+        .filter((c) => c.hit != null);
+      const found = [];
+      for (const { id, hit } of hits) {
+        const length = hit.getTotalLength();
+        const m = hit.getScreenCTM();
+        for (let i = 2; i < 126; i += 1) {
+          const p = hit.getPointAtLength((length * i) / 128);
+          const at = { x: Math.round(m.a * p.x + m.c * p.y + m.e), y: Math.round(m.b * p.x + m.d * p.y + m.f), top: id };
+          if (at.x < 80 || at.y < 140 || at.x > 1360 || at.y > 740 || document.elementFromPoint(at.x, at.y) !== hit) continue;
+          const under = document.elementsFromPoint(at.x, at.y).filter((e) => e.getAttribute('stroke') === 'transparent' && e.closest('g.drawing-cable') != null);
+          if (under.length >= 2 && !found.some((f) => Math.hypot(f.x - at.x, f.y - at.y) < 30)) found.push(at);
+        }
+      }
+      return found;
+    });
+    let cross = null;
+    for (const at of places) {
+      await park();
+      await pointAt(at);
+      if ((await page.getByTestId('cable-crossing').count()) === 0) continue;
+      cross = at;
+      break;
+    }
+    const laid = await page.evaluate(() => {
+      const box = (selector) => {
+        const r = document.querySelector(selector)?.getBoundingClientRect();
+        return r != null ? { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) } : null;
+      };
+      return { line: box('[data-testid="cable-crossing"]'), zoom: box('[data-testid="shell-pill"]') };
+    });
+    const apart = laid.line != null && laid.zoom != null && (laid.line.bottom <= laid.zoom.top || laid.line.top >= laid.zoom.bottom || laid.line.right <= laid.zoom.left || laid.line.left >= laid.zoom.right);
+    check('where cables cross, the line that says how many sits clear of the zoom buttons', cross != null && apart, `${places.length} crossings; ${JSON.stringify(laid)}`);
+    await shot(page, 'SN-21-the-crossing-line-clear-of-the-zoom-buttons');
+
+    // The one picked is the nearest, or the one Tabbed to. It need not be the one on top.
+    let picked = await litCable();
+    if (cross != null && picked === cross.top) {
+      await page.keyboard.press('Tab');
+      await page.waitForTimeout(250);
+      picked = await litCable();
+    }
+    if (cross != null) await doublePress(cross);
+    const detailsOpen = (await page.getByTestId('dock-details').getAttribute('aria-expanded').catch(() => null)) === 'true';
+    await park();
+    const leftSelected = await litCable();
+    check(
+      'at a crossing a double-click opens Details on the cable picked, not on the one on top',
+      cross != null && picked != null && picked !== cross.top && detailsOpen && leftSelected === picked,
+      `picked ${picked}; on top ${cross?.top}; selected after ${leftSelected}; Details open: ${detailsOpen}`,
+    );
+    await putAway();
+
+    // The Pan tool, which the canvas opens with. A free unit of the rack is a bare part of it.
+    const freeUnit = () =>
+      page.evaluate(() => {
+        const rack = document.querySelector('.react-flow__node-rack');
+        for (const unit of rack?.querySelectorAll('.drawing-rack__free') ?? []) {
+          const r = unit.getBoundingClientRect();
+          const at = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+          if (at.y > 150 && at.y < 780 && document.elementFromPoint(at.x, at.y) === unit) return { ...at, pointer: getComputedStyle(unit).cursor };
+        }
+        return null;
+      });
+    await park();
+    await page.keyboard.press('h');
+    await page.waitForTimeout(250);
+    let unit = await freeUnit();
+    const bare = await park();
+    const barePointer = await page.evaluate(([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor, [bare.x, bare.y]);
+    let was = { rack: await rackAt(), view: await viewAt() };
+    if (unit != null) await dragBy(unit, -48, -36);
+    let now = { rack: await rackAt(), view: await viewAt() };
+    check('with the Pan tool a drag that starts on a rack moves the view, and the rack stays where it is', unit != null && now.view !== was.view && now.rack === was.rack, `view ${was.view} then ${now.view}; rack ${was.rack} then ${now.rack}`);
+    check('and the pointer on the rack is the hand that bare canvas shows', unit != null && unit.pointer === barePointer && barePointer === 'grab', `on the rack: ${unit?.pointer}; on bare canvas: ${barePointer}`);
+    // A double-click on the rack fits it to the view, and does not also zoom as bare canvas does.
+    unit = await freeUnit();
+    if (unit != null) await doublePress(unit);
+    const fitted = await page.evaluate(() => {
+      const rack = document.querySelector('.react-flow__node-rack').getBoundingClientRect();
+      const pane = document.querySelector('.react-flow__pane').getBoundingClientRect();
+      return { whole: rack.top >= pane.top - 1 && rack.bottom <= pane.bottom + 1 && rack.left >= pane.left - 1 && rack.right <= pane.right + 1, share: Math.round((100 * rack.height) / pane.height) };
+    });
+    check('a double-click on the rack still fits it to the view', unit != null && fitted.whole && fitted.share >= 40, `the rack is whole in view: ${fitted.whole}, ${fitted.share}% of its height`);
+    await putAway();
+    await page.getByRole('button', { name: 'Fit to view' }).click();
+    await page.waitForTimeout(900);
+    // A device in the rack is still one to pick up, and the Select tool moves the rack as before.
+    await page.keyboard.press('v');
+    await page.waitForTimeout(250);
+    unit = await freeUnit();
+    was = { rack: await rackAt(), view: await viewAt() };
+    if (unit != null) await dragBy(unit, -48, -36);
+    now = { rack: await rackAt(), view: await viewAt() };
+    check('with the Select tool the same drag moves the rack, as before', unit != null && now.rack !== was.rack && now.view === was.view, `rack ${was.rack} then ${now.rack}`);
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(1200);
+    check('and Undo puts the rack back', (await rackAt()) === was.rack, `${was.rack} then ${await rackAt()}`);
+
+    // A rack device picked up and brought back. The first step is longer than half a rack unit on screen, as a
+    // quick hand's is far out: that much was lost, and the device landed a unit off.
+    const device = () =>
+      page.evaluate(() => {
+        const node = [...document.querySelectorAll('.react-flow__node-chassis')].find((c) => (c.querySelector('.drawing-chassis__hostname')?.textContent ?? '').trim() === 'router-1');
+        if (node == null) return null;
+        const r = node.getBoundingClientRect();
+        let grab = null;
+        for (let x = r.right - 8; x > r.left + 8 && grab == null; x -= 4) {
+          const t = document.elementFromPoint(x, r.y + r.height / 2);
+          if (t != null && node.contains(t) && t.closest('[data-port-id], [data-cable-end], button, input') == null) grab = { x: Math.round(x), y: Math.round(r.y + r.height / 2) };
+        }
+        return { grab, y: Number(/translate\([^,]+,\s*([-\d.]+)px\)/.exec(node.style.transform)?.[1]) };
+      });
+    await park();
+    await page.keyboard.press('h');
+    const zoom = Number((await zoomSays()).replace('%', '')) / 100;
+    const firstStep = Math.ceil(8 * zoom) + 2;
+    const home = await device();
+    let held = null;
+    if (home?.grab != null) {
+      const { x, y } = home.grab;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + firstStep);
+      for (let d = firstStep + 6; d < 78; d += 6) await page.mouse.move(x, y + d);
+      await page.mouse.move(x, y + 78);
+      await page.waitForTimeout(200);
+      for (let d = 72; d > 0; d -= 6) await page.mouse.move(x, y + d);
+      await page.mouse.move(x, y);
+      await page.waitForTimeout(300);
+      held = (await device())?.y ?? null;
+      await shot(page, 'SN-22-a-device-brought-back-sits-where-it-started');
+      await page.mouse.up();
+      await page.waitForTimeout(900);
+    }
+    const landed = (await device())?.y ?? null;
+    check(
+      'a rack device dragged away and brought back to where the pointer pressed lands where it started',
+      home?.grab != null && held != null && Math.abs(held - home.y) < 0.5 && landed === home.y,
+      `at ${Math.round(zoom * 100)}% with a first step of ${firstStep} px: held back at the start it was ${held == null ? '?' : (held - home.y).toFixed(1)} px from its place; ${home?.y} then ${landed}`,
+    );
+    if (landed !== home?.y) await page.keyboard.press('Control+z');
+    await putAway();
+
+    // The Diagram look: a box cannot be dragged, and a double-click on one is not the canvas's.
+    await park();
+    await page.locator('.shell-bar').getByText('Diagram', { exact: true }).first().click();
+    await page.waitForSelector('.drawing--diagram .react-flow__node', { timeout: 10_000 });
+    await page.waitForTimeout(1200);
+    const box = await page.evaluate(() => {
+      const r = [...document.querySelectorAll('.react-flow__node-diagramBox')].find((n) => (n.textContent ?? '').includes('router-1'))?.getBoundingClientRect();
+      return r != null ? { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } : null;
+    });
+    const opened = await zoomSays();
+    if (box != null) await doublePress(box);
+    const onBox = await zoomSays();
+    check('in the Diagram look a double-click on a box leaves the zoom alone', box != null && onBox === opened, `${opened} then ${onBox}`);
+    await shot(page, 'SN-23-a-double-click-on-a-diagram-box-leaves-the-zoom');
+    await putAway();
+    const viewWas = await viewAt();
+    if (box != null) await dragBy(box, 60, 40);
+    check('and a drag that starts on a box still moves the view', box != null && (await viewAt()) !== viewWas, `${viewWas} then ${await viewAt()}`);
+    const ground = await park();
+    const before = await zoomSays();
+    await doublePress(ground);
+    check('on bare canvas a double-click still zooms in', (await zoomSays()) !== before, `${before} then ${await zoomSays()}`);
+    check('no uncaught page errors (a press at the edges of things)', pageErrors.length === 0, pageErrors.join(' | '));
+    await context.close();
+  }
+
   await browser.close();
   browser = null;
 } finally {

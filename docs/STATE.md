@@ -572,7 +572,8 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   flight, the latest queued, a refusal shown and never rolled back. A rack's height is 42U, 24U, 12U or
   typed, refused below what is mounted.
 - **Rear elevation** (ADR-0050): every rack has front and rear; supplies are parts in slots with their own
-  serials; *single-fed* and *one fitted* are derived. Racks have a row and bay. A rack dragged by hand keeps its
+  serials; *single-fed* and *one fitted* are derived. Racks have a row and bay. A rack dragged by hand (with the
+  Select tool, r167) keeps its
   place (its `LayoutPin`, saved as seen from the front, mirrored when the row shows the rear; undo returns it
   to its bay slot; ADR-0074 decision 5, `scripts/drive-rack-place.mjs`). A read-only viewer's drag lasts the session.
   A dragged rack carries its devices, shelves and cables at every frame, at the pane's edge too, where the
@@ -758,6 +759,24 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   the port. The card is hidden only while the end its line starts from is out of view. A thing whose right end
   lay past the edge of the canvas once had its card placed on its left and then hidden. `drive-sample.mjs` drives
   the ports far out and close in, the shelf, both double-clicks and where the card hangs.
+- **A press at the edges of things** (sign-off r167; `drawing/ownDoubleClick.ts`, `drawing/cableMeant.ts`,
+  `drawing/dragLost.ts`, `buildDrawingNodes.ts` `racksStay`). Five things a double-click or a drag got wrong where
+  one thing meets another. The line that says how many cables cross (`.drawing-cable-crossing`) sat at the height
+  of the zoom pill, which lay over its middle; it sits above the pill now, as the empty design's note does. At a
+  crossing a press showed the card of the cable the pointer picked and a double-click opened Details on the one
+  on top; both now mean the one picked (`cableMeant`). A double-click on a thing never zooms: React Flow zooms on
+  a double-click wherever a drag would move the view, which is every thing that cannot be dragged (a Diagram box,
+  a rack under the Pan tool, a device in a save from History), so the thing is marked `nopan` for that
+  one event and no longer, and a drag that starts on it still moves the view. A wall's bare part is ground and
+  still zooms, as bare canvas does. With the Pan tool, which the canvas opens with, a drag that starts on a rack
+  moves the view and the rack stays; the pointer there is the hand bare canvas shows. A device in the rack is
+  picked up under either tool, and the Select tool (V) moves the rack as before. A dragged rack or rack device
+  follows from where it was pressed: React Flow begins a drag at the first move past its threshold and measures
+  from there, so the thing trailed the pointer by that first step, and far out, where the step is more than half
+  a rack unit, a device brought back to where it was pressed landed one unit off (`dragLost` adds the step back).
+  Not done: a drag that starts on a shelf or on a device on a wall moves neither the view nor the thing, and with
+  Space held a drag that starts on a rack or a device moves the thing. The unit tests beside each file hold the
+  rules; `drive-sample.mjs` drives all five, and `drive-rack-place.mjs` picks the Select tool before its drag.
 - **The arrow keys go through an open menu's rows** (`shell/menuKeys.ts`, wired in `shell/Popover.tsx`, so in every
   menu the bar opens: the design's, Sample, Doing, the account's, the lens's, Layers, Look, Views and the zoom
   stops; and in the ⋯ of the It's down panel, the one panel head that has rows). Down and Right step on, Up and
