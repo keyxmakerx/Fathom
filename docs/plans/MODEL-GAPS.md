@@ -4,10 +4,16 @@
 connector against the owner's homelab design. Checked against `main` (ed7adde6), about half of that
 report described what the connector key could see, not what Fathom can hold. This page sorts the
 two apart and puts the work in order. Choices are on the Sign-offs card `r-model-gaps` (mockups
-there). The same hard rules as `docs/plans/VERIFY.md` apply: `CONTRIBUTING.md` §4 green, a field
+there), **approved 2026-12-09**: every pre-selected pick, with UPS and "Powered by" (MOD-7) brought
+forward into the alpha and storage (MOD-13) parked. The same hard rules as `docs/plans/VERIFY.md` apply: `CONTRIBUTING.md` §4 green, a field
 not in `schema/` does not exist (CLAUDE.md rule 3), a pasted config's credentials never arrive
 (rule 4), a UI change needs a Sign-offs card with screenshots, and **draft PRs only; the owner merges**.
 Each task has its own issue under the tracking issue, #418.
+
+**People and AI apps both get every piece (the owner's note on the card).** Nothing here is
+connector-only or screen-only. A kind or field a task adds is reachable on a screen, and on the
+connector at the access level that fits, unless it is on the never-to-AI list for a stated reason.
+Each PR shows both: a screenshot and a connector test.
 
 ## What the audit found
 
@@ -56,13 +62,15 @@ find the path that skips `ai_value::normalise`.
 that notes like "PVID 50" or "10.0.20.5/24" can be offered back as AI ideas that add the real
 VLAN membership or address. A person still accepts each one.
 
-### After the alpha
+**MOD-7 is above the line, by the owner's pick.**
 
 **MOD-7 · UPS and PDU, and "Powered by" (M, #411).** Add `ups` and `pdu` to Device.role (reopens the
 schema's note on merit: the owner now wants power in the elevation). The device panel gets a Power
 section that follows power cables: "Powered by UPS-1 → PDU-A outlet 3 · single-fed". A UPS's panel
 lists what it feeds. The Power lens greys everything a chosen UPS doesn't feed. This replaces the
 "On UPS" tag.
+
+### After the alpha
 
 **MOD-8 · Containers from a paste (M, #412).** The host device's Paste dialog accepts `docker ps
 --format json` output or a compose file, and shows a preview with a tick per container, its networks
@@ -85,11 +93,11 @@ container's panel. Fathom stores the name only and never resolves it.
 **MOD-12 · DNS (M, later, #416).** Zones, resolvers and forwarders, linked to the server or container that
 runs them, so "Unbound forwards to Ruby" is an edge, not a note.
 
-**MOD-13 · Storage (M, later, #417).** Disks and arrays on a server: bay, size, which array, the array's
+**MOD-13 · Storage (M, parked by the owner on 2026-12-09, #417).** Disks and arrays on a server: bay, size, which array, the array's
 kind (SnapRAID, mergerfs, ZFS, RAID). A disk is also a stock item, so spares stay countable.
 
 ## Why this order
 
-MOD-1 and MOD-2 cost little and stop an AI misreporting the product. MOD-3 and MOD-4 put kinds Fathom
+MOD-7 sits before the alpha because the owner asked for it. MOD-1 and MOD-2 cost little and stop an AI misreporting the product. MOD-3 and MOD-4 put kinds Fathom
 already has in front of the connector. Everything after the alpha adds kinds, and each one is a
 schema bump, so they wait.
