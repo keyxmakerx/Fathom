@@ -693,7 +693,7 @@ pub const IP_PLAN_KINDS: &[NodeKind] = &[
 ];
 
 /// What each level opens, in words a person and an AI both read (MOD-1). The key form in
-/// Settings › AI apps says the same under each tick (`client/src/components/ai/levels.ts`).
+/// Settings › AI apps says the same under each tick (`client/src/components/ai/parts.tsx`, `TIER_OPENS`).
 pub fn tier_opens(tier: Tier) -> &'static str {
     match tier {
         Tier::Layout => {

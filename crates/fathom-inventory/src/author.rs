@@ -117,7 +117,7 @@ pub fn parse_into_slot(key: FieldKey, text: &str) -> Result<Box<dyn Any>, Author
                     // now asserts every DECLARED token appears in it, which is the
                     // guard, not this comment.
                     expected:
-                        "firewall, router, switch, load_balancer, server, access_point or other",
+                        "firewall, router, switch, load_balancer, server, access_point, ups, pdu or other",
                 },
             }));
         }

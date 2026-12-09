@@ -43,6 +43,8 @@ const ROLE_CODES: Readonly<Record<string, string>> = {
   load_balancer: 'LB',
   server: 'SRV',
   access_point: 'AP',
+  ups: 'UPS',
+  pdu: 'PDU',
 };
 
 export function roleCode(role: string | null): string {

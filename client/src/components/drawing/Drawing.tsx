@@ -28,6 +28,7 @@ import './plans-canvas.css';
 
 import { compatible } from '../../document/compat';
 import { ChecksCanvasBridge, useChecksFade } from '../checks/fade';
+import { usePowerFade } from './powerFade';
 import { CollabLayer } from '../collab/CollabLayer';
 import { TraceBadges, TraceCanvasBridge, useTraceFade } from '../trace/fade';
 import type { PathRoom } from '../trace/pathFrame';
@@ -2281,7 +2282,9 @@ function DrawingInner({
   // An open suggestions card's ticked cables, dashed, under the same fades as everything else.
   const suggestedEdges = useSuggestGhosts(planned.nodes, planned.edges, resolvePlanPort);
   const troubled = useTroubleFade(planned.nodes, suggestedEdges);
-  const faded = useChecksFade(troubled.nodes, troubled.edges);
+  // The Power lens with a device selected: its power chain stays lit (MOD-7).
+  const powered = usePowerFade(troubled.nodes, troubled.edges);
+  const faded = useChecksFade(powered.nodes, powered.edges);
   const shown = useTraceFade(faded.nodes, faded.edges);
   // Last, so it sees each node as React Flow will: one that has only moved keeps its measured size, and its
   // cables stay on the page while it moves (`movedNodes.ts`).

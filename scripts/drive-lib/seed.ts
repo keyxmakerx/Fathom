@@ -1325,3 +1325,49 @@ export function seedVerifyScene(me: string): Document {
   doc = addStock(store.doc, [{ part: 'optic', name: 'SFP+ LR', serial: 'OPT-1', storeId: store.id, bin: 'bin 3' }], { actor: me }).doc;
   return doc;
 }
+
+/** MOD-7's drive: a 12U rack with a UPS feeding a PDU and a NAS, the PDU feeding the firewall and one of the core
+ * switch's two inlets (so it is single-fed), and an NVR cabled to nothing: the Power lens and Power section scene. */
+export function seedPowerScene(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId } = oneRack(catalogue, me, 12);
+  const find = (model: string) => catalogue.find((c) => c.model === model)!;
+  let working = place(doc, catalogue, rackId, find('SRX340'), 11, 'fw-01', me);
+  working = place(working, catalogue, rackId, find('RS822+'), 6, 'nas-01', me);
+  const sketch = (hostname: string, role: string, positionU: number, ports: [string, string, 'front' | 'rear'][]) => {
+    const made = newSketchDevice(working, hostname, me);
+    working = made.doc;
+    working = movePlacement(working, made.chassisId, { kind: 'rack', rackId, positionU, face: 'front' }, { actor: me });
+    const deviceId = findDevice(working, made.chassisId);
+    working = setDeviceField(working, deviceId, 'role', role, { actor: me });
+    const ids: Record<string, string> = {};
+    for (const [label, connector, face] of ports) {
+      const before = working;
+      working = addSketchPort(working, made.chassisId, { label, connector, service: connector === 'rj45' ? 'ethernet' : 'power', face }, { actor: me });
+      ids[label] = newestNode(before, working, 'PhysicalPort');
+    }
+    return ids;
+  };
+  const ups = sketch('ups-01', 'ups', 1, [['1', 'c13', 'rear'], ['2', 'c13', 'rear'], ['3', 'c13', 'rear'], ['4', 'c13', 'rear'], ['IN', 'c14', 'rear']]);
+  const pdu = sketch('pdu-a', 'pdu', 4, [['IN', 'c14', 'rear'], ['1', 'c13', 'rear'], ['2', 'c13', 'rear'], ['3', 'c13', 'rear'], ['4', 'c13', 'rear'], ['5', 'c13', 'rear'], ['6', 'c13', 'rear']]);
+  const sw = sketch('core-sw1', 'switch', 9, [['1', 'rj45', 'front'], ['2', 'rj45', 'front'], ['3', 'rj45', 'front'], ['4', 'rj45', 'front'], ['PSU1', 'c14', 'rear'], ['PSU2', 'c14', 'rear']]);
+  const nvr = sketch('nvr-01', 'server', 8, [['eth0', 'rj45', 'front'], ['PSU', 'c14', 'rear']]);
+  void nvr;
+  const inlet = (host: string) => {
+    const chassis = firstRack(working, catalogue).chassis.find((c) => c.hostname === host)!;
+    return chassis.psuInlets[0]!.id;
+  };
+  const lead = (a: string, b: string) => {
+    working = connectPorts(working, a, b, {}, { actor: me });
+  };
+  lead(ups['1']!, pdu['IN']!);
+  lead(ups['2']!, inlet('nas-01'));
+  lead(pdu['3']!, sw['PSU1']!);
+  lead(pdu['4']!, inlet('fw-01'));
+  return working;
+}
+
+function findDevice(doc: Document, chassisId: string): string {
+  const e = doc.edges.find((x) => x.to === chassisId && x.id.startsWith('has-chassis:'));
+  if (!e) throw new Error(`no device holds ${chassisId}`);
+  return e.from;
+}

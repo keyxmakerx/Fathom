@@ -234,7 +234,8 @@ fn schema_version_is_the_trees() {
     // optional field (NatRule.match_destination_port); field keys 638-643; MINOR.
     // 0.39 -> 0.40: where a thing sits along a shelf. One optional field (SitsOn.x_mm),
     // field key 644; MINOR.
-    assert_eq!(SCHEMA_VERSION, "0.40");
+    // 0.40 -> 0.41: `ups` and `pdu` on `Device.role` (MOD-7); no field key; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.41");
 }
 
 #[test]
@@ -689,6 +690,8 @@ fn device_role_declares_the_home_lab_variants() {
             "load_balancer",
             "server",
             "access_point",
+            "ups",
+            "pdu",
             "other",
         ],
         "the declared roles, in declaration order, with `other` last"

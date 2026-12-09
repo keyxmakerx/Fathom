@@ -27,6 +27,7 @@ import {
   seedCableGroupsSpeedScene,
   seedShowScene,
   seedRoutingScene,
+  seedPowerScene,
   seedLinksScene,
   seedRoutingVrfScene,
   seedRoutingNatScene,
@@ -204,6 +205,7 @@ async function main() {
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
+  else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
   else if (scene === 'links') doc = seedLinksScene(catalogue, ME);
   else if (scene === 'routing-vrf') doc = seedRoutingVrfScene(catalogue, ME);
   else if (scene === 'routing-nat') doc = seedRoutingNatScene(catalogue, ME);
