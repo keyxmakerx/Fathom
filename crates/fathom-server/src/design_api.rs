@@ -404,6 +404,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
         .merge(orders_routes::routes())
+        .merge(shared_view_routes::routes())
         .with_state(state)
 }
 
@@ -420,6 +421,8 @@ mod ipam_routes;
 mod vault_routes;
 // Orders (ADR-0084 piece 2): order types, orders and acting on them.
 mod orders_routes;
+// Inventory views shared with the organisation (INV-1, migration 0105).
+mod shared_view_routes;
 // Teams (ADR-0081): propose, sign, list, rename, history.
 mod plan_approval_routes;
 mod teams_routes;
@@ -669,6 +672,12 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         }
         DesignError::NoSuchTemplate => {
             (StatusCode::NOT_FOUND, "no such faceplate template\n").into_response()
+        }
+        DesignError::InvalidSharedView(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchSharedView => {
+            (StatusCode::NOT_FOUND, "no such shared view\n").into_response()
         }
         DesignError::InvalidCorrection(why) => {
             (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()

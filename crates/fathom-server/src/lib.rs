@@ -115,6 +115,7 @@ pub mod roles;
 pub(crate) mod sealed_list;
 pub mod secret;
 pub mod sessions;
+pub mod shared_views;
 pub mod signed;
 pub mod system_account;
 pub mod teaching;

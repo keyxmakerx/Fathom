@@ -269,6 +269,29 @@ pub async fn list(
     Ok(out)
 }
 
+/// May the caller change or remove an entry in an organisation-wide shared list (faceplate
+/// templates, shared views)? Its maker while they still hold `draw`, or a Steward. `maker` is
+/// the row's `created_by`, `None` when no such row: refused the same way as someone else's
+/// row, so a non-Steward cannot tell which ids are real. `Ok(true)` when it may and the row
+/// exists, `Ok(false)` when a Steward asked about a row that does not exist.
+pub(crate) async fn may_change_shared(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    maker: Option<&str>,
+) -> Result<bool, DesignError> {
+    let steward = grants::is_steward(tx, auth)
+        .await
+        .map_err(DesignError::Authority)?;
+    let is_maker = maker.is_some_and(|m| m == auth.ctx.actor().to_string());
+    if !steward && !is_maker {
+        return Err(DesignError::Authority(AuthorityError::NotAuthorised));
+    }
+    if !steward {
+        require_draw(tx, auth).await?;
+    }
+    Ok(maker.is_some())
+}
+
 /// The caller must hold `draw` (or steward) on the organisation or at least one
 /// scope in it. A read-only member sees fields and values but changes no
 /// definition.

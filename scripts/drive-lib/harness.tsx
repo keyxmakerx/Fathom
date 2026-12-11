@@ -243,6 +243,10 @@ async function main() {
   else doc = seedEmptyDesign();
 
   const faceplateTemplates: Array<{ id: string; name: string; role: string | null; ports: unknown[]; createdBy: string }> = [];
+  // Shared Inventory views (INV-1, migration 0105): one a colleague shared, which this person may open but not change.
+  type MockView = { id: string; name: string; kind: string; q: string; sorts: Array<{ key: string; dir: string }>; createdBy: string };
+  const sharedViews: MockView[] = [{ id: '01JVIEW0000000000000000001', name: 'Servers', kind: 'devices', q: 'role:server', sorts: [], createdBy: COLLEAGUE }];
+  const viewJson = (v: MockView) => ({ ...v, mayChange: v.createdBy === ME });
   // Every saved version of DESIGN_ID, for the History panel: `log[v - 1]`.
   const nowUnix = Math.floor(Date.now() / 1000);
   const log: { bytes: Uint8Array; atUnix: number; actor: string }[] = [];
@@ -397,6 +401,29 @@ async function main() {
       const id = decodeURIComponent(p.slice(`${org}/faceplate-templates/`.length));
       for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === id) faceplateTemplates.splice(i, 1);
       return new Response(null, { status: 204 });
+    }
+    if (p === `${org}/shared-views` && method === 'GET') return json(sharedViews.map(viewJson));
+    if (p === `${org}/shared-views` && method === 'POST') {
+      const sent = JSON.parse(new TextDecoder().decode(requestBody)) as Omit<MockView, 'id' | 'createdBy'>;
+      const made = { id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name, kind: sent.kind, q: sent.q ?? '', sorts: sent.sorts ?? [], createdBy: ME };
+      sharedViews.push(made);
+      return json(viewJson(made));
+    }
+    if (p.startsWith(`${org}/shared-views/`)) {
+      const [id, act] = p.slice(`${org}/shared-views/`.length).split('/').map(decodeURIComponent);
+      const at = sharedViews.findIndex((v) => v.id === id);
+      if (at < 0) return new Response('no such shared view\n', { status: 404 });
+      if (sharedViews[at]!.createdBy !== ME) return new Response('not authorised\n', { status: 403 });
+      if (method === 'DELETE') {
+        sharedViews.splice(at, 1);
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'POST' && act === 'rename') {
+        const sent = JSON.parse(new TextDecoder().decode(requestBody)) as { name: string };
+        const next = { ...sharedViews[at]!, id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name };
+        sharedViews.splice(at, 1, next);
+        return json(viewJson(next));
+      }
     }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });

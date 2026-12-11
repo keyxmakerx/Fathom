@@ -173,6 +173,10 @@ pub enum DesignError {
     NoSuchTemplate,
     /// A Cables list (migration `0076`) of the wrong shape or size.
     InvalidCableView(&'static str),
+    /// A shared Inventory view (migration `0105`) that fails the name, kind, line or sort rules.
+    InvalidSharedView(&'static str),
+    /// No such shared view in this organisation.
+    NoSuchSharedView,
     /// A cable correction that fails the kind, cable or text rules.
     InvalidCorrection(&'static str),
     /// Correction text the redaction gate's bare check reads as a credential.
@@ -316,6 +320,8 @@ impl fmt::Display for DesignError {
             }
             Self::InvalidTemplate(why) | Self::InvalidCableView(why) => f.write_str(why),
             Self::NoSuchTemplate => f.write_str("no such faceplate template"),
+            Self::InvalidSharedView(why) => f.write_str(why),
+            Self::NoSuchSharedView => f.write_str("no such shared view"),
             Self::InvalidCorrection(why) | Self::CorrectionCap(why) => f.write_str(why),
             Self::CorrectionLooksSecret => f.write_str("correction text looks like a credential"),
             Self::NoSuchCorrection => f.write_str("no such correction"),
