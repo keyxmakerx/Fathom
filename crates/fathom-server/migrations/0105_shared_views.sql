@@ -13,6 +13,10 @@
 --   still draw) or a Steward may rename or remove it (`src/shared_views.rs` decides). A rename
 --   is a new row that replaces the old one in one transaction, so the app role never updates.
 --   A removed view is deleted: it is a starting point, not a record.
+-- * `design_id` is room for a view shared with one design rather than the whole organisation
+--   (sign-off d48's "yours, share to the design"). NULL means the organisation. Nothing writes it
+--   yet, and today's list reads only NULL rows, so a design's view never leaks organisation-wide
+--   through older code once something does.
 --
 -- No entry types change.
 
@@ -24,7 +28,10 @@ CREATE TABLE IF NOT EXISTS shared_views (
     key_epoch       integer     NOT NULL CHECK (key_epoch >= 1),
     ciphertext      bytea       NOT NULL CHECK (octet_length(ciphertext) BETWEEN 17 AND 16384),
     nonce           bytea       NOT NULL CHECK (octet_length(nonce) = 12),
-    PRIMARY KEY (organisation_id, id)
+    design_id       text,
+    PRIMARY KEY (organisation_id, id),
+    FOREIGN KEY (design_id, organisation_id)
+        REFERENCES designs (id, organisation_id) ON DELETE CASCADE
 );
 
 ALTER TABLE shared_views ENABLE ROW LEVEL SECURITY;

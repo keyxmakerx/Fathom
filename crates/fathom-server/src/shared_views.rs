@@ -11,6 +11,9 @@
 //! rename seals the same view under a new id, keeping its maker, and deletes the old row in the
 //! same transaction: the app role holds no UPDATE on the table.
 //!
+//! Organisation-wide only, for now: the table's `design_id` (a view shared with one design, d48)
+//! is never written here, and the list reads only rows without one.
+//!
 //! The server never reads the line: the browser's own query parser does, and names any term it
 //! cannot read (a field since removed, say). Here it is only held to a length and kept free of
 //! control and invisible characters.
@@ -261,7 +264,9 @@ pub async fn list(
     let tenant = auth.ctx.tenant().to_string();
     let rows = tx
         .query(
-            &format!("{SELECT_ROW} WHERE organisation_id = $1 ORDER BY created_at, id"),
+            &format!(
+                "{SELECT_ROW} WHERE organisation_id = $1 AND design_id IS NULL ORDER BY created_at, id"
+            ),
             &[&tenant],
         )
         .await?;
@@ -448,7 +453,10 @@ mod tests {
             "  Overdue   repairs ",
             "parts",
             "  state:in_repair due<2026-12-01 name:\"a  b\" ",
-            vec![sort("due", "asc"), sort("field:01JABCDEFGHJKMNPQRSTVWXYZ0", "desc")],
+            vec![
+                sort("due", "asc"),
+                sort("field:01JABCDEFGHJKMNPQRSTVWXYZ0", "desc"),
+            ],
         )
         .unwrap();
         assert_eq!(body.name, "Overdue repairs");

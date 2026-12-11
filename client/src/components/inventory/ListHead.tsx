@@ -71,7 +71,7 @@ export function ListHead(props: ListHeadProps) {
           ) : null}
           <button type="submit">Save view</button>
           <span className="inv-head__hint">
-            {everyone && canShare ? `Everyone in the organisation sees it under ${under}.` : `It appears under ${under} with its count, in this browser.`}
+            {everyone && canShare ? `Everyone in the organisation sees it under ${under}.` : `It appears under ${under} with its count. Kept in this browser, not in the design.`}
           </span>
         </form>
       ) : null}

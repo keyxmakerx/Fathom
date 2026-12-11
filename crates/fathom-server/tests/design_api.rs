@@ -10163,7 +10163,10 @@ async fn a_shared_view_reaches_the_organisation_only_and_only_its_maker_or_a_ste
         let all = list_of(&body);
         assert_eq!(all.len(), 1);
         assert_eq!(text_of(&all[0], "name"), "Overdue repairs");
-        assert_eq!(text_of(&all[0], "q"), "state:in_repair rack:LON1-SECRETRACK");
+        assert_eq!(
+            text_of(&all[0], "q"),
+            "state:in_repair rack:LON1-SECRETRACK"
+        );
         assert!(!flag_of(&all[0], "mayChange"));
     }
     let (_, body) = call(addr, &maker, "GET", &base, b"").await;
@@ -10199,7 +10202,14 @@ async fn a_shared_view_reaches_the_organisation_only_and_only_its_maker_or_a_ste
     assert_eq!(refused_real.0, "403");
     assert_eq!(refused_real, refused_ghost);
     let rename_body = canon(vec![("name", jstr("Repairs late"))]);
-    let (status, _) = call(addr, &other, "POST", &format!("{real}/rename"), &rename_body).await;
+    let (status, _) = call(
+        addr,
+        &other,
+        "POST",
+        &format!("{real}/rename"),
+        &rename_body,
+    )
+    .await;
     assert_eq!(status, "403");
 
     // A Steward renames it: a new id, the same maker, the same line.
@@ -10220,7 +10230,10 @@ async fn a_shared_view_reaches_the_organisation_only_and_only_its_maker_or_a_ste
     let all = list_of(&body);
     assert_eq!(all.len(), 1);
     assert_eq!(text_of(&all[0], "name"), "Repairs late");
-    assert_eq!(text_of(&all[0], "q"), "state:in_repair rack:LON1-SECRETRACK");
+    assert_eq!(
+        text_of(&all[0], "q"),
+        "state:in_repair rack:LON1-SECRETRACK"
+    );
     assert!(flag_of(&all[0], "mayChange"));
 
     // Its maker removes it; a missing one is 404 to a Steward.
