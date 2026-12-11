@@ -15,6 +15,8 @@ import type { TraceController } from './useTraceController';
 import type { Elsewhere } from './traceElsewhere';
 import { PanelHead } from '../shell/PanelHead';
 import { TraceMembers } from './TraceMembers';
+import { TraceSteps } from './TraceSteps';
+import { canStep } from './traceSteps';
 import { ThingName } from '../shell/ThingName';
 import './trace.css';
 
@@ -52,7 +54,8 @@ function PolicyRow({ p }: { p: TracePolicy }): JSX.Element {
   );
 }
 
-function Hop({ hop, only, phase }: { hop: TraceHop; only: boolean; phase: 'done' | 'now' | 'later' | null }): JSX.Element {
+/** One hop. `stepped` is the step-through card's: the reason is written out under the hop, not behind Why?. */
+function Hop({ hop, only, phase, stepped = false }: { hop: TraceHop; only: boolean; phase: 'done' | 'now' | 'later' | null; stepped?: boolean }): JSX.Element {
   const [why, setWhy] = useState(false);
   const row = useRef<HTMLLIElement>(null);
   // The row being played scrolls into view if the list is longer than the panel.
@@ -94,14 +97,27 @@ function Hop({ hop, only, phase }: { hop: TraceHop; only: boolean; phase: 'done'
         </>
       )}
       {hidden > 0 && <p className="trace-hop__detail trace-muted">{hidden === 1 ? '1 row' : `${hidden} rows`} that don't match hidden.</p>}
-      <p className="trace-hop__links">
-        {hop.source !== '' && <span className="trace-muted">{hop.source}</span>}
-        {hop.source !== '' && ' · '}
-        <button type="button" className="trace-link" aria-expanded={why} aria-label={`Why: ${hop.title}`} onClick={() => setWhy((w) => !w)}>
-          Why?
-        </button>
-      </p>
-      {why && <WhyCard lines={[hop.why, hop.source !== '' ? `Source: ${hop.source}.` : '']} onClose={() => setWhy(false)} />}
+      {stepped ? (
+        <>
+          {hop.why !== '' && (
+            <p className="trace-hop__detail trace-hop__why" data-testid="trace-step-why">
+              <Glossed text={hop.why} />
+            </p>
+          )}
+          {hop.source !== '' && <p className="trace-hop__links trace-muted">Source: {hop.source}</p>}
+        </>
+      ) : (
+        <>
+          <p className="trace-hop__links">
+            {hop.source !== '' && <span className="trace-muted">{hop.source}</span>}
+            {hop.source !== '' && ' · '}
+            <button type="button" className="trace-link" aria-expanded={why} aria-label={`Why: ${hop.title}`} onClick={() => setWhy((w) => !w)}>
+              Why?
+            </button>
+          </p>
+          {why && <WhyCard lines={[hop.why, hop.source !== '' ? `Source: ${hop.source}.` : '']} onClose={() => setWhy(false)} />}
+        </>
+      )}
     </li>
   );
 }
@@ -139,7 +155,9 @@ export function TracePanel({
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.stopPropagation();
-          controller.close();
+          // The first Escape leaves the steps; the next closes the trace.
+          if (controller.stepping != null) controller.stopSteps();
+          else controller.close();
         }
       }}
     >
@@ -204,18 +222,33 @@ export function TracePanel({
           <label className="trace-only">
             <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} data-testid="trace-only" /> Only what could affect this
           </label>
-          {result.hops.length > 1 && !prefersReducedMotion() && (
-            <button type="button" className="trace-link trace-replay" onClick={controller.replay} data-testid="trace-replay">
-              Play again
-            </button>
+          {controller.stepping == null && (canStep(result) || (result.hops.length > 1 && !prefersReducedMotion())) && (
+            <p className="trace-actions">
+              {canStep(result) && (
+                <button type="button" className="trace-link" onClick={controller.startSteps} data-testid="trace-step-start">
+                  Step through
+                </button>
+              )}
+              {result.hops.length > 1 && !prefersReducedMotion() && (
+                <button type="button" className="trace-link trace-replay" onClick={controller.replay} data-testid="trace-replay">
+                  Play again
+                </button>
+              )}
+            </p>
           )}
-          <ol className="trace-hops" data-testid="trace-hops">
-            {result.hops.map((h, i) => (
-              <Hop key={h.n} hop={h} only={only} phase={hopPhase(i, revealed)} />
-            ))}
-          </ol>
-          {result.stopped === '' && result.members.length === 0 && <p className="trace-end">{endLine(result, target?.label)}</p>}
-          <TraceMembers members={result.members} from={result.hops[result.hops.length - 1]?.title ?? ''} Hop={Hop} only={only} />
+          {controller.stepping != null ? (
+            <TraceSteps controller={controller} result={result} Hop={Hop} only={only} toLabel={target?.label ?? null} />
+          ) : (
+            <>
+              <ol className="trace-hops" data-testid="trace-hops">
+                {result.hops.map((h, i) => (
+                  <Hop key={h.n} hop={h} only={only} phase={hopPhase(i, revealed)} />
+                ))}
+              </ol>
+              {result.stopped === '' && result.members.length === 0 && <p className="trace-end">{endLine(result, target?.label)}</p>}
+              <TraceMembers members={result.members} from={result.hops[result.hops.length - 1]?.title ?? ''} Hop={Hop} only={only} />
+            </>
+          )}
           {continueIn != null && (
             <p className="trace-end" data-testid="trace-continue">
               The path leaves this site here ·{' '}

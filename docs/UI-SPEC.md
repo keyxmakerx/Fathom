@@ -293,7 +293,7 @@ ADR-0046 is the decision; this is the list.
 | **Inventory**: lists with filters, a page per device, rack and cable that *is* the editor, bulk edit, paste from a spreadsheet (export not built; ADR-0062), change history from the chain, *show on rack*; Parts › Fitted / On hand, the spares, stores and levels kept (ADR-0076, mockups r36-stock and r38-stock-how) | everyone | built (basic: lists, page, show on rack, notes, undo); On hand built |
 | Search: an overlay, never a page | everyone | built: Ctrl K, with Other sites across designs (ADR-0079) |
 | Findings and the config checker | everyone | built: Checks on the drawing, each finding with Why? (ADR-0061) |
-| Walkthrough: the teaching half | everyone | low-fi sketch; never built |
+| Walkthrough: the teaching half | everyone | built as surfaces (ADR-0047): guided lessons (ADR-0066) and the path trace's Step through, one hop at a time with its explainer |
 | Firmware: stage, hash, commands (ADR-0045) | stewards | built: Inventory › Firmware and Models, upgrade plans, Admin › Firmware and Steward › Firmware (ADR-0064) |
 | Vault: share, fingerprints, consent | everyone | built, parts one to four (below; ADR-0071) |
 | History and verify | everyone | built: the bar's History panel and a device's History tab |
