@@ -4,6 +4,11 @@ What `lettre` 0.11.23 brings with it (`lettre.md`), as `scripts/closure-report.s
 2026-11-14 after adding lettre with the features that record names. `lettre` itself has its own
 record, as every direct dependency must.
 
+On 2026-12-11 lettre moved to 0.11.26 for ten RustSec advisories (`lettre.md`). The closure did
+not change: `cargo update -p lettre --precise 0.11.26` touched only lettre's own entry. The same day
+`url` moved to 2.5.9 (with `form_urlencoded` 1.2.3) for RUSTSEC-2026-0592, a stack overflow in
+`Url::origin()` (dated 2026-11-20, read from `rustsec/advisory-db` 2026-12-11); both outside the window.
+
 **The owner approved these** on Sign-offs card r141-mail-built, 2026-11-14: B, "Switch to lettre",
 which named the new libraries and that each needs approval under the dependency rule. The card
 said 34; without lettre's message builder it is 31 below.
@@ -35,7 +40,7 @@ said 34; without lettre's message builder it is 31 below.
 | `base64` | `0.23.1` | MIT OR Apache-2.0 | transitive | no | no | Tue, 04 Aug 2026 12:34:35 GMT | https://github.com/marshallpierce/rust-base64 |
 | `displaydoc` | `0.2.7` | MIT OR Apache-2.0 | transitive | no | yes | Tue, 28 Jul 2026 13:58:22 GMT | https://github.com/yaahc/displaydoc |
 | `email_address` | `0.2.9` | MIT | transitive | no | no | Sun, 28 Jun 2026 16:23:36 GMT | https://github.com/johnstonskj/rust-email_address.git |
-| `form_urlencoded` | `1.2.2` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 15:12:29 GMT | https://github.com/servo/rust-url |
+| `form_urlencoded` | `1.2.3` | MIT OR Apache-2.0 | transitive | no | no | Fri, 20 Nov 2026 23:02:49 GMT | https://github.com/servo/rust-url |
 | `futures-io` | `0.3.34` | MIT OR Apache-2.0 | transitive | no | no | Tue, 11 Aug 2026 12:13:05 GMT | https://github.com/rust-lang/futures-rs |
 | `icu_collections` | `2.4.0` | Unicode-3.0 | transitive | no | no | Thu, 22 Oct 2026 08:56:11 GMT | https://github.com/unicode-org/icu4x |
 | `icu_locale_core` | `2.4.0` | Unicode-3.0 | transitive | no | no | Thu, 22 Oct 2026 08:51:55 GMT | https://github.com/unicode-org/icu4x |
@@ -52,7 +57,7 @@ said 34; without lettre's message builder it is 31 below.
 | `stable_deref_trait` | `1.2.1` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 16:56:40 GMT | https://github.com/storyyeller/stable_deref_trait |
 | `synstructure` | `0.14.0` | MIT | transitive | no | no | Thu, 30 Jul 2026 19:43:06 GMT | https://github.com/mystor/synstructure |
 | `tinystr` | `0.8.5` | Unicode-3.0 | transitive | no | no | Thu, 22 Oct 2026 08:51:50 GMT | https://github.com/unicode-org/icu4x |
-| `url` | `2.5.8` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:12:34 GMT | https://github.com/servo/rust-url |
+| `url` | `2.5.9` | MIT OR Apache-2.0 | transitive | no | no | Fri, 20 Nov 2026 23:03:07 GMT | https://github.com/servo/rust-url |
 | `utf8_iter` | `1.1.0` | Apache-2.0 OR MIT | transitive | no | no | Thu, 29 Oct 2026 18:47:55 GMT | https://github.com/hsivonen/utf8_iter |
 | `utf_types` | `1.0.0` | Apache-2.0 OR MIT | transitive | no | no | Thu, 29 Oct 2026 18:41:44 GMT | https://github.com/hsivonen/utf_types |
 | `writeable` | `0.6.4` | Unicode-3.0 | transitive | no | no | Thu, 13 Aug 2026 23:28:10 GMT | https://github.com/unicode-org/icu4x |

@@ -33,7 +33,7 @@ get their own records when the client is built.
 
 **Built 2026-11-14, with `lettre`.** A small client of Fathom's own was built first and put on
 Sign-offs card r141 beside `lettre`; the owner picked `lettre` (B) the same day. It is `lettre`
-0.11.23 with only `smtp-transport`, `tokio1-rustls`, `ring` and `webpki-roots`, so its TLS is the
+0.11.26 (0.11.23 when first recorded) with only `smtp-transport`, `tokio1-rustls`, `ring` and `webpki-roots`, so its TLS is the
 rustls, ring provider and Mozilla roots recorded here, and `wrappers` does not change: `cargo tree
 -i ring` shows ring under `rustls` and `rustls-webpki` only. Records: `lettre.md` and
 `00-CLOSURE-MAIL.md` (31 transitive packages).

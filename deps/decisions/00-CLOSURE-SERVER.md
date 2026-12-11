@@ -142,8 +142,8 @@ cooldown; `rustls-webpki` and `webpki-roots` are admitted young for an advisory
 | `deadpool-runtime` | `0.3.1` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:36:45 GMT | https://github.com/deadpool-rs/deadpool |
 | `der` | `0.8.2` | Apache-2.0 OR MIT | transitive | no | no | Sat, 05 Sep 2026 14:12:58 GMT | https://github.com/RustCrypto/formats |
 | `digest` | `0.11.3` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:57:12 GMT | https://github.com/RustCrypto/traits |
-| `ecdsa` | `0.17.0` | Apache-2.0 OR MIT | DIRECT | no | no | Thu, 02 Jul 2026 14:36:11 GMT | https://github.com/RustCrypto/signatures |
-| `elliptic-curve` | `0.14.1` | Apache-2.0 OR MIT | transitive | no | no | Mon, 29 Jun 2026 02:53:53 GMT | https://github.com/RustCrypto/traits |
+| `ecdsa` | `0.17.1` | Apache-2.0 OR MIT | DIRECT | no | no | Wed, 09 Dec 2026 20:37:03 GMT | https://github.com/RustCrypto/signatures |
+| `elliptic-curve` | `0.14.3` | Apache-2.0 OR MIT | transitive | no | no | Sun, 25 Oct 2026 15:50:54 GMT | https://github.com/RustCrypto/traits |
 | `errno` | `0.3.14` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:08:03 GMT | https://github.com/lambda-fairy/rust-errno |
 | `fallible-iterator` | `0.2.0` | MIT/Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 14:36:53 GMT | https://github.com/sfackler/rust-fallible-iterator |
 | `ff` | `0.14.0` | MIT/Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:39:58 GMT | https://github.com/zkcrypto/ff |

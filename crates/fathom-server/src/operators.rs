@@ -2585,7 +2585,7 @@ impl OperatorStore {
         id_salt: &[u8; 16],
         genesis: &[GenesisGrant],
     ) -> Result<OrganisationId, OperatorError> {
-        if session.kind() != PrincipalKind::Steward {
+        if session.kind() != PrincipalKind::Account {
             return Err(OperatorError::EnrolmentRefused);
         }
         let creator: AccountId = session
@@ -6875,7 +6875,7 @@ impl OperatorStore {
         account: &VerifiedSession,
         public_key: &[u8],
     ) -> Result<OperatorKey, OperatorError> {
-        if account.kind() != PrincipalKind::Steward {
+        if account.kind() != PrincipalKind::Account {
             return Err(OperatorError::NotBoundToAnOperator);
         }
         if account.assurance() == Assurance::A0 {

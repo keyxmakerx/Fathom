@@ -1721,7 +1721,7 @@ impl CredentialStore {
     /// unrepresentable in a membership, §2, `0004`), so it is refused rather than
     /// given somebody's credential to change.
     fn acting_account(&self, session: &VerifiedSession) -> Result<String, CredentialError> {
-        if session.kind() != PrincipalKind::Steward {
+        if session.kind() != PrincipalKind::Account {
             return Err(CredentialError::NotAnAccountSession);
         }
         Ok(session.principal_id())
@@ -3139,7 +3139,7 @@ impl CredentialStore {
         tx: &Transaction<'_>,
         account: &str,
     ) -> Result<(), CredentialError> {
-        self.end_sessions_of_principal(tx, account, PrincipalKind::Steward, account)
+        self.end_sessions_of_principal(tx, account, PrincipalKind::Account, account)
             .await?;
 
         // The operator bound to this account, if any (one row, `0019` §A's unique
@@ -3173,7 +3173,7 @@ impl CredentialStore {
         account: &str,
     ) -> Result<(), CredentialError> {
         let (kind_name, entry_type) = match kind {
-            PrincipalKind::Steward => ("steward", EntryType::AccountSignedOut),
+            PrincipalKind::Account => ("steward", EntryType::AccountSignedOut),
             PrincipalKind::Operator => ("operator", EntryType::OperatorSignedOut),
         };
         let rows = tx
@@ -3498,7 +3498,7 @@ pub(crate) async fn end_other_sessions_after_credential_change(
         tx,
         ring,
         deployment,
-        PrincipalKind::Steward,
+        PrincipalKind::Account,
         account,
         except_session_id,
         None,

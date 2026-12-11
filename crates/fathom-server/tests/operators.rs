@@ -401,13 +401,13 @@ async fn an_account_session(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &key.sign(&digest),
@@ -923,7 +923,7 @@ async fn mint_and_cache(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     // A code for a step not already spent: the confirming code just used
@@ -931,7 +931,7 @@ async fn mint_and_cache(
     let code = fresh_totp_code(&secret, last_step).await;
     let signed_in = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             // No key evidence: a signature present would win A1 over A0T,
@@ -982,13 +982,13 @@ async fn an_account_key_sign_in(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("an account challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &key.sign(&digest),
@@ -1261,7 +1261,7 @@ async fn an_endorsement_by_a_signed_out_session_is_refused() {
             &tx,
             &ring,
             operators.deployment(),
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &account,
             "not-a-real-session-id",
             None,
@@ -1625,13 +1625,13 @@ async fn an_invitation_becomes_a_person_who_can_sign_in() {
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &person_key.sign(&digest),
@@ -5007,13 +5007,13 @@ async fn an_organisation_claim_is_pinned_to_an_address_the_operator_cannot_rewri
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &founder_key.sign(&digest),
@@ -6518,13 +6518,13 @@ async fn a_signed_in_steward(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &account_key.sign(&digest),

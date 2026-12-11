@@ -314,13 +314,13 @@ async fn sign_in_from(
 ) -> Result<SignedIn, SessionError> {
     let pubkey = session_key.public_key();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &person.address, &pubkey, source)
+        .issue_challenge(PrincipalKind::Account, &person.address, &pubkey, source)
         .await?;
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let evidence = person.key.sign(&digest);
     store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &evidence,
@@ -434,7 +434,7 @@ async fn a_signed_request_verifies_and_names_the_account_from_the_session_and_no
     // ADR-0053 §3: the sign-in answer carries the account id so the client
     // can stamp every change it makes with the real actor.
     assert_eq!(signed_in.account_id, estate.steward.account.to_string());
-    assert_eq!(verified.kind(), PrincipalKind::Steward);
+    assert_eq!(verified.kind(), PrincipalKind::Account);
     assert_eq!(
         verified.assurance(),
         sessions::Assurance::A1,
@@ -883,7 +883,7 @@ async fn a_bind_challenge(store: &SessionStore, address: &str) -> (Vec<u8>, [u8;
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
@@ -1054,7 +1054,7 @@ async fn a_bind_nonce_cannot_bind_a_second_public_key() {
     let attacker = SoftwareKey::random().unwrap();
     let challenge = store
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &estate.steward.address,
             &honest.public_key(),
             &a_source_of_its_own(),
@@ -1074,7 +1074,7 @@ async fn a_bind_nonce_cannot_bind_a_second_public_key() {
     let evidence = estate.steward.key.sign(&digest);
     let refused = store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &attacker.public_key(),
             &challenge.nonce,
             &evidence,
@@ -1091,7 +1091,7 @@ async fn a_bind_nonce_cannot_bind_a_second_public_key() {
     // with it afterwards either.
     let second = store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &honest.public_key(),
             &challenge.nonce,
             &evidence,
@@ -1367,7 +1367,7 @@ async fn an_anonymous_attacker_gets_one_sealed_entry_per_window_however_many_add
         let pubkey = session_key.public_key();
         // A fresh address that belongs to nobody on every attempt.
         let challenge = store
-            .issue_challenge(PrincipalKind::Steward, &unique("nobody"), &pubkey, &source)
+            .issue_challenge(PrincipalKind::Account, &unique("nobody"), &pubkey, &source)
             .await
             .expect("a challenge");
         let digest =
@@ -1375,7 +1375,7 @@ async fn an_anonymous_attacker_gets_one_sealed_entry_per_window_however_many_add
         refusals.push(
             store
                 .sign_in(
-                    PrincipalKind::Steward,
+                    PrincipalKind::Account,
                     &pubkey,
                     &challenge.nonce,
                     &wrong.sign(&digest),
@@ -1440,7 +1440,7 @@ async fn repeated_failures_against_one_account_close_its_window_and_then_stop_re
         let pubkey = session_key.public_key();
         let challenge = store
             .issue_challenge(
-                PrincipalKind::Steward,
+                PrincipalKind::Account,
                 &estate.steward.address,
                 &pubkey,
                 &source,
@@ -1454,7 +1454,7 @@ async fn repeated_failures_against_one_account_close_its_window_and_then_stop_re
         refusals.push(
             store
                 .sign_in(
-                    PrincipalKind::Steward,
+                    PrincipalKind::Account,
                     &pubkey,
                     &challenge.nonce,
                     &wrong.sign(&digest),
@@ -1591,7 +1591,7 @@ async fn the_challenge_route_is_counted_against_the_source_bucket() {
         answers.push(
             store
                 .issue_challenge(
-                    PrincipalKind::Steward,
+                    PrincipalKind::Account,
                     "nobody@example.invalid",
                     &key.public_key(),
                     &source,
@@ -1637,7 +1637,7 @@ async fn every_write_path_sweeps_what_has_expired_on_the_table_it_writes_to() {
         let key = SoftwareKey::random().unwrap();
         store
             .issue_challenge(
-                PrincipalKind::Steward,
+                PrincipalKind::Account,
                 "nobody@example.invalid",
                 &key.public_key(),
                 &a_source_of_its_own(),
@@ -2510,31 +2510,79 @@ async fn a_signed_out_session_restored_from_a_backup_is_refused() {
 /// did when every route called `Signed::verify` directly.
 #[test]
 fn the_protected_routes_verify_and_authorise_in_one_transaction() {
-    let source = include_str!("../src/api.rs");
-    let code: String = source
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let api = include_str!("../src/api.rs");
+    let signed = include_str!("../src/signed.rs");
+    let code = |source: &str| -> String {
+        source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     assert!(
-        !code.contains("verify_request"),
+        !code(api).contains("verify_request"),
         "src/api.rs calls `verify_request`, which opens and commits a transaction of its own. A \
          route that then authorises does so against a second snapshot, which is the defect \
          `0014` closed"
     );
     assert!(
-        code.contains("signed.verify(state, &tx)"),
+        code(api).contains("signed.verify_and_commit(state, tx)"),
         "the surface must verify through the path that takes the handler's own transaction, or \
          the rule above has nothing behind it"
     );
-    let calls_a_second_transaction_inside_verify_and_commit = code
-        .split("async fn verify_and_commit")
+    let calls_a_second_transaction_inside_verify_and_commit = code(signed)
+        .split("pub async fn verify_and_commit")
         .nth(1)
-        .and_then(|after| after.split("\n}\n").next())
+        .and_then(|after| after.split("\n    }\n").next())
         .is_some_and(|body| body.contains("client.transaction()"));
     assert!(
         !calls_a_second_transaction_inside_verify_and_commit,
         "verify_and_commit must hand the CALLER's own transaction back, never open a second one"
+    );
+}
+
+/// One signed-request check (code structure review, H2): every router takes
+/// `crate::signed::Signed`, and only it finishes a session's verification. A router that
+/// re-typed the two steps would miss the next check added to them.
+#[test]
+fn only_the_one_extractor_finishes_a_signed_requests_verification() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.clone()];
+    let mut offenders = Vec::new();
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            continue;
+        }
+        let name = path
+            .strip_prefix(&src)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if !name.ends_with(".rs") || name == "sessions.rs" || name == "signed.rs" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let before_tests = text
+            .split_once("#[cfg(test)]")
+            .map_or(text.as_str(), |(b, _)| b);
+        for line in before_tests.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.contains(".verify_pending(")
+                || trimmed.contains(".check_session_address(")
+                || trimmed.contains("FromRequest<") && trimmed.contains("for Signed")
+            {
+                offenders.push(format!("{name}: {trimmed}"));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "verify signed requests through `crate::signed::Signed`, not by hand:\n{}",
+        offenders.join("\n")
     );
 }
 
@@ -2760,7 +2808,7 @@ async fn adr55_sign_in(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, address, &pubkey, &source)
         .await?;
     let signature = evidence.map(|key| {
         key.sign(&sessions::session_challenge(
@@ -2771,7 +2819,7 @@ async fn adr55_sign_in(
     });
     let signed_in = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: signature.as_ref().map(|s| &s[..]).unwrap_or(b""),
@@ -3146,7 +3194,7 @@ async fn one_app_code_presented_by_four_sign_ins_at_once_opens_exactly_one_sessi
         let source = a_source_of_its_own();
         let challenge = store
             .issue_challenge(
-                PrincipalKind::Steward,
+                PrincipalKind::Account,
                 &enrolled.person.address,
                 &pubkey,
                 &source,
@@ -3163,7 +3211,7 @@ async fn one_app_code_presented_by_four_sign_ins_at_once_opens_exactly_one_sessi
         running.push(tokio::spawn(async move {
             store
                 .sign_in_with_credentials(&SignInAttempt {
-                    kind: PrincipalKind::Steward,
+                    kind: PrincipalKind::Account,
                     session_pubkey: &pubkey,
                     nonce: &nonce,
                     evidence_sig: b"",
@@ -4185,7 +4233,7 @@ async fn an_empty_verification_code_asks_for_the_second_factor_and_leaves_the_ch
     let pubkey = session_key.public_key();
     let challenge = store
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &enrolled.person.address,
             &pubkey,
             &source,
@@ -4195,7 +4243,7 @@ async fn an_empty_verification_code_asks_for_the_second_factor_and_leaves_the_ch
 
     let probed = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: b"",
@@ -4239,7 +4287,7 @@ async fn an_empty_verification_code_asks_for_the_second_factor_and_leaves_the_ch
     let code = adr55_a_fresh_code(&enrolled.secret).await;
     let signed_in = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: b"",
@@ -4280,7 +4328,7 @@ async fn an_empty_verification_code_asks_for_the_second_factor_and_leaves_the_ch
     // probe is the one step that does not burn it.
     let spent = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: b"",
@@ -4335,7 +4383,7 @@ async fn every_second_factor_probe_costs_one_source_unit_and_leaves_the_rest_alo
     let pubkey = session_key.public_key();
     let challenge = store
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &enrolled.person.address,
             &pubkey,
             &source,
@@ -4346,7 +4394,7 @@ async fn every_second_factor_probe_costs_one_source_unit_and_leaves_the_rest_alo
     for probe in 0..PROBES {
         let answer = store
             .sign_in_with_credentials(&SignInAttempt {
-                kind: PrincipalKind::Steward,
+                kind: PrincipalKind::Account,
                 session_pubkey: &pubkey,
                 nonce: &challenge.nonce,
                 evidence_sig: b"",
@@ -4389,7 +4437,7 @@ async fn every_second_factor_probe_costs_one_source_unit_and_leaves_the_rest_alo
     let code = adr55_a_fresh_code(&enrolled.secret).await;
     let signed_in = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: b"",
@@ -4413,7 +4461,7 @@ async fn every_second_factor_probe_costs_one_source_unit_and_leaves_the_rest_alo
     let wrong_pub = wrong_key.public_key();
     let wrong_challenge = store
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &enrolled.person.address,
             &wrong_pub,
             &wrong_source,
@@ -4424,7 +4472,7 @@ async fn every_second_factor_probe_costs_one_source_unit_and_leaves_the_rest_alo
     let failed_before_wrong = failed_entries(&pool).await;
     let refused = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &wrong_pub,
             nonce: &wrong_challenge.nonce,
             evidence_sig: b"",
@@ -4453,7 +4501,7 @@ async fn every_second_factor_probe_costs_one_source_unit_and_leaves_the_rest_alo
     );
     let reused = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &wrong_pub,
             nonce: &wrong_challenge.nonce,
             evidence_sig: b"",
@@ -4542,7 +4590,7 @@ async fn the_second_factor_answer_is_401_and_says_what_is_missing() {
         let pubkey = session_key.public_key();
         let challenge = store
             .issue_challenge(
-                PrincipalKind::Steward,
+                PrincipalKind::Account,
                 &enrolled.person.address,
                 &pubkey,
                 &source,
@@ -6216,7 +6264,7 @@ async fn a_real_user_agent_is_stored_as_its_derived_browser_label() {
         let pubkey = session_key.public_key();
         let source = a_source_of_its_own();
         let challenge = store
-            .issue_challenge(PrincipalKind::Steward, &person.address, &pubkey, &source)
+            .issue_challenge(PrincipalKind::Account, &person.address, &pubkey, &source)
             .await
             .expect("a challenge");
         let evidence = person.key.sign(&sessions::session_challenge(
@@ -6226,7 +6274,7 @@ async fn a_real_user_agent_is_stored_as_its_derived_browser_label() {
         ));
         store
             .sign_in_with_credentials(&SignInAttempt {
-                kind: PrincipalKind::Steward,
+                kind: PrincipalKind::Account,
                 session_pubkey: &pubkey,
                 nonce: &challenge.nonce,
                 evidence_sig: &evidence,

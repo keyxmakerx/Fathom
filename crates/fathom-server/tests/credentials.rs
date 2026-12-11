@@ -191,11 +191,11 @@ async fn sign_in_with(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &person.address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &person.address, &pubkey, &source)
         .await?;
     let signed_in = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: b"",
@@ -1386,7 +1386,7 @@ async fn a_second_browsers_key_signs_in_and_so_does_the_first() {
     let source = a_source_of_its_own();
     let challenge = sessions
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &enrolled.person.address,
             &pubkey,
             &source,
@@ -1397,7 +1397,7 @@ async fn a_second_browsers_key_signs_in_and_so_does_the_first() {
     let code = wait_for_a_fresh_code(&enrolled.secret).await;
     let signed_in = sessions
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: &older.sign(&digest),

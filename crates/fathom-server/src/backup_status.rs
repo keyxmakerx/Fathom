@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -25,7 +25,7 @@ use crate::backup::{date, Label};
 use crate::client_address::ClientAddress;
 use crate::crypto;
 use crate::operators::OperatorError;
-use crate::sessions::{PrincipalKind, SessionError, SessionStore, VerifiedSession};
+use crate::sessions::{PrincipalKind, SessionStore, VerifiedSession};
 
 /// How old the newest backup may be before it is called missing: a nightly
 /// schedule plus a day's slack.
@@ -41,14 +41,12 @@ pub struct BackupStatusState {
     pub current: Label,
 }
 
-impl axum::extract::FromRequest<BackupStatusState> for Signed {
-    type Rejection = Refusal;
-
-    async fn from_request(
-        request: Request,
-        state: &BackupStatusState,
-    ) -> Result<Self, Self::Rejection> {
-        Signed::from_request_for(request, &state.sessions, &state.client_address).await
+impl crate::signed::SignedRoutes for BackupStatusState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &ClientAddress {
+        &self.client_address
     }
 }
 
@@ -59,29 +57,7 @@ pub fn router(state: BackupStatusState) -> Router {
 }
 
 async fn verify(state: &BackupStatusState, signed: &Signed) -> Result<VerifiedSession, Refusal> {
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let result: Result<VerifiedSession, Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(session)
-    }
-    .await;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    result
+    Ok(signed.verify_alone(state).await?)
 }
 
 async fn backups(

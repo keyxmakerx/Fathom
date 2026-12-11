@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Job** | The SMTP client: talks to the operator's relay for every mail Fathom sends (ADR-0085 decision 9) |
-| **Version** | `0.11.23`, `default-features = false`, features `smtp-transport`, `tokio1-rustls`, `ring`, `webpki-roots` |
+| **Version** | `0.11.26` (0.11.23 until 2026-12-11, below), `default-features = false`, features `smtp-transport`, `tokio1-rustls`, `ring`, `webpki-roots` |
 | **Publisher** | the lettre project, by repository URL (`https://github.com/lettre/lettre`); the publisher caveat applies |
 | **Licence** | `MIT` |
 | **Ships or tooling** | **Ships.** Linked into `fathom-server` only; not reachable from `fathom-wasm` |
@@ -45,6 +45,25 @@ talks to the mail server", answer B ("Switch to lettre ... it brings 34 new libr
 needs your approval under the dependency rule"), and pressed Approve on the card.
 
 ## Advisories
+
+**Checked again 2026-12-11**, from the RustSec advisory database (`rustsec/advisory-db`,
+`crates/lettre/`, read on GitHub 2026-12-11) after `cargo deny` failed CI on the combined PR #423.
+Ten advisories reach 0.11.23, so lettre moved to **0.11.26**, the first version that fixes all ten.
+It brings no new crates (`cargo update -p lettre --precise 0.11.26` changed only lettre's own entry).
+
+- Dated 2026-11-17, patched in 0.11.24: **RUSTSEC-2026-0560** (a man-in-the-middle can append
+  replies to the cleartext reply to `STARTTLS`; Fathom's STARTTLS mode, the default, sends with `Tls::Required`, so this reached
+  it), **-0561** (no dot-stuffing after a bare LF or CR, SMTP command injection through `send_raw`
+  or an unencoded body), **-0562** (panic on an `EHLO` line of only white space), **-0563** (a quoted
+  local part sent to a different address), **-0564** (panic on CR or LF in a display name),
+  **-0565** (unbounded buffering of an SMTP reply).
+- Dated 2026-12-09, patched in 0.11.26: **RUSTSEC-2026-0665** (`FileTransport` path traversal; that
+  transport is off here), **-0666** (quadratic line-ending conversion), **-0667** (predictable MIME
+  boundaries on `wasm32-unknown-unknown`; not a target here), **-0668** (CR and LF in custom header
+  names).
+
+0.11.26 was published 2026-12-09 14:09 UTC, inside the seven-day window, so it is admitted by a
+dated row in `00-COOLDOWN-EXCEPTIONS.md` that expires 2026-12-17.
 
 **Checked 2026-11-14** on rustsec.org/packages/lettre.html. Three, none reaching 0.11.23 as used:
 
