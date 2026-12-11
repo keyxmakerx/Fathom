@@ -6,6 +6,7 @@ import { helperAppConfig, helperPairCommand, parseOnly, parsePolicy, plainWords,
 import { accessOf, workInEffect } from './Access';
 import { WorkTable, workInWords } from './WorkTable';
 import { AiIdeasPanel, aiIdeasTab } from './AiIdeas';
+import { planIdeaDetails, planIdeaHeadline, type PlanIdea } from '../../api/aiPlanIdeas';
 import { keyAppName, rulesInWords, stateWords } from './AiPanel';
 import { HowToConnect, whyCannotConnect } from './HowToConnect';
 import { ago, Info, until } from './parts';
@@ -28,11 +29,31 @@ const idea = (over: Partial<AiIdea> = {}): AiIdea => ({
   ...over,
 });
 
-const state = (ideas: AiIdea[]) => ({
+const state = (ideas: AiIdea[], plan: PlanIdea[] = []) => ({
   ideas,
   open: ideas.filter((i) => i.state === 'open'),
   targets: new Set(['D1']),
+  plan,
+  planOpen: plan.filter((i) => i.state === 'open'),
   reload: () => undefined,
+});
+
+const planIdea = (over: Partial<PlanIdea> = {}): PlanIdea => ({
+  id: 'P1',
+  key: 'K1',
+  owner: 'A1',
+  ownerName: 'Key Maker',
+  kind: 'prefix',
+  folder: null,
+  fields: { prefix: '10.0.30.0/24', status: 'active', is_pool: false, mark_utilised: false },
+  why: 'The new lab switch needs a subnet.',
+  state: 'open',
+  decidedBy: null,
+  record: null,
+  createdAt: 0,
+  decidedAt: null,
+  version: 1,
+  ...over,
 });
 
 describe('AI ideas on a design', () => {
@@ -115,6 +136,47 @@ describe('AI ideas on a design', () => {
     expect(aiIdeasTab(state([]), false, () => undefined, null)).toBeNull();
     expect(aiIdeasTab(state([idea()]), false, () => undefined, null)).toMatchObject({ id: 'ai-ideas', count: 1 });
     expect(aiIdeasTab(state([]), true, () => undefined, null)).toMatchObject({ id: 'ai-ideas', count: 0 });
+    expect(aiIdeasTab(state([], [planIdea()]), false, () => undefined, null)).toMatchObject({ id: 'ai-ideas', count: 1 });
+  });
+});
+
+describe('AI ideas for the IP plan', () => {
+  it('shows a waiting plan idea under the design ideas, with Add to IP plan and Dismiss', () => {
+    const out = renderToStaticMarkup(
+      createElement(AiIdeasPanel, {
+        organisationId: 'O',
+        designId: 'D',
+        state: state([], [planIdea(), planIdea({ id: 'P2', state: 'accepted', record: 'R1' })]),
+        nameOf: () => null,
+        canDraw: true,
+      }),
+    );
+    expect(out).toContain('For the IP plan');
+    expect(out).toContain('Add the prefix 10.0.30.0/24');
+    expect(out).toContain('The new lab switch needs a subnet.');
+    expect(out).toContain('>Add to IP plan<');
+    expect(out).toContain('>Dismiss<');
+    expect(out).not.toContain('Nothing waiting');
+    expect(out.match(/data-testid="ai-plan-idea"/g)).toHaveLength(1);
+  });
+
+  it('leaves the buttons to someone who can plan, and shows nothing when none wait', () => {
+    const viewer = renderToStaticMarkup(
+      createElement(AiIdeasPanel, { organisationId: 'O', designId: 'D', state: state([], [planIdea()]), nameOf: () => null, canDraw: false }),
+    );
+    expect(viewer).not.toContain('>Add to IP plan<');
+    expect(viewer).toContain('Someone who can plan addresses here');
+    const none = renderToStaticMarkup(createElement(AiIdeasPanel, { organisationId: 'O', designId: 'D', state: state([]), nameOf: () => null, canDraw: true }));
+    expect(none).not.toContain('For the IP plan');
+  });
+
+  it('says what each kind adds, in the plan\'s words, and never shows an id', () => {
+    expect(planIdeaHeadline({ kind: 'vlan', fields: { vid: '30', name: 'cameras', group: '01JGROUP00000000000000000A' } })).toBe('Add VLAN 30 “cameras”');
+    expect(planIdeaHeadline({ kind: 'reservation', fields: { address: '10.0.30.9', reason: 'printer' } })).toBe('Reserve 10.0.30.9');
+    expect(planIdeaHeadline({ kind: 'asn', fields: { asn: '64512' } })).toBe('Add AS 64512');
+    const details = planIdeaDetails({ kind: 'vlan', fields: { vid: '30', status: 'active', group: '01JGROUP00000000000000000A' } }).join(' · ');
+    expect(details).toBe('Status active · Names a VLAN group on the plan');
+    expect(details).not.toContain('01JGROUP');
   });
 });
 

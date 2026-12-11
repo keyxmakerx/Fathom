@@ -15,6 +15,12 @@
 //!   `take` true it hands it out under `key` and answers the record made, or the one the same
 //!   key made before (`"again": true`).
 //!
+//! - `POST /organisations/{organisation}/ipam/ideas`, body `{}`: the AI ideas for the plan the
+//!   caller may see (in a folder they may read), waiting ones first (`ai_ipam_ideas`).
+//! - `POST /organisations/{organisation}/ipam/ideas/accept`, body `{"id", "version"}`: make the
+//!   record the idea holds, in the caller's name, with every store check run again.
+//! - `POST /organisations/{organisation}/ipam/ideas/dismiss`, body `{"id", "version"}`.
+//!
 //! Every answer is JSON; a refusal says why in a sentence (`{"error": text}`), so the browser
 //! can show it as it is.
 
@@ -54,6 +60,18 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/ipam/next",
             post(next_handler),
+        )
+        .route(
+            "/organisations/{organisation}/ipam/ideas",
+            post(ideas_handler),
+        )
+        .route(
+            "/organisations/{organisation}/ipam/ideas/accept",
+            post(accept_idea_handler),
+        )
+        .route(
+            "/organisations/{organisation}/ipam/ideas/dismiss",
+            post(dismiss_idea_handler),
         )
 }
 
@@ -357,4 +375,97 @@ async fn next_handler(
         }
     }
     Ok(json_response(Json::Obj(m)))
+}
+
+/// The AI ideas for the plan the caller may see.
+async fn ideas_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    object_body(&signed.body, &[])?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let found = crate::ai_ipam_ideas::list(&tx, &auth).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    let mut m = BTreeMap::new();
+    m.insert(
+        "ideas".into(),
+        Json::Arr(
+            found
+                .iter()
+                .map(crate::ai_ipam_ideas::PlanIdea::to_json)
+                .collect(),
+        ),
+    );
+    Ok(json_response(Json::Obj(m)))
+}
+
+async fn decide_idea(
+    state: &DesignApiState,
+    organisation: &str,
+    signed: &Signed,
+    accept: bool,
+) -> Result<Response, RouteError> {
+    let mut body = object_body(&signed.body, &["id", "version"])?;
+    let id = id_field(&mut body, "id")?;
+    let version = match body.remove("version") {
+        Some(Json::Int(v)) if v >= 1 => v,
+        _ => return Err(SessionError::Malformed("version").into()),
+    };
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(state, signed, &mut client, organisation).await?;
+    let decided = {
+        let auth = Authority {
+            ring: &state.ring,
+            ctx: &ctx,
+            tenant_key: &tenant_key,
+            watch: &state.watch,
+        };
+        crate::ai_ipam_ideas::decide(&tx, &auth, &id, version, accept).await?
+    };
+    tx.commit().await.map_err(SessionError::Db)?;
+    let today = ipam::today();
+    let mut m = BTreeMap::new();
+    m.insert("idea".into(), decided.idea.to_json());
+    m.insert(
+        "record".into(),
+        decided
+            .record
+            .as_ref()
+            .map_or(Json::Null, |r| record_answer(r, &today)),
+    );
+    Ok(json_response(Json::Obj(m)))
+}
+
+async fn accept_idea_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    decide_idea(&state, &organisation, &signed, true).await
+}
+
+async fn dismiss_idea_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    decide_idea(&state, &organisation, &signed, false).await
 }

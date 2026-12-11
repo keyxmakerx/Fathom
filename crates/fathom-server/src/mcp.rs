@@ -2,7 +2,7 @@
 //! connector (ADR-0072 decisions 13 to 20).
 //!
 //! The token is checked first, on every request, by `oauth::Connector::verify_bearer`;
-//! this file only reads the JSON-RPC message and runs one of seven tools, each of which is
+//! this file only reads the JSON-RPC message and runs one of eight tools, each of which is
 //! a `/ai/v1/*` route under another name, through the same `ai::open` and the same rules:
 //!
 //! - `whoami`, `list_designs`, `read_design`, `list_recommendations`: reads;
@@ -10,7 +10,9 @@
 //! - `recommend`: an idea a person accepts or dismisses in Fathom;
 //! - `propose_change`: a change kept as an idea until a person accepts it, listed only for
 //!   a connection that both its organisation and its owner let propose changes (ADR-0077,
-//!   amended 2026-10-27: an AI never changes a design itself).
+//!   amended 2026-10-27: an AI never changes a design itself);
+//! - `suggest_ip_plan_entry`: one IP plan record kept as an idea until a person accepts it,
+//!   listed only where `propose_change` is (MOD-3, sign-off r-model-gaps-build).
 //!
 //! What the transport needs (MCP "Transports", 2025-11-25, read 2026-10-25):
 //!
@@ -66,14 +68,16 @@ const INSTRUCTIONS: &str = "Fathom holds network designs. This connection reads 
     keptFromAI (firewall policy, NAT, IPsec, captured output, files and system settings, kept \
     from AI apps on purpose at every level), needsLevel (a level this connection was not \
     given), or notOfferedYet. Report each as what it is, never as something Fathom cannot \
-    hold. With the addresses level, read_ip_plan reads the organisation's IP plan. When a \
+    hold. With the addresses level, read_ip_plan reads the organisation's IP plan, and where whoami \
+    says mayChange, suggest_ip_plan_entry offers a record for it that a person accepts or \
+    dismisses. When a \
     note or label says what a real field could hold, such as \"PVID 50\" on a port or \
     \"10.0.20.5/24\" on an interface, and this connection sees addresses, you may offer it \
     back as a recommendation (with a change, if whoami says mayChange) that adds the VLAN \
     membership or the address itself; a person accepts or dismisses each one. Start with \
     list_designs, then read_design.";
 
-/// The seven tools, as `tools/list` gives them. Plain JSON so it reads as the protocol does;
+/// The eight tools, as `tools/list` gives them. Plain JSON so it reads as the protocol does;
 /// a test checks it parses and names exactly the tools [`call`] runs.
 const TOOLS: &str = r#"[
   {
@@ -206,11 +210,27 @@ const TOOLS: &str = r#"[
       "additionalProperties": false
     },
     "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "suggest_ip_plan_entry",
+    "title": "Suggest an IP plan entry",
+    "description": "Suggest one record for the organisation's IP plan: a prefix, range, address, reservation, VLAN or ASN. Nothing is added now: Fathom checks it as the IP plan would (an overlap where duplicates are refused, a name already used, a VRF or VLAN group that is not there, a folder the person may not plan in) and refuses it now if it would be refused; otherwise it waits as an AI idea, and a person accepts it, which adds it in their name, or dismisses it. Needs the addresses access level and leave to propose changes. Give fields in the shape read_ip_plan shows them, naming a VRF, VLAN group or folder by its id; a reservation's holder is the person who accepts it, so never send one, and a note or a reservation's reason needs the notes level. VRFs, VLAN groups and ASN ranges are a Steward's to make. Do not put passwords, keys or secrets in any value; an idea that carries one is refused whole. The answer is the idea, with its state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string", "enum": ["IpamPrefix", "IpamRange", "IpamAddress", "IpamReservation", "IpamVlan", "IpamAsn"]},
+        "fields": {"type": "object", "description": "Field name to value, as read_ip_plan shows them, for example {\"prefix\": \"10.0.30.0/24\", \"status\": \"active\", \"is_pool\": false, \"mark_utilised\": false}."},
+        "why": {"type": "string", "description": "Why, in plain words, up to 1000 characters."}
+      },
+      "required": ["kind", "fields"],
+      "additionalProperties": false
+    },
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
   }
 ]"#;
 
 /// The tool names [`call`] runs, in [`TOOLS`] order.
-pub const TOOL_NAMES: [&str; 7] = [
+pub const TOOL_NAMES: [&str; 8] = [
     "whoami",
     "list_designs",
     "read_design",
@@ -218,10 +238,15 @@ pub const TOOL_NAMES: [&str; 7] = [
     "list_recommendations",
     "recommend",
     "propose_change",
+    "suggest_ip_plan_entry",
 ];
 
 /// The tool only a connection that may propose changes is shown.
 const CHANGE_TOOL: &str = "propose_change";
+
+/// Suggesting an IP plan record is a change a person accepts too: shown beside
+/// [`CHANGE_TOOL`] and only where it is.
+const PLAN_TOOL: &str = "suggest_ip_plan_entry";
 
 /// What `/mcp` answers: a status and, unless `202`, a JSON body.
 pub enum Answer {
@@ -274,14 +299,17 @@ pub fn negotiate(asked: Option<&str>) -> &'static str {
         .unwrap_or(PROTOCOL_VERSIONS[0])
 }
 
-/// The tool list, parsed: all six, or without `propose_change` when `may_change` is false.
+/// The tool list, parsed: all of them, or without `propose_change` and `suggest_ip_plan_entry`
+/// when `may_change` is false.
 pub fn tools(may_change: bool) -> Json {
     match crate::json_in::parse(TOOLS.as_bytes()) {
         Ok(Json::Arr(all)) => Json::Arr(
             all.into_iter()
                 .filter(|t| {
                     may_change
-                        || !matches!(t, Json::Obj(m) if m.get("name") == Some(&Json::Str(CHANGE_TOOL.into())))
+                        || !matches!(t, Json::Obj(m) if [CHANGE_TOOL, PLAN_TOOL]
+                            .iter()
+                            .any(|n| m.get("name") == Some(&Json::Str((*n).into()))))
                 })
                 .collect(),
         ),
@@ -450,7 +478,9 @@ fn tool_error_text(e: &AiError) -> Option<String> {
             "not found, or not inside what this connection may read".into()
         }
         AiError::Conflict { .. } => "that changed while it was being read; try again".into(),
-        e @ (AiError::Operation { .. } | AiError::Moved { .. }) => e.to_string(),
+        e @ (AiError::Operation { .. } | AiError::Moved { .. } | AiError::ChangeRefused(_)) => {
+            e.to_string()
+        }
         AiError::LooksSecret => "that looks as if it carries a password or key, so it was not \
             taken; reword it without the value"
             .into(),
@@ -488,6 +518,23 @@ async fn call(
             }
             Some(_) => return Err(AiError::Malformed("folder is an id from a design's where")),
         }
+    }
+    if name == PLAN_TOOL {
+        // The arguments are the idea, in the shape `/ai/v1/ip-plan/ideas` takes, and
+        // `ai_ipam_ideas::read_asked` refuses anything else in them.
+        let body = Json::Obj(args).to_canonical_bytes();
+        let mut client = state.pool.get().await?;
+        let tx = client.transaction().await?;
+        let session = ai::open(&tx, &state.ring, verified).await?;
+        let auth = Authority {
+            ring: &state.ring,
+            ctx: &session.ctx,
+            tenant_key: &session.tenant_key,
+            watch: &state.watch,
+        };
+        let made = crate::ai_ipam_ideas::suggest(&tx, &auth, &session, &body).await?;
+        tx.commit().await?;
+        return Ok(made.to_json());
     }
     let mut plan_kind = None;
     if name == "read_ip_plan" {
@@ -574,16 +621,17 @@ mod tests {
             })
             .collect();
         assert_eq!(names, TOOL_NAMES);
-        // Only `recommend` and `propose_change` write, and they say so; neither changes
-        // what is there, since a person accepts.
+        // Only `recommend`, `propose_change` and `suggest_ip_plan_entry` write, and they say
+        // so; none changes what is there, since a person accepts.
         for t in &tools {
             let Json::Obj(m) = t else { unreachable!() };
             let Json::Obj(a) = &m["annotations"] else {
                 panic!("annotations")
             };
             let name = &m["name"];
-            let writes =
-                *name == Json::Str("recommend".into()) || *name == Json::Str(CHANGE_TOOL.into());
+            let writes = *name == Json::Str("recommend".into())
+                || *name == Json::Str(CHANGE_TOOL.into())
+                || *name == Json::Str(PLAN_TOOL.into());
             assert_eq!(a["readOnlyHint"], Json::Bool(!writes));
             if writes {
                 assert_eq!(a["destructiveHint"], Json::Bool(false));
@@ -593,10 +641,12 @@ mod tests {
         let Json::Arr(fewer) = super::tools(false) else {
             panic!("not a list")
         };
-        assert_eq!(fewer.len(), TOOL_NAMES.len() - 1);
-        assert!(!fewer
-            .iter()
-            .any(|t| matches!(t, Json::Obj(m) if m["name"] == Json::Str(CHANGE_TOOL.into()))));
+        assert_eq!(fewer.len(), TOOL_NAMES.len() - 2);
+        for hidden in [CHANGE_TOOL, PLAN_TOOL] {
+            assert!(!fewer
+                .iter()
+                .any(|t| matches!(t, Json::Obj(m) if m["name"] == Json::Str(hidden.into()))));
+        }
     }
 
     #[test]

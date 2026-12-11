@@ -314,8 +314,16 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   read at addresses; addresses-level fields may be proposed. A port sent as a number or as `80/tcp`
   is read as the stored spelling. Device.role gains `ups` and `pdu`; the device panel's Power section
   follows power cables to the UPS and lists what a UPS or PDU feeds, and the Power lens on the canvas
-  greys what a selected UPS does not feed (`document/powerChain.ts`, `drive-power-lens.mjs`). Not yet:
-  an AI adding to the IP plan (the card asks).
+  greys what a selected UPS does not feed (`document/powerChain.ts`, `drive-power-lens.mjs`).
+- **An AI's ideas for the IP plan (MOD-3's writing half; sign-off r-model-gaps-build, 2026-12-11;
+  migration 0083).** `suggest_ip_plan_entry` (and `POST /ai/v1/ip-plan/ideas`) sends one prefix,
+  range, address, reservation, VLAN or ASN from a connection with the addresses level that may
+  propose changes. It is made inside a savepoint that is always rolled back, so the store's own
+  refusals answer now; one that stands waits, sealed (`ai_ipam_ideas`, `ai_ipam_ideas.rs`). A
+  person accepts it (`…/ipam/ideas/accept`: the record is made in their name, every check run
+  again) or dismisses it (sealed over with nothing), in a "For the IP plan" part of the AI ideas
+  panel, shown under every design until the IP plan has screens of its own. Never a holder, notes
+  only at the notes level, ids where ids belong and no other text that reads as a key.
 - **The IP plan store, server half (ADR-0083 decisions 1, 3, 4 and 5; schema 0.36, field keys
   562-636; migration 0065; 2026-11-02).** A fourth schema layer, `plan`, declares eleven kinds
   (`IpamVrf`, `IpamRouteTarget`, `IpamAggregate`, `IpamPrefix`, `IpamRange`, `IpamAddress`,

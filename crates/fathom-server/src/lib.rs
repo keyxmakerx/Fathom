@@ -54,6 +54,7 @@ pub mod ai;
 pub mod ai_api;
 pub mod ai_change;
 pub mod ai_ipam;
+pub mod ai_ipam_ideas;
 pub mod ai_reading;
 pub mod ai_value;
 pub mod ai_work;
