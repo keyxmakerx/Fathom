@@ -44,7 +44,7 @@ import { imageRows } from '../firmware/images';
 import { modelKey, modelOfKey, modelTableRows } from '../firmware/rows';
 import { nextSorts, setSort, sortRows } from './sorting';
 import { ColumnMenu } from './ColumnMenu';
-import { fitColumns } from './fitColumns';
+import { phoneColumns } from './fitColumns';
 import { usePhone } from '../phone/usePhone';
 import { useWindowWidth } from '../shell/Dock';
 import { ListFoot } from './ListFoot';
@@ -225,7 +225,13 @@ export function InventoryPlace(props: InventoryPlaceProps) {
 
   const { ls, go, back: stepBack, backLabel, moves } = useListState();
   // r31-bar A: the Sheet face, kept in this browser (`sheetPref.ts`).
-  const [sheet, setSheet] = useState(loadSheet);
+  const [sheetPref, setSheet] = useState(loadSheet);
+  // A phone draws the columns that fit its width; the table never scrolls sideways there (ADR-0075).
+  const phone = usePhone();
+  // Sign-off ui-r1-narrow: a phone has one tab bar, its own. Find is always the Inventory face there, with the
+  // kinds in the picker at its top; the Sheet's own tabs along the foot were a second bar above the phone's.
+  // The choice is kept for the desk.
+  const sheet = sheetPref && !phone;
   // ADR-0076: Parts shows what is fitted, or what is on hand (spares, on order, away for repair).
   // Kept for the session, like the rest of the list, so leaving for the canvas and coming back keeps it.
   const [onHand, setOnHandState] = useState(() => readSession(ON_HAND_KEY) === '1');
@@ -471,10 +477,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     return picked.length > 0 ? picked : columnsAll.slice(0, 4);
   }, [columnsAll, prefs, kind, lens]);
 
-  // A phone draws the columns that fit its width; the table never scrolls sideways there (ADR-0075).
-  const phone = usePhone();
+  // Sign-off ui-r1-narrow: on a phone, the name and where it is; the rest is on the row's page.
   const windowWidth = useWindowWidth();
-  const shownColumns = useMemo(() => (phone ? fitColumns(columns, windowWidth) : columns), [phone, columns, windowWidth]);
+  const shownColumns = useMemo(() => (phone ? phoneColumns(columns, windowWidth) : columns), [phone, columns, windowWidth]);
 
   const schema = useMemo(() => schemaFor(kindWord(kind), columnsAll, FACETS[kind] ?? []), [kind, columnsAll]);
   const filtered = useMemo(() => filterRows(baseRows, schema, q), [baseRows, schema, q]);

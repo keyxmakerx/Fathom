@@ -1383,6 +1383,16 @@ export function DesignPlace(props: DesignPlaceProps) {
             setScanning(true);
           }}
           scanning={scanning}
+          work={
+            props.work && {
+              on: props.work.on,
+              onOpen: () => {
+                setScanning(false);
+                setAiIdeasOpen(false);
+                props.work?.onOpen();
+              },
+            }
+          }
           ideas={aiIdeas.open.length}
           ideasOpen={aiIdeasOpen}
           onIdeas={() => {

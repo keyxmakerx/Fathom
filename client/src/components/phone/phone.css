@@ -1,5 +1,5 @@
 /* The field view (ADR-0075): a phone, or any window narrower than 760px. The same pages as on a
-   computer, with what belongs on a desk folded away and three tabs in reach of a thumb. Flat look:
+   computer, with what belongs on a desk folded away and four tabs in reach of a thumb (ADR-0088 §8). Flat look:
    ink and hairline, no radius, no shadow (UI-SPEC "Look"). */
 
 .phone-tabs {
@@ -120,6 +120,11 @@
   :root:has(.phone-tabs) .inv-toolbar__row > :not(.inv-toolbar__kinds),
   :root:has(.phone-tabs) .inv-table__check {
     display: none;
+  }
+  /* With the tick boxes gone the name stays at the left edge. Held 34px in (the tick column's width), the
+     sticky name lay over the next column and Model read "EL" (sign-off ui-r1-narrow). */
+  :root:has(.phone-tabs) .inv-table__stick {
+    left: 0;
   }
 }
 

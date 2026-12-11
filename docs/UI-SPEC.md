@@ -468,8 +468,14 @@ person shows **Through teams**: each team they are in and what it gives, and any
 
 - Under 760px wide. The same pages, with the tool row, minimap, side-panel strip, view tabs, Inventory's
   import/paste/columns/add and tick boxes folded away. Tabs along the bottom, 52px plus the safe area:
-  **Scan · Find · Canvas**, and **Ideas N** while an AI idea waits. A design opens on Find.
-- Canvas on a phone is to look at: "View only", Undo off.
+  **Scan · Find · Canvas · Work** (Work goes where the bar's Work goes), and **Ideas N** while an AI
+  idea waits. A design opens on Find. One tab bar: Find is always the Inventory face on a phone, its
+  kinds in the picker at the top, even with the Sheet chosen at a desk. Find's list shows the name and
+  Where (or the next column); the rest is on the row's page.
+- Canvas on a phone is to look at: "View only", Undo off. It fits the whole drawing when it opens, on
+  a phone and at any width up to 1024px (sign-off ui-r1-narrow).
+- **Home narrower than 1200px**: Getting started, You and Help sit under the page, on the Designs tab
+  only. **Narrower than 1000px**: the organisations are one picker above the page.
 - **Scan** is a full-screen sheet: camera with a frame where the browser can read codes, otherwise the
   reason in one line; always "Or type the label or serial" and **Go**. Home on a phone starts with
   **Scan a label**. Ideas open as the same kind of sheet.
