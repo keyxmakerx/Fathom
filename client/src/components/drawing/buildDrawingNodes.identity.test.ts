@@ -71,8 +71,8 @@ function racksFor(chassisAt: (rackIndex: number, u: number) => ChassisView): Rac
   }));
 }
 
-function baseInput(racks: RackView[]): BuildDrawingNodesInput {
-  const rowViews: RowView[] = [{ label: null, racks }];
+function baseInput(racks: RackView[], rowLabel: string | null = null): BuildDrawingNodesInput {
+  const rowViews: RowView[] = [{ label: rowLabel, racks }];
   const rowLayouts = rowViews.map((row) => layoutRow(row, 'front'));
   const rackPositions: Record<string, { x: number; y: number }> = {};
   racks.forEach((rack, i) => {
@@ -205,7 +205,8 @@ describe('buildDrawingNodes — node and array identity across 2,100 devices', (
 describe('buildDrawingNodes — Tab stops (r159)', () => {
   it('the row label and the cables that leave the room take no Tab stop; racks and devices keep theirs', () => {
     const racks = racksFor((r, u) => chassisFor(r, u));
-    const input = baseInput(racks);
+    // A named row: a lone unnamed row draws no label at all (`rowLabelShown`, #364).
+    const input = baseInput(racks, 'Row A');
     const built = buildDrawingNodes(
       {
         ...input,

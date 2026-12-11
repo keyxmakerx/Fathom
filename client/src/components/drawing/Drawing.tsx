@@ -51,7 +51,6 @@ import { leadsFor, placeLabels, type LabelItem, type PortPoint } from './cableEn
 import { faceplateLayoutFor, plateItems } from './faceplate';
 import { UNNAMED_HOSTNAME, type CableKind, type CableView, type ChassisView, type ClosetView, type DrawingActions, type RackView, type Selection, type Sheath } from './contract';
 import { EmptyHint } from './EmptyHint';
-import { clearOfNote } from './emptyFit';
 import { PORT_CLICK_DRAG_THRESHOLD_PX } from './connectThreshold';
 import { decodePaletteDrag, getDraggedUnits, PALETTE_DRAG_MIME } from './dnd';
 import {
@@ -977,10 +976,12 @@ function DrawingInner({
   useKeepWalkInView(containerRef, rf, () => coversNow()?.reach ?? null);
 
   // A fit with room left for what floats over the pane; unchanged where nothing does.
-  const clearOfCovers = <T extends { nodes: { id: string }[]; maxZoom: number; padding: number | FitSides }>(options: T): T => {
+  // `bottomReach`: something else over the pane's foot to keep clear of too, such as an empty design's note.
+  const clearOfCovers = <T extends { nodes: { id: string }[]; maxZoom: number; padding: number | FitSides }>(options: T, bottomReach = 0): T => {
     const now = coversNow();
     if (now == null) return options;
-    const sides = paddingClearOf(now.reach, rf.getNodesBounds(options.nodes.map((n) => n.id)), now.pane, options.maxZoom);
+    const reach = bottomReach > now.reach.bottom ? { ...now.reach, bottom: bottomReach } : now.reach;
+    const sides = paddingClearOf(reach, rf.getNodesBounds(options.nodes.map((n) => n.id)), now.pane, options.maxZoom);
     return sides == null ? options : { ...options, padding: sides };
   };
 
@@ -1042,9 +1043,10 @@ function DrawingInner({
       }
       // An empty design's note sits low on the pane: fit the stand-in rack into the room above it, as well as
       // clear of the tool row and the zoom buttons (whichever reaches higher wins).
-      const note = pane?.querySelector<HTMLElement>('.drawing-empty-hint')?.getBoundingClientRect() ?? null;
-      const racksOptions = clearOfCovers(rackFitViewOptions(view.racks, alsoFramed()));
-      void rf.fitView(useWhole ? wholeOptions : { ...racksOptions, padding: clearOfNote(racksOptions.padding, pane?.getBoundingClientRect() ?? null, note) });
+      const note = pane?.querySelector<HTMLElement>('.drawing-empty-hint')?.getBoundingClientRect();
+      const paneBox = pane?.getBoundingClientRect();
+      const noteReach = note != null && paneBox != null && note.height > 0 && note.top > paneBox.top ? Math.max(0, paneBox.bottom - note.top) : 0;
+      void rf.fitView(useWhole ? wholeOptions : clearOfCovers(rackFitViewOptions(view.racks, alsoFramed()), noteReach));
     });
     return () => cancelAnimationFrame(raf);
     // `view.racks` itself is deliberately not a dependency: `rackIdsKey` is
