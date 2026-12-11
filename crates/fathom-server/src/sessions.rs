@@ -2485,7 +2485,10 @@ impl SessionStore {
                     }
                 }
                 assurance = Assurance::A0T;
-                totp_verified_now = true;
+                // ADR-0100 decision 11: only a typed code mints the grace token and the
+                // freshness the console's Site step and the re-authentication routes accept. A
+                // passkey answers this sign-in's second step and nothing after it.
+                totp_verified_now = passkey_used.is_none();
             } else {
                 // No app code yet. A steward with no operator custody gets a full
                 // `A0` session (design §5.1) and reaches the screen that sets one
@@ -5032,6 +5035,8 @@ mod tests {
             // nothing so that every existing caller is byte-identical.
             "pub async fn sign_in(",
             "pub async fn sign_in_with_credentials",
+            // ADR-0100: the same act with a passkey assertion beside the password.
+            "pub async fn sign_in_with_second_factor",
             "async fn attempt_sign_in",
             "async fn check_second_factor",
             "pub struct SignInAttempt",

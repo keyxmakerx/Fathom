@@ -3487,7 +3487,7 @@ async fn holds_operator_custody_here(
 
 /// Ends `account`'s other sessions, and its operator plane's, in the SAME
 /// transaction as the change: not bound is a no-op, any OTHER lookup failure fails the whole change.
-async fn end_other_sessions_after_credential_change(
+pub(crate) async fn end_other_sessions_after_credential_change(
     tx: &Transaction<'_>,
     ring: &KeyRing,
     deployment: &str,

@@ -15,7 +15,7 @@
 //!   normalisation hook, and the challenge is single use, so malleability buys nothing here.
 //! * **Attestation is not verified.** Fathom asks for none and keeps no trust anchors; whatever
 //!   statement arrives is skipped, and the credential counts as one with no attestation (§7.1
-//!   step 24's note).
+//!   attestation steps' note).
 
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
@@ -26,7 +26,7 @@ use crate::crypto;
 /// COSE algorithm identifier for ES256 (RFC 9053 §2.1).
 pub const ALG_ES256: i64 = -7;
 
-/// §7.1 step 25: credential ids over this are refused.
+/// §7.1, "credentialId is ≤ 1023 bytes": credential ids over this are refused.
 pub const MAX_CREDENTIAL_ID: usize = 1023;
 
 /// A SEC1 uncompressed P-256 point: `0x04 ‖ x ‖ y`.
@@ -152,10 +152,13 @@ impl RelyingParty {
         if !host_ok {
             return Err("host must be a domain name");
         }
-        let numeric = host
-            .split('.')
-            .all(|l| l.bytes().all(|b| b.is_ascii_digit()));
-        if numeric {
+        // The WHATWG URL Standard's "ends in a number" (read 2026-12-11): a host whose last
+        // label is all digits, or `0x` and hex digits, is parsed as IPv4 by a browser
+        // (`0x7f.0.0.1`, `0x7f000001`) or refused (`fathom.1`). Neither can be an RP ID.
+        let last = host.rsplit('.').next().unwrap_or("");
+        let ends_in_number = last.bytes().all(|b| b.is_ascii_digit())
+            || (last.starts_with("0x") && last[2..].bytes().all(|b| b.is_ascii_hexdigit()));
+        if ends_in_number {
             return Err("an IP address cannot be an RP ID");
         }
         match scheme {
@@ -224,9 +227,11 @@ fn ccd_to_string(out: &mut Vec<u8>, s: &str) {
 /// The prefix is `{"type":…,"challenge":…,"origin":…`. The Recommendation's template then
 /// requires `,"crossOrigin":false`, but Safari 17 omits the field (WebKit bug 275357, open,
 /// read 2026-12-11) and a Firefox commenter reports the same (Mozilla bug 1888851, read
-/// 2026-12-11), and §7.2 step 13 only refuses a `crossOrigin` that is present and true. So the
-/// field may be `false` or absent. Fathom is never framed (`frame-ancestors 'none'`), so a
-/// `crossOrigin` or `topOrigin` anywhere after that point is refused.
+/// 2026-12-11), and §7.2's `crossOrigin` step only refuses one that is present and true. So the
+/// field may be `false` or absent. Fathom is never framed (`frame-ancestors 'none'`), so the
+/// literal bytes `"crossOrigin"` or `"topOrigin"` after that point are refused. That scan is of
+/// bytes, not JSON: a key written with escapes passes it. Only a browser the attacker controls
+/// writes such a thing, and that browser could sign anything anyway.
 pub fn check_client_data(
     client_data_json: &[u8],
     ty: &str,
@@ -431,7 +436,7 @@ impl AuthData {
 
 /// Parse and check authenticator data against the RP ID. `registration` decides whether
 /// attested credential data must be present (AT set) or absent. UP is required and BS without
-/// BE refused (§7.1 steps 14 and 16, §7.2 steps 16 and 18). Every byte must be accounted for.
+/// BE refused (§7.1 and §7.2, their UP and BE/BS steps). Every byte must be accounted for.
 pub fn parse_auth_data(
     bytes: &[u8],
     rp_id_hash: &[u8; 32],
@@ -497,7 +502,7 @@ pub fn parse_auth_data(
     })
 }
 
-/// §7.1 step 12: the attestation object is a map of exactly `fmt`, `attStmt` and `authData`.
+/// §7.1, the CBOR-decoding step: the attestation object is a map of exactly `fmt`, `attStmt` and `authData`.
 /// Answers `authData`; `fmt` and `attStmt` are read past, never trusted.
 pub fn auth_data_of_attestation(attestation_object: &[u8]) -> Result<&[u8], Refused> {
     let refuse = |_| Refused::AttestationObject;
@@ -593,7 +598,7 @@ pub fn der_signature_to_fixed(der: &[u8]) -> Result<[u8; 64], Refused> {
     Ok(out)
 }
 
-/// §7.2 steps 19 and 20: the signature over `authData ‖ SHA-256(clientDataJSON)`, under the
+/// §7.2, the hash and signature steps: the signature over `authData ‖ SHA-256(clientDataJSON)`, under the
 /// stored key. High-S is normalised first (module note).
 pub fn verify_assertion(
     public_key: &[u8],
@@ -616,7 +621,7 @@ pub fn verify_assertion(
 // Ceremonies
 // ---------------------------------------------------------------------------
 
-/// A registration that verified: what the credential record keeps (§7.1 step 27).
+/// A registration that verified: what the credential record keeps (§7.1, its last step).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registered {
     pub credential_id: Vec<u8>,
@@ -627,8 +632,8 @@ pub struct Registered {
     pub backup_state: bool,
 }
 
-/// §7.1 steps 5 to 22 and 25, less attestation (module note). Step 26, "not yet registered",
-/// is the caller's: it needs the database.
+/// §7.1 from decoding `clientDataJSON` to the credential-id length, less attestation (module
+/// note). "Not yet registered" is the caller's: it needs the database.
 pub fn verify_registration(
     rp: &RelyingParty,
     challenge: &[u8],
@@ -656,7 +661,7 @@ pub struct StoredCredential<'a> {
     pub backup_eligible: bool,
 }
 
-/// §7.2 steps 11 to 20. The credential id, user, counter and record update are the caller's.
+/// §7.2 from the client data to the signature. The credential id, user, counter and record update are the caller's.
 /// `rp` is today's setting; the stored RP ID must match it, so moving Fathom to another
 /// address retires every passkey rather than half-trusting it.
 pub fn verify_assertion_ceremony(
@@ -672,7 +677,7 @@ pub fn verify_assertion_ceremony(
     }
     check_client_data(client_data_json, "webauthn.get", challenge, &rp.origin)?;
     let auth = parse_auth_data(auth_data, &rp.rp_id_hash(), false)?;
-    // §7.2 step 18: backup eligibility is fixed at creation.
+    // §7.2, the BE step: backup eligibility is fixed at creation.
     if auth.backup_eligible() != stored.backup_eligible {
         return Err(Refused::BackupFlags);
     }

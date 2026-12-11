@@ -98,12 +98,18 @@ export function parseBegun(bytes: Uint8Array): Begun {
 }
 
 /**
- * Add a passkey: the current code opens the request, the browser makes the credential, the
- * server checks and keeps it. Throws the browser's own error when the person cancels.
+ * Add a passkey: the current password and code open the request (a new factor is asked for as
+ * a new authenticator app is), the browser makes the credential, the server checks and keeps it
+ * and signs out the account's other browsers. Throws the browser's own error when the person
+ * cancels.
  */
-export async function addPasskey(code: string, name: string): Promise<void> {
+export async function addPasskey(password: string, code: string, name: string): Promise<void> {
   const begun = parseBegun(
-    await signedFetch('POST', '/credentials/passkeys/begin', concatBytes(lp(utf8(code.trim())))),
+    await signedFetch(
+      'POST',
+      '/credentials/passkeys/begin',
+      concatBytes(lp(utf8(password)), lp(utf8(code.trim()))),
+    ),
   );
   const credential = (await navigator.credentials.create({
     publicKey: {

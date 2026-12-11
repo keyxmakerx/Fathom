@@ -2465,7 +2465,7 @@ async fn add_passkey(
         b"",
     )
     .await;
-    let begun = store.begin(&verified).await?;
+    let begun = store.begin(&verified, A_REAL_PASSWORD).await?;
     assert_eq!(begun.rp_id, "fathom.example");
     let (cdj, att) =
         authenticator.register(&begun.rp_id, PASSKEY_ORIGIN, &b64url(&begun.challenge));
@@ -2579,8 +2579,9 @@ async fn a_passkey_beside_the_app_code_signs_in_as_the_second_factor() {
     let signed = signed.expect("password and passkey sign in");
     assert_eq!(assurance_of(&signed.session_id).await, "A0T");
     assert!(
-        signed.grace_token.is_some(),
-        "a passkey sign-in is a fresh second factor"
+        signed.grace_token.is_none(),
+        "ADR-0100 decision 11: a passkey answers the sign-in only; the console's Site step and \
+         re-authentication still take the app code"
     );
 
     // A security key that counts: the counter moves on, and a repeat of the same count is
@@ -2729,7 +2730,7 @@ async fn adding_and_removing_a_passkey_follow_their_rules() {
     )
     .await;
     assert!(matches!(
-        store.begin(&verified).await,
+        store.begin(&verified, A_REAL_PASSWORD).await,
         Err(PasskeyError::AppCodeFirst)
     ));
 
@@ -2748,7 +2749,12 @@ async fn adding_and_removing_a_passkey_follow_their_rules() {
         b"",
     )
     .await;
-    let begun = store.begin(&verified).await.unwrap();
+    // Adding a factor asks for the current password, as replacing the app does.
+    assert!(matches!(
+        store.begin(&verified, ANOTHER_REAL_PASSWORD).await,
+        Err(PasskeyError::CurrentPasswordRefused)
+    ));
+    let begun = store.begin(&verified, A_REAL_PASSWORD).await.unwrap();
     let (cdj, att) = device.register("fathom.example", PASSKEY_ORIGIN, &b64url(&begun.challenge));
     let elsewhere = verify(
         &sessions,
@@ -2778,6 +2784,20 @@ async fn adding_and_removing_a_passkey_follow_their_rules() {
         .finish(&verified, &begun.challenge, &cdj, &att, "Phone")
         .await
         .expect("added once");
+    // A new factor signs out the account's other browsers, as a new authenticator app does.
+    assert!(
+        try_verify(
+            &sessions,
+            &other.0,
+            &other.1,
+            "GET",
+            "/credentials/passkeys",
+            b""
+        )
+        .await
+        .is_err(),
+        "adding a passkey ends the account's other sessions"
+    );
     let verified = verify(
         &sessions,
         &session.0,
@@ -2810,7 +2830,7 @@ async fn adding_and_removing_a_passkey_follow_their_rules() {
         b"",
     )
     .await;
-    let begun = store.begin(&verified).await.unwrap();
+    let begun = store.begin(&verified, A_REAL_PASSWORD).await.unwrap();
     let fresh = SoftAuthenticator::new(52, b"rules-key-2", 0);
     let (cdj, att) = fresh.register(
         "fathom.example",
@@ -2841,7 +2861,7 @@ async fn adding_and_removing_a_passkey_follow_their_rules() {
         b"",
     )
     .await;
-    let begun = store.begin(&verified).await.unwrap();
+    let begun = store.begin(&verified, A_REAL_PASSWORD).await.unwrap();
     let (cdj, att) = fresh.register("fathom.example", PASSKEY_ORIGIN, &b64url(&begun.challenge));
     let verified = verify(
         &sessions,

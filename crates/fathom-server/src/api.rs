@@ -1340,6 +1340,10 @@ fn passkey_refusal(e: crate::passkeys::PasskeyError) -> Response {
             refusal_text(StatusCode::BAD_REQUEST, &e.to_string())
         }
         E::NoSuchPasskey => refusal_text(StatusCode::NOT_FOUND, "no such passkey"),
+        E::CurrentPasswordRefused => {
+            tracing::info!(reason = %e, "passkey act refused");
+            refusal_text(StatusCode::FORBIDDEN, "current password refused")
+        }
         E::NotAnAccountSession => refusal_text(StatusCode::FORBIDDEN, "not authorised"),
         E::Unverifiable(_) | E::Corrupt(_) | E::Db(_) | E::Pool(_) => {
             tracing::error!(reason = %e, "passkey act failed");
@@ -1350,11 +1354,11 @@ fn passkey_refusal(e: crate::passkeys::PasskeyError) -> Response {
 
 fn passkey_store(
     state: &CredentialApiState,
-) -> Result<&Arc<crate::passkeys::PasskeyStore>, Response> {
+) -> Result<&Arc<crate::passkeys::PasskeyStore>, crate::passkeys::PasskeyError> {
     state
         .passkeys
         .as_ref()
-        .ok_or_else(|| passkey_refusal(crate::passkeys::PasskeyError::Unavailable))
+        .ok_or(crate::passkeys::PasskeyError::Unavailable)
 }
 
 /// `GET /credentials/passkeys`. No body. Answer: `LP(rp_id)` (empty when passkeys are
@@ -1396,8 +1400,9 @@ async fn list_passkeys_handler(
     Ok(bytes_response(out))
 }
 
-/// `POST /credentials/passkeys/begin`. Body: `LP(code)`, the current app code or a backup
-/// code, checked and charged as `POST /sessions/end` does. Answer: `LP(challenge) ‖
+/// `POST /credentials/passkeys/begin`. Body: `LP(current_password) ‖ LP(code)`, the code the
+/// current app code or a backup code, checked and charged as `POST /sessions/end` does, and the
+/// password checked after it (ADR-0057 decision 3's shape). Answer: `LP(challenge) ‖
 /// LP(rp_id) ‖ LP(user_handle) ‖ LP(user_name) ‖ u32(n) ‖ n × LP(credential_id)`.
 async fn begin_passkey_handler(
     State(state): State<CredentialApiState>,
@@ -1407,12 +1412,17 @@ async fn begin_passkey_handler(
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
     require_steward(&session)?;
-    let fields = read_fields(&signed.body, 1)?;
-    let code = text(&fields[0], "verification code")?;
+    let fields = read_fields(&signed.body, 2)?;
+    let password = text(&fields[0], "current password")?;
+    let code = text(&fields[1], "verification code")?;
     let store = match passkey_store(&state) {
         Ok(store) => store,
-        Err(response) => return Ok(response),
+        Err(e) => return Ok(passkey_refusal(e)),
     };
+    // Refusals that need no secret come first, so none of them spends a recovery code.
+    if let Err(e) = store.precheck(&session).await {
+        return Ok(passkey_refusal(e));
+    }
     if !admin_current_code(
         &state,
         &headers,
@@ -1427,7 +1437,7 @@ async fn begin_passkey_handler(
             "verification code refused",
         ));
     }
-    let begun = match store.begin(&session).await {
+    let begun = match store.begin(&session, &password).await {
         Ok(begun) => begun,
         Err(e) => return Ok(passkey_refusal(e)),
     };
@@ -1455,7 +1465,7 @@ async fn finish_passkey_handler(
     let name = text(&fields[3], "passkey name")?;
     let store = match passkey_store(&state) {
         Ok(store) => store,
-        Err(response) => return Ok(response),
+        Err(e) => return Ok(passkey_refusal(e)),
     };
     match store
         .finish(&session, &fields[0], &fields[1], &fields[2], &name)
@@ -1485,7 +1495,7 @@ async fn remove_passkey_handler(
     let code = text(&fields[1], "verification code")?;
     let store = match passkey_store(&state) {
         Ok(store) => store,
-        Err(response) => return Ok(response),
+        Err(e) => return Ok(passkey_refusal(e)),
     };
     if !admin_current_code(
         &state,

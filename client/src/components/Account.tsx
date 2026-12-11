@@ -630,6 +630,7 @@ export function Passkeys({ hasAuthenticator }: { hasAuthenticator: boolean | nul
   const [loadError, setLoadError] = useState<string | null>(null);
   const [act, setAct] = useState<PasskeyAct | null>(null);
   const [name, setName] = useState('');
+  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -652,6 +653,7 @@ export function Passkeys({ hasAuthenticator }: { hasAuthenticator: boolean | nul
   function start(next: PasskeyAct) {
     setAct(next);
     setName('');
+    setPassword('');
     setCode('');
     setRefusal(null);
   }
@@ -663,11 +665,12 @@ export function Passkeys({ hasAuthenticator }: { hasAuthenticator: boolean | nul
     setRefusal(null);
     try {
       if (act.kind === 'add') {
-        await addPasskey(code, name);
+        await addPasskey(password, code, name);
       } else {
         await removePasskey(act.passkey.id, code);
       }
       setAct(null);
+      setPassword('');
       setCode('');
       await load();
     } catch (error) {
@@ -748,30 +751,47 @@ export function Passkeys({ hasAuthenticator }: { hasAuthenticator: boolean | nul
               <p className="signin__hint">So you can tell your passkeys apart.</p>
             </>
           )}
-          <label className="signin__label" htmlFor="passkey-code">
-            Verification code
-          </label>
-          <input
-            id="passkey-code"
-            className="signin__input signin__input--mono"
-            type="text"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            spellCheck={false}
-            value={code}
-            onChange={(event) => setCode(event.target.value)}
-            disabled={busy}
-            required
-          />
-          <p className="signin__hint">
-            {act.kind === 'add'
-              ? 'The current code from your authenticator app. Your browser then asks you to make the passkey.'
-              : `The current code from your authenticator app, to remove “${act.passkey.name}”.`}
-          </p>
+          {act.kind === 'add' ? (
+            <ReauthFields
+              password={password}
+              code={code}
+              onPassword={setPassword}
+              onCode={setCode}
+              disabled={busy}
+              idPrefix="passkey-add"
+              codeHint="The current code from your authenticator app. Your browser then asks you to make the passkey, and your other signed-in browsers are signed out."
+            />
+          ) : (
+            <>
+              <label className="signin__label" htmlFor="passkey-code">
+                Verification code
+              </label>
+              <input
+                id="passkey-code"
+                className="signin__input signin__input--mono"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                spellCheck={false}
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+                disabled={busy}
+                required
+              />
+              <p className="signin__hint">
+                The current code from your authenticator app, to remove “{act.passkey.name}”. Your other signed-in
+                browsers are signed out.
+              </p>
+            </>
+          )}
           <button
             className="signin__submit"
             type="submit"
-            disabled={busy || code.trim().length === 0 || (act.kind === 'add' && name.trim().length === 0)}
+            disabled={
+              busy ||
+              code.trim().length === 0 ||
+              (act.kind === 'add' && (name.trim().length === 0 || password.length === 0))
+            }
           >
             {act.kind === 'add' ? (busy ? 'Waiting for your browser…' : 'Add passkey') : busy ? 'Removing…' : 'Remove passkey'}
           </button>
@@ -1029,15 +1049,32 @@ export function AuthenticatorEnrolment({
 
 /** Replacing a confirmed authenticator asks for the current password and a current code from it
  * (ADR-0057 decision 3). Shown only once Replace is pressed. */
-export function ReauthFields({ password, code, onPassword, onCode, disabled }: { password: string; code: string; onPassword: (v: string) => void; onCode: (v: string) => void; disabled: boolean }) {
+export function ReauthFields({
+  password,
+  code,
+  onPassword,
+  onCode,
+  disabled,
+  idPrefix = 'authenticator-reauth',
+  codeHint = 'The current code from the authenticator being replaced.',
+}: {
+  password: string;
+  code: string;
+  onPassword: (v: string) => void;
+  onCode: (v: string) => void;
+  disabled: boolean;
+  /** Keeps the ids unique when two sections on one page ask for both. */
+  idPrefix?: string;
+  codeHint?: string;
+}) {
   return (
     <>
       <div className="signin__field">
-        <label className="signin__label" htmlFor="authenticator-reauth-password">
+        <label className="signin__label" htmlFor={`${idPrefix}-password`}>
           Current password
         </label>
         <input
-          id="authenticator-reauth-password"
+          id={`${idPrefix}-password`}
           className="signin__input"
           type="password"
           autoComplete="current-password"
@@ -1047,11 +1084,11 @@ export function ReauthFields({ password, code, onPassword, onCode, disabled }: {
         />
       </div>
       <div className="signin__field">
-        <label className="signin__label" htmlFor="authenticator-reauth-code">
+        <label className="signin__label" htmlFor={`${idPrefix}-code`}>
           Verification code
         </label>
         <input
-          id="authenticator-reauth-code"
+          id={`${idPrefix}-code`}
           className="signin__input signin__input--mono"
           type="text"
           inputMode="numeric"
@@ -1061,7 +1098,7 @@ export function ReauthFields({ password, code, onPassword, onCode, disabled }: {
           onChange={(event) => onCode(event.target.value)}
           disabled={disabled}
         />
-        <p className="signin__hint">The current code from the authenticator being replaced.</p>
+        <p className="signin__hint">{codeHint}</p>
       </div>
     </>
   );

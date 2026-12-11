@@ -30,8 +30,8 @@ use crate::webauthn::{self, RelyingParty, StoredCredential};
 /// and spares; a cap so one session cannot grow the table without limit.
 pub const MAX_PASSKEYS: i64 = 10;
 
-/// How long a registration challenge lives (the Recommendation's §15.4 suggests 300 s to 600 s
-/// for `timeout` when user verification is preferred).
+/// How long a registration challenge lives (the Recommendation's §15.1 recommends 300 s to
+/// 600 s for a ceremony's `timeout`).
 pub const CHALLENGE_SECONDS: i64 = 300;
 
 /// The longest name a person gives a passkey, in characters.
@@ -54,6 +54,8 @@ pub enum PasskeyError {
     /// This credential id is already registered, to this account or another.
     AlreadyRegistered,
     NoSuchPasskey,
+    /// The current password, asked when adding a passkey, did not verify.
+    CurrentPasswordRefused,
     Name,
     NotAnAccountSession,
     /// A stored row does not verify against its seal: an integrity alarm.
@@ -67,12 +69,13 @@ impl std::fmt::Display for PasskeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable => f.write_str("passkeys need FATHOM_PUBLIC_URL"),
-            Self::AppCodeFirst => f.write_str("set up the app code first"),
+            Self::AppCodeFirst => f.write_str("set up your authenticator app first"),
             Self::TooMany => f.write_str("this account already has the most passkeys it may keep"),
             Self::ChallengeRefused => f.write_str("the passkey request expired; start again"),
             Self::Refused(r) => write!(f, "passkey refused ({})", r.label()),
             Self::AlreadyRegistered => f.write_str("that passkey is already added"),
             Self::NoSuchPasskey => f.write_str("no such passkey"),
+            Self::CurrentPasswordRefused => f.write_str("current password refused"),
             Self::Name => f.write_str("a passkey's name is one line of 1 to 64 characters"),
             Self::NotAnAccountSession => f.write_str("not an account session"),
             Self::Unverifiable(what) => write!(f, "a stored passkey does not verify: {what}"),
@@ -344,8 +347,39 @@ impl PasskeyStore {
         Ok(session.principal_id())
     }
 
-    /// `POST /credentials/passkeys/begin`, after the route has checked the current app code.
-    pub async fn begin(&self, session: &VerifiedSession) -> Result<Begun, PasskeyError> {
+    /// What `begin` would refuse, asked BEFORE the route checks the code, so a refusal never
+    /// spends a recovery code. Reads only; asks for no secret.
+    pub async fn precheck(&self, session: &VerifiedSession) -> Result<(), PasskeyError> {
+        self.rp.as_ref().ok_or(PasskeyError::Unavailable)?;
+        let account = Self::acting_account(session)?;
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_custody(&tx, &account).await?;
+        let row = credentials::read_credentials(&tx, &self.ring, &account)
+            .await
+            .map_err(|_| PasskeyError::Corrupt("account credentials"))?
+            .ok_or(PasskeyError::Corrupt("account"))?;
+        if !row.totp_confirmed() {
+            return Err(PasskeyError::AppCodeFirst);
+        }
+        if live_rows(&tx, &account).await?.len() as i64 >= MAX_PASSKEYS {
+            return Err(PasskeyError::TooMany);
+        }
+        leave_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// `POST /credentials/passkeys/begin`, after [`Self::precheck`] and the route's code check.
+    ///
+    /// Asks for the current password too, as replacing the authenticator app does (ADR-0057
+    /// decision 3): adding a passkey adds a second factor. The password is checked after the
+    /// route's charged code check, so guessing it needs a fresh code each time.
+    pub async fn begin(
+        &self,
+        session: &VerifiedSession,
+        current_password: &str,
+    ) -> Result<Begun, PasskeyError> {
         let rp = self.rp.as_ref().ok_or(PasskeyError::Unavailable)?;
         let account = Self::acting_account(session)?;
         let mut client = self.pool.get().await?;
@@ -362,6 +396,11 @@ impl PasskeyStore {
         let live = live_rows(&tx, &account).await?;
         if live.len() as i64 >= MAX_PASSKEYS {
             return Err(PasskeyError::TooMany);
+        }
+        if let Some(stored) = row.password_hash.as_deref() {
+            if !credentials::verify_password_blocking(stored, current_password).await {
+                return Err(PasskeyError::CurrentPasswordRefused);
+            }
         }
 
         tx.execute(
@@ -440,6 +479,17 @@ impl PasskeyStore {
             .await;
         match outcome {
             Ok(summary) => {
+                // A new factor ends the account's other sessions, as a new authenticator app
+                // does (ADR-0057 decision 3), in the same transaction.
+                credentials::end_other_sessions_after_credential_change(
+                    &tx,
+                    &self.ring,
+                    &self.deployment,
+                    &account,
+                    session.id(),
+                )
+                .await
+                .map_err(|_| PasskeyError::Corrupt("ending other sessions"))?;
                 leave_custody(&tx).await?;
                 tx.commit().await?;
                 Ok(summary)
@@ -476,6 +526,9 @@ impl PasskeyStore {
             webauthn::verify_registration(rp, challenge, client_data_json, attestation_object)
                 .map_err(PasskeyError::Refused)?;
 
+        // Serialised with `recover-operator` before the app code is read: whichever commits
+        // second sees the other's work (a cleared app code, or a passkey to retire).
+        lock_account_passkeys(tx, account).await?;
         let row = credentials::read_credentials(tx, &self.ring, account)
             .await
             .map_err(|_| PasskeyError::Corrupt("account credentials"))?
@@ -558,7 +611,7 @@ impl PasskeyStore {
             )
             .await?;
         if inserted != 1 {
-            // §7.1 step 26. The entry above rolls back with this transaction.
+            // §7.1, "not yet registered for any user". The entry above rolls back with this transaction.
             return Err(PasskeyError::AlreadyRegistered);
         }
         Ok(PasskeySummary {
@@ -628,6 +681,16 @@ impl PasskeyStore {
         )
         .await?;
         retire(&tx, &row_key, &row, appended.seq, now_unix()).await?;
+        // Sessions the removed passkey may have opened end with it.
+        credentials::end_other_sessions_after_credential_change(
+            &tx,
+            &self.ring,
+            &self.deployment,
+            &account,
+            session.id(),
+        )
+        .await
+        .map_err(|_| PasskeyError::Corrupt("ending other sessions"))?;
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(())
@@ -662,6 +725,17 @@ async fn retire(
     Ok(())
 }
 
+/// A transaction-scoped advisory lock on one account's passkeys, so adding one and
+/// `recover-operator` retiring them cannot interleave. Needs no table privilege.
+async fn lock_account_passkeys(tx: &Transaction<'_>, account: &str) -> Result<(), PasskeyError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('fathom/passkeys/' || $1, 0))",
+        &[&account],
+    )
+    .await?;
+    Ok(())
+}
+
 /// `recover-operator`'s dispossession (ADR-0055 decision 8): every live passkey of the account
 /// goes with the app code, sealed against the recovery's own entry. Runs under the
 /// `app.session_custody` that transaction already holds. Answers how many were retired.
@@ -672,6 +746,7 @@ pub async fn retire_all_for_recovery(
     recovery_seq: i64,
     at: i64,
 ) -> Result<usize, PasskeyError> {
+    lock_account_passkeys(tx, account).await?;
     let rows = live_rows(tx, account).await?;
     for row in &rows {
         retire(tx, row_key, row, recovery_seq, at).await?;
@@ -786,7 +861,7 @@ pub async fn verify_at_sign_in(
         Err(refused) => return Ok(Err(refused.label())),
     };
 
-    // §7.2 step 21. A counter that did not move forward is a clone signal; Fathom refuses it,
+    // §7.2, the signature-counter step. A counter that did not move forward is a clone signal; Fathom refuses it,
     // because the app code is always there as the other way in. Zero on both sides is the
     // ordinary state of a synced passkey.
     let presented = auth.sign_count as i64;

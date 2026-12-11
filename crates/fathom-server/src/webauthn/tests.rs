@@ -525,3 +525,17 @@ fn signin_challenge_known_answer() {
         "57b17b1fd35d315197e9bb9ce8fbfa6b720a89d99b955636930d4c2064459ccd"
     );
 }
+
+#[test]
+fn a_host_a_browser_reads_as_a_number_is_not_an_rp_id() {
+    for url in [
+        "https://0x7f.0.0.1",
+        "https://0x7f000001",
+        "https://fathom.1",
+        "https://127.0.0.1",
+    ] {
+        assert!(RelyingParty::from_public_url(url).is_err(), "{url}");
+    }
+    assert!(RelyingParty::from_public_url("https://fathom.example").is_ok());
+    assert!(RelyingParty::from_public_url("https://a1.example").is_ok());
+}

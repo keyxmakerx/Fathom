@@ -34,7 +34,11 @@ pick built.
 ## Decisions
 
 1. **A passkey stands beside the app code, never instead of it.** An account adds a passkey only
-   once its authenticator app is confirmed, and adding or removing one asks for the current code.
+   once its authenticator app is confirmed. Adding one asks for the current password and code, as
+   replacing the authenticator app does (ADR-0057 decision 3); removing one asks for the code. Both
+   sign out the account's other browsers. The code is checked (and charged) before the password,
+   so guessing the password needs a fresh code each time; refusals that need no secret come before
+   both, so none of them spends a recovery code.
    The app code and the recovery codes stay the way back from a lost device. At sign-in a passkey
    answers the second step in place of a typed code; the password is still asked first. This meets
    800-63B-4's "offer at least one phishing-resistant option" without making a lost phone a locked
@@ -70,12 +74,19 @@ pick built.
    row key, so a key swapped in the table does not verify. Adding and removing are `passkey_added`
    and `passkey_removed` entries on the site chain. At most ten live passkeys per account.
 10. **`recover-operator` retires every passkey of the account** with its app code, sealed against
-    the recovery's own entry (ADR-0055 decision 8).
+    the recovery's own entry (ADR-0055 decision 8). Adding a passkey and a recovery take the same
+    advisory lock, so one in flight cannot survive the other.
+11. **A passkey answers the sign-in, and nothing after it.** Only a typed code mints the grace
+    token and the freshness that the console's Site step and the re-authentication routes accept.
+    So the Site step and re-authentication still take the app code. Found by the attack round
+    (2026-12-11): before this, a passkey sign-in opened the Site step with no code.
 
 ## Not in this decision
 
 - Passkeys at the re-authentication routes and at the operator console's Site step: those still
-  take the app code only.
+  take the app code only (decision 11).
+- Known limit, shared with every sealed row: someone who can write the database and holds an old
+  copy of a retired passkey's row can restore it. They still need the password and that device.
 - A passkey as the only sign-in (passwordless), and discoverable-credential sign-in with no
   address typed.
 - RS256 (-257), and so some older TPM-backed Windows Hello credentials (§15.4).

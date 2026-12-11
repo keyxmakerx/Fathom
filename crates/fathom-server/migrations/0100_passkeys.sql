@@ -6,7 +6,7 @@
 -- confirmed, and at sign-in either one is the second factor after the password. So nothing here
 -- touches `accounts`, and the "has a second factor" gate still reads the app code.
 --
--- `account_passkeys` is one credential record (WebAuthn Level 3 §7.1 step 27): the credential
+-- `account_passkeys` is one credential record (WebAuthn Level 3 §7.1, its last step): the credential
 -- id, the public key Fathom parsed itself out of the COSE key (never the browser's
 -- `getPublicKey()`), the RP ID it was made for, backup eligibility, and the counter. It holds
 -- no secret: a public key opens nothing. What it must resist is SUBSTITUTION, a database writer
@@ -14,7 +14,10 @@
 -- row key over everything that decides a sign-in, and is filed against its chain entry
 -- (`passkey_added`, then `passkey_removed` at version 2), the `backup_codes` pattern (0018 §C).
 -- The counter, backup state and last use move at every sign-in and are not sealed: the counter
--- is a signal (§7.2 step 21), and rolling it back only makes a sign-in more likely to be refused.
+-- is a signal (§7.2, the signature-counter step). A database writer who LOWERS it mutes that
+-- signal for a cloned key; one who raises it locks the real key out. Neither lets a key that is
+-- not the owner's sign in. Restoring a whole retired row to an older copy is the same class of
+-- attack as on every sealed row here: it needs database write, the password and that device.
 --
 -- `passkey_challenges` is the registration challenge, single use, bound to the account and the
 -- session that asked, five minutes. A sign-in's challenge needs no row: it is derived from the
