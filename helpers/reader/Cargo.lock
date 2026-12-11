@@ -483,6 +483,7 @@ version = "0.1.0"
 name = "fathom-ingest"
 version = "0.1.0"
 dependencies = [
+ "fathom-canon",
  "fathom-ir",
  "fathom-schema",
 ]
