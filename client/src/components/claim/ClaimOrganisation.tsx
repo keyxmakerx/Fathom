@@ -10,6 +10,7 @@ import {
   getEnrolledKeyPair,
 } from '../../crypto/keys';
 import { toHex } from '../../crypto/bytes';
+import { downloadBytes } from '../../print/download';
 import '../../styles/signin.css';
 import './claim.css';
 
@@ -304,15 +305,7 @@ function recoveryKeyFile(text: string): string {
 /** Saves the recovery key as a file, from this browser, with no server
  * round trip. */
 export function downloadRecoveryKey(text: string): void {
-  const blob = new Blob([recoveryKeyFile(text)], { type: 'text/plain;charset=utf-8' });
-  const href = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = href;
-  link.download = 'fathom-organisation-recovery-key.txt';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+  downloadBytes('fathom-organisation-recovery-key.txt', recoveryKeyFile(text), 'text/plain;charset=utf-8');
 }
 
 /** The server's own sentence where the failure was a refusal it sent, or

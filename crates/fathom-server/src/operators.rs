@@ -1198,21 +1198,6 @@ impl OperatorStore {
         Ok(appended.seq)
     }
 
-    /// Has this deployment been bootstrapped at all? `main.rs` asks before it
-    /// decides whether to write §6.3's token file.
-    pub async fn is_bootstrapped(&self) -> Result<bool, OperatorError> {
-        let mut client = self.pool.get().await?;
-        let tx = client.transaction().await?;
-        enter_operator_custody(&tx).await?;
-        let count: i64 = tx
-            .query_one("SELECT count(*) FROM operators", &[])
-            .await?
-            .get(0);
-        leave_custody(&tx).await?;
-        tx.commit().await?;
-        Ok(count > 0)
-    }
-
     /// **The way back in, from the host, for an operator who already exists**
     /// (ADR-0055 decision 8, which reopens §6.3's refusal).
     ///
@@ -4905,20 +4890,6 @@ pub async fn mark_first_independent_signin(
         )
         .await?;
     Ok(updated == 1)
-}
-
-/// **Superseded by [`mark_first_independent_signin`] and deliberately inert.**
-///
-/// It was a raw `UPDATE` of `operators.first_independent_signin_at` with no seal
-/// update. Writing it now would leave the row failing its own seal at the next
-/// `verify_operator_row` (on the sign-in path), so an operator who signed in once
-/// could never sign in again. No caller remains; use
-/// [`mark_first_independent_signin`].
-pub async fn note_first_signin(
-    _tx: &Transaction<'_>,
-    _operator: &str,
-) -> Result<(), OperatorError> {
-    Ok(())
 }
 
 impl OperatorStore {

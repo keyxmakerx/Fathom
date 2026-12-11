@@ -45,6 +45,8 @@
 //! encrypted design store (`designs`, `keys`) and the credential vault (`vault`).
 //! `docs/STATE.md` says what each part does today.
 
+#![forbid(unsafe_code)]
+
 pub mod about;
 pub mod access_log;
 pub mod access_ship;

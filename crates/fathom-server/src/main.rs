@@ -1,4 +1,5 @@
 //! The binary. See `lib.rs` for what this server is and is not.
+#![forbid(unsafe_code)]
 
 use std::process::ExitCode;
 use std::sync::Arc;

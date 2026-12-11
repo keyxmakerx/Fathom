@@ -55,10 +55,10 @@ function refusal(bytes: Uint8Array): { reason: string; offset: number } | null {
 }
 
 describe('Rust-made canonical JSON vectors', () => {
-  if (vectors.length === 0) {
-    it.skip('no client/src/document/vectors/canon.vectors in this tree', () => {});
-    return;
-  }
+  // Missing vectors fail, never skip: a suite that passes with nothing to check proves nothing.
+  it('finds client/src/document/vectors/canon.vectors', () => {
+    expect(vectors.length, 'no vectors in client/src/document/vectors/canon.vectors').toBeGreaterThan(0);
+  });
   for (const v of vectors) {
     if (v.verdict === 'accept') {
       it(`${v.name}: accepted and re-emitted byte for byte`, () => {

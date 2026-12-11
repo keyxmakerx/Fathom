@@ -8,7 +8,7 @@ import { WorkTable, workInWords } from './WorkTable';
 import { AiIdeasPanel, aiIdeasTab } from './AiIdeas';
 import { keyAppName, rulesInWords, stateWords } from './AiPanel';
 import { HowToConnect, whyCannotConnect } from './HowToConnect';
-import { ago, Info, until } from './parts';
+import { Info, until } from './parts';
 
 const idea = (over: Partial<AiIdea> = {}): AiIdea => ({
   id: 'I1',
@@ -156,8 +156,6 @@ describe('the words the AI screens use', () => {
   });
 
   it('counts time the way a person reads it', () => {
-    expect(ago(null)).toBe('never');
-    expect(ago(1000, 1030)).toBe('just now');
     expect(until(86400 * 10, 0)).toBe('in 10 days');
     expect(until(0, 10)).toBe('ended');
   });

@@ -18,7 +18,7 @@ import {
 } from '../../vault/session';
 import { describeError } from '../design/useDesignSession';
 import { VaultModal } from './Modal';
-import { ago } from './parts';
+import { daysAgo } from '../../time';
 
 export type FathomAct = 'on' | 'off' | 'countersign';
 
@@ -36,7 +36,7 @@ export function fathomUseText(entry: VaultEntry): string | null {
   if (!f || f.state === 'off') return null;
   if (f.reads === 0 || f.lastRead == null) return f.state === 'on' ? 'Fathom has not used it yet' : null;
   const purpose = f.lastPurpose === 'autopopulate' ? ', for Auto-populate' : f.lastPurpose === 'check' ? ', to check it still works' : '';
-  return `Fathom used it ${f.reads === 1 ? 'once' : `${f.reads} times`} · last ${ago(f.lastRead)}${purpose}`;
+  return `Fathom used it ${f.reads === 1 ? 'once' : `${f.reads} times`} · last ${daysAgo(f.lastRead)}${purpose}`;
 }
 
 /** The people besides its owner who hold it now, by name. */
@@ -104,7 +104,7 @@ export function FathomDialog({
     return (
       <VaultModal title={`Sign for Fathom to use ${entry.name}`} onClose={onClose} testId="vault-fathom-countersign">
         <p>
-          {f?.consentedByName ?? 'Its owner'} asked {f ? ago(f.consentAt * 1000) : ''} for Fathom to keep a copy of this login it can open
+          {f?.consentedByName ?? 'Its owner'} asked {f ? daysAgo(f.consentAt * 1000) : ''} for Fathom to keep a copy of this login it can open
           itself. Other people hold it too, so a second admin signs before Fathom uses it.
         </p>
         <div className="vault-note vault-note--caution">
