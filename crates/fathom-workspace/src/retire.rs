@@ -12,22 +12,16 @@
 //! puts a `Cable` in its place. The server makes it under its own system
 //! account, never the account of whoever opened the design.
 
-use std::any::Any;
-
-use fathom_canon::Json;
-use fathom_graph::{
-    Actor, BatchId, Confidence, EdgeId, ElementId, Graph, NodeId, Op, Origin, ProvenanceId,
-    ProvenanceRecord, Timestamp,
-};
+use fathom_graph::{Actor, BatchId, Confidence, EdgeId, ElementId, Graph, NodeId, Op, Timestamp};
 use fathom_id::Ulid;
-use fathom_ir::bag::{typed, FieldKey};
-use fathom_ir::generated::accessors::slot_to_canon;
+use fathom_ir::bag::typed;
 use fathom_ir::generated::ir_types::{
     CableEnd, CableField, CableMedia, DeviceField, EdgeKind, InterfaceField, LinkField, LinkMedia,
     NodeKind, TerminatesField,
 };
 use fathom_ir::scalar::{Identifier, InterfaceName, Text};
 
+use crate::builder::ChangeBuilder;
 use crate::change::{Change, ChangeError};
 
 /// The label on the change [`links_to_cables`] builds, as history shows it.
@@ -90,21 +84,19 @@ pub fn links_to_cables(
     if links.is_empty() {
         return Ok(None);
     }
-    let mut b = Builder {
-        g: graph.clone(),
+    let mut b = ChangeBuilder::open(
+        graph,
+        batch,
+        LINKS_TO_CABLES_LABEL,
+        note,
         actor,
         at,
+        Confidence::Derived,
         next_id,
-        provenance: Vec::new(),
-        values: Vec::new(),
-    };
-    b.g.begin_batch(batch, LINKS_TO_CABLES_LABEL)?;
-    if !note.is_empty() {
-        b.g.set_batch_comment(Text(note.to_owned()))?;
-    }
+    )?;
     for id in links {
         let link = graph.edge(id).expect("a live link").clone();
-        b.g.tombstone(ElementId::Edge(id), at, actor)?;
+        b.tombstone(ElementId::Edge(id))?;
         let rec = b.record();
         let ulid = (b.next_id)();
         let cable = b.g.insert_node(NodeKind::Cable, ulid, rec)?;
@@ -149,47 +141,7 @@ pub fn links_to_cables(
             b.set(ElementId::Edge(t), TerminatesField::End.key(), end)?;
         }
     }
-    b.g.end_batch()?;
-
-    let batch = b.g.log().last().cloned().expect("the batch just closed");
-    b.provenance.sort_by_key(|r| r.id);
-    Ok(Some(Change {
-        batch,
-        provenance: b.provenance,
-        values: b.values,
-    }))
-}
-
-struct Builder<F> {
-    g: Graph,
-    actor: Actor,
-    at: Timestamp,
-    next_id: F,
-    provenance: Vec<ProvenanceRecord>,
-    values: Vec<Json>,
-}
-
-impl<F: FnMut() -> Ulid> Builder<F> {
-    fn record(&mut self) -> ProvenanceRecord {
-        let rec = ProvenanceRecord {
-            id: ProvenanceId((self.next_id)()),
-            origin: Origin::Hand,
-            asserted_at: self.at,
-            asserted_by: self.actor,
-            confidence: Confidence::Derived,
-            supersedes: None,
-        };
-        self.provenance.push(rec.clone());
-        rec
-    }
-
-    fn set<T: Any>(&mut self, el: ElementId, key: FieldKey, value: T) -> Result<(), ChangeError> {
-        self.values
-            .push(slot_to_canon(key, &value).map_err(ChangeError::Value)?);
-        let rec = self.record();
-        self.g.set_field(el, key, value, rec)?;
-        Ok(())
-    }
+    Ok(Some(b.finish()?))
 }
 
 /// The one live port `iface` occupies, if exactly one.
