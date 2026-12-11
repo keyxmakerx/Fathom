@@ -201,15 +201,6 @@ export function Info({ label, children }: { label: string; children: ReactNode }
   );
 }
 
-export function ago(unix: number | null, now = Date.now() / 1000): string {
-  if (unix === null) return 'never';
-  const s = Math.max(0, now - unix);
-  if (s < 90) return 'just now';
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400 * 2) return `${Math.round(s / 3600)} hours ago`;
-  return `${Math.round(s / 86400)} days ago`;
-}
-
 export function until(unix: number, now = Date.now() / 1000): string {
   const days = Math.ceil((unix - now) / 86400);
   if (days <= 0) return 'ended';

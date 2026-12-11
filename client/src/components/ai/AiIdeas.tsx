@@ -11,7 +11,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { decideIdea, fetchIdeas, type AiIdea, type IdeaPreview } from '../../api/ai';
 import { useAiPreview } from './aiPreview';
 import type { SideTab } from '../shell/sideSlot';
-import { aiError, ago, Info } from './parts';
+import { ago } from '../../time';
+import { aiError, Info } from './parts';
 import { PanelHead } from '../shell/PanelHead';
 
 /** How often a design that is open asks for new ideas. An idea is not urgent. */

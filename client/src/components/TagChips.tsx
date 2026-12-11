@@ -58,6 +58,16 @@ export function matchSuggestions(
   return { filtered, showNewRow, defaultHighlight };
 }
 
+/** Sign-off d86: an organisation tag is renamed in Steward › Tags, where it reaches every design,
+ * never from a chip in one design. The refusal for renaming `name` to `draft`, or null. */
+export function organisationRenameRefusal(name: string, draft: string, suggestions: readonly TagSuggestion[]): string | null {
+  if (name === draft) return null;
+  const key = foldTagName(name);
+  return suggestions.some((s) => s.organisation !== undefined && foldTagName(s.name) === key)
+    ? 'This tag is the organisation’s. A Steward renames it in Steward › Tags, in every design at once.'
+    : null;
+}
+
 export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: TagChipsProps) {
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(false);
@@ -72,7 +82,9 @@ export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: 
       setRenaming(null);
       return;
     }
-    const result = onRename(renaming.id, trimmed);
+    const chip = tags.find((t) => t.id === renaming.id);
+    const refused = chip ? organisationRenameRefusal(chip.name, trimmed, suggestions) : null;
+    const result = refused ? { refused } : onRename(renaming.id, trimmed);
     if (result?.refused) {
       setRefusal(result.refused);
       return;

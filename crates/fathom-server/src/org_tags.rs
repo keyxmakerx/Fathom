@@ -20,9 +20,10 @@ use fathom_workspace::tags::tag_key;
 
 use crate::crypto;
 use crate::designs::DesignError;
-use crate::field_defs::clean_words;
+use crate::field_defs::clean_line;
 use crate::grants::{self, Authority, AuthorityError};
 use crate::keys;
+use crate::wire::{obj, str_or_null};
 
 const AAD_TAG: &[u8] = b"fathom/organisation-tag/v1";
 
@@ -51,20 +52,17 @@ impl OrgTag {
     }
 
     pub fn to_json(&self) -> Json {
-        let mut m = BTreeMap::new();
-        m.insert("id".to_string(), Json::Str(self.id.clone()));
-        m.insert("name".to_string(), Json::Str(self.name.clone()));
-        m.insert(
-            "meaning".to_string(),
-            self.meaning.clone().map(Json::Str).unwrap_or(Json::Null),
-        );
-        m.insert("createdBy".to_string(), Json::Str(self.created_by.clone()));
-        Json::Obj(m)
+        obj([
+            ("id", Json::Str(self.id.clone())),
+            ("name", Json::Str(self.name.clone())),
+            ("meaning", str_or_null(self.meaning.as_deref())),
+            ("createdBy", Json::Str(self.created_by.clone())),
+        ])
     }
 }
 
 pub fn clean_name(raw: &str) -> Result<String, DesignError> {
-    clean_words(raw, MAX_NAME_CHARS).ok_or(DesignError::InvalidTag(BAD_NAME))
+    clean_line(raw, MAX_NAME_CHARS, false).ok_or(DesignError::InvalidTag(BAD_NAME))
 }
 
 /// An empty meaning is none.
@@ -72,7 +70,7 @@ pub fn clean_meaning(raw: Option<&str>) -> Result<Option<String>, DesignError> {
     match raw {
         None => Ok(None),
         Some(r) if r.trim().is_empty() => Ok(None),
-        Some(r) => clean_words(r, MAX_MEANING_CHARS)
+        Some(r) => clean_line(r, MAX_MEANING_CHARS, false)
             .map(Some)
             .ok_or(DesignError::InvalidTag(BAD_MEANING)),
     }
@@ -89,15 +87,11 @@ fn aad(tenant: &str, id: &str, created_by: &str, epoch: i32) -> Vec<u8> {
 }
 
 fn body_bytes(name: &str, meaning: Option<&str>) -> Vec<u8> {
-    let mut body = BTreeMap::new();
-    body.insert("name".to_string(), Json::Str(name.to_string()));
-    body.insert(
-        "meaning".to_string(),
-        meaning
-            .map(|r| Json::Str(r.to_string()))
-            .unwrap_or(Json::Null),
-    );
-    Json::Obj(body).to_canonical_bytes()
+    obj([
+        ("name", Json::Str(name.to_string())),
+        ("meaning", str_or_null(meaning)),
+    ])
+    .to_canonical_bytes()
 }
 
 fn open_body(plain: &[u8]) -> Result<(String, Option<String>), DesignError> {

@@ -1006,14 +1006,6 @@ impl EntryType {
     pub fn may_be_filed_on(self, kind: ChainKind) -> bool {
         self.kinds().contains(&kind)
     }
-
-    /// Whether an entry of this type binds a stored payload version.
-    ///
-    /// False for every site and organisation type: they record an act. See
-    /// [`absent_content_binding`].
-    pub fn binds_a_payload(self) -> bool {
-        self.kinds() == [ChainKind::Design]
-    }
 }
 
 /// An entry's type **as the row actually carries it**.

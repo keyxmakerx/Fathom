@@ -1,9 +1,7 @@
-//! The Fathom server.
-//!
-//! **WO-11's skeleton**, plus Phase 2's foundation: accounts, organisations,
-//! membership and the scope hierarchy (`repo`, `ids`), and now the key
-//! hierarchy and encrypted design storage (`keyprovider`, `crypto`, `keys`,
-//! `designs`, `chain`).
+//! The Fathom server: accounts, organisations, membership and the scope
+//! hierarchy (`repo`, `ids`), the key hierarchy and encrypted design storage
+//! (`keyprovider`, `crypto`, `keys`, `designs`, `chain`), and everything listed
+//! under "What is here" below.
 //!
 //! # The key boundary, which is no longer open
 //!
@@ -40,11 +38,14 @@
 //! `scripts/crate-cooldown.sh`. All four gates found something real on the way
 //! in; `deps/decisions/00-CLOSURE-SERVER.md` records what.
 //!
-//! # What is NOT here, and where it goes
+//! # What is here
 //!
-//! Sessions, sign-in, the HTTP API, WebSockets and opcodes are all a later
-//! order's. Design tables and the credential vault need the key boundary
-//! first (WO-11 §8, ADR-0040 §9 items 1 and 2).
+//! Sessions and sign-in (`sessions`, `signed`), authority (`grants`), the HTTP
+//! API (`api`, `design_api` and the routers beside them), live editing, the
+//! encrypted design store (`designs`, `keys`) and the credential vault (`vault`).
+//! `docs/STATE.md` says what each part does today.
+
+#![forbid(unsafe_code)]
 
 pub mod about;
 pub mod access_log;
@@ -111,6 +112,7 @@ pub mod plan_approval;
 pub mod repo;
 pub mod rls;
 pub mod roles;
+pub(crate) mod sealed_list;
 pub mod secret;
 pub mod sessions;
 pub mod signed;
@@ -122,6 +124,7 @@ pub mod vault;
 pub mod vault_breach;
 pub mod vault_fathom;
 pub mod vault_outside;
+pub mod wire;
 // ADR-0055 stream (a): the person's credential — a password, an app code, ten
 // backup codes and the two ways back in. Added at the END of this list so the
 // other two ADR-0055 streams' additions land beside it and the merge is

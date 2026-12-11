@@ -3,6 +3,7 @@
 // every design as one change each, in the Steward's name.
 
 import { body } from './fieldDefinitions';
+import { jsonBody } from './jsonBody';
 import { signedFetch } from './signedFetch';
 
 export interface OrgTag {
@@ -39,13 +40,7 @@ export interface Reached {
 
 const base = (organisationId: string): string => `/organisations/${encodeURIComponent(organisationId)}/tags`;
 
-function parse(bytes: Uint8Array): unknown {
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    throw new Error('malformed tag response: body is not JSON');
-  }
-}
+const parse = (bytes: Uint8Array): unknown => jsonBody(bytes, 'tag');
 
 type Rec = Record<string, unknown>;
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);

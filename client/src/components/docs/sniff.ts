@@ -1,5 +1,7 @@
 // What a file is, by its content and never its name. The server decides again on what it receives.
 
+import { toBase64 } from '../../crypto/bytes';
+
 export type Sniffed = 'text' | 'pdf' | 'image' | 'refused';
 
 const starts = (b: Uint8Array, sig: number[], at = 0) => sig.every((x, i) => b[at + i] === x);
@@ -37,7 +39,5 @@ export function imageMime(b: Uint8Array): 'image/png' | 'image/jpeg' | 'image/gi
 export function imageDataUrl(b: Uint8Array): string | null {
   const mime = imageMime(b);
   if (mime === null) return null;
-  let bin = '';
-  for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000));
-  return `data:${mime};base64,${btoa(bin)}`;
+  return `data:${mime};base64,${toBase64(b)}`;
 }

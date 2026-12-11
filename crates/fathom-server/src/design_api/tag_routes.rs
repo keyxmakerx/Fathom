@@ -28,10 +28,11 @@ use fathom_canon::Json;
 use fathom_graph::{Actor, BatchId, Timestamp, UserId};
 use fathom_workspace::tags::{remove_tag, rename_tag, tag_key};
 
+use super::body::{need_str, opt_str};
 use super::estate_routes::{self, readable};
 use super::{
     begin_org_keep, design_scope, json_response, object_body, parse_organisation, reopen_org,
-    str_field, DesignApiState, RouteError, Signed,
+    DesignApiState, RouteError, Signed,
 };
 use crate::audit;
 use crate::designs::{self, DesignError};
@@ -40,6 +41,7 @@ use crate::grants::Authority;
 use crate::org_tags::{self, OrgTag};
 use crate::repo::DesignId;
 use crate::sessions::{SessionError, VerifiedSession};
+use crate::wire::{obj, str_or_null};
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -109,8 +111,8 @@ async fn create_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let mut m = object_body(&signed.body, &["name", "meaning"])?;
-    let name = str_field(&mut m, "name")?.ok_or(SessionError::Malformed("name"))?;
-    let meaning = meaning_field(&mut m)?.flatten();
+    let name = need_str(&mut m, "name")?;
+    let meaning = opt_str(&mut m, "meaning")?;
     let mut client = state
         .sessions
         .pool()
@@ -202,33 +204,27 @@ async fn estate_handler(
     let loose = loose
         .into_values()
         .map(|l| {
-            let mut m = BTreeMap::new();
-            m.insert("name".into(), Json::Str(l.name));
-            m.insert(
-                "designs".into(),
-                Json::Arr(
-                    l.designs
-                        .into_iter()
-                        .map(|(design, things)| {
-                            let mut d = BTreeMap::new();
-                            let name = readable.names.get(&design).cloned().flatten();
-                            d.insert("design".into(), Json::Str(design));
-                            d.insert("designName".into(), name.map_or(Json::Null, Json::Str));
-                            d.insert("things".into(), Json::Int(things));
-                            Json::Obj(d)
-                        })
-                        .collect(),
-                ),
-            );
-            Json::Obj(m)
+            let designs = l
+                .designs
+                .into_iter()
+                .map(|(design, things)| {
+                    let name = readable.names.get(&design).cloned().flatten();
+                    obj([
+                        ("design", Json::Str(design)),
+                        ("designName", str_or_null(name.as_deref())),
+                        ("things", Json::Int(things)),
+                    ])
+                })
+                .collect();
+            obj([("name", Json::Str(l.name)), ("designs", Json::Arr(designs))])
         })
         .collect();
-    let mut m = BTreeMap::new();
-    m.insert("tags".into(), Json::Arr(tags));
-    m.insert("loose".into(), Json::Arr(loose));
-    m.insert("designs".into(), Json::Int(readable.ids.len() as i64));
-    m.insert("behind".into(), Json::Int(behind as i64));
-    Ok(json_response(Json::Obj(m)))
+    Ok(json_response(obj([
+        ("tags", Json::Arr(tags)),
+        ("loose", Json::Arr(loose)),
+        ("designs", Json::Int(readable.ids.len() as i64)),
+        ("behind", Json::Int(behind as i64)),
+    ])))
 }
 
 async fn edit_handler(
@@ -238,7 +234,7 @@ async fn edit_handler(
 ) -> Result<Response, RouteError> {
     let id = parse_tag_id(&tag)?;
     let mut m = object_body(&signed.body, &["name", "meaning"])?;
-    let name = str_field(&mut m, "name")?;
+    let name = opt_str(&mut m, "name")?;
     let meaning = meaning_field(&mut m)?;
     let mut client = state
         .sessions
@@ -317,8 +313,8 @@ async fn merge_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let mut m = object_body(&signed.body, &["from", "into"])?;
-    let from = str_field(&mut m, "from")?.ok_or(SessionError::Malformed("from"))?;
-    let into = parse_tag_id(&str_field(&mut m, "into")?.ok_or(SessionError::Malformed("into"))?)?;
+    let from = need_str(&mut m, "from")?;
+    let into = parse_tag_id(&need_str(&mut m, "into")?)?;
     let from = org_tags::clean_name(&from)?;
     let mut client = state
         .sessions
@@ -388,37 +384,30 @@ struct Reached {
 
 impl Reached {
     fn to_json(&self) -> Json {
-        let mut m = BTreeMap::new();
-        m.insert("changed".into(), Json::Int(self.changed.len() as i64));
-        m.insert(
-            "refused".into(),
-            Json::Arr(
-                self.refused
-                    .iter()
-                    .map(|(design, name, why)| {
-                        let mut r = BTreeMap::new();
-                        r.insert("design".into(), Json::Str(design.clone()));
-                        r.insert(
-                            "designName".into(),
-                            name.clone().map_or(Json::Null, Json::Str),
-                        );
-                        r.insert("why".into(), Json::Str(why.clone()));
-                        Json::Obj(r)
-                    })
-                    .collect(),
-            ),
-        );
-        Json::Obj(m)
+        let refused = self
+            .refused
+            .iter()
+            .map(|(design, name, why)| {
+                obj([
+                    ("design", Json::Str(design.clone())),
+                    ("designName", str_or_null(name.as_deref())),
+                    ("why", Json::Str(why.clone())),
+                ])
+            })
+            .collect();
+        obj([
+            ("changed", Json::Int(self.changed.len() as i64)),
+            ("refused", Json::Arr(refused)),
+        ])
     }
 }
 
 fn answer(tag: &OrgTag, reached: Option<Reached>) -> Response {
-    let mut m = BTreeMap::new();
-    m.insert("tag".into(), tag.to_json());
+    let mut m = vec![("tag", tag.to_json())];
     if let Some(r) = reached {
-        m.insert("reached".into(), r.to_json());
+        m.push(("reached", r.to_json()));
     }
-    json_response(Json::Obj(m))
+    json_response(obj(m))
 }
 
 /// Write `reach` into every design the Steward may read that holds the tag, or whose index is

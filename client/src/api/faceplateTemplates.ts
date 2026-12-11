@@ -4,6 +4,7 @@
 
 import type { TemplatePort } from '../document/plate';
 import { body } from './fieldDefinitions';
+import { jsonBody } from './jsonBody';
 import { signedFetch } from './signedFetch';
 
 export interface ServerTemplate {
@@ -16,13 +17,7 @@ export interface ServerTemplate {
 
 const base = (organisationId: string): string => `/organisations/${encodeURIComponent(organisationId)}/faceplate-templates`;
 
-function parse(bytes: Uint8Array): unknown {
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    throw new Error('malformed faceplate-template response: body is not JSON');
-  }
-}
+const parse = (bytes: Uint8Array): unknown => jsonBody(bytes, 'faceplate-template');
 
 /** One template as the server sent it. The ports are re-read by the caller's own defensive parser. */
 function parseTemplate(raw: unknown): ServerTemplate {

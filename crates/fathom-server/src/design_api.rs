@@ -397,6 +397,7 @@ pub fn router(state: DesignApiState) -> Router {
 }
 
 mod ai_routes;
+mod body;
 mod device_read_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;

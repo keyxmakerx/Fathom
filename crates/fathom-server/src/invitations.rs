@@ -59,6 +59,8 @@ use crate::ids;
 use crate::keys::{KeyRing, KeyStoreError};
 use crate::operators::{self, OperatorError};
 use crate::repo::{AccountId, ScopeId};
+use crate::wire::obj;
+use crate::wire::str_or_null;
 
 // ---------------------------------------------------------------------------
 // Limits and constants
@@ -359,22 +361,6 @@ fn entry_metadata(entry_type: EntryType, fields: &[(&str, Json)]) -> Vec<u8> {
     Json::Obj(map).to_canonical_bytes()
 }
 
-fn opt_str(value: &Option<String>) -> Json {
-    match value {
-        Some(s) => Json::Str(s.clone()),
-        None => Json::Null,
-    }
-}
-
-fn obj(pairs: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        pairs
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect::<BTreeMap<_, _>>(),
-    )
-}
-
 /// The canonical state of a row, for its seal: every column but the seal.
 fn invitation_row_state(row: &InvitationRow) -> Vec<u8> {
     let mut map = BTreeMap::new();
@@ -388,9 +374,9 @@ fn invitation_row_state(row: &InvitationRow) -> Vec<u8> {
         Json::Str(row.capability_asked.as_str().to_string()),
     );
     put("closed_at", Json::Int(row.closed_at_unix));
-    put("closed_by", opt_str(&row.closed_by));
+    put("closed_by", str_or_null(row.closed_by.as_deref()));
     put("closed_seq", row.closed_seq.map_or(Json::Null, Json::Int));
-    put("contact_email", opt_str(&row.contact_email));
+    put("contact_email", str_or_null(row.contact_email.as_deref()));
     put("display_name", Json::Str(row.display_name.clone()));
     put("enrolled_key_fpr", {
         match &row.enrolled_key_fpr {
@@ -398,15 +384,18 @@ fn invitation_row_state(row: &InvitationRow) -> Vec<u8> {
             None => Json::Null,
         }
     });
-    put("enrolled_key_id", opt_str(&row.enrolled_key_id));
-    put("grant_id", opt_str(&row.grant_id));
+    put(
+        "enrolled_key_id",
+        str_or_null(row.enrolled_key_id.as_deref()),
+    );
+    put("grant_id", str_or_null(row.grant_id.as_deref()));
     put("id", Json::Str(row.id.clone()));
     put("issued_at", Json::Int(row.issued_at_unix));
     put("issued_by", Json::Str(row.issued_by.clone()));
     put("joined_at", Json::Int(row.joined_at_unix));
     put("joined_seq", row.joined_seq.map_or(Json::Null, Json::Int));
     put("organisation_id", Json::Str(row.organisation_id.clone()));
-    put("scope_id", opt_str(&row.scope_id));
+    put("scope_id", str_or_null(row.scope_id.as_deref()));
     put("sign_in_name", Json::Str(row.sign_in_name.clone()));
     put("state", Json::Str(row.state.as_str().to_string()));
     Json::Obj(map).to_canonical_bytes()
@@ -586,18 +575,18 @@ fn clean_text(
     what: &'static str,
     required: bool,
 ) -> Result<Option<String>, InviteError> {
-    let text = text.trim();
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return if required {
             Err(InviteError::Malformed(what))
         } else {
             Ok(None)
         };
     }
-    if text.chars().count() > max || text.chars().any(char::is_control) {
-        return Err(InviteError::Malformed(what));
-    }
-    Ok(Some(text.to_string()))
+    // The one cleaner: this copy refused only control characters, so a name could carry
+    // invisible ones (a right-to-left override, a zero-width space) every other name refuses.
+    crate::field_defs::clean_line(text, max, false)
+        .map(Some)
+        .ok_or(InviteError::Malformed(what))
 }
 
 fn parse_scope_text(text: &str) -> Result<Option<ScopeId>, InviteError> {
@@ -1212,7 +1201,7 @@ pub async fn waiting(
         };
         second.push(obj(vec![
             ("grant", Json::Str(g.id.clone())),
-            ("scope_id", opt_str(&g.scope_id)),
+            ("scope_id", str_or_null(g.scope_id.as_deref())),
             (
                 "scope_label",
                 Json::Str(labels.label_of(g.scope_id.as_deref())),
@@ -1220,7 +1209,7 @@ pub async fn waiting(
             ("subject", Json::Str(g.subject_id.clone())),
             ("subject_name", Json::Str(subject_name)),
             ("key_code", Json::Str(key_code(&g.subject_key_fpr))),
-            ("granter", opt_str(&g.granted_by)),
+            ("granter", str_or_null(g.granted_by.as_deref())),
             ("granter_name", granter_name.map_or(Json::Null, Json::Str)),
             ("effective_from_unix", Json::Int(g.effective_from_unix)),
             ("expires_at_unix", Json::Int(g.expires_at_unix)),
@@ -1313,7 +1302,7 @@ pub async fn people(
         out.push(obj(vec![
             ("account", Json::Str(r.account_id.clone())),
             ("name", Json::Str(r.display_name.clone())),
-            ("email", opt_str(&r.contact_email)),
+            ("email", str_or_null(r.contact_email.as_deref())),
             ("you", Json::Bool(false)),
             (
                 "state",
@@ -1333,7 +1322,7 @@ pub async fn people(
                         "capability",
                         Json::Str(r.capability_asked.as_str().to_string()),
                     ),
-                    ("scope_id", opt_str(&r.scope_id)),
+                    ("scope_id", str_or_null(r.scope_id.as_deref())),
                     (
                         "scope_label",
                         Json::Str(labels.label_of(r.scope_id.as_deref())),
@@ -1359,7 +1348,7 @@ pub async fn people(
 
 fn access_json(line: &AccessLine, labels: &LabelIndex) -> Json {
     obj(vec![
-        ("scope_id", opt_str(&line.scope)),
+        ("scope_id", str_or_null(line.scope.as_deref())),
         ("label", Json::Str(labels.label_of(line.scope.as_deref()))),
         (
             "capability",
@@ -1495,13 +1484,13 @@ impl InvitationView {
             ("account", Json::Str(r.account_id.clone())),
             ("state", Json::Str(r.state.as_str().to_string())),
             ("display_name", Json::Str(r.display_name.clone())),
-            ("contact_email", opt_str(&r.contact_email)),
+            ("contact_email", str_or_null(r.contact_email.as_deref())),
             ("sign_in_name", Json::Str(r.sign_in_name.clone())),
             (
                 "capability_asked",
                 Json::Str(r.capability_asked.as_str().to_string()),
             ),
-            ("scope_id", opt_str(&r.scope_id)),
+            ("scope_id", str_or_null(r.scope_id.as_deref())),
             (
                 "scope_label",
                 Json::Str(labels.label_of(r.scope_id.as_deref())),
@@ -2146,7 +2135,7 @@ impl Confirmed {
                 "capability",
                 Json::Str(self.capability.as_str().to_string()),
             ),
-            ("scope_id", opt_str(&self.scope)),
+            ("scope_id", str_or_null(self.scope.as_deref())),
             ("effective_from_unix", Json::Int(self.effective_from_unix)),
             ("needs_second", Json::Bool(self.needs_second)),
         ])
@@ -2163,7 +2152,7 @@ impl Proposed {
             ("subject_key_fpr", Json::Str(hex(&p.subject_key_fpr))),
             ("key_code", Json::Str(key_code(&p.subject_key_fpr))),
             ("capability", Json::Str(p.capability.as_str().to_string())),
-            ("scope_id", opt_str(&p.scope)),
+            ("scope_id", str_or_null(p.scope.as_deref())),
             ("effective_from_unix", Json::Int(p.effective_from_unix)),
             ("expires_at_unix", Json::Int(p.expires_at_unix)),
             ("auth_epoch", Json::Int(i64::from(p.auth_epoch))),
@@ -2184,14 +2173,14 @@ pub fn second_view_json(view: &grants::SecondView, subject_name: &str, scope_lab
     obj(vec![
         ("grant", Json::Str(g.id.clone())),
         ("organisation", Json::Str(g.organisation_id.clone())),
-        ("scope_id", opt_str(&g.scope_id)),
+        ("scope_id", str_or_null(g.scope_id.as_deref())),
         ("scope_label", Json::Str(scope_label.to_string())),
         ("subject", Json::Str(g.subject_id.clone())),
         ("subject_name", Json::Str(subject_name.to_string())),
         ("subject_key_fpr", Json::Str(hex(&g.subject_key_fpr))),
         ("key_code", Json::Str(key_code(&g.subject_key_fpr))),
         ("capability", Json::Str(g.capability.as_str().to_string())),
-        ("granter", opt_str(&g.granted_by)),
+        ("granter", str_or_null(g.granted_by.as_deref())),
         ("granter_key_fpr", Json::Str(hex(&g.granter_key_fpr))),
         ("root_pubkey_fpr", Json::Str(hex(&view.root_pubkey_fpr))),
         ("effective_from_unix", Json::Int(g.effective_from_unix)),
@@ -2234,6 +2223,32 @@ pub async fn account_name(tx: &Transaction<'_>, account: &str) -> Result<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_display_name_with_an_invisible_character_is_refused() {
+        // The old copy refused only control characters, so these got through.
+        for name in ["Ada\u{202E}nimda", "Ada\u{200B}", "\u{FEFF}Ada"] {
+            assert!(matches!(
+                clean_text(name, DISPLAY_NAME_MAX, "display name", true),
+                Err(InviteError::Malformed("display name"))
+            ));
+        }
+        assert!(matches!(
+            clean_text("Ada\u{7}", DISPLAY_NAME_MAX, "display name", true),
+            Err(InviteError::Malformed(_))
+        ));
+        assert_eq!(
+            clean_text("  Ada   Lovelace ", DISPLAY_NAME_MAX, "display name", true)
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("Ada Lovelace")
+        );
+        assert!(matches!(
+            clean_text("  ", CONTACT_EMAIL_MAX, "contact email", false),
+            Ok(None)
+        ));
+    }
 
     #[test]
     fn the_key_code_is_ten_crockford_characters_of_the_first_fifty_bits() {

@@ -57,6 +57,7 @@ use crate::crypto;
 use crate::keys;
 use crate::operators::{Invitation, OperatorError, OperatorStore};
 use crate::sessions::{PrincipalKind, SessionError, SessionStore};
+use crate::wire::{field_text, read_fields};
 
 /// Everything the operator console needs.
 #[derive(Clone)]
@@ -180,8 +181,8 @@ async fn create_account_shell(
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
     let fields = read_fields(&signed.body, 2)?;
-    let address = text(&fields[0], "address")?;
-    let display_name = text(&fields[1], "display name")?;
+    let address = field_text(&fields[0], "address")?;
+    let display_name = field_text(&fields[1], "display name")?;
 
     let invitation = state
         .operators
@@ -223,7 +224,7 @@ async fn set_account_disabled(
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
     let fields = read_fields(&signed.body, 1)?;
-    let disabled = match text(&fields[0], "disabled flag")?.as_str() {
+    let disabled = match field_text(&fields[0], "disabled flag")?.as_str() {
         "yes" => true,
         "no" => false,
         _ => return Err(SessionError::Malformed("disabled flag").into()),
@@ -248,7 +249,7 @@ async fn create_organisation_shell(
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
     let fields = read_fields(&signed.body, 1)?;
-    let display_name = text(&fields[0], "display name")?;
+    let display_name = field_text(&fields[0], "display name")?;
 
     let (shell, invitation, notice_address) = state
         .operators
@@ -275,7 +276,7 @@ async fn create_practice_shell(
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
     let fields = read_fields(&signed.body, 1)?;
-    let display_name = text(&fields[0], "display name")?;
+    let display_name = field_text(&fields[0], "display name")?;
 
     let (shell, invitation, notice_address) = state
         .operators
@@ -354,7 +355,7 @@ async fn set_ai_switch(
     let fields = read_fields(&signed.body, 4).or_else(|_| read_fields(&signed.body, 3))?;
     let work = match fields.get(3) {
         Some(f) => {
-            let raw = text(f, "levels")?;
+            let raw = field_text(f, "levels")?;
             let parts: Vec<String> = raw.split(',').map(str::to_string).collect();
             Some(
                 crate::ai_work::Levels::from_strs(&parts)
@@ -363,13 +364,13 @@ async fn set_ai_switch(
         }
         None => None,
     };
-    let allowed = match text(&fields[0], "allowed flag")?.as_str() {
+    let allowed = match field_text(&fields[0], "allowed flag")?.as_str() {
         "yes" => true,
         "no" => false,
         _ => return Err(SessionError::Malformed("allowed flag").into()),
     };
-    let reason = Some(text(&fields[1], "reason")?).filter(|r| !r.is_empty());
-    let if_version: i32 = text(&fields[2], "version")?
+    let reason = Some(field_text(&fields[1], "reason")?).filter(|r| !r.is_empty());
+    let if_version: i32 = field_text(&fields[2], "version")?
         .parse()
         .map_err(|_| Refusal::from(SessionError::Malformed("version")))?;
     state
@@ -389,7 +390,7 @@ async fn disable_ai_key(
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
     let fields = read_fields(&signed.body, 1)?;
-    let reason = text(&fields[0], "reason")?;
+    let reason = field_text(&fields[0], "reason")?;
     state
         .operators
         .disable_ai_key(&session, &organisation, &key, &reason)
@@ -664,8 +665,8 @@ async fn request_operator(
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
     let fields = read_fields(&signed.body, 3)?;
-    let display_name = text(&fields[0], "display name")?;
-    let address = text(&fields[1], "address")?;
+    let display_name = field_text(&fields[0], "display name")?;
+    let address = field_text(&fields[1], "address")?;
     let pending = state
         .operators
         .request_operator(&session, &display_name, &address, &fields[2])
@@ -940,7 +941,7 @@ async fn request_setting(
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
     let fields = read_fields(&signed.body, 3)?;
-    let key = text(&fields[0], "setting key")?;
+    let key = field_text(&fields[0], "setting key")?;
     // ADR-0055 stream (c): `smtp` is the one key whose value has a shape this
     // server has to agree with the client about (decision 11's form). It is
     // checked HERE, before it is sealed, so a malformed form is a typed
@@ -1123,7 +1124,7 @@ async fn redeem_account(
         .await
         .map_err(|_| Refusal::from(SessionError::Malformed("request body")))?;
     let fields = read_fields(&body, 3)?;
-    let address = text(&fields[1], "address")?;
+    let address = field_text(&fields[1], "address")?;
     state
         .sessions
         .check_source_budget(PrincipalKind::Account, &source)
@@ -1225,25 +1226,6 @@ fn source_of(
 /// read is a body whose sender believes something about this protocol that is
 /// not true, and a password quietly ignored is a password somebody thinks was
 /// accepted.
-fn read_fields(body: &[u8], n: usize) -> Result<Vec<Vec<u8>>, Refusal> {
-    let mut rest = body;
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        let (field, remainder) =
-            crypto::read_lp(rest).ok_or(Refusal::from(SessionError::Malformed("request body")))?;
-        out.push(field.to_vec());
-        rest = remainder;
-    }
-    if !rest.is_empty() {
-        return Err(SessionError::Malformed("request body").into());
-    }
-    Ok(out)
-}
-
-fn text(field: &[u8], what: &'static str) -> Result<String, Refusal> {
-    String::from_utf8(field.to_vec()).map_err(|_| SessionError::Malformed(what).into())
-}
-
 fn invitation_response(invitation: &Invitation) -> Response {
     let mut out = Vec::with_capacity(128);
     crypto::lp(&mut out, invitation.subject.as_bytes());

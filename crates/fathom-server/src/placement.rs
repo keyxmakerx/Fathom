@@ -73,6 +73,7 @@ use crate::keys::KeyRing;
 use crate::operators::{self, OperatorError};
 use crate::secret::Secret;
 use crate::sessions::{PrincipalKind, SessionError, SessionStore, VerifiedSession};
+use crate::wire::{field_text, read_fields};
 
 // ---- The labels ----
 
@@ -1249,9 +1250,9 @@ async fn request_placement(
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
     let fields = read_fields(&signed.body, 4)?;
-    let hosts = text(&fields[0], "placement hosts")?;
-    let sources = text(&fields[1], "placement sources")?;
-    let window = text(&fields[2], "placement window")?;
+    let hosts = field_text(&fields[0], "placement hosts")?;
+    let sources = field_text(&fields[1], "placement sources")?;
+    let window = field_text(&fields[2], "placement window")?;
     let window_seconds = if window.trim().is_empty() {
         DEFAULT_WINDOW_SECONDS
     } else {
@@ -1285,25 +1286,6 @@ async fn verify(state: &PlacementState, signed: &Signed) -> Result<VerifiedSessi
     let session = signed.verify_alone(state).await?;
     note_acting_operator(&session);
     Ok(session)
-}
-
-fn read_fields(body: &[u8], n: usize) -> Result<Vec<Vec<u8>>, Refusal> {
-    let mut rest = body;
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        let (field, remainder) =
-            crypto::read_lp(rest).ok_or(Refusal::from(SessionError::Malformed("request body")))?;
-        out.push(field.to_vec());
-        rest = remainder;
-    }
-    if !rest.is_empty() {
-        return Err(SessionError::Malformed("request body").into());
-    }
-    Ok(out)
-}
-
-fn text(field: &[u8], what: &'static str) -> Result<String, Refusal> {
-    String::from_utf8(field.to_vec()).map_err(|_| SessionError::Malformed(what).into())
 }
 
 // ---- The test-send's rate limit ----

@@ -446,10 +446,7 @@ fn credential_failure(e: crate::credentials::CredentialError) -> OperatorError {
 /// rest so a database read hands an attacker nothing redeemable (as
 /// `sessions::token_hash`).
 pub fn token_hash(token: &[u8]) -> [u8; 32] {
-    let mut msg = Vec::with_capacity(64);
-    crypto::lp(&mut msg, TAG_ENROLMENT_TOKEN);
-    crypto::lp(&mut msg, token);
-    Sha256::digest(&msg).into()
+    crypto::token_hash(TAG_ENROLMENT_TOKEN, token)
 }
 
 /// §5.3's request assertion.
@@ -1196,21 +1193,6 @@ impl OperatorStore {
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(appended.seq)
-    }
-
-    /// Has this deployment been bootstrapped at all? `main.rs` asks before it
-    /// decides whether to write §6.3's token file.
-    pub async fn is_bootstrapped(&self) -> Result<bool, OperatorError> {
-        let mut client = self.pool.get().await?;
-        let tx = client.transaction().await?;
-        enter_operator_custody(&tx).await?;
-        let count: i64 = tx
-            .query_one("SELECT count(*) FROM operators", &[])
-            .await?
-            .get(0);
-        leave_custody(&tx).await?;
-        tx.commit().await?;
-        Ok(count > 0)
     }
 
     /// **The way back in, from the host, for an operator who already exists**
@@ -4905,20 +4887,6 @@ pub async fn mark_first_independent_signin(
         )
         .await?;
     Ok(updated == 1)
-}
-
-/// **Superseded by [`mark_first_independent_signin`] and deliberately inert.**
-///
-/// It was a raw `UPDATE` of `operators.first_independent_signin_at` with no seal
-/// update. Writing it now would leave the row failing its own seal at the next
-/// `verify_operator_row` (on the sign-in path), so an operator who signed in once
-/// could never sign in again. No caller remains; use
-/// [`mark_first_independent_signin`].
-pub async fn note_first_signin(
-    _tx: &Transaction<'_>,
-    _operator: &str,
-) -> Result<(), OperatorError> {
-    Ok(())
 }
 
 impl OperatorStore {

@@ -18,7 +18,7 @@
 //! - `POST /organisations/{o}/designs/{d}/plan-approvals/ask`: body `{"plan", "kind", "note"?}`,
 //!   kind `ask` or `send_back` (which needs a note).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use axum::extract::{Path as PathExtractor, State};
 use axum::response::Response;
@@ -27,17 +27,20 @@ use axum::Router;
 use deadpool_postgres::Transaction;
 use fathom_canon::Json;
 
+use super::body::{fpr, malformed, need_bool, need_int, need_str, opt_str, signature};
 use super::{
-    begin_org, design_scope, json_response, object_body, parse_design, str_field, DesignApiState,
-    RouteError, Signed,
+    begin_org, design_scope, json_response, object_body, parse_design, DesignApiState, RouteError,
+    Signed,
 };
-use crate::crypto::{hex, unhex};
+use crate::crypto::hex;
 use crate::designs::{self, DesignError};
 use crate::grants::{self, Authority};
 use crate::plan_approval::{self, ApprovalProposal, PlanFacts, RuleProposal};
 use crate::repo::DesignId;
 use crate::sessions::SessionError;
 use crate::teams;
+use crate::wire::obj;
+use crate::wire::str_or_null;
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -69,64 +72,6 @@ pub(super) fn routes() -> Router<DesignApiState> {
             "/organisations/{organisation}/designs/{design}/plan-approvals/ask",
             post(ask_handler),
         )
-}
-
-fn malformed(what: &'static str) -> RouteError {
-    SessionError::Malformed(what).into()
-}
-
-fn opt_json(v: &Option<String>) -> Json {
-    match v {
-        Some(s) => Json::Str(s.clone()),
-        None => Json::Null,
-    }
-}
-
-fn opt_str(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Option<String>, RouteError> {
-    match m.remove(key) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Str(s)) => Ok(Some(s)),
-        Some(_) => Err(malformed("request body")),
-    }
-}
-
-fn need_str(m: &mut BTreeMap<String, Json>, key: &str) -> Result<String, RouteError> {
-    str_field(m, key)?.ok_or_else(|| malformed("request body"))
-}
-
-fn need_int(m: &mut BTreeMap<String, Json>, key: &str) -> Result<i64, RouteError> {
-    match m.remove(key) {
-        Some(Json::Int(n)) => Ok(n),
-        _ => Err(malformed("request body")),
-    }
-}
-
-fn need_bool(m: &mut BTreeMap<String, Json>, key: &str) -> Result<bool, RouteError> {
-    match m.remove(key) {
-        Some(Json::Bool(b)) => Ok(b),
-        _ => Err(malformed("request body")),
-    }
-}
-
-fn fpr(text: &str) -> Result<[u8; 32], RouteError> {
-    unhex(text)
-        .and_then(|b| <[u8; 32]>::try_from(b).ok())
-        .ok_or_else(|| malformed("key fingerprint"))
-}
-
-fn signature(m: &mut BTreeMap<String, Json>) -> Result<Vec<u8>, RouteError> {
-    unhex(&need_str(m, "signature")?)
-        .filter(|s| s.len() == 64)
-        .ok_or_else(|| malformed("signature"))
-}
-
-fn obj(entries: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        entries
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -167,7 +112,7 @@ async fn rules_handler(
                     .into_iter()
                     .map(|(scope, required)| {
                         obj(vec![
-                            ("scope", opt_json(&scope)),
+                            ("scope", str_or_null(scope.as_deref())),
                             ("required", Json::Bool(required)),
                         ])
                     })
@@ -180,7 +125,7 @@ async fn rules_handler(
 fn rule_proposal_json(p: &RuleProposal) -> Json {
     obj(vec![
         ("rule_id", Json::Str(p.rule_id.clone())),
-        ("scope", opt_json(&p.scope)),
+        ("scope", str_or_null(p.scope.as_deref())),
         ("required", Json::Bool(p.required)),
         ("signer", Json::Str(p.signer.clone())),
         ("signer_key_fpr", Json::Str(hex(&p.signer_key_fpr))),
@@ -362,7 +307,7 @@ async fn status_handler(
                                 obj(vec![
                                     ("kind", Json::Str(a.kind.clone())),
                                     ("by", Json::Str(a.by.clone())),
-                                    ("team", opt_json(&a.team)),
+                                    ("team", str_or_null(a.team.as_deref())),
                                     ("reason", Json::Str(a.reason.clone())),
                                     ("at", Json::Int(a.at_unix)),
                                     ("current", Json::Bool(a.current)),
@@ -412,7 +357,7 @@ fn proposal_json(p: &ApprovalProposal) -> Json {
         ("plan", Json::Str(p.plan.clone())),
         ("plan_digest", Json::Str(hex(&p.plan_digest))),
         ("kind", Json::Str(p.kind.clone())),
-        ("team", opt_json(&p.team)),
+        ("team", str_or_null(p.team.as_deref())),
         ("reason", Json::Str(p.reason.clone())),
         ("signer", Json::Str(p.signer.clone())),
         ("signer_key_fpr", Json::Str(hex(&p.signer_key_fpr))),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { matchSuggestions } from './TagChips';
+import { matchSuggestions, organisationRenameRefusal } from './TagChips';
 
 const SUGGESTIONS = [
   { name: 'core', count: 3 },
@@ -65,5 +65,19 @@ describe('the organisation’s tags in Add tag (sign-off d86)', () => {
     expect(filtered.map((s) => s.name)).toEqual(['pci', 'printers']);
     expect(filtered[0]?.organisation?.meaning).toBe('In scope for card payments');
     expect(showNewRow).toBe(true);
+  });
+});
+
+describe('renaming an organisation tag from a chip (sign-off d86)', () => {
+  const suggestions = [
+    { name: 'PCI', count: 2, organisation: { meaning: 'In scope for card payments' } },
+    { name: 'core', count: 1 },
+  ];
+  it('is refused, pointing to Steward › Tags, whatever the case', () => {
+    expect(organisationRenameRefusal('pci', 'pci-dss', suggestions)).toMatch(/Steward › Tags/);
+  });
+  it('lets this design’s own tags rename, and an unchanged name through', () => {
+    expect(organisationRenameRefusal('core', 'core-net', suggestions)).toBeNull();
+    expect(organisationRenameRefusal('PCI', 'PCI', suggestions)).toBeNull();
   });
 });

@@ -18,6 +18,7 @@ import { formatLastChange } from './inventory/rows';
 import { QrCode } from '../qr';
 import { Appearance } from './Appearance';
 import { describeAppCodeRefusal } from './appCodeRefusal';
+import { downloadBytes } from '../print/download';
 import '../styles/signin.css';
 import '../styles/authenticator.css';
 
@@ -1083,19 +1084,7 @@ export function recoveryCodeFile(address: string, codes: readonly string[]): str
  * trip: the codes are already on the page and asking for them again would be
  * a second chance to lose them. */
 function downloadRecoveryCodes(address: string, codes: readonly string[]): void {
-  const blob = new Blob([recoveryCodeFile(address, codes)], { type: 'text/plain;charset=utf-8' });
-  const href = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = href;
-  link.download = 'fathom-recovery-codes.txt';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  // **Revoked later, not on the next line.** `click()` only starts the
-  // download; a browser that has not yet read the blob when the URL is
-  // revoked saves an empty file, and the codes are on screen once. A few
-  // seconds is long past the read and long before the tab is closed.
-  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+  downloadBytes('fathom-recovery-codes.txt', recoveryCodeFile(address, codes), 'text/plain;charset=utf-8');
 }
 
 /** The server's own sentence, verbatim, or this screen's honest "it did not

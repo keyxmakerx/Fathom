@@ -33,6 +33,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use fathom_canon::Json;
 
+use super::body::malformed;
 use super::{begin_org, json_response, object_body, str_field, DesignApiState, RouteError, Signed};
 use crate::chain::EntryType;
 use crate::chains;
@@ -63,10 +64,6 @@ pub(super) fn routes() -> Router<DesignApiState> {
             "/organisations/{organisation}/device-read/engines/approve",
             post(approve_handler),
         )
-}
-
-fn malformed(what: &'static str) -> RouteError {
-    SessionError::Malformed(what).into()
 }
 
 fn need(m: &mut BTreeMap<String, Json>, key: &'static str) -> Result<String, RouteError> {

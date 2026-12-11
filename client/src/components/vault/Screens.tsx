@@ -16,7 +16,8 @@ import { OutsideOnDevice, OutsideVaults } from './OutsideVaults';
 import { VaultModal } from './Modal';
 import { SetupDialog } from './SetupDialog';
 import { UnlockDialog } from './UnlockDialog';
-import { Fingerprint, KitSheet, ago, canRead, checkDue, clearCheck, copyForAWhile, holdersText, kindText, vaultReady } from './parts';
+import { daysAgo } from '../../time';
+import { Fingerprint, KitSheet, canRead, checkDue, clearCheck, copyForAWhile, holdersText, kindText, vaultReady } from './parts';
 import { useVault, VaultPlaceContext, type Vault, type VaultPlace } from './useVault';
 import { isSshKey, parseOpenSshKey } from '../../vault/sshKey';
 
@@ -64,6 +65,9 @@ function useVaultActs(vault: Vault, organisationName: string, place: VaultPlace 
               : `Checked ${r.checked} against the breach list. None found.`,
           );
           changed = true;
+        }
+        if (r && r.failed > 0) {
+          said.push(`${r.failed === 1 ? 'One login' : `${r.failed} logins`} could not be checked against the breach list just now. ${r.failed === 1 ? 'It is' : 'They are'} checked at a later unlock.`);
         }
       } catch (e) {
         said.push(`The breach checks that are due did not run. ${describeError(e)}`);
@@ -117,8 +121,9 @@ function useVaultActs(vault: Vault, organisationName: string, place: VaultPlace 
           secret={dialog.kind === 'change' ? dialog.secret : undefined}
           usedOn={usedOn}
           onClose={() => setDialog(null)}
-          onDone={() => {
+          onDone={(_saved, note) => {
             setDialog(null);
+            if (note) setNotice(note);
             vault.reload();
           }}
         />
@@ -348,7 +353,7 @@ function LoginCard({
       </div>
       <SecretLine vault={vault} entry={entry} onChange={onChange} />
       <div className="vault-small">
-        {holdersText(entry, overview.me)} · changed {ago(entry.updatedAt)}
+        {holdersText(entry, overview.me)} · changed {daysAgo(entry.updatedAt)}
         {entry.needsRotation && <strong className="vault-caution"> · someone was taken off: change it on the device</strong>}
         {onRemove && (
           <>
@@ -388,7 +393,7 @@ function LoginCard({
       {live && (
         <div className="vault-small" data-testid="vault-fathom-line">
           {f.state === 'waiting'
-            ? `${f.consentedBy === overview.me ? 'You' : f.consentedByName} asked ${ago(f.consentAt * 1000)}; another admin signs before Fathom uses it.`
+            ? `${f.consentedBy === overview.me ? 'You' : f.consentedByName} asked ${daysAgo(f.consentAt * 1000)}; another admin signs before Fathom uses it.`
             : used}
           {f.state === 'waiting' && f.copyEpoch !== entry.epoch && <strong className="vault-caution"> It changed since: stop and ask again.</strong>}
         </div>
@@ -560,7 +565,7 @@ export function PasswordsPage({ organisation, organisationName, mode: asked }: {
                 <td>{usedOnText(e, place)}</td>
                 <td>{holdersText(e, overview.me)}</td>
                 <td>{keptText(e)}</td>
-                <td>{ago(e.updatedAt)}</td>
+                <td>{daysAgo(e.updatedAt)}</td>
                 <td className={breachText(e, overview.breachPolicy).tone === 'danger' ? 'vault-caution' : breachText(e, overview.breachPolicy).tone === 'muted' ? 'vault-muted' : undefined} data-testid="vault-breach-cell">
                   {breachText(e, overview.breachPolicy).text}
                 </td>
@@ -637,14 +642,14 @@ function RecoveryCard({ overview, onMake }: { overview: VaultOverview; onMake: (
       {overview.recovery ? (
         <>
           <p className="vault-small">
-            Made {ago(overview.recovery.enrolledAt * 1000)}. Fingerprint <Fingerprint fpr={overview.recovery.fpr} />. Added to every new
+            Made {daysAgo(overview.recovery.enrolledAt * 1000)}. Fingerprint <Fingerprint fpr={overview.recovery.fpr} />. Added to every new
             password, so a forgotten passphrase or a person leaving never loses one.
           </p>
           {overview.recoveryUses.length > 0 ? (
             <ul className="vault-uses">
               {overview.recoveryUses.map((u, i) => (
                 <li key={i}>
-                  Opened by {u.byName} {ago(u.at)}
+                  Opened by {u.byName} {daysAgo(u.at)}
                 </li>
               ))}
             </ul>

@@ -13,7 +13,7 @@
 // - **A login's content key**, 32 random bytes per epoch. It seals the login's secret, and is
 //   wrapped to each holder's vault key by §13.7's ECDH + HKDF + AES-GCM.
 
-import { concatBytes, lp, readLp, utf8 } from '../crypto/bytes';
+import { concatBytes, fromBase64Url, lp, readLp, toBase64Url, utf8 } from '../crypto/bytes';
 import type { Engine } from '../engine/engine';
 import { sealAad, secretAad, wrapInfo } from './bytes';
 
@@ -113,24 +113,14 @@ export interface OpenVaultKey {
   publicKey: Uint8Array;
 }
 
-function b64url(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function unb64url(text: string): Uint8Array {
-  const b = text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '=');
-  return Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
-}
 
 function pointToJwk(publicKey: Uint8Array): JsonWebKey {
   if (publicKey.length !== 65 || publicKey[0] !== 4) throw new Error('a vault public key is a 65-byte uncompressed point');
-  return { kty: 'EC', crv: 'P-256', x: b64url(publicKey.slice(1, 33)), y: b64url(publicKey.slice(33)) };
+  return { kty: 'EC', crv: 'P-256', x: toBase64Url(publicKey.slice(1, 33)), y: toBase64Url(publicKey.slice(33)) };
 }
 
 async function importPrivate(publicKey: Uint8Array, scalar: Uint8Array): Promise<CryptoKey> {
-  return crypto.subtle.importKey('jwk', { ...pointToJwk(publicKey), d: b64url(scalar) }, ECDH, false, ['deriveBits']);
+  return crypto.subtle.importKey('jwk', { ...pointToJwk(publicKey), d: toBase64Url(scalar) }, ECDH, false, ['deriveBits']);
 }
 
 async function importPublic(publicKey: Uint8Array): Promise<CryptoKey> {
@@ -144,7 +134,7 @@ async function freshPair(): Promise<{ publicKey: Uint8Array; scalar: Uint8Array 
   const publicKey = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
   const jwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
   if (!jwk.d) throw new Error('this browser did not export the new key');
-  return { publicKey, scalar: unb64url(jwk.d) };
+  return { publicKey, scalar: fromBase64Url(jwk.d) };
 }
 
 async function aesKey(raw: Uint8Array): Promise<CryptoKey> {
