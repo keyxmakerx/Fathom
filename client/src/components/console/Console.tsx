@@ -23,6 +23,7 @@ import { NoticesBanner } from './NoticesBanner';
 import { ConsoleTabs, consoleSections, type ConsoleSection } from './ConsoleTabs';
 import { AiSection } from './AiSection';
 import { FirmwareSection } from './FirmwareSection';
+import { EnginesSection } from './EnginesSection';
 import { initialPageLink, showPageLink } from '../home/pageLink';
 import { Operators } from './Operators';
 import { PlacementForm } from './PlacementForm';
@@ -298,6 +299,15 @@ export function Console({ operatorId, onClaimNow }: ConsoleProps) {
             Firmware
           </h2>
           <FirmwareSection organisations={organisations.status === 'ready' ? organisations.value : []} />
+        </section>
+      )}
+
+      {section === 'engines' && (
+        <section className="console__section" aria-labelledby="console-engines">
+          <h2 id="console-engines" className="console__h2">
+            Engines
+          </h2>
+          <EnginesSection />
         </section>
       )}
 

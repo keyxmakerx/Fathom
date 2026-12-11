@@ -1192,8 +1192,16 @@ async fn verify(
     state: &AdminState,
     signed: &Signed,
 ) -> Result<crate::sessions::VerifiedSession, Refusal> {
-    let mut client = state
-        .sessions
+    verify_session(&state.sessions, signed).await
+}
+
+/// [`verify`] for a console route that carries its own state (`engines::admin_router`): the
+/// session, its address, and the placement layer's note of who reached the console.
+pub(crate) async fn verify_session(
+    sessions: &SessionStore,
+    signed: &Signed,
+) -> Result<crate::sessions::VerifiedSession, Refusal> {
+    let mut client = sessions
         .pool()
         .get()
         .await
@@ -1203,13 +1211,12 @@ async fn verify(
         .await
         .map_err(|e| Refusal::from(SessionError::Db(e)))?;
     let result: Result<crate::sessions::VerifiedSession, Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
+        let session = sessions.verify_pending(&tx, &signed.pending).await?;
         // ADR-0057 decision 7: must run in the same transaction as the
         // verification it follows — the row just advanced is locked until
         // this transaction resolves, so a separate connection's `DELETE`
         // would wait on that lock forever.
-        state
-            .sessions
+        sessions
             .check_session_address(&tx, session.id(), &signed.address)
             .await?;
         Ok(session)
@@ -1251,7 +1258,7 @@ fn source_of(
 /// read is a body whose sender believes something about this protocol that is
 /// not true, and a password quietly ignored is a password somebody thinks was
 /// accepted.
-fn read_fields(body: &[u8], n: usize) -> Result<Vec<Vec<u8>>, Refusal> {
+pub(crate) fn read_fields(body: &[u8], n: usize) -> Result<Vec<Vec<u8>>, Refusal> {
     let mut rest = body;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
@@ -1266,7 +1273,7 @@ fn read_fields(body: &[u8], n: usize) -> Result<Vec<Vec<u8>>, Refusal> {
     Ok(out)
 }
 
-fn text(field: &[u8], what: &'static str) -> Result<String, Refusal> {
+pub(crate) fn text(field: &[u8], what: &'static str) -> Result<String, Refusal> {
     String::from_utf8(field.to_vec()).map_err(|_| SessionError::Malformed(what).into())
 }
 

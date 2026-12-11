@@ -857,6 +857,24 @@ then deletes the file. The record and every fetch of it stay. If the file can't 
 log says so and the image still serves nothing, but its bytes count against the totals until you
 remove the file named `<image id>.img` from the firmware volume.
 
+## Engines
+
+**Installing an engine changes what the redaction gate destroys in a paste.** It does not make
+Fathom safe to install an engine from a stranger. An engine is data the gate trusts to name
+secrets, and a dictionary that leaves one keyword out on purpose is caught only by the core floor.
+Know who signed it (ADR-0044 §6 and Rule 3).
+
+Admin › Engines lists each engine with who signed it: a name from your trusted author list,
+"unvouched" with the signer's fingerprint, or unsigned. Compare an unvouched fingerprint with one
+the author gave you some other way before you list their key. An older version than this server has
+had needs the Downgrade tick; a dictionary naming fewer secrets than the installed or shipped one is
+refused whatever you tick. Removing an engine keeps its record, so the version fence still holds if
+it comes back. Every act is in the site chain. How to build, sign and check a pack: `docs/ENGINES.md`.
+
+The image installs its own engines on first start and keeps the ones it installed in step with newer
+images. One you installed, upgraded or removed is yours and the image never changes it. A backup
+carries the installed engines and the trusted keys with everything else in the database.
+
 ## Break-glass: recovering an operator from the host
 
 ADR-0055 decision 8, in its own words: *"Break-glass is a host command, loud."* `fathom-server

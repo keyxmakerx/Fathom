@@ -1,0 +1,363 @@
+//! Engines installed by an operator, against a real PostgreSQL (ADR-0044 Phase 5, migration
+//! `0170`, card `research-engines-pastes`).
+//!
+//! One deployment of its own, one test walking the whole life of an engine in order, because
+//! `engines` is a site-wide table and every act is a site chain entry:
+//!
+//! 1. A new server installs the image's engines, unsigned, enabled, as `image`.
+//! 2. A signed version 2 is an upgrade; its signer is unvouched until the operator lists the key.
+//! 3. Version 1 again is refused; with the Downgrade tick it installs, and the chain says so.
+//! 4. A disabled engine is not served; a removed one keeps its highest version.
+//! 5. Export hands back the bytes exactly as installed.
+//! 6. A row edited in PostgreSQL does not verify and is not served.
+//! 7. A committed `signature` file that no longer verifies fails here, so the image never ships
+//!    an engine whose signature was left off.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use deadpool_postgres::Pool;
+use fathom_canon::Json;
+use fathom_server::authority::SoftwareKey;
+use fathom_server::chains;
+use fathom_server::crypto::{self, Key32};
+use fathom_server::engine_pack::{self, SchemaFacts};
+use fathom_server::engines::{self, EngineContext, EngineError, EngineState};
+use fathom_server::keys::KeyRing;
+
+const MASTER: [u8; 32] = [21; 32];
+const TAG: &str = "engines_lifecycle";
+
+fn ring() -> Arc<KeyRing> {
+    Arc::new(KeyRing::from_keys(
+        Key32::from_bytes(MASTER),
+        Key32::from_bytes(support::SITE_CHAIN_MASTER),
+    ))
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn context() -> EngineContext {
+    let tree = fathom_schema::SchemaTree::load(&root().join("schema")).expect("schema");
+    let (ctx, warnings) = EngineContext::load(&root(), &tree).expect("the image's engines build");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    ctx
+}
+
+fn schema() -> SchemaFacts {
+    let tree = fathom_schema::SchemaTree::load(&root().join("schema")).expect("schema");
+    SchemaFacts::from_tree(&tree).expect("facts")
+}
+
+async fn deployment() -> (Pool, String) {
+    let pool = support::isolated_deployment(TAG).await;
+    let client = pool.get().await.expect("connection");
+    let id = chains::register_deployment(&**client)
+        .await
+        .expect("stamp the deployment id, as main.rs does");
+    (pool, id)
+}
+
+/// Run one act under operator custody, as the console does, and commit it.
+macro_rules! custody {
+    ($pool:expr, |$tx:ident| $body:expr) => {{
+        let mut client = $pool.get().await.expect("connection");
+        let $tx = client.transaction().await.expect("transaction");
+        $tx.execute(
+            "SELECT set_config('app.operator_custody', 'yes', true)",
+            &[],
+        )
+        .await
+        .expect("custody");
+        let out = $body;
+        $tx.commit().await.expect("commit");
+        out
+    }};
+}
+
+async fn served(pool: &Pool, ring: &KeyRing, ctx: &EngineContext) -> BTreeMap<String, Json> {
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let Json::Obj(page) = engines::served(&tx, ring, ctx).await.expect("served") else {
+        panic!("not an object")
+    };
+    tx.commit().await.unwrap();
+    let Some(Json::Arr(list)) = page.get("engines") else {
+        panic!("no engines")
+    };
+    list.iter()
+        .map(|e| {
+            let Json::Obj(m) = e else { panic!() };
+            let Some(Json::Str(id)) = m.get("engine") else {
+                panic!()
+            };
+            (id.clone(), e.clone())
+        })
+        .collect()
+}
+
+fn field<'a>(e: &'a Json, key: &str) -> &'a Json {
+    let Json::Obj(m) = e else { panic!() };
+    m.get(key).unwrap_or_else(|| panic!("no {key}"))
+}
+
+/// Juniper's tree pack with its version changed, signed by `key` when given.
+fn juniper(version: i32, key: Option<&SoftwareKey>) -> Vec<u8> {
+    let body = engine_pack::build_body_from_tree(&root(), "juniper", &schema()).unwrap();
+    let opened = engine_pack::open(&body).unwrap();
+    let mut files: BTreeMap<String, Vec<u8>> = opened
+        .files
+        .iter()
+        .map(|(p, b)| ((*p).to_owned(), b.to_vec()))
+        .collect();
+    let m = String::from_utf8(files["engine.yaml"].clone()).unwrap();
+    files.insert(
+        "engine.yaml".into(),
+        m.replace("version: 1", &format!("version: {version}"))
+            .into_bytes(),
+    );
+    let body = engine_pack::encode_body(&files);
+    let mut bundle = body.clone();
+    if let Some(k) = key {
+        bundle.extend_from_slice(&engine_pack::sign(&body, k));
+    }
+    bundle
+}
+
+#[tokio::test]
+async fn an_engine_from_install_to_removal() {
+    let (pool, dep) = deployment().await;
+    let ring = ring();
+    let ctx = context();
+
+    // 1. The image's engines, on a new server.
+    let did = engines::seed_on_start(&pool, &ring, &dep, &ctx)
+        .await
+        .expect("seed");
+    assert!(
+        did.iter().any(|l| l.contains("installed juniper")),
+        "{did:?}"
+    );
+    let first = served(&pool, &ring, &ctx).await;
+    assert!(first.contains_key("juniper") && first.contains_key("opnsense"));
+    assert_eq!(
+        field(&first["juniper"], "trust"),
+        &Json::Str("unsigned".into())
+    );
+    // A second start does nothing.
+    let again = engines::seed_on_start(&pool, &ring, &dep, &ctx)
+        .await
+        .unwrap();
+    assert!(again.is_empty(), "{again:?}");
+
+    // 2. A signed version 2 from an author nobody listed yet.
+    let author = SoftwareKey::from_bytes(&[42u8; 32]).unwrap();
+    let v2 = juniper(2, Some(&author));
+    let out = custody!(pool, |tx| engines::install(
+        &tx, &ring, &dep, &ctx, "op_test", &v2, false
+    )
+    .await
+    .expect("an upgrade"));
+    assert_eq!(
+        (out.kind, out.version, out.state),
+        ("upgrade", 2, EngineState::Enabled)
+    );
+    let now = served(&pool, &ring, &ctx).await;
+    assert_eq!(
+        field(&now["juniper"], "trust"),
+        &Json::Str("unvouched".into())
+    );
+    assert_eq!(
+        field(&now["juniper"], "fingerprint"),
+        &Json::Str(engine_pack::fingerprint_words(&author.fingerprint()))
+    );
+    // The operator lists the key: the same pack is now vouched, under the name given here.
+    custody!(pool, |tx| engines::trust_key(
+        &tx,
+        &ring,
+        &dep,
+        "op_test",
+        "A. Author",
+        &crypto::hex(&author.public_key())
+    )
+    .await
+    .expect("listed"));
+    let now = served(&pool, &ring, &ctx).await;
+    assert_eq!(
+        field(&now["juniper"], "trust"),
+        &Json::Str("vouched".into())
+    );
+    assert_eq!(
+        field(&now["juniper"], "author"),
+        &Json::Str("A. Author".into())
+    );
+
+    // 3. Version 1 again: refused, then installed with the tick, and sealed as a downgrade.
+    let v1 = juniper(1, None);
+    let refused = custody!(pool, |tx| engines::install(
+        &tx, &ring, &dep, &ctx, "op_test", &v1, false
+    )
+    .await);
+    assert!(
+        matches!(refused, Err(EngineError::Refused(_))),
+        "{refused:?}"
+    );
+    let out = custody!(pool, |tx| engines::install(
+        &tx, &ring, &dep, &ctx, "op_test", &v1, true
+    )
+    .await
+    .expect("a downgrade with the tick"));
+    assert_eq!(out.kind, "downgrade");
+    // The same id and version with other bytes is refused, tick or not.
+    let v1_signed = juniper(1, Some(&author));
+    let same = custody!(pool, |tx| engines::install(
+        &tx, &ring, &dep, &ctx, "op_test", &v1_signed, true
+    )
+    .await);
+    assert!(
+        matches!(&same, Err(EngineError::Refused(r)) if r.to_string().contains("other contents")),
+        "{same:?}"
+    );
+
+    // 4. Disabled is not served; removed keeps its highest version.
+    let overview = custody!(pool, |tx| engines::overview(&tx, &ring, &ctx)
+        .await
+        .unwrap());
+    let juniper_row = |page: &Json| -> Json {
+        let Json::Arr(list) = field(page, "engines") else {
+            panic!()
+        };
+        list.iter()
+            .find(|e| field(e, "engine") == &Json::Str("juniper".into()))
+            .cloned()
+            .unwrap()
+    };
+    let row = juniper_row(&overview);
+    let Json::Int(rv) = field(&row, "row_version") else {
+        panic!()
+    };
+    custody!(pool, |tx| engines::set_state(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        "juniper",
+        EngineState::Disabled,
+        *rv as i32
+    )
+    .await
+    .expect("disabled"));
+    assert!(!served(&pool, &ring, &ctx).await.contains_key("juniper"));
+
+    // 5. Export is byte-identical, disabled or not.
+    let (bytes, version) = custody!(pool, |tx| engines::export(&tx, &ring, "juniper")
+        .await
+        .unwrap());
+    assert_eq!((bytes, version), (v1.clone(), 1));
+
+    custody!(pool, |tx| engines::set_state(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        "juniper",
+        EngineState::Removed,
+        *rv as i32 + 1
+    )
+    .await
+    .expect("removed"));
+    let row = juniper_row(&custody!(pool, |tx| engines::overview(&tx, &ring, &ctx)
+        .await
+        .unwrap()));
+    assert_eq!(field(&row, "state"), &Json::Str("removed".into()));
+    assert_eq!(field(&row, "highest_version"), &Json::Int(2));
+    // The image does not bring back what an operator removed.
+    let again = engines::seed_on_start(&pool, &ring, &dep, &ctx)
+        .await
+        .unwrap();
+    assert!(again.is_empty(), "{again:?}");
+    // Version 1 after removal is still older than what this server has had.
+    let back = custody!(pool, |tx| engines::install(
+        &tx, &ring, &dep, &ctx, "op_test", &v1, false
+    )
+    .await);
+    assert!(matches!(back, Err(EngineError::Refused(_))));
+    let out = custody!(pool, |tx| engines::install(
+        &tx, &ring, &dep, &ctx, "op_test", &v2, false
+    )
+    .await
+    .expect("version 2 back"));
+    assert_eq!(out.kind, "reinstall");
+
+    // 6. A row edited in PostgreSQL does not verify and is not served.
+    let su = support::superuser_on_isolated(TAG).await;
+    su.execute(
+        "UPDATE engines SET signer_fpr = NULL WHERE engine_id = 'juniper'",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(!served(&pool, &ring, &ctx).await.contains_key("juniper"));
+    let page = custody!(pool, |tx| engines::overview(&tx, &ring, &ctx)
+        .await
+        .unwrap());
+    assert_ne!(field(&juniper_row(&page), "problem"), &Json::Null);
+    // A key row edited the same way vouches for nothing.
+    su.execute("UPDATE engine_author_keys SET name = 'Someone else'", &[])
+        .await
+        .unwrap();
+    let page = custody!(pool, |tx| engines::overview(&tx, &ring, &ctx)
+        .await
+        .unwrap());
+    assert_eq!(field(&page, "keys"), &Json::Arr(vec![]));
+
+    // The history names every act, newest first.
+    let Json::Arr(history) = field(&page, "history") else {
+        panic!()
+    };
+    let kinds: Vec<&Json> = history.iter().map(|h| field(h, "type")).collect();
+    assert!(kinds.contains(&&Json::Str("engine_installed".into())));
+    assert!(kinds.contains(&&Json::Str("engine_set".into())));
+    assert!(kinds.contains(&&Json::Str("engine_author_key_set".into())));
+    assert!(history.iter().any(
+        |h| field(h, "type") == &Json::Str("engine_installed".into())
+            && h.get_str("kind") == Some("downgrade")
+    ));
+}
+
+trait GetStr {
+    fn get_str(&self, key: &str) -> Option<&str>;
+}
+
+impl GetStr for Json {
+    fn get_str(&self, key: &str) -> Option<&str> {
+        match self {
+            Json::Obj(m) => match m.get(key) {
+                Some(Json::Str(s)) => Some(s),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// Outside the database: every `signature` file committed under `corpus/engines/` must verify
+/// over the engine as the tree builds it now. A dictionary edited after signing fails here.
+#[test]
+fn every_committed_signature_still_verifies() {
+    let schema = schema();
+    for id in engine_pack::tree_engine_ids(&root()).unwrap() {
+        let (_, stale) = engine_pack::build_from_tree(&root(), &id, &schema).unwrap();
+        assert_eq!(
+            stale, None,
+            "re-run `fathom-server engine sign-tree` for {id}"
+        );
+    }
+}

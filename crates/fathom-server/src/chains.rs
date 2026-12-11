@@ -1051,6 +1051,41 @@ pub struct SiteActivity {
     pub metadata: Option<Vec<u8>>,
 }
 
+/// The newest site entries of the given types, from the newest `scan`, as the console's history
+/// lists show them: the sealed metadata (less `entry_type` and `session`), plus `seq`, `type` and
+/// `at_unix`. An entry that does not verify shows as `{"verifies": false}` beside those three,
+/// never as what it says. Admin › Firmware and Admin › Engines both read their history this way.
+pub async fn site_history(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    types: &[&str],
+    scan: i64,
+) -> Result<Vec<fathom_canon::Json>, ChainStoreError> {
+    use fathom_canon::Json;
+    let recent = recent_site_entries(tx, ring, None, scan).await?;
+    let mut history = Vec::new();
+    for entry in recent {
+        if !types.contains(&entry.entry_type.as_str()) {
+            continue;
+        }
+        let mut m = match entry.metadata.as_deref().map(Json::parse_canonical) {
+            Some(Ok(Json::Obj(m))) => m,
+            _ => {
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("verifies".to_string(), Json::Bool(false));
+                m
+            }
+        };
+        m.remove("entry_type");
+        m.remove("session");
+        m.insert("seq".to_string(), Json::Int(entry.seq));
+        m.insert("type".to_string(), Json::Str(entry.entry_type));
+        m.insert("at_unix".to_string(), Json::Int(entry.at_unix));
+        history.push(Json::Obj(m));
+    }
+    Ok(history)
+}
+
 /// The newest `limit` site entries below `before` (all of them when `None`),
 /// newest first, each checked before its metadata is opened: its own seal, its
 /// link to the entry below it, and the binding over what its metadata means.

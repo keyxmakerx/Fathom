@@ -1,0 +1,140 @@
+# Engines
+
+An engine is what Fathom knows about one vendor's configs: for each platform, the dictionary that
+says which lines bind to which fields and which values are secrets the redaction gate destroys.
+ADR-0044 says what an engine is and the four rules it keeps; this page says how to make one, sign
+it, install it and look after it. Part one of ADR-0044 Phase 5 is built (migration `0170`,
+`crates/fathom-server/src/engine_pack.rs` and `engines.rs`; card `research-engines-pastes`, approved
+2026-12-11).
+
+**Installing an engine changes what the redaction gate knows.** The browser's gate is handed the
+enabled engines' dictionaries by the server, so what it destroys in a paste is what an operator
+installed. The core floor (shape detection in `redact.rs`) applies to every paste whatever is
+installed, and no engine can lower it.
+
+## Before you install one: know who signed it
+
+Installing an engine signed by a stranger is not made safe by anything on this page. An engine is
+data the gate trusts to *name* secrets. A dictionary that leaves one keyword out on purpose is caught
+only by the core floor; nothing Fathom checks can tell a deliberate omission from an honest one.
+The answer is ADR-0044 Rule 3: know who signed it. That is why Admin › Engines puts the signer
+first, and why a key is only "trusted" because an operator listed it.
+
+## What a pack holds
+
+One file. No archive format, no new dependency.
+
+```
+body    = "fathom-engine/1\n" ‖ u32_le(count) ‖ ( LP(path) ‖ LP(bytes) ) × count
+bundle  = body [ ‖ "sig1" ‖ public_key(65) ‖ signature(64) ]
+signed  = LP("fathom/engine/v1") ‖ LP(body)
+```
+
+`LP(x)` is `u32_le(len) ‖ x`, as everywhere else in Fathom. Paths are sorted, strictly ascending,
+so one set of files has exactly one body. The files a pack may hold:
+
+| Path | What it is |
+|---|---|
+| `engine.yaml` | The manifest: `engine`, `name`, `vendor`, `version` (a whole number), `platforms`, `author`, `licence` |
+| `LICENSE` | The licence text |
+| `dict/<platform>/<file>.yaml` | A dictionary file, one folder per platform the manifest names |
+
+Anything else is refused: no scripts, no WebAssembly, nothing evaluated (ADR-0044 Rule 1). Every
+platform and the vendor must already be in `schema/platforms.yaml`. Every dictionary is compiled at
+install by the same code the tree's dictionaries go through (`fathom_ingest::hosted`), with every
+gate: citations, a named reviewer, `secret_exempt` only where core allows it. A pack is at most
+just under 1 MiB and 512 files.
+
+**The signature** is ES256 (P-256, SHA-256) over `signed`, written as raw `r ‖ s` with a low `s`.
+A DER signature or a high-`s` one is refused, so one signature has one encoding. The key's
+fingerprint is the one Fathom shows for every key (`authority::key_fingerprint`). A pack with no
+trailer is unsigned: it installs and shows as unsigned.
+
+## The command line
+
+`fathom-server engine` is the author's tool. It reads a checkout: `--root` is the directory
+holding `corpus/` and `schema/`, the current one by default.
+
+```
+fathom-server engine bundle <engine-id> <out>        # build a pack from corpus/engines/<id>
+fathom-server engine keygen <private-key-file>       # make a signing key
+fathom-server engine sign <private-key-file> <in> <out>
+fathom-server engine sign-tree <private-key-file> <engine-id>
+fathom-server engine inspect <file>                  # check a pack and say what is in it
+```
+
+- **`keygen`** writes a new file readable by its owner only and refuses to overwrite one. It prints
+  the public key and its fingerprint, never the private half. Keep the file off the server and out
+  of every repository.
+- **`sign`** signs a built pack (an existing signature is replaced).
+- **`sign-tree`** writes `corpus/engines/<id>/signature`, the public key and signature in hex, so the
+  image's engine ships signed. Re-run it after any change to that engine's dictionaries:
+  `crates/fathom-server/tests/engines.rs` fails the build when a committed signature no longer
+  verifies, so a stale one never ships.
+- **`inspect`** runs every check the server runs and prints the engine, version, signer and what
+  each platform names as secret.
+
+This is ADR-0044's `command://` route: a cron job runs `git pull && fathom-server engine bundle …`
+and the operator installs the file. The server never dials out to a forge.
+
+## Admin › Engines
+
+The console's Engines tab (operators only). It lists every engine with its version, who signed it,
+its state and, per platform, how many secret shapes its dictionary names. A platform whose
+dictionary names none says so in words.
+
+**Trust**, as approved on card `research-engines-pastes` (A):
+
+- **Signed by a trusted author:** the author's name from your list.
+- **Unvouched:** signed, but by a key not on your list. The fingerprint is shown so you can ask the
+  author for theirs and compare.
+- **Unsigned:** no signature at all.
+
+Unvouched and unsigned engines still install; trust is a label, not a lock (ADR-0044 Rule 3). The
+list of trusted author keys is below the engines: add one by name and public key (hex), remove one
+in two steps. A new install lists the keys in `corpus/engines/trusted-authors.yaml`; you can remove
+any of them, and a newer image never puts one back.
+
+**Install** takes a pack file. It is refused, with the reason in words, when:
+
+- the pack fails any check above, or a signature on it does not verify;
+- the same engine and version is already installed with other bytes (the same version must mean
+  the same thing everywhere);
+- its version is older than the highest this server has had, unless **Downgrade** is ticked. This
+  is the rollback fence: an attacker who can hand you an old, genuinely signed pack can otherwise
+  put back a dictionary that missed a secret (TUF specification 1.0.37, dated 2026-10-08, "Goals to protect
+  against specific attacks", Rollback attacks, read 2026-12-11 at github.com/theupdateframework/specification);
+- a platform's dictionary names fewer secret shapes than the installed one, or than the one the
+  image ships. **No tick overrides this.** The gate may only grow.
+
+**Enable, Disable, Remove.** A disabled engine stays installed and is not handed to the gate. A
+removed one keeps its row (version, highest version, history) so the rollback fence still holds if
+it comes back. **Export** gives the installed pack back byte for byte, signature intact.
+
+Every act, the image's included, is a sealed site chain entry naming the engine, its version and
+its signer's fingerprint (`engine_installed`, `engine_set`, `engine_author_key_set`), written in
+the same transaction as the row; the page shows that history. Each row is sealed under the site
+row key, and a row whose seal does not verify is not served.
+
+## The image's engines
+
+The image carries one engine per vendor, built from `corpus/engines/<id>/engine.yaml` and
+`corpus/dict/` on every start. One this server has never had is installed as `image`. One the image
+installed is kept in step with a newer image, never backwards. One an operator installed, upgraded
+or removed is never touched. **Bump an engine's `version` whenever its dictionaries change.**
+
+Fathom's own signing key does not exist yet. Until the owner makes it on their own machine
+(`keygen`), adds its public half to `trusted-authors.yaml` and runs `sign-tree` for each engine,
+the image's engines install unsigned.
+
+## Not built yet
+
+- **Pinning per design** (ADR-0044 Rule 4): a design does not yet record the engine versions it was
+  drawn against, and one version of an engine is installed at a time.
+- **The redaction-unproven refusal** (ADR-0044 Rule 2 and §7): Admin › Engines shows a platform that
+  names no secret, but the paste sheet does not refuse it yet. Four of the image's dictionaries
+  (`eos`, `linux-host`, `omada-sw`, `unifi-sw`) name none today; refusing would stop those pastes.
+  It comes with its own sign-off card.
+- **An engine carries the capture it was written against** (ADR-0044 §4): not checked.
+- **The catalogue and teaching corpus** are still read from the tree (ADR-0044 Phase 6).
+- **Fetch from a URL**: deferred by the ADR until the server has an HTTP client for another reason.

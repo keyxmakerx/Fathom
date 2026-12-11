@@ -210,6 +210,36 @@ impl Dictionary {
     pub fn entry_id(&self, index: u16) -> Option<&str> {
         self.entries.get(usize::from(index)).map(|e| e.id.as_str())
     }
+
+    /// The statement shapes this dictionary names as secret, each written as its path with a
+    /// capture spelled `$` (`set system root-authentication encrypted-password $`), whatever
+    /// the capture was called. ADR-0044 Rule 2 reads two things off this:
+    ///
+    /// - **Empty means the platform is redaction-unproven**: its engine names no secret, so
+    ///   only the core floor in `redact.rs` stands between a paste and storage.
+    /// - **An engine upgrade may not drop a shape** (`.context/conventions.md`, "the ingest
+    ///   gate only ever grows"): the server refuses a version whose set is not a superset of
+    ///   the installed one's and the shipped one's.
+    ///
+    /// Capture names are left out so that renaming `$pw` to `$secret` is not read as losing a
+    /// secret and gaining another. A `secret_exempt` entry is not in the set: it names no
+    /// secret, it asks core not to treat one as such.
+    pub fn secret_shapes(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .filter(|e| e.secret.is_some())
+            .map(|e| {
+                e.path
+                    .iter()
+                    .map(|seg| match seg {
+                        PathSeg::Literal(text) => text.as_str(),
+                        PathSeg::Capture(_) => "$",
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
 }
 
 // ---------------------------------------------------------------------------

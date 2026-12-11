@@ -160,3 +160,22 @@ is the answer: know who signed it. The operator's register must say so in those 
 - **Engines are files in the tree.** None of Phase 5 exists; `docs/STATE.md` says so in those
   words, and owner-facing text does not call `corpus/` an engine until at least `engine.yaml` and
   signature verification do.
+
+## 8. Amended 2026-12-11: Phase 5 part one is built
+
+Card `research-engines-pastes` (approved 2026-12-11) built the engine table, the one-file bundle,
+Admin › Engines (install, enable, disable, remove, export), the chain entries, the trusted author
+list, and the browser's gate receiving dictionaries from the server. `docs/ENGINES.md` is the
+author's and operator's page; §6's sentence is in `docs/OPERATING.md` in those words.
+
+- **Trust is the operator's list** (card pick A). A pack signed by a listed key shows its name; any
+  other signature shows "unvouched" with its fingerprint; Fathom's own key is listed on a new
+  install and can be removed. Rule 3 stands: unsigned and unvouched packs still install.
+- **Two fences the ADR did not name.** An older version than the server has had is refused unless
+  the operator ticks Downgrade (TUF's rollback attack). A dictionary naming fewer secret shapes than
+  the installed or the shipped one is refused with no override: Rule 2 as a check, not a promise.
+- **§7's last item no longer holds:** `engine.yaml` and signature verification exist, so
+  `corpus/engines/` may be called engines.
+- **Still deferred:** pinning per design (Rule 4's second half), the redaction-unproven refusal
+  (four shipped dictionaries name no secret, so it needs its own card), and checking that an engine
+  carries its capture (§4).

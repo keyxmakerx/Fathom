@@ -1683,6 +1683,7 @@ fn source_of(state: &ApiState, headers: &HeaderMap, extensions: &axum::http::Ext
 /// **The sentence is fixed per status and the detail goes to the log.** An
 /// explaining refusal would tell an attacker which check they failed, and
 /// `SessionError`'s Display is for an operator reading a log.
+#[derive(Debug)]
 pub struct Refusal(SessionError);
 
 impl From<SessionError> for Refusal {

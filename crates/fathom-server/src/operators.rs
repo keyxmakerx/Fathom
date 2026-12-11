@@ -946,6 +946,11 @@ impl OperatorStore {
         &self.deployment
     }
 
+    /// The key ring, for an operator act another module writes (`engines.rs`).
+    pub(crate) fn ring(&self) -> &KeyRing {
+        &self.ring
+    }
+
     pub fn pool(&self) -> &Pool {
         &self.pool
     }
@@ -4462,7 +4467,10 @@ impl OperatorStore {
     /// verb above starts here, takes a `&VerifiedSession` (which only
     /// `sessions::verify_pending` can make), and refuses anything that is not an
     /// operator session.
-    fn acting_operator(&self, session: &VerifiedSession) -> Result<String, OperatorError> {
+    pub(crate) fn acting_operator(
+        &self,
+        session: &VerifiedSession,
+    ) -> Result<String, OperatorError> {
         if session.kind() != PrincipalKind::Operator {
             return Err(OperatorError::NotAnOperator);
         }
@@ -4477,7 +4485,7 @@ impl OperatorStore {
     /// that check and this statement (a session verified a microsecond before the
     /// disabling commits must not go on to act). Same transaction as the act, so
     /// what it reads is what the act writes against (`0014` finding 3).
-    async fn check_operator_live(
+    pub(crate) async fn check_operator_live(
         &self,
         tx: &Transaction<'_>,
         operator: &str,
@@ -7486,31 +7494,16 @@ impl OperatorStore {
             &crate::firmware_settings::OrgOwn::default(),
         );
         let organisations = crate::firmware_settings::operator_list(&tx, &self.ring).await?;
-        let recent =
-            chains::recent_site_entries(&tx, &self.ring, None, FIRMWARE_HISTORY_SCAN).await?;
+        let history = chains::site_history(
+            &tx,
+            &self.ring,
+            &FIRMWARE_HISTORY_TYPES,
+            FIRMWARE_HISTORY_SCAN,
+        )
+        .await?;
         leave_custody(&tx).await?;
         tx.commit().await?;
 
-        let mut history = Vec::new();
-        for entry in recent {
-            if !FIRMWARE_HISTORY_TYPES.contains(&entry.entry_type.as_str()) {
-                continue;
-            }
-            let mut m = match entry.metadata.as_deref().map(Json::parse_canonical) {
-                Some(Ok(Json::Obj(m))) => m,
-                _ => {
-                    let mut m = BTreeMap::new();
-                    m.insert("verifies".to_string(), Json::Bool(false));
-                    m
-                }
-            };
-            m.remove("entry_type");
-            m.remove("session");
-            m.insert("seq".to_string(), Json::Int(entry.seq));
-            m.insert("type".to_string(), Json::Str(entry.entry_type));
-            m.insert("at_unix".to_string(), Json::Int(entry.at_unix));
-            history.push(Json::Obj(m));
-        }
         let mut m = BTreeMap::new();
         m.insert("on".to_string(), Json::Bool(true));
         m.insert("file".to_string(), file.to_json());

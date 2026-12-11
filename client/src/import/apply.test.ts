@@ -25,12 +25,13 @@ import { SURFACE_HEADER_PX, U_PX, rackHeightPx } from '../components/drawing/geo
 import { devicesByName } from './existing';
 import { buildPlan, choiceKey } from './plan';
 import { ACTOR, CATALOGUE, COST_CENTRE, NOW, addDevice, docWithRack, fixture, freshDefs, fullMapping, gated, miniXml, readImport } from './testkit';
+import { treeDictionaries } from '../engine/treeDictionaries';
 
 const WASM_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/engine/fathom_wasm.wasm');
 let engine: Engine;
 beforeAll(async () => {
   if (!existsSync(WASM_PATH)) throw new Error(`${WASM_PATH} is missing; run bash scripts/build-wasm.sh first.`);
-  engine = await Engine.init(fileLoader(WASM_PATH));
+  engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
 const live = (d: Document) => d.nodes.filter((n) => n.absentSince === undefined).map((n) => n.id).sort();

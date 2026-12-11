@@ -512,6 +512,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // Engines as signed data packs and the operator's trusted author keys (ADR-0044 Phase 5,
+    // card research-engines-pastes). Numbered from the range 0170 to 0179 this work was given.
+    Migration {
+        version: 170,
+        name: "0170_engines.sql",
+        sql: include_str!("../migrations/0170_engines.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

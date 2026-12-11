@@ -14,6 +14,7 @@ import { addRoute } from '../document/routes';
 import { Engine } from './engine';
 import { Mirror } from './mirror';
 import { fileLoader } from './wasm';
+import { treeDictionaries } from './treeDictionaries';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../public/engine/fathom_wasm.wasm');
@@ -21,7 +22,7 @@ if (!existsSync(WASM_PATH)) throw new Error(`${WASM_PATH} does not exist. Run \`
 
 let engine: Engine;
 beforeAll(async () => {
-  engine = await Engine.init(fileLoader(WASM_PATH));
+  engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
 function addDevice(doc: Document, ports: string[]): { doc: Document; deviceId: string; portIds: string[] } {
