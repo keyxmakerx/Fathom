@@ -101,7 +101,9 @@ impl Walk<'_> {
         if self.vs_translation(vs) != VirtualServerSourceTranslation::SnatPool {
             return None;
         }
-        let p = children(self.g, vs, EdgeKind::SnatFrom).into_iter().next()?;
+        let p = children(self.g, vs, EdgeKind::SnatFrom)
+            .into_iter()
+            .next()?;
         let n = self.g.node(p)?;
         if nat_pool::nat_type(n).ok() != Some(&NatPoolNatType::Source) {
             return None;
@@ -126,7 +128,9 @@ impl Walk<'_> {
     fn takes(&self, vs: NodeId, flow: Option<Flow>) -> Option<bool> {
         let (port, proto) = (self.vs_port(vs), self.vs_protocol(vs));
         match flow {
-            Some(f) => Some(port.is_none_or(|p| p == f.port) && proto.is_none_or(|p| p == f.protocol)),
+            Some(f) => {
+                Some(port.is_none_or(|p| p == f.port) && proto.is_none_or(|p| p == f.protocol))
+            }
             None => port.is_none().then_some(true),
         }
     }
@@ -257,8 +261,9 @@ impl Walk<'_> {
         });
         hop.detail.push(NOT_RECORDED.to_owned());
         hop.nodes.push(pool.to_string());
-        hop.why = "A load balancer hands each flow for a virtual address to one member of its pool."
-            .to_owned();
+        hop.why =
+            "A load balancer hands each flow for a virtual address to one member of its pool."
+                .to_owned();
         let table = self
             .flow_table(dev, ingress)
             .ok()
@@ -289,7 +294,10 @@ impl Walk<'_> {
 
     /// One walk per member of the pool the walk stopped at, each with its reply.
     pub(super) fn member_walks(&self, stop: &PoolStop) -> Vec<MemberWalk> {
-        let Some(pool) = children(self.g, stop.vs, EdgeKind::UsesPool).into_iter().next() else {
+        let Some(pool) = children(self.g, stop.vs, EdgeKind::UsesPool)
+            .into_iter()
+            .next()
+        else {
             return Vec::new();
         };
         let lb = stop.dev;
@@ -298,10 +306,16 @@ impl Walk<'_> {
         let translation = self.vs_translation(stop.vs);
         let mut out = Vec::new();
         for m in self.members(pool) {
-            let port = m.port.or(self.flow.map(|f| f.port)).or(self.vs_port(stop.vs));
+            let port = m
+                .port
+                .or(self.flow.map(|f| f.port))
+                .or(self.vs_port(stop.vs));
             let flow = match (self.flow, port, self.vs_protocol(stop.vs)) {
                 (Some(f), Some(p), _) => Some(Flow { port: p, ..f }),
-                (None, Some(p), Some(proto)) => Some(Flow { protocol: proto, port: p }),
+                (None, Some(p), Some(proto)) => Some(Flow {
+                    protocol: proto,
+                    port: p,
+                }),
                 (f, _, _) => f,
             };
             let holder = match self.holders_of(m.addr).as_slice() {
@@ -362,18 +376,27 @@ impl Walk<'_> {
             };
             let back = match (reply_to, holder) {
                 (Err(e), _) => stopped_trace(&e),
-                (Ok(_), None) if to.stopped.is_empty() => {
-                    stopped_trace(&format!("could not establish which one device holds {}, so the reply is not traced", m.addr))
+                (Ok(_), None) if to.stopped.is_empty() => stopped_trace(&format!(
+                    "could not establish which one device holds {}, so the reply is not traced",
+                    m.addr
+                )),
+                (Ok(_), None) => {
+                    stopped_trace("the walk to the member stopped, so the reply is not traced")
                 }
-                (Ok(_), None) => stopped_trace("the walk to the member stopped, so the reply is not traced"),
                 (Ok(a), Some(h)) => {
                     let (from, text) = (h.to_string(), a.to_string());
                     // A reply's destination port is the client's own, which the design does not hold.
                     let mut w = walk_for(self.g, None, None, &from, &text, None);
                     w.depth = self.depth + 1;
                     let mut t = w.go(&from, &text);
-                    let through = t.hops.iter().any(|h| h.kind != "start" && h.nodes.first() == Some(&lb_id));
-                    if translation == VirtualServerSourceTranslation::None && t.stopped.is_empty() && !through {
+                    let through = t
+                        .hops
+                        .iter()
+                        .any(|h| h.kind != "start" && h.nodes.first() == Some(&lb_id));
+                    if translation == VirtualServerSourceTranslation::None
+                        && t.stopped.is_empty()
+                        && !through
+                    {
                         let why = format!(
                             "the reply from {} to {a} does not pass through {lb_name} in the design. Without source translation it must, or the client drops it",
                             display_name(self.g, h)

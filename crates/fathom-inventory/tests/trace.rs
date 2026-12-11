@@ -2660,9 +2660,7 @@ struct Lb {
     sw: Vec<NodeId>,
 }
 
-fn vip_estate(
-    translation: fathom_ir::generated::ir_types::VirtualServerSourceTranslation,
-) -> Lb {
+fn vip_estate(translation: fathom_ir::generated::ir_types::VirtualServerSourceTranslation) -> Lb {
     let mut b = B::new();
     let sw = b.vlan10_switch("sw-srv", 4);
     let (web1, p1) = b.host("web-1", "10.50.0.21");
@@ -2684,8 +2682,16 @@ fn vip_estate(
     let (client, cp) = b.host("client", "172.16.0.50");
     b.cable(cp, ext);
     let vs = b.node(NodeKind::VirtualServer);
-    b.set(vs, "VirtualServer.name", scalar::Identifier("web-443".into()));
-    b.set(vs, "VirtualServer.destination", scalar::IpAddr(ip("172.16.0.10")));
+    b.set(
+        vs,
+        "VirtualServer.name",
+        scalar::Identifier("web-443".into()),
+    );
+    b.set(
+        vs,
+        "VirtualServer.destination",
+        scalar::IpAddr(ip("172.16.0.10")),
+    );
     b.set(vs, "VirtualServer.port", scalar::L4Port(443));
     b.set(vs, "VirtualServer.protocol", scalar::IpProtocol(6));
     b.set(vs, "VirtualServer.source_translation", translation);
@@ -2743,11 +2749,17 @@ fn a_flow_to_a_virtual_address_walks_each_member_of_its_pool() {
         .detail
         .contains(&"virtual address 172.16.0.10 port 443 (TCP)".to_owned()));
     assert!(pool_hop.detail.contains(&"pool web (2 members)".to_owned()));
-    assert!(pool_hop.detail.contains(&fathom_inventory::NOT_RECORDED.to_owned()));
+    assert!(pool_hop
+        .detail
+        .contains(&fathom_inventory::NOT_RECORDED.to_owned()));
     assert_eq!(t.members.len(), 2);
     for (m, want) in t.members.iter().zip(["10.50.0.21", "10.50.0.22"]) {
         assert!(m.to.stopped.is_empty(), "{}: {}", m.label, m.to.stopped);
-        assert!(m.label.starts_with(&format!("{want}:443 · web-")), "{}", m.label);
+        assert!(
+            m.label.starts_with(&format!("{want}:443 · web-")),
+            "{}",
+            m.label
+        );
         let end = m.to.hops.last().unwrap();
         assert_eq!(end.detail.last().unwrap(), &format!("holds {want}"));
         assert_eq!(m.to.hops[0].title, "f5-dmz");
@@ -2762,7 +2774,10 @@ fn with_automap_the_server_replies_to_the_load_balancers_own_address() {
     assert_eq!(m.to.hops[0].detail, vec!["from 10.50.0.5".to_owned()]);
     assert!(m.back.stopped.is_empty(), "{}", m.back.stopped);
     assert_eq!(m.back.hops.last().unwrap().title, "f5-dmz");
-    assert_eq!(m.back.hops.last().unwrap().detail.last().unwrap(), "holds 10.50.0.5");
+    assert_eq!(
+        m.back.hops.last().unwrap().detail.last().unwrap(),
+        "holds 10.50.0.5"
+    );
     assert!(m.back_note.contains("automap"), "{}", m.back_note);
 }
 
@@ -2823,7 +2838,11 @@ fn a_disabled_virtual_server_says_so_and_does_not_branch() {
     let mut lb = vip_estate(St::Automap);
     lb.b.set(lb.vs, "VirtualServer.enabled", false);
     let t = lb.trace();
-    assert!(t.stopped.contains("disabled in the design"), "{}", t.stopped);
+    assert!(
+        t.stopped.contains("disabled in the design"),
+        "{}",
+        t.stopped
+    );
     assert!(t.members.is_empty());
 }
 
@@ -2833,9 +2852,17 @@ fn a_member_no_route_reaches_stops_and_the_others_still_arrive() {
     lb.member("10.99.0.9");
     let t = lb.trace();
     assert_eq!(t.members.len(), 3);
-    let lost = t.members.iter().find(|m| m.label.starts_with("10.99.0.9")).unwrap();
+    let lost = t
+        .members
+        .iter()
+        .find(|m| m.label.starts_with("10.99.0.9"))
+        .unwrap();
     assert!(lost.to.stopped.contains("10.99.0.9"), "{}", lost.to.stopped);
-    for m in t.members.iter().filter(|m| !m.label.starts_with("10.99.0.9")) {
+    for m in t
+        .members
+        .iter()
+        .filter(|m| !m.label.starts_with("10.99.0.9"))
+    {
         assert!(m.to.stopped.is_empty(), "{}: {}", m.label, m.to.stopped);
     }
 }
@@ -2852,7 +2879,12 @@ fn a_flow_to_another_port_of_a_virtual_address_is_not_handed_to_the_pool() {
             port: 80,
         }),
     );
-    assert!(t.stopped.contains("none of its virtual servers there takes"), "{}", t.stopped);
+    assert!(
+        t.stopped
+            .contains("none of its virtual servers there takes"),
+        "{}",
+        t.stopped
+    );
     assert!(t.members.is_empty());
 }
 
@@ -2860,8 +2892,16 @@ fn a_flow_to_another_port_of_a_virtual_address_is_not_handed_to_the_pool() {
 fn a_virtual_server_with_no_pool_says_where_it_stops() {
     let mut lb = vip_estate(St::Automap);
     let bare = lb.b.node(NodeKind::VirtualServer);
-    lb.b.set(bare, "VirtualServer.name", scalar::Identifier("bare".into()));
-    lb.b.set(bare, "VirtualServer.destination", scalar::IpAddr(ip("172.16.0.11")));
+    lb.b.set(
+        bare,
+        "VirtualServer.name",
+        scalar::Identifier("bare".into()),
+    );
+    lb.b.set(
+        bare,
+        "VirtualServer.destination",
+        scalar::IpAddr(ip("172.16.0.11")),
+    );
     lb.b.edge(EdgeKind::HasVirtualServer, lb.f5, bare);
     let t = trace(&lb.b.g, &lb.client.to_string(), "172.16.0.11", None);
     assert!(t.stopped.contains("names no pool"), "{}", t.stopped);

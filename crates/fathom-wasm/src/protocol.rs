@@ -2025,7 +2025,11 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
 }
 
 /// Each hop's `FACE_TR_HOP` and its `FACE_TR_POL` rows; the number of records written.
-fn trace_hop_records(blob: &mut Blob, records: &mut Vec<u8>, hops: &[fathom_inventory::Hop]) -> usize {
+fn trace_hop_records(
+    blob: &mut Blob,
+    records: &mut Vec<u8>,
+    hops: &[fathom_inventory::Hop],
+) -> usize {
     let mut count = 0usize;
     for (i, h) in hops.iter().enumerate() {
         let n = (i + 1).to_string();

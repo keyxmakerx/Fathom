@@ -297,10 +297,23 @@ fn member_walks_follow_the_trace_on_the_wire() {
             FACE_TR_HOP
         ]
     );
-    assert_eq!(rows[3].strings[..6], ["1", "10.50.0.21:443 · web-1", "to", "", "", "2"]);
+    assert_eq!(
+        rows[3].strings[..6],
+        ["1", "10.50.0.21:443 · web-1", "to", "", "", "2"]
+    );
     assert_eq!(
         rows[6].strings[..6],
-        ["1", "10.50.0.21:443 · web-1", "back", "no way back", "the server replies to f5-dmz", "1"]
+        [
+            "1",
+            "10.50.0.21:443 · web-1",
+            "back",
+            "no way back",
+            "the server replies to f5-dmz",
+            "1"
+        ]
     );
-    assert_eq!(rows[4].strings[0], "1", "a member walk numbers its own hops from 1");
+    assert_eq!(
+        rows[4].strings[0], "1",
+        "a member walk numbers its own hops from 1"
+    );
 }
