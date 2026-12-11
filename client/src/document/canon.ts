@@ -55,6 +55,18 @@ const encoder = new TextEncoder();
  * UTF-16 code units, which disagrees with byte order for characters outside
  * the BMP, so keys are compared as encoded bytes rather than trusted to it. */
 function utf8Compare(a: string, b: string): number {
+  // Below the surrogates, UTF-16 order is byte order: compare code units, and encode only where they cannot answer.
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    const x = a.charCodeAt(i);
+    const y = b.charCodeAt(i);
+    if (x !== y) return x < 0xd800 && y < 0xd800 ? x - y : utf8CompareBytes(a, b);
+    if (x >= 0xd800) return utf8CompareBytes(a, b);
+  }
+  return a.length - b.length;
+}
+
+function utf8CompareBytes(a: string, b: string): number {
   const ab = encoder.encode(a);
   const bb = encoder.encode(b);
   const len = Math.min(ab.length, bb.length);
@@ -66,7 +78,14 @@ function utf8Compare(a: string, b: string): number {
   return ab.length - bb.length;
 }
 
+/** A string with nothing to escape is written as it stands. */
+const NEEDS_ESCAPE = /["\\\u0000-\u001f]/;
+
 function emitString(s: string, out: string[]): void {
+  if (!NEEDS_ESCAPE.test(s)) {
+    out.push('"', s, '"');
+    return;
+  }
   out.push('"');
   for (const c of s) {
     switch (c) {
@@ -343,18 +362,32 @@ class Parser {
       if (b < 0x20) {
         throw this.err('raw-control');
       }
-      const width = utf8Width(b);
-      if (width === undefined || this.at + width > this.bytes.length) {
+      // A run of plain characters, decoded at once: one decode per character made opening a big design slow (#72).
+      const runAt = this.at;
+      for (let c = b; c !== undefined && c !== 0x22 && c !== 0x5c && c >= 0x20; c = this.bytes[this.at]) {
+        const width = utf8Width(c);
+        if (width === undefined || this.at + width > this.bytes.length) break;
+        this.at += width;
+      }
+      if (this.at === runAt) {
         throw this.err('utf8');
       }
-      const slice = this.bytes.subarray(this.at, this.at + width);
-      const decoded = decodeUtf8Strict(slice);
+      const decoded = decodeUtf8Strict(this.bytes.subarray(runAt, this.at));
       if (decoded === undefined) {
-        throw this.err('utf8');
+        this.refuseRun(runAt, this.at);
       }
-      parts.push(decoded);
+      parts.push(decoded!);
+    }
+  }
+
+  /** A run that did not decode: walks it a character at a time and refuses at the first that does not. */
+  refuseRun(from: number, to: number): never {
+    for (this.at = from; this.at < to; ) {
+      const width = utf8Width(this.bytes[this.at]!)!;
+      if (decodeUtf8Strict(this.bytes.subarray(this.at, this.at + width)) === undefined) break;
       this.at += width;
     }
+    throw this.err('utf8');
   }
 
   fourHex(escapeAt: number): number {
