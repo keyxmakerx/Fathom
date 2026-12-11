@@ -120,6 +120,7 @@ import { deviceMenuActions } from '../drawing/deviceMenuActions';
 import { duplicateDeviceChange, removeDeviceChange, takeOutChange } from '../drawing/editorChanges';
 import { ChecksSurface } from '../checks/ChecksPanel';
 import { totalCount } from '../checks/checksModel';
+import { useAddressLinkFindings } from '../checks/addressLinks';
 import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
 import { useChecksController } from '../checks/useChecksController';
@@ -334,7 +335,8 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const { mirrorNow } = useMirrorFor(designEngine, doc);
   const linkFindings = useSiteLinkFindings(doc, organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, organisationId, session.designId);
-  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
+  const addressFindings = useAddressLinkFindings(doc, canDraw ? applyDocChange : undefined, accountId ?? undefined);
+  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings, ...addressFindings], [linkFindings, planChecks.findings, addressFindings]);
   const planAside = useMemo(
     () =>
       planChecks.ignored > 0
