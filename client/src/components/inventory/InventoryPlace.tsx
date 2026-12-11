@@ -69,7 +69,9 @@ import { buildPlaceIndex, hasWhere, inWhere, NO_WHERE, whereOptions } from './pl
 import { FilterLine } from './FilterLine';
 import { ListHead } from './ListHead';
 import { SideList } from './SideList';
-import { PINNED_VIEWS, addMine, loadMine, removeMine, saveMine, updateMine, type SavedView } from './views';
+import { PINNED_VIEWS, addMine, loadMine, removeMine, renameMine, saveMine, updateMine, type SavedView } from './views';
+import { useSharedViews } from './useSharedViews';
+import type { ViewActions } from './ViewRow';
 import { NetworksPanel } from './NetworksPanel';
 import { AddPrefixForm, AddVlanForm, PrefixPage, VlanPage } from './IpamPages';
 import { PasteDialog, type CustomPaste } from './PasteDialog';
@@ -272,6 +274,11 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const [mine, setMine] = useState<SavedView[]>(loadMine);
 
   const corrections = useCorrections(organisationId, session.designId);
+  const shared = useSharedViews(organisationId);
+  // A refused share, rename or remove is said where the list's other notices are.
+  useEffect(() => {
+    if (shared.error) setNotice(shared.error);
+  }, [shared.error]);
   const firmware = useContext(FirmwareContext);
 
   const view = useMemo<ClosetView>(() => (doc ? viewOfAll(doc, catalogue) : EMPTY_VIEW), [doc, catalogue]);
@@ -512,7 +519,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     };
   }, [kind, baseRows, q]); // eslint-disable-line react-hooks/exhaustive-deps -- `go` is a fresh closure each render.
 
-  const allViews = useMemo(() => [...PINNED_VIEWS, ...mine], [mine]);
+  const allViews = useMemo(() => [...PINNED_VIEWS, ...mine, ...shared.views], [mine, shared.views]);
   const currentView = ls.view ? allViews.find((v) => v.id === ls.view && v.kind === kind) : undefined;
   /** The place being left, as the next entry's Back label: the open item's name, else the saved view, else the kind. */
   const hereLabel = openKey ? placeLabel({ openTitle: openRow?.title, kindLabel }) : placeLabel({ viewName: currentView?.name, kindLabel });
@@ -538,14 +545,23 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     setNotice(null);
     setAdding(null);
   };
-  const onSaveAs = (name: string) => {
+  const onSaveAs = (name: string, everyone: boolean) => {
+    const clean = name.trim() || 'My view';
+    if (everyone) {
+      void shared.share({ kind, name: clean, q, sorts }).then((made) => {
+        if (!made) return;
+        go({ view: made.id });
+        setNotice(`Shared “${made.name}” with everyone in the organisation, under ${kindLabelOf(kind)}.`);
+      });
+      return;
+    }
     const id = `m${Date.now().toString(36)}`;
     const next = addMine(mine, kind, name, q, sorts, id);
     setMine(next);
     saveMine(next);
-    const made = next.find((v) => v.id === id) ?? next.find((v) => v.name === (name.trim() || 'My view'));
+    const made = next.find((v) => v.id === id) ?? next.find((v) => v.name === clean);
     go({ view: made?.id ?? id });
-    setNotice(`Saved “${name.trim() || 'My view'}” under ${kindLabelOf(kind)}.`);
+    setNotice(`Saved “${clean}” under ${kindLabelOf(kind)}.`);
   };
   const onUpdateView = () => {
     if (!currentView) return;
@@ -553,11 +569,43 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     setMine(next);
     saveMine(next);
   };
-  const onRemoveView = (v: SavedView) => {
-    const next = removeMine(mine, v.id);
-    setMine(next);
-    saveMine(next);
-    if (ls.view === v.id) go({ view: '' });
+  const savedViewActions: ViewActions = {
+    remove: (v) => {
+      if (v.who === 'Shared') {
+        void shared.remove(v).then((ok) => {
+          if (ok && ls.view === v.id) go({ view: '' });
+        });
+        return;
+      }
+      const next = removeMine(mine, v.id);
+      setMine(next);
+      saveMine(next);
+      if (ls.view === v.id) go({ view: '' });
+    },
+    rename: (v, name) => {
+      if (v.who === 'Shared') {
+        void shared.rename(v, name).then((made) => {
+          if (made && ls.view === v.id) go({ view: made.id });
+        });
+        return;
+      }
+      const next = renameMine(mine, v.id, name);
+      setMine(next);
+      saveMine(next);
+    },
+    // Sharing a view of mine moves it: it is the organisation's now, and not listed twice.
+    share: canDraw
+      ? (v) => {
+          void shared.share({ kind: v.kind, name: v.name, q: v.q, sorts: v.sorts }).then((made) => {
+            if (!made) return;
+            const next = removeMine(mine, v.id);
+            setMine(next);
+            saveMine(next);
+            if (ls.view === v.id) go({ view: made.id });
+            setNotice(`Shared “${made.name}” with everyone in the organisation.`);
+          });
+        }
+      : undefined,
   };
 
   useEffect(() => {
@@ -1055,7 +1103,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
             onList={!openKey && !adding}
             onKind={switchKind}
             onView={onView}
-            onRemoveView={onRemoveView}
+            viewActions={savedViewActions}
             waiting={canDraw ? { count: waitingCount, onOpen: openWaiting } : undefined}
           />
           )}
@@ -1179,6 +1227,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                 hasQuery={q.trim() !== ''}
                 onUpdate={onUpdateView}
                 onSaveAs={onSaveAs}
+                canShare={canDraw && organisationId !== ''}
               />
               <ListToolbar
                 kindLabel={kindLabel}

@@ -10102,6 +10102,162 @@ async fn a_template_with_a_bad_port_is_refused_and_nothing_is_stored() {
     assert!(list_of(&body).is_empty());
 }
 
+fn shared_view_body(name: &str, line: &str) -> Vec<u8> {
+    let sort = canon_obj(vec![("dir", jstr("desc")), ("key", jstr("due"))]);
+    canon(vec![
+        ("kind", jstr("parts")),
+        ("name", jstr(name)),
+        ("q", jstr(line)),
+        ("sorts", fathom_canon::Json::Arr(vec![sort])),
+    ])
+}
+
+fn canon_obj(fields: Vec<(&str, fathom_canon::Json)>) -> fathom_canon::Json {
+    fathom_canon::Json::Obj(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
+}
+
+fn flag_of(m: &Obj, key: &str) -> bool {
+    match &m[key] {
+        fathom_canon::Json::Bool(b) => *b,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_shared_view_reaches_the_organisation_only_and_only_its_maker_or_a_steward_changes_it() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let maker = a_member_with(&pool, &ring, &estate, "maker", Some(Capability::Draw)).await;
+    let other = a_member_with(&pool, &ring, &estate, "other", Some(Capability::Draw)).await;
+    let viewer = a_member_with(&pool, &ring, &estate, "viewer", Some(Capability::Read)).await;
+    let outsider = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let base = format!("/organisations/{}/shared-views", estate.organisation);
+
+    let (status, body) = call(
+        addr,
+        &maker,
+        "POST",
+        &base,
+        &shared_view_body("Overdue repairs", "state:in_repair rack:LON1-SECRETRACK"),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let made = parsed(&body);
+    let id = text_of(&made, "id");
+    assert_eq!(text_of(&made, "createdBy"), maker.account.to_string());
+    assert_eq!(text_of(&made, "kind"), "parts");
+
+    // A second person in the organisation sees it, a reader included, and again on a fresh
+    // read (a reload); another organisation does not.
+    for _ in 0..2 {
+        let (status, body) = call(addr, &viewer, "GET", &base, b"").await;
+        assert_eq!(status, "200");
+        let all = list_of(&body);
+        assert_eq!(all.len(), 1);
+        assert_eq!(text_of(&all[0], "name"), "Overdue repairs");
+        assert_eq!(text_of(&all[0], "q"), "state:in_repair rack:LON1-SECRETRACK");
+        assert!(!flag_of(&all[0], "mayChange"));
+    }
+    let (_, body) = call(addr, &maker, "GET", &base, b"").await;
+    assert!(flag_of(&list_of(&body)[0], "mayChange"));
+    let (_, body) = call(addr, &estate.steward, "GET", &base, b"").await;
+    assert!(flag_of(&list_of(&body)[0], "mayChange"));
+    let theirs = format!("/organisations/{}/shared-views", outsider.organisation);
+    let (_, body) = call(addr, &outsider.steward, "GET", &theirs, b"").await;
+    assert!(list_of(&body).is_empty());
+
+    // A reader cannot share one.
+    let (status, _) = call(addr, &viewer, "POST", &base, &shared_view_body("V", "")).await;
+    assert_eq!(status, "403");
+
+    // Nothing of the name or the line is in the clear.
+    let client = support::superuser_client_on_test_database().await;
+    let row = client
+        .query_one("SELECT v::text FROM shared_views v WHERE id = $1", &[&id])
+        .await
+        .unwrap();
+    let raw: String = row.get(0);
+    assert!(
+        !raw.contains("Overdue") && !raw.contains("SECRETRACK") && !raw.contains("in_repair"),
+        "{raw}"
+    );
+    drop(client);
+
+    // Another drawer may neither rename nor remove it, and is refused as for an invented id.
+    let real = format!("{base}/{id}");
+    let ghost = format!("{base}/{}", fathom_server::ids::new_ulid());
+    let refused_real = call(addr, &other, "DELETE", &real, b"").await;
+    let refused_ghost = call(addr, &other, "DELETE", &ghost, b"").await;
+    assert_eq!(refused_real.0, "403");
+    assert_eq!(refused_real, refused_ghost);
+    let rename_body = canon(vec![("name", jstr("Repairs late"))]);
+    let (status, _) = call(addr, &other, "POST", &format!("{real}/rename"), &rename_body).await;
+    assert_eq!(status, "403");
+
+    // A Steward renames it: a new id, the same maker, the same line.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{real}/rename"),
+        &rename_body,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let renamed = parsed(&body);
+    let newer = text_of(&renamed, "id");
+    assert_ne!(newer, id);
+    assert_eq!(text_of(&renamed, "createdBy"), maker.account.to_string());
+    let (_, body) = call(addr, &maker, "GET", &base, b"").await;
+    let all = list_of(&body);
+    assert_eq!(all.len(), 1);
+    assert_eq!(text_of(&all[0], "name"), "Repairs late");
+    assert_eq!(text_of(&all[0], "q"), "state:in_repair rack:LON1-SECRETRACK");
+    assert!(flag_of(&all[0], "mayChange"));
+
+    // Its maker removes it; a missing one is 404 to a Steward.
+    let (status, _) = call(addr, &maker, "DELETE", &format!("{base}/{newer}"), b"").await;
+    assert_eq!(status, "204");
+    let (status, _) = call(addr, &estate.steward, "DELETE", &ghost, b"").await;
+    assert_eq!(status, "404");
+    let (_, body) = call(addr, &viewer, "GET", &base, b"").await;
+    assert!(list_of(&body).is_empty());
+}
+
+#[tokio::test]
+async fn a_shared_view_with_a_bad_line_or_kind_is_refused_and_nothing_is_stored() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let base = format!("/organisations/{}/shared-views", estate.organisation);
+    for (name, line) in [("", "x"), ("V", "a\u{202E}b")] {
+        let (status, _) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &base,
+            &shared_view_body(name, line),
+        )
+        .await;
+        assert_eq!(status, "400");
+    }
+    let bad_kind = canon(vec![("kind", jstr("Parts!")), ("name", jstr("V"))]);
+    let (status, _) = call(addr, &estate.steward, "POST", &base, &bad_kind).await;
+    assert_eq!(status, "400");
+    let (_, body) = call(addr, &estate.steward, "GET", &base, b"").await;
+    assert!(list_of(&body).is_empty());
+}
+
 fn cable_view_body(hidden: &[&str]) -> Vec<u8> {
     let view = fathom_canon::Json::parse_canonical(
         format!(

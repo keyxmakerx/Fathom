@@ -512,6 +512,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // Inventory views shared with the organisation (INV-1), shaped like 0076's templates.
+    // Numbered 0105: 0083 to 0104 are left for the threads working beside this one.
+    Migration {
+        version: 105,
+        name: "0105_shared_views.sql",
+        sql: include_str!("../migrations/0105_shared_views.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

@@ -78,16 +78,22 @@ pub(crate) fn is_unsafe_char(c: char) -> bool {
             | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{10FFFF}')
 }
 
-fn clean_text(raw: &str, max: usize, what: &'static str) -> Result<String, DesignError> {
+/// The one tidy for a short line a person typed into an organisation-wide list (field names,
+/// faceplate templates, shared views): control and invisible characters refused, runs of white
+/// space made one space, 1 to `max` characters. `None` when it fails.
+pub fn tidy_text(raw: &str, max: usize) -> Option<String> {
     if raw.chars().any(is_unsafe_char) {
-        return Err(bad(what));
+        return None;
     }
     let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let t = t.as_str();
     if t.is_empty() || t.chars().count() > max || t.chars().any(is_unsafe_char) {
-        return Err(bad(what));
+        return None;
     }
-    Ok(t.to_string())
+    Some(t)
+}
+
+fn clean_text(raw: &str, max: usize, what: &'static str) -> Result<String, DesignError> {
+    tidy_text(raw, max).ok_or_else(|| bad(what))
 }
 
 pub fn clean_name(raw: &str) -> Result<String, DesignError> {
@@ -256,6 +262,29 @@ pub async fn list(
         out.push(opener.open(tx, row).await?);
     }
     Ok(out)
+}
+
+/// May the caller change or remove an entry in an organisation-wide shared list (faceplate
+/// templates, shared views)? Its maker while they still hold `draw`, or a Steward. `maker` is
+/// the row's `created_by`, `None` when no such row: refused the same way as someone else's
+/// row, so a non-Steward cannot tell which ids are real. `Ok(true)` when it may and the row
+/// exists, `Ok(false)` when a Steward asked about a row that does not exist.
+pub(crate) async fn may_change_shared(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    maker: Option<&str>,
+) -> Result<bool, DesignError> {
+    let steward = grants::is_steward(tx, auth)
+        .await
+        .map_err(DesignError::Authority)?;
+    let is_maker = maker.is_some_and(|m| m == auth.ctx.actor().to_string());
+    if !steward && !is_maker {
+        return Err(DesignError::Authority(AuthorityError::NotAuthorised));
+    }
+    if !steward {
+        require_draw(tx, auth).await?;
+    }
+    Ok(maker.is_some())
 }
 
 /// The caller must hold `draw` (or steward) on the organisation or at least one

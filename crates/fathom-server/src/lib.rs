@@ -83,6 +83,7 @@ pub mod device_reading;
 pub mod engine;
 pub mod estate;
 pub mod faceplate_templates;
+pub mod shared_views;
 pub mod field_defs;
 pub mod firmware;
 pub mod firmware_by_hand;

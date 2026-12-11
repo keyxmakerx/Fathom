@@ -12,15 +12,20 @@ export interface ListHeadProps {
   canUpdate: boolean;
   hasQuery: boolean;
   onUpdate: () => void;
-  onSaveAs: (name: string) => void;
+  /** `everyone`: shared with the organisation (INV-1); otherwise kept in this browser. */
+  onSaveAs: (name: string, everyone: boolean) => void;
+  /** Whether this person may share a view with everyone (they hold Draw). */
+  canShare?: boolean;
 }
 
 const fmt = (n: number): string => n.toLocaleString('en-GB');
 
 export function ListHead(props: ListHeadProps) {
-  const { title, shown, total, edited, canUpdate, hasQuery, onUpdate, onSaveAs } = props;
+  const { title, shown, total, edited, canUpdate, hasQuery, onUpdate, onSaveAs, canShare = false } = props;
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState('');
+  const [everyone, setEveryone] = useState(false);
+  const under = title.split(' › ')[0];
   return (
     <div className="inv-head">
       <div className="inv-head__row">
@@ -46,14 +51,28 @@ export function ListHead(props: ListHeadProps) {
           className="inv-head__save"
           onSubmit={(e) => {
             e.preventDefault();
-            onSaveAs(name);
+            onSaveAs(name, canShare && everyone);
             setName('');
+            setEveryone(false);
             setNaming(false);
           }}
         >
           <input aria-label="View name" placeholder="Name this view" value={name} onChange={(e) => setName(e.currentTarget.value)} autoFocus />
-          <button type="submit">Save to my views</button>
-          <span className="inv-head__hint">It appears under {title.split(' › ')[0]} with its count.</span>
+          {canShare ? (
+            <fieldset className="inv-head__who">
+              <legend className="inv-head__who-legend">Who sees it</legend>
+              <label>
+                <input type="radio" name="inv-view-who" checked={!everyone} onChange={() => setEveryone(false)} /> Just me
+              </label>
+              <label>
+                <input type="radio" name="inv-view-who" checked={everyone} onChange={() => setEveryone(true)} /> Everyone in the organisation
+              </label>
+            </fieldset>
+          ) : null}
+          <button type="submit">Save view</button>
+          <span className="inv-head__hint">
+            {everyone && canShare ? `Everyone in the organisation sees it under ${under}.` : `It appears under ${under} with its count, in this browser.`}
+          </span>
         </form>
       ) : null}
     </div>

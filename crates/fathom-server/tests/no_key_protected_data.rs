@@ -289,6 +289,16 @@ const TABLES: &[TableClaim] = &[
               sealed blob. In the clear: the template id, who made it and when, the key epoch.",
     },
     TableClaim {
+        name: "shared_views",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "Inventory views shared with the organisation (migration 0105, INV-1): the name, \
+              kind, filter line and sorts, one sealed blob. In the clear: the view id, who made \
+              it and when, the key epoch.",
+    },
+    TableClaim {
         name: "member_cable_views",
         protection: Protection::KeyProtected {
             columns: &["ciphertext"],
