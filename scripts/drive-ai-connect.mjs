@@ -391,7 +391,13 @@ async function runProof(browser, ctxA, seed) {
   check('D4. after Accept and apply the new device is in the open design', (await A.getByText('lab-core-real').count()) > 0);
   await shot('d4-ai-idea-applied');
   // A proposal on something already there is drawn on the canvas, in the plan colour, before anyone accepts it.
-  const reread = await rpc('tools/call', { name: 'read_design', arguments: { design: designId } });
+  // Accept and apply makes the change as the person's own edit, so it reaches the server with the client's next save.
+  // Read again until that save has landed: a reading taken before it names a version the save then moves past.
+  let reread = await rpc('tools/call', { name: 'read_design', arguments: { design: designId } });
+  for (let i = 0; i < 40 && !JSON.stringify(reread.body.result?.structuredContent?.nodes ?? []).includes('lab-core-real'); i += 1) {
+    await A.waitForTimeout(250);
+    reread = await rpc('tools/call', { name: 'read_design', arguments: { design: designId } });
+  }
   const core = (reread.body.result.structuredContent.nodes ?? []).find((n) => n.kind === 'Device' && JSON.stringify(n).includes('switch-1'));
   const rename = await rpc('tools/call', {
     name: 'propose_change',
