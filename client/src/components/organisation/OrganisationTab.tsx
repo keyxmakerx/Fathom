@@ -33,6 +33,7 @@ import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
 import { MailPage } from './MailPage';
 import { isOrganisationOnly, shownRail } from './stewardRail';
+import { ViewLinksPage } from './ViewLinksPage';
 import { NotFinishedMark } from '../ui/NotFinished';
 import { IpPlanPage } from './IpPlanPage';
 import { OrderTypesPage } from '../orders/OrderTypesPage';
@@ -47,6 +48,7 @@ type Page =
   | { kind: 'waiting' }
   // #50: every browser that opened the organisation, or one person's (`account`).
   | { kind: 'browsers'; account?: string }
+  | { kind: 'view-links' }
   | { kind: 'folders' }
   | { kind: 'passwords' }
   | { kind: 'ai' }
@@ -247,6 +249,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
       );
     }
     if (page.kind === 'mail') return <MailPage organisationId={org} />;
+    if (page.kind === 'view-links') return <ViewLinksPage organisationId={org} organisationName={organisation.displayName} />;
     if (page.kind === 'teams') return <TeamsPage organisation={org} where="steward" scopes={scopes.status === 'ready' ? scopes.value : []} grantable={folders} />;
     if (page.kind === 'passwords') {
       return <PasswordsPage organisation={org} organisationName={organisation.displayName} mode="admin" />;

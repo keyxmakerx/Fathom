@@ -891,8 +891,9 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
     // The Steward list's organisation-only pages (`stewardRail.ts`), each with the server check
     // this test proves refuses a Steward of one folder. A page marked there and not proved here,
     // or proved here and not marked there, fails: the rail hides exactly what the server refuses.
-    const ORGANISATION_ONLY: [&str; 6] = [
+    const ORGANISATION_ONLY: [&str; 7] = [
         "browsers",
+        "view-links",
         "firmware",
         "device-reading",
         "order-types",
@@ -969,6 +970,16 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
     // Signed-in browsers (#50): every organisation sessions route asks `grants::is_steward`,
     // which is `holds(None, Steward)` (`api::require_organisation_steward`), the same question
     // `device_reading::is_steward` answers just above; `tests/sessions.rs` drives the route.
+    // View links (#50): the switch and the whole organisation's list are refused the same way;
+    // `tests/design_api.rs` drives the routes.
+    assert!(matches!(
+        fathom_server::view_links::set_allowed(&tx, &auth, true).await,
+        Err(fathom_server::view_links::ViewLinkError::Refused(_))
+    ));
+    assert!(matches!(
+        fathom_server::view_links::list_for_organisation(&tx, &auth).await,
+        Err(fathom_server::view_links::ViewLinkError::Refused(_))
+    ));
 
     let fetch = termix::set_fetch(&tx, &auth, true).await;
     assert!(
