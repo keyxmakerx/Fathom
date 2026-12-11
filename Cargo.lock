@@ -474,6 +474,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fathom-http1"
+version = "0.1.0"
+
+[[package]]
 name = "fathom-id"
 version = "0.1.0"
 
@@ -561,6 +565,7 @@ dependencies = [
  "fathom-canon",
  "fathom-corpus",
  "fathom-graph",
+ "fathom-http1",
  "fathom-id",
  "fathom-ingest",
  "fathom-ir",
