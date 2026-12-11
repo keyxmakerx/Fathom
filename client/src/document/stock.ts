@@ -124,7 +124,7 @@ export interface StockItemView {
   lentTo: string | null;
   cameFrom: string | null;
   note: string | null;
-  /** Who is bringing it and their tracking number, while it is in transit (ADR-0095). Typed only. */
+  /** Who is bringing it and their tracking number, while it is in transit (ADR-0096). Typed only. */
   carrier: string | null;
   tracking: string | null;
   /** The plan step it is kept for, while reserved. */
@@ -141,7 +141,7 @@ export interface StockLevelView {
   have: number;
   /** How many of them are on order. */
   onOrder: number;
-  /** How many of them are shipped and on their way (ADR-0095). */
+  /** How many of them are shipped and on their way (ADR-0096). */
   inTransit: number;
 }
 
@@ -356,7 +356,7 @@ function words(raw: string | null | undefined, what: string, max = MAX_WORDS): s
   return v;
 }
 
-/** Words a person typed about a shipment (ADR-0095): as `words`, and refused when they hold a character the
+/** Words a person typed about a shipment (ADR-0096): as `words`, and refused when they hold a character the
  * server refuses (import/text.ts's list, the server's `is_unsafe_char`), since nothing pasted is cleaned here. */
 function shipWords(raw: string | null | undefined, what: string): string | undefined {
   const v = words(raw, what);
@@ -605,7 +605,7 @@ function moveTo(b: Build, item: StockItemView, state: StockState): void {
     putEdge(b, item.id, 'ForIssue', null);
   }
   if (state === 'spare' || state === 'retired' || state === 'reserved') putField(b, item.id, 'StockItem.due', undefined);
-  // ADR-0095: carrier and tracking are for the trip; the design's history keeps them once it is over.
+  // ADR-0096: carrier and tracking are for the trip; the design's history keeps them once it is over.
   if (state !== 'in_transit') {
     putField(b, item.id, 'StockItem.carrier', undefined);
     putField(b, item.id, 'StockItem.tracking', undefined);
@@ -688,7 +688,7 @@ function requireOrdered(item: StockItemView, what: string): void {
   if (!ORDERED.includes(item.state)) throw new StockRefusal(`Only something on order or in transit ${what}; this one is ${STATE_LABEL[item.state].toLowerCase()}.`);
 }
 
-/** ADR-0095: it has been shipped. Who is bringing it, their tracking number and when it is expected, all optional and
+/** ADR-0096: it has been shipped. Who is bringing it, their tracking number and when it is expected, all optional and
  * typed (nothing is looked up). One undo step. */
 export function shipStock(doc: Document, id: string, input: { carrier?: string; tracking?: string; due?: string } = {}, opts?: Actor): Document {
   return verb(doc, id, 'shipped', opts, (b, item) => {
@@ -698,7 +698,7 @@ export function shipStock(doc: Document, id: string, input: { carrier?: string; 
   });
 }
 
-/** ADR-0095: it arrived, into a store and bin: a spare. Carrier and tracking go with the trip. One undo step. */
+/** ADR-0096: it arrived, into a store and bin: a spare. Carrier and tracking go with the trip. One undo step. */
 export function receiveStock(doc: Document, id: string, input: { storeId?: string | null; bin?: string | null } = {}, opts?: Actor): Document {
   return verb(doc, id, 'arrived', opts, (b, item) => {
     requireOrdered(item, 'can arrive');
@@ -707,7 +707,7 @@ export function receiveStock(doc: Document, id: string, input: { storeId?: strin
   });
 }
 
-/** ADR-0095 decision 5: an ordered device arrives as a device to place: a sketch device pinned at `spot` on the canvas
+/** ADR-0096 decision 5: an ordered device arrives as a device to place: a sketch device pinned at `spot` on the canvas
  * with the item's model and serial. The item ends, or its count drops by one. One undo step. */
 export function arriveAsDevice(doc: Document, id: string, spot: { x: number; y: number }, opts?: Actor): { doc: Document; deviceId: string; chassisId: string } {
   const item = requireItem(doc, id);
@@ -961,7 +961,7 @@ const HEADER_WORDS: Record<string, keyof NewStock> = {
   shelf: 'bin',
   location: 'bin',
   due: 'due',
-  // ADR-0095: a shipment's carrier and tracking number, as typed.
+  // ADR-0096: a shipment's carrier and tracking number, as typed.
   carrier: 'carrier',
   courier: 'carrier',
   shipper: 'carrier',
@@ -1094,7 +1094,7 @@ export function readStockRows(raw: string, defaults: Pick<NewStock, 'storeId' | 
           const c = Number(v);
           if (Number.isInteger(c) && c >= 1) row.count = c;
         } else if (col === 'carrier' || col === 'tracking') {
-          // A file's hidden characters go here, not in a refusal of the whole list (ADR-0095).
+          // A file's hidden characters go here, not in a refusal of the whole list (ADR-0096).
           const clean = oneLine(v);
           if (clean !== '') row[col] = clean;
         } else (row as unknown as Record<string, string>)[col] = v;

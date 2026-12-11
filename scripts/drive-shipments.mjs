@@ -1,4 +1,4 @@
-// Proves INV-3 (#376, ADR-0095) against the real compiled client: On hand lists In transit; an order is marked
+// Proves INV-3 (#376, ADR-0096) against the real compiled client: On hand lists In transit; an order is marked
 // Shipped with a carrier and tracking number (typed only); a shipment arrives into a store and bin; a switch on
 // order arrives as a device to place on the canvas; the level line says what is on order and in transit. Light,
 // dark and phone. Usage: node scripts/drive-shipments.mjs  (FATHOM_SHOTS picks the screenshot dir)

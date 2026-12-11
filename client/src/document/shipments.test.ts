@@ -1,4 +1,4 @@
-// ADR-0095 (INV-3, #376): an order's trip. On order → shipped → arrived, each one undo step; a device order
+// ADR-0096 (INV-3, #376): an order's trip. On order → shipped → arrived, each one undo step; a device order
 // arriving as a device to place; carrier and tracking typed only, and gone once the trip is over.
 import { describe, expect, it } from 'vitest';
 
@@ -19,7 +19,7 @@ function ordered(part: 'optic' | 'device' = 'optic', extra: { serial?: string; c
   return { doc: made.doc, id: made.ids[0]!, storeId: store.id };
 }
 
-describe('shipments on spares (ADR-0095)', () => {
+describe('shipments on spares (ADR-0096)', () => {
   it('on order → shipped → arrived, three undo steps, carrier and tracking only while in transit', () => {
     const { doc, id, storeId } = ordered();
     const batches = doc.batches.length;

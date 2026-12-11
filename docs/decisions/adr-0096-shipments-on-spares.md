@@ -1,4 +1,4 @@
-# ADR-0095: Shipments on spares: on order, in transit, arrived
+# ADR-0096: Shipments on spares: on order, in transit, arrived
 
 **Status:** proposed 2026-12-11. The owner answered the plan's questions on the Sign-offs page (card r164,
 30 Nov: Q1 A, Q2 A, Q3 A, every recommended pick). The owner confirms this record on the Sign-offs page

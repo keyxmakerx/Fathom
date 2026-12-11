@@ -150,7 +150,7 @@ const NODES: &[NodeRow] = &[
         fields: fields!(CardField: Slot, Name, Model),
     },
     // Spares on hand (ADR-0076). Never the serial, the RMA number or who it is lent to; never a
-    // shipment's carrier or tracking number (ADR-0095).
+    // shipment's carrier or tracking number (ADR-0096).
     NodeRow {
         tier: Tier::Layout,
         kind: NodeKind::Store,
@@ -1244,7 +1244,7 @@ mod tests {
             StockItemField::Serial.key(),
             StockItemField::Rma.key(),
             StockItemField::LentTo.key(),
-            // ADR-0095: a shipment's tracking number is an RMA number's kin; the carrier is not needed.
+            // ADR-0096: a shipment's tracking number is an RMA number's kin; the carrier is not needed.
             StockItemField::Tracking.key(),
             StockItemField::Carrier.key(),
             MaintenancePlanField::Author.key(),
@@ -1552,7 +1552,7 @@ mod tests {
         assert!(!notes.contains("cost-centre-77"), "{notes}");
     }
 
-    /// ADR-0095: a spare in transit reaches an AI by its state and when it is due, at every tier,
+    /// ADR-0096: a spare in transit reaches an AI by its state and when it is due, at every tier,
     /// and its tracking number and carrier never do.
     #[test]
     fn a_shipment_shows_its_state_and_due_but_never_its_tracking_number() {

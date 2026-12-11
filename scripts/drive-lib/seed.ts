@@ -818,7 +818,7 @@ export function seedLookScene(catalogue: CatalogueModel[], me: string): Document
   return working;
 }
 
-/** INV-3's drive (ADR-0095): the look scene with a store, two optics on order (one shipped by DHL with a tracking
+/** INV-3's drive (ADR-0096): the look scene with a store, two optics on order (one shipped by DHL with a tracking
  * number), a switch on order to arrive as a device to place, one spare optic, and a level of four LR optics. */
 export function seedShipmentsScene(catalogue: CatalogueModel[], me: string): Document {
   let doc = seedLookScene(catalogue, me);

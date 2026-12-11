@@ -108,7 +108,7 @@ function stateLine(doc: Document, i: StockItemView): string {
   return bits.join(' · ');
 }
 
-/** A level in words: "SFP-10G-LR 1 of 4, 1 on order, 1 in transit" (ADR-0095 decision 6). */
+/** A level in words: "SFP-10G-LR 1 of 4, 1 on order, 1 in transit" (ADR-0096 decision 6). */
 function levelWords(l: { model: string; have: number; atLeast: number; onOrder: number; inTransit: number }): string {
   return [`${l.model} ${l.have} of ${l.atLeast}`, l.onOrder > 0 ? `${l.onOrder} on order` : '', l.inTransit > 0 ? `${l.inTransit} in transit` : ''].filter(Boolean).join(', ');
 }
@@ -255,7 +255,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
 
       {item.cameFrom ? <p className="stock__note">Came from {item.cameFrom}.</p> : null}
 
-      {/* ADR-0095: an order's trip has its own moves, each one undo step. */}
+      {/* ADR-0096: an order's trip has its own moves, each one undo step. */}
       <ShipmentMoves doc={doc} item={item} run={run} actor={actorOpts()} />
       <div className="stock__verbs" role="group" aria-label="Move it on">
         {item.state !== 'spare' && item.state !== 'on_order' && item.state !== 'in_transit' ? (

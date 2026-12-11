@@ -1,4 +1,4 @@
-// ADR-0095: an order's trip. On order → Shipped (carrier, tracking, expected; all optional and typed) and
+// ADR-0096: an order's trip. On order → Shipped (carrier, tracking, expected; all optional and typed) and
 // Shipped or on order → Arrived (which store and bin; a spare). A device can arrive as a device to place instead:
 // pinned on the canvas at the next open spot, with its model and serial. Each is one undo step.
 
@@ -10,7 +10,7 @@ import { openCanvasSpots } from '../racks/canvasSpots';
 
 type Move = '' | 'ship' | 'arrive';
 
-/** The carrier and tracking number of an item in transit, as typed: plain text, never a link (ADR-0095 decision 2). */
+/** The carrier and tracking number of an item in transit, as typed: plain text, never a link (ADR-0096 decision 2). */
 export function shipmentWords(item: Pick<StockItemView, 'state' | 'carrier' | 'tracking'>): string {
   if (item.state !== 'in_transit') return '';
   return [item.carrier, item.tracking].filter((x): x is string => x !== null).join(' ');
