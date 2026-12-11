@@ -10,6 +10,10 @@
 //       secrets (for an AI that runs in the cloud, such as Claude Code on the web).
 //   node fathom-ai.mjs check
 //       Asks Fathom what this key may do.
+//   node fathom-ai.mjs get /ai/v1/designs
+//   node fathom-ai.mjs post /ai/v1/designs/<id>/recommendations idea.json   (or - for stdin)
+//       Fathom's API from a script (#50): one signed request with this key, the answer as JSON
+//       on stdout. The same key, the same limits: what the key may read, and ideas a person accepts.
 //   node fathom-ai.mjs            (no arguments)
 //       Runs as an MCP server on stdin and stdout. Your AI app starts it this way.
 //
@@ -24,7 +28,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const KEY_DIR = join(homedir(), '.fathom-ai');
 const KEY_FILE = join(KEY_DIR, 'key.json');
 const ENV_PREFIX = 'fai1.';
@@ -430,8 +434,22 @@ async function main(args) {
     console.log(JSON.stringify(await call(key, 'GET', '/ai/v1/whoami'), null, 2));
     return;
   }
+  if (cmd === 'get' || cmd === 'post') {
+    const [path, from] = rest;
+    if (!path || !path.startsWith('/ai/v1/')) {
+      throw new Error(`give a path under /ai/v1/, for example: node fathom-ai.mjs ${cmd} /ai/v1/designs`);
+    }
+    let body;
+    if (cmd === 'post') {
+      if (!from) throw new Error('give the JSON to send: a file name, or - to read it from stdin');
+      body = JSON.parse(readFileSync(from === '-' ? 0 : from, 'utf8'));
+    }
+    const key = loadKey();
+    console.log(JSON.stringify(await call(key, cmd.toUpperCase(), path, body), null, 2));
+    return;
+  }
   if (cmd === '--version') return console.log(VERSION);
-  throw new Error(`unknown command "${cmd}": pair, check, or no arguments to run for your AI app`);
+  throw new Error(`unknown command "${cmd}": pair, check, get, post, or no arguments to run for your AI app`);
 }
 
 main(process.argv.slice(2)).catch((e) => {

@@ -144,7 +144,7 @@ export function AiPanel({
   if (overview.status === "error") {
     return (
       <section className="org-page">
-        <div className="org-page__title">AI</div>
+        <div className="org-page__title">AI and API</div>
         <p className="ai-error" role="alert">
           {overview.message}
         </p>
@@ -210,7 +210,7 @@ export function AiPanel({
       <div className="ai-org" data-testid="ai-panel">
         <section className="ai-org__main">
           <div className="ai-kicker">{organisationName}</div>
-          <h2 className="ai-title">AI in {organisationName}</h2>
+          <h2 className="ai-title">AI and API in {organisationName}</h2>
           {!o.server.allowed && (
             <p className="ai-warn" role="alert">
               Whoever runs this Fathom has turned AI access off for the whole

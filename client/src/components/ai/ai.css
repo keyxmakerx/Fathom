@@ -940,3 +940,14 @@
   margin: var(--s3) 0;
   max-width: 40rem;
 }
+
+/* #50: "A script of your own (API)". The example is wider than a line of prose, so it takes the
+   card's whole width and scrolls sideways rather than clip. */
+.ai-script .ai-steps {
+  max-width: none;
+}
+
+.ai-script .ai-copy--block pre {
+  min-width: 0;
+  white-space: pre;
+}

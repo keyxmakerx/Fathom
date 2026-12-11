@@ -140,7 +140,8 @@ export async function openViewLink(token: string, fetcher: typeof fetch = fetch)
   const response = await fetcher('/view-links/open', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token }),
+    // Canonical JSON ends in exactly one LF (`fathom_canon`); `JSON.stringify` of this one-key object is otherwise canonical.
+    body: `${JSON.stringify({ token })}\n`,
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     cache: 'no-store',

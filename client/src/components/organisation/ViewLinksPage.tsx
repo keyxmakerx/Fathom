@@ -132,7 +132,11 @@ export function ViewLinksPage({ organisationId, organisationName }: { organisati
           data={data}
           organisationName={organisationName}
           busy={busy}
-          onAllow={(allowed) => void act(() => setViewLinksAllowed(organisationId, allowed))}
+          onAllow={(allowed) => {
+            // Ticked at once; the list reloads from the server after, and a refusal puts it back.
+            setData({ ...data, allowed });
+            void act(() => setViewLinksAllowed(organisationId, allowed));
+          }}
           onEnd={(link) => void act(() => endViewLink(organisationId, link.id))}
         />
       )}
