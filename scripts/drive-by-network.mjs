@@ -1,6 +1,6 @@
 // Drives the Diagram's By network arrangement (ADR-0095, card d42) through the real App in a real browser: the
 // switch in the tool row, a band per network, the line check on the page, a band's selection and its page in the
-// panel, hand placement kept in the design, and the lenses. Saves screenshots in light, dark and on a phone.
+// panel, hand placement kept in the design, and the lenses. Saves screenshots in light and dark.
 // Scene `by-network`: the Links scene plus a router on a stick, a subnet with no VLAN, a Docker host and a VPN.
 // Usage: bash scripts/build-wasm.sh (once), then node scripts/drive-by-network.mjs.
 // Overrides: FATHOM_ROOT, PW_CHROMIUM, PW_PLAYWRIGHT, FATHOM_SHOTS.
@@ -38,7 +38,7 @@ for (const f of [PREVIEW_HTML, PREVIEW_TSX, PREVIEW_SEED, PREVIEW_CATALOGUE]) {
   }
 }
 writeFileSync(PREVIEW_HTML, `<!doctype html>
-<html lang="en"><head><meta charset="UTF-8" /><title>Fathom drive preview (not shipped)</title></head>
+<html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>Fathom drive preview (not shipped)</title></head>
 <body><div id="root"></div><script type="module" src="/src/drive.tsx"></script></body></html>
 `);
 copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
@@ -168,20 +168,13 @@ try {
   }
   await page.screenshot({ path: SHOTS + 'by-network-after-move.png' });
 
-  // Dark, and a phone.
+  // Dark. (A phone's Canvas is the rack alone, so the Diagram and its arrangements are not offered there.)
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
   await page.waitForTimeout(300);
   await page.screenshot({ path: SHOTS + 'by-network-dark.png' });
   await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
   await page.emulateMedia({ colorScheme: 'light' });
-  const phone = await browser.newContext({ ...pw.devices?.['iPhone 13'] ?? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } });
-  const ph = await phone.newPage();
-  ph.on('pageerror', (e) => pageErrors.push(e.message));
-  await ph.goto(`${BASE}/drive.html?scene=by-network`);
-  await ph.waitForTimeout(2500);
-  await ph.screenshot({ path: SHOTS + 'by-network-phone-open.png' });
-  await phone.close();
 
   check('no page errors', pageErrors.length === 0, pageErrors.join(' | '));
 } finally {
