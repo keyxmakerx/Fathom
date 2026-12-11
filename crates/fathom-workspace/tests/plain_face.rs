@@ -60,7 +60,7 @@ use std::collections::BTreeSet;
 const PINNED: &str = concat!(
     "fathom-plain 1\n",
     "THIS FILE IS PLAINTEXT. EVERY PROTECTION THE WORKSPACE HAS ENDS HERE.\n",
-    "schema 0.42\n",
+    "schema 0.43\n",
     "\n",
     r#"{"batches":[{"id":"00000000000000000000000002","label":"seed","ops":[{"add_node":{"node":"device:00000000000000000000000001","prov":"00000000000000000000000003"}}]}],"edges":[],"history":[],"nodes":[{"existence":"00000000000000000000000003","fields":{},"id":"device:00000000000000000000000001"}],"provenance":[{"asserted_at":0,"asserted_by":{"user":"00000000000000000000000004"},"confidence":"asserted","id":"00000000000000000000000003","origin":"hand"}]}"#,
     "\n",
@@ -1194,6 +1194,15 @@ fn a_0_41_header_opens() {
     read_plain(older.as_bytes()).expect("a 0.41 payload opens");
 }
 
+/// Connection points and arrangement pins (0.43) are additive: a 0.42 design opens as it is.
+#[test]
+fn a_0_42_header_opens() {
+    use fathom_ir::generated::ir_types::SCHEMA_VERSION;
+    let older = PINNED.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.42", 1);
+    assert_ne!(older, PINNED, "the substitution must have landed");
+    read_plain(older.as_bytes()).expect("a 0.42 payload opens");
+}
+
 /// A 0.15 design holds plans, and a 0.14 one does not (the plan kinds arrived at 0.15).
 #[test]
 fn a_0_15_header_holds_a_plan_and_a_0_16_one_too() {
@@ -1303,6 +1312,7 @@ fn since_keys_match_the_old_hand_written_tables() {
         (30, &[N::Store, N::StockItem, N::StockLevel]),
         (39, &[N::NatPool]),
         (41, &[N::DhcpServer]),
+        (43, &[N::ArrangementPin]),
     ];
     let edges: &[(u32, &[E])] = &[
         (
@@ -1340,6 +1350,7 @@ fn since_keys_match_the_old_hand_written_tables() {
         ),
         (39, &[E::HasNatPool]),
         (41, &[E::HasDhcpServer, E::ServesDhcpOn]),
+        (43, &[E::HasArrangementPin]),
     ];
     for k in N::ALL.iter().filter(|k| k.layer() != Layer::Plan) {
         let want = nodes.iter().find(|(_, ks)| ks.contains(k)).map(|(m, _)| *m);

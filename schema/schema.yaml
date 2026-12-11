@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.42"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.43"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -1118,6 +1118,10 @@ kinds:
       - { name: plate_y, type: u16, card: "0..1", emit: "—", doc: "0.19 — plate_x's partner: thousandths of the plate's height, top edge to the port's centre (0-1000)." }
       - { name: mac, type: MacAddress, card: "0..1", emit: "—", doc: "0.21 — the hardware address seen on this port (a NAS's eth0), typed or pasted, so Find can answer a MAC with the port. Not identity: a NIC can be swapped." }
       - { name: console_baud, type: u32, card: "0..1", emit: "—", doc: "0.34 (ADR-0080 decision 10): a console port's speed in bits per second (9600, 115200). Absent means nobody has said; the vendor's documented default is offered where a source exists." }
+      # 0.43 (ADR-0095 decision 8): the connection-point mark, on a device's port or a passive's.
+      - { name: connection_point, type: "enum { customer_handoff, carrier_circuit, cross_connect, splice, our_sites }", card: "0..1", emit: "—", doc: "0.43 (ADR-0095 decision 8): where one network meets another at this port. Absent means unmarked; a port whose cable is a link to another design is a connection point all the same." }
+      - { name: circuit, type: Text, card: "0..1", emit: "—", doc: "0.43: the circuit's id at this connection point (NW-4471, CUST-0193), as the carrier or customer writes it. Text until Circuit exists (ADR-0068 point 7)." }
+      - { name: carrier, type: Text, card: "0..1", emit: "—", doc: "0.43: who provides the circuit at this connection point (FibreCo)." }
       - { name: speed_max, type: Bandwidth, card: "0..1", emit: "—", doc: The cage's ceiling — a different fact from Interface.speed. }
       - name: transceiver
         type: Transceiver
@@ -2413,6 +2417,24 @@ kinds:
       config SAYS, and a finding must never imply it watched a packet.
     fields:
       - { name: group_name, type: Identifier, card: "0..1", emit: O, doc: "The Junos dhcp-local-server group. Absent on EOS, which turns the server on per interface." }
+    identity: []
+
+  # ADR-0095 decision 4 (sign-off d42, 2026-12-11). Appended at the tail (62 §13).
+  - kind: ArrangementPin
+    since: "0.43"
+    layer: config
+    emits: false
+    doc: |
+      Where a person put a box in one arrangement of the Diagram view (ADR-0095): By network
+      today. LayoutPin's sibling and held to the same rules (ADR-0035): an override, never the
+      source of position, never drawn, Origin::Hand. Kept apart from LayoutPin so placing a
+      box in an arrangement moves nothing on the Canvas. Contained by the chassis it places,
+      at most one per arrangement; only the editor enforces that, as HasLayoutPin's 0..1 cannot
+      say "one per value". Layer config for LayoutPin's reason.
+    fields:
+      - { name: arrangement, type: "enum { by_network }", card: "1", emit: "—", doc: "Which arrangement of the Diagram view this place is in." }
+      - { name: x, type: i32, card: "1", emit: "—", doc: "Absolute scene x in that arrangement, on the 4 px grid." }
+      - { name: y, type: i32, card: "1", emit: "—", doc: "Absolute scene y in that arrangement, on the 4 px grid." }
     identity: []
 
 edges:
@@ -4274,6 +4296,21 @@ edges:
     doc: |
       The units whose clients this server answers (sign-off r145). The VLAN is reached on
       from the unit by L3Interface, so "which VLANs does a server answer" is two hops.
+  # ADR-0095 decision 4. Appended at the tail.
+  - edge: HasArrangementPin
+    since: "0.43"
+    class: containment
+    from: [Chassis]
+    to: [ArrangementPin]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      A chassis's place in an arrangement of the Diagram view, one per arrangement (the editor
+      enforces it). Containment for HasLayoutPin's reason: removing the chassis takes its pins.
 
 derived_edges:
   # Contract: separate arena, never serialised, never merged, never edited; rebuilt on load

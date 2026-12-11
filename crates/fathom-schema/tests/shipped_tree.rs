@@ -97,8 +97,9 @@ fn shipped_tree_declaration_counts_hold() {
     // NAT on firewalls (schema 0.39): +1 kind (`NatPool`), +1 edge (`HasNatPool`), +6 keys (638-643).
     // DHCP servers (schema 0.41, sign-off r145): +1 kind (`DhcpServer`), +2 edges
     // (`HasDhcpServer`, `ServesDhcpOn`), +1 key (648).
-    assert_eq!(tree.kinds.len(), 95, "kind count");
-    assert_eq!(tree.edges.len(), 142, "edge count (108 + 8 derived)");
+    // ADR-0095 (schema 0.43): +1 kind (ArrangementPin), +1 edge (HasArrangementPin), +6 keys.
+    assert_eq!(tree.kinds.len(), 96, "kind count");
+    assert_eq!(tree.edges.len(), 143, "edge count (108 + 8 derived)");
     // Custom-field values (2026-10-02, schema 0.16): +1 kind (`FieldValue`), +1 edge
     // (`HasFieldValue`), +1 CLASS (`Fieldable`), +2 field keys (380 -> 382).
     assert_eq!(tree.scalars.len(), 61, "scalar count");
@@ -126,7 +127,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 578 -> 579: where a thing sits along a shelf (`SitsOn.x_mm`, 644, schema 0.40).
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
-    assert_eq!(fk.entries.len(), 583, "field-key registry entries");
+    // 583 -> 589: connection points and ArrangementPin (649-654, schema 0.43).
+    assert_eq!(fk.entries.len(), 589, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -228,7 +230,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.39 -> 0.40 is where a thing sits along a shelf: one optional field, `SitsOn.x_mm` (644).
     // 0.40 -> 0.41: two optional SystemSettings fields, telnet_enabled and http_enabled.
     // 0.41 -> 0.42 is `ups` and `pdu` on `Device.role` (MOD-7): two enum variants, no key.
-    assert_eq!(tree.version.as_deref(), Some("0.42"));
+    // 0.42 -> 0.43 is ADR-0095: three PhysicalPort fields, ArrangementPin, HasArrangementPin.
+    assert_eq!(tree.version.as_deref(), Some("0.43"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and
@@ -244,6 +247,7 @@ fn shipped_tree_declaration_counts_hold() {
 ///
 /// ADR-0083 (schema 0.36) is that later record: the `plan` layer's kinds are records
 /// of the IP plan store on the server, never nodes in a design, so nothing places one.
+/// ADR-0095 (schema 0.43) adds `ArrangementPin`, `LayoutPin`'s sibling, for the same reason.
 #[test]
 fn every_kind_but_the_pin_itself_is_placeable() {
     let (tree, _) = check(&schema_root()).expect("tree loads");
@@ -257,7 +261,7 @@ fn every_kind_but_the_pin_itself_is_placeable() {
         .iter()
         .filter(|k| k.layer.as_deref() != Some("plan"))
         .map(|k| k.name.as_str())
-        .filter(|n| *n != "LayoutPin")
+        .filter(|n| *n != "LayoutPin" && *n != "ArrangementPin")
         .collect();
     let mut have: Vec<&str> = class.members.iter().map(String::as_str).collect();
     want.sort_unstable();
