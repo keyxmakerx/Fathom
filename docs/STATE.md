@@ -407,8 +407,15 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   Steward › Mail (`GET /organisations/{o}/mail`, `MailPage.tsx`) lists the organisation's mail with the
   relay's reply. Not built: the other security mails, work and order notices, the digest, each person's
   choices.
-- **Not built:** a passkey as the phishing-resistant
-  second factor NIST asks for; the console UI for a second operator's own signature on a request that
+- **Passkeys (ADR-0100, migration 0100, 2026-12-11).** A passkey beside the app code, as the
+  phishing-resistant second factor NIST SP 800-63B-4 asks AAL2 to offer. WebAuthn is hand-written
+  (`src/webauthn.rs`: ES256 only, COSE key and DER parsed by hand and fuzzed, high-S normalised);
+  `src/passkeys.rs` keeps sealed rows and spends registration challenges once. Account › Passkeys adds
+  (code first, then the browser) and removes (code); the sign-in second step offers "Use your passkey"
+  when the account has one. Scoped by `FATHOM_PUBLIC_URL`; off when it is unset. `recover-operator`
+  retires them. Not built: passkeys at re-authentication and the console's Site step (app code only),
+  and passwordless sign-in.
+- **Not built:** the console UI for a second operator's own signature on a request that
   needs one; a way for the console to hand a requested colleague their setup token (it is minted and
   discarded; finish from the host with `recover-operator` once their account exists).
 

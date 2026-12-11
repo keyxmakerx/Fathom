@@ -3439,7 +3439,7 @@ fn set_setup_secret_refusals_for_test(deployment: &str, count: u32) {
 /// is set beside it because `accounts_readable`'s first branch and
 /// `account_keys`' policy want it; the value is always one read off a verified
 /// session, never one a caller supplied.
-async fn enter_credential_custody(
+pub(crate) async fn enter_credential_custody(
     tx: &Transaction<'_>,
     account: &str,
 ) -> Result<(), CredentialError> {
@@ -3487,7 +3487,7 @@ async fn holds_operator_custody_here(
 
 /// Ends `account`'s other sessions, and its operator plane's, in the SAME
 /// transaction as the change: not bound is a no-op, any OTHER lookup failure fails the whole change.
-async fn end_other_sessions_after_credential_change(
+pub(crate) async fn end_other_sessions_after_credential_change(
     tx: &Transaction<'_>,
     ring: &KeyRing,
     deployment: &str,
@@ -3545,7 +3545,7 @@ async fn enter_reset_custody(tx: &Transaction<'_>) -> Result<(), CredentialError
 
 /// Close every capability this module opens, before the transaction commits, so
 /// a connection handed back to the pool carries none of them.
-async fn leave_custody(tx: &Transaction<'_>) -> Result<(), CredentialError> {
+pub(crate) async fn leave_custody(tx: &Transaction<'_>) -> Result<(), CredentialError> {
     for setting in [
         "app.credential_custody",
         "app.reset_custody",

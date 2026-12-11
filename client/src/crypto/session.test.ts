@@ -15,7 +15,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { fromHex, toHex } from './bytes';
-import { bodyDigest, requestBytes, sessionChallenge } from './session';
+import { bodyDigest, passkeySignInChallenge, requestBytes, sessionChallenge } from './session';
 
 const DEPLOYMENT_ID = '01JQZ0000000000000000000DD';
 const SESSION_ID = '01JQZ0000000000000000000SS';
@@ -95,5 +95,16 @@ describe('request_bytes (crates/fathom-server/src/sessions.rs)', () => {
       bytes as BufferSource,
     );
     expect(verified).toBe(true);
+  });
+});
+
+describe('passkeySignInChallenge (webauthn.rs signin_challenge, ADR-0100)', () => {
+  it('is SHA-256 of LP("fathom/webauthn/signin/v1") || LP(session challenge)', async () => {
+    // Independent vector, 2026-12-11: python3 hashlib over the same framing, bytes 0..31 in.
+    // The Rust unit test `signin_challenge_known_answer` checks the same pair.
+    const sessionChallengeBytes = Uint8Array.from({ length: 32 }, (_, i) => i);
+    expect(toHex(await passkeySignInChallenge(sessionChallengeBytes))).toBe(
+      '57b17b1fd35d315197e9bb9ce8fbfa6b720a89d99b955636930d4c2064459ccd',
+    );
   });
 });

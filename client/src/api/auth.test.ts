@@ -149,6 +149,25 @@ describe('buildSignInBody (api.rs sign_in_handler, nine fields since ADR-0057 de
     expect(Array.from(body).slice(-lpOf(graceToken).length)).toEqual(lpOf(graceToken));
   });
 
+  it('appends a passkey assertion as a tenth field, after the grace token (ADR-0100)', () => {
+    const evidence = Uint8Array.from(Array.from({ length: 64 }, () => 9));
+    const passkey = Uint8Array.from([5, 6, 7, 8]);
+    const nine = buildSignInBody('steward', pubkey, nonce, evidence, 'pw', '', '', new Uint8Array(0));
+    const ten = buildSignInBody(
+      'steward',
+      pubkey,
+      nonce,
+      evidence,
+      'pw',
+      '',
+      '',
+      new Uint8Array(0),
+      new Uint8Array(0),
+      passkey,
+    );
+    expect(Array.from(ten)).toEqual([...Array.from(nine), ...lpOf(passkey)]);
+  });
+
   it('sends the account-session fields on the operator plane', () => {
     const evidence = Uint8Array.from(Array.from({ length: 64 }, () => 1));
     const accountSessionSig = Uint8Array.from(Array.from({ length: 64 }, () => 7));

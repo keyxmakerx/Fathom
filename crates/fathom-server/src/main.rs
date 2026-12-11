@@ -309,6 +309,29 @@ async fn main() -> ExitCode {
     // chain master (for the site-scoped row key a session MAC uses), the deployment
     // identity (in every challenge) and §13 item 7's limits. `EpochWatch` is the one
     // per-process value §3.4 step 3 asks for.
+    // ADR-0100: passkeys are scoped to FATHOM_PUBLIC_URL's host, the one address people open
+    // Fathom at (the same setting mail links use). Unset, or an address that cannot be an RP ID
+    // (an IP address), turns passkeys off and says why; the app code is unaffected.
+    let passkey_rp = match config.public_url.as_deref() {
+        None => {
+            tracing::warn!(
+                "FATHOM_PUBLIC_URL is not set, so passkeys are off: people sign in with the code \
+                 from their authenticator app. Set it to the address people open Fathom at."
+            );
+            None
+        }
+        Some(url) => match fathom_server::webauthn::RelyingParty::from_public_url(url) {
+            Ok(rp) => Some(rp),
+            Err(why) => {
+                tracing::warn!(
+                    reason = why,
+                    "FATHOM_PUBLIC_URL cannot scope a passkey, so passkeys are off; a passkey \
+                     needs https:// and a domain name, or http://localhost"
+                );
+                None
+            }
+        },
+    };
     let sessions = Arc::new(
         fathom_server::sessions::SessionStore::new(
             pool.clone(),
@@ -316,7 +339,8 @@ async fn main() -> ExitCode {
             deployment.clone(),
             config.sign_in_limits,
         )
-        .with_address_check(config.session_address_check),
+        .with_address_check(config.session_address_check)
+        .with_passkeys(passkey_rp.clone()),
     );
     let watch = Arc::new(fathom_server::grants::EpochWatch::new());
     // ADR-0092: the overdue clock also runs on a timer, so an order's overdue rules are carried
@@ -1022,6 +1046,12 @@ async fn main() -> ExitCode {
         setup_secret,
         client_address: client_address.clone(),
         watch: watch_for_credentials,
+        passkeys: Some(Arc::new(fathom_server::passkeys::PasskeyStore::new(
+            pool.clone(),
+            Arc::clone(&ring),
+            deployment.clone(),
+            passkey_rp,
+        ))),
     };
 
     // ---- ADR-0057 decision 5: the organisation claim ----

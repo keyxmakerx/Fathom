@@ -361,6 +361,10 @@ pub enum EntryType {
     ResetSpent,
     /// One backup code was spent, in place of the app code.
     BackupCodeUsed,
+    /// A passkey was added beside the app code (ADR-0100, `0100`).
+    PasskeyAdded,
+    /// A passkey was retired by its owner, or by `recover-operator` (ADR-0100).
+    PasskeyRemoved,
 
     // ---- Organisation chain (§7.2) ---------------------------------------
     /// The first entry on an organisation's chain.
@@ -678,6 +682,8 @@ impl EntryType {
             Self::ResetRequested => "reset_requested",
             Self::ResetSpent => "reset_spent",
             Self::BackupCodeUsed => "backup_code_used",
+            Self::PasskeyAdded => "passkey_added",
+            Self::PasskeyRemoved => "passkey_removed",
             // ADR-0055 stream (b).
             Self::OperatorRecoveredFromHost => "operator_recovered_from_host",
             Self::OperatorKeyEnrolled => "operator_key_enrolled",
@@ -795,6 +801,8 @@ impl EntryType {
             "reset_requested" => Some(Self::ResetRequested),
             "reset_spent" => Some(Self::ResetSpent),
             "backup_code_used" => Some(Self::BackupCodeUsed),
+            "passkey_added" => Some(Self::PasskeyAdded),
+            "passkey_removed" => Some(Self::PasskeyRemoved),
             // ADR-0055 stream (b).
             "operator_recovered_from_host" => Some(Self::OperatorRecoveredFromHost),
             "operator_key_enrolled" => Some(Self::OperatorKeyEnrolled),
@@ -916,7 +924,10 @@ impl EntryType {
             | Self::TotpEnrolled
             | Self::ResetRequested
             | Self::ResetSpent
-            | Self::BackupCodeUsed => &[ChainKind::Site],
+            | Self::BackupCodeUsed
+            // ADR-0100 (`0100`).
+            | Self::PasskeyAdded
+            | Self::PasskeyRemoved => &[ChainKind::Site],
             // ADR-0055 stream (b).
             | Self::OperatorRecoveredFromHost
             | Self::OperatorKeyEnrolled

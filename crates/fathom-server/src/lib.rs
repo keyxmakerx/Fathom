@@ -107,6 +107,7 @@ pub mod migrate;
 pub mod oauth;
 pub mod operators;
 pub mod orders;
+pub mod passkeys;
 pub mod plan_approval;
 pub mod repo;
 pub mod rls;
@@ -123,6 +124,7 @@ pub mod vault;
 pub mod vault_breach;
 pub mod vault_fathom;
 pub mod vault_outside;
+pub mod webauthn;
 pub mod wire;
 // ADR-0055 stream (a): the person's credential — a password, an app code, ten
 // backup codes and the two ways back in. Added at the END of this list so the

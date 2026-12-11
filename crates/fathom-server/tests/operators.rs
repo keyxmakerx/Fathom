@@ -4000,6 +4000,9 @@ fn exactly_one_route_in_this_server_has_a_field_a_password_could_arrive_in() {
         "async fn request_reset_handler",
         "async fn redeem_reset_handler",
         "async fn operator_setup_handler",
+        // ADR-0100: adding a passkey asks for the current password, as replacing the
+        // authenticator app does (ADR-0057 decision 3).
+        "async fn begin_passkey_handler",
         // The router that carries them: it names the paths.
         "pub fn credential_router",
         // `sessions.rs` — the sign-in path, which is ONE act spread over a
@@ -4011,6 +4014,8 @@ fn exactly_one_route_in_this_server_has_a_field_a_password_could_arrive_in() {
         "pub struct SignInAttempt",
         "pub async fn sign_in(",
         "pub async fn sign_in_with_credentials",
+        // ADR-0100: the same act with a passkey assertion beside the password.
+        "pub async fn sign_in_with_second_factor",
         "async fn attempt_sign_in",
         "async fn check_second_factor",
         // The setup-only gate's predicate (2026-09-21 fix round, S1): reads
@@ -8977,4 +8982,57 @@ async fn an_admin_sets_firmware_limits_and_locks_an_organisation() {
         .set_firmware_settings(&acting().await, Saved::default(), version(&page))
         .await
         .expect("back to the file");
+}
+
+/// **`recover-operator` takes the account's passkeys with its app code** (ADR-0100). A passkey
+/// is a second factor like the app code, so a recovery that left one live would leave a lost
+/// or stolen device able to answer the second step for whoever holds the password.
+#[tokio::test]
+async fn recover_operator_retires_the_accounts_passkeys() {
+    const TAG: &str = "ops_recover_passkeys";
+    let (_pool, operators_store, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(1)).await;
+    let operator = a_lone_operator(TAG, &operators_store, &sessions_store).await;
+    let account = account_of_operator(&operators_store, &operator.id).await;
+    let address = account_address(&sessions_store, &account).await;
+
+    let su = support::superuser_on_isolated(TAG).await;
+    let inserted = support::tamper(
+        &su,
+        "account_passkeys",
+        "INSERT INTO account_passkeys (id, account_id, credential_id, public_key, rp_id, name, \
+             backup_eligible, backup_state, user_verified, created_at, created_seq, row_seal) \
+         VALUES ('01JQZ00000000000000000PK01', $1, '\\x0102'::bytea, \
+             ('\\x04'::bytea || decode(repeat('11', 64), 'hex')), 'fathom.example', 'Laptop', \
+             false, false, true, now(), 1, decode(repeat('00', 32), 'hex'))",
+        &[&account],
+    )
+    .await;
+    assert_eq!(inserted, 1, "the fixture must actually plant a passkey");
+
+    operators_store
+        .recover_operator(&address)
+        .await
+        .expect("recovery runs");
+
+    let row = su
+        .query_one(
+            "SELECT retired_at IS NOT NULL, retired_seq, row_version FROM account_passkeys \
+              WHERE id = '01JQZ00000000000000000PK01'",
+            &[],
+        )
+        .await
+        .expect("the passkey row is still there: nothing deletes one");
+    let retired: bool = row.get(0);
+    let retired_seq: Option<i64> = row.get(1);
+    let version: i32 = row.get(2);
+    assert!(
+        retired,
+        "a recovery must retire every live passkey of the account"
+    );
+    assert!(
+        retired_seq.is_some(),
+        "sealed against the recovery's own entry"
+    );
+    assert_eq!(version, 2);
 }

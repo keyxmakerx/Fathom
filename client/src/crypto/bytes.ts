@@ -34,7 +34,7 @@ export function fromBase64(text: string): Uint8Array {
   return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 }
 
-/** base64url without padding (RFC 4648 §5), as a JWK carries it. */
+/** base64url without padding (RFC 4648 §5), as a JWK and a passkey's credential id carry it. */
 export function toBase64Url(bytes: Uint8Array): string {
   return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
