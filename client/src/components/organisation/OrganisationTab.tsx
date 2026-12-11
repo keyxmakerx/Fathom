@@ -32,8 +32,9 @@ import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
 import { shownRail } from './stewardRail';
 import { NotFinishedMark, NotFinishedPage } from '../ui/NotFinished';
-import { MAIL_MISSING, MAIL_WORKS, ORDER_TYPES_MISSING, ORDER_TYPES_WORKS } from './notFinishedText';
+import { MAIL_MISSING, MAIL_WORKS } from './notFinishedText';
 import { IpPlanPage } from './IpPlanPage';
+import { OrderTypesPage } from '../orders/OrderTypesPage';
 import { TeamsPage, ThroughTeams } from '../teams/TeamsPage';
 import './organisation.css';
 
@@ -210,7 +211,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
   function content() {
     if (page.kind === 'firmware') return <FirmwareSettingsPage organisationId={org} />;
     if (page.kind === 'device-reading') return <DeviceReadingPage organisationId={org} />;
-    if (page.kind === 'order-types') return <NotFinishedPage title="Order types" works={ORDER_TYPES_WORKS} missing={ORDER_TYPES_MISSING} />;
+    if (page.kind === 'order-types') return <OrderTypesPage organisationId={org} />;
     if (page.kind === 'ip-plan') {
       const everyone = people.status === 'ready' ? people.value.people : [];
       return (

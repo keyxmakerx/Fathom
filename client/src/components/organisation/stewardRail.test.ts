@@ -9,9 +9,9 @@ describe('the Steward list (ADR-0088)', () => {
     expect(shown.flatMap((g) => g.entries.map((e) => e.page))).toEqual(['people', 'teams', 'waiting', 'folders', 'firmware', 'device-reading', 'order-types', 'ip-plan', 'mail', 'passwords', 'ai', 'ai-rules']);
   });
 
-  it('hides nothing in the alpha: orders and mail are listed and carry the Not finished mark; the IP plan is finished', () => {
+  it('hides nothing in the alpha: mail is listed and carries the Not finished mark; order types and the IP plan are finished', () => {
     const entries = shownRail({ waitingReady: true }).flatMap((g) => g.entries);
-    expect(entries.filter((e) => e.notFinished).map((e) => e.page)).toEqual(['order-types', 'mail']);
+    expect(entries.filter((e) => e.notFinished).map((e) => e.page)).toEqual(['mail']);
   });
 
   it('leaves Waiting for you out until its count has loaded', () => {
