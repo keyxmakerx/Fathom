@@ -217,6 +217,34 @@ try {
   const panelOpen = await page.locator('.drawing-editor__panel').isVisible();
   check('the chip still reads "critical"', chipsAfter.includes('critical'), `panel open: ${panelOpen}; chips: ${chipsAfter.join(', ')}`);
 
+  // ---------------------------------------------------------------------------------------------
+  // 3 — tagging several devices at once offers the organisation's tags first too.
+  // ---------------------------------------------------------------------------------------------
+  // Two boxes on the canvas (the folder scene), the second added with Control, as React Flow does.
+  await page.goto(`${BASE}/drive.html?scene=folder`);
+  await page.waitForSelector('.drawing', { timeout: 15_000 });
+  // Close the panel so both boxes are clear of it, then Shift adds the second (Drawing.tsx pressNode).
+  await page.locator('.react-flow__node', { hasText: 'srx-edge' }).first().click();
+  await page.keyboard.press('Escape');
+  await page.mouse.move(300, 600);
+  await page.mouse.wheel(0, 300);
+  await page.waitForTimeout(300);
+  await page.locator('.react-flow__node', { hasText: 'srx-edge' }).first().click();
+  await page.locator('.react-flow__node', { hasText: 'nas-1' }).first().click({ modifiers: ['Shift'] });
+  await page.waitForTimeout(300);
+  const multi = page.locator('[data-testid="multi-panel"]');
+  check('two devices selected show the several-devices panel', await multi.isVisible().catch(() => false));
+  if (await multi.isVisible().catch(() => false)) {
+    const multiInput = multi.locator('.tag-chips__input');
+    await multiInput.click();
+    await multiInput.fill('p');
+    await page.waitForSelector('[data-testid="multi-panel"] .tag-chips__suggestions', { timeout: 5_000 });
+    const multiList = (await multi.locator('.tag-chips__suggestions').innerText()).toLowerCase();
+    check('several devices: the organisation’s tags come first', multiList.indexOf('the organisation’s') === 0 && multiList.includes('pci'), multiList);
+    check('several devices: then a new tag for this design only', multiList.includes('add “p” to this design only'), multiList);
+    await shot(page, 'd86-multi-device-picker.png');
+  }
+
   check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
   await browser.close();
   browser = null;

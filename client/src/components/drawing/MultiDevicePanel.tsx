@@ -9,7 +9,7 @@ import { allTagSummaries, moveManyToRack, setRoleMany, tagMany, tagsOfMany, unta
 import { DEVICE_ROLES } from '../../document/edit';
 import type { Document } from '../../document/model';
 import type { ClosetView } from '../../document/view';
-import { TagChips } from '../TagChips';
+import { TagChips, type TagSuggestion } from '../TagChips';
 import { deviceRows, planRackMove, selectionTitle, sharedValue } from './multiEdit';
 import '../../styles/multiPanel.css';
 
@@ -26,6 +26,8 @@ export interface MultiDevicePanelProps {
   canDraw: boolean;
   /** Back to no selection. */
   onClear: () => void;
+  /** Add tag's suggestions, the organisation's first (sign-off d86); this design's own without it. */
+  allTags?: () => readonly TagSuggestion[];
 }
 
 const MIXED = 'Mixed';
@@ -35,14 +37,14 @@ function message(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-export function MultiDevicePanel({ ids, view, doc, apply, actor, canDraw, onClear }: MultiDevicePanelProps): JSX.Element {
+export function MultiDevicePanel({ ids, view, doc, apply, actor, canDraw, onClear, allTags }: MultiDevicePanelProps): JSX.Element {
   const rows = useMemo(() => deviceRows(view, ids), [view, ids]);
   const [rackId, setRackId] = useState('');
   const [note, setNote] = useState<{ kind: 'refused' | 'done'; text: string } | null>(null);
 
   const owners = rows.map((r) => r.deviceId);
   const tags = useMemo(() => tagsOfMany(doc, owners), [doc, owners.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps -- keyed on the ids
-  const suggestions = useMemo(() => allTagSummaries(doc).map((t) => ({ name: t.name, count: t.count })), [doc]);
+  const suggestions = useMemo(() => allTags?.() ?? allTagSummaries(doc).map((t) => ({ name: t.name, count: t.count })), [doc, allTags]);
 
   const role = sharedValue(rows.map((r) => r.role ?? ''));
   const rack = sharedValue(rows.map((r) => r.rackId ?? ''));

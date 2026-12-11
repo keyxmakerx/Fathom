@@ -6,10 +6,10 @@
 // organisation's list (sign-off d86) is marked so, and renamed only in Steward › Tags, where the
 // rename reaches every design.
 
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import type { Document } from '../../document/model';
-import { organisationTags } from '../../api/orgTags';
+import { useOrganisationTags } from '../useOrganisationTags';
 import { TagRefusalError, listTags, removeTag, renameTag, tagKey, type TagSummary } from '../../document/tags';
 import { getSession } from '../../state/sessionState';
 import './tagsPanel.css';
@@ -39,17 +39,8 @@ export interface TagsPanelProps {
 }
 
 export function TagsPanel({ doc, canDraw, applyDocChange, organisationId }: TagsPanelProps) {
-  const [listed, setListed] = useState<ReadonlySet<string>>(new Set());
-  useEffect(() => {
-    if (organisationId === undefined) return undefined;
-    let live = true;
-    void organisationTags(organisationId).then((list) => {
-      if (live) setListed(new Set(list.map((t) => tagKey(t.name))));
-    });
-    return () => {
-      live = false;
-    };
-  }, [organisationId]);
+  const orgTags = useOrganisationTags(organisationId);
+  const listed = useMemo(() => new Set(orgTags.map((t) => tagKey(t.name))), [orgTags]);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; draft: string } | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);

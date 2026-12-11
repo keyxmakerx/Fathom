@@ -2152,6 +2152,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         actor={actorOpts(accountId)}
         canDraw={canDraw}
         onClear={() => setGroupClear((n) => n + 1)}
+        allTags={tagsActions.allTags}
       />
     ) : selectedPanel != null ? (
       <>
