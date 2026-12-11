@@ -280,6 +280,10 @@ async function main() {
   await tab.waitForTimeout(1000);
   check('an organisation exists and the person is still signed in', (await tab.locator('#signin-password').count()) === 0);
 
+  const barWords = async () => (await tab.locator('.shell-bar__tabs--views .shell-bar__tab').allInnerTexts()).map((t) => t.trim().toLowerCase());
+  check('a fresh Home names the same five in the bar (ui-r1-rules)', JSON.stringify(await barWords()) === JSON.stringify(['diagram', 'canvas', 'inventory', 'sheet', 'work']), (await barWords()).join(' '));
+  await shot(tab, 'home-fresh-bar-light');
+
   // ---- 3. open the sample ----------------------------------------------------
   await tab.getByRole('tab', { name: 'Designs' }).click();
   await tab.waitForTimeout(800);
@@ -406,6 +410,7 @@ async function main() {
   check("Home's Work tab is still there and the bar marks Work", (await tab.locator('[data-testid="view-work"][aria-current="page"]').count()) === 1);
   await tab.getByRole('tab', { name: 'Steward' }).click();
   await tab.waitForTimeout(800);
+  check('Home after a design keeps the same five', JSON.stringify(await barWords()) === JSON.stringify(['diagram', 'canvas', 'inventory', 'sheet', 'work']), (await barWords()).join(' '));
   check('on Steward no view is marked', (await tab.locator('.shell-bar__tabs--views [aria-current="page"]').count()) === 0);
   check('and no underline is left under Work', (await tab.locator('.shell-bar__tabs-mark').count()) === 0);
   await shot(tab, 'home-steward-no-mark-light');
