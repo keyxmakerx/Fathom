@@ -106,9 +106,46 @@ const hostname = (doc: Document, deviceId: string) => {
   return (n && readDeviceFields(n).hostname) || 'unnamed';
 };
 
+/** One address on an interface, with where it sits: what the IP plan's checks and the address
+ * links (`addressLinks.ts`) both read. */
+export interface AddressOnInterface extends DrawnAddress {
+  interfaceId: string;
+  /** True when a pasted config wrote it. */
+  pasted: boolean;
+}
+
+/** Every live address on a live interface of a live device, in document order. */
+export function drawnAddresses(doc: Document): AddressOnInterface[] {
+  const out: AddressOnInterface[] = [];
+  for (const node of doc.nodes) {
+    if (node.absentSince !== undefined || parseNodeId(node.id).kind !== 'Address') continue;
+    const value = str(node, 'Address.value');
+    if (!value) continue;
+    const unit = live(doc, edgesIn(doc, node.id, 'HasAddress')[0]?.from);
+    const iface = unit ? live(doc, edgesIn(doc, unit.id, 'HasUnit')[0]?.from) : undefined;
+    const deviceId = iface ? edgesIn(doc, iface.id, 'HasInterface')[0]?.from : undefined;
+    if (!unit || !iface || deviceId === undefined || !live(doc, deviceId)) continue;
+    const index = unit.fields['LogicalUnit.index'];
+    const n = index && index.presence === 'set' && typeof index.value === 'number' ? index.value : 0;
+    const base = str(iface, 'Interface.name') ?? str(iface, 'AggregateInterface.name') ?? iface.id.slice(-6);
+    const instance = live(doc, edgesOut(doc, unit.id, 'InRoutingInstance').find((e) => e.absentSince === undefined)?.to);
+    out.push({
+      addressNodeId: node.id,
+      value,
+      deviceId,
+      deviceName: hostname(doc, deviceId),
+      interfaceId: iface.id,
+      interfaceLabel: n > 0 ? `${base}.${n}` : base,
+      instance: instance ? (str(instance, 'RoutingInstance.name') ?? null) : null,
+      pasted: doc.provenance.find((p) => p.id === node.existence)?.origin.kind === 'parsed',
+    });
+  }
+  return out;
+}
+
 /** The addresses, AS numbers and device names a design holds. */
 export function drawnFacts(doc: Document): DrawnFacts {
-  const addresses: DrawnAddress[] = [];
+  const addresses: DrawnAddress[] = drawnAddresses(doc).map(({ addressNodeId, value, deviceId, deviceName, interfaceLabel, instance }) => ({ addressNodeId, value, deviceId, deviceName, interfaceLabel, instance }));
   const asns: DrawnAsn[] = [];
   const devices: DrawnFacts['devices'] = [];
   for (const node of doc.nodes) {
@@ -116,25 +153,6 @@ export function drawnFacts(doc: Document): DrawnFacts {
     const kind = parseNodeId(node.id).kind;
     if (kind === 'Device') {
       devices.push({ id: node.id, name: hostname(doc, node.id) });
-    } else if (kind === 'Address') {
-      const value = str(node, 'Address.value');
-      if (!value) continue;
-      const unit = live(doc, edgesIn(doc, node.id, 'HasAddress')[0]?.from);
-      const iface = unit ? live(doc, edgesIn(doc, unit.id, 'HasUnit')[0]?.from) : undefined;
-      const deviceId = iface ? edgesIn(doc, iface.id, 'HasInterface')[0]?.from : undefined;
-      if (!unit || !iface || deviceId === undefined || !live(doc, deviceId)) continue;
-      const index = unit.fields['LogicalUnit.index'];
-      const n = index && index.presence === 'set' && typeof index.value === 'number' ? index.value : 0;
-      const base = str(iface, 'Interface.name') ?? str(iface, 'AggregateInterface.name') ?? iface.id.slice(-6);
-      const instance = live(doc, edgesOut(doc, unit.id, 'InRoutingInstance').find((e) => e.absentSince === undefined)?.to);
-      addresses.push({
-        addressNodeId: node.id,
-        value,
-        deviceId,
-        deviceName: hostname(doc, deviceId),
-        interfaceLabel: n > 0 ? `${base}.${n}` : base,
-        instance: instance ? (str(instance, 'RoutingInstance.name') ?? null) : null,
-      });
     } else if (kind === 'RoutingProtocol') {
       if (str(node, 'RoutingProtocol.protocol')?.toLowerCase() !== 'bgp') continue;
       const asn = scalar(node, 'RoutingProtocol.local_as');
