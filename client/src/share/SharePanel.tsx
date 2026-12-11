@@ -6,7 +6,7 @@ import { useGhostRef } from '../components/shell/ghost';
 import './share.css';
 import { CloseButton } from '../components/ui/NavButtons';
 
-const LABEL: Record<'steward' | 'firmware' | 'draw' | 'read', string> = { steward: 'Steward', firmware: 'Firmware', draw: 'Draw', read: 'View' };
+const LABEL: Record<'steward' | 'firmware' | 'draw' | 'read', string> = { steward: 'Steward', firmware: 'Firmware', draw: 'Draw', read: 'Read' };
 
 /** The select's value for a person, or `null` when this panel does not set it
  * (a steward, you, or a standing that comes from above this scope). */
@@ -140,7 +140,7 @@ export function SharePanel({ organisationId, scopeId, title, onClose }: SharePan
         </p>
       )}
       <p className="share-panel__note">
-        View: see everything, change nothing. Draw: edit. Firmware: edit, and also upload firmware and make its one-time links. Only people already in your organisation can be added; they need to be in it first.
+        Read: see everything, change nothing. Draw: edit. Firmware: edit, and also upload firmware and make its one-time links. Only people already in your organisation can be added; they need to be in it first.
       </p>
       <p className="share-panel__note">They&rsquo;ll see everything inside this, and keep access until you remove them.</p>
     </div>

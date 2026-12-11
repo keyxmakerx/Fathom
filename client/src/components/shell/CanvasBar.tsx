@@ -113,7 +113,7 @@ export function LayersPanel({ layers, look }: LayersMenuProps) {
           <TickRow key={a.id} id={a.id} label={a.label} on={a.on} note={a.note} onToggle={() => layers.aids!.onToggle(a.id)} />
         ))}
         {look?.value === 'rack' && <p className="shell-show__hint">The words and icons are drawn in the Diagram view.</p>}
-        <p className="shell-show__hint">Each layer adds words in ink, placed so they never overlap. Yours, per browser.</p>
+        <p className="shell-show__hint">Each layer adds words in ink, placed so they never overlap. Kept in this browser, not in the design.</p>
       </div>
   );
 }

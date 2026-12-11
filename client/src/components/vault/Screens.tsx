@@ -517,10 +517,10 @@ export function PasswordsPage({ organisation, organisationName, mode: asked }: {
   return (
     <div className="vault-page" data-testid={mode === 'admin' ? 'vault-admin' : 'vault-passwords'}>
       <div className="vault-page__head">
-        <h2 className="vault-page__title">{mode === 'admin' ? 'Every password in the organisation' : 'Passwords'}</h2>
+        <h2 className="vault-page__title">{mode === 'admin' ? 'Every login in the organisation' : 'Passwords'}</h2>
         {mode === 'mine' && (
           <button type="button" className="btn" onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))} data-testid="vault-add">
-            + Add a password
+            + Add a login
           </button>
         )}
       </div>
@@ -535,7 +535,7 @@ export function PasswordsPage({ organisation, organisationName, mode: asked }: {
         </p>
       )}
       {rows.length === 0 ? (
-        <p className="vault-muted">{mode === 'admin' ? 'No passwords are stored in this organisation yet.' : 'No passwords are shared with you yet.'}</p>
+        <p className="vault-muted">{mode === 'admin' ? 'No logins are stored in this organisation yet.' : 'No logins are shared with you yet.'}</p>
       ) : (
         <table className="vault-table">
           <thead>
