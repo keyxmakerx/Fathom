@@ -119,7 +119,8 @@ impl RelyingParty {
     /// context). No path, query, fragment or userinfo; an IP address is refused, because an RP
     /// ID must be a domain (§5.1.3 of the Recommendation, "valid domain").
     pub fn from_public_url(url: &str) -> Result<Self, &'static str> {
-        let url = url.trim().trim_end_matches('/');
+        // A browser serialises an origin lower-case and without its scheme's default port.
+        let url = url.trim().trim_end_matches('/').to_ascii_lowercase();
         let (scheme, rest) = url.split_once("://").ok_or("no scheme")?;
         if rest.is_empty() || rest.contains(['/', '?', '#', '@', '\\']) {
             return Err("an origin only: no path, query, fragment or userinfo");
@@ -149,9 +150,11 @@ impl RelyingParty {
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             });
         if !host_ok {
-            return Err("host must be a lower-case domain name");
+            return Err("host must be a domain name");
         }
-        let numeric = host.split('.').all(|l| l.bytes().all(|b| b.is_ascii_digit()));
+        let numeric = host
+            .split('.')
+            .all(|l| l.bytes().all(|b| b.is_ascii_digit()));
         if numeric {
             return Err("an IP address cannot be an RP ID");
         }
@@ -160,8 +163,14 @@ impl RelyingParty {
             "http" if host == "localhost" => {}
             _ => return Err("https, or http://localhost"),
         }
+        let origin = match (scheme, port) {
+            ("https", Some("443")) | ("http", Some("80")) | (_, None) => {
+                format!("{scheme}://{host}")
+            }
+            (_, Some(p)) => format!("{scheme}://{host}:{p}"),
+        };
         Ok(Self {
-            origin: url.to_string(),
+            origin,
             rp_id: host.to_string(),
         })
     }
@@ -667,7 +676,12 @@ pub fn verify_assertion_ceremony(
     if auth.backup_eligible() != stored.backup_eligible {
         return Err(Refused::BackupFlags);
     }
-    verify_assertion(stored.public_key, auth_data, client_data_json, der_signature)?;
+    verify_assertion(
+        stored.public_key,
+        auth_data,
+        client_data_json,
+        der_signature,
+    )?;
     Ok(auth)
 }
 

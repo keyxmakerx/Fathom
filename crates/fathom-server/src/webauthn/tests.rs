@@ -2,8 +2,13 @@
 //! parse of attacker-supplied bytes sits on the verification path: fuzz it").
 
 use super::*;
-use p256::ecdsa::signature::Signer;
 use p256::ecdsa::SigningKey;
+
+#[path = "../../tests/support/authenticator.rs"]
+mod authenticator;
+use authenticator::{
+    attestation, auth_data, cbor_head_bytes, cbytes, cint, cose, ctext, der, high_s, point, sign,
+};
 
 const ORIGIN: &str = "https://fathom.example";
 
@@ -15,148 +20,8 @@ fn key() -> SigningKey {
     SigningKey::from_slice(&[9u8; 32]).expect("a valid scalar")
 }
 
-fn point(key: &SigningKey) -> [u8; PUBLIC_KEY_LEN] {
-    let encoded = key.verifying_key().to_sec1_point(false);
-    let mut out = [0u8; PUBLIC_KEY_LEN];
-    out.copy_from_slice(encoded.as_bytes());
-    out
-}
-
-// ---- encoders for the tests only ----
-
-fn cbor_head_bytes(major: u8, arg: u64) -> Vec<u8> {
-    let m = major << 5;
-    match arg {
-        0..=23 => vec![m | arg as u8],
-        24..=0xff => vec![m | 24, arg as u8],
-        0x100..=0xffff => {
-            let mut v = vec![m | 25];
-            v.extend_from_slice(&(arg as u16).to_be_bytes());
-            v
-        }
-        _ => {
-            let mut v = vec![m | 26];
-            v.extend_from_slice(&(arg as u32).to_be_bytes());
-            v
-        }
-    }
-}
-
-fn cint(n: i64) -> Vec<u8> {
-    if n >= 0 {
-        cbor_head_bytes(0, n as u64)
-    } else {
-        cbor_head_bytes(1, (-1 - n) as u64)
-    }
-}
-
-fn cbytes(b: &[u8]) -> Vec<u8> {
-    let mut v = cbor_head_bytes(2, b.len() as u64);
-    v.extend_from_slice(b);
-    v
-}
-
-fn ctext(t: &str) -> Vec<u8> {
-    let mut v = cbor_head_bytes(3, t.len() as u64);
-    v.extend_from_slice(t.as_bytes());
-    v
-}
-
-fn cose(point: &[u8; PUBLIC_KEY_LEN]) -> Vec<u8> {
-    let mut v = cbor_head_bytes(5, 5);
-    for part in [
-        cint(1),
-        cint(2),
-        cint(3),
-        cint(-7),
-        cint(-1),
-        cint(1),
-        cint(-2),
-        cbytes(&point[1..33]),
-        cint(-3),
-        cbytes(&point[33..]),
-    ] {
-        v.extend(part);
-    }
-    v
-}
-
-fn auth_data(rp_id: &str, flags: u8, count: u32, attested: Option<(&[u8], Vec<u8>)>) -> Vec<u8> {
-    let mut v = Sha256::digest(rp_id.as_bytes()).to_vec();
-    v.push(flags);
-    v.extend_from_slice(&count.to_be_bytes());
-    if let Some((id, key)) = attested {
-        v.extend_from_slice(&[0u8; 16]);
-        v.extend_from_slice(&(id.len() as u16).to_be_bytes());
-        v.extend_from_slice(id);
-        v.extend(key);
-    }
-    v
-}
-
-fn attestation(auth: &[u8]) -> Vec<u8> {
-    let mut v = cbor_head_bytes(5, 3);
-    v.extend(ctext("fmt"));
-    v.extend(ctext("none"));
-    v.extend(ctext("attStmt"));
-    v.extend(cbor_head_bytes(5, 0));
-    v.extend(ctext("authData"));
-    v.extend(cbytes(auth));
-    v
-}
-
 fn client_data(ty: &str, challenge: &[u8], origin: &str) -> Vec<u8> {
-    format!(
-        "{{\"type\":\"{ty}\",\"challenge\":\"{}\",\"origin\":\"{origin}\",\"crossOrigin\":false}}",
-        crate::oauth::b64url(challenge)
-    )
-    .into_bytes()
-}
-
-fn der_int(v: &[u8; 32]) -> Vec<u8> {
-    let mut m: &[u8] = v;
-    while m.len() > 1 && m[0] == 0 {
-        m = &m[1..];
-    }
-    let mut out = vec![0x02];
-    if m[0] & 0x80 != 0 {
-        out.push(m.len() as u8 + 1);
-        out.push(0);
-    } else {
-        out.push(m.len() as u8);
-    }
-    out.extend_from_slice(m);
-    out
-}
-
-fn der(fixed: &[u8; 64]) -> Vec<u8> {
-    let r: [u8; 32] = fixed[..32].try_into().unwrap();
-    let s: [u8; 32] = fixed[32..].try_into().unwrap();
-    let mut body = der_int(&r);
-    body.extend(der_int(&s));
-    let mut out = vec![0x30, body.len() as u8];
-    out.extend(body);
-    out
-}
-
-fn sign(key: &SigningKey, auth: &[u8], cdj: &[u8]) -> [u8; 64] {
-    let mut msg = auth.to_vec();
-    msg.extend_from_slice(&Sha256::digest(cdj));
-    let sig: Signature = key.sign(&msg);
-    let mut out = [0u8; 64];
-    out.copy_from_slice(&sig.to_bytes());
-    out
-}
-
-/// The high-S twin of a signature: (r, n - s).
-fn high_s(fixed: &[u8; 64]) -> [u8; 64] {
-    let sig = Signature::from_slice(fixed).unwrap().normalize_s();
-    let (r, s) = sig.split_scalars();
-    let neg = -*s;
-    let mut out = [0u8; 64];
-    out[..32].copy_from_slice(&r.to_bytes());
-    out[32..].copy_from_slice(&neg.to_bytes());
-    out
+    authenticator::client_data(ty, &crate::oauth::b64url(challenge), origin)
 }
 
 // ---- the relying party ----
@@ -166,6 +31,9 @@ fn the_public_url_decides_the_origin_and_rp_id() {
     let rp = RelyingParty::from_public_url("https://fathom.example:8443/").unwrap();
     assert_eq!(rp.origin, "https://fathom.example:8443");
     assert_eq!(rp.rp_id, "fathom.example");
+    let upper = RelyingParty::from_public_url("HTTPS://Fathom.Example:443").unwrap();
+    assert_eq!(upper.origin, "https://fathom.example");
+    assert_eq!(upper.rp_id, "fathom.example");
     let local = RelyingParty::from_public_url("http://localhost:8080").unwrap();
     assert_eq!(local.rp_id, "localhost");
     for bad in [
@@ -174,7 +42,6 @@ fn the_public_url_decides_the_origin_and_rp_id() {
         "http://127.0.0.1:8080",
         "https://fathom.example/path",
         "https://user@fathom.example",
-        "https://Fathom.Example",
         "https://fathom.example:0",
         "https://fathom.example:99999",
         "ftp://fathom.example",
@@ -183,7 +50,10 @@ fn the_public_url_decides_the_origin_and_rp_id() {
         "https://[::1]",
         "https://-bad.example",
     ] {
-        assert!(RelyingParty::from_public_url(bad).is_err(), "{bad} was accepted");
+        assert!(
+            RelyingParty::from_public_url(bad).is_err(),
+            "{bad} was accepted"
+        );
     }
 }
 
@@ -223,10 +93,7 @@ fn client_data_refusals() {
         good.replace(ORIGIN, "https://evil.example"),
         good.replace("\"crossOrigin\":false", "\"crossOrigin\":true"),
         good.replace("false}", "false,\"topOrigin\":\"https://evil.example\"}"),
-        good.replace(
-            ",\"crossOrigin\":false",
-            ",\"x\":1,\"crossOrigin\":true",
-        ),
+        good.replace(",\"crossOrigin\":false", ",\"x\":1,\"crossOrigin\":true"),
         good.replace(&crate::oauth::b64url(&c), &crate::oauth::b64url(&[8u8; 32])),
         good.trim_end_matches('}').to_string(),
         format!("\u{feff}{good}"),
@@ -253,7 +120,11 @@ fn ccd_to_string_escapes_as_the_recommendation_says() {
 fn registration(flags: u8, id: &[u8], key_bytes: Vec<u8>) -> (Vec<u8>, Vec<u8>, [u8; 32]) {
     let c = [3u8; 32];
     let auth = auth_data("fathom.example", flags, 0, Some((id, key_bytes)));
-    (client_data("webauthn.create", &c, ORIGIN), attestation(&auth), c)
+    (
+        client_data("webauthn.create", &c, ORIGIN),
+        attestation(&auth),
+        c,
+    )
 }
 
 #[test]
@@ -331,7 +202,12 @@ fn registration_refusals() {
 
 #[test]
 fn an_attestation_object_is_exactly_three_known_keys() {
-    let auth = auth_data("fathom.example", 0x41, 0, Some((b"id", cose(&point(&key())))));
+    let auth = auth_data(
+        "fathom.example",
+        0x41,
+        0,
+        Some((b"id", cose(&point(&key())))),
+    );
     assert!(auth_data_of_attestation(&attestation(&auth)).is_ok());
     let mut four = attestation(&auth);
     four[0] = 0xa4;
@@ -399,7 +275,14 @@ fn assertion_refusals() {
     // A signature over different client data.
     let other_cdj = client_data("webauthn.get", &[6u8; 32], ORIGIN);
     assert_eq!(
-        verify_assertion_ceremony(&rp, &stored(&p, false), &[6u8; 32], &other_cdj, &auth, &good),
+        verify_assertion_ceremony(
+            &rp,
+            &stored(&p, false),
+            &[6u8; 32],
+            &other_cdj,
+            &auth,
+            &good
+        ),
         Err(Refused::Signature)
     );
     // Backup eligibility changed since creation.
@@ -559,7 +442,11 @@ fn seeded_fuzz_over_every_parser() {
             mutate(&mut rng, &cdj),
         ] {
             if let Ok(fixed) = der_signature_to_fixed(&input) {
-                assert_eq!(der(&fixed), input, "round {round}: non-canonical DER accepted");
+                assert_eq!(
+                    der(&fixed),
+                    input,
+                    "round {round}: non-canonical DER accepted"
+                );
             }
             let _ = auth_data_of_attestation(&input);
             let _ = parse_auth_data(&input, &rp.rp_id_hash(), true);
@@ -594,16 +481,29 @@ fn deep_cbor_nesting_is_refused_not_followed() {
     deep.push(0x00);
     assert_eq!(cbor_skip(&deep, 0, 0), Err(Refused::Cbor));
     // A count larger than the input is refused before any loop.
-    assert_eq!(cbor_skip(&[0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], 0, 0), Err(Refused::Cbor));
+    assert_eq!(
+        cbor_skip(
+            &[0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            0,
+            0
+        ),
+        Err(Refused::Cbor)
+    );
 }
 
 #[test]
 fn every_label_is_scoped_and_versioned() {
     for (name, _) in LABELS {
-        assert!(name.starts_with("fathom/webauthn/") && name.ends_with("/v1"), "{name}");
+        assert!(
+            name.starts_with("fathom/webauthn/") && name.ends_with("/v1"),
+            "{name}"
+        );
     }
     let source = include_str!("../webauthn.rs");
     for (name, _) in LABELS {
-        assert!(source.contains(&format!("b\"{name}\"")), "{name} is listed and unused");
+        assert!(
+            source.contains(&format!("b\"{name}\"")),
+            "{name} is listed and unused"
+        );
     }
 }

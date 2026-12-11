@@ -1483,6 +1483,18 @@ impl OperatorStore {
             .await?;
         }
 
+        // 4b. ADR-0100: passkeys stand beside the app code too, so they go with it, sealed
+        // against this recovery's entry. Under the session custody this transaction holds.
+        crate::passkeys::retire_all_for_recovery(
+            &tx,
+            &row_key,
+            &account,
+            recorded.seq,
+            recovered_at,
+        )
+        .await
+        .map_err(|_| OperatorError::Corrupt("passkeys"))?;
+
         // 5. The seat hold, cleared -- fix (f). See the count above.
         if hold_cleared {
             tx.execute(

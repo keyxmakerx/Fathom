@@ -1090,6 +1090,20 @@ pub enum SessionError {
     /// sign-in costs **three** source units (challenge, probe, completion) and
     /// [`SignInLimits::defaults`] carries fifteen of them per window.
     SecondFactorNeeded,
+    /// [`SessionError::SecondFactorNeeded`], for an account that also holds live passkeys:
+    /// their credential ids, for the second step's `allowCredentials` (ADR-0100). Told only
+    /// after the password verified, and rolled back the same way.
+    SecondFactorNeededWithPasskeys(Vec<Vec<u8>>),
+}
+
+impl SessionError {
+    /// Either second-factor answer: the probe that rolls back.
+    pub fn is_second_factor_needed(&self) -> bool {
+        matches!(
+            self,
+            Self::SecondFactorNeeded | Self::SecondFactorNeededWithPasskeys(_)
+        )
+    }
 }
 
 impl core::fmt::Display for SessionError {
@@ -1171,6 +1185,12 @@ impl core::fmt::Display for SessionError {
                  verification code as well; no session is issued and the request costs its \
                  source one unit of the sign-in budget",
             ),
+            Self::SecondFactorNeededWithPasskeys(ids) => write!(
+                f,
+                "this account holds a confirmed authenticator and {} passkey(s), so its sign-in \
+                 needs a verification code or a passkey as well",
+                ids.len()
+            ),
         }
     }
 }
@@ -1232,6 +1252,9 @@ pub struct SessionStore {
     /// [`AddressCheckMode::Site`] so a deployment built before this keeps its
     /// operator plane bound without a config change.
     address_check: AddressCheckMode,
+    /// ADR-0100: where passkeys are scoped, from `FATHOM_PUBLIC_URL`. `None` refuses every
+    /// assertion and lists no passkeys at the second step.
+    passkey_rp: Option<crate::webauthn::RelyingParty>,
 }
 
 /// What [`SessionStore::verify_account_endorsement`] returns: enough for its
@@ -1266,7 +1289,14 @@ impl SessionStore {
             limits,
             lifetime,
             address_check: AddressCheckMode::default(),
+            passkey_rp: None,
         }
+    }
+
+    /// ADR-0100: the relying party passkeys are checked against, set once at startup.
+    pub fn with_passkeys(mut self, rp: Option<crate::webauthn::RelyingParty>) -> Self {
+        self.passkey_rp = rp;
+        self
     }
 
     /// `FATHOM_SESSION_ADDRESS_CHECK`, set once at startup (`main.rs`). A
@@ -1485,6 +1515,23 @@ impl SessionStore {
         &self,
         attempt: &SignInAttempt<'_>,
     ) -> Result<SignedIn, SessionError> {
+        self.sign_in_with_second_factor(attempt, b"").await
+    }
+
+    /// [`SessionStore::sign_in_with_credentials`] with a passkey assertion as the second factor
+    /// in place of `totp_code` (ADR-0100): `LP(credential_id) ‖ LP(clientDataJSON) ‖
+    /// LP(authenticatorData) ‖ LP(signature)`, or empty. The account plane only, and never
+    /// beside a code: one second factor per attempt.
+    pub async fn sign_in_with_second_factor(
+        &self,
+        attempt: &SignInAttempt<'_>,
+        passkey: &[u8],
+    ) -> Result<SignedIn, SessionError> {
+        if !passkey.is_empty()
+            && (attempt.kind != PrincipalKind::Steward || !attempt.totp_code.is_empty())
+        {
+            return Err(SessionError::Malformed("passkey"));
+        }
         let SignInAttempt {
             kind,
             session_pubkey,
@@ -1538,7 +1585,7 @@ impl SessionStore {
             return Err(e);
         }
 
-        let outcome = self.attempt_sign_in(&tx, attempt).await;
+        let outcome = self.attempt_sign_in(&tx, attempt, passkey).await;
 
         // **ADR-0056 decision 3: the second-factor probe is a ROLLBACK, not a
         // refusal, and costs one source unit.**
@@ -1570,9 +1617,15 @@ impl SessionStore {
         // **A wrong credential on the same account is untouched**: it never
         // reaches this arm, and is still sealed, counted, generic, and consumes
         // the nonce.
-        if matches!(outcome, Err((_, _, SessionError::SecondFactorNeeded))) {
-            tx.rollback().await?;
-            return Err(SessionError::SecondFactorNeeded);
+        if let Err((_, _, e)) = &outcome {
+            if e.is_second_factor_needed() {
+                let e = match outcome {
+                    Err((_, _, e)) => e,
+                    Ok(_) => unreachable!("matched as an error above"),
+                };
+                tx.rollback().await?;
+                return Err(e);
+            }
         }
 
         let result = match outcome {
@@ -1911,6 +1964,7 @@ impl SessionStore {
         &self,
         tx: &Transaction<'_>,
         attempt: &SignInAttempt<'_>,
+        passkey: &[u8],
     ) -> Result<(String, SignedIn), (Option<AccountBucket>, &'static str, SessionError)> {
         let SignInAttempt {
             kind,
@@ -2329,6 +2383,8 @@ impl SessionStore {
         // ADR-0057 decision 2: whether this sign-in itself verified a TOTP code,
         // for the row's `totp_verified_at`.
         let mut totp_verified_now = false;
+        // ADR-0100: the passkey that was the second factor, when one was.
+        let mut passkey_used: Option<crate::passkeys::PasskeyUse> = None;
 
         if by_password {
             let row = credentials
@@ -2361,23 +2417,72 @@ impl SessionStore {
                 //
                 // An account with NO confirmed authenticator falls through to the
                 // branch below and still gets its `A0` session on an empty code.
-                if totp_code.is_empty() {
+                if totp_code.is_empty() && passkey.is_empty() {
+                    // ADR-0100: an account with passkeys is told their ids here, after the
+                    // password, so the second step can offer them.
+                    let ids = crate::passkeys::live_credential_ids(tx, &account)
+                        .await
+                        .map_err(|_| {
+                            (
+                                Some(AccountBucket::Account(account.clone())),
+                                "database",
+                                SessionError::Corrupt("passkeys"),
+                            )
+                        })?;
+                    let needed = if ids.is_empty() || self.passkey_rp.is_none() {
+                        SessionError::SecondFactorNeeded
+                    } else {
+                        SessionError::SecondFactorNeededWithPasskeys(ids)
+                    };
                     return Err((
                         Some(AccountBucket::Account(account)),
                         "second_factor_needed",
-                        SessionError::SecondFactorNeeded,
+                        needed,
                     ));
                 }
-                let checked = self
-                    .check_second_factor(tx, &account, row, totp_code)
+                if !passkey.is_empty() {
+                    // ADR-0100. Refused exactly as a wrong code is, and counted the same.
+                    let checked = crate::passkeys::verify_at_sign_in(
+                        tx,
+                        &self.ring,
+                        self.passkey_rp.as_ref(),
+                        &account,
+                        &challenge,
+                        passkey,
+                    )
                     .await
-                    .map_err(|e| (Some(AccountBucket::Account(account.clone())), "totp", e))?;
-                if !checked {
-                    return Err((
-                        Some(AccountBucket::Account(account)),
-                        "totp_refused",
-                        SessionError::PasswordRefused,
-                    ));
+                    .map_err(|e| {
+                        let e = match e {
+                            crate::passkeys::PasskeyError::Unverifiable(what) => {
+                                SessionError::Unverifiable(what)
+                            }
+                            crate::passkeys::PasskeyError::Db(e) => SessionError::Db(e),
+                            _ => SessionError::Corrupt("passkey"),
+                        };
+                        (Some(AccountBucket::Account(account.clone())), "passkey", e)
+                    })?;
+                    match checked {
+                        Ok(used) => passkey_used = Some(used),
+                        Err(reason) => {
+                            return Err((
+                                Some(AccountBucket::Account(account)),
+                                reason,
+                                SessionError::PasswordRefused,
+                            ))
+                        }
+                    }
+                } else {
+                    let checked = self
+                        .check_second_factor(tx, &account, row, totp_code)
+                        .await
+                        .map_err(|e| (Some(AccountBucket::Account(account.clone())), "totp", e))?;
+                    if !checked {
+                        return Err((
+                            Some(AccountBucket::Account(account)),
+                            "totp_refused",
+                            SessionError::PasswordRefused,
+                        ));
+                    }
                 }
                 assurance = Assurance::A0T;
                 totp_verified_now = true;
@@ -2397,6 +2502,15 @@ impl SessionStore {
             if key.is_some() {
                 assurance = Assurance::A1;
             }
+        }
+
+        // ADR-0100: a passkey that was not what this sign-in checked is refused, never ignored.
+        if !passkey.is_empty() && passkey_used.is_none() {
+            return Err((
+                Some(AccountBucket::Account(account)),
+                "passkey_not_expected",
+                SessionError::SignInRefused,
+            ));
         }
 
         // The key is recorded on the row only when it is what established the
@@ -2447,7 +2561,20 @@ impl SessionStore {
                             None => Json::Null,
                         },
                     ),
-                ],
+                ]
+                .into_iter()
+                // ADR-0100: which passkey, only when one was the second factor, so every
+                // other sign-in's entry keeps the bytes it had.
+                .chain(passkey_used.iter().flat_map(|used| {
+                    [
+                        ("passkey", Json::Str(used.id.clone())),
+                        (
+                            "passkey_user_verified",
+                            Json::Str(used.user_verified.to_string()),
+                        ),
+                    ]
+                }))
+                .collect::<Vec<_>>(),
             ),
         )
         .await

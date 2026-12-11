@@ -3049,6 +3049,7 @@ async fn adr55_credential_surface(
         setup_secret: None,
         client_address: ClientAddress::header("x-forwarded-for"),
         watch: Arc::new(EpochWatch::new()),
+        passkeys: None,
     }))
     .await
 }
@@ -5146,6 +5147,7 @@ async fn d8_credential_surface(
         setup_secret: None,
         client_address: ClientAddress::header("x-forwarded-for"),
         watch: Arc::new(EpochWatch::new()),
+        passkeys: None,
     }))
     .await
 }
