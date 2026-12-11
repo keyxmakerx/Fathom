@@ -187,3 +187,16 @@
   color: var(--muted);
   pointer-events: none;
 }
+/* UI-SPEC Motion 2: a wrong drop shakes the port once sideways. */
+.jot-port--shake {
+  animation: jot-port-shake 300ms ease-in-out 1;
+}
+@keyframes jot-port-shake {
+  25% { translate: -3px 0; }
+  75% { translate: 3px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .jot-port--shake {
+    animation: none;
+  }
+}

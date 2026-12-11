@@ -1519,15 +1519,17 @@ export function RacksPlace(props: RacksPlaceProps) {
     if (shelfOpen != null && doc != null && findShelf(realView, shelfOpen) == null) setShelfOpen(null);
   }, [shelfOpen, doc, realView]);
   const handleJotConnect = useCallback(
-    (fromPortId: string, toPortId: string) => {
-      if (doc == null) return;
-      if (checks.api.guardCable(fromPortId, toPortId, mediaCandidates(realView, fromPortId, toPortId))) return;
+    (fromPortId: string, toPortId: string): boolean => {
+      if (doc == null) return false;
+      if (checks.api.guardCable(fromPortId, toPortId, mediaCandidates(realView, fromPortId, toPortId))) return false;
       try {
         applyDocChange(connectPorts(doc, fromPortId, toPortId, { sheath: 'grey' }, actorOpts(accountId)));
+        return true;
       } catch (e) {
         if (e instanceof IncompatibleConnectorError) setCanvasNotice(`Those two ports can't be cabled together: ${e.reason}`);
         else if (e instanceof PortAlreadyTerminatedError) setCanvasNotice('One of those ports already has a cable. A port takes one.');
         else setCanvasNotice(refusalFor(e)?.refused ?? 'That cable could not be made.');
+        return false;
       }
     },
     [doc, applyDocChange, accountId, checks.api, realView],
