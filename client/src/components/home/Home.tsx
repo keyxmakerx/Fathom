@@ -607,27 +607,57 @@ export function Home({
   }
 
   return (
-    <div className="home">
+    <div className="home" data-tab={shownTab}>
       <aside className="home__rail">
-        <div className="home__label">Your organisations</div>
+        {/* Sign-off ui-r1-narrow: below 1000 wide the lists below give way to this one picker (home.css). */}
+        {organisations.status === 'ready' && organisations.value.length > 0 && (
+          <label className="home__org-picker">
+            <span className="home__org-picker-label">Organisation</span>
+            <select
+              data-testid="home-org-picker"
+              value={selectedOrgId ?? ''}
+              onChange={(e) => setSelectedOrgId(e.currentTarget.value)}
+            >
+              {realOrganisations.length > 0 && (
+                <optgroup label="Your organisations">
+                  {realOrganisations.map((org) => (
+                    <option key={org.organisationId} value={org.organisationId}>
+                      {org.displayName}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {practiceOrganisations.length > 0 && (
+                <optgroup label="Practice: only you see it">
+                  {practiceOrganisations.map((org) => (
+                    <option key={org.organisationId} value={org.organisationId}>
+                      {org.displayName}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+        )}
+        <div className="home__label home__org-lists">Your organisations</div>
         {organisations.status === 'loading' && <SkeletonRows rows={2} />}
         {organisations.status === 'error' && <p className="home__error">{organisations.message}</p>}
         {organisations.status === 'ready' && realOrganisations.length === 0 && (
           <>
-            <p className="home__muted">
+            <p className="home__muted home__org-lists">
               {practice
                 ? "None. That's fine: you look after the server, and organisations look after their own designs."
                 : 'You belong to no organisations yet.'}
             </p>
             {onClaimOrganisation && !waitingInvitee && !practice && (
-              <button type="button" className="home__btn btn-small" onClick={onClaimOrganisation}>
+              <button type="button" className="btn btn-small" onClick={onClaimOrganisation}>
                 Claim an organisation
               </button>
             )}
             {ownLater && (
               <button
                 type="button"
-                className="home__btn btn-small home__own-ask"
+                className="btn btn-small home__own-ask"
                 aria-expanded={ownOpen && shownTab === 'designs'}
                 data-testid="own-network-ask"
                 onClick={() => {
@@ -642,7 +672,7 @@ export function Home({
           </>
         )}
         {organisations.status === 'ready' && realOrganisations.length > 0 && (
-          <ul className="home__org-list">
+          <ul className="home__org-list home__org-lists">
             {realOrganisations.map((org) => (
               <li key={org.organisationId}>
                 <button
@@ -662,8 +692,8 @@ export function Home({
         )}
         {practiceOrganisations.length > 0 && (
           <>
-            <div className="home__label home__label--spaced">Practice</div>
-            <ul className="home__org-list">
+            <div className="home__label home__label--spaced home__org-lists">Practice</div>
+            <ul className="home__org-list home__org-lists">
               {practiceOrganisations.map((org) => (
                 <li key={org.organisationId}>
                   <button
@@ -676,7 +706,7 @@ export function Home({
                 </li>
               ))}
             </ul>
-            <p className="home__muted home__org-note">Only you see it.</p>
+            <p className="home__muted home__org-note home__org-lists">Only you see it.</p>
           </>
         )}
       </aside>
@@ -692,7 +722,8 @@ export function Home({
             {notice}
           </p>
         )}
-        <div className="home__title">{selectedOrganisation?.displayName ?? 'Home'}</div>
+        {/* Sign-off ui-r1-rules: Admin is the whole server's, so it is titled Admin, not the folder chosen on the left. */}
+        <div className="home__title">{shownTab === 'admin' ? 'Admin' : (selectedOrganisation?.displayName ?? 'Home')}</div>
         {organisations.status === 'ready' && organisations.value.length === 0 && waitingInvitee && <AwaitingSteward address={address} />}
         <HomeTabs tabs={tabs} current={shownTab} onSelect={selectTab} testIds={{ designs: 'home-designs', admin: 'console-entry' }} />
         {/* Sign-off r147: the welcome is what the Designs tab holds on first Home, so it sits under the tabs. */}
@@ -791,7 +822,7 @@ export function Home({
             {selectedOrganisation && canMakeDesigns && !(designs.status === 'ready' && designs.value.length === 0) && (
               <button
                 type="button"
-                className="home__btn btn-small"
+                className="btn btn-small"
                 disabled={newDesignBusyScopeId !== null || scopes.status !== 'ready'}
                 onClick={() => handleNewDesign(selectedOrganisation)}
               >
@@ -867,7 +898,7 @@ export function Home({
         )}
         <div className="home__label">You</div>
         <div className="home__you-address m">{address}</div>
-        <button type="button" className="home__btn" onClick={() => void signOut()}>
+        <button type="button" className="btn" onClick={() => void signOut()}>
           Sign out
         </button>
         <div className="home__label home__help">Help</div>
@@ -1073,7 +1104,7 @@ function ScopeHeading({ scope, designCount, busy, onCreateDesign, bare }: ScopeH
       </span>
       <span className="home__scope-actions">
         {canDrawFor(scope.capability) && (
-          <button type="button" className="home__btn btn-small" onClick={onCreateDesign} disabled={busy}>
+          <button type="button" className="btn btn-small" onClick={onCreateDesign} disabled={busy}>
             {busy ? 'Creating…' : 'New design'}
           </button>
         )}
@@ -1123,10 +1154,10 @@ function ScopeForm({ parentLabel, child, value, onChange, place, onPlaceChange, 
         autoFocus
       />
       <PlaceFields kind={kindForLevel(child)} place={place} onChange={onPlaceChange} idPrefix="home-new-scope" />
-      <button type="submit" className="home__btn" disabled={busy}>
+      <button type="submit" className="btn" disabled={busy}>
         {busy ? 'Creating…' : 'Create'}
       </button>
-      <button type="button" className="home__btn" onClick={onCancel} disabled={busy}>
+      <button type="button" className="btn" onClick={onCancel} disabled={busy}>
         Cancel
       </button>
       {error && <p className="home__error">{error}</p>}
@@ -1186,10 +1217,10 @@ function DesignRow({ design, organisation, onOpenRacks, onOpenInventory, onRenam
             autoFocus
             onChange={(e) => setDraft(e.target.value)}
           />
-          <button type="submit" className="home__btn" disabled={busy}>
+          <button type="submit" className="btn" disabled={busy}>
             Save
           </button>
-          <button type="button" className="home__btn" disabled={busy} onClick={() => setEditing(false)}>
+          <button type="button" className="btn" disabled={busy} onClick={() => setEditing(false)}>
             Cancel
           </button>
           {error && <span className="home__error">{error}</span>}
@@ -1206,7 +1237,7 @@ function DesignRow({ design, organisation, onOpenRacks, onOpenInventory, onRenam
         {canDrawFor(design.capability) && !editing && !moving && (
           <button
             type="button"
-            className="home__btn"
+            className="btn"
             onClick={() => {
               setDraft(design.name ?? '');
               setError(null);
@@ -1219,7 +1250,7 @@ function DesignRow({ design, organisation, onOpenRacks, onOpenInventory, onRenam
         {targets.length > 0 && !editing && !moving && (
           <button
             type="button"
-            className="home__btn"
+            className="btn"
             onClick={() => {
               setMoveTo(targets[0].scopeId);
               setError(null);
@@ -1229,10 +1260,10 @@ function DesignRow({ design, organisation, onOpenRacks, onOpenInventory, onRenam
             Move
           </button>
         )}
-        <button type="button" className="home__btn" onClick={() => onOpenRacks(organisation, design)}>
+        <button type="button" className="btn" onClick={() => onOpenRacks(organisation, design)}>
           Canvas
         </button>
-        <button type="button" className="home__btn" onClick={() => onOpenInventory(organisation, design)}>
+        <button type="button" className="btn" onClick={() => onOpenInventory(organisation, design)}>
           Inventory
         </button>
       </span>
@@ -1262,10 +1293,10 @@ function DesignRow({ design, organisation, onOpenRacks, onOpenInventory, onRenam
               </option>
             ))}
           </select>
-          <button type="submit" className="home__btn" disabled={busy}>
+          <button type="submit" className="btn" disabled={busy}>
             {busy ? 'Moving…' : 'Move'}
           </button>
-          <button type="button" className="home__btn" disabled={busy} onClick={() => setMoving(false)}>
+          <button type="button" className="btn" disabled={busy} onClick={() => setMoving(false)}>
             Cancel
           </button>
           <span className="home__muted">Who may read and draw it changes to the new folder's people.</span>

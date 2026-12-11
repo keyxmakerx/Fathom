@@ -185,10 +185,11 @@ export function Bar({
           <span className="shell-bar__brand">Fathom</span>
         )}
         <Sep />
-        {/* The same four views everywhere. On Home (and Admin) they show only once a design has been opened this
-            session, and lead back to it; Work stays. */}
+        {/* The same four views and Work everywhere (UI review r1, ui-r1-rules: the bar on Home is the bar everywhere).
+            On Home and Admin the four lead back to the design last open; before one has been opened they are only
+            named. */}
         {mainView != null || place === null ? (
-          <ViewTabs view={work?.on ? null : (mainView?.value ?? null)} onChange={mainView?.onChange} backTo={mainView?.backTo} showViews={mainView != null || place !== null} folded={task != null} work={work} menu={viewsMenu} />
+          <ViewTabs view={work?.on ? null : (mainView?.value ?? null)} onChange={mainView?.onChange} backTo={mainView?.backTo} folded={task != null} work={work} menu={viewsMenu} />
         ) : (
         <div className="shell-bar__tabs">
           <button
@@ -467,13 +468,16 @@ function PathCrumb({ item, tree, onPrint }: { item: PathItem; tree: ReactNode; o
               Rename…
             </PopoverRow>
           )}
-          {tree}
           {/* r31-bar A: Print is the design's own business, so it sits in the design's menu. */}
           {onPrint && (
             <PopoverRow onSelect={onPrint} testId="shell-print">
               Print or export…
             </PopoverRow>
           )}
+          {/* UI review polish: the places to switch to sat between Rename and Print. The design's own actions come
+              first, then a rule, then where else to go. */}
+          {tree != null && (rename != null || onPrint != null) && <div className="shell-popover__rule" role="separator" />}
+          {tree}
         </Popover>
         {rename != null && (
           <button
@@ -587,7 +591,6 @@ function ViewTabs({
   view,
   onChange,
   backTo,
-  showViews = true,
   folded = false,
   work,
   menu = false,
@@ -595,8 +598,6 @@ function ViewTabs({
   view: MainView | null;
   onChange?: (view: MainView) => void;
   backTo?: string;
-  /** False on Home before any design has been opened this session: there is nothing for a view to show. */
-  showViews?: boolean;
   folded?: boolean;
   work?: ShellProps['work'];
   /** Narrow bar: one menu named for the current view instead of the row of tabs. */
@@ -610,7 +611,9 @@ function ViewTabs({
     const measure = () => {
       const on = row.querySelector<HTMLElement>('[aria-current="page"]');
       setMark((prev) => {
-        if (on == null) return prev;
+        // UI review r1 (ui-r1-work): nothing current (another Home tab, Admin) draws no mark. Keeping the last one
+        // left Work underlined on Steward and Passwords after a visit to Work.
+        if (on == null) return null;
         if (prev != null && prev.left === on.offsetLeft && prev.width === on.offsetWidth) return prev;
         return { left: on.offsetLeft, width: on.offsetWidth };
       });
@@ -666,9 +669,9 @@ function ViewTabs({
   }
   return (
     <div className={folded ? 'shell-bar__tabs shell-bar__tabs--views shell-bar__tabs--folded' : 'shell-bar__tabs shell-bar__tabs--views'} ref={rowRef} role="tablist" aria-label="Views">
-      {(showViews ? VIEWS : []).map((v) =>
+      {VIEWS.map((v) =>
         onChange == null ? (
-          <span key={v} className="shell-bar__tab">
+          <span key={v} className="shell-bar__tab" title={`Open a design to see it as ${VIEW_LABEL[v]}.`}>
             {VIEW_LABEL[v]}
           </span>
         ) : (

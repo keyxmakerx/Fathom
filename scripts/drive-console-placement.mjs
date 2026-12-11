@@ -383,7 +383,7 @@ async function arriveAtTheDoor(page, url) {
   await page.goto(`${url}/`, { waitUntil: 'networkidle' });
   await page.waitForSelector('.home, #signin-password', { timeout: 20000 });
   if ((await page.locator('.home').count()) > 0) {
-    await page.click('.home__panel .home__btn');
+    await page.click('.home__panel .btn');
     await page.waitForSelector('#signin-password', { timeout: 20000 });
   }
 }

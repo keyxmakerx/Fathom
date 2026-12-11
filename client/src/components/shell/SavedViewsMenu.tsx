@@ -222,7 +222,7 @@ function ViewsBody({ views, currentId = null, onSave, onGo, onRename, onDelete }
           {note}
         </p>
       )}
-      <p className="views__hint">Yours, in this browser, for this design.</p>
+      <p className="views__hint">For this design. Kept in this browser, not in the design.</p>
     </div>
   );
 }

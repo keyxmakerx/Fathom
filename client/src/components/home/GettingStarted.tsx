@@ -24,7 +24,7 @@ export function SampleCard({ summary, busy, disabled, error, onOpen, practice }:
           Open the sample home lab
         </h2>
         <p className="home-sample__body">{summary} Poke anything; your own designs aren't touched.</p>
-        <button type="button" className="home__btn home-sample__open" onClick={onOpen} disabled={busy || disabled}>
+        <button type="button" className="btn home-sample__open" onClick={onOpen} disabled={busy || disabled}>
           {busy ? 'Opening…' : 'Open sample'}
         </button>
         {practice && (
@@ -32,7 +32,7 @@ export function SampleCard({ summary, busy, disabled, error, onOpen, practice }:
             <p className="home-sample__body">
               <strong>Practice home lab.</strong> {practice.summary}
             </p>
-            <button type="button" className="home__btn btn-small" onClick={practice.onOpen} disabled={busy || disabled}>
+            <button type="button" className="btn btn-small" onClick={practice.onOpen} disabled={busy || disabled}>
               Open practice lab
             </button>
           </div>

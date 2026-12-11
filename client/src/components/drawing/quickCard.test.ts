@@ -71,7 +71,7 @@ describe('quickCard', () => {
     // A double-click opens a device on a wall as it does one in a rack, and the card says so.
     expect(card).toMatchObject({ kind: 'Access point', title: 'ap-01', address: '10.0.0.7', opens: 'inside' });
     expect(card.rows.map((r) => [r.key, r.value])).toEqual([
-      ['Model', 'arista 7050SX3'],
+      ['Model', 'Arista 7050SX3'],
       ['Where', 'Outside wall'],
       ['Ports', '0 of 1 cabled'],
     ]);

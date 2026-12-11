@@ -7,6 +7,7 @@ import { canStewardFor } from '../home/capabilities';
 import { EmptyState } from '../ui/EmptyState';
 import { EstateImport } from './EstateImport';
 import { PLACE_ROLES, placeFormLabel, placeFormsFor, placeRoleLabel, takesRole } from './place';
+import { PageHeader } from '../ui/PageHeader';
 
 /** The interface's names for the server's scope kinds (the owner, 2026-09-23). */
 const LEVEL: Record<string, string> = { network: 'Site', building: 'Building', rack: 'Closet' };
@@ -95,17 +96,21 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
   const [importing, setImporting] = useState(false);
   return (
     <section className="home__section">
-      <div className="home__section-head">
-        <div className="home__label">Folders</div>
-        <button type="button" className="home__btn btn-small" onClick={() => onCreateScope(null, organisationName, 'site')}>
-          New site
-        </button>
-        {estate && !importing && (
-          <button type="button" className="home__btn btn-small" onClick={() => setImporting(true)}>
-            Import from NetBox
-          </button>
-        )}
-      </div>
+      <PageHeader
+        title="Folders"
+        actions={
+          <>
+            <button type="button" className="btn btn-main" onClick={() => onCreateScope(null, organisationName, 'site')}>
+              New site
+            </button>
+            {estate && !importing && (
+              <button type="button" className="btn" onClick={() => setImporting(true)}>
+                Import from NetBox
+              </button>
+            )}
+          </>
+        }
+      />
       <p className="home__muted">
         Sites, Buildings and Closets sort designs, and say who may read, draw or look after them. None is needed to start one.
         Zoomed out, Fathom draws them as a map of your sites, with hubs in a double border.
@@ -172,7 +177,7 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
                   <span className={`home-folders__role${scope.placeRole === 'hub' ? ' home-folders__role--hub' : ''}`}>{role}</span>
                 )}
                 {steward && onSetPlace && editing !== scope.scopeId && (
-                  <button type="button" className="home__btn btn-small home-folders__place-btn" onClick={() => setEditing(scope.scopeId)}>
+                  <button type="button" className="btn btn-small home-folders__place-btn" onClick={() => setEditing(scope.scopeId)}>
                     {takesRole(scope.kind) ? 'Kind and role' : 'Kind of room'}
                   </button>
                 )}
@@ -180,7 +185,7 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
                 {steward && child && (
                   <button
                     type="button"
-                    className="home__btn btn-small"
+                    className="btn btn-small"
                     onClick={() => onCreateScope(scope.scopeId, scope.displayName, child)}
                   >
                     New {child}
@@ -281,10 +286,10 @@ function PlaceEditor({ scope, onSave, onCancel }: PlaceEditorProps) {
       }}
     >
       <PlaceFields kind={scope.kind} place={place} onChange={setPlace} idPrefix={`place-${scope.scopeId}`} />
-      <button type="submit" className="home__btn btn-small" disabled={busy}>
+      <button type="submit" className="btn btn-small" disabled={busy}>
         {busy ? 'Saving…' : 'Save'}
       </button>
-      <button type="button" className="home__btn btn-small" onClick={onCancel} disabled={busy}>
+      <button type="button" className="btn btn-small" onClick={onCancel} disabled={busy}>
         Cancel
       </button>
       {takesRole(scope.kind) && <p className="home__muted home-folders__place-note">Fathom never decides a hub for you: it is what you set here.</p>}

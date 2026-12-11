@@ -227,7 +227,8 @@ try {
   // 6 — a custom field is defined in the page and then fills a column.
   await page.locator('.inv-table__row').first().locator('[role=gridcell]').nth(1).click();
   await page.waitForSelector('.inv-page', { timeout: 5_000 });
-  await page.getByRole('tab', { name: 'Overview' }).click();
+  // UI review r1: a device's page is the canvas panel, so its fields are on its Notes tab, as on the canvas.
+  await page.getByRole('tab', { name: /^Notes/ }).click();
   await page.getByRole('button', { name: '+ Add a field' }).click();
   await page.getByLabel('Field name').fill('Warranty ends');
   await page.getByLabel('Field type').selectOption('date');

@@ -3,6 +3,7 @@
 // wins; otherwise a vendor named there, or the vendor's own port naming (`Et49` is Arista's), with every typed port
 // fitting the model. Nothing is written: the guess only opens the swap preview, and the person confirms the swap.
 
+import { vendorName } from './vendorName';
 import type { CatalogueModel } from '../api/catalogue';
 import { edgesIn, edgesOut, fieldValue, findNode, readChassisFields, readPhysicalPortFields, asString, type Document } from './model';
 import { notesOf } from './notes';
@@ -19,14 +20,11 @@ export interface ModelGuess {
 }
 
 /** Port names each vendor's own software gives, matched against the typed labels. */
-const PORT_STYLES: { vendor: string; name: string; pattern: RegExp }[] = [
-  { vendor: 'arista', name: 'Arista', pattern: /^(et|ethernet)\s?\d+(\/\d+)?$/i },
-  { vendor: 'juniper', name: 'Juniper', pattern: /^(ge|xe|et|mge)-\d+\/\d+\/\d+$/i },
-  { vendor: 'mikrotik', name: 'MikroTik', pattern: /^(ether|sfp-sfpplus|sfp|qsfpplus)\d+(-\d+)?$/i },
+const PORT_STYLES: { vendor: string; pattern: RegExp }[] = [
+  { vendor: 'arista', pattern: /^(et|ethernet)\s?\d+(\/\d+)?$/i },
+  { vendor: 'juniper', pattern: /^(ge|xe|et|mge)-\d+\/\d+\/\d+$/i },
+  { vendor: 'mikrotik', pattern: /^(ether|sfp-sfpplus|sfp|qsfpplus)\d+(-\d+)?$/i },
 ];
-
-const nameOfVendor = (vendor: string): string =>
-  PORT_STYLES.find((s) => s.vendor === vendor)?.name ?? vendor.replace(/^./, (c) => c.toUpperCase());
 
 const compact = (s: string): string => s.toLowerCase().replace(/[^a-z0-9+]/g, '');
 
@@ -87,11 +85,11 @@ export function guessModel(doc: Document, chassisId: string, catalogue: readonly
     const ports = plan.kept.length + plan.dropped.length;
     const why: string[] = [];
     if (named) why.push(`Its notes name the ${m.model}.`);
-    if (!named && vendorWord) why.push(`Its notes or cable labels say ${nameOfVendor(m.vendor)}.`);
-    if (style) why.push(`Port names like ${labels.find((l) => style.pattern.test(l.trim()))} are how ${style.name} names its ports.`);
+    if (!named && vendorWord) why.push(`Its notes or cable labels say ${vendorName(m.vendor)}.`);
+    if (style) why.push(`Port names like ${labels.find((l) => style.pattern.test(l.trim()))} are how ${vendorName(style.vendor)} names its ports.`);
     if (ports > 0) why.push(plan.dropped.length === 0 ? `All ${ports} typed ports carry over, with their cables.` : `${plan.kept.length} of ${ports} typed ports carry over.`);
     const score = (named ? 100 : 0) + (vendorWord ? 20 : 0) + (style ? 20 : 0) + (ports > 0 ? (10 * plan.kept.length) / ports : 0) - 30 * cabledLost;
-    return [{ guess: { vendor: m.vendor, vendorName: nameOfVendor(m.vendor), model: m.model, why, plan }, named, hinted: vendorWord || style !== undefined, whole: plan.dropped.length === 0, score }];
+    return [{ guess: { vendor: m.vendor, vendorName: vendorName(m.vendor), model: m.model, why, plan }, named, hinted: vendorWord || style !== undefined, whole: plan.dropped.length === 0, score }];
   });
   scored.sort((a, z) => z.score - a.score);
   const [best, next] = scored;
