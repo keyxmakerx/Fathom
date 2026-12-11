@@ -141,7 +141,8 @@ try {
     console.log('    page says: ' + (await page.evaluate(() => document.body.innerText.slice(0, 300)).catch(() => '(page is busy)')));
     throw e;
   }));
-  await page.getByRole('button', { name: 'Inventory', exact: true }).click();
+  // At estate size the canvas keeps the page busy after its first paint; the wait is part of the baseline.
+  await timed('canvas busy until the Inventory tab answers', () => page.getByRole('tab', { name: 'Inventory', exact: true }).click({ timeout: 600_000 }));
   await timed('first list', () => page.waitForSelector('.inv-table__row', { timeout: 60_000 }));
   if (cdp) {
     const { profile } = await cdp.send('Profiler.stop');
@@ -218,8 +219,8 @@ try {
   await find.press('Enter');
   await page.waitForSelector('.inv-page', { timeout: 10_000 });
   check('Enter on exactly one match opens it', (await page.locator('.inv-page').innerText()).includes('ge-0/0/4'));
-  check('Back says where it goes', (await page.getByRole('button', { name: /^← Back to / }).innerText()).includes('Back to Devices'));
-  await page.getByRole('button', { name: /^← Back to Devices/ }).click();
+  check('Back says where it goes', (await page.getByTestId('inv-back').getAttribute('title')).includes('Back to Devices'));
+  await page.getByTestId('inv-back').click();
   await page.waitForSelector('.inv-table__row', { timeout: 10_000 });
   // A fragment with no exact match (an exact one now opens, even beside partial ones).
   await find.fill('lon1-a0');
@@ -279,7 +280,20 @@ try {
   await page.keyboard.press('Escape');
   await cableLine.fill('');
   await cableLine.blur();
-  await page.getByRole('columnheader', { name: /Length/ }).getByRole('button').first().click();
+  await timed('scroll: to the end of the cables', async () => {
+    await page.locator('.inv-table__scroll').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.inv-table__scroll');
+      const rows = [...document.querySelectorAll('.inv-table__row')];
+      const last = rows[rows.length - 1]?.getBoundingClientRect();
+      return el && last && last.bottom <= el.getBoundingClientRect().bottom + 2 && last.bottom > el.getBoundingClientRect().top;
+    });
+  });
+  await page.locator('.inv-table__scroll').evaluate((el) => { el.scrollTop = 0; });
+  await timed('sort: cables by length', async () => {
+    await page.getByRole('columnheader', { name: /Length/ }).getByRole('button').first().click();
+    await page.waitForFunction(() => window.location.hash.includes('s=length'));
+  });
   await page.getByRole('columnheader', { name: /Sheath/ }).getByRole('button').first().click({ modifiers: ['Shift'] });
   await page.waitForTimeout(300);
   check('shift-click adds a second sort', /s=length%3Aasc%2Csheath%3Aasc/.test(await hashOf()), await hashOf());
@@ -299,7 +313,10 @@ try {
   check('Select all N matching ticks every row the line matches', (await page.locator('.inv-bulk').innerText()).includes(`${servers.toLocaleString('en-GB')} selected`), `servers=${servers}`);
   await page.getByLabel('Column to set').selectOption('role');
   await page.getByLabel('Value').fill('other');
-  await page.getByRole('button', { name: 'Set', exact: true }).click();
+  await timed('bulk: preview a change', async () => {
+    await page.getByRole('button', { name: 'Set', exact: true }).click();
+    await page.waitForSelector('.inv-bulkpv');
+  });
   const pv = await page.locator('.inv-bulkpv').innerText();
   check('the preview shows before and after and how many change', /Set Role to other/.test(pv) && /would change/.test(pv) && /server/.test(pv), pv.replace(/\s+/g, ' ').slice(0, 160));
   await shot('v5-09-bulk-preview.png');
@@ -314,6 +331,19 @@ try {
     // Every write saves the whole design through the harness's mock server, which at this size
     // blocks the page for a minute; the numbers that matter here are reads.
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    // The worst case a person can ask for: every device in the design, previewed.
+    await devLine.fill('');
+    await page.waitForTimeout(300);
+    if (!(await page.locator('.inv-bulk').count())) await page.locator('.inv-table__row').first().getByRole('checkbox').check();
+    await page.getByRole('button', { name: /^Select all [\d,]+ matching/ }).click();
+    await page.getByLabel('Column to set').selectOption('role');
+    await page.getByLabel('Value').fill('other');
+    await timed('bulk: preview a change to every device', async () => {
+      await page.getByRole('button', { name: 'Set', exact: true }).click();
+      await page.waitForSelector('.inv-bulkpv', { timeout: 60_000 });
+    });
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Clear', exact: true }).first().click();
   }
   await devLine.fill('');
 
@@ -331,7 +361,7 @@ try {
   check('the run shows front and rear', /front/.test(run) && /rear/.test(run));
   check('the run carries a Last traced stamp', /Last traced:/.test(run));
   await shot('v5-10-cable-page.png');
-  await page.getByRole('button', { name: /^← Back to Cables/ }).click();
+  await page.getByTestId('inv-back').click();
   await cabLine2.fill('');
   await cabLine2.blur();
   await find.fill('lon1-a02-tor1');
@@ -358,7 +388,7 @@ try {
   check('Set Where to this rack fills the Where bar', (await page.locator('.inv-where').getByLabel('Rack').inputValue()) === 'LON1-A02');
   await page.locator('.inv-where').getByRole('button', { name: /^Clear/ }).click();
 
-  await page.getByRole('button', { name: /^← / }).click();
+  await page.getByTestId('inv-back').click();
   await rail.getByRole('button', { name: /^Devices/ }).first().click();
   await page.waitForSelector('.inv-table__row', { timeout: 30_000 });
 
@@ -373,7 +403,7 @@ try {
   check('a link in a page is a new address', (await hashOf()) !== deviceAddress && (await hashOf()).includes('o=cable'), await hashOf());
   const linkTitle = await page.locator('.inv-page__title').innerText();
   check('the page title is the name, not an id fragment', linkTitle.length > 0 && !/^cable\s+[A-Z0-9]{4,}$/i.test(linkTitle) && !/[A-Z0-9]{20,}/.test(linkTitle), linkTitle);
-  check('Back names the page it goes back to', (await page.getByRole('button', { name: /^← Back to / }).innerText()).includes('Back to lon1-a02-tor1'), await page.getByRole('button', { name: /^← Back to / }).innerText());
+  check('Back names the page it goes back to', (await page.getByTestId('inv-back').getAttribute('title')).includes('Back to lon1-a02-tor1'), await page.getByTestId('inv-back').getAttribute('title'));
   await page.goBack();
   await page.waitForSelector('.inv-plug', { timeout: 10_000 });
   check('the browser Back returns to the page the link was on', (await hashOf()) === deviceAddress);
@@ -393,12 +423,12 @@ try {
   await page.getByRole('button', { name: 'Set Where to this rack' }).click();
   await page.waitForTimeout(300);
   // One step back is the page the rack was reached from, as the button says.
-  check('Back from the rack names the device it came from', (await page.getByRole('button', { name: /^← Back to / }).innerText()).includes('Back to lon1-a02-tor1'));
-  await page.getByRole('button', { name: /^← Back to / }).click();
+  check('Back from the rack names the device it came from', (await page.getByTestId('inv-back').getAttribute('title')).includes('Back to lon1-a02-tor1'));
+  await page.getByTestId('inv-back').click();
   await page.waitForSelector('.inv-plug', { timeout: 10_000 });
   check('a Where set while a page was open survives Back', (await page.locator('.inv-where').getByLabel('Rack').inputValue()) === 'LON1-A02');
   await page.locator('.inv-where').getByRole('button', { name: /^Clear/ }).click();
-  await page.getByRole('button', { name: /^← Back to / }).click();
+  await page.getByTestId('inv-back').click();
   await page.waitForSelector('.inv-table__row', { timeout: 10_000 });
 
   // 9 — scroll and ticks come back after Find, and after a reload.
@@ -413,7 +443,7 @@ try {
   await find.fill('lon1-a02-tor1');
   await find.press('Enter');
   await page.waitForSelector('.inv-plug', { timeout: 10_000 });
-  await page.getByRole('button', { name: /^← Back to / }).click();
+  await page.getByTestId('inv-back').click();
   await page.waitForSelector('.inv-table__row', { timeout: 10_000 });
   await page.waitForTimeout(300);
   const restoredTop = await page.locator('.inv-table__scroll').evaluate((el) => el.scrollTop);
@@ -423,7 +453,7 @@ try {
   await page.waitForTimeout(400);
   await page.reload();
   await page.waitForSelector('.drawing, .inv-table__row', { timeout: 120_000 });
-  if (!(await page.locator('.inv-table__row').count())) await page.getByRole('button', { name: 'Inventory', exact: true }).click();
+  if (!(await page.locator('.inv-table__row').count())) await page.getByRole('tab', { name: 'Inventory', exact: true }).click();
   await page.waitForSelector('.inv-table__row', { timeout: 60_000 });
   await page.waitForTimeout(500);
   const reloadedTop = await page.locator('.inv-table__scroll').evaluate((el) => el.scrollTop);
@@ -511,52 +541,61 @@ try {
   {
     const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
     const ph = await phoneCtx.newPage();
-    ph.on('pageerror', (e) => pageErrors.push(e.message));
-    const phShot = async (name) => {
-      await ph.screenshot({ path: SHOTS + name });
-      console.log('    wrote ' + SHOTS + name);
-    };
-    // Only the Inventory is judged: the shell's top bar is the shell's own business.
-    const overflow = () => ph.evaluate(() => {
-      const root = document.querySelector('.inventory-place');
-      const edge = root.getBoundingClientRect().right;
-      const wide = [...root.querySelectorAll('*')].filter((el) => {
-        const r = el.getBoundingClientRect();
-        return !el.closest('.inv-table__scroll, .inv-fp__vals') && r.width > 0 && r.right > edge + 1;
+    try {
+      ph.on('pageerror', (e) => pageErrors.push(e.message));
+      const phShot = async (name) => {
+        await ph.screenshot({ path: SHOTS + name });
+        console.log('    wrote ' + SHOTS + name);
+      };
+      // Only the Inventory is judged: the shell's top bar is the shell's own business.
+      const overflow = () => ph.evaluate(() => {
+        const root = document.querySelector('.inventory-place');
+        const edge = root.getBoundingClientRect().right;
+        const wide = [...root.querySelectorAll('*')].filter((el) => {
+          const r = el.getBoundingClientRect();
+          return !el.closest('.inv-table__scroll, .inv-fp__vals') && r.width > 0 && r.right > edge + 1;
+        });
+        return { scrollW: root.scrollWidth, w: root.clientWidth, wide: wide.slice(0, 4).map((el) => `${el.className || el.tagName}:${Math.round(el.getBoundingClientRect().right)}>${Math.round(edge)}`) };
       });
-      return { scrollW: root.scrollWidth, w: root.clientWidth, wide: wide.slice(0, 4).map((el) => `${el.className || el.tagName}:${Math.round(el.getBoundingClientRect().right)}>${Math.round(edge)}`) };
-    });
-    await ph.goto(`${BASE}/drive.html?scene=${SCENE}&scale=${process.env.FATHOM_SCALE ?? '1'}`);
-    await ph.waitForSelector('.drawing', { timeout: 240_000 });
-    await ph.getByRole('button', { name: 'Inventory', exact: true }).click();
-    await ph.waitForSelector('.inv-table__row', { timeout: 60_000 });
-    await phShot('v5-phone-list.png');
-    const o1 = await overflow();
-    check('phone: the list fits the width', o1.scrollW <= o1.w + 1 && o1.wide.length === 0, JSON.stringify(o1));
-    const phLine = (await openFilter(ph, 'Filter devices'));
-    await phLine.fill('role:switch rack:LON1-A02');
-    await ph.waitForTimeout(500);
-    await phShot('v5-phone-filter.png');
-    const o2 = await overflow();
-    check('phone: the filter line and its chips fit', o2.scrollW <= o2.w + 1 && o2.wide.length === 0, JSON.stringify(o2));
-    await ph.getByRole('button', { name: 'Filters ▾' }).click();
-    await ph.waitForTimeout(300);
-    await phShot('v5-phone-panel.png');
-    const o3 = await overflow();
-    check('phone: the Filters panel fits', o3.scrollW <= o3.w + 1 && o3.wide.length === 0, JSON.stringify(o3));
-    await ph.getByRole('button', { name: /^Filters/ }).click();
-    await ph.locator('.inv-table__row').first().locator('[role=gridcell]').nth(1).click();
-    await ph.waitForSelector('.inv-page', { timeout: 10_000 });
-    await phShot('v5-phone-page.png');
-    const o4 = await overflow();
-    check('phone: a page fits', o4.scrollW <= o4.w + 1 && o4.wide.length === 0, JSON.stringify(o4));
-    await ph.getByRole('button', { name: /^← Back to / }).click();
-    await ph.waitForSelector('.inv-table__row', { timeout: 10_000 });
-    await ph.getByLabel('Find anything').fill('lon1-a02');
-    await ph.waitForSelector('.inv-find__panel', { timeout: 5_000 });
-    await phShot('v5-phone-find.png');
-    const o5 = await overflow();
-    check('phone: Find and its results fit', o5.scrollW <= o5.w + 1 && o5.wide.length === 0, JSON.stringify(o5));
+      await ph.goto(`${BASE}/drive.html?scene=${SCENE}&scale=${process.env.FATHOM_SCALE ?? '1'}`);
+      // A phone lands on Find (Inventory) itself, not the canvas (ADR-0075).
+      await ph.waitForSelector('.drawing, .inv-table__row', { timeout: 240_000 });
+      if (!(await ph.locator('.inv-table__row').count())) await ph.getByRole('tab', { name: 'Inventory', exact: true }).click();
+      await ph.waitForSelector('.inv-table__row', { timeout: 60_000 });
+      await phShot('v5-phone-list.png');
+      const o1 = await overflow();
+      check('phone: the list fits the width', o1.scrollW <= o1.w + 1 && o1.wide.length === 0, JSON.stringify(o1));
+      // The phone hides the toolbar's Filter button (phone.css), so the line is opened from the address,
+      // the way a shared link would open it. Not reachable by tapping on a phone today: INV-6 looks at it.
+      await ph.evaluate(() => { window.location.hash = '#inventory?q=' + encodeURIComponent('role:switch rack:LON1-A02'); });
+      await ph.waitForSelector('.inv-chip', { timeout: 10_000 });
+      await ph.waitForTimeout(500);
+      await phShot('v5-phone-filter.png');
+      const o2 = await overflow();
+      check('phone: the filter line and its chips fit', o2.scrollW <= o2.w + 1 && o2.wide.length === 0, JSON.stringify(o2));
+      await ph.getByRole('button', { name: 'Filters ▾' }).click();
+      await ph.waitForTimeout(300);
+      await phShot('v5-phone-panel.png');
+      const o3 = await overflow();
+      check('phone: the Filters panel fits', o3.scrollW <= o3.w + 1 && o3.wide.length === 0, JSON.stringify(o3));
+      await ph.getByRole('button', { name: /^Filters/ }).click();
+      await ph.locator('.inv-table__row').first().locator('[role=gridcell]').nth(1).click();
+      await ph.waitForSelector('.inv-page', { timeout: 10_000 });
+      await phShot('v5-phone-page.png');
+      const o4 = await overflow();
+      check('phone: a page fits', o4.scrollW <= o4.w + 1 && o4.wide.length === 0, JSON.stringify(o4));
+      await ph.getByTestId('inv-back').click();
+      await ph.waitForSelector('.inv-table__row', { timeout: 10_000 });
+      await ph.getByLabel('Find anything').fill('lon1-a02');
+      await ph.waitForSelector('.inv-find__panel', { timeout: 5_000 });
+      await phShot('v5-phone-find.png');
+      const o5 = await overflow();
+      check('phone: Find and its results fit', o5.scrollW <= o5.w + 1 && o5.wide.length === 0, JSON.stringify(o5));
+    } catch (e) {
+      // A phone defect should not hide the desktop timings: say where it stopped and go on.
+      await ph.screenshot({ path: SHOTS + 'v5-phone-stopped-here.png' }).catch(() => {});
+      check('phone: the drive reaches the end', false, String(e.message).split('\n')[0] + ' (see v5-phone-stopped-here.png)');
+    }
     await phoneCtx.close();
   }
 
@@ -569,6 +608,13 @@ try {
   check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
   await browser.close();
   browser = null;
+} catch (e) {
+  // Keep a picture of where it stopped: the UI drifts, and the message alone rarely says how.
+  if (browser) {
+    for (const ctx of browser.contexts()) for (const p of ctx.pages()) await p.screenshot({ path: SHOTS + 'v5-stopped-here.png' }).catch(() => {});
+    console.log('    wrote ' + SHOTS + 'v5-stopped-here.png');
+  }
+  throw e;
 } finally {
   if (browser) await browser.close().catch(() => {});
   if (viteProc) {
