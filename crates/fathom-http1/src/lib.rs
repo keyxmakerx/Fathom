@@ -166,6 +166,29 @@ pub fn parse_answer(raw: &[u8], max_body: usize) -> Result<Answer, Refusal> {
     Ok(Answer { status, body })
 }
 
+/// A path a caller may send: starting with `/`, unreserved characters and `/` only (RFC 3986
+/// §2.3), no `..` segment, no query or fragment, at most 200 bytes. Stricter than HTTP allows, so a
+/// path typed by a person cannot carry anything but a path.
+pub fn path_ok(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() <= 200
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/-._~".contains(&b))
+        && !path.split('/').any(|seg| seg == "..")
+}
+
+/// A host name a certificate can be checked against: letters, digits, dots and hyphens, 1 to
+/// 253 bytes, no empty label.
+pub fn host_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && !name.split('.').any(str::is_empty)
+}
+
 /// Reads a whole answer from a blocking stream until it closes, refusing more than `max` bytes.
 /// A peer that closes without TLS's close_notify after a complete answer is common, so an
 /// unexpected end counts as the end: [`parse_answer`]'s framing decides whether it was complete.
@@ -304,6 +327,18 @@ mod tests {
             request("POST", "h", "/a\r\nb", &[], b""),
             Err(Refusal::LineBreak)
         );
+    }
+
+    #[test]
+    fn paths_and_names() {
+        assert!(path_ok("/zabbix/api_jsonrpc.php"));
+        for bad in ["zabbix", "/a/../b", "/x?y", "/a b", "/a#b", "/a%2e"] {
+            assert!(!path_ok(bad), "{bad}");
+        }
+        assert!(host_name_ok("zabbix.corp.example"));
+        for bad in ["", "a b", "a..b", ".a", "a/b", "a:443"] {
+            assert!(!host_name_ok(bad), "{bad}");
+        }
     }
 
     #[test]

@@ -394,12 +394,39 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(plan_approval_routes::routes())
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
+        .merge(discovery_routes::routes())
         .merge(orders_routes::routes())
         .with_state(state)
 }
 
+/// One transaction in an organisation with the signed-in person's authority and the reading keys;
+/// committed when the body returns. Used by the device-reading and discovery routes.
+macro_rules! in_org {
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident, $keys:ident| $body:expr) => {{
+        let mut client = $state
+            .sessions
+            .pool()
+            .get()
+            .await
+            .map_err(SessionError::Pool)?;
+        let ($tx, ctx, tenant_key) =
+            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
+        let $auth = Authority {
+            ring: &$state.ring,
+            ctx: &ctx,
+            tenant_key: &tenant_key,
+            watch: &$state.watch,
+        };
+        let $keys = ReadingKeys::derive(&tenant_key, &ctx.tenant().to_string());
+        let out = $body;
+        $tx.commit().await.map_err(SessionError::Db)?;
+        out
+    }};
+}
+
 mod ai_routes;
 mod device_read_routes;
+mod discovery_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;
 

@@ -391,7 +391,7 @@ fn source_read(m: &Map<String, Value>) -> Result<Value, Refused> {
     }
     let tls_name = match job.get("tlsName") {
         None | Some(Value::Null) => None,
-        Some(Value::String(n)) if source::tls_name_ok(n) => Some(n.clone()),
+        Some(Value::String(n)) if fathom_http1::host_name_ok(n) => Some(n.clone()),
         Some(_) => return Err(refused("the job's tlsName is not a host name")),
     };
     let ca = match job.get("ca") {

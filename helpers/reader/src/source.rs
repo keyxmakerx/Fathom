@@ -79,24 +79,9 @@ pub struct Place {
     pub ca: Option<String>,
 }
 
-/// A path the job may name: printable, starting with `/`, ending with the API's file, no query.
+/// A path the job may name: a plain path ([`fathom_http1::path_ok`]) to the API's file.
 pub fn path_ok(path: &str) -> bool {
-    path.starts_with('/')
-        && path.ends_with("/api_jsonrpc.php")
-        && path.len() <= 200
-        && path
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"/-._~".contains(&b))
-        && !path.contains("..")
-}
-
-/// A certificate name the job may name: letters, digits, dots and hyphens.
-pub fn tls_name_ok(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 253
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    fathom_http1::path_ok(path) && path.ends_with("/api_jsonrpc.php")
 }
 
 fn tls_config(ca: Option<&str>) -> Result<rustls::ClientConfig, Failure> {
@@ -574,9 +559,6 @@ mod tests {
         ] {
             assert!(!path_ok(bad), "{bad}");
         }
-        assert!(tls_name_ok("zabbix.corp.example"));
-        assert!(!tls_name_ok("zabbix corp"));
-        assert!(!tls_name_ok(""));
         assert_eq!(major("7.0.5"), Some(7));
         assert_eq!(major("6.4.12"), Some(6));
         assert_eq!(major("x"), None);

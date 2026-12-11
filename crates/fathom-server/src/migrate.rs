@@ -512,6 +512,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
+    // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
+    // 0189 were given to this work by the director thread.
+    Migration {
+        version: 180,
+        name: "0180_discovery_status.sql",
+        sql: include_str!("../migrations/0180_discovery_status.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

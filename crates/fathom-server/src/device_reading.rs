@@ -165,6 +165,10 @@ impl ReadingKeys {
     /// The row key for an address: an HMAC, so the address is never in the clear. An SSH host
     /// key's row is keyed apart from the SNMP agent's at the same address (an SNMP row keeps the
     /// key it had before SSH existed).
+    pub(crate) fn epoch(&self) -> i32 {
+        self.epoch
+    }
+
     fn address_mac(&self, protocol: Protocol, address: IpAddr) -> Vec<u8> {
         let ip = canonical_ip(address);
         let what = match protocol {
@@ -182,13 +186,13 @@ impl ReadingKeys {
         crypto::mac(self.field.expose(), &m).to_vec()
     }
 
-    fn seal(&self, what: &[u8], aad: &[u8]) -> Result<(Vec<u8>, Vec<u8>), VaultError> {
+    pub(crate) fn seal(&self, what: &[u8], aad: &[u8]) -> Result<(Vec<u8>, Vec<u8>), VaultError> {
         let nonce = crypto::random_nonce()?;
         let sealed = crypto::seal(&self.seal, &nonce, what, aad)?;
         Ok((sealed, nonce.to_vec()))
     }
 
-    fn open(
+    pub(crate) fn open(
         &self,
         epoch: i32,
         sealed: &[u8],
@@ -209,7 +213,7 @@ impl ReadingKeys {
     }
 }
 
-fn aad(table: &str, parts: &[&str]) -> Vec<u8> {
+pub(crate) fn aad(table: &str, parts: &[&str]) -> Vec<u8> {
     let mut a = b"fathom device reading 1".to_vec();
     crypto::lp(&mut a, table.as_bytes());
     for p in parts {
@@ -572,30 +576,124 @@ pub async fn record_seen(
     value: &str,
     key_type: Option<&str>,
 ) -> Result<Identity, VaultError> {
+    record_seen_at(
+        tx,
+        auth,
+        keys,
+        target.address,
+        (&target.design, &target.element),
+        protocol,
+        value,
+        key_type,
+    )
+    .await
+}
+
+/// [`record_seen`] for an address no device may have yet: a sweep's answer is filed with an
+/// empty design and element, and waits in the Steward's list like any other.
+#[allow(clippy::too_many_arguments)]
+pub async fn record_seen_at(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    keys: &ReadingKeys,
+    address: IpAddr,
+    (design, element): (&str, &str),
+    protocol: Protocol,
+    value: &str,
+    key_type: Option<&str>,
+) -> Result<Identity, VaultError> {
     let organisation = auth.ctx.tenant().to_string();
     let actor = auth.ctx.actor().to_string();
-    let current = identity_at(tx, keys, &organisation, protocol, target.address).await?;
+    let current = identity_at(tx, keys, &organisation, protocol, address).await?;
     let (state, previous) = match &current {
         Some(e) if e.state == "approved" && e.value == value => return Ok(e.clone()),
         Some(e) if e.state == "approved" => ("changed", Some(e.value.clone())),
         Some(e) if e.state == "changed" => ("changed", e.previous.clone()),
         _ => ("seen", None),
     };
+    // A sweep never takes the device a read already filed this agent under.
+    let (design, element) = match &current {
+        Some(e) if design.is_empty() => (e.design.clone(), e.element.clone()),
+        _ => (design.to_string(), element.to_string()),
+    };
     let identity = Identity {
         protocol,
         state: state.to_string(),
-        address: canonical_ip(target.address),
+        address: canonical_ip(address),
         value: value.to_string(),
         key_type: key_type.map(str::to_string),
         previous,
-        design: target.design.clone(),
-        element: target.element.clone(),
+        design,
+        element,
         seen_at_ms: now_ms(),
         approved_by: None,
         by_steward: false,
     };
-    write_identity(tx, keys, &organisation, &actor, target.address, &identity).await?;
+    write_identity(tx, keys, &organisation, &actor, address, &identity).await?;
     Ok(identity)
+}
+
+/// Every agent a sweep found that no read has filed under a device yet: the Found list's SNMPv3
+/// finds. At most 2000, newest first.
+pub async fn swept(
+    tx: &Transaction<'_>,
+    keys: &ReadingKeys,
+    organisation: &str,
+) -> Result<Vec<Identity>, VaultError> {
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT {IDENTITY_COLUMNS} FROM device_read_engines \
+                  WHERE organisation_id = $1 AND protocol = 'snmp' \
+                  ORDER BY seen_at DESC LIMIT 2000"
+            ),
+            &[&organisation],
+        )
+        .await?;
+    let mut out = Vec::new();
+    for r in &rows {
+        let i = identity_from_row(keys, organisation, r)?;
+        if i.element.is_empty() {
+            out.push(i);
+        }
+    }
+    Ok(out)
+}
+
+/// One failed read filed on the organisation's history: what was read, with which login, and the
+/// reader's code. Nothing the device or system said is kept.
+#[allow(clippy::too_many_arguments)]
+pub async fn file_failed(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: &str,
+    element: &str,
+    kind: &str,
+    login: &str,
+    code: Json,
+) -> Result<(), VaultError> {
+    let actor = auth.ctx.actor().to_string();
+    chains::append_org(
+        tx,
+        auth.ring,
+        auth.ctx,
+        auth.tenant_key,
+        EntryType::DeviceReadDone,
+        &entry_metadata(
+            EntryType::DeviceReadDone,
+            &[
+                ("actor", s(&actor)),
+                ("design", s(design)),
+                ("element", s(element)),
+                ("kind", s(kind)),
+                ("login", s(login)),
+                ("outcome", s("failed")),
+                ("code", code),
+            ],
+        ),
+    )
+    .await?;
+    Ok(())
 }
 
 /// An engine id as the reader writes it: lower-case hex, 10 to 64 characters (RFC 3411
