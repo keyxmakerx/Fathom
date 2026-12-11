@@ -1,7 +1,7 @@
 //! **The server's SMTP client** (ADR-0085 decisions 9 and 10): one message to one recipient
 //! through the operator's relay, over TLS unless the relay is on this machine.
 //!
-//! The conversation is `lettre`'s (0.11.23, its SMTP transport only), as ADR-0085 decision 9
+//! The conversation is `lettre`'s (0.11.26, its SMTP transport only), as ADR-0085 decision 9
 //! chose and the owner confirmed on Sign-offs card r141 (B, 2026-11-14; `deps/decisions/lettre.md`).
 //! Fathom writes the message itself ([`super::message`]) and hands lettre the bytes. What this
 //! module adds on top is Fathom's own rules, so a reviewer need not read lettre to know them:
