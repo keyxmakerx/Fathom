@@ -1087,6 +1087,23 @@ const TABLES: &[TableClaim] = &[
               and slot), beside the record and parent ids, so the same request gets the same \
               answer (ADR-0083 decision 5).",
     },
+    TableClaim {
+        name: "account_passkeys",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "ADR-0100's passkeys: a credential id the authenticator chose, a P-256 PUBLIC key, \
+              the relying-party id it is scoped to, the owner's own name for it, the WebAuthn \
+              flags and signature counter, and the times. A public key is what a verifier is \
+              meant to hold; the private key never leaves the authenticator. `row_seal` is a MAC \
+              under the site row key (`authority::row_seal`), not a ciphertext and not a wrapped \
+              key: it makes a key swapped in the table unverifiable, it hides nothing.",
+    },
+    TableClaim {
+        name: "passkey_challenges",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "ADR-0100's registration challenges: 32 random bytes, whose they are, which session \
+              asked, and when they expire. A challenge is sent to the browser in the clear by \
+              design (W3C WebAuthn Level 3, 25 Aug 2026, §13.5.3) and is spent once.",
+    },
 ];
 
 /// Schemas a migration may create besides `public`. Each one's tables are named `schema.table`

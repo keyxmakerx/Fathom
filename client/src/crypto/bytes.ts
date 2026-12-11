@@ -89,3 +89,16 @@ export function fromHex(hex: string): Uint8Array {
   }
   return out;
 }
+
+/** RFC 4648 §5 base64url, unpadded. Shared by the vault (JWK) and passkeys (credential ids). */
+export function toBase64Url(bytes: Uint8Array): string {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** The inverse of [`toBase64Url`]; throws on characters outside the alphabet. */
+export function fromBase64Url(text: string): Uint8Array {
+  const b = text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '=');
+  return Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
+}

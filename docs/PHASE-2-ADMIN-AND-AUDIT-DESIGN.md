@@ -2209,6 +2209,12 @@ advisory. That excludes some older TPM-backed Windows Hello credentials; say so 
 rather than letting it be discovered. ES256 assertion signatures are DER-encoded, so a DER parse of
 attacker-supplied bytes sits on the verification path: **fuzz it.**
 
+**Built 2026-12-11 (ADR-0100, `src/webauthn.rs`).** High-S, which §15.3 left open, is
+**normalised, not refused**: an authenticator has no reason to produce a low-S signature, WebAuthn
+does not require one, and ECDSA verification accepts both, so refusing would turn away real keys
+for no security gain. The DER parse is strict (shortest lengths, no padding, both integers
+positive and at most 32 bytes) and is fuzzed by a seeded test in `webauthn/tests.rs`.
+
 ### 15.5 A second instance of the gate gap, and two stale reasons
 
 `GHSA-22w3-693w-x895`: `webauthn-rs-core`'s origin check used a suffix match without requiring a dot,

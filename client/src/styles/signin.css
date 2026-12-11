@@ -78,6 +78,19 @@
   opacity: var(--phantom);
 }
 
+/* ADR-0100: when a passkey leads, the code's button steps back to an outline. */
+.signin__submit--second {
+  background: var(--page);
+  color: var(--ink);
+}
+
+.signin__or {
+  margin: var(--s3) 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+  text-align: center;
+}
+
 .signin__refusal {
   margin-top: var(--s4);
   border: var(--rule-hair) solid var(--danger);

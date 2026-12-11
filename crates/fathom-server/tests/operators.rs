@@ -8945,3 +8945,56 @@ async fn an_admin_sets_firmware_limits_and_locks_an_organisation() {
         .await
         .expect("back to the file");
 }
+
+/// **`recover-operator` takes the account's passkeys with its app code** (ADR-0100). A passkey
+/// is a second factor like the app code, so a recovery that left one live would leave a lost
+/// or stolen device able to answer the second step for whoever holds the password.
+#[tokio::test]
+async fn recover_operator_retires_the_accounts_passkeys() {
+    const TAG: &str = "ops_recover_passkeys";
+    let (_pool, operators_store, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(1)).await;
+    let operator = a_lone_operator(TAG, &operators_store, &sessions_store).await;
+    let account = account_of_operator(&operators_store, &operator.id).await;
+    let address = account_address(&sessions_store, &account).await;
+
+    let su = support::superuser_on_isolated(TAG).await;
+    let inserted = support::tamper(
+        &su,
+        "account_passkeys",
+        "INSERT INTO account_passkeys (id, account_id, credential_id, public_key, rp_id, name, \
+             backup_eligible, backup_state, user_verified, created_at, created_seq, row_seal) \
+         VALUES ('01JQZ00000000000000000PK01', $1, '\\x0102'::bytea, \
+             ('\\x04'::bytea || decode(repeat('11', 64), 'hex')), 'fathom.example', 'Laptop', \
+             false, false, true, now(), 1, decode(repeat('00', 32), 'hex'))",
+        &[&account],
+    )
+    .await;
+    assert_eq!(inserted, 1, "the fixture must actually plant a passkey");
+
+    operators_store
+        .recover_operator(&address)
+        .await
+        .expect("recovery runs");
+
+    let row = su
+        .query_one(
+            "SELECT retired_at IS NOT NULL, retired_seq, row_version FROM account_passkeys \
+              WHERE id = '01JQZ00000000000000000PK01'",
+            &[],
+        )
+        .await
+        .expect("the passkey row is still there: nothing deletes one");
+    let retired: bool = row.get(0);
+    let retired_seq: Option<i64> = row.get(1);
+    let version: i32 = row.get(2);
+    assert!(
+        retired,
+        "a recovery must retire every live passkey of the account"
+    );
+    assert!(
+        retired_seq.is_some(),
+        "sealed against the recovery's own entry"
+    );
+    assert_eq!(version, 2);
+}

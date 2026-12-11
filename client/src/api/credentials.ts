@@ -44,6 +44,7 @@ import {
   signMessage,
 } from '../crypto/keys';
 import { sessionChallenge } from '../crypto/session';
+import { requestChallenge } from './challenge';
 import { PRINCIPAL_KIND_STEWARD } from './constants';
 import { ApiRefusal, refusalFrom } from './errors';
 import { signedFetch } from './signedFetch';
@@ -97,18 +98,7 @@ async function freshEvidence(address: string): Promise<FreshEvidence | null> {
 
   const sessionKeyPair = await generateKeyPair();
   const sessionPubkey = await exportPublicKeyRaw(sessionKeyPair.publicKey);
-  const challengeBody = concatBytes(lp(utf8(PRINCIPAL_KIND_STEWARD)), lp(utf8(address)), lp(sessionPubkey));
-  const challengeResponse = await fetch('/session/challenge', {
-    method: 'POST',
-    body: challengeBody as BodyInit,
-  });
-  if (!challengeResponse.ok) {
-    throw await refusalFrom(challengeResponse);
-  }
-  const challengeOut = new Uint8Array(await challengeResponse.arrayBuffer());
-  const { value: nonce, rest } = readLp(challengeOut);
-  const { value: deploymentIdBytes } = readLp(rest);
-  const deploymentId = new TextDecoder().decode(deploymentIdBytes);
+  const { nonce, deploymentId } = await requestChallenge(PRINCIPAL_KIND_STEWARD, address, sessionPubkey);
 
   const challenge = await sessionChallenge(sessionPubkey, nonce, deploymentId);
   const evidenceSig = await signMessage(enrolledKeyPair.privateKey, challenge);

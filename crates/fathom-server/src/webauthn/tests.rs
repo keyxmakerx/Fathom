@@ -507,3 +507,21 @@ fn every_label_is_scoped_and_versioned() {
         );
     }
 }
+
+#[test]
+fn signin_challenge_known_answer() {
+    // Independent vector, 2026-12-11: python3 hashlib over LP(label) ‖ LP(bytes 0..31). The
+    // client's `crypto/session.test.ts` checks the same pair against `passkeySignInChallenge`.
+    let mut s = [0u8; 32];
+    for (i, b) in s.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    let hex: String = signin_challenge(&s)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        hex,
+        "57b17b1fd35d315197e9bb9ce8fbfa6b720a89d99b955636930d4c2064459ccd"
+    );
+}

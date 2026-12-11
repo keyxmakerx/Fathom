@@ -598,6 +598,9 @@ Three things make it work:
    `https://fathom.example.org` (`https://`, or `http://` to a loopback host; no path). Every
    link in a mail is built from it and never from a request's `Host` header, which anyone can
    choose. Unset, no mail with a link is written and the server says so at startup.
+   **It also scopes passkeys** (ADR-0100): a passkey belongs to this address's host, so changing
+   the host makes every passkey unusable and people sign in with their authenticator app instead.
+   Passkeys need a domain name (not an IP address) and `https://`, except `http://localhost`.
 3. **`FATHOM_SMTP_CA`**, only if the relay's certificate comes from a private CA: a PEM file,
    mounted into the container, trusted beside Mozilla's roots. There is no switch to skip
    checking the certificate. `none` as the TLS mode is refused unless the relay is on the

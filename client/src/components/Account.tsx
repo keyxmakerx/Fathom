@@ -11,6 +11,14 @@ import {
   type TotpEnrolment,
 } from '../api/credentials';
 import { ApiRefusal } from '../api/errors';
+import {
+  addPasskey,
+  listPasskeys,
+  passkeysSupported,
+  removePasskey,
+  type PasskeyList,
+  type PasskeySummary,
+} from '../api/passkeys';
 import { fetchOrganisations, setTypeItYourself, type Organisation } from '../api/organisations';
 import { endOtherSessions, endSession, listSessions, type SessionSummary } from '../api/sessions';
 import { getSession } from '../state/sessionState';
@@ -119,6 +127,8 @@ export function Account({ address, purpose = 'settings', onDone, onClose, focus,
           {settings && <PasswordForm address={address} onSet={() => setSessionsRead((n) => n + 1)} />}
 
           {settings && <SignedInBrowsers key={sessionsRead} />}
+
+          {settings && <Passkeys hasAuthenticator={hasAuthenticator} />}
 
           {settings && <TypeItYourselfSettings onTurnedOn={onTypeItYourself} />}
 
@@ -563,6 +573,209 @@ export function SignedInBrowsers() {
             {busy ? 'Ending…' : ending.kind === 'others' ? 'Sign out all other browsers' : 'Sign out'}
           </button>
           <button type="button" className="signin__switch" onClick={() => setEnding(null)} disabled={busy}>
+            Cancel
+          </button>
+          {refusal && (
+            <div className="signin__refusal" role="alert">
+              {refusal}
+            </div>
+          )}
+        </form>
+      )}
+    </div>
+  );
+}
+
+/** What the Passkeys section says instead of offering "Add a passkey", or `null` when it may
+ * offer it. Exported for its test. */
+export function passkeyBlocker(
+  list: PasskeyList | null,
+  hasAuthenticator: boolean | null,
+  supported: boolean,
+): string | null {
+  if (list && list.rpId === '') {
+    return 'Passkeys are off on this server. An admin turns them on by giving the server its public address.';
+  }
+  if (!supported) return 'This browser cannot make passkeys.';
+  if (hasAuthenticator === false) return 'Set up your authenticator app first. A passkey sits beside it, never instead of it.';
+  return null;
+}
+
+/** "Last used" for a passkey: `never` when it has not signed in yet. */
+function passkeyLastUsed(unixSeconds: number): string {
+  return unixSeconds === 0 ? 'Never used' : `Last used ${formatLastActive(unixSeconds)}`;
+}
+
+/** A browser's own refusal of the ceremony (the person cancelled, or it timed out), said
+ * plainly; anything else is the server's sentence. */
+function describePasskeyError(error: unknown): string {
+  if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) {
+    return 'No passkey was made. The request was cancelled or timed out.';
+  }
+  if (error instanceof DOMException && error.name === 'InvalidStateError') {
+    return 'This device already holds a passkey for your account.';
+  }
+  return describe(error);
+}
+
+type PasskeyAct = { kind: 'add' } | { kind: 'remove'; passkey: PasskeySummary };
+
+/**
+ * ADR-0100: passkeys beside the authenticator app. A passkey answers the second sign-in step
+ * with a touch instead of a typed code; the authenticator app and its recovery codes stay as
+ * the way back. Adding and removing each ask for the current verification code.
+ */
+export function Passkeys({ hasAuthenticator }: { hasAuthenticator: boolean | null }) {
+  const [list, setList] = useState<PasskeyList | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [act, setAct] = useState<PasskeyAct | null>(null);
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const [supported] = useState(passkeysSupported);
+
+  const load = useCallback(async () => {
+    try {
+      setList(await listPasskeys());
+      setLoadError(null);
+    } catch (error) {
+      console.error(error);
+      setLoadError('Could not load your passkeys.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  function start(next: PasskeyAct) {
+    setAct(next);
+    setName('');
+    setCode('');
+    setRefusal(null);
+  }
+
+  async function confirm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!act) return;
+    setBusy(true);
+    setRefusal(null);
+    try {
+      if (act.kind === 'add') {
+        await addPasskey(code, name);
+      } else {
+        await removePasskey(act.passkey.id, code);
+      }
+      setAct(null);
+      setCode('');
+      await load();
+    } catch (error) {
+      console.error(error);
+      setRefusal(describePasskeyError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const blocker = passkeyBlocker(list, hasAuthenticator, supported);
+  const passkeys = list?.passkeys ?? [];
+
+  return (
+    <div className="signin__section" data-testid="account-passkeys">
+      <h2 className="signin__heading" id="account-passkeys">
+        Passkeys
+      </h2>
+      <p className="signin__hint">
+        A passkey signs you in with your fingerprint, face or device PIN instead of a typed code. Your
+        authenticator app and recovery codes stay as the way back if you lose the device.
+      </p>
+      {loadError && (
+        <div className="signin__refusal" role="alert">
+          {loadError}
+        </div>
+      )}
+      {passkeys.length > 0 && (
+        <ul className="account__sessions">
+          {passkeys.map((passkey) => (
+            <li key={passkey.id} className="account__session">
+              <span className="account__session-info">
+                <span className="account__session-browser">{passkey.name}</span>
+                <span className="account__session-active">
+                  Added {formatLastActive(passkey.createdAtUnix)} · {passkeyLastUsed(passkey.lastUsedAtUnix)}
+                </span>
+                {passkey.synced && <span className="account__session-address">Synced to your other devices</span>}
+              </span>
+              <button
+                type="button"
+                className="signin__switch"
+                onClick={() => start({ kind: 'remove', passkey })}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {list && passkeys.length === 0 && !blocker && <p className="signin__hint">No passkeys yet.</p>}
+      {blocker ? (
+        <p className="signin__hint">{blocker}</p>
+      ) : (
+        list && !act && (
+          <button type="button" className="signin__switch" onClick={() => start({ kind: 'add' })}>
+            Add a passkey
+          </button>
+        )
+      )}
+      {act && (
+        <form className="signin__field" onSubmit={confirm}>
+          {act.kind === 'add' && (
+            <>
+              <label className="signin__label" htmlFor="passkey-name">
+                Name
+              </label>
+              <input
+                id="passkey-name"
+                className="signin__input"
+                type="text"
+                maxLength={64}
+                placeholder="Work laptop"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                disabled={busy}
+                required
+              />
+              <p className="signin__hint">So you can tell your passkeys apart.</p>
+            </>
+          )}
+          <label className="signin__label" htmlFor="passkey-code">
+            Verification code
+          </label>
+          <input
+            id="passkey-code"
+            className="signin__input signin__input--mono"
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            spellCheck={false}
+            value={code}
+            onChange={(event) => setCode(event.target.value)}
+            disabled={busy}
+            required
+          />
+          <p className="signin__hint">
+            {act.kind === 'add'
+              ? 'The current code from your authenticator app. Your browser then asks you to make the passkey.'
+              : `The current code from your authenticator app, to remove “${act.passkey.name}”.`}
+          </p>
+          <button
+            className="signin__submit"
+            type="submit"
+            disabled={busy || code.trim().length === 0 || (act.kind === 'add' && name.trim().length === 0)}
+          >
+            {act.kind === 'add' ? (busy ? 'Waiting for your browser…' : 'Add passkey') : busy ? 'Removing…' : 'Remove passkey'}
+          </button>
+          <button type="button" className="signin__switch" onClick={() => setAct(null)} disabled={busy}>
             Cancel
           </button>
           {refusal && (

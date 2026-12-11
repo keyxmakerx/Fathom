@@ -344,7 +344,7 @@ fn cbor_str(bytes: &[u8], pos: usize, want_major: u8) -> Result<(&[u8], usize), 
     Ok((&bytes[next..end], end))
 }
 
-/// The credential public key (§6.5.1.1): a COSE_Key map holding exactly kty 2 (EC2), alg -7,
+/// The credential public key (§6.5.1, laid out as §6.5.1.1's EC2 example): a COSE_Key map holding exactly kty 2 (EC2), alg -7,
 /// crv 1 (P-256), x and y, each once. Answers the SEC1 point and the offset after the map.
 fn parse_cose_es256(bytes: &[u8], pos: usize) -> Result<([u8; PUBLIC_KEY_LEN], usize), Refused> {
     let (major, count, mut at) = cbor_head(bytes, pos).map_err(|_| Refused::PublicKey)?;

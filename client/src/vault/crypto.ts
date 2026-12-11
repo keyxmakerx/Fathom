@@ -13,7 +13,7 @@
 // - **A login's content key**, 32 random bytes per epoch. It seals the login's secret, and is
 //   wrapped to each holder's vault key by §13.7's ECDH + HKDF + AES-GCM.
 
-import { concatBytes, lp, readLp, utf8 } from '../crypto/bytes';
+import { concatBytes, fromBase64Url as unb64url, lp, readLp, toBase64Url as b64url, utf8 } from '../crypto/bytes';
 import type { Engine } from '../engine/engine';
 import { sealAad, secretAad, wrapInfo } from './bytes';
 
@@ -111,17 +111,6 @@ export function fingerprintText(fpr: Uint8Array): string {
 export interface OpenVaultKey {
   privateKey: CryptoKey;
   publicKey: Uint8Array;
-}
-
-function b64url(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function unb64url(text: string): Uint8Array {
-  const b = text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '=');
-  return Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
 }
 
 function pointToJwk(publicKey: Uint8Array): JsonWebKey {
