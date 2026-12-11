@@ -446,10 +446,7 @@ fn credential_failure(e: crate::credentials::CredentialError) -> OperatorError {
 /// rest so a database read hands an attacker nothing redeemable (as
 /// `sessions::token_hash`).
 pub fn token_hash(token: &[u8]) -> [u8; 32] {
-    let mut msg = Vec::with_capacity(64);
-    crypto::lp(&mut msg, TAG_ENROLMENT_TOKEN);
-    crypto::lp(&mut msg, token);
-    Sha256::digest(&msg).into()
+    crypto::token_hash(TAG_ENROLMENT_TOKEN, token)
 }
 
 /// §5.3's request assertion.

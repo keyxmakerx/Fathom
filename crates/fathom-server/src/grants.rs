@@ -45,6 +45,7 @@ use crate::crypto::Key32;
 use crate::ids;
 use crate::keys::{self, DataKey, KeyRing, KeyStoreError};
 use crate::repo::{self, AccountId, OrganisationId, RepoError, ScopeId, TenantContext};
+use crate::sealed_list;
 
 /// §3.5's delay on a sole steward appointing a second, in seconds.
 ///
@@ -3261,12 +3262,9 @@ impl AuthorityState {
                 ),
             ));
         }
-        entries.extend(crate::teams::digest_entries(&self.team_acts, row_key));
-        entries.extend(crate::roles::digest_entries(&self.role_defs, row_key));
-        entries.extend(crate::plan_approval::digest_entries(
-            &self.plan_rules,
-            row_key,
-        ));
+        entries.extend(sealed_list::digest_entries(&self.team_acts, row_key));
+        entries.extend(sealed_list::digest_entries(&self.role_defs, row_key));
+        entries.extend(sealed_list::digest_entries(&self.plan_rules, row_key));
         entries
     }
 
@@ -3342,9 +3340,9 @@ impl AuthorityState {
                 "grant revocation row seal",
             )?;
         }
-        crate::teams::verify_stored_seals(&self.team_acts, row_key)?;
-        crate::roles::verify_stored_seals(&self.role_defs, row_key)?;
-        crate::plan_approval::verify_stored_seals(&self.plan_rules, row_key)
+        sealed_list::verify_stored_seals(&self.team_acts, row_key)?;
+        sealed_list::verify_stored_seals(&self.role_defs, row_key)?;
+        sealed_list::verify_stored_seals(&self.plan_rules, row_key)
     }
 
     /// Whether a revocation has taken effect against this grant by `at_unix`.
@@ -3871,23 +3869,6 @@ pub(crate) struct QuorumPass {
     rows: BTreeMap<String, bool>,
 }
 
-/// A refusal that makes a seconding or supporting grant **not count**, rather
-/// than making the store untrustworthy.
-///
-/// `Unverifiable` and `Signature` mean *this row does not say what it claims*:
-/// an alarm for the grant an answer is being given for, but for some other
-/// account's grant several steps away, just a row that supports nothing.
-/// `NoSigningKey` (a fingerprint resolving to no live keyring entry) is the same
-/// kind of answer. A database error, a corrupt column or a rollback propagates.
-fn is_a_disqualification(error: &AuthorityError) -> bool {
-    matches!(
-        error,
-        AuthorityError::Unverifiable(_)
-            | AuthorityError::Signature(_)
-            | AuthorityError::NoSigningKey
-    )
-}
-
 async fn a_qualifying_seconding_exists<'a>(
     tx: &'a Transaction<'a>,
     ring: &'a KeyRing,
@@ -3969,7 +3950,7 @@ async fn seconding_qualifies<'a>(
     .await
     {
         Ok(key) => key,
-        Err(e) if is_a_disqualification(&e) => return Ok(false),
+        Err(e) if sealed_list::is_a_disqualification(&e) => return Ok(false),
         Err(e) => return Err(e),
     };
     if key.account_id != seconding.seconded_by {
@@ -4058,7 +4039,7 @@ async fn row_verifies<'a>(
     }
     let verdict = match verify_grant_row(tx, ring, root_fpr, grant).await {
         Ok(()) => true,
-        Err(e) if is_a_disqualification(&e) => false,
+        Err(e) if sealed_list::is_a_disqualification(&e) => false,
         Err(e) => return Err(e),
     };
     pass.lock()

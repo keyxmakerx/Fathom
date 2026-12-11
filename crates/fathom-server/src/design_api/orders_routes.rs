@@ -40,6 +40,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use fathom_canon::Json;
 
+use super::body::malformed;
 use super::{
     authority_refusal_response, begin_org, design_error_response, json_response, object_body,
     DesignApiState, RouteError, Signed,
@@ -47,6 +48,7 @@ use super::{
 use crate::grants::{self, Authority};
 use crate::orders::{self, OrderError, OrderType, TypeRequest};
 use crate::sessions::SessionError;
+use crate::wire::obj;
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -94,15 +96,6 @@ fn json_status(status: StatusCode, j: Json) -> Response {
         j.to_canonical_bytes(),
     )
         .into_response()
-}
-
-fn obj(entries: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        entries
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
 }
 
 /// An order act's refusal.
@@ -165,10 +158,6 @@ pub(super) fn order_error_response(e: OrderError) -> Response {
     }
 }
 
-fn malformed() -> RouteError {
-    SessionError::Malformed("request body").into()
-}
-
 fn strings(j: Option<Json>) -> Result<Vec<String>, RouteError> {
     match j {
         None | Some(Json::Null) => Ok(Vec::new()),
@@ -176,10 +165,10 @@ fn strings(j: Option<Json>) -> Result<Vec<String>, RouteError> {
             .into_iter()
             .map(|i| match i {
                 Json::Str(s) => Ok(s),
-                _ => Err(malformed()),
+                _ => Err(malformed("request body")),
             })
             .collect(),
-        Some(_) => Err(malformed()),
+        Some(_) => Err(malformed("request body")),
     }
 }
 
@@ -272,10 +261,10 @@ async fn save_type_handler(
     let id = match m.remove("id") {
         None | Some(Json::Null) => None,
         Some(Json::Str(s)) => Some(s),
-        Some(_) => return Err(malformed()),
+        Some(_) => return Err(malformed("request body")),
     };
     let Some(Json::Str(source)) = m.remove("source") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let field_sets = strings(m.remove("field_sets"))?;
     let teams = match m.remove("teams") {
@@ -284,10 +273,10 @@ async fn save_type_handler(
             .into_iter()
             .map(|(k, v)| match v {
                 Json::Str(v) => Ok((k, v)),
-                _ => Err(malformed()),
+                _ => Err(malformed("request body")),
             })
             .collect::<Result<_, _>>()?,
-        Some(_) => return Err(malformed()),
+        Some(_) => return Err(malformed("request body")),
     };
     let req = TypeRequest {
         id,
@@ -328,7 +317,7 @@ async fn check_type_handler(
 ) -> Result<Response, RouteError> {
     let mut m = object_body(&signed.body, &["source", "field_sets"])?;
     let Some(Json::Str(source)) = m.remove("source") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let field_sets = strings(m.remove("field_sets"))?;
     let answer = in_org!(state, signed, organisation, |tx, auth| orders::check_type(
@@ -438,12 +427,12 @@ async fn open_order_handler(
 ) -> Result<Response, RouteError> {
     let mut m = object_body(&signed.body, &["type", "answers"])?;
     let Some(Json::Str(type_id)) = m.remove("type") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let answers = match m.remove("answers") {
         None | Some(Json::Null) => BTreeMap::new(),
         Some(Json::Obj(a)) => a,
-        Some(_) => return Err(malformed()),
+        Some(_) => return Err(malformed("request body")),
     };
     let view = in_org!(state, signed, organisation, |tx, auth| async {
         let view = orders::open_order(&tx, &auth, &type_id, answers).await?;
@@ -478,7 +467,7 @@ async fn act_handler(
         ],
     )?;
     let Some(Json::Str(word)) = m.remove("action") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let view = in_org!(state, signed, organisation, |tx, auth| async {
         let view = orders::act(&tx, &auth, &id, &word, m).await?;

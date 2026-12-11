@@ -17,7 +17,7 @@ use fathom_canon::Json;
 
 use crate::crypto;
 use crate::designs::DesignError;
-use crate::field_defs::{is_unsafe_char, require_draw};
+use crate::field_defs::require_draw;
 use crate::grants::{self, Authority, AuthorityError};
 use crate::keys;
 
@@ -156,16 +156,9 @@ fn is_word(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-/// Control and invisible characters refused; runs of white space become one space.
+/// Through the one cleaner (`field_defs::clean_line`).
 fn clean_text(raw: &str, max: usize, why: &'static str) -> Result<String, DesignError> {
-    if raw.chars().any(is_unsafe_char) {
-        return Err(bad(why));
-    }
-    let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.is_empty() || t.chars().count() > max {
-        return Err(bad(why));
-    }
-    Ok(t)
+    crate::field_defs::clean_line(raw, max, false).ok_or_else(|| bad(why))
 }
 
 pub fn clean_name(raw: &str) -> Result<String, DesignError> {

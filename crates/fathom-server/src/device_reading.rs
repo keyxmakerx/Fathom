@@ -41,6 +41,7 @@ use crate::keys::DataKey;
 use crate::repo::{DesignId, ScopeId};
 use crate::vault::{entry_metadata, VaultError};
 use crate::vault_fathom::{self, FathomKey, UsedLogin};
+use crate::wire::obj;
 
 /// The purposes of a device reading, and of a MAC and ARP reading (r91: on request).
 pub const DEVICE_PURPOSES: [&str; 4] = ["system", "inventory", "interfaces", "lldp"];
@@ -228,15 +229,6 @@ fn canonical_ip(ip: IpAddr) -> String {
 
 fn s(v: &str) -> Json {
     Json::Str(v.to_string())
-}
-
-fn obj(fields: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        fields
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
 }
 
 fn now_ms() -> i64 {

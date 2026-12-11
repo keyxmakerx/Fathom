@@ -852,6 +852,7 @@ impl IntoResponse for FirmwareError {
 
 use crate::signed::header_hex;
 pub use crate::signed::Signed;
+use crate::wire::str_or_null;
 
 impl crate::signed::SignedRoutes for FirmwareState {
     fn sessions(&self) -> &SessionStore {
@@ -874,10 +875,7 @@ impl crate::signed::SignedRoutes for FirmwareState {
 /// `sessions::token_hash` does under its own label, so one surface's token cannot
 /// be presented at the other.
 pub fn token_hash(token: &[u8]) -> [u8; 32] {
-    let mut msg = Vec::with_capacity(96);
-    crypto::lp(&mut msg, TAG_FIRMWARE_TOKEN);
-    crypto::lp(&mut msg, token);
-    Sha256::digest(&msg).into()
+    crypto::token_hash(TAG_FIRMWARE_TOKEN, token)
 }
 
 /// 256 bits from the kernel CSPRNG, for a token that is the whole authorisation.
@@ -1118,8 +1116,8 @@ async fn declare_handler(
     map.insert("image_id".to_string(), Json::Str(image.to_string()));
     map.insert("filename".to_string(), Json::Str(filename));
     map.insert("byte_length".to_string(), Json::Int(byte_length as i64));
-    map.insert("platform".to_string(), opt_str(platform));
-    map.insert("version".to_string(), opt_str(version));
+    map.insert("platform".to_string(), str_or_null(platform.as_deref()));
+    map.insert("version".to_string(), str_or_null(version.as_deref()));
     map.insert("models".to_string(), strings(&models));
     map.insert(
         "upload_path".to_string(),
@@ -1272,13 +1270,6 @@ pub fn safe_version(version: &str) -> bool {
         && version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".()-_".contains(&b))
-}
-
-fn opt_str(value: Option<String>) -> Json {
-    match value {
-        Some(text) => Json::Str(text),
-        None => Json::Null,
-    }
 }
 
 // ---- 2. The bytes ----
@@ -1824,8 +1815,11 @@ async fn issue_fetch_url_handler(
     map.insert("image_id".to_string(), Json::Str(image.to_string()));
     map.insert("filename".to_string(), Json::Str(filename.clone()));
     map.insert("byte_length".to_string(), Json::Int(byte_length));
-    map.insert("platform".to_string(), opt_str(platform.clone()));
-    map.insert("version".to_string(), opt_str(version));
+    map.insert(
+        "platform".to_string(),
+        str_or_null(platform.clone().as_deref()),
+    );
+    map.insert("version".to_string(), str_or_null(version.as_deref()));
     map.insert("models".to_string(), strings(&models));
     map.insert("sha256".to_string(), Json::Str(sha256.clone()));
     map.insert("fetch_url".to_string(), Json::Str(url.clone()));
@@ -2350,8 +2344,11 @@ async fn list_handler(
         map.insert("scope_id".to_string(), Json::Str(scope_id.to_string()));
         map.insert("filename".to_string(), Json::Str(filename.clone()));
         map.insert("byte_length".to_string(), Json::Int(byte_length));
-        map.insert("platform".to_string(), opt_str(platform.clone()));
-        map.insert("version".to_string(), opt_str(version));
+        map.insert(
+            "platform".to_string(),
+            str_or_null(platform.clone().as_deref()),
+        );
+        map.insert("version".to_string(), str_or_null(version.as_deref()));
         map.insert("models".to_string(), strings(&models));
         map.insert("state".to_string(), Json::Str(state_text));
         map.insert(

@@ -544,10 +544,7 @@ pub fn body_digest(body: &[u8]) -> [u8; 32] {
 /// ciphertext, which need a signature under a key the server has never seen. It
 /// is hashed at rest so a database read does not hand over even that.
 pub fn token_hash(token: &[u8]) -> [u8; 32] {
-    let mut msg = Vec::with_capacity(64);
-    crypto::lp(&mut msg, TAG_SESSION_TOKEN);
-    crypto::lp(&mut msg, token);
-    Sha256::digest(&msg).into()
+    crypto::token_hash(TAG_SESSION_TOKEN, token)
 }
 
 /// §4.2's stored assurance evidence, in the software-key shape:

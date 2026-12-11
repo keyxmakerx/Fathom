@@ -78,16 +78,27 @@ pub(crate) fn is_unsafe_char(c: char) -> bool {
             | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{10FFFF}')
 }
 
-fn clean_text(raw: &str, max: usize, what: &'static str) -> Result<String, DesignError> {
-    if raw.chars().any(is_unsafe_char) {
-        return Err(bad(what));
+/// The one cleaner for a line of text a person typed (`.context/conventions.md`, one copy of
+/// each rule): control and invisible characters ([`is_unsafe_char`]) refused, runs of white
+/// space made one space, then 1 to `max` characters. `line_breaks_are_spaces` lets a line
+/// break, carriage return or tab through as white space (text pasted from elsewhere); every
+/// other unsafe character is still refused. `None` when the text fails; the caller says why.
+pub fn clean_line(raw: &str, max: usize, line_breaks_are_spaces: bool) -> Option<String> {
+    if has_unsafe_char(raw, line_breaks_are_spaces) {
+        return None;
     }
     let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let t = t.as_str();
-    if t.is_empty() || t.chars().count() > max || t.chars().any(is_unsafe_char) {
-        return Err(bad(what));
-    }
-    Ok(t.to_string())
+    (!t.is_empty() && t.chars().count() <= max).then_some(t)
+}
+
+/// Whether `raw` holds a character [`clean_line`] refuses.
+pub fn has_unsafe_char(raw: &str, line_breaks_are_spaces: bool) -> bool {
+    raw.chars()
+        .any(|c| is_unsafe_char(c) && !(line_breaks_are_spaces && matches!(c, '\n' | '\r' | '\t')))
+}
+
+fn clean_text(raw: &str, max: usize, what: &'static str) -> Result<String, DesignError> {
+    clean_line(raw, max, false).ok_or_else(|| bad(what))
 }
 
 pub fn clean_name(raw: &str) -> Result<String, DesignError> {
@@ -515,7 +526,28 @@ pub async fn archive(
 
 #[cfg(test)]
 mod tests {
-    use super::is_unsafe_char;
+    use super::{clean_line, has_unsafe_char, is_unsafe_char};
+
+    #[test]
+    fn the_shared_cleaner_refuses_hidden_characters_and_tidies_spaces() {
+        assert_eq!(clean_line("  a   b ", 10, false).as_deref(), Some("a b"));
+        assert_eq!(clean_line("", 10, false), None);
+        assert_eq!(clean_line("   ", 10, false), None);
+        assert_eq!(clean_line("abcdefghijk", 10, false), None);
+        assert_eq!(
+            clean_line("é".repeat(10).as_str(), 10, false).as_deref(),
+            Some("éééééééééé")
+        );
+        for bad in ["a\u{202E}b", "a\u{200B}", "\u{FEFF}a", "a\u{0}b", "a\u{7F}"] {
+            assert_eq!(clean_line(bad, 10, false), None, "{bad:?}");
+            assert!(has_unsafe_char(bad, true), "{bad:?}");
+        }
+        // Line breaks and tabs are refused unless the caller treats them as spaces.
+        assert_eq!(clean_line("a\nb", 10, false), None);
+        assert_eq!(clean_line("a\n\tb", 10, true).as_deref(), Some("a b"));
+        assert!(!has_unsafe_char("a\r\nb", true));
+        assert!(has_unsafe_char("a\r\nb", false));
+    }
 
     /// The client strips what the server would refuse before it sends imported text
     /// (`client/src/import/text.ts`, `UNSAFE`). The two lists are written in two languages, so

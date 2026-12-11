@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use fathom_canon::Json;
 
+use super::body::malformed;
 use super::{
     begin_org, json_response, object_body, parse_design, DesignApiState, RouteError, Signed,
 };
@@ -68,15 +69,11 @@ impl From<AiError> for RouteError {
     }
 }
 
-fn malformed() -> RouteError {
-    SessionError::Malformed("request body").into()
-}
-
 fn take_bool(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Option<bool>, RouteError> {
     match m.remove(key) {
         None => Ok(None),
         Some(Json::Bool(b)) => Ok(Some(b)),
-        Some(_) => Err(malformed()),
+        Some(_) => Err(malformed("request body")),
     }
 }
 
@@ -89,13 +86,13 @@ fn take_work(
         None => Ok(None),
         Some(j) => crate::ai_work::Levels::from_json(&j)
             .map(Some)
-            .ok_or_else(malformed),
+            .ok_or_else(|| malformed("request body")),
     }
 }
 
 fn take_i32(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Option<i32>, RouteError> {
     take_int(m, key)?
-        .map(|v| i32::try_from(v).map_err(|_| malformed()))
+        .map(|v| i32::try_from(v).map_err(|_| malformed("request body")))
         .transpose()
 }
 
@@ -103,7 +100,7 @@ fn take_int(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Option<i64>, Ro
     match m.remove(key) {
         None => Ok(None),
         Some(Json::Int(v)) => Ok(Some(v)),
-        Some(_) => Err(malformed()),
+        Some(_) => Err(malformed("request body")),
     }
 }
 
@@ -111,7 +108,7 @@ fn take_str(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Option<String>,
     match m.remove(key) {
         None | Some(Json::Null) => Ok(None),
         Some(Json::Str(s)) => Ok(Some(s)),
-        Some(_) => Err(malformed()),
+        Some(_) => Err(malformed("request body")),
     }
 }
 
@@ -122,18 +119,18 @@ fn take_strs(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Option<Vec<Str
             .into_iter()
             .map(|j| match j {
                 Json::Str(s) => Ok(s),
-                _ => Err(malformed()),
+                _ => Err(malformed("request body")),
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Some),
-        Some(_) => Err(malformed()),
+        Some(_) => Err(malformed("request body")),
     }
 }
 
 fn version(m: &mut BTreeMap<String, Json>) -> Result<i64, RouteError> {
     match take_int(m, "ifVersion")? {
         Some(v) if v >= 0 => Ok(v),
-        _ => Err(malformed()),
+        _ => Err(malformed("request body")),
     }
 }
 
@@ -215,12 +212,12 @@ async fn set_policy_handler(
         ],
     )?;
     let input = PolicyInput {
-        allowed: take_bool(&mut m, "allowed")?.ok_or_else(malformed)?,
-        makers: take_strs(&mut m, "makers")?.ok_or_else(malformed)?,
-        ceiling: take_strs(&mut m, "ceiling")?.ok_or_else(malformed)?,
+        allowed: take_bool(&mut m, "allowed")?.ok_or_else(|| malformed("request body"))?,
+        makers: take_strs(&mut m, "makers")?.ok_or_else(|| malformed("request body"))?,
+        ceiling: take_strs(&mut m, "ceiling")?.ok_or_else(|| malformed("request body"))?,
         max_days: take_int(&mut m, "maxDays")?
             .and_then(|d| i32::try_from(d).ok())
-            .ok_or_else(malformed)?,
+            .ok_or_else(|| malformed("request body"))?,
         second_person_scopes: take_strs(&mut m, "secondPersonScopes")?.unwrap_or_default(),
         // Absent: Claude only, as a policy with no row reads.
         apps: take_strs(&mut m, "apps")?.unwrap_or_else(|| vec!["claude".to_string()]),
@@ -235,7 +232,7 @@ async fn set_policy_handler(
         per_day: take_i32(&mut m, "perDay")?,
         max_removals: take_i32(&mut m, "maxRemovals")?,
     };
-    let if_version = i32::try_from(version(&mut m)?).map_err(|_| malformed())?;
+    let if_version = i32::try_from(version(&mut m)?).map_err(|_| malformed("request body"))?;
     let mut client = state
         .sessions
         .pool()
@@ -281,7 +278,7 @@ async fn make_key_handler(
             .ok_or(RouteError::Ai(AiError::Malformed(
                 "that is not a key the Fathom AI helper made",
             )))?,
-        label: take_str(&mut m, "label")?.ok_or_else(malformed)?,
+        label: take_str(&mut m, "label")?.ok_or_else(|| malformed("request body"))?,
         ai_account: take_str(&mut m, "aiAccount")?.unwrap_or_default(),
         scopes: take_strs(&mut m, "scopes")?.unwrap_or_default(),
         sees: take_strs(&mut m, "sees")?.unwrap_or_default(),
@@ -289,7 +286,7 @@ async fn make_key_handler(
         may_change: take_bool(&mut m, "mayChange")?.unwrap_or(false),
         days: take_int(&mut m, "days")?
             .and_then(|d| i32::try_from(d).ok())
-            .ok_or_else(malformed)?,
+            .ok_or_else(|| malformed("request body"))?,
     };
     let mut client = state
         .sessions
@@ -341,8 +338,8 @@ async fn connect_handler(
             "days",
         ],
     )?;
-    let request = take_str(&mut m, "request")?.ok_or_else(malformed)?;
-    let allow = take_bool(&mut m, "allow")?.ok_or_else(malformed)?;
+    let request = take_str(&mut m, "request")?.ok_or_else(|| malformed("request body"))?;
+    let allow = take_bool(&mut m, "allow")?.ok_or_else(|| malformed("request body"))?;
     let form = crate::oauth::form(request.trim_start_matches('?'))
         .map_err(|_| RouteError::Ai(AiError::Malformed("that sign-in request is not readable")))?;
     let checked = match connector
@@ -377,7 +374,7 @@ async fn connect_handler(
         may_change: take_bool(&mut m, "mayChange")?.unwrap_or(false),
         days: take_int(&mut m, "days")?
             .and_then(|d| i32::try_from(d).ok())
-            .ok_or_else(malformed)?,
+            .ok_or_else(|| malformed("request body"))?,
     };
     let mut client = state
         .sessions
@@ -420,7 +417,7 @@ async fn change_key_handler(
             "endsInDays",
         ],
     )?;
-    let if_version = i32::try_from(version(&mut m)?).map_err(|_| malformed())?;
+    let if_version = i32::try_from(version(&mut m)?).map_err(|_| malformed("request body"))?;
     let change = KeyChange {
         label: take_str(&mut m, "label")?,
         scopes: take_strs(&mut m, "scopes")?,
@@ -429,7 +426,7 @@ async fn change_key_handler(
         may_change: take_bool(&mut m, "mayChange")?,
         work: take_work(&mut m, "work")?,
         ends_in_days: take_int(&mut m, "endsInDays")?
-            .map(|d| i32::try_from(d).map_err(|_| malformed()))
+            .map(|d| i32::try_from(d).map_err(|_| malformed("request body")))
             .transpose()?,
     };
     let mut client = state
@@ -459,7 +456,7 @@ async fn stop_key(
 ) -> Result<Response, RouteError> {
     let id = key_id(&key)?;
     let mut m = object_body(&signed.body, &["ifVersion", "reason"])?;
-    let if_version = i32::try_from(version(&mut m)?).map_err(|_| malformed())?;
+    let if_version = i32::try_from(version(&mut m)?).map_err(|_| malformed("request body"))?;
     let reason = take_str(&mut m, "reason")?;
     let mut client = state
         .sessions
@@ -554,7 +551,7 @@ async fn idea_change_handler(
     m.insert("version".into(), Json::Int(version));
     m.insert(
         "change".into(),
-        Json::Str(String::from_utf8(doc).map_err(|_| malformed())?),
+        Json::Str(String::from_utf8(doc).map_err(|_| malformed("request body"))?),
     );
     Ok(json_response(Json::Obj(m)))
 }

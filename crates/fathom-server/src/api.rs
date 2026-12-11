@@ -47,6 +47,7 @@ use crate::operators::{OperatorError, OperatorStore};
 use crate::repo::{self, OrganisationId, ScopeId};
 use crate::sessions::{self, PrincipalKind, SessionError, SessionStore, VerifiedSession};
 use crate::signed::SignedRoutes;
+use crate::wire::{field_text, read_fields};
 
 /// Everything the session routes need.
 #[derive(Clone)]
@@ -136,7 +137,7 @@ async fn challenge_handler(
         .map_err(|_| Refusal::from(SessionError::Malformed("request body")))?;
     let fields = read_fields(&body, 3)?;
     let kind = principal_kind(&fields[0])?;
-    let address = text(&fields[1], "address")?;
+    let address = field_text(&fields[1], "address")?;
     let challenge = state
         .sessions
         .issue_challenge(kind, &address, &fields[2], &source)
@@ -192,11 +193,11 @@ async fn sign_in_handler(
     let fields = read_fields(&body, 9)?;
     let kind = principal_kind(&fields[0])?;
     let nonce = thirty_two(&fields[2], "nonce")?;
-    let password = text(&fields[4], "credential")?;
+    let password = field_text(&fields[4], "credential")?;
     // The label goes into `SessionError::Malformed`, which an operator reads:
     // "verification code" is the name on the screen (ADR-0056 decision 4).
-    let totp_code = text(&fields[5], "verification code")?;
-    let account_session_id = text(&fields[6], "account session")?;
+    let totp_code = field_text(&fields[5], "verification code")?;
+    let account_session_id = field_text(&fields[6], "account session")?;
 
     let signed_in = state
         .sessions
@@ -499,8 +500,8 @@ async fn set_password_handler(
     let session = verified(&state, &signed).await?;
     let source = state.client_address.of(&headers, &extensions);
     let fields = read_fields(&signed.body, 5)?;
-    let current = text(&fields[0], "current credential")?;
-    let chosen = text(&fields[1], "credential")?;
+    let current = field_text(&fields[0], "current credential")?;
+    let chosen = field_text(&fields[1], "credential")?;
     let account = session.principal_id();
 
     // Charged once, unconditionally, before anything below is verified.
@@ -580,7 +581,7 @@ async fn set_name_handler(
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
     let fields = read_fields(&signed.body, 1)?;
-    let name = text(&fields[0], "name")?;
+    let name = field_text(&fields[0], "name")?;
     let stored = state
         .credentials
         .set_display_name(&session, &name)
@@ -621,8 +622,8 @@ async fn enrol_totp_handler(
     let session = verified(&state, &signed).await?;
     let source = state.client_address.of(&headers, &extensions);
     let fields = read_fields(&signed.body, 2)?;
-    let current = text(&fields[0], "current credential")?;
-    let code = text(&fields[1], "verification code")?;
+    let current = field_text(&fields[0], "current credential")?;
+    let code = field_text(&fields[1], "verification code")?;
     let account = session.principal_id();
 
     // Charged once, unconditionally, before anything below is verified.
@@ -658,7 +659,7 @@ async fn confirm_totp_handler(
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
     let fields = read_fields(&signed.body, 1)?;
-    let code = text(&fields[0], "verification code")?;
+    let code = field_text(&fields[0], "verification code")?;
     let codes = match state.credentials.confirm_totp(&session, &code).await {
         Ok(codes) => codes,
         Err(e) => return credential_check_refused(e),
@@ -695,7 +696,7 @@ async fn request_reset_handler(
         .await
         .map_err(|_| Refusal::from(SessionError::Malformed("request body")))?;
     let fields = read_fields(&body, 1)?;
-    let address = text(&fields[0], "address")?;
+    let address = field_text(&fields[0], "address")?;
 
     // The same `sign_in_attempts` source bucket `/session` spends (§13 item 7), so a
     // source that spent its budget guessing at `/session` has spent it here.
@@ -746,7 +747,7 @@ async fn redeem_reset_handler(
         .await
         .map_err(|_| Refusal::from(SessionError::Malformed("request body")))?;
     let fields = read_fields(&body, 2)?;
-    let chosen = text(&fields[1], "credential")?;
+    let chosen = field_text(&fields[1], "credential")?;
     state
         .sessions
         .check_source_budget(PrincipalKind::Account, &source)
@@ -780,7 +781,7 @@ async fn operator_setup_handler(
         .await
         .map_err(|_| Refusal::from(SessionError::Malformed("request body")))?;
     let fields = read_fields(&body, 2)?;
-    let chosen = text(&fields[1], "credential")?;
+    let chosen = field_text(&fields[1], "credential")?;
     state
         .sessions
         .check_source_budget(PrincipalKind::Operator, &source)
@@ -967,8 +968,8 @@ async fn end_own_session_handler(
     require_account(&session)?;
     let source = state.client_address.of(&headers, &extensions);
     let fields = read_fields(&signed.body, 2)?;
-    let target = text(&fields[0], "session id")?;
-    let code = text(&fields[1], "verification code")?;
+    let target = field_text(&fields[0], "session id")?;
+    let code = field_text(&fields[1], "verification code")?;
     if target == session.id() {
         return Err(SessionError::Malformed("session id").into());
     }
@@ -1013,7 +1014,7 @@ async fn end_own_other_sessions_handler(
     require_account(&session)?;
     let source = state.client_address.of(&headers, &extensions);
     let fields = read_fields(&signed.body, 1)?;
-    let code = text(&fields[0], "verification code")?;
+    let code = field_text(&fields[0], "verification code")?;
     let account = session.principal_id();
 
     state
@@ -1164,8 +1165,8 @@ async fn admin_end_member_session_handler(
         return Ok(refusal);
     }
     let fields = read_fields(&signed.body, 2)?;
-    let target_session = text(&fields[0], "session id")?;
-    let code = text(&fields[1], "verification code")?;
+    let target_session = field_text(&fields[0], "session id")?;
+    let code = field_text(&fields[1], "verification code")?;
     if !admin_current_code(
         &state,
         &headers,
@@ -1210,7 +1211,7 @@ async fn admin_end_member_sessions_handler(
         return Ok(refusal);
     }
     let fields = read_fields(&signed.body, 1)?;
-    let code = text(&fields[0], "verification code")?;
+    let code = field_text(&fields[0], "verification code")?;
     if !admin_current_code(
         &state,
         &headers,
@@ -1266,7 +1267,7 @@ async fn admin_end_organisation_sessions_handler(
     let session = verified(&state, &signed).await?;
     require_organisation_steward(&state, &session, &organisation).await?;
     let fields = read_fields(&signed.body, 1)?;
-    let code = text(&fields[0], "verification code")?;
+    let code = field_text(&fields[0], "verification code")?;
     if !admin_current_code(
         &state,
         &headers,
@@ -1419,27 +1420,8 @@ fn empty_response() -> Response {
 /// **Exactly**, not "at least": a body with a field this server does not read
 /// comes from a sender who believes something untrue about the protocol, and the
 /// answer is a refusal.
-fn read_fields(body: &[u8], n: usize) -> Result<Vec<Vec<u8>>, Refusal> {
-    let mut rest = body;
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        let (field, remainder) =
-            crypto::read_lp(rest).ok_or(Refusal::from(SessionError::Malformed("request body")))?;
-        out.push(field.to_vec());
-        rest = remainder;
-    }
-    if !rest.is_empty() {
-        return Err(SessionError::Malformed("request body").into());
-    }
-    Ok(out)
-}
-
-fn text(field: &[u8], what: &'static str) -> Result<String, Refusal> {
-    String::from_utf8(field.to_vec()).map_err(|_| SessionError::Malformed(what).into())
-}
-
 fn principal_kind(field: &[u8]) -> Result<PrincipalKind, Refusal> {
-    let text = text(field, "principal kind")?;
+    let text = field_text(field, "principal kind")?;
     PrincipalKind::parse(&text).ok_or_else(|| SessionError::Malformed("principal kind").into())
 }
 
@@ -1637,7 +1619,7 @@ async fn redeem_organisation_claim_handler(
     let signed = Signed::from_request_for(request, &state).await?;
     let fields = read_fields(&signed.body, 9)?;
     let token = &fields[0];
-    let notice_address = text(&fields[1], "notice address")?;
+    let notice_address = field_text(&fields[1], "notice address")?;
     let root_pubkey = &fields[2];
     if root_pubkey.len() != authority::PUBLIC_KEY_LEN {
         return Err(SessionError::Malformed("organisation root key").into());
@@ -1645,7 +1627,7 @@ async fn redeem_organisation_claim_handler(
     let id_salt: [u8; 16] = fixed_bytes(&fields[3], "organisation id salt")?;
     // Kept as text: turning it into an id is
     // `redeem_organisation_claim_over_http`'s job (see its doc).
-    let subject_text = text(&fields[4], "grant subject")?;
+    let subject_text = field_text(&fields[4], "grant subject")?;
     let subject_pubkey = &fields[5];
     if subject_pubkey.len() != authority::PUBLIC_KEY_LEN {
         return Err(SessionError::Malformed("account public key").into());
@@ -1719,7 +1701,7 @@ fn fixed_bytes<const N: usize>(field: &[u8], what: &'static str) -> Result<[u8; 
 /// A decimal Unix timestamp, LP-wrapped as text like other numeric fields sent
 /// beside byte fields.
 fn parse_unix(field: &[u8], what: &'static str) -> Result<i64, Refusal> {
-    text(field, what)?
+    field_text(field, what)?
         .parse::<i64>()
         .map_err(|_| SessionError::Malformed(what).into())
 }
