@@ -448,7 +448,7 @@ the same few spots. ADR-0088 has the reasons; this is the list.
 |---|---|
 | The bar | **Work**, after the four views (#282). Nothing else new. |
 | Home's tabs | Designs · **Work** · **Teams** · **Addresses** · Passwords · Steward · Admin, each only for someone who holds it |
-| Steward, grouped | People (People, **Teams**, Waiting for you) · Estate (Folders, Firmware, **Device reading**) · Work (**Order types**, **Mail**) · Passwords and AI (Passwords, AI, AI rules) |
+| Steward, grouped | People (People, **Teams**, Waiting for you) · Estate (Folders, Firmware, **Device reading**, **Tags**) · Work (**Order types**, **Mail**) · Passwords and AI (Passwords, AI, AI rules) |
 | Admin | a **Mail** tab; AI gains Waiting for approval, allowed apps and account domains; Settings shows device reading on or off |
 | The work page | one page for every W-number; orders add the stage track, approvals add Approve, IP adds Reserve |
 | The device panel | **Read now** in its header, and a **Readings** tab in its own tabs after Ports (card r100) |

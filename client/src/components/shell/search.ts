@@ -2,7 +2,7 @@ import { containersOnDevice } from '../../document/docker';
 import { deviceOfChassis } from '../../document/firmware';
 import type { Document } from '../../document/model';
 import { deriveNetworks } from '../../document/networks-derive';
-import { tagsOf } from '../../document/tags';
+import { foldTagName, tagsOf } from '../../document/tags';
 import type { ClosetView, FixtureView, SurfaceView } from '../../document/view';
 import type { Selection } from '../drawing/contract';
 
@@ -24,14 +24,17 @@ const GROUP_ORDER: readonly SearchHit['group'][] = ['Devices', 'Racks', 'Ports',
  * selects its host). A port matches only when the query reaches past its device's name
  * ("acc-01 · 6", not "acc"). */
 export function searchDesign(view: Pick<ClosetView, 'racks'> & Partial<Pick<ClosetView, 'cables' | 'surfaces'>>, query: string, doc?: Document, limit = 12): SearchHit[] {
-  const q = query.trim().toLowerCase();
+  // `tag:pci` asks for things carrying that one tag and nothing else (sign-off d86).
+  const tagOnly = /^tag:\s*(\S.*)$/i.exec(query.trim());
+  const q = (tagOnly ? tagOnly[1]! : query).trim().toLowerCase();
   if (q.length === 0) return [];
-  const has = (s: string | null | undefined) => s != null && s.toLowerCase().includes(q);
+  const has = (s: string | null | undefined) => !tagOnly && s != null && s.toLowerCase().includes(q);
+  const tagMatches = (name: string) => (tagOnly ? foldTagName(name) === foldTagName(q) : name.toLowerCase().includes(q));
   // One `tagsOf` per object, and only when its name did not already match.
   const matchingTagName = (id: string): string | undefined => {
     if (!doc) return undefined;
     for (const chip of tagsOf(doc, id)) {
-      if (chip.name.toLowerCase().includes(q)) return chip.name;
+      if (tagMatches(chip.name)) return chip.name;
     }
     return undefined;
   };
@@ -116,7 +119,7 @@ export function searchDesign(view: Pick<ClosetView, 'racks'> & Partial<Pick<Clos
       if (ids.length > 0) cablesByVlan.set(row.vlanId, [...new Set([...(cablesByVlan.get(row.vlanId) ?? []), ...ids])]);
     }
     for (const row of vlanRows) {
-      const numberMatches = String(row.vlanId) === q || has(`vlan ${row.vlanId}`) || has(row.name);
+      const numberMatches = (!tagOnly && String(row.vlanId) === q) || has(`vlan ${row.vlanId}`) || has(row.name);
       let tagHit: string | undefined;
       if (!numberMatches) {
         for (const id of row.vlanNodeIds) {

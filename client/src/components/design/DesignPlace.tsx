@@ -6,7 +6,8 @@ import { fieldForOwner, fieldsOf as fieldsOfDoc, setFieldValue, type FieldType }
 import { useFieldDefinitions } from './useFieldDefinitions';
 import { asString, fieldValue, findNode, isNodeOfKind, type Document } from '../../document/model';
 import { WorkPlaceContext, type WorkPlace } from '../work/WorkFields';
-import { listTags, renameTag, tagObject, tagsOf as tagsOfDoc, untagObject } from '../../document/tags';
+import { listTags, renameTag, tagObject, tagsOf as tagsOfDoc, untagObject, withOrganisationTags } from '../../document/tags';
+import { useOrganisationTags } from '../useOrganisationTags';
 import { pressAgainSentence, skippedSentence } from '../../document/liveDoc';
 import { whoWord } from '../collab/changesSince';
 import { notOffered, refusedSentence } from './undoWords';
@@ -618,7 +619,12 @@ export function DesignPlace(props: DesignPlaceProps) {
   });
 
   const tagsOfCallback = useCallback((ownerId: string) => (session.doc ? tagsOfDoc(session.doc, ownerId) : []), [session.doc]);
-  const allTagsCallback = useCallback(() => (session.doc ? listTags(session.doc) : []), [session.doc]);
+  // Sign-off d86: Add tag offers the organisation's list first, fetched once per organisation.
+  const orgTagOffers = useOrganisationTags(organisationId);
+  const allTagsCallback = useCallback(
+    () => (session.doc ? withOrganisationTags(listTags(session.doc), orgTagOffers) : []),
+    [session.doc, orgTagOffers],
+  );
 
   const handleAddTag = useCallback(
     (ownerId: string, name: string): { refused: string } | void => {

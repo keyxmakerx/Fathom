@@ -158,7 +158,7 @@ async fn rebuild(
             .await
             .map_err(|e| format!("{e:?}"))?;
     let payload = stored.payload;
-    let rows = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
+    let (rows, tags) = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
         .await
         .map_err(|e| e.to_string())??;
     let organisation = tenant.to_string();
@@ -170,6 +170,7 @@ async fn rebuild(
         &design.to_string(),
         stored.version,
         &rows,
+        &tags,
     )
     .await?;
     tx.commit().await.map_err(|e| e.to_string())?;
@@ -177,13 +178,13 @@ async fn rebuild(
 }
 
 /// The designs the caller may read, with their newest version and name.
-struct Readable {
-    ids: Vec<String>,
-    latest: BTreeMap<String, i64>,
-    names: BTreeMap<String, Option<String>>,
+pub(super) struct Readable {
+    pub(super) ids: Vec<String>,
+    pub(super) latest: BTreeMap<String, i64>,
+    pub(super) names: BTreeMap<String, Option<String>>,
 }
 
-async fn readable(
+pub(super) async fn readable(
     tx: &deadpool_postgres::Transaction<'_>,
     auth: &Authority<'_>,
 ) -> Result<Readable, RouteError> {
@@ -280,7 +281,7 @@ fn answer_fields(
 }
 
 /// Count the readable designs whose rows are older than the design, and queue a few.
-async fn catch_up(
+pub(super) async fn catch_up(
     state: &DesignApiState,
     tx: &deadpool_postgres::Transaction<'_>,
     tenant: OrganisationId,

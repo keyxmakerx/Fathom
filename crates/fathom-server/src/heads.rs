@@ -60,6 +60,9 @@ pub struct Applied {
     /// The plans this change starts, as it leaves them (sign-off r102-plan-approval): the
     /// caller refuses the change when the folder asks for approval and one has none.
     pub starting: Vec<crate::plan_approval::PlanFacts>,
+    /// The keys of the tags this change renames (sign-off d86): the caller refuses a person's
+    /// rename of an organisation tag inside one design.
+    pub renamed_tags: std::collections::BTreeSet<String>,
 }
 
 /// In-memory bytes are several times the serialised size.
@@ -232,6 +235,7 @@ impl Shard {
         apply_change_in_place(&mut next, &doc, Actor::User(UserId(actor)))
             .map_err(|e| HeadError::Refused(e.to_string()))?;
         let starting = crate::plan_approval::plans_starting(&head.graph, &next);
+        let renamed_tags = fathom_workspace::tags::tags_renamed(&head.graph, &next);
         let mut cost = head.cost.saturating_add(change.len() * COST_FACTOR);
         // A checkpoint is only worth having if it reads back; one that does
         // not is skipped (the change itself still stands) and logged. It is
@@ -274,6 +278,7 @@ impl Shard {
             ticket,
             plain,
             starting,
+            renamed_tags,
         })
     }
 }

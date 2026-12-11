@@ -2,6 +2,7 @@
 // ("traced", "label wrong", "not here"); someone who can draw accepts or dismisses it. A
 // correction is its own server record, never part of the design. Bodies are canonical JSON.
 
+import { jsonBody } from './json';
 import { body } from './fieldDefinitions';
 import { signedFetch } from './signedFetch';
 
@@ -58,13 +59,7 @@ function parseOne(raw: unknown): CorrectionView {
   };
 }
 
-function parse(bytes: Uint8Array): unknown {
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    throw new Error('malformed correction response: body is not JSON');
-  }
-}
+const parse = (bytes: Uint8Array): unknown => jsonBody(bytes, 'correction');
 
 /** A draw reader gets every open correction (and recent decisions); a read-only one gets their own. */
 export async function fetchCorrections(organisationId: string, designId: string): Promise<CorrectionView[]> {

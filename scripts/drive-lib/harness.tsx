@@ -160,6 +160,8 @@ declare global {
     __noSignal__?: boolean;
     /** A drive sets this to make every save answer 503, to prove what the client does then. */
     __failSaves__?: boolean;
+    /** The organisation's tag list (sign-off d86) `GET .../tags` answers; empty when unset. */
+    __orgTags__?: { id: string; name: string; meaning: string | null; createdBy: string; was: string[] }[];
     /** The design's AI ideas, as the server lists them (ADR-0072); none unless a script sets some. */
     __aiIdeas__?: unknown[];
   }
@@ -384,6 +386,8 @@ async function main() {
     if (method === 'POST' && p.startsWith(`${org}/designs/`) && p.endsWith('/work')) {
       return json({ numbers: {}, people: {} });
     }
+    // The organisation's tag list (migration 0160, sign-off d86): Add tag offers it first.
+    if (p === `${org}/tags` && method === 'GET') return json(window.__orgTags__ ?? []);
     // Faceplate templates ("Your models") live on the server, one list for the organisation (migration 0076).
     if (p === `${org}/faceplate-templates` && method === 'GET') return json(faceplateTemplates);
     if (p === `${org}/faceplate-templates` && method === 'POST') {

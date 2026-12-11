@@ -10276,7 +10276,15 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         row("e3", "card", "core-sw-01 slot 1", "CARD00000003"),
         row("e4", "device", "edge-rtr-01", "JN11F2A30004"),
     ];
-    estate::replace_design(&tx, &index, &org, &d, 2, &version_two)
+    // e1 carries "PCI scope"; e3 is a card, so the same tag on it never reaches its row.
+    let mut tagged = estate::DesignTags::default();
+    tagged
+        .by_element
+        .insert("e1".into(), vec!["PCI scope".into()]);
+    tagged
+        .by_element
+        .insert("e3".into(), vec!["PCI scope".into()]);
+    estate::replace_design(&tx, &index, &org, &d, 2, &version_two, &tagged)
         .await
         .expect("indexed at version 2");
     let ids = vec![d.clone()];
@@ -10323,6 +10331,12 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         "no row has both"
     );
     assert_eq!(search("nothing-here", None).await, Vec::<String>::new());
+    assert_eq!(
+        search("tag:pci  SCOPE", None).await,
+        ["e1"],
+        "a tag across designs, by its key, a device's own"
+    );
+    assert_eq!(search("tag:pci", None).await, Vec::<String>::new());
     assert_eq!(search("", Some("card")).await, ["e3"], "a kind alone");
     assert_eq!(
         search("", None).await,
@@ -10332,9 +10346,17 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
 
     // A rebuild that read version 1 arrives after version 2 was indexed: nothing changes.
     let version_one = vec![row("e9", "device", "old-name-01", "OLD000000009")];
-    estate::replace_design(&tx, &index, &org, &d, 1, &version_one)
-        .await
-        .expect("an older rebuild is not an error");
+    estate::replace_design(
+        &tx,
+        &index,
+        &org,
+        &d,
+        1,
+        &version_one,
+        &estate::DesignTags::default(),
+    )
+    .await
+    .expect("an older rebuild is not an error");
     assert_eq!(
         search("old", None).await,
         Vec::<String>::new(),
@@ -10348,9 +10370,17 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
 
     // The same version again, or a newer one, still replaces.
     let version_three = vec![row("e5", "device", "spine-01", "SP0000000005")];
-    estate::replace_design(&tx, &index, &org, &d, 3, &version_three)
-        .await
-        .expect("indexed at version 3");
+    estate::replace_design(
+        &tx,
+        &index,
+        &org,
+        &d,
+        3,
+        &version_three,
+        &estate::DesignTags::default(),
+    )
+    .await
+    .expect("indexed at version 3");
     assert_eq!(search("spine", None).await, ["e5"]);
     assert_eq!(
         search("core", None).await,
@@ -10358,4 +10388,430 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         "version 2's rows replaced"
     );
     tx.rollback().await.expect("rollback");
+}
+
+// ---- Organisation-wide tags (sign-off d86) ----
+
+/// A design holding one device tagged with each of `tags`, as `write_plain` writes it.
+fn a_tagged_payload(seed: u128, tags: &[&str]) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::TagField;
+    let prov = |n: u128| ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 100 + n)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 100 + 99))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 100)), "tagged fixture")
+        .expect("open batch");
+    let device = g
+        .insert_node(NodeKind::Device, Ulid(seed * 100 + 1), prov(2))
+        .expect("device");
+    for (i, name) in tags.iter().enumerate() {
+        let n = 10 + 3 * i as u128;
+        let tag = g
+            .insert_node(NodeKind::Tag, Ulid(seed * 100 + n), prov(n + 1))
+            .expect("tag");
+        g.set_field(
+            tag.into(),
+            TagField::Name.key(),
+            scalar::Text((*name).into()),
+            prov(n + 2),
+        )
+        .expect("tag name");
+        g.insert_edge(
+            EdgeKind::TaggedWith,
+            Ulid(seed * 100 + 50 + i as u128),
+            device,
+            tag,
+            prov(60 + i as u128),
+        )
+        .expect("tagged");
+    }
+    g.end_batch().expect("close batch");
+    fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
+}
+
+/// The tag names in a design as it opens now, and the label of its newest change.
+async fn tags_now(
+    addr: SocketAddr,
+    who: &Person,
+    organisation: OrganisationId,
+    design: DesignId,
+) -> (Vec<String>, String) {
+    let (status, body) = call(
+        addr,
+        who,
+        "GET",
+        &format!("/organisations/{organisation}/designs/{design}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let g = fathom_workspace::read_plain(&body).expect("opens");
+    let names = fathom_workspace::tags::tag_groups(&g)
+        .into_values()
+        .map(|t| t.name)
+        .collect();
+    let label = g.log().last().map(|b| b.label.clone()).unwrap_or_default();
+    (names, label)
+}
+
+#[tokio::test]
+async fn a_steward_keeps_the_organisation_tag_list_and_a_rename_or_delete_reaches_every_design() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let outsider = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let org = estate.organisation;
+    let base = format!("/organisations/{org}/tags");
+
+    // Two designs: one carries "pci" and "edge", the other "PCI" (the same tag) and "cctv".
+    let mut designs_made = Vec::new();
+    let mut folder = None;
+    for (seed, tags) in [(31u128, vec!["pci", "edge"]), (32, vec!["PCI", "cctv"])] {
+        let (scope, design) = a_scope_and_design(&pool, &estate).await;
+        folder.get_or_insert(scope);
+        let (status, body) = call(
+            addr,
+            &drawer,
+            "POST",
+            &format!("/organisations/{org}/designs/{design}/versions?base=0"),
+            &save_body(CURRENT_SCHEMA_WIRE_VERSION, &a_tagged_payload(seed, &tags)),
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        designs_made.push(design);
+    }
+
+    // A Steward of one folder is not the organisation's Steward.
+    let folder_steward = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "folder-steward",
+        folder.expect("a folder"),
+        Capability::Steward,
+    )
+    .await;
+
+    // Only the Steward adds to the list; a drawer may not.
+    let body = canon(vec![
+        ("name", jstr("pci")),
+        ("meaning", jstr("In scope for card payments")),
+    ]);
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = call(addr, who, "POST", &base, &body).await;
+        assert_eq!(status, "403");
+    }
+    let (status, made) = call(addr, &estate.steward, "POST", &base, &body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&made));
+    let pci = text_of(&parsed(&made), "id");
+    // A second "PCI" is the same name.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &base,
+        &canon(vec![("name", jstr("PCI"))]),
+    )
+    .await;
+    assert_eq!(status, "400");
+
+    // Every member reads the list, so Add tag can offer it; another organisation does not.
+    let (status, body) = call(addr, &drawer, "GET", &base, b"").await;
+    assert_eq!(status, "200");
+    let all = list_of(&body);
+    assert_eq!(all.len(), 1);
+    assert_eq!(text_of(&all[0], "meaning"), "In scope for card payments");
+    let (_, body) = call(
+        addr,
+        &outsider.steward,
+        "GET",
+        &format!("/organisations/{}/tags", outsider.organisation),
+        b"",
+    )
+    .await;
+    assert!(list_of(&body).is_empty());
+
+    // Nothing of the name or the meaning is in the clear.
+    let client = support::superuser_client_on_test_database().await;
+    let raw: String = client
+        .query_one(
+            "SELECT t::text FROM organisation_tags t WHERE id = $1",
+            &[&pci],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!raw.contains("pci") && !raw.contains("card"), "{raw}");
+    drop(client);
+
+    // Steward › Tags, and every change to the list, is the organisation Steward's alone.
+    let rename_body = canon(vec![("name", jstr("pci-dss"))]);
+    let merge_body = canon(vec![("from", jstr("cctv")), ("into", jstr(&pci))]);
+    let clear_body = canon(vec![("name", jstr("cctv"))]);
+    for who in [&drawer, &folder_steward] {
+        for (method, path, body) in [
+            ("POST", format!("{base}/estate"), &b""[..]),
+            ("POST", format!("{base}/{pci}"), &rename_body[..]),
+            ("DELETE", format!("{base}/{pci}"), &b""[..]),
+            ("POST", format!("{base}/merge"), &merge_body[..]),
+            ("POST", format!("{base}/clear"), &clear_body[..]),
+        ] {
+            let (status, why) = call(addr, who, method, &path, body).await;
+            assert_eq!(
+                status,
+                "403",
+                "{method} {path}: {}",
+                String::from_utf8_lossy(&why)
+            );
+        }
+    }
+
+    // Inside one design nobody renames the organisation's tag, not even through the API.
+    let first = fathom_workspace::read_plain(&a_tagged_payload(31, &["pci", "edge"])).unwrap();
+    let change = fathom_workspace::tags::rename_tag(
+        &first,
+        "pci",
+        "card-scope",
+        BatchId(Ulid(31_000_001)),
+        Actor::User(UserId(drawer.account.0)),
+        Timestamp(1),
+        "",
+        {
+            let mut n = 31_000_100u128;
+            move || {
+                n += 1;
+                Ulid(n)
+            }
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let (status, why) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!(
+            "/organisations/{org}/designs/{}/changes?after=1",
+            designs_made[0]
+        ),
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &fathom_workspace::write_change(&change),
+        ),
+    )
+    .await;
+    assert_eq!(status, "422", "{}", String::from_utf8_lossy(&why));
+    assert!(
+        String::from_utf8_lossy(&why).contains("Steward › Tags"),
+        "{}",
+        String::from_utf8_lossy(&why)
+    );
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{base}/estate"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let page = parsed(&body);
+    match &page["tags"] {
+        fathom_canon::Json::Arr(tags) => assert_eq!(tags.len(), 1),
+        other => panic!("tags: {other:?}"),
+    }
+    assert_eq!(int_of(&page, "designs"), 2);
+
+    // A rename reaches both designs, as one change each in the Steward's name.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{base}/{pci}"),
+        &rename_body,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let answer = parsed(&body);
+    // The list remembers the old name, so a design the rename missed is offered to merge.
+    let (_, body) = call(addr, &drawer, "GET", &base, b"").await;
+    match &list_of(&body)[0]["was"] {
+        fathom_canon::Json::Arr(was) => {
+            assert_eq!(was, &vec![fathom_canon::Json::Str("pci".into())])
+        }
+        other => panic!("was: {other:?}"),
+    }
+    let reached = match &answer["reached"] {
+        fathom_canon::Json::Obj(m) => m.clone(),
+        other => panic!("reached: {other:?}"),
+    };
+    assert_eq!(int_of(&reached, "changed"), 2);
+    for design in &designs_made {
+        let (names, label) = tags_now(addr, &drawer, org, *design).await;
+        assert!(names.contains(&"pci-dss".to_string()), "{names:?}");
+        assert!(
+            !names.iter().any(|n| n.eq_ignore_ascii_case("pci")),
+            "{names:?}"
+        );
+        assert_eq!(label, fathom_workspace::tags::RENAME_LABEL);
+        let (_, history) = call(
+            addr,
+            &drawer,
+            "GET",
+            &format!("/organisations/{org}/designs/{design}/history"),
+            b"",
+        )
+        .await;
+        assert!(
+            String::from_utf8_lossy(&history)
+                .contains(&format!("\"actor\":\"{}\"", estate.steward.account)),
+            "the change is in the Steward's name"
+        );
+    }
+
+    // A tag found only in one design merges into the list's tag there.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{base}/merge"),
+        &canon(vec![("from", jstr("cctv")), ("into", jstr(&pci))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (names, _) = tags_now(addr, &drawer, org, designs_made[1]).await;
+    assert_eq!(names, vec!["pci-dss".to_string()]);
+
+    // A delete takes it out of the list and off every design.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "DELETE",
+        &format!("{base}/{pci}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (names, label) = tags_now(addr, &drawer, org, designs_made[0]).await;
+    assert_eq!(names, vec!["edge".to_string()]);
+    assert_eq!(label, fathom_workspace::tags::REMOVE_LABEL);
+    // A tag found only in designs can be taken off every design, which finishes a delete
+    // that did not reach them all; one on the list is deleted there instead.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{base}/clear"),
+        &canon(vec![("name", jstr("EDGE"))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (names, _) = tags_now(addr, &drawer, org, designs_made[0]).await;
+    assert!(names.is_empty(), "{names:?}");
+    let (names, _) = tags_now(addr, &drawer, org, designs_made[1]).await;
+    assert!(names.is_empty(), "{names:?}");
+    let (_, body) = call(addr, &drawer, "GET", &base, b"").await;
+    assert!(list_of(&body).is_empty());
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "DELETE",
+        &format!("{base}/{pci}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "404");
+}
+
+/// A design indexed before migration 0160 has an `estate_built` row and no `estate_tags` row.
+/// It counts as behind, so a rename on the list still reaches it (sign-off d86).
+#[tokio::test]
+async fn a_rename_reaches_a_design_indexed_before_the_tag_list_existed() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let org = estate.organisation;
+    let base = format!("/organisations/{org}/tags");
+
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/designs/{design}/versions?base=0"),
+        &save_body(CURRENT_SCHEMA_WIRE_VERSION, &a_tagged_payload(41, &["pci"])),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    // Steward › Tags brings the index up to date; wait until it is.
+    let mut indexed = false;
+    for _ in 0..100 {
+        let (status, body) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &format!("{base}/estate"),
+            b"",
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        let page = parsed(&body);
+        if int_of(&page, "behind") == 0 {
+            indexed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(indexed, "the index caught up");
+
+    // As it was before 0160: the design's index is current, but it has no tag row.
+    let client = support::superuser_client_on_test_database().await;
+    let gone = client
+        .execute(
+            "DELETE FROM estate_tags WHERE design_id = $1",
+            &[&design.to_string()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(gone, 1);
+    drop(client);
+
+    let (status, made) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &base,
+        &canon(vec![("name", jstr("pci"))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&made));
+    let pci = text_of(&parsed(&made), "id");
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{base}/{pci}"),
+        &canon(vec![("name", jstr("card-scope"))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let reached = match &parsed(&body)["reached"] {
+        fathom_canon::Json::Obj(m) => m.clone(),
+        other => panic!("reached: {other:?}"),
+    };
+    assert_eq!(int_of(&reached, "changed"), 1, "the old design was reached");
+    let (names, label) = tags_now(addr, &estate.steward, org, design).await;
+    assert_eq!(names, vec!["card-scope".to_string()]);
+    assert_eq!(label, fathom_workspace::tags::RENAME_LABEL);
 }

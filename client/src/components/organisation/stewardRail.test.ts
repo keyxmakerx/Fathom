@@ -6,7 +6,7 @@ describe('the Steward list (ADR-0088)', () => {
   it('shows today’s pages in their groups, Work holding order types, the IP plan and mail', () => {
     const shown = shownRail({ waitingReady: true, organisationSteward: true });
     expect(shown.map((g) => g.heading)).toEqual(['People', 'Sites and devices', 'Work', 'Passwords and AI']);
-    expect(shown.flatMap((g) => g.entries.map((e) => e.page))).toEqual(['people', 'teams', 'waiting', 'folders', 'firmware', 'device-reading', 'order-types', 'ip-plan', 'mail', 'passwords', 'ai', 'ai-rules']);
+    expect(shown.flatMap((g) => g.entries.map((e) => e.page))).toEqual(['people', 'teams', 'waiting', 'folders', 'firmware', 'device-reading', 'tags', 'order-types', 'ip-plan', 'mail', 'passwords', 'ai', 'ai-rules']);
   });
 
   it('hides nothing in the alpha and marks nothing Not finished: order types, the IP plan and mail are finished', () => {
@@ -34,7 +34,7 @@ describe('the Steward list (ADR-0088)', () => {
     // The server refuses these to anyone but the organisation's Steward (`grants::is_steward` or
     // `authorise(None, Steward)`); `tests/teams.rs` pins this list to the server's checks.
     const organisationOnly = STEWARD_RAIL.flatMap((g) => g.entries.filter((e) => e.organisationOnly).map((e) => e.page));
-    expect(organisationOnly).toEqual(['firmware', 'device-reading', 'order-types', 'mail', 'ai-rules']);
+    expect(organisationOnly).toEqual(['firmware', 'device-reading', 'tags', 'order-types', 'mail', 'ai-rules']);
     const shown = shownRail({ waitingReady: true });
     expect(shown.flatMap((g) => g.entries.map((e) => e.page))).toEqual(['people', 'teams', 'waiting', 'folders', 'ip-plan', 'passwords', 'ai']);
     expect(shown.map((g) => g.heading)).toEqual(['People', 'Sites and devices', 'Work', 'Passwords and AI']);

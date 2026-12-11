@@ -173,6 +173,11 @@ pub enum DesignError {
     NoSuchTemplate,
     /// A Cables list (migration `0076`) of the wrong shape or size.
     InvalidCableView(&'static str),
+    /// An organisation tag (migration `0160`) that fails the name or meaning rules, or whose
+    /// name the list already holds.
+    InvalidTag(&'static str),
+    /// No such organisation tag.
+    NoSuchTag,
     /// A cable correction that fails the kind, cable or text rules.
     InvalidCorrection(&'static str),
     /// Correction text the redaction gate's bare check reads as a credential.
@@ -316,6 +321,8 @@ impl fmt::Display for DesignError {
             }
             Self::InvalidTemplate(why) | Self::InvalidCableView(why) => f.write_str(why),
             Self::NoSuchTemplate => f.write_str("no such faceplate template"),
+            Self::InvalidTag(why) => f.write_str(why),
+            Self::NoSuchTag => f.write_str("no such organisation tag"),
             Self::InvalidCorrection(why) | Self::CorrectionCap(why) => f.write_str(why),
             Self::CorrectionLooksSecret => f.write_str("correction text looks like a credential"),
             Self::NoSuchCorrection => f.write_str("no such correction"),
@@ -1049,7 +1056,7 @@ pub async fn read_version_in_tx(
 }
 
 /// The wire number of this build's schema version (`"0.13"` is 13).
-fn current_schema_number() -> i32 {
+pub(crate) fn current_schema_number() -> i32 {
     fathom_ir::generated::ir_types::SCHEMA_VERSION
         .strip_prefix("0.")
         .and_then(|minor| minor.parse().ok())
@@ -2079,8 +2086,47 @@ pub async fn write_change_in_tx(
         exactly_after,
         bounds,
         *auth.ctx,
+        TagRenames::RefuseOrganisationTags,
     )
     .await
+}
+
+/// [`write_change_in_tx`] for the one writer that renames an organisation tag inside a design:
+/// Steward › Tags reaching every design (sign-off d86). The caller has already checked the
+/// Steward; every other writer's rename of an organisation tag is refused.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write_organisation_tag_change_in_tx(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    store: &HeadStore,
+    design: DesignId,
+    scope: Option<ScopeId>,
+    doc: &[u8],
+    after: i64,
+    bounds: &audit::SpoolBounds,
+) -> Result<ChangeWritten, DesignError> {
+    write_change_as(
+        tx,
+        auth,
+        store,
+        design,
+        scope,
+        doc,
+        current_schema_number(),
+        after,
+        true,
+        bounds,
+        *auth.ctx,
+        TagRenames::Allowed,
+    )
+    .await
+}
+
+/// Whether a change may rename a tag on the organisation's list (sign-off d86).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagRenames {
+    RefuseOrganisationTags,
+    Allowed,
 }
 
 /// A change the server built itself, stored as the system account (`0074`, sign-off
@@ -2112,6 +2158,7 @@ pub async fn write_system_change_in_tx(
         true,
         bounds,
         auth.ctx.as_system(),
+        TagRenames::RefuseOrganisationTags,
     )
     .await
 }
@@ -2131,6 +2178,7 @@ async fn write_change_as(
     exactly_after: bool,
     bounds: &audit::SpoolBounds,
     writer: TenantContext,
+    tag_renames: TagRenames,
 ) -> Result<ChangeWritten, DesignError> {
     refuse_if_spool_beyond_bounds(tx, bounds).await?;
     grants::authorise_account(tx, auth, scope, Capability::Draw)
@@ -2246,6 +2294,19 @@ async fn write_change_as(
             Err(e) => {
                 store.abort(&design_text, applied.ticket);
                 return Err(DesignError::Authority(e));
+            }
+        }
+    }
+    if tag_renames == TagRenames::RefuseOrganisationTags && !applied.renamed_tags.is_empty() {
+        match crate::org_tags::refuse_renaming_listed(tx, auth, &applied.renamed_tags).await {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                store.abort(&design_text, applied.ticket);
+                return Err(DesignError::ChangeRefused(why.to_string()));
+            }
+            Err(e) => {
+                store.abort(&design_text, applied.ticket);
+                return Err(e);
             }
         }
     }

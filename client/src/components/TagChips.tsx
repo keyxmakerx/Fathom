@@ -1,6 +1,6 @@
 // ADR-0059: the one tag chip component. Without `onAdd` and `onRemove` it is read-only;
 // with `onRename`, clicking a chip's name renames it inline.
-import { useEffect, useId, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { Fragment, useEffect, useId, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { foldTagName } from '../document/tags';
 import './tagChips.css';
 
@@ -30,11 +30,13 @@ export interface TagChipItem {
 export interface TagSuggestion {
   name: string;
   count: number;
+  /** On the organisation's list (sign-off d86): offered first, with its meaning. */
+  organisation?: { meaning: string | null };
 }
 
 export interface TagChipsProps {
   tags: readonly TagChipItem[];
-  /** Every tag in the design, offered as the user types. */
+  /** Every tag in the design, offered as the user types; the organisation's first. */
   suggestions?: readonly TagSuggestion[];
   onAdd?: (name: string) => { refused: string } | void;
   onRemove?: (tagId: string) => { refused: string } | void;
@@ -56,6 +58,16 @@ export function matchSuggestions(
   return { filtered, showNewRow, defaultHighlight };
 }
 
+/** Sign-off d86: an organisation tag is renamed in Steward › Tags, where it reaches every design,
+ * never from a chip in one design. The refusal for renaming `name` to `draft`, or null. */
+export function organisationRenameRefusal(name: string, draft: string, suggestions: readonly TagSuggestion[]): string | null {
+  if (name === draft) return null;
+  const key = foldTagName(name);
+  return suggestions.some((s) => s.organisation !== undefined && foldTagName(s.name) === key)
+    ? 'This tag is the organisation’s. A Steward renames it in Steward › Tags, in every design at once.'
+    : null;
+}
+
 export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: TagChipsProps) {
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(false);
@@ -70,7 +82,9 @@ export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: 
       setRenaming(null);
       return;
     }
-    const result = onRename(renaming.id, trimmed);
+    const chip = tags.find((t) => t.id === renaming.id);
+    const refused = chip ? organisationRenameRefusal(chip.name, trimmed, suggestions) : null;
+    const result = refused ? { refused } : onRename(renaming.id, trimmed);
     if (result?.refused) {
       setRefusal(result.refused);
       return;
@@ -81,6 +95,8 @@ export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: 
 
   const attached = new Set(tags.map((t) => foldTagName(t.name)));
   const { filtered, showNewRow, defaultHighlight } = matchSuggestions(draft, suggestions, attached);
+  // With an organisation list, the offer says whose each tag is (sign-off d86).
+  const listed = suggestions.some((s) => s.organisation !== undefined);
   const listboxId = useId();
 
   useEffect(() => {
@@ -180,22 +196,41 @@ export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: 
           />
           {open && (filtered.length > 0 || showNewRow) ? (
             <div className="tag-chips__suggestions" role="listbox" id={listboxId}>
-              {filtered.map((s, i) => (
-                <div
-                  key={s.name}
-                  id={`${listboxId}-${i}`}
-                  role="option"
-                  aria-selected={i === highlight}
-                  className={'tag-chips__suggestion' + (i === highlight ? ' tag-chips__suggestion--on' : '')}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    commit(s.name);
-                  }}
-                >
-                  <span>{s.name}</span>
-                  <span className="tag-chips__suggestion-count">{s.count}</span>
-                </div>
-              ))}
+              {filtered.map((s, i) => {
+                const before = filtered[i - 1];
+                const heading =
+                  !listed || (before !== undefined && (before.organisation !== undefined) === (s.organisation !== undefined))
+                    ? null
+                    : s.organisation !== undefined
+                      ? 'The organisation’s'
+                      : 'This design’s own';
+                return (
+                  <Fragment key={s.name}>
+                    {heading ? (
+                      <div className="tag-chips__group" role="presentation">
+                        {heading}
+                      </div>
+                    ) : null}
+                    <div
+                      id={`${listboxId}-${i}`}
+                      role="option"
+                      aria-selected={i === highlight}
+                      className={'tag-chips__suggestion' + (i === highlight ? ' tag-chips__suggestion--on' : '')}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        commit(s.name);
+                      }}
+                    >
+                      <span>{s.name}</span>
+                      {s.organisation ? (
+                        <span className="tag-chips__suggestion-meaning">{s.organisation.meaning ?? ''}</span>
+                      ) : (
+                        <span className="tag-chips__suggestion-count">{s.count}</span>
+                      )}
+                    </div>
+                  </Fragment>
+                );
+              })}
               {showNewRow ? (
                 <div
                   id={`${listboxId}-${filtered.length}`}
@@ -210,7 +245,7 @@ export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: 
                     commit(draft);
                   }}
                 >
-                  <span>new tag &ldquo;{draft.trim()}&rdquo;</span>
+                  <span>{listed ? <>Add &ldquo;{draft.trim()}&rdquo; to this design only</> : <>new tag &ldquo;{draft.trim()}&rdquo;</>}</span>
                   <span className="tag-chips__suggestion-count">Enter</span>
                 </div>
               ) : null}

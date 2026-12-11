@@ -41,9 +41,11 @@
 
 #![forbid(unsafe_code)]
 
+mod builder;
 mod change;
 mod compact;
 mod retire;
+pub mod tags;
 pub use change::*;
 pub use compact::*;
 pub use retire::{links_to_cables, live_links, refuse_retired_kinds, LINKS_TO_CABLES_LABEL};

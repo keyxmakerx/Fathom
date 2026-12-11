@@ -1082,11 +1082,11 @@ export function InventoryPlace(props: InventoryPlaceProps) {
             </div>
           ) : kind === 'networks' ? (
             <div className="inventory-place__main inventory-place__main--flush">
-              <NetworksPanel doc={doc} derived={networksDerived} view={view} applyDocChange={applyDocChange} canDraw={canDraw} />
+              <NetworksPanel doc={doc} derived={networksDerived} view={view} applyDocChange={applyDocChange} canDraw={canDraw} organisationId={organisationId} />
             </div>
           ) : kind === 'tags' ? (
             <div className="inventory-place__main">
-              <TagsPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} />
+              <TagsPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} organisationId={organisationId} />
             </div>
           ) : kind === 'issues' ? (
             <div className="inventory-place__main">
