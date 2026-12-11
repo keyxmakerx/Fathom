@@ -23,6 +23,7 @@ import { addNote, type NoteHow } from './document/notes';
 import { edgesOut, emptyDocument, findNode, formatEdgeId, formatNodeId, identifier, parseNodeId, token, type Document, type NodeKind } from './document/model';
 import { addSubnet, addVlan } from './document/networks';
 import { addRoute } from './document/routes';
+import { addVirtualServer } from './document/loadBalancers';
 import { setFieldValue, type FieldDefView } from './document/fields';
 import { bulkEstate } from './components/inventory/bulkEstate';
 import { tagObject } from './document/tags';
@@ -1430,4 +1431,59 @@ function findDevice(doc: Document, chassisId: string): string {
   const e = doc.edges.find((x) => x.to === chassisId && x.id.startsWith('has-chassis:'));
   if (!e) throw new Error(`no device holds ${chassisId}`);
   return e.from;
+}
+
+/** F5-3's drive (ADR-0093): edge-fw hands 172.16.0.0/24 to f5-dmz, an F5 r4000 whose virtual address 172.16.0.10
+ * port 443 (TCP) sends to pool web: web-1 and web-2 behind sw-srv, plus 10.50.0.23, a member the design does not
+ * hold, so one walk stops. Source address automap, so each reply comes back to f5-dmz's inside address. */
+export function seedLbScene(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId } = oneRack(catalogue, me, 14);
+  const find = (model: string) => catalogue.find((c) => c.model === model)!;
+  let working = place(doc, catalogue, rackId, find('SRX300'), 1, 'edge-fw', me);
+  working = place(working, catalogue, rackId, find('r4000'), 3, 'f5-dmz', me);
+  working = place(working, catalogue, rackId, find('USW-24-PoE'), 5, 'sw-srv', me);
+  working = place(working, catalogue, rackId, find('R740xd'), 8, 'web-1', me);
+  working = place(working, catalogue, rackId, find('R740xd'), 11, 'web-2', me);
+  const ch = (host: string) => firstRack(working, catalogue).chassis.find((c) => c.hostname === host)!;
+  working = setDeviceField(working, ch('f5-dmz').deviceId, 'role', 'load_balancer', { actor: me });
+  const rj = (host: string) =>
+    ch(host).ports.filter((p) => p.connector.toLowerCase() === 'rj45').sort((x, y) => naturalLabelCompare(x.label, y.label));
+  const f5 = (label: string) => ch('f5-dmz').ports.find((p) => p.label === label)!;
+  const fw = rj('edge-fw');
+  const sw = rj('sw-srv');
+  const link = (a: string, b: string, sheath: Sheath) => {
+    working = connectPorts(working, a, b, { sheath }, { actor: me });
+  };
+  link(fw[1]!.id, f5('1.0').id, 'green');
+  link(f5('2.0').id, sw[0]!.id, 'blue');
+  link(sw[1]!.id, rj('web-1')[0]!.id, 'blue');
+  link(sw[2]!.id, rj('web-2')[0]!.id, 'blue');
+  const put = (prefix: string, address: string, port: { id: string; label: string }) => {
+    working = addSubnet(working, { prefix, attach: [{ target: { kind: 'port', portId: port.id, interfaceName: port.label }, address }] }, { actor: me });
+  };
+  put('172.16.0.0/24', '172.16.0.1/24', fw[1]!);
+  put('172.16.0.0/24', '172.16.0.5/24', f5('1.0'));
+  put('10.50.0.0/24', '10.50.0.5/24', f5('2.0'));
+  put('10.50.0.0/24', '10.50.0.21/24', rj('web-1')[0]!);
+  put('10.50.0.0/24', '10.50.0.22/24', rj('web-2')[0]!);
+  working = addVlan(
+    working,
+    { vlanId: 50, name: 'Web', attach: [0, 1, 2].map((i) => ({ target: { kind: 'port' as const, portId: sw[i]!.id, interfaceName: sw[i]!.label } })) },
+    { actor: me },
+  );
+  working = addVirtualServer(
+    working,
+    ch('f5-dmz').deviceId,
+    {
+      name: 'web',
+      address: '172.16.0.10',
+      port: '443',
+      protocol: 'tcp',
+      enabled: true,
+      translation: 'automap',
+      members: '10.50.0.21:443\n10.50.0.22:443\n10.50.0.23:443',
+    },
+    { actor: me },
+  ).doc;
+  return working;
 }

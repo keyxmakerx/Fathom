@@ -28,6 +28,7 @@ import {
   seedShowScene,
   seedRoutingScene,
   seedPowerScene,
+  seedLbScene,
   seedLinksScene,
   seedStripScene,
   seedRoutingVrfScene,
@@ -208,6 +209,7 @@ async function main() {
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
+  else if (scene === 'lb') doc = seedLbScene(catalogue, ME);
   else if (scene === 'links') doc = seedLinksScene(catalogue, ME);
   else if (scene === 'strip') doc = seedStripScene(catalogue, ME);
   else if (scene === 'routing-vrf') doc = seedRoutingVrfScene(catalogue, ME);
