@@ -144,7 +144,7 @@ export function WhatNext({ controller, plan, onStart, held = false }: { controll
           <p className="plans-step__actions">
             <button
               type="button"
-              className="plans-btn btn-main"
+              className="btn btn-main"
               data-testid="plans-start-anyway"
               onClick={() => {
                 setConfirming(false);
@@ -153,7 +153,7 @@ export function WhatNext({ controller, plan, onStart, held = false }: { controll
             >
               Start anyway
             </button>
-            <button type="button" className="plans-btn" onClick={() => setConfirming(false)}>
+            <button type="button" className="btn" onClick={() => setConfirming(false)}>
               Not yet
             </button>
           </p>
@@ -163,14 +163,14 @@ export function WhatNext({ controller, plan, onStart, held = false }: { controll
           <p className="plans-step__actions">
             <button
               type="button"
-              className="plans-btn btn-main"
+              className="btn btn-main"
               disabled={plan.steps.length === 0 || held}
               onClick={() => (controller.clashes.length > 0 ? setConfirming(true) : onStart())}
               data-testid="plans-start"
             >
               Start the maintenance
             </button>
-            <button type="button" className="plans-btn" onClick={() => setAsking(true)} data-testid="plans-call-off">
+            <button type="button" className="btn" onClick={() => setAsking(true)} data-testid="plans-call-off">
               Call it off…
             </button>
           </p>
@@ -236,10 +236,10 @@ export function WhatNext({ controller, plan, onStart, held = false }: { controll
             <p className="plans-note">This plan names no device, so It&apos;s down will not open. Right-click the device and choose It&apos;s down.</p>
           )}
           <p className="plans-step__actions">
-            <button type="submit" className="plans-btn btn-main" disabled={busy}>
+            <button type="submit" className="btn btn-main" disabled={busy}>
               {opensTrouble ? "Call it off and open It's down" : 'Call it off'}
             </button>
-            <button type="button" className="plans-btn" onClick={() => setAsking(false)}>
+            <button type="button" className="btn" onClick={() => setAsking(false)}>
               Cancel
             </button>
           </p>
@@ -262,7 +262,7 @@ export function CalledOffMode({ controller, plan }: { controller: PlansControlle
       <p className="plans-note">Called off before any work, so nothing in the design was changed.</p>
       {controller.canEdit && (
         <p>
-          <button type="button" className="plans-btn" onClick={() => void controller.planAgain()} data-testid="plans-plan-again">
+          <button type="button" className="btn" onClick={() => void controller.planAgain()} data-testid="plans-plan-again">
             Plan it again
           </button>
         </p>

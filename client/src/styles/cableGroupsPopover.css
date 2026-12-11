@@ -47,8 +47,9 @@
 }
 
 .cable-groups-pop__fchip--lit {
-  background: var(--ink);
-  color: var(--page);
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 .cable-groups-pop__hint {

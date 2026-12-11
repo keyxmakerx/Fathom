@@ -149,6 +149,7 @@ import { CanvasMiniMap } from './CanvasMiniMap';
 import { LooseCableNode, looseCableNodeId, type LooseCableNodeData, type LooseCableNodeType } from './LooseCableNode';
 import { looseRect, LOOSE_NODE_W, LOOSE_RUN_PX } from './looseEnd';
 import { isLoosePort } from './missingLinks';
+import { BackButton } from '../ui/NavButtons';
 
 const NODE_TYPES = {
   rack: RackNode,
@@ -2469,9 +2470,9 @@ function DrawingInner({
       {insideStopContent != null && (
         <div className="drawing-inside-stop" role="region" aria-label="Inside">
           {/* The way back out to the faceplate; Esc does the same. */}
-          <button type="button" className="inside-back" title="Back out to the faceplate (Esc)" onClick={() => setOpened(null)}>
-            ← Back out
-          </button>
+          <InSideSlot id="jump-trail">
+            <BackButton className="inside-back" title="Back out to the faceplate (Esc)" onClick={() => setOpened(null)} />
+          </InSideSlot>
           {insideStopContent}
         </div>
       )}

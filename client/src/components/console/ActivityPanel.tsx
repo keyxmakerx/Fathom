@@ -166,11 +166,11 @@ export function ActivityPanel() {
       </div>
       <ActivityView loaded={loaded} filter={filter} />
       <div>
-        <button type="button" className="console__btn" onClick={refresh}>
+        <button type="button" className="btn" onClick={refresh}>
           Refresh
         </button>
         {more && loaded.status === 'ready' && (
-          <button type="button" className="console__btn" onClick={older}>
+          <button type="button" className="btn" onClick={older}>
             Older
           </button>
         )}

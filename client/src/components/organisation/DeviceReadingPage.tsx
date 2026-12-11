@@ -201,7 +201,7 @@ export function DeviceReadingView({
                 </select>
               </td>
               <td className="org-table__actions">
-                <button type="button" className="home__btn btn-small" disabled={busy} onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>
+                <button type="button" className="btn btn-small" disabled={busy} onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>
                   Remove
                 </button>
               </td>
@@ -212,7 +212,7 @@ export function DeviceReadingView({
       <div>
         <button
           type="button"
-          className="home__btn btn-small"
+          className="btn btn-small"
           disabled={busy || rows.length >= 64}
           onClick={() => setRows((rs) => [...rs, { cidr: '', snmpPort: '', sshPort: '', login: '' }])}
         >
@@ -234,7 +234,7 @@ export function DeviceReadingView({
       <div>
         <button
           type="button"
-          className="home__btn"
+          className="btn"
           data-testid="device-reading-save"
           disabled={busy || problem !== null || cannotTurnOn}
           onClick={() => 'ranges' in parsed && onSave(on, parsed.ranges)}
@@ -317,7 +317,7 @@ export function EnginesView({
                       {e.state === 'changed' ? (
                         <span>
                           <span className="chg">changed since last read{e.previous ? ` (was …${lastEight(protocol, e.previous)})` : ''}</span>{' '}
-                          <button type="button" className="home__btn btn-small" disabled={busy} onClick={() => onApprove(protocol, [e.address])}>
+                          <button type="button" className="btn btn-small" disabled={busy} onClick={() => onApprove(protocol, [e.address])}>
                             Approve this one
                           </button>
                         </span>
@@ -332,7 +332,7 @@ export function EnginesView({
             <div className="engines__foot">
               <span className="muted">{changed.length ? 'A changed one is never approved with the rest. It is listed on its own.' : ''}</span>
               {fresh.length ? (
-                <button type="button" className="home__btn" disabled={busy} onClick={() => onApprove(protocol, fresh.map((e) => e.address))} data-testid="approve-new">
+                <button type="button" className="btn" disabled={busy} onClick={() => onApprove(protocol, fresh.map((e) => e.address))} data-testid="approve-new">
                   Approve {fresh.length} new
                 </button>
               ) : null}

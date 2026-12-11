@@ -4,6 +4,7 @@ import { fetchAccess, setShare } from '../api/share';
 import type { AccessPerson, ShareChoice, Standing } from '../api/share';
 import { useGhostRef } from '../components/shell/ghost';
 import './share.css';
+import { CloseButton } from '../components/ui/NavButtons';
 
 const LABEL: Record<'steward' | 'firmware' | 'draw' | 'read', string> = { steward: 'Steward', firmware: 'Firmware', draw: 'Draw', read: 'View' };
 
@@ -80,7 +81,8 @@ export interface SharePanelProps {
 /** Share a scope with people already in the organisation. Stewards only; the
  * server decides, this just doesn't offer it to anyone else. */
 export function SharePanel({ organisationId, scopeId, title, onClose }: SharePanelProps) {
-  const panelRef = useGhostRef<HTMLDivElement>();
+  // Sign-off ui-r1-rules: making or changing something is a form in place or a centred dialog; Share is a dialog.
+  const scrimRef = useGhostRef<HTMLDivElement>();
   const [people, setPeople] = useState<AccessPerson[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -121,12 +123,11 @@ export function SharePanel({ organisationId, scopeId, title, onClose }: SharePan
   }
 
   return (
-    <div ref={panelRef} className="share-panel" role="dialog" aria-label={`Share ${title}`} data-testid="share-panel">
+    <div ref={scrimRef} className="float-scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="share-panel" role="dialog" aria-modal="true" aria-label={`Share ${title}`} data-testid="share-panel">
       <div className="share-panel__head">
         <span>Share {title}</span>
-        <button type="button" className="share-panel__close" onClick={onClose} aria-label="Close">
-          &times;
-        </button>
+        <CloseButton className="share-panel__close" what="Share" onClick={onClose} />
       </div>
       {people == null ? (
         <p className="share-panel__note">{problem ?? 'Loading…'}</p>
@@ -142,6 +143,7 @@ export function SharePanel({ organisationId, scopeId, title, onClose }: SharePan
         View: see everything, change nothing. Draw: edit. Firmware: edit, and also upload firmware and make its one-time links. Only people already in your organisation can be added; they need to be in it first.
       </p>
       <p className="share-panel__note">They&rsquo;ll see everything inside this, and keep access until you remove them.</p>
+    </div>
     </div>
   );
 }

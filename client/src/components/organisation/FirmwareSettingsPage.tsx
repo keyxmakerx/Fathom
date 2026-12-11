@@ -110,7 +110,7 @@ export function FirmwareSettingsView({
       <div>
         <button
           type="button"
-          className="home__btn"
+          className="btn"
           data-testid="steward-firmware-save"
           disabled={locked || busy || badTotal}
           onClick={() => onSave(typed, address.trim() === '' ? null : address.trim())}

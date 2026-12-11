@@ -1,8 +1,7 @@
 .share-panel {
-  position: fixed;
-  top: 56px;
-  right: 12px;
-  width: 380px;
+  /* A centred dialog over the wash (ui-r1-rules), no longer hung from the bar. */
+  position: relative;
+  width: min(440px, calc(100vw - 24px));
   max-height: calc(100vh - 72px);
   overflow-y: auto;
   border: var(--rule-hair) solid var(--control-line);
@@ -12,7 +11,6 @@
   backdrop-filter: var(--pop-blur);
   box-shadow: var(--shadow-pop);
   animation: fathom-pop-in var(--m-pop) var(--m-ease);
-  z-index: 60;
   font-size: 12px;
 }
 
@@ -20,22 +18,12 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 8px 12px;
+  padding: 6px 6px 6px 12px;
   border-bottom: 1px solid var(--hairline);
   font-size: 11px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   font-weight: 700;
-}
-
-.share-panel__close {
-  border: 0;
-  background: none;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  color: inherit;
-  box-shadow: none;
 }
 
 .share-panel__table {

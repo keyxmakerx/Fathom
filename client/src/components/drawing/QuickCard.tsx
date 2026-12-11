@@ -23,6 +23,7 @@ import { thingOf } from './PortPeek';
 import { OPENS_HINT, quickCard, quickPortCard, type QuickCardFacts } from './quickCard';
 import { cardAnchor, placeCard, type Placed, type Row } from './quickCardPlace';
 import type { PeekTarget } from './thingPeek';
+import { CloseButton } from '../ui/NavButtons';
 
 /** What a card can speak for: the peek's things, and a port. */
 type CardTarget = PeekTarget | { kind: 'port'; id: string };
@@ -249,9 +250,7 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
       >
         <div className="quick-card__head">
           <span className="quick-card__kind">{facts.kind}</span>
-          <button type="button" className="quick-card__close" aria-label="Close" title="Close (Esc)" onClick={() => setPinned(null)}>
-            ×
-          </button>
+          <CloseButton className="quick-card__close" onClick={() => setPinned(null)} />
         </div>
         <div className="quick-card__title">{facts.title}</div>
         {pinned.target.kind === 'device' && (

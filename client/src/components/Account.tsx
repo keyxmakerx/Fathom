@@ -20,6 +20,7 @@ import { Appearance } from './Appearance';
 import { describeAppCodeRefusal } from './appCodeRefusal';
 import '../styles/signin.css';
 import '../styles/authenticator.css';
+import { KeySaveActions, KeySaveConfirm } from './ui/KeySave';
 
 export interface AccountProps {
   /** Whose account this is — the address of the live session. Shown, and
@@ -1030,33 +1031,9 @@ export function RecoveryCodesStage({
           </li>
         ))}
       </ul>
-      <div className="authenticator__row">
-        <button type="button" className="signin__switch" onClick={() => onCopy?.()}>
-          {copied ? 'Copied.' : 'Copy all'}
-        </button>
-        <button type="button" className="signin__switch" onClick={() => onDownload?.()}>
-          Download as text file
-        </button>
-      </div>
-      {/* A button carrying the checkbox role, not an `<input type=checkbox>`:
-          `design/tokens.css` sets `appearance: none` on every input, which
-          leaves a native checkbox with nothing to draw. `aria-checked` is
-          what a screen reader reads, and it is the same control. */}
-      <button
-        type="button"
-        role="checkbox"
-        aria-checked={saved}
-        className={saved ? 'signin__toggle signin__toggle--on' : 'signin__toggle'}
-        onClick={() => onSavedChange(!saved)}
-      >
-        <span className="signin__toggle-box" aria-hidden="true">
-          {saved ? '✓' : ''}
-        </span>
-        <span>I have saved these.</span>
-      </button>
-      <button className="signin__submit" type="button" disabled={!saved} onClick={onDone}>
-        Done
-      </button>
+      {/* Sign-off ui-r1-rules: the one key-saving step, as for an organisation's key and the vault's kit. */}
+      <KeySaveActions onCopy={() => onCopy?.()} copied={copied} onDownload={() => onDownload?.()} onPrint={() => window.print()} />
+      <KeySaveConfirm saved={saved} onSavedChange={onSavedChange} savedLabel="I have saved these." onContinue={onDone} onCard />
     </div>
   );
 }

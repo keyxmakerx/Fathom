@@ -15,7 +15,7 @@ export function IssuePage({ issue, onBack, onShowOnCanvas, work }: { issue: Issu
       <header className="issue-page__head">
         <h2 className="issue-page__title">{issue.title}</h2>
         {onShowOnCanvas != null && (
-          <button type="button" className="trouble-btn" onClick={() => onShowOnCanvas(issue.id)} data-testid="issue-show-on-canvas">
+          <button type="button" className="btn" onClick={() => onShowOnCanvas(issue.id)} data-testid="issue-show-on-canvas">
             Show on canvas
           </button>
         )}

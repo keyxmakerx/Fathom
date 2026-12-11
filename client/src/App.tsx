@@ -169,7 +169,7 @@ function AdminCodePromptForm({
         </div>
         <button
           type="submit"
-          className="home__btn btn-main"
+          className="btn btn-main"
           disabled={enteringConsole || operatorCode.trim().length === 0}
         >
           {enteringConsole ? 'Checking…' : 'Continue'}
@@ -1074,7 +1074,7 @@ export default function App() {
           ) : (
             <>
               <p className="home__muted">The server's own console: accounts, organisations, operators and settings.</p>
-              <button type="button" className="home__btn" disabled={enteringConsole} onClick={() => void enterConsole(() => {})}>
+              <button type="button" className="btn" disabled={enteringConsole} onClick={() => void enterConsole(() => {})}>
                 {enteringConsole ? 'Opening Admin…' : 'Open Admin'}
               </button>
             </>

@@ -2401,14 +2401,7 @@ button.inv-path__host {
   flex: 1 1 auto;
 }
 .inv-toolrow__back {
-  flex: none;
   margin-left: var(--s3);
-  height: var(--control-h, 28px);
-  padding: 0 var(--s3);
-  font-size: var(--t-micro);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  white-space: nowrap;
 }
 .inv-toolrow > .shell-bar__lenses {
   flex: none;

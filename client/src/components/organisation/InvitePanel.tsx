@@ -82,10 +82,10 @@ export function InviteForm({ folders, organisationName, busy, error, onSubmit, o
         </p>
       )}
       <div className="org-actions">
-        <button type="submit" className="org-btn btn-main" disabled={busy || name.trim() === ''}>
+        <button type="submit" className="btn btn-main" disabled={busy || name.trim() === ''}>
           {busy ? 'Adding…' : capability === 'steward' ? 'Make the link' : 'Add'}
         </button>
-        <button type="button" className="org-btn" onClick={onCancel} disabled={busy}>
+        <button type="button" className="btn" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
       </div>
@@ -139,7 +139,7 @@ export function LinkCard({ invitation, access, name, added, notAddedBecause, ori
         <code className="org-code" data-testid="invite-link">
           {link}
         </code>
-        <button type="button" className="org-btn" onClick={() => void copy('link', link)}>
+        <button type="button" className="btn" onClick={() => void copy('link', link)}>
           {copied === 'link' ? 'Copied.' : 'Copy the link'}
         </button>
       </div>
@@ -148,7 +148,7 @@ export function LinkCard({ invitation, access, name, added, notAddedBecause, ori
         <code className="org-code" data-testid="invite-sign-in-name">
           {invitation.signInName}
         </code>
-        <button type="button" className="org-btn" onClick={() => void copy('name', invitation.signInName)}>
+        <button type="button" className="btn" onClick={() => void copy('name', invitation.signInName)}>
           {copied === 'name' ? 'Copied.' : 'Copy the name'}
         </button>
       </div>
@@ -174,10 +174,10 @@ export function LinkCard({ invitation, access, name, added, notAddedBecause, ori
         </li>
       </ul>
       <div className="org-actions">
-        <button type="button" className="org-btn btn-main" onClick={onDone}>
+        <button type="button" className="btn btn-main" onClick={onDone}>
           Done
         </button>
-        <button type="button" className="org-btn" onClick={onAnother}>
+        <button type="button" className="btn" onClick={onAnother}>
           Add someone else
         </button>
       </div>

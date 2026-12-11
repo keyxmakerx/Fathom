@@ -266,11 +266,11 @@
   flex-shrink: 0;
 }
 
-.org-field > .org-btn {
+.org-field > .btn {
   align-self: flex-start;
 }
 
-.org-box > .org-btn {
+.org-box > .btn {
   align-self: flex-start;
 }
 

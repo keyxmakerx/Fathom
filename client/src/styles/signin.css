@@ -73,9 +73,13 @@
   cursor: pointer;
 }
 
+/* Disabled, it fades to its outline, not a grey slab (sign-off ui-r1-rules). */
 .signin__submit:disabled {
   cursor: not-allowed;
-  opacity: var(--phantom);
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--control-line);
+  opacity: 0.45;
 }
 
 .signin__refusal {

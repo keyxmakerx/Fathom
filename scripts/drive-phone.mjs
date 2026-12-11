@@ -211,7 +211,7 @@ try {
     // At 1280 wide the bar has folded Doing into More (UI-SPEC "The bar"); a wide bar still has its own Doing.
     await click((await p4.locator('[data-testid=shell-doing]').count()) > 0 ? '[data-testid=shell-doing]' : '[data-testid=shell-more]');
     await click('[data-testid=doing-plan]');
-    await click('.plans-btn', 'New plan');
+    await click('.btn', 'New plan');
     await p4.locator('.plans-new input').first().fill('Swap the core switch in rack A-04 for the new Juniper EX4400 before Friday');
     await p4.locator('.plans-new input').first().press('Enter');
     await p4.waitForSelector('[data-testid=shell-task]', { timeout: 10_000 });

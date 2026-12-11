@@ -1,5 +1,6 @@
 import licences from './licences.json';
 import './about.css';
+import { BackButton } from '../ui/NavButtons';
 
 export interface AboutProps {
   onBack: () => void;
@@ -22,9 +23,7 @@ export function About({ onBack }: AboutProps) {
   return (
     <section className="about" aria-labelledby="about-title">
       <div>
-        <button type="button" className="home__btn btn-small" onClick={onBack}>
-          Back
-        </button>
+        <BackButton onClick={onBack} />
       </div>
       <h1 id="about-title" className="about__title">
         About Fathom
