@@ -1239,6 +1239,10 @@
   box-shadow: none;
 }
 
+.inventory-place__view-row:has(.inventory-place__view--active) {
+  /* The open view's band runs under its ⋯ too. */
+  background: var(--page);
+}
 .inventory-place__view--active {
   background: var(--page);
   border-left: var(--rule-sel) solid var(--ink);
