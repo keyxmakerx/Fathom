@@ -2,6 +2,7 @@
 // organisation content key; values stay in the design payload, keyed by definition id. Bodies are
 // canonical JSON (sorted keys, no whitespace, one trailing LF) because the server parses strictly.
 
+import { jsonBody } from './json';
 import { utf8 } from '../crypto/bytes';
 import { signedFetch } from './signedFetch';
 
@@ -62,13 +63,7 @@ function parseDef(raw: unknown): FieldDefView {
   };
 }
 
-function parse(bytes: Uint8Array): unknown {
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    throw new Error('malformed field-definition response: body is not JSON');
-  }
-}
+const parse = (bytes: Uint8Array): unknown => jsonBody(bytes, 'field-definition');
 
 /** Every definition of the organisation, archived ones included (their values show as removed). */
 export async function fetchFieldDefinitions(organisationId: string): Promise<FieldDefView[]> {

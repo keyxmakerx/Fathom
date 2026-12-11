@@ -1346,7 +1346,9 @@ async fn devices_in(
     open_rows(tx, keys, organisation, &pairs).await
 }
 
-/// The version each of `designs` was last indexed at.
+/// The version each of `designs` was last indexed at. A design indexed before its tags were
+/// (migration 0160) has no `estate_tags` row and counts as never indexed, so every caller sees
+/// it as behind: the catch-up rebuilds it, and a tag rename or delete still reaches it.
 pub async fn built_versions(
     tx: &Transaction<'_>,
     organisation: &str,
@@ -1354,8 +1356,11 @@ pub async fn built_versions(
 ) -> Result<HashMap<String, i64>, String> {
     let rows = tx
         .query(
-            "SELECT design_id, design_version FROM estate_built \
-             WHERE organisation_id = $1 AND design_id = ANY($2)",
+            "SELECT b.design_id, LEAST(b.design_version, COALESCE(t.design_version, 0)) \
+             FROM estate_built b \
+             LEFT JOIN estate_tags t \
+               ON t.organisation_id = b.organisation_id AND t.design_id = b.design_id \
+             WHERE b.organisation_id = $1 AND b.design_id = ANY($2)",
             &[&organisation, &designs],
         )
         .await

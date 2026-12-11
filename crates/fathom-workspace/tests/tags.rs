@@ -9,7 +9,8 @@ use fathom_id::Ulid;
 use fathom_ir::generated::ir_types::{DeviceField, EdgeKind, NodeKind, TagField};
 use fathom_ir::scalar::{Identifier, Text};
 use fathom_workspace::tags::{
-    remove_tag, rename_tag, tag_groups, tag_key, tags_by_object, REMOVE_LABEL, RENAME_LABEL,
+    remove_tag, rename_tag, tag_groups, tag_key, tags_by_object, tags_renamed, REMOVE_LABEL,
+    RENAME_LABEL,
 };
 use fathom_workspace::{apply_change, read_change, write_change, Change};
 
@@ -262,4 +263,48 @@ fn a_delete_takes_the_tag_off_every_object_and_removes_its_nodes() {
     )
     .unwrap()
     .is_none());
+}
+
+#[test]
+fn a_rename_is_named_by_its_old_key_and_a_delete_or_a_change_of_case_is_not_a_rename() {
+    let mut d = Design::new();
+    let fw = d.device("fw-leeds");
+    let t = d.tag("pci");
+    let keep = d.tag("edge");
+    d.link(fw, t);
+    d.link(fw, keep);
+    let g = d.done();
+    let renamed = |key: &str, name: &str| {
+        let change = rename_tag(
+            &g,
+            key,
+            name,
+            BatchId(ulid(400_000)),
+            by(STEWARD),
+            Timestamp(AT + 1),
+            "",
+            ids(),
+        )
+        .expect("builds")
+        .expect("the design holds the tag");
+        tags_renamed(&g, &apply(&g, change))
+    };
+    assert_eq!(
+        renamed("pci", "pci-dss").into_iter().collect::<Vec<_>>(),
+        vec!["pci"]
+    );
+    assert!(renamed("pci", "PCI").is_empty(), "the same tag");
+    let removed = remove_tag(
+        &g,
+        "pci",
+        BatchId(ulid(400_001)),
+        by(STEWARD),
+        Timestamp(AT + 1),
+        "",
+        ids(),
+    )
+    .expect("builds")
+    .expect("the design holds the tag");
+    assert!(tags_renamed(&g, &apply(&g, removed)).is_empty());
+    assert!(tags_renamed(&g, &g).is_empty());
 }

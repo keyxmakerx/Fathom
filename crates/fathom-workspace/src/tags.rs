@@ -63,6 +63,28 @@ fn links_into(graph: &Graph, tag: NodeId) -> impl Iterator<Item = (EdgeId, NodeI
         .map(|e| (e.id, e.from))
 }
 
+/// The keys of the tags a change from `before` to `after` renames: a tag node live in both whose
+/// name now folds to another key. A new tag, a removed one or an untagging is not a rename. The
+/// server refuses a person's rename of an organisation tag inside one design with this (sign-off
+/// d86): the organisation's list is renamed in Steward › Tags, in every design at once.
+pub fn tags_renamed(before: &Graph, after: &Graph) -> BTreeSet<String> {
+    let name = |g: &Graph, id: NodeId| {
+        g.node(id)
+            .filter(|n| n.absent_since.is_none())
+            .and_then(|n| typed::<Text, _>(n, TagField::Name.key()).ok())
+            .map(|t| tag_key(&t.0))
+    };
+    after
+        .nodes_of_kind(NodeKind::Tag)
+        .filter(|n| n.absent_since.is_none())
+        .filter_map(|n| {
+            let old = name(before, n.id)?;
+            let new = name(after, n.id)?;
+            (old != new && !old.is_empty()).then_some(old)
+        })
+        .collect()
+}
+
 /// Every tag in `graph`, by key.
 pub fn tag_groups(graph: &Graph) -> BTreeMap<String, TagGroup> {
     let mut nodes: Vec<(NodeId, String)> = graph

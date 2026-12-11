@@ -831,7 +831,7 @@
 }
 
 .org-tags__col-tag {
-  width: 18%;
+  width: 14%;
 }
 
 .org-tags__col-num {
@@ -839,7 +839,7 @@
 }
 
 .org-tags__col-act {
-  width: 32%;
+  width: 40%;
 }
 
 .org-tags__num,

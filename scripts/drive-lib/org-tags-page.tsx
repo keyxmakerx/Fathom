@@ -12,13 +12,14 @@ import type { TagEstate } from './api/orgTags';
 
 const data: TagEstate = {
   tags: [
-    { id: 't1', name: 'pci', meaning: 'In scope for card payments', designs: 4, things: 61 },
-    { id: 't2', name: 'edge', meaning: 'Faces the internet', designs: 9, things: 23 },
-    { id: 't3', name: 'critical', meaning: 'An outage stops a site', designs: 7, things: 40 },
+    { id: 't1', name: 'pci', meaning: 'In scope for card payments', designs: 4, things: 61, was: [] },
+    { id: 't2', name: 'edge', meaning: 'Faces the internet', designs: 9, things: 23, was: [] },
+    { id: 't3', name: 'critical', meaning: 'An outage stops a site', designs: 7, things: 40, was: ['outage'] },
   ],
   loose: [
     { name: 'cctv', designs: [{ design: 'd1', designName: 'House', things: 6 }] },
     { name: 'pci-dss', designs: [{ design: 'd2', designName: 'Branch-Leeds', things: 3 }] },
+    { name: 'outage', designs: [{ design: 'd3', designName: 'Branch-York', things: 2 }] },
   ],
   designs: 12,
   behind: 0,
@@ -52,6 +53,7 @@ function Page() {
           onDelete={() => undefined}
           onJoin={() => undefined}
           onMerge={() => undefined}
+          onClear={() => undefined}
         />
       </div>
     </div>

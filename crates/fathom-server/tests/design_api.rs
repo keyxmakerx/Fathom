@@ -10473,8 +10473,10 @@ async fn a_steward_keeps_the_organisation_tag_list_and_a_rename_or_delete_reache
 
     // Two designs: one carries "pci" and "edge", the other "PCI" (the same tag) and "cctv".
     let mut designs_made = Vec::new();
+    let mut folder = None;
     for (seed, tags) in [(31u128, vec!["pci", "edge"]), (32, vec!["PCI", "cctv"])] {
-        let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+        let (scope, design) = a_scope_and_design(&pool, &estate).await;
+        folder.get_or_insert(scope);
         let (status, body) = call(
             addr,
             &drawer,
@@ -10487,13 +10489,26 @@ async fn a_steward_keeps_the_organisation_tag_list_and_a_rename_or_delete_reache
         designs_made.push(design);
     }
 
+    // A Steward of one folder is not the organisation's Steward.
+    let folder_steward = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "folder-steward",
+        folder.expect("a folder"),
+        Capability::Steward,
+    )
+    .await;
+
     // Only the Steward adds to the list; a drawer may not.
     let body = canon(vec![
         ("name", jstr("pci")),
         ("meaning", jstr("In scope for card payments")),
     ]);
-    let (status, _) = call(addr, &drawer, "POST", &base, &body).await;
-    assert_eq!(status, "403");
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = call(addr, who, "POST", &base, &body).await;
+        assert_eq!(status, "403");
+    }
     let (status, made) = call(addr, &estate.steward, "POST", &base, &body).await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&made));
     let pci = text_of(&parsed(&made), "id");
@@ -10537,9 +10552,68 @@ async fn a_steward_keeps_the_organisation_tag_list_and_a_rename_or_delete_reache
     assert!(!raw.contains("pci") && !raw.contains("card"), "{raw}");
     drop(client);
 
-    // Steward › Tags is the Steward's alone.
-    let (status, why) = call(addr, &drawer, "POST", &format!("{base}/estate"), b"").await;
-    assert_eq!(status, "403", "{}", String::from_utf8_lossy(&why));
+    // Steward › Tags, and every change to the list, is the organisation Steward's alone.
+    let rename_body = canon(vec![("name", jstr("pci-dss"))]);
+    let merge_body = canon(vec![("from", jstr("cctv")), ("into", jstr(&pci))]);
+    let clear_body = canon(vec![("name", jstr("cctv"))]);
+    for who in [&drawer, &folder_steward] {
+        for (method, path, body) in [
+            ("POST", format!("{base}/estate"), &b""[..]),
+            ("POST", format!("{base}/{pci}"), &rename_body[..]),
+            ("DELETE", format!("{base}/{pci}"), &b""[..]),
+            ("POST", format!("{base}/merge"), &merge_body[..]),
+            ("POST", format!("{base}/clear"), &clear_body[..]),
+        ] {
+            let (status, why) = call(addr, who, method, &path, body).await;
+            assert_eq!(
+                status,
+                "403",
+                "{method} {path}: {}",
+                String::from_utf8_lossy(&why)
+            );
+        }
+    }
+
+    // Inside one design nobody renames the organisation's tag, not even through the API.
+    let first = fathom_workspace::read_plain(&a_tagged_payload(31, &["pci", "edge"])).unwrap();
+    let change = fathom_workspace::tags::rename_tag(
+        &first,
+        "pci",
+        "card-scope",
+        BatchId(Ulid(31_000_001)),
+        Actor::User(UserId(drawer.account.0)),
+        Timestamp(1),
+        "",
+        {
+            let mut n = 31_000_100u128;
+            move || {
+                n += 1;
+                Ulid(n)
+            }
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let (status, why) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!(
+            "/organisations/{org}/designs/{}/changes?after=1",
+            designs_made[0]
+        ),
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &fathom_workspace::write_change(&change),
+        ),
+    )
+    .await;
+    assert_eq!(status, "422", "{}", String::from_utf8_lossy(&why));
+    assert!(
+        String::from_utf8_lossy(&why).contains("Steward › Tags"),
+        "{}",
+        String::from_utf8_lossy(&why)
+    );
     let (status, body) = call(
         addr,
         &estate.steward,
@@ -10562,11 +10636,19 @@ async fn a_steward_keeps_the_organisation_tag_list_and_a_rename_or_delete_reache
         &estate.steward,
         "POST",
         &format!("{base}/{pci}"),
-        &canon(vec![("name", jstr("pci-dss"))]),
+        &rename_body,
     )
     .await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
     let answer = parsed(&body);
+    // The list remembers the old name, so a design the rename missed is offered to merge.
+    let (_, body) = call(addr, &drawer, "GET", &base, b"").await;
+    match &list_of(&body)[0]["was"] {
+        fathom_canon::Json::Arr(was) => {
+            assert_eq!(was, &vec![fathom_canon::Json::Str("pci".into())])
+        }
+        other => panic!("was: {other:?}"),
+    }
     let reached = match &answer["reached"] {
         fathom_canon::Json::Obj(m) => m.clone(),
         other => panic!("reached: {other:?}"),
@@ -10621,6 +10703,19 @@ async fn a_steward_keeps_the_organisation_tag_list_and_a_rename_or_delete_reache
     let (names, label) = tags_now(addr, &drawer, org, designs_made[0]).await;
     assert_eq!(names, vec!["edge".to_string()]);
     assert_eq!(label, fathom_workspace::tags::REMOVE_LABEL);
+    // A tag found only in designs can be taken off every design, which finishes a delete
+    // that did not reach them all; one on the list is deleted there instead.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{base}/clear"),
+        &canon(vec![("name", jstr("EDGE"))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (names, _) = tags_now(addr, &drawer, org, designs_made[0]).await;
+    assert!(names.is_empty(), "{names:?}");
     let (names, _) = tags_now(addr, &drawer, org, designs_made[1]).await;
     assert!(names.is_empty(), "{names:?}");
     let (_, body) = call(addr, &drawer, "GET", &base, b"").await;
@@ -10634,4 +10729,89 @@ async fn a_steward_keeps_the_organisation_tag_list_and_a_rename_or_delete_reache
     )
     .await;
     assert_eq!(status, "404");
+}
+
+/// A design indexed before migration 0160 has an `estate_built` row and no `estate_tags` row.
+/// It counts as behind, so a rename on the list still reaches it (sign-off d86).
+#[tokio::test]
+async fn a_rename_reaches_a_design_indexed_before_the_tag_list_existed() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let org = estate.organisation;
+    let base = format!("/organisations/{org}/tags");
+
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/designs/{design}/versions?base=0"),
+        &save_body(CURRENT_SCHEMA_WIRE_VERSION, &a_tagged_payload(41, &["pci"])),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    // Steward › Tags brings the index up to date; wait until it is.
+    let mut indexed = false;
+    for _ in 0..100 {
+        let (status, body) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &format!("{base}/estate"),
+            b"",
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        let page = parsed(&body);
+        if int_of(&page, "behind") == 0 {
+            indexed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(indexed, "the index caught up");
+
+    // As it was before 0160: the design's index is current, but it has no tag row.
+    let client = support::superuser_client_on_test_database().await;
+    let gone = client
+        .execute(
+            "DELETE FROM estate_tags WHERE design_id = $1",
+            &[&design.to_string()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(gone, 1);
+    drop(client);
+
+    let (status, made) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &base,
+        &canon(vec![("name", jstr("pci"))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&made));
+    let pci = text_of(&parsed(&made), "id");
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{base}/{pci}"),
+        &canon(vec![("name", jstr("card-scope"))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let reached = match &parsed(&body)["reached"] {
+        fathom_canon::Json::Obj(m) => m.clone(),
+        other => panic!("reached: {other:?}"),
+    };
+    assert_eq!(int_of(&reached, "changed"), 1, "the old design was reached");
+    let (names, label) = tags_now(addr, &estate.steward, org, design).await;
+    assert_eq!(names, vec!["card-scope".to_string()]);
+    assert_eq!(label, fathom_workspace::tags::RENAME_LABEL);
 }

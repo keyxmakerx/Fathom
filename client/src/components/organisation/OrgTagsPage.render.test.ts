@@ -3,12 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { parseEstate, type OrgTagUse, type TagEstate } from '../../api/orgTags';
-import { nearTag, OrgTagsView, reachedWords, whereWords } from './OrgTagsPage';
+import { formerOf, nearTag, OrgTagsView, reachedWords, whereWords } from './OrgTagsPage';
 
 // Steward › Tags (sign-off d86): what the page says, given what the server answered.
 
 const noop = () => undefined;
-const tag = (over: Partial<OrgTagUse>): OrgTagUse => ({ id: 't1', name: 'pci', meaning: 'In scope for card payments', designs: 4, things: 61, ...over });
+const tag = (over: Partial<OrgTagUse>): OrgTagUse => ({ id: 't1', name: 'pci', meaning: 'In scope for card payments', designs: 4, things: 61, was: [], ...over });
 
 const estate: TagEstate = {
   tags: [tag({}), tag({ id: 't2', name: 'edge', meaning: null, designs: 9, things: 23 })],
@@ -38,6 +38,7 @@ function render(data: TagEstate, notice: string | null = null): string {
       onDelete: noop,
       onJoin: noop,
       onMerge: noop,
+      onClear: noop,
     }),
   );
 }
@@ -96,10 +97,31 @@ describe('the words a change uses', () => {
     expect(whereWords({ name: 'x', designs: [{ design: 'd', designName: null, things: 1 }] })).toBe('an unnamed design');
   });
 
-  it('reads the server’s answer defensively', () => {
-    const parsed = parseEstate({ tags: [{ id: 'a', name: 'pci', meaning: null, designs: 2, things: 'x' }], loose: 'nope', behind: 1 });
-    expect(parsed.tags[0]).toEqual({ id: 'a', name: 'pci', meaning: null, designs: 2, things: 0 });
-    expect(parsed.loose).toEqual([]);
+  it('reads the server’s answer, and refuses one of the wrong shape', () => {
+    const parsed = parseEstate({
+      tags: [{ id: 'a', name: 'pci-dss', meaning: null, designs: 2, things: 3, was: ['pci'] }],
+      loose: [{ name: 'pci', designs: [{ design: 'd', designName: null, things: 1 }] }],
+      designs: 2,
+      behind: 1,
+    });
+    expect(parsed.tags[0]).toEqual({ id: 'a', name: 'pci-dss', meaning: null, designs: 2, things: 3, was: ['pci'] });
+    expect(parsed.loose[0]!.designs[0]!.things).toBe(1);
     expect(parsed.behind).toBe(1);
+    expect(() => parseEstate({ tags: [{ id: 'a', name: 'pci', meaning: null, designs: 2, things: 'x' }], loose: [], designs: 1, behind: 0 })).toThrow(/things/);
+    expect(() => parseEstate({ tags: [], loose: 'nope', designs: 1, behind: 0 })).toThrow(/loose/);
+  });
+
+  it('offers to finish a rename that has not reached a design, by its former name', () => {
+    const renamed = tag({ id: 't9', name: 'cards', was: ['pci'] });
+    expect(formerOf('PCI', [renamed])).toBe(renamed);
+    expect(formerOf('edge', [renamed])).toBeNull();
+    const out = render({ ...estate, tags: [renamed], loose: [{ name: 'pci', designs: [{ design: 'd1', designName: 'House', things: 2 }] }] });
+    expect(out).toContain('renamed to cards, not reached here yet');
+    expect(out).toContain('Merge into cards');
+    expect(out).not.toContain('Make it the organisation’s');
+  });
+
+  it('lets a tag found only in designs be deleted from every design', () => {
+    expect(render(estate)).toContain('aria-label="Delete tag cctv from every design"');
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { jsonBody } from './jsonBody';
+import { jsonBody } from './json';
 
 describe('jsonBody', () => {
   it('reads JSON and names the answer that was not', () => {

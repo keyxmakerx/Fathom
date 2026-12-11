@@ -4,6 +4,16 @@
 
 export type Rec = Record<string, unknown>;
 
+/** `bytes` as JSON of any shape, or an error naming the answer (`what`) that was not JSON. The
+ * one copy (`.context/conventions.md`); each caller still checks the shape it expects. */
+export function jsonBody(bytes: Uint8Array, what: string): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error(`malformed ${what} response: body is not JSON`);
+  }
+}
+
 export function jsonObject(bytes: Uint8Array, what: string): Rec {
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));

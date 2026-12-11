@@ -161,7 +161,7 @@ declare global {
     /** A drive sets this to make every save answer 503, to prove what the client does then. */
     __failSaves__?: boolean;
     /** The organisation's tag list (sign-off d86) `GET .../tags` answers; empty when unset. */
-    __orgTags__?: { id: string; name: string; meaning: string | null; createdBy: string }[];
+    __orgTags__?: { id: string; name: string; meaning: string | null; createdBy: string; was: string[] }[];
     /** The design's AI ideas, as the server lists them (ADR-0072); none unless a script sets some. */
     __aiIdeas__?: unknown[];
   }

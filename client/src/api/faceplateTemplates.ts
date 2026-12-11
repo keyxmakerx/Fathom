@@ -2,9 +2,9 @@
 // organisation, each sealed under the organisation content key. Bodies are canonical JSON, as
 // every organisation route takes (`fieldDefinitions.ts`'s `body`).
 
+import { jsonBody } from './json';
 import type { TemplatePort } from '../document/plate';
 import { body } from './fieldDefinitions';
-import { jsonBody } from './jsonBody';
 import { signedFetch } from './signedFetch';
 
 export interface ServerTemplate {

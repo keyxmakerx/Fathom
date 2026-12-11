@@ -10,13 +10,17 @@
 //!   Steward.
 //! - `POST /organisations/{o}/tags/merge`, body `{from, into}`: a tag found only in designs
 //!   (`from`, by name) becomes the list's tag `into` (by id) in every design. Steward.
+//! - `POST /organisations/{o}/tags/clear`, body `{name}`: a tag found only in designs is taken
+//!   off every design, as a delete on the list is. It finishes a delete that did not reach every
+//!   design. Steward.
 //!
 //! Reaching every design (pick A) is one change per design, built on the server
 //! (`fathom_workspace::tags`) and written through a browser's own path (ADR-0063) in the
 //! Steward's name, so it is in each design's History and every open browser sees it. Each design
-//! is its own transaction: one that refuses (a folder that needs a second person, a change
-//! freeze) is named in the answer and keeps the old name, and Steward › Tags then lists it as a
-//! tag found only in that design, to merge.
+//! is its own transaction: one that refuses (the Steward lacks Draw there, or the design kept
+//! moving under the write) is named in the answer and keeps the old name, and Steward › Tags
+//! then lists it as a tag found only in that design, to merge. Any other writer's rename of a
+//! listed tag inside one design is refused (`designs::write_organisation_tag_change_in_tx`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,6 +60,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/tags/merge",
             post(merge_handler),
+        )
+        .route(
+            "/organisations/{organisation}/tags/clear",
+            post(clear_handler),
         )
         .route(
             "/organisations/{organisation}/tags/{tag}",
@@ -354,6 +362,51 @@ async fn merge_handler(
     Ok(answer(&target, Some(reached)))
 }
 
+async fn clear_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut m = object_body(&signed.body, &["name"])?;
+    let name = org_tags::clean_name(&need_str(&mut m, "name")?)?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key, session) =
+        begin_org_keep(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    org_tags::require_steward(&tx, &auth).await?;
+    if org_tags::list(&tx, &auth)
+        .await?
+        .iter()
+        .any(|t| t.key() == tag_key(&name))
+    {
+        return Err(DesignError::InvalidTag(
+            "that tag is on the organisation's list; delete it there instead",
+        )
+        .into());
+    }
+    tx.commit().await.map_err(SessionError::Db)?;
+    drop(client);
+    let reach = Reach::Remove {
+        key: tag_key(&name),
+        note: format!("{name} deleted from every design in Steward › Tags."),
+    };
+    let reached = reach_every_design(&state, &session, &organisation, reach).await?;
+    Ok(json_response(obj([
+        ("name", Json::Str(name)),
+        ("reached", reached.to_json()),
+    ])))
+}
+
 /// What reaching every design is to do.
 enum Reach {
     Rename {
@@ -543,16 +596,14 @@ async fn reach_one(
             tx.commit().await.map_err(|e| e.to_string())?;
             return Ok(false);
         };
-        let written = designs::write_change_in_tx(
+        let written = designs::write_organisation_tag_change_in_tx(
             &tx,
             &auth,
             heads,
             design,
             scope,
             &doc,
-            designs::current_schema_number(),
             stored.version,
-            true,
             &audit::SpoolBounds::from_env(),
         )
         .await;

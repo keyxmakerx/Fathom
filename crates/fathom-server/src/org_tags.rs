@@ -44,7 +44,14 @@ pub struct OrgTag {
     pub name: String,
     pub meaning: Option<String>,
     pub created_by: String,
+    /// The names it had before its renames, newest first, at most [`MAX_WAS`]. Steward › Tags
+    /// offers to merge a design still holding one of them into it, which finishes a rename
+    /// that did not reach every design.
+    pub was: Vec<String>,
 }
+
+/// How many former names a tag keeps.
+pub const MAX_WAS: usize = 4;
 
 impl OrgTag {
     pub fn key(&self) -> String {
@@ -57,6 +64,7 @@ impl OrgTag {
             ("name", Json::Str(self.name.clone())),
             ("meaning", str_or_null(self.meaning.as_deref())),
             ("createdBy", Json::Str(self.created_by.clone())),
+            ("was", names(&self.was)),
         ])
     }
 }
@@ -86,15 +94,28 @@ fn aad(tenant: &str, id: &str, created_by: &str, epoch: i32) -> Vec<u8> {
     a
 }
 
-fn body_bytes(name: &str, meaning: Option<&str>) -> Vec<u8> {
+fn names(list: &[String]) -> Json {
+    Json::Arr(list.iter().map(|w| Json::Str(w.clone())).collect())
+}
+
+fn body_bytes(tag: &OrgTag) -> Vec<u8> {
     obj([
-        ("name", Json::Str(name.to_string())),
-        ("meaning", str_or_null(meaning)),
+        ("name", Json::Str(tag.name.clone())),
+        ("meaning", str_or_null(tag.meaning.as_deref())),
+        ("was", names(&tag.was)),
     ])
     .to_canonical_bytes()
 }
 
-fn open_body(plain: &[u8]) -> Result<(String, Option<String>), DesignError> {
+/// What a sealed body holds.
+#[derive(Debug, PartialEq, Eq)]
+struct Body {
+    name: String,
+    meaning: Option<String>,
+    was: Vec<String>,
+}
+
+fn open_body(plain: &[u8]) -> Result<Body, DesignError> {
     let corrupt = || DesignError::Corrupt("organisation tag");
     let Ok(Json::Obj(mut m)) = Json::parse_canonical(plain) else {
         return Err(corrupt());
@@ -108,8 +129,40 @@ fn open_body(plain: &[u8]) -> Result<(String, Option<String>), DesignError> {
         Some(Json::Null) => None,
         _ => return Err(corrupt()),
     };
-    Ok((name, meaning))
+    // A body sealed before renames were remembered has none.
+    let was = match m.remove("was") {
+        None => Vec::new(),
+        Some(Json::Arr(list)) => list
+            .into_iter()
+            .map(|w| match w {
+                Json::Str(s) => Ok(s),
+                _ => Err(corrupt()),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(corrupt()),
+    };
+    Ok(Body { name, meaning, was })
 }
+
+/// The refusal for a change that renames, inside one design, a tag on the organisation's list
+/// (sign-off d86), or `None`. `renamed` holds the keys the change renamed away
+/// (`fathom_workspace::tags::tags_renamed`). Steward › Tags is the one place such a tag is
+/// renamed, and it reaches every design.
+pub async fn refuse_renaming_listed(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    renamed: &std::collections::BTreeSet<String>,
+) -> Result<Option<&'static str>, DesignError> {
+    let listed = list(tx, auth).await?;
+    Ok(listed
+        .iter()
+        .any(|t| renamed.contains(&t.key()))
+        .then_some(RENAME_IN_ONE_DESIGN))
+}
+
+/// Said when a person renames an organisation tag inside one design. The browser says the same.
+pub const RENAME_IN_ONE_DESIGN: &str =
+    "This tag is the organisation's. A Steward renames it in Steward › Tags, in every design at once.";
 
 /// Every tag in the organisation's list, by name. Any member may read; the caller has already
 /// opened a tenant context.
@@ -144,12 +197,13 @@ pub async fn list(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Vec<OrgT
             &aad(&tenant, &id, &created_by, epoch),
         )
         .map_err(|_| DesignError::Refused)?;
-        let (name, meaning) = open_body(&plain)?;
+        let body = open_body(&plain)?;
         out.push(OrgTag {
             id,
-            name,
-            meaning,
+            name: body.name,
+            meaning: body.meaning,
             created_by,
+            was: body.was,
         });
     }
     out.sort_by_key(OrgTag::key);
@@ -191,14 +245,11 @@ async fn locked_list(
     list(tx, auth).await
 }
 
-/// Seal `name` and `meaning` for tag `id`, made by `created_by`, under the current key.
+/// Seal `tag`'s name, meaning and former names under the current key.
 async fn seal(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    id: &str,
-    created_by: &str,
-    name: &str,
-    meaning: Option<&str>,
+    tag: &OrgTag,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), DesignError> {
     let tenant = auth.ctx.tenant().to_string();
     let key = keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?;
@@ -206,8 +257,8 @@ async fn seal(
     let ciphertext = crypto::seal(
         &key.key,
         &nonce,
-        &body_bytes(name, meaning),
-        &aad(&tenant, id, created_by, key.epoch),
+        &body_bytes(tag),
+        &aad(&tenant, &tag.id, &tag.created_by, key.epoch),
     )?;
     keys::count_write_under_org_content_key(tx, &tenant, key.epoch).await?;
     Ok((key.epoch, ciphertext, nonce.to_vec()))
@@ -232,29 +283,29 @@ pub async fn create(
             "this organisation's list holds 500 tags, its limit; delete one first",
         ));
     }
-    let id = crate::ids::new_ulid().to_string();
-    let actor = auth.ctx.actor().to_string();
-    let (epoch, ciphertext, nonce) = seal(tx, auth, &id, &actor, &name, meaning.as_deref()).await?;
+    let made = OrgTag {
+        id: crate::ids::new_ulid().to_string(),
+        name,
+        meaning,
+        created_by: auth.ctx.actor().to_string(),
+        was: Vec::new(),
+    };
+    let (epoch, ciphertext, nonce) = seal(tx, auth, &made).await?;
     tx.execute(
         "INSERT INTO organisation_tags \
          (organisation_id, id, created_by, key_epoch, ciphertext, nonce) \
          VALUES ($1, $2, $3, $4, $5, $6)",
         &[
             &auth.ctx.tenant().to_string(),
-            &id,
-            &actor,
+            &made.id,
+            &made.created_by,
             &epoch,
             &ciphertext,
             &nonce,
         ],
     )
     .await?;
-    Ok(OrgTag {
-        id,
-        name,
-        meaning,
-        created_by: actor,
-    })
+    Ok(made)
 }
 
 /// What [`edit`] did: the tag before and after.
@@ -281,11 +332,14 @@ pub async fn edit(
         .find(|t| t.id == id)
         .cloned()
         .ok_or(DesignError::NoSuchTag)?;
-    let after = OrgTag {
+    let mut after = OrgTag {
         name: name.unwrap_or_else(|| before.name.clone()),
         meaning: meaning.unwrap_or_else(|| before.meaning.clone()),
         ..before.clone()
     };
+    if after.key() != before.key() {
+        after.was = former_names(&before, &after.name);
+    }
     if existing
         .iter()
         .any(|t| t.id != id && t.key() == after.key())
@@ -293,15 +347,7 @@ pub async fn edit(
         return Err(DesignError::InvalidTag(TAKEN));
     }
     if after != before {
-        let (epoch, ciphertext, nonce) = seal(
-            tx,
-            auth,
-            &after.id,
-            &after.created_by,
-            &after.name,
-            after.meaning.as_deref(),
-        )
-        .await?;
+        let (epoch, ciphertext, nonce) = seal(tx, auth, &after).await?;
         tx.execute(
             "UPDATE organisation_tags SET updated_at = now(), key_epoch = $3, ciphertext = $4, \
              nonce = $5 WHERE organisation_id = $1 AND id = $2",
@@ -316,6 +362,17 @@ pub async fn edit(
         .await?;
     }
     Ok(Edited { before, after })
+}
+
+/// `before`'s former names once it is renamed to `new`: its old name first, then the older
+/// ones, none twice and none that is `new` again, at most [`MAX_WAS`].
+fn former_names(before: &OrgTag, new: &str) -> Vec<String> {
+    let mut was = vec![before.name.clone()];
+    was.extend(before.was.iter().cloned());
+    let mut seen = std::collections::BTreeSet::from([tag_key(new)]);
+    was.retain(|w| seen.insert(tag_key(w)));
+    was.truncate(MAX_WAS);
+    was
 }
 
 /// Delete a tag from the list. Steward only. Taking it out of each design is the caller's.
@@ -362,19 +419,39 @@ mod tests {
         assert!(clean_meaning(Some(&"m".repeat(201))).is_err());
     }
 
+    fn tag(name: &str, was: &[&str]) -> OrgTag {
+        OrgTag {
+            id: "01J00000000000000000000000".into(),
+            name: name.into(),
+            meaning: Some("In scope for card payments".into()),
+            created_by: "a".into(),
+            was: was.iter().map(|w| w.to_string()).collect(),
+        }
+    }
+
     #[test]
-    fn the_sealed_body_reads_back() {
-        let plain = body_bytes("pci", Some("In scope for card payments"));
+    fn the_sealed_body_reads_back_with_its_former_names() {
+        let t = tag("pci", &["pci-old"]);
         assert_eq!(
-            open_body(&plain).unwrap(),
-            (
-                "pci".to_string(),
-                Some("In scope for card payments".to_string())
-            )
+            open_body(&body_bytes(&t)).unwrap(),
+            Body {
+                name: "pci".into(),
+                meaning: t.meaning.clone(),
+                was: vec!["pci-old".into()],
+            }
         );
+        // A body sealed before former names were kept still opens.
+        let old = obj([("name", Json::Str("edge".into())), ("meaning", Json::Null)]);
         assert_eq!(
-            open_body(&body_bytes("edge", None)).unwrap(),
-            ("edge".to_string(), None)
+            open_body(&old.to_canonical_bytes()).unwrap().was,
+            Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_rename_remembers_the_old_name_first_without_repeats_or_the_new_name() {
+        let t = tag("pci-dss", &["pci", "card", "x1", "x2"]);
+        assert_eq!(former_names(&t, "PCI"), ["pci-dss", "card", "x1", "x2"]);
+        assert_eq!(former_names(&tag("a", &[]), "b"), ["a"]);
     }
 }

@@ -12,6 +12,7 @@ import {
   editOrgTag,
   fetchTagEstate,
   forgetOrgTags,
+  clearLooseTag,
   mergeIntoOrgTag,
   type LooseTag,
   type OrgTagUse,
@@ -27,6 +28,12 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
 /** Letters and digits of a name, folded, so `PCI-DSS`, `pci dss` and `pci_dss` read alike. */
 function bare(name: string): string {
   return foldTagName(name).replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+/** The list's tag that `name` is a former name of: a rename that has not reached that design yet. */
+export function formerOf(name: string, list: readonly OrgTagUse[]): OrgTagUse | null {
+  const key = foldTagName(name);
+  return list.find((t) => t.was.some((w) => foldTagName(w) === key)) ?? null;
 }
 
 /** The list's tag a tag found in designs most likely means: the same letters and digits, or one
@@ -85,6 +92,7 @@ export function OrgTagsView({
   onDelete,
   onJoin,
   onMerge,
+  onClear,
 }: {
   data: TagEstate;
   busy: boolean;
@@ -95,6 +103,8 @@ export function OrgTagsView({
   onDelete: (tag: OrgTagUse) => void;
   onJoin: (loose: LooseTag) => void;
   onMerge: (loose: LooseTag, into: OrgTagUse) => void;
+  /** Take a tag found only in designs off every design. */
+  onClear: (loose: LooseTag) => void;
 }) {
   const [adding, setAdding] = useState<{ name: string; meaning: string } | null>(null);
   const [editing, setEditing] = useState<Editing>(null);
@@ -272,8 +282,10 @@ export function OrgTagsView({
             {columns}
             <tbody>
               {data.loose.map((l) => {
-                const near = nearTag(l.name, data.tags);
+                const former = formerOf(l.name, data.tags);
+                const near = former ?? nearTag(l.name, data.tags);
                 const things = l.designs.reduce((n, d) => n + d.things, 0);
+                const asking = confirming === `loose:${l.name}`;
                 return (
                   <tr key={l.name}>
                     <td>
@@ -281,21 +293,57 @@ export function OrgTagsView({
                     </td>
                     <td className="org-tags__where">
                       {whereWords(l)}
-                      {near ? <span className="org-tags__near"> · same as {near.name}?</span> : null}
+                      {former ? (
+                        <span className="org-tags__near"> · renamed to {former.name}, not reached here yet</span>
+                      ) : near ? (
+                        <span className="org-tags__near"> · same as {near.name}?</span>
+                      ) : null}
                     </td>
                     <td className="org-tags__num" data-label={l.designs.length === 1 ? 'design' : 'designs'}>{l.designs.length}</td>
                     <td className="org-tags__num" data-label={things === 1 ? 'thing' : 'things'}>{things}</td>
                     <td>
-                      <span className="org-table__actions">
-                        {near ? (
-                          <button type="button" className="org-btn btn-small" disabled={busy} onClick={() => onMerge(l, near)}>
-                            Merge into {near.name}
+                      {asking ? (
+                        <span className="org-table__actions" role="group" aria-label={`Delete tag ${l.name} from every design?`}>
+                          <span className="org-tags__ask">
+                            Take “{l.name}” off {count(things, 'thing', 'things')} in {count(l.designs.length, 'design', 'designs')}?
+                          </span>
+                          <button
+                            type="button"
+                            className="org-btn btn-small btn-danger"
+                            onClick={() => {
+                              setConfirming(null);
+                              onClear(l);
+                            }}
+                          >
+                            Delete everywhere
                           </button>
-                        ) : null}
-                        <button type="button" className="org-btn btn-small" disabled={busy} onClick={() => onJoin(l)}>
-                          Make it the organisation’s
-                        </button>
-                      </span>
+                          <button type="button" className="org-btn btn-small" onClick={() => setConfirming(null)}>
+                            Keep
+                          </button>
+                        </span>
+                      ) : (
+                        <span className="org-table__actions">
+                          {near ? (
+                            <button type="button" className="org-btn btn-small" disabled={busy} onClick={() => onMerge(l, near)}>
+                              Merge into {near.name}
+                            </button>
+                          ) : null}
+                          {former ? null : (
+                            <button type="button" className="org-btn btn-small" disabled={busy} onClick={() => onJoin(l)}>
+                              Make it the organisation’s
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="org-btn btn-small btn-danger"
+                            disabled={busy}
+                            onClick={() => setConfirming(`loose:${l.name}`)}
+                            aria-label={`Delete tag ${l.name} from every design`}
+                          >
+                            Delete
+                          </button>
+                        </span>
+                      )}
                     </td>
                   </tr>
                 );
@@ -386,6 +434,7 @@ export function OrgTagsPage({ organisationId }: { organisationId: string }) {
       onMerge={(loose, into) =>
         void act(async () => reachedWords(`Merged “${loose.name}” into “${into.name}”.`, await mergeIntoOrgTag(organisationId, loose.name, into.id)))
       }
+      onClear={(loose) => void act(async () => reachedWords(`Deleted “${loose.name}” from every design.`, await clearLooseTag(organisationId, loose.name)))}
     />
   );
 }

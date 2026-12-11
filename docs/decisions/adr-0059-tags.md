@@ -49,16 +49,19 @@ the cable groups (#54) and search.
    (`fathom_workspace::tags`) and written through the browser's path (ADR-0063) in the Steward's
    name, so each design's History shows who did it. A rename onto a tag the design already holds
    moves each object to it, which is the merge "what it gives up" deferred, for organisation
-   tags only. A design that refuses the change (a folder that needs a second person, a change
-   freeze) is named in the answer and keeps the old name; Steward › Tags then lists it as found
-   only in that design. Each design's tags and their counts are kept in the estate index
+   tags only. A design that refuses the change (the Steward lacks Draw there, or the design kept
+   moving under the write) is named in the answer and keeps the old name; Steward › Tags then
+   lists it as found only in that design, and running the rename or delete again finishes it.
+   A design indexed before the list existed counts as behind until its index is rebuilt, so a
+   rename or delete still reaches it. Each design's tags and their counts are kept in the estate index
    (`estate_tags`, sealed under the index key), and a device's tags give it the search term
    `tag:<key>` (ADR-0079), so `tag:pci` in Ctrl K finds across designs.
    *What it gives up:* the browser's fold (decision 5) also folds compatibility forms (NFKC); the
    server, which has no Unicode normalisation of its own, keys by case only. A tag spelled with
    full-width letters in one design is one tag there and a separate one to the organisation's
    list, which Steward › Tags offers to merge. Renaming a tag inside one design (decision 8) is
-   refused for an organisation tag, in Inventory › Tags and on a chip: the Steward renames it.
+   refused for an organisation tag, in Inventory › Tags, on a chip and by the server for any
+   change that renames one (`fathom_workspace::tags::tags_renamed`): the Steward renames it.
 5. **A name is a tag's identity.** A name is trimmed, runs of spaces inside it become one, and it is
    stored in Unicode's composed form (NFC). It is 1 to 64 characters long, counted in code points,
    and may not hold control characters, invisible formatting characters such as the zero-width

@@ -3,13 +3,15 @@
 // every design as one change each, in the Steward's name.
 
 import { body } from './fieldDefinitions';
-import { jsonBody } from './jsonBody';
+import { arrayOf, asRec, int, jsonBody, optStr, str } from './json';
 import { signedFetch } from './signedFetch';
 
 export interface OrgTag {
   id: string;
   name: string;
   meaning: string | null;
+  /** Its names before its renames, newest first: a design still holding one is offered to merge. */
+  was: string[];
 }
 
 /** A tag in the list, with where Steward › Tags counted it. */
@@ -40,50 +42,51 @@ export interface Reached {
 
 const base = (organisationId: string): string => `/organisations/${encodeURIComponent(organisationId)}/tags`;
 
-const parse = (bytes: Uint8Array): unknown => jsonBody(bytes, 'tag');
-
-type Rec = Record<string, unknown>;
-const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-const strOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+const WHAT = 'organisation tag';
+const parse = (bytes: Uint8Array): unknown => jsonBody(bytes, WHAT);
 
 function parseTag(raw: unknown): OrgTag {
-  const o = (raw ?? {}) as Rec;
-  if (typeof o.id !== 'string' || typeof o.name !== 'string') throw new Error('malformed organisation tag');
-  return { id: o.id, name: o.name, meaning: strOrNull(o.meaning) };
+  const o = asRec(raw, WHAT);
+  const was = Array.isArray(o.was) ? o.was : [];
+  return {
+    id: str(o, 'id', WHAT),
+    name: str(o, 'name', WHAT),
+    meaning: optStr(o, 'meaning', WHAT),
+    was: was.map((w) => {
+      if (typeof w !== 'string') throw new Error(`malformed ${WHAT} response: bad was`);
+      return w;
+    }),
+  };
 }
 
 function parseReached(raw: unknown): Reached | null {
-  if (raw == null || typeof raw !== 'object') return null;
-  const o = raw as Rec;
-  const refused = Array.isArray(o.refused) ? o.refused : [];
+  if (raw === null || raw === undefined) return null;
+  const o = asRec(raw, WHAT);
   return {
-    changed: num(o.changed),
-    refused: refused.map((r) => {
-      const x = (r ?? {}) as Rec;
-      return { design: String(x.design ?? ''), designName: strOrNull(x.designName), why: String(x.why ?? '') };
+    changed: int(o, 'changed', WHAT),
+    refused: arrayOf(o, 'refused', WHAT).map((r) => {
+      const x = asRec(r, WHAT);
+      return { design: str(x, 'design', WHAT), designName: optStr(x, 'designName', WHAT), why: str(x, 'why', WHAT) };
     }),
   };
 }
 
 export function parseEstate(raw: unknown): TagEstate {
-  const o = (raw ?? {}) as Rec;
-  const tags = Array.isArray(o.tags) ? o.tags : [];
-  const loose = Array.isArray(o.loose) ? o.loose : [];
+  const o = asRec(raw, WHAT);
   return {
-    tags: tags.map((t) => ({ ...parseTag(t), designs: num((t as Rec).designs), things: num((t as Rec).things) })),
-    loose: loose.map((l) => {
-      const x = (l ?? {}) as Rec;
-      const designs = Array.isArray(x.designs) ? x.designs : [];
+    tags: arrayOf(o, 'tags', WHAT).map((t) => ({ ...parseTag(t), designs: int(asRec(t, WHAT), 'designs', WHAT), things: int(asRec(t, WHAT), 'things', WHAT) })),
+    loose: arrayOf(o, 'loose', WHAT).map((l) => {
+      const x = asRec(l, WHAT);
       return {
-        name: String(x.name ?? ''),
-        designs: designs.map((d) => {
-          const y = (d ?? {}) as Rec;
-          return { design: String(y.design ?? ''), designName: strOrNull(y.designName), things: num(y.things) };
+        name: str(x, 'name', WHAT),
+        designs: arrayOf(x, 'designs', WHAT).map((d) => {
+          const y = asRec(d, WHAT);
+          return { design: str(y, 'design', WHAT), designName: optStr(y, 'designName', WHAT), things: int(y, 'things', WHAT) };
         }),
       };
     }),
-    designs: num(o.designs),
-    behind: num(o.behind),
+    designs: int(o, 'designs', WHAT),
+    behind: int(o, 'behind', WHAT),
   };
 }
 
@@ -109,18 +112,24 @@ export async function editOrgTag(
   id: string,
   change: { name?: string; meaning?: string | null },
 ): Promise<{ tag: OrgTag; reached: Reached | null }> {
-  const o = parse(await signedFetch('POST', `${base(organisationId)}/${encodeURIComponent(id)}`, body(change))) as Rec;
+  const o = asRec(parse(await signedFetch('POST', `${base(organisationId)}/${encodeURIComponent(id)}`, body(change))), WHAT);
   return { tag: parseTag(o.tag), reached: parseReached(o.reached) };
 }
 
 export async function deleteOrgTag(organisationId: string, id: string): Promise<Reached | null> {
-  const o = parse(await signedFetch('DELETE', `${base(organisationId)}/${encodeURIComponent(id)}`)) as Rec;
+  const o = asRec(parse(await signedFetch('DELETE', `${base(organisationId)}/${encodeURIComponent(id)}`)), WHAT);
+  return parseReached(o.reached);
+}
+
+/** A tag found only in designs is taken off every design: it finishes a delete that did not reach them all. */
+export async function clearLooseTag(organisationId: string, name: string): Promise<Reached | null> {
+  const o = asRec(parse(await signedFetch('POST', `${base(organisationId)}/clear`, body({ name }))), WHAT);
   return parseReached(o.reached);
 }
 
 /** A tag found only in designs becomes the list's tag `into` in every design. */
 export async function mergeIntoOrgTag(organisationId: string, from: string, into: string): Promise<Reached | null> {
-  const o = parse(await signedFetch('POST', `${base(organisationId)}/merge`, body({ from, into }))) as Rec;
+  const o = asRec(parse(await signedFetch('POST', `${base(organisationId)}/merge`, body({ from, into }))), WHAT);
   return parseReached(o.reached);
 }
 
