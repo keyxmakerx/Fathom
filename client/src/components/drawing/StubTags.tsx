@@ -1,7 +1,8 @@
 import type { MouseEvent } from 'react';
-import { EdgeLabelRenderer, useStore } from '@xyflow/react';
+import { useStore } from '@xyflow/react';
 
 import { axisToward, STUB_RUN_PX, stubRun, type Pt, type StubEnd } from './stubs';
+import { EdgeLabels } from './EdgeLabels';
 
 /** The two stub runs of one cable (or bundle) and their tags. Each end fades
  * out along its run; the tag at its tip names the far end and pans to it. */
@@ -49,7 +50,7 @@ export function StubTags({
       {runs.map((r, i) => (
         <path key={i} d={r.d} fill="none" stroke={`url(#stub-fade-${id}-${i})`} strokeWidth={width} strokeLinecap="butt" className="drawing-stub__run" />
       ))}
-      <EdgeLabelRenderer>
+      <EdgeLabels>
         {runs.map((r, i) => (
           <button
             key={i}
@@ -66,7 +67,7 @@ export function StubTags({
             {stubs[i]!.text}
           </button>
         ))}
-      </EdgeLabelRenderer>
+      </EdgeLabels>
     </>
   );
 }

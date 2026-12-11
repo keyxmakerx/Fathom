@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
-import { EdgeLabelRenderer, useInternalNode, useReactFlow, type Edge, type EdgeProps, type InternalNode } from '@xyflow/react';
+import { useInternalNode, useReactFlow, type Edge, type EdgeProps, type InternalNode } from '@xyflow/react';
 
 import { CableCheckBadge } from '../checks/CheckBadge';
 import type { PlacedLabel, PortPoint } from './cableEnds';
@@ -19,6 +19,7 @@ import type { StubEnd } from './stubs';
 import { prefersReducedMotion } from './motion';
 import { ownPress } from './ownPress';
 import { needsHairlineOutline, SHEATH_VAR } from './sheath';
+import { EdgeLabels } from './EdgeLabels';
 import '../../styles/cable-motion.css';
 
 export interface CableEdgeData extends Record<string, unknown> {
@@ -356,7 +357,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
       )}
       {stubTags}
       {endLabels != null && stubTags == null && leads != null && (
-        <EdgeLabelRenderer>
+        <EdgeLabels>
           {([leads.a, leads.b] as const).map((lead, i) => (
             <div
               key={i}
@@ -366,7 +367,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
               {endLabels[i]!.text}
             </div>
           ))}
-        </EdgeLabelRenderer>
+        </EdgeLabels>
       )}
     </g>
   );
