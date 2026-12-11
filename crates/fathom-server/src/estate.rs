@@ -40,8 +40,8 @@ use fathom_canon::Json;
 use fathom_graph::snap::Snapshot;
 use fathom_ir::generated::ir_types::{
     AddressField, CardField, ChassisField, DeviceField, EdgeKind, ExternalPeerField, IssueField,
-    MaintenancePlanField, MountedInField, NodeKind, PhysicalPortField, PlanStepField,
-    PowerSupplyField, RackField, StockItemField, StoreField,
+    MaintenancePlanField, MountedInField, NodeKind, PassiveNodeField, PhysicalPortField,
+    PlanStepField, PowerSupplyField, RackField, StockItemField, StoreField,
 };
 
 use crate::crypto::{self, Key32, NONCE_LEN};
@@ -123,6 +123,23 @@ pub struct Row {
     pub ports: Vec<Port>,
     /// What the Work tab shows of a plan, an issue or a spare that is out (sign-off r74).
     pub work: Option<Work>,
+    /// A connection point's mark and far end (ADR-0095 decision 8); only on a `connection` row.
+    pub point: Option<Point>,
+}
+
+/// Where one network meets another at a port (ADR-0095 decision 8): a row of kind
+/// `connection`, whose `name` is the port's and `device` its device's or passive's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Point {
+    /// `PhysicalPort.connection_point`'s word, or empty for an unmarked link to another design.
+    pub meets: String,
+    pub circuit: String,
+    pub carrier: String,
+    /// The far end as this design names it: an outside peer's label, or the device and port at
+    /// the cable's other end. Never read from another design.
+    pub their: String,
+    /// The far design and port, when the cable is a link to another design (ADR-0079).
+    pub far: Option<(String, String)>,
 }
 
 /// A plan is still going on until it is recorded, or called off before any work (schema 0.37).
@@ -219,6 +236,18 @@ impl Row {
             o.insert("comments".into(), Json::Int(w.comments));
             m.insert("work".into(), Json::Obj(o));
         }
+        if let Some(p) = &self.point {
+            let mut o = BTreeMap::new();
+            o.insert("meets".into(), s(&p.meets));
+            o.insert("circuit".into(), s(&p.circuit));
+            o.insert("carrier".into(), s(&p.carrier));
+            o.insert("their".into(), s(&p.their));
+            if let Some((design, element)) = &p.far {
+                o.insert("farDesign".into(), s(design));
+                o.insert("farElement".into(), s(element));
+            }
+            m.insert("point".into(), Json::Obj(o));
+        }
         Json::Obj(m)
     }
 
@@ -232,6 +261,11 @@ impl Row {
         ]
         .into_iter()
         .chain(self.addresses.iter().map(String::as_str))
+        .chain(
+            self.point
+                .iter()
+                .flat_map(|p| [p.circuit.as_str(), p.carrier.as_str(), p.their.as_str()]),
+        )
     }
 }
 
@@ -328,9 +362,15 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
     // A port's link to another design: port -> cable -> the cable's other end, an
     // ExternalPeer that names a far design and element.
     let mut far_of_port: HashMap<String, (String, String)> = HashMap::new();
+    // Each port's cable's other end, a port or a peer (ADR-0095: a connection point's far side).
+    let mut other_end: HashMap<String, String> = HashMap::new();
     for ((kind, _cable), ends) in &out_edges {
         if *kind != EdgeKind::Terminates {
             continue;
+        }
+        if let [(a, _), (b, _)] = ends.as_slice() {
+            other_end.insert(a.clone(), b.clone());
+            other_end.insert(b.clone(), a.clone());
         }
         let peer = ends
             .iter()
@@ -424,6 +464,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             addresses,
             ports,
             work: None,
+            point: None,
         });
     }
 
@@ -459,6 +500,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                point: None,
             });
         }
         let mut ports = targets(EdgeKind::HasPort, id);
@@ -476,6 +518,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                point: None,
             });
         }
         ports.sort();
@@ -506,8 +549,76 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                point: None,
             });
         }
+    }
+
+    // Connection points (ADR-0095 decision 8): a port marked as one, or whose cable is a link to
+    // another design. One row each, on a device's chassis or a passive.
+    let mut port_owner: HashMap<String, (String, String)> = HashMap::new();
+    for id in &ids {
+        let (kind, _) = &fields[*id];
+        let (name, place) = match kind {
+            NodeKind::Chassis => (
+                chassis_owner.get(*id).cloned().unwrap_or_default(),
+                place_of_chassis(id),
+            ),
+            NodeKind::PassiveNode => (field(id, PassiveNodeField::Label.key()), String::new()),
+            _ => continue,
+        };
+        for port in targets(EdgeKind::HasPort, id) {
+            port_owner.insert(port, (name.clone(), place.clone()));
+        }
+    }
+    let port_word = |port: &str| -> String {
+        let (owner, _) = port_owner.get(port).cloned().unwrap_or_default();
+        let label = field(port, PhysicalPortField::Label.key());
+        [owner, label]
+            .into_iter()
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    for id in &ids {
+        let (kind, _) = &fields[*id];
+        if *kind != NodeKind::PhysicalPort {
+            continue;
+        }
+        let meets = field(id, PhysicalPortField::ConnectionPoint.key());
+        let far = far_of_port.get(*id).cloned();
+        if meets.is_empty() && far.is_none() {
+            continue;
+        }
+        let their = match other_end.get(*id) {
+            Some(end) => match fields.get(end) {
+                Some((NodeKind::ExternalPeer, _)) => field(end, ExternalPeerField::Label.key()),
+                Some((NodeKind::PhysicalPort, _)) => port_word(end),
+                _ => String::new(),
+            },
+            None => String::new(),
+        };
+        let (device, place) = port_owner.get(*id).cloned().unwrap_or_default();
+        rows.push(Row {
+            element: (*id).clone(),
+            kind: "connection",
+            open: (*id).clone(),
+            name: field(id, PhysicalPortField::Label.key()),
+            model: String::new(),
+            serial: String::new(),
+            device,
+            place,
+            addresses: Vec::new(),
+            ports: Vec::new(),
+            work: None,
+            point: Some(Point {
+                meets,
+                circuit: field(id, PhysicalPortField::Circuit.key()),
+                carrier: field(id, PhysicalPortField::Carrier.key()),
+                their,
+                far,
+            }),
+        });
     }
 
     for id in &ids {
@@ -552,6 +663,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             addresses: Vec::new(),
             ports: Vec::new(),
             work,
+            point: None,
         });
     }
 
@@ -608,6 +720,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         steps_differently: differently,
                         comments: targets(EdgeKind::HasNote, id).len() as i64,
                     }),
+                    point: None,
                 });
             }
             NodeKind::Issue => {
@@ -633,6 +746,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         comments: targets(EdgeKind::HasNote, id).len() as i64,
                         ..Work::default()
                     }),
+                    point: None,
                 });
             }
             _ => {}
@@ -1098,6 +1212,35 @@ pub async fn page(
     open_rows(tx, keys, organisation, &pairs).await
 }
 
+/// The most connection points one answer carries (ADR-0095 decision 11). The overview and its
+/// list read every one the caller may see; past this the answer says it stopped.
+pub const CONNECTIONS_MAX: i64 = 5_000;
+
+/// Every connection point in `designs`, opened, at most [`CONNECTIONS_MAX`] (ADR-0095 decision
+/// 11), in design and port order. `kind` is in the clear, so this reads only connection rows.
+pub async fn connections(
+    tx: &Transaction<'_>,
+    keys: &IndexKeys,
+    organisation: &str,
+    designs: &[String],
+) -> Result<Vec<Hit>, String> {
+    if designs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = tx
+        .query(
+            "SELECT design_id, element_id FROM estate_rows \
+             WHERE organisation_id = $1 AND design_id = ANY($2) AND kind = 'connection' \
+             ORDER BY design_id, element_id \
+             LIMIT $3",
+            &[&organisation, &designs, &CONNECTIONS_MAX],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let pairs: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    open_rows(tx, keys, organisation, &pairs).await
+}
+
 /// Every drawn address in the organisation's designs, as the index holds them (a device's
 /// management and interface addresses, without their prefix lengths): what the IP plan
 /// store's next free skips (ADR-0083 decision 4). Server-side only; nothing here is answered
@@ -1285,6 +1428,34 @@ mod tests {
             addresses: vec!["10.20.0.1".into()],
             ports: Vec::new(),
             work: None,
+            point: None,
+        }
+    }
+
+    /// A connection point is found by its circuit, its carrier and what the near design calls
+    /// the far end (ADR-0095 decision 11: searchable by circuit, customer or port).
+    #[test]
+    fn a_connection_point_is_found_by_circuit_carrier_and_far_name() {
+        let mut r = row();
+        r.kind = "connection";
+        r.name = "PON 1/4".into();
+        r.point = Some(Point {
+            meets: "customer_handoff".into(),
+            circuit: "CUST-0193".into(),
+            carrier: "FibreCo".into(),
+            their: "Acme Bakery".into(),
+            far: None,
+        });
+        let t = terms_of(&r);
+        for found in [
+            "cust-0193",
+            "cus",
+            "fibreco",
+            "acme",
+            "bakery",
+            "kind:connection",
+        ] {
+            assert!(t.contains(found), "{found} missing from {t:?}");
         }
     }
 
@@ -1495,8 +1666,21 @@ mod tests {
         let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
         assert_eq!(
             kinds,
-            vec!["device", "card", "power_supply", "optic"],
+            vec!["device", "card", "power_supply", "optic", "connection"],
             "{rows:#?}"
+        );
+        // The link to another site is a connection point even unmarked (ADR-0095 decision 8).
+        assert_eq!(rows[4].element, port.to_string());
+        assert_eq!(rows[4].device, "core-sw-01");
+        assert_eq!(
+            rows[4].point,
+            Some(Point {
+                meets: String::new(),
+                circuit: String::new(),
+                carrier: String::new(),
+                their: "DC East · core-sw-02".into(),
+                far: Some(("design-east".into(), "physical-port:far".into())),
+            })
         );
         assert_eq!(rows[0].model, "EX4300-48T");
         assert_eq!(rows[0].serial, "PE3714AF0123");
@@ -1511,5 +1695,97 @@ mod tests {
                 far: Some(("design-east".into(), "physical-port:far".into())),
             }]
         );
+    }
+
+    /// A marked port on a passive is a connection point with its kind, circuit and carrier, and
+    /// names the device and port at its cable's other end. An unmarked port with no far design
+    /// gives no connection row.
+    #[test]
+    fn a_marked_splice_port_is_a_connection_point_naming_its_far_port() {
+        use fathom_graph::{BatchId, Graph};
+        use fathom_id::Ulid;
+        use fathom_ir::generated::ir_types::PhysicalPortConnectionPoint;
+        use fathom_ir::scalar;
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(Ulid(1)), "splice fixture").unwrap();
+        let p = prov(1);
+        let tray = g
+            .insert_node(NodeKind::PassiveNode, Ulid(10), p.clone())
+            .unwrap();
+        g.set_field(
+            tray.into(),
+            PassiveNodeField::Label.key(),
+            scalar::Text("splice tray 3".into()),
+            p.clone(),
+        )
+        .unwrap();
+        let cabinet = g
+            .insert_node(NodeKind::PassiveNode, Ulid(11), p.clone())
+            .unwrap();
+        g.set_field(
+            cabinet.into(),
+            PassiveNodeField::Label.key(),
+            scalar::Text("Street cabinet 14".into()),
+            p.clone(),
+        )
+        .unwrap();
+        let fibre = g
+            .insert_node(NodeKind::PhysicalPort, Ulid(12), p.clone())
+            .unwrap();
+        g.set_field(
+            fibre.into(),
+            PhysicalPortField::Label.key(),
+            scalar::Text("fibre 7".into()),
+            p.clone(),
+        )
+        .unwrap();
+        g.set_field(
+            fibre.into(),
+            PhysicalPortField::ConnectionPoint.key(),
+            PhysicalPortConnectionPoint::Splice,
+            p.clone(),
+        )
+        .unwrap();
+        g.set_field(
+            fibre.into(),
+            PhysicalPortField::Circuit.key(),
+            scalar::Text("SPL-0007".into()),
+            p.clone(),
+        )
+        .unwrap();
+        g.insert_edge(EdgeKind::HasPort, Ulid(13), tray, fibre, p.clone())
+            .unwrap();
+        let far = g
+            .insert_node(NodeKind::PhysicalPort, Ulid(14), p.clone())
+            .unwrap();
+        g.set_field(
+            far.into(),
+            PhysicalPortField::Label.key(),
+            scalar::Text("in 2".into()),
+            p.clone(),
+        )
+        .unwrap();
+        g.insert_edge(EdgeKind::HasPort, Ulid(15), cabinet, far, p.clone())
+            .unwrap();
+        let cable = g.insert_node(NodeKind::Cable, Ulid(16), p.clone()).unwrap();
+        g.insert_edge(EdgeKind::Terminates, Ulid(17), cable, fibre, p.clone())
+            .unwrap();
+        g.insert_edge(EdgeKind::Terminates, Ulid(18), cable, far, p.clone())
+            .unwrap();
+        g.end_batch().unwrap();
+
+        let rows = rows_of_snapshot(&g.to_snapshot().unwrap());
+        let points: Vec<&Row> = rows.iter().filter(|r| r.kind == "connection").collect();
+        assert_eq!(points.len(), 1, "only the marked port: {rows:#?}");
+        let r = points[0];
+        assert_eq!(
+            (r.name.as_str(), r.device.as_str()),
+            ("fibre 7", "splice tray 3")
+        );
+        let point = r.point.as_ref().unwrap();
+        assert_eq!(point.meets, "splice");
+        assert_eq!(point.circuit, "SPL-0007");
+        assert_eq!(point.their, "Street cabinet 14 · in 2");
+        assert_eq!(point.far, None);
     }
 }

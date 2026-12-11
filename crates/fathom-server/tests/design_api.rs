@@ -509,7 +509,7 @@ fn a_plain_face_payload(seed: u128) -> Vec<u8> {
 /// of writing, whose minor component this is. Kept as its own named constant
 /// rather than a bare `14` at each call site so a future schema bump has one
 /// place to change.
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 42;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 43;
 
 fn save_body(schema_version: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = schema_version.to_le_bytes().to_vec();
@@ -10262,6 +10262,7 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         addresses: Vec::new(),
         ports: Vec::new(),
         work: None,
+        point: None,
     };
     let version_two = vec![
         row("e1", "device", "core-sw-01", "PE3714AF0001"),
@@ -10351,4 +10352,329 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         "version 2's rows replaced"
     );
     tx.rollback().await.expect("rollback");
+}
+
+// ---------------------------------------------------------------------------
+// The estate overview and connection points (ADR-0095)
+// ---------------------------------------------------------------------------
+
+/// A design whose one port is a customer handoff on a link to `far_port` in `far_design`, named
+/// "Acme Bakery" by this design.
+fn a_payload_with_a_handoff(seed: u128, far_design: &str, far_port: &str) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::{
+        DeviceField, ExternalPeerField, PhysicalPortConnectionPoint, PhysicalPortField,
+    };
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 10)), "handoff fixture")
+        .expect("open batch");
+    let device = g
+        .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov.clone())
+        .expect("device");
+    g.set_field(
+        device.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier("olt-2".into()),
+        prov.clone(),
+    )
+    .expect("hostname");
+    let chassis = g
+        .insert_node(NodeKind::Chassis, Ulid(seed * 10 + 4), prov.clone())
+        .expect("chassis");
+    g.insert_edge(
+        EdgeKind::HasChassis,
+        Ulid(seed * 10 + 5),
+        device,
+        chassis,
+        prov.clone(),
+    )
+    .expect("has chassis");
+    let port = g
+        .insert_node(NodeKind::PhysicalPort, Ulid(seed * 10 + 6), prov.clone())
+        .expect("port");
+    for (key, value) in [
+        (PhysicalPortField::Label.key(), "PON 1/4"),
+        (PhysicalPortField::Circuit.key(), "CUST-0193"),
+    ] {
+        g.set_field(port.into(), key, scalar::Text(value.into()), prov.clone())
+            .expect("port text");
+    }
+    g.set_field(
+        port.into(),
+        PhysicalPortField::ConnectionPoint.key(),
+        PhysicalPortConnectionPoint::CustomerHandoff,
+        prov.clone(),
+    )
+    .expect("mark");
+    g.insert_edge(
+        EdgeKind::HasPort,
+        Ulid(seed * 10 + 7),
+        chassis,
+        port,
+        prov.clone(),
+    )
+    .expect("has port");
+    let peer = g
+        .insert_node(NodeKind::ExternalPeer, Ulid(seed * 10 + 8), prov.clone())
+        .expect("peer");
+    g.set_field(
+        peer.into(),
+        ExternalPeerField::Label.key(),
+        scalar::Text("Acme Bakery".into()),
+        prov.clone(),
+    )
+    .expect("label");
+    for (key, value) in [
+        (ExternalPeerField::FarDesign.key(), far_design),
+        (ExternalPeerField::FarElement.key(), far_port),
+    ] {
+        g.set_field(
+            peer.into(),
+            key,
+            scalar::Identifier(value.into()),
+            prov.clone(),
+        )
+        .expect("far");
+    }
+    let cable = g
+        .insert_node(NodeKind::Cable, Ulid(seed * 10 + 9), prov.clone())
+        .expect("cable");
+    g.insert_edge(
+        EdgeKind::Terminates,
+        Ulid(seed * 100 + 1),
+        cable,
+        port,
+        prov.clone(),
+    )
+    .expect("end a");
+    g.insert_edge(
+        EdgeKind::Terminates,
+        Ulid(seed * 100 + 2),
+        cable,
+        peer,
+        prov,
+    )
+    .expect("end b");
+    g.end_batch().expect("close batch");
+    fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
+}
+
+/// **The connection points list never shows more than a person may read** (ADR-0095 decision
+/// 11). A reader of the near design sees the point and the name the near design gives the far
+/// end, and nothing from the far design; a reader of both sees the far device and port; a member
+/// with no grant sees nothing. The circuit is sealed, not stored in the clear.
+#[tokio::test]
+async fn the_connection_points_list_shows_only_what_each_person_may_read() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (near_scope, near) = a_scope_and_design(&pool, &estate).await;
+    let (_far_scope, far) = a_scope_and_design(&pool, &estate).await;
+    let reader = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "near-reader",
+        near_scope,
+        Capability::Read,
+    )
+    .await;
+    let outsider = a_member_with(&pool, &ring, &estate, "outsider", None).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    let far_host = unique("cust-ont");
+    let (far_payload, far_port) = a_payload_with_a_named_device(71, &far_host, "ONT0193");
+    let near_payload = a_payload_with_a_handoff(72, &far.to_string(), &far_port);
+    for (design, payload) in [(far, &far_payload), (near, &near_payload)] {
+        let path = format!(
+            "/organisations/{}/designs/{}/versions?base=0",
+            estate.organisation, design
+        );
+        let (status, body) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &path,
+            &save_body(CURRENT_SCHEMA_WIRE_VERSION, payload),
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    }
+
+    let list = format!("/organisations/{}/estate/connections", estate.organisation);
+    let empty = canon(Vec::new());
+    let mut text = String::new();
+    for _ in 0..40 {
+        let (status, body) = call(addr, &estate.steward, "POST", &list, &empty).await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        text = String::from_utf8_lossy(&body).into_owned();
+        if text.contains("CUST-0193") && text.contains(&far_host) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(
+        text.contains("CUST-0193"),
+        "the steward sees the point: {text}"
+    );
+    assert!(text.contains("\"meets\":\"customer_handoff\""), "{text}");
+    assert!(
+        text.contains(&format!("\"farDevice\":\"{far_host}\"")),
+        "{text}"
+    );
+    assert!(text.contains("\"farPort\":\"xe-0/0/1\""), "{text}");
+
+    let (status, body) = call(addr, &reader, "POST", &list, &empty).await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("CUST-0193") && text.contains("Acme Bakery"),
+        "{text}"
+    );
+    assert!(
+        !text.contains(&far_host) && !text.contains("farDevice") && !text.contains("farDesignName"),
+        "nothing from the design the reader cannot open: {text}"
+    );
+
+    let (status, body) = call(addr, &outsider, "POST", &list, &empty).await;
+    assert_eq!(status, "200");
+    assert!(
+        !String::from_utf8_lossy(&body).contains("CUST-0193"),
+        "a member with no grant sees no point"
+    );
+
+    let su = support::superuser_client_on_test_database().await;
+    let leaked: i64 = su
+        .query_one(
+            "SELECT count(*) FROM estate_rows WHERE position($1::bytea IN sealed) > 0",
+            &[&b"CUST-0193".as_slice()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(leaked, 0, "the circuit is not stored in the clear");
+}
+
+/// **A Steward places a folder and names the hub serving a customer; nobody else may**
+/// (ADR-0095 decisions 7 and 10). The spot comes back on the folder list; a customer's hub must
+/// be a hub; a folder that stops being a customer stops naming one.
+#[tokio::test]
+async fn a_steward_places_a_folder_and_names_the_hub_serving_a_customer() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_network, building_a, building_b, _rack) = a_scope_tree(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let scopes = format!("/organisations/{}/scopes", estate.organisation);
+    let overview = |scope: ScopeId| format!("{scopes}/{scope}/overview");
+    let place = |scope: ScopeId| format!("{scopes}/{scope}/place");
+    let at = |x: i64, y: i64| {
+        canon(vec![(
+            "at",
+            fathom_canon::Json::Arr(vec![fathom_canon::Json::Int(x), fathom_canon::Json::Int(y)]),
+        )])
+    };
+
+    let (status, reply) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &overview(building_a),
+        &at(120, 40),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&reply));
+    assert!(String::from_utf8_lossy(&reply).contains("\"map_at\":[120,40]"));
+    let (status, reply) = call(addr, &estate.steward, "GET", &scopes, b"").await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&reply).contains("\"map_at\":[120,40]"));
+
+    let (status, _) = call(addr, &drawer, "POST", &overview(building_a), &at(0, 0)).await;
+    assert_eq!(status, "403", "a drawer may not move a folder");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &overview(building_a),
+        &at(100_001, 0),
+    )
+    .await;
+    assert_eq!(status, "400");
+
+    let served = |hub: ScopeId| canon(vec![("servedBy", jstr(&hub.to_string()))]);
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &overview(building_a),
+        &served(building_b),
+    )
+    .await;
+    assert_eq!(status, "400", "only a customer names a hub");
+
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &place(building_a),
+        &place_body("", "customer"),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &overview(building_a),
+        &served(building_b),
+    )
+    .await;
+    assert_eq!(status, "400", "the hub must be a hub");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &place(building_b),
+        &place_body("", "hub"),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, reply) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &overview(building_a),
+        &served(building_b),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&reply));
+    assert!(String::from_utf8_lossy(&reply).contains(&format!("\"served_by\":\"{building_b}\"")));
+
+    let (status, reply) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &place(building_a),
+        &place_body("", "branch"),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&reply);
+    assert!(
+        text.contains("\"served_by\":null"),
+        "a branch names no hub: {text}"
+    );
+    assert!(
+        text.contains("\"map_at\":[120,40]"),
+        "the spot stays: {text}"
+    );
 }
