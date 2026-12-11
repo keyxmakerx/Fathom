@@ -853,6 +853,28 @@ function readDockerReply(rows: FaceRow[]): DockerRead {
   return out;
 }
 
+/** One refusal of `OP_GUARD_CHECK`: which guard, on what, and what to tell the person. */
+export interface GuardRefusal {
+  /** Stable, kebab-case, named for the rule (`ssid-too-long`). */
+  code: string;
+  /** The node or edge id the change writes. */
+  element: string;
+  /** The field the value was set on; empty when the guard is on an edge as a whole. */
+  field: string;
+  /** Plain English. */
+  words: string;
+}
+
+function readGuardReply(rows: FaceRow[]): GuardRefusal[] {
+  return rows.map((row) => {
+    if (row.role !== FACES.FACE_GUARD) {
+      throw new Error(`OP_GUARD_CHECK reply: unexpected role ${row.role} (${row.roleName ?? 'unknown'})`);
+    }
+    const [code, element, field, words] = row.strings;
+    return { code, element, field, words };
+  });
+}
+
 function readChecksReply(rows: FaceRow[]): ChecksResult {
   const head = rows[0];
   if (!head || head.role !== FACES.FACE_CHECK_HEAD) {
@@ -1144,6 +1166,13 @@ export class Engine {
    * design and writes nothing. Throws an `EngineError` for text that is neither shape. */
   dockerRead(text: string): DockerRead {
     return readDockerReply(this.callFaces(OPCODES.OP_DOCKER_READ, new TextEncoder().encode(text)));
+  }
+
+  /** `OP_GUARD_CHECK`: every refusal the Rust guards make of a proposed change (a `fathom-change 1`
+   * document, `writeChange`'s bytes), none when no guard objects. Writes nothing. Throws an `EngineError`
+   * for bytes that are not a change. */
+  guardCheck(change: Uint8Array): GuardRefusal[] {
+    return readGuardReply(this.callFaces(OPCODES.OP_GUARD_CHECK, change));
   }
 
   /** `OP_CHECK_GESTURE`, a field edit: `key` is a field key id from the registry. */

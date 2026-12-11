@@ -30,7 +30,8 @@
     "OP_TRACE": 36,
     "OP_VAULT_KDF": 37,
     "OP_WORK_CLASHES": 38,
-    "OP_DOCKER_READ": 39
+    "OP_DOCKER_READ": 39,
+    "OP_GUARD_CHECK": 40
   },
   "faces": {
     "FACE_HEADER": 0,
@@ -79,7 +80,8 @@
     "FACE_DOCKER_HEAD": 44,
     "FACE_DOCKER_NETWORK": 45,
     "FACE_DOCKER_CONTAINER": 46,
-    "FACE_DOCKER_NOTE": 47
+    "FACE_DOCKER_NOTE": 47,
+    "FACE_GUARD": 48
   },
   "faceColumns": {
     "FACE_HEADER": ["kind_label", "column_1", "column_2", "column_3", "column_4", "column_5", "column_6", "opinions"],
@@ -128,7 +130,8 @@
     "FACE_DOCKER_HEAD": ["source", "environment", "labels", "command", "other", "credential_names", "exposed_only", ""],
     "FACE_DOCKER_NETWORK": ["name", "driver", "assumed", "subnets", "gateways", "", "", ""],
     "FACE_DOCKER_CONTAINER": ["name", "networks", "ports", "", "", "", "", ""],
-    "FACE_DOCKER_NOTE": ["kind", "what", "why", "", "", "", "", ""]
+    "FACE_DOCKER_NOTE": ["kind", "what", "why", "", "", "", "", ""],
+    "FACE_GUARD": ["code", "element", "field", "words", "", "", "", ""]
   },
   "errors": {
     "ERR_UNKNOWN_OP": 1,

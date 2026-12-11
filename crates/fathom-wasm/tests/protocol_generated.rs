@@ -170,6 +170,10 @@ fn opcodes() -> Vec<Entry> {
             name: "OP_DOCKER_READ",
             code: m::OP_DOCKER_READ,
         },
+        Entry {
+            name: "OP_GUARD_CHECK",
+            code: m::OP_GUARD_CHECK,
+        },
     ]
 }
 
@@ -713,6 +717,11 @@ fn faces() -> Vec<FaceEntry> {
             name: "FACE_DOCKER_NOTE",
             code: p::FACE_DOCKER_NOTE as u32,
             columns: &["kind", "what", "why", "", "", "", "", ""],
+        },
+        FaceEntry {
+            name: "FACE_GUARD",
+            code: p::FACE_GUARD as u32,
+            columns: &["code", "element", "field", "words", "", "", "", ""],
         },
     ]
 }

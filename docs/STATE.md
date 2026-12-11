@@ -966,6 +966,13 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   open a card: which server, one tick per container with networks and ports, then Add in one undo step. The Rust
   reader `fathom-ingest/src/docker.rs` (`OP_DOCKER_READ`) keeps names, ports and networks and destroys the rest
   unread, counted; a second paste only adds. A host's panel lists its containers read-only. `scripts/drive-docker-paste.mjs`.
+- **Guards** (code-structure review M9). A guard refuses one write; one table in `fathom-workspace/src/guards.rs`
+  (a row and a function each), run by the server where a change is applied (`heads.rs`, via `change_guards.rs`) and
+  on an AI idea's change when it is built, and by the browser through `OP_GUARD_CHECK` (40, face 48) and
+  `document/guards.ts`. First three: a Wi-Fi ssid is 1 to 32 octets and not blank, a DNS server may not forward
+  to itself, a hostname needs its domain. Only what a change writes is judged, so a design saved before a guard
+  existed still opens and saves. A whole-design save (`versions?base=`) is not guarded. No editor UI yet;
+  `docker.ts`'s and `networks.ts`'s rules are the next to move.
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps

@@ -4638,7 +4638,7 @@ async fn naming_a_design_in_another_organisation_or_one_that_does_not_exist_is_r
 mod live {
     use super::*;
     use fathom_graph::{EdgeId, NodeId, Op};
-    use fathom_ir::generated::ir_types::EdgeKind;
+    use fathom_ir::generated::ir_types::{EdgeKind, HostnameField, WifiNetworkField};
     use std::time::Duration;
     use tokio::io::AsyncReadExt;
 
@@ -6034,6 +6034,172 @@ mod live {
             call(w.addr, &drawer, "POST", &w.path("versions?base=1"), &save).await;
         assert_eq!(status, "422", "{}", String::from_utf8_lossy(&answer));
         assert_eq!(w.latest().await, 1);
+    }
+
+    /// A change that adds a WifiNetwork named `ssid` (plus whatever `more` adds), as a browser
+    /// sends it: batch `n`, ids and provenance drawn from `n`.
+    fn wifi_change(w: &World, n: u128, ssid: &str, more: impl FnOnce(&mut Graph, u128)) -> Vec<u8> {
+        let by = w.estate.steward.account;
+        let mut local = w.base.clone();
+        local
+            .begin_batch(BatchId(u(7_000_000 + n)), "wifi")
+            .unwrap();
+        let net = local
+            .insert_node(NodeKind::WifiNetwork, u(700 + n), prov_of(100 * n, by))
+            .unwrap();
+        local
+            .set_field(
+                net.into(),
+                WifiNetworkField::Ssid.key(),
+                scalar::Text(ssid.into()),
+                prov_of(100 * n + 1, by),
+            )
+            .unwrap();
+        more(&mut local, n);
+        local.end_batch().unwrap();
+        body_with_values(&local)
+    }
+
+    #[tokio::test]
+    async fn the_change_route_refuses_an_ssid_over_32_octets_and_keeps_one_of_exactly_32() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let steward = &w.estate.steward;
+
+        // 33 octets of ASCII.
+        let (status, answer) = w
+            .post_change(steward, &wifi_change(&w, 1, &"a".repeat(33), |_, _| {}), 1)
+            .await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, "422", "{answer}");
+        assert!(
+            answer.contains("at most 32 octets") && answer.contains("this one is 33"),
+            "{answer}"
+        );
+        // 11 characters, 33 octets: short to the eye, still refused.
+        let (status, answer) = w
+            .post_change(steward, &wifi_change(&w, 2, &"€".repeat(11), |_, _| {}), 1)
+            .await;
+        assert_eq!(status, "422", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 1, "nothing was stored");
+
+        // 16 x "é" is 32 octets.
+        let (status, answer) = w
+            .post_change(steward, &wifi_change(&w, 3, &"é".repeat(16), |_, _| {}), 1)
+            .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 2);
+    }
+
+    #[tokio::test]
+    async fn the_change_route_lists_every_refusal_of_a_change() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let by = w.estate.steward.account;
+        let body = wifi_change(&w, 4, "  ", |local, n| {
+            let host = local
+                .insert_node(NodeKind::Hostname, u(800 + n), prov_of(100 * n + 2, by))
+                .unwrap();
+            local
+                .set_field(
+                    host.into(),
+                    HostnameField::Name.key(),
+                    scalar::Fqdn("localhost".into()),
+                    prov_of(100 * n + 3, by),
+                )
+                .unwrap();
+            let dns = local
+                .insert_node(NodeKind::DnsServer, u(810 + n), prov_of(100 * n + 4, by))
+                .unwrap();
+            local
+                .insert_edge(
+                    EdgeKind::Forwards,
+                    u(820 + n),
+                    dns,
+                    dns,
+                    prov_of(100 * n + 5, by),
+                )
+                .unwrap();
+        });
+        let (status, answer) = w.post_change(&w.estate.steward, &body, 1).await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, "422", "{answer}");
+        assert!(answer.contains("must not be blank"), "{answer}");
+        assert!(answer.contains("a single label"), "{answer}");
+        assert!(answer.contains("cannot forward to itself"), "{answer}");
+        assert_eq!(w.latest().await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_design_stored_with_a_40_octet_ssid_still_opens_and_takes_an_unrelated_change() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let by = w.estate.steward.account;
+        let long = "w".repeat(40);
+
+        // Saved whole, as a build without the guard stored it.
+        let mut old = w.base.clone();
+        old.begin_batch(BatchId(u(7_100_000)), "old wifi").unwrap();
+        let net = old
+            .insert_node(NodeKind::WifiNetwork, u(900), prov_of(9000, by))
+            .unwrap();
+        old.set_field(
+            net.into(),
+            WifiNetworkField::Ssid.key(),
+            scalar::Text(long.clone()),
+            prov_of(9001, by),
+        )
+        .unwrap();
+        old.end_batch().unwrap();
+        let save = save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &fathom_workspace::write_plain(&old).expect("writes"),
+        );
+        let (status, answer) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &w.path("versions?base=1"),
+            &save,
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+
+        // An unrelated change to that very node: its note.
+        let mut local = old.clone();
+        local.begin_batch(BatchId(u(7_100_001)), "note").unwrap();
+        local
+            .set_field(
+                net.into(),
+                WifiNetworkField::Note.key(),
+                scalar::Text("guest side".into()),
+                prov_of(9002, by),
+            )
+            .unwrap();
+        local.end_batch().unwrap();
+        let (status, answer) = w
+            .post_change(&w.estate.steward, &body_with_values(&local), 2)
+            .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 3);
+
+        // Setting the ssid again is a new write, and is held to the guard.
+        let mut again = local.clone();
+        again.begin_batch(BatchId(u(7_100_002)), "ssid").unwrap();
+        again
+            .set_field(
+                net.into(),
+                WifiNetworkField::Ssid.key(),
+                scalar::Text(long),
+                prov_of(9003, by),
+            )
+            .unwrap();
+        again.end_batch().unwrap();
+        let (status, answer) = w
+            .post_change(&w.estate.steward, &body_with_values(&again), 3)
+            .await;
+        assert_eq!(status, "422", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 3);
     }
 
     /// Timing only, not a claim: how the History panel's three reads scale with

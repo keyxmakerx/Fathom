@@ -58,6 +58,8 @@ export const OPCODES = {
   OP_WORK_CLASHES: 38,
   /** MOD-8: a Docker paste (docker ps lines or a compose file) read into containers, networks and ports. */
   OP_DOCKER_READ: 39,
+  /** The guards run on a proposed change (`fathom_workspace::guard_change`): every refusal, none when no guard objects. */
+  OP_GUARD_CHECK: 40,
 } as const;
 
 /** `protocol.rs`'s face role bytes — one `KIND_FACE_ROW` (5) record kind,
@@ -123,6 +125,8 @@ export const FACES = {
   FACE_DOCKER_CONTAINER: 46,
   /** One thing left out or kept on an assumption: kind, what, why. */
   FACE_DOCKER_NOTE: 47,
+  /** `OP_GUARD_CHECK`, one per refusal: code, element id, field name (empty for an edge), words. */
+  FACE_GUARD: 48,
 } as const;
 
 /** `protocol.rs`'s `ERR_*` codes carried on a `KIND_ERROR` (0) reply. */

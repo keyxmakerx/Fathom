@@ -68,6 +68,7 @@ pub mod browser_label;
 pub mod cable_views;
 pub mod chain;
 pub mod chains;
+pub mod change_guards;
 pub mod client;
 pub mod client_address;
 pub mod config;
