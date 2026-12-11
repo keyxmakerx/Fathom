@@ -2461,9 +2461,23 @@ volumes:
         assert_eq!(r.containers.len(), 2);
         let all = format!("{r:?}");
         for secret in [
-            "hunter22", "k3yk3y", "pw9x", "tok7q", "r3d1s", "cfk9", "ent9k", "cfgpw1",
-            "POSTGRES_PASSWORD", "SECRET_KEY", "API_TOKEN", "REDIS_PASSWORD", "CF_API_KEY",
-            "DB_PW_SRC", "pw.txt", "db.env", ".env",
+            "hunter22",
+            "k3yk3y",
+            "pw9x",
+            "tok7q",
+            "r3d1s",
+            "cfk9",
+            "ent9k",
+            "cfgpw1",
+            "POSTGRES_PASSWORD",
+            "SECRET_KEY",
+            "API_TOKEN",
+            "REDIS_PASSWORD",
+            "CF_API_KEY",
+            "DB_PW_SRC",
+            "pw.txt",
+            "db.env",
+            ".env",
         ] {
             assert!(!all.contains(secret), "{secret} reached the output: {all}");
         }
@@ -2475,7 +2489,10 @@ volumes:
         // so the reader refuses it whole and the paste goes to the ordinary path and its gate.
         let inspect = br#"[{"Id":"4f2a","Name":"/db","Config":{"Env":["POSTGRES_PASSWORD=hunter22","PATH=/usr/bin"],"Labels":{"com.docker.compose.project":"lab"}},"NetworkSettings":{"Networks":{"lab_default":{"IPAddress":"172.18.0.2"}}}}]"#;
         assert!(!looks_like_docker(inspect));
-        assert!(matches!(read_docker(inspect), Err(DockerRefusal::NotDocker)));
+        assert!(matches!(
+            read_docker(inspect),
+            Err(DockerRefusal::NotDocker)
+        ));
     }
 
     #[test]
