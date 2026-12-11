@@ -4,7 +4,7 @@
 // - `GET /engines/dictionaries`, anyone signed in: the enabled engines'
 //   dictionaries, which `engine/engine.ts` hands to the redaction gate.
 // - Admin › Engines, operators only: the installed engines with whose key
-//   vouches for each, install (with the Downgrade tick), enable, disable,
+//   vouches for each, install (with the Downgrade and Different signer ticks), enable, disable,
 //   remove, export, and the list of trusted author keys.
 
 import { concatBytes, lp, utf8 } from "../crypto/bytes";
@@ -158,6 +158,8 @@ export interface EngineHistoryEntry {
 
 export interface EnginesOverview {
   engines: InstalledEngine[];
+  /** Platforms no enabled engine serves, whose shipped dictionary still reaches the gate. */
+  floor: string[];
   keys: AuthorKey[];
   history: EngineHistoryEntry[];
   maxBytes: number;
@@ -226,6 +228,9 @@ export function parseEnginesOverview(bytes: Uint8Array): EnginesOverview {
         verifies: h.verifies !== false,
       };
     }),
+    floor: Array.isArray(page.floor)
+      ? page.floor.filter((p): p is string => typeof p === "string")
+      : [],
     maxBytes: int(page, "max_bytes", what),
   };
 }
@@ -243,17 +248,25 @@ export interface InstallOutcome {
   note: string | null;
 }
 
-export function installBody(pack: Uint8Array, downgrade: boolean): Uint8Array {
-  return concatBytes(lp(pack), lp(utf8(downgrade ? "yes" : "no")));
+/** The operator's ticks on an install: an older version, and a different signer. */
+export interface InstallTicks {
+  downgrade: boolean;
+  newSigner: boolean;
+}
+
+/** `LP(pack) ‖ LP(downgrade yes|no) ‖ LP(new signer yes|no)`. */
+export function installBody(pack: Uint8Array, ticks: InstallTicks): Uint8Array {
+  const yes = (b: boolean) => lp(utf8(b ? "yes" : "no"));
+  return concatBytes(lp(pack), yes(ticks.downgrade), yes(ticks.newSigner));
 }
 
 export async function installEngine(
   pack: Uint8Array,
-  downgrade: boolean,
+  ticks: InstallTicks,
 ): Promise<InstallOutcome> {
   const what = "install";
   const r = jsonObject(
-    await signedFetch("POST", "/admin/engines", installBody(pack, downgrade)),
+    await signedFetch("POST", "/admin/engines", installBody(pack, ticks)),
     what,
   );
   return {

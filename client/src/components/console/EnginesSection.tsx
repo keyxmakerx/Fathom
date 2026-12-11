@@ -19,6 +19,7 @@ import {
   trustAuthorKey,
   untrustAuthorKey,
   type EnginesOverview,
+  type InstallTicks,
   type EngineState,
   type InstalledEngine,
 } from "../../api/engines";
@@ -68,7 +69,7 @@ export interface EnginesSectionViewProps {
   busy: boolean;
   error: string | null;
   notice: string | null;
-  onInstall: (pack: Uint8Array, downgrade: boolean) => void;
+  onInstall: (pack: Uint8Array, ticks: InstallTicks) => void;
   onSetState: (engine: InstalledEngine, state: EngineState) => void;
   onExport: (engine: InstalledEngine) => void;
   onTrust: (name: string, publicKey: string) => void;
@@ -90,6 +91,7 @@ export function EnginesSectionView({
     null,
   );
   const [downgrade, setDowngrade] = useState(false);
+  const [newSigner, setNewSigner] = useState(false);
   const [keyName, setKeyName] = useState("");
   const [keyHex, setKeyHex] = useState("");
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -272,6 +274,15 @@ export function EnginesSectionView({
           their shape and not by where they sit in the config.
         </p>
       )}
+      {overview.floor.length > 0 && (
+        <p className="console__note" data-testid="admin-engines-floor">
+          Still guarded: {overview.floor.join(", ")}.{" "}
+          {overview.floor.length === 1 ? "Its engine is" : "Their engines are"}{" "}
+          off or removed, so the redaction gate uses the dictionary Fathom ships
+          for {overview.floor.length === 1 ? "it" : "them"} and keeps every
+          secret it shipped with.
+        </p>
+      )}
       {removed.length > 0 && (
         <p className="console__note">
           Removed:{" "}
@@ -313,10 +324,21 @@ export function EnginesSectionView({
           />
           Downgrade: allow a version older than one this server has had
         </label>
+        <label className="engines__check">
+          <input
+            type="checkbox"
+            checked={newSigner}
+            onChange={(ev) => setNewSigner(ev.target.checked)}
+            data-testid="admin-engines-new-signer"
+          />
+          Different signer: allow a version signed by another key, or not
+          signed, to replace a signed one
+        </label>
         <p className="console__note">
-          Without the tick an older version is refused, because bringing back an
-          old version can bring back an old mistake. Either way, a version that
-          names fewer secrets than the one installed is refused.
+          Without these ticks an older version is refused, because bringing back
+          an old version can bring back an old mistake, and so is one from a
+          different signer, because it can mean a different author. Either way,
+          a version that names fewer secrets than any before it is refused.
         </p>
         {tooBig && (
           <p className="console__error">
@@ -329,7 +351,9 @@ export function EnginesSectionView({
             className="btn btn-main"
             data-testid="admin-engines-install-button"
             disabled={busy || pack == null || tooBig}
-            onClick={() => pack && onInstall(pack.bytes, downgrade)}
+            onClick={() =>
+              pack && onInstall(pack.bytes, { downgrade, newSigner })
+            }
           >
             Install {pack ? pack.name : ""}
           </button>
@@ -504,9 +528,9 @@ export function EnginesSection() {
       busy={busy}
       error={error}
       notice={notice}
-      onInstall={(pack, downgrade) =>
+      onInstall={(pack, ticks) =>
         run(async () => {
-          const out = await installEngine(pack, downgrade);
+          const out = await installEngine(pack, ticks);
           const base = `Installed ${out.engine} version ${out.version}${out.kind === "new" ? "" : ` (${out.kind})`}.`;
           return out.note ? `${base} It is off: ${out.note}.` : base;
         })

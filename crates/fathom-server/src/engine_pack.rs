@@ -362,7 +362,7 @@ fn word_ok(word: &str, max: usize) -> bool {
 
 /// A display line: 1 to `max` characters, no control characters, and nothing the redaction
 /// gate's bare check calls a credential (an author's name is shown on every admin's page).
-fn line_ok(line: &str, max: usize) -> bool {
+pub(crate) fn line_ok(line: &str, max: usize) -> bool {
     let trimmed = line.trim();
     !trimmed.is_empty()
         && trimmed == line
@@ -638,17 +638,36 @@ pub fn fingerprint_words(fpr: &[u8; 32]) -> String {
 
 /// What is installed under an engine id now, as far as the rule cares.
 #[derive(Clone, Debug)]
-pub struct Installed<'a> {
+pub struct Installed {
     /// `None` when the engine was removed: its versions are still remembered.
     pub version: Option<i32>,
     /// The highest version this server ever installed under this id, removed or not. The
     /// rollback attack is installing something older than what was previously known
-    /// (The Update Framework specification 1.0.37, §1.5.2, read 2026-12-11), so the rule reads
-    /// this, not only what is installed now.
+    /// (The Update Framework specification 1.0.37, "Goals to protect against specific attacks",
+    /// read 2026-12-11), so the rule reads this, not only what is installed now.
     pub highest_version: i32,
     pub sha256: Option<[u8; 32]>,
-    /// What the installed version names as secret, per platform.
-    pub secret_shapes: BTreeMap<&'a str, &'a BTreeSet<String>>,
+    /// Who signed the installed version; `None` when it is unsigned or removed.
+    pub signer: Option<[u8; 32]>,
+    /// Per platform, every shape any version installed under this id has named as secret,
+    /// removed or not: what a new version must still name.
+    pub secret_shapes: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// The operator's ticks on an install.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ticks {
+    /// Allow a version older than the highest this server has had.
+    pub downgrade: bool,
+    /// Allow a version signed by another key, or not signed, to replace a signed one.
+    pub new_signer: bool,
+}
+
+impl Ticks {
+    pub const NONE: Ticks = Ticks {
+        downgrade: false,
+        new_signer: false,
+    };
 }
 
 /// What an install is.
@@ -672,21 +691,23 @@ pub enum InstallKind {
 /// - **Same id, same version, other bytes: refused.** Two packs that say the same version and
 ///   mean different things is how a pin stops meaning anything; the author bumps the version.
 /// - **Older than the highest version ever installed: refused** unless `downgrade` is ticked.
+/// - **Another signer: refused** unless `new_signer` is ticked, when the installed version is
+///   signed and this one is signed by a different key or not at all: trust never drops silently.
 /// - **Fewer secrets: refused, tick or not.** For every platform, what the new version names as
 ///   secret must include what the installed version names and what the shipped (image) engine
 ///   names (`.context/conventions.md`: the ingest gate only ever grows; union, never replace).
 pub fn install_kind(
     new: &Checked,
-    installed: Option<&Installed<'_>>,
+    installed: Option<&Installed>,
     shipped: &BTreeMap<String, BTreeSet<String>>,
-    downgrade: bool,
+    ticks: Ticks,
 ) -> Result<InstallKind, PackRefused> {
     for dict in &new.dictionaries {
         let mut must: BTreeSet<&String> = BTreeSet::new();
         if let Some(s) = shipped.get(&dict.platform) {
             must.extend(s.iter());
         }
-        if let Some(s) = installed.and_then(|i| i.secret_shapes.get(dict.platform.as_str())) {
+        if let Some(s) = installed.and_then(|i| i.secret_shapes.get(&dict.platform)) {
             must.extend(s.iter());
         }
         let missing: Vec<&str> = must
@@ -707,6 +728,19 @@ pub fn install_kind(
     let Some(installed) = installed else {
         return Ok(InstallKind::New);
     };
+    let signer = new.signer.as_ref().map(|s| s.fingerprint);
+    if installed.signer.is_some() && signer != installed.signer && !ticks.new_signer {
+        return Err(PackRefused::Rule(format!(
+            "{} is installed signed by one key, and this version is {}. A different signer can \
+             mean a different author, so it is refused unless you tick Different signer",
+            new.manifest.id,
+            if signer.is_some() {
+                "signed by another"
+            } else {
+                "not signed"
+            }
+        )));
+    }
     if installed.version == Some(version) {
         return Err(PackRefused::Rule(if installed.sha256 == Some(new.sha256) {
             format!(
@@ -723,7 +757,7 @@ pub fn install_kind(
     }
     let from = installed.version.unwrap_or(installed.highest_version);
     if version < installed.highest_version {
-        return if downgrade {
+        return if ticks.downgrade {
             Ok(InstallKind::Downgrade { from })
         } else {
             Err(PackRefused::Rule(format!(
@@ -1152,26 +1186,38 @@ mod tests {
         let v2 = checked(&with_manifest(|m| m.replace("version: 1", "version: 2")));
         assert_eq!(v2.manifest.version, 2);
         let none = BTreeMap::new();
-        assert_eq!(install_kind(&v1, None, &none, false), Ok(InstallKind::New));
+        assert_eq!(
+            install_kind(&v1, None, &none, Ticks::NONE),
+            Ok(InstallKind::New)
+        );
 
         let (version, sha, shapes) = installed_from(&v2);
         let at_v2 = Installed {
             version: Some(version),
             highest_version: 2,
             sha256: Some(sha),
-            secret_shapes: shapes.iter().map(|(k, v)| (k.as_str(), v)).collect(),
+            signer: None,
+            secret_shapes: shapes.clone(),
         };
         // Older without the tick: refused. With it: a downgrade.
         assert!(matches!(
-            install_kind(&v1, Some(&at_v2), &none, false),
+            install_kind(&v1, Some(&at_v2), &none, Ticks::NONE),
             Err(PackRefused::Rule(_))
         ));
         assert_eq!(
-            install_kind(&v1, Some(&at_v2), &none, true),
+            install_kind(
+                &v1,
+                Some(&at_v2),
+                &none,
+                Ticks {
+                    downgrade: true,
+                    ..Ticks::NONE
+                }
+            ),
             Ok(InstallKind::Downgrade { from: 2 })
         );
         // The same version again.
-        assert!(install_kind(&v2, Some(&at_v2), &none, false)
+        assert!(install_kind(&v2, Some(&at_v2), &none, Ticks::NONE)
             .unwrap_err()
             .to_string()
             .contains("byte for byte"));
@@ -1181,9 +1227,9 @@ mod tests {
             sha256: None,
             ..at_v2.clone()
         };
-        assert!(install_kind(&v1, Some(&removed), &none, false).is_err());
+        assert!(install_kind(&v1, Some(&removed), &none, Ticks::NONE).is_err());
         assert_eq!(
-            install_kind(&v2, Some(&removed), &none, false),
+            install_kind(&v2, Some(&removed), &none, Ticks::NONE),
             Ok(InstallKind::Reinstall)
         );
         let (version, sha, shapes) = installed_from(&v1);
@@ -1191,10 +1237,69 @@ mod tests {
             version: Some(version),
             highest_version: 1,
             sha256: Some(sha),
-            secret_shapes: shapes.iter().map(|(k, v)| (k.as_str(), v)).collect(),
+            signer: None,
+            secret_shapes: shapes.clone(),
         };
         assert_eq!(
-            install_kind(&v2, Some(&at_v1), &none, false),
+            install_kind(&v2, Some(&at_v1), &none, Ticks::NONE),
+            Ok(InstallKind::Upgrade { from: 1 })
+        );
+    }
+
+    #[test]
+    fn a_different_signer_needs_its_tick() {
+        let body1 = juniper();
+        let mut signed1 = body1.clone();
+        signed1.extend_from_slice(&sign(&body1, &key()));
+        let v1 = checked(&signed1);
+        let fpr = v1.signer.as_ref().expect("signed").fingerprint;
+        let (version, sha, shapes) = installed_from(&v1);
+        let at_v1 = Installed {
+            version: Some(version),
+            highest_version: 1,
+            sha256: Some(sha),
+            signer: Some(fpr),
+            secret_shapes: shapes,
+        };
+        let none = BTreeMap::new();
+        let body2 = with_manifest(|m| m.replace("version: 1", "version: 2"));
+        // Unsigned now: trust would drop, so refused without the tick.
+        let unsigned = checked(&body2);
+        let err = install_kind(&unsigned, Some(&at_v1), &none, Ticks::NONE).unwrap_err();
+        assert!(err.to_string().contains("Different signer"), "{err}");
+        // The Downgrade tick is not this tick.
+        let downgrade_only = Ticks {
+            downgrade: true,
+            ..Ticks::NONE
+        };
+        assert!(install_kind(&unsigned, Some(&at_v1), &none, downgrade_only).is_err());
+        let ticked = Ticks {
+            new_signer: true,
+            ..Ticks::NONE
+        };
+        assert_eq!(
+            install_kind(&unsigned, Some(&at_v1), &none, ticked),
+            Ok(InstallKind::Upgrade { from: 1 })
+        );
+        // The same key again needs nothing.
+        let mut signed2 = body2.clone();
+        signed2.extend_from_slice(&sign(&body2, &key()));
+        assert_eq!(
+            install_kind(&checked(&signed2), Some(&at_v1), &none, Ticks::NONE),
+            Ok(InstallKind::Upgrade { from: 1 })
+        );
+        // An unsigned engine may become signed without a tick.
+        let unsigned_at_v1 = Installed {
+            signer: None,
+            ..at_v1.clone()
+        };
+        assert_eq!(
+            install_kind(
+                &checked(&signed2),
+                Some(&unsigned_at_v1),
+                &none,
+                Ticks::NONE
+            ),
             Ok(InstallKind::Upgrade { from: 1 })
         );
     }
@@ -1210,7 +1315,7 @@ mod tests {
         };
         // Against itself: nothing is missing.
         assert_eq!(
-            install_kind(&v1, None, &shapes(&v1), false),
+            install_kind(&v1, None, &shapes(&v1), Ticks::NONE),
             Ok(InstallKind::New)
         );
         // The shipped dictionary names one shape this pack does not: refused, whatever the tick
@@ -1221,7 +1326,16 @@ mod tests {
             .unwrap()
             .insert("system root-authentication plain-text-password-value $".to_owned());
         for tick in [false, true] {
-            let err = install_kind(&v1, None, &shipped, tick).unwrap_err();
+            let err = install_kind(
+                &v1,
+                None,
+                &shipped,
+                Ticks {
+                    downgrade: tick,
+                    new_signer: tick,
+                },
+            )
+            .unwrap_err();
             assert!(err.to_string().contains("fewer secrets"), "{err}");
             assert!(
                 err.to_string().contains("plain-text-password-value"),
@@ -1234,13 +1348,11 @@ mod tests {
             version: Some(1),
             highest_version: 1,
             sha256: Some([0; 32]),
-            secret_shapes: installed_shapes
-                .iter()
-                .map(|(k, v)| (k.as_str(), v))
-                .collect(),
+            signer: None,
+            secret_shapes: installed_shapes,
         };
         let v2 = checked(&with_manifest(|m| m.replace("version: 1", "version: 2")));
-        assert!(install_kind(&v2, Some(&installed), &BTreeMap::new(), false).is_err());
+        assert!(install_kind(&v2, Some(&installed), &BTreeMap::new(), Ticks::NONE).is_err());
     }
 
     #[test]

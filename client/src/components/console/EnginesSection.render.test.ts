@@ -48,6 +48,21 @@ describe("Admin › Engines", () => {
     expect(html).toContain("Unvouched, key 9999 3c4d 5e6f 7081 …");
   });
 
+  it("says which platforms still get the shipped dictionary when their engine is off", () => {
+    expect(render()).not.toContain('data-testid="admin-engines-floor"');
+    const html = render({ ...overviewJson, floor: ["junos-srx", "junos-ex"] });
+    const note = html.slice(html.indexOf('data-testid="admin-engines-floor"'));
+    expect(note.slice(0, note.indexOf("</p>"))).toContain(
+      "Still guarded: junos-srx, junos-ex.",
+    );
+  });
+
+  it("offers the Different signer tick beside Downgrade", () => {
+    const html = render();
+    expect(html).toContain('data-testid="admin-engines-downgrade"');
+    expect(html).toContain('data-testid="admin-engines-new-signer"');
+  });
+
   it("names a platform whose dictionary names no secrets, and warns about it", () => {
     const html = render();
     expect(html).toContain("names no secrets");
@@ -102,11 +117,18 @@ describe("Admin › Engines", () => {
 });
 
 describe("the engine routes’ bodies and answers", () => {
-  it("an install is LP(pack) ‖ LP(yes|no)", () => {
-    const body = installBody(new Uint8Array([1, 2, 3]), true);
+  it("an install is LP(pack) ‖ LP(downgrade) ‖ LP(new signer), each yes or no", () => {
+    const body = installBody(new Uint8Array([1, 2, 3]), {
+      downgrade: true,
+      newSigner: false,
+    });
     const first = readLp(body);
     expect([...first.value]).toEqual([1, 2, 3]);
-    expect(new TextDecoder().decode(readLp(first.rest).value)).toBe("yes");
+    const second = readLp(first.rest);
+    expect(new TextDecoder().decode(second.value)).toBe("yes");
+    const third = readLp(second.rest);
+    expect(new TextDecoder().decode(third.value)).toBe("no");
+    expect(third.rest.length).toBe(0);
   });
 
   it("reads what the server serves the browser gate", () => {

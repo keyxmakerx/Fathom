@@ -51,7 +51,7 @@ use crate::chain::EntryType;
 use crate::chains::{self, ChainStoreError};
 use crate::client_address::ClientAddress;
 use crate::crypto;
-use crate::engine_pack::{self, Checked, InstallKind, PackRefused, SchemaFacts, Trust};
+use crate::engine_pack::{self, Checked, InstallKind, PackRefused, SchemaFacts, Ticks, Trust};
 use crate::grants::{self, AuthorityError};
 use crate::keys::KeyRing;
 use crate::sessions::{SessionError, SessionStore};
@@ -214,6 +214,25 @@ impl EngineContext {
         ))
     }
 
+    /// The redaction floor: every dictionary the image ships that names a secret, for each
+    /// platform no enabled engine serves (`served`). Turning an engine off or removing it must
+    /// never take a secret out of the browser's gate that Fathom shipped with (ADR-0044 Rule 2),
+    /// so those pastes fall back to the shipped dictionary. Returns `(image engine id, dictionary)`.
+    pub fn floor(
+        &self,
+        served: &BTreeSet<String>,
+    ) -> Result<Vec<(String, engine_pack::PlatformDict)>, EngineError> {
+        let mut out = Vec::new();
+        for (id, bundle) in &self.image {
+            for d in &self.checked(bundle)?.dictionaries {
+                if !d.secret_shapes.is_empty() && !served.contains(&d.platform) {
+                    out.push((id.clone(), d.clone()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// [`engine_pack::check`], remembered by the bytes' digest.
     fn checked(&self, bundle: &[u8]) -> Result<Arc<Checked>, PackRefused> {
         use sha2::{Digest, Sha256};
@@ -277,6 +296,8 @@ struct EngineRow {
     bundle: Option<Vec<u8>>,
     sha256: Option<[u8; 32]>,
     signer: Option<[u8; 32]>,
+    /// Per platform, every shape any version under this id has named as secret.
+    secret_floor: SecretShapes,
     installed_by: String,
     changed_by: String,
     changed_unix: i64,
@@ -284,9 +305,50 @@ struct EngineRow {
     row_version: i32,
 }
 
+type SecretShapes = BTreeMap<String, BTreeSet<String>>;
+
 const ENGINE_COLUMNS: &str = "engine_id, state, version, highest_version, bundle, bundle_sha256, \
      signer_fpr, installed_by, changed_by, extract(epoch FROM changed_at)::bigint, changed_seq, \
-     row_version, row_seal";
+     row_version, secret_floor, row_seal";
+
+/// `secret_floor` as stored: one `platform<TAB>shape` per line, sorted.
+fn floor_text(floor: &SecretShapes) -> String {
+    floor
+        .iter()
+        .flat_map(|(p, shapes)| shapes.iter().map(move |s| format!("{p}\t{s}\n")))
+        .collect()
+}
+
+fn floor_parse(text: &str) -> Result<SecretShapes, EngineError> {
+    let mut out = SecretShapes::new();
+    for line in text.lines() {
+        let (p, shape) = line
+            .split_once('\t')
+            .ok_or(EngineError::Unverifiable("engines.secret_floor"))?;
+        out.entry(p.to_owned())
+            .or_default()
+            .insert(shape.to_owned());
+    }
+    Ok(out)
+}
+
+/// `a` with everything `b` names added.
+fn floor_union(mut a: SecretShapes, b: &SecretShapes) -> SecretShapes {
+    for (p, shapes) in b {
+        a.entry(p.clone())
+            .or_default()
+            .extend(shapes.iter().cloned());
+    }
+    a
+}
+
+/// What a checked pack names as secret, per platform.
+fn shapes_of(c: &Checked) -> SecretShapes {
+    c.dictionaries
+        .iter()
+        .map(|d| (d.platform.clone(), d.secret_shapes.clone()))
+        .collect()
+}
 
 fn opt_hex(b: Option<&[u8; 32]>) -> Json {
     b.map_or(Json::Null, |b| Json::Str(crypto::hex(b)))
@@ -309,13 +371,14 @@ impl EngineRow {
                 bundle: row.get(4),
                 sha256: fixed(row.get(5), "engines.bundle_sha256")?,
                 signer: fixed(row.get(6), "engines.signer_fpr")?,
+                secret_floor: floor_parse(row.get::<_, &str>(12))?,
                 installed_by: row.get(7),
                 changed_by: row.get(8),
                 changed_unix: row.get(9),
                 changed_seq: row.get(10),
                 row_version: row.get(11),
             },
-            row.get(12),
+            row.get(13),
         ))
     }
 
@@ -335,6 +398,10 @@ impl EngineRow {
         );
         m.insert("sha256".into(), opt_hex(self.sha256.as_ref()));
         m.insert("signer".into(), opt_hex(self.signer.as_ref()));
+        m.insert(
+            "secret_floor".into(),
+            Json::Str(floor_text(&self.secret_floor)),
+        );
         m.insert("installed_by".into(), Json::Str(self.installed_by.clone()));
         m.insert("changed_by".into(), Json::Str(self.changed_by.clone()));
         Json::Obj(m).to_canonical_bytes()
@@ -373,12 +440,13 @@ impl EngineRow {
         let seal = self.seal(tx, ring).await?.to_vec();
         let sha = self.sha256.map(|d| d.to_vec());
         let signer = self.signer.map(|d| d.to_vec());
+        let floor = floor_text(&self.secret_floor);
         let changed = if insert {
             tx.execute(
                 "INSERT INTO engines (engine_id, state, version, highest_version, bundle, \
                      bundle_sha256, signer_fpr, installed_by, changed_by, changed_seq, \
-                     row_version, row_seal) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+                     row_version, row_seal, secret_floor) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
                  ON CONFLICT (engine_id) DO NOTHING",
                 &[
                     &self.id,
@@ -393,6 +461,7 @@ impl EngineRow {
                     &self.changed_seq,
                     &self.row_version,
                     &seal,
+                    &floor,
                 ],
             )
             .await?
@@ -400,7 +469,8 @@ impl EngineRow {
             tx.execute(
                 "UPDATE engines SET state = $2, version = $3, highest_version = $4, bundle = $5, \
                      bundle_sha256 = $6, signer_fpr = $7, installed_by = $8, changed_by = $9, \
-                     changed_at = now(), changed_seq = $10, row_version = $11, row_seal = $12 \
+                     changed_at = now(), changed_seq = $10, row_version = $11, row_seal = $12, \
+                     secret_floor = $13 \
                  WHERE engine_id = $1 AND row_version = $11 - 1",
                 &[
                     &self.id,
@@ -415,6 +485,7 @@ impl EngineRow {
                     &self.changed_seq,
                     &self.row_version,
                     &seal,
+                    &floor,
                 ],
             )
             .await?
@@ -625,28 +696,25 @@ pub async fn install(
     ctx: &EngineContext,
     by: &str,
     bundle: &[u8],
-    downgrade: bool,
+    ticks: Ticks,
 ) -> Result<InstallOutcome, EngineError> {
     let checked = ctx.checked(bundle)?;
     let id = checked.manifest.id.clone();
     let current = read_row_for_update(tx, ring, &id).await?;
-    // The installed version's shapes, from its own (re-checked) pack.
-    let current_checked = match current.as_ref().and_then(|r| r.bundle.as_deref()) {
-        Some(b) => Some(ctx.checked(b)?),
-        None => None,
+    // What any version under this id has named as secret, and the installed version's own
+    // shapes from its (re-checked) pack, in case the row predates its floor.
+    let current_shapes = match current.as_ref().and_then(|r| r.bundle.as_deref()) {
+        Some(b) => shapes_of(&*ctx.checked(b)?),
+        None => SecretShapes::new(),
     };
-    let shapes: BTreeMap<&str, &BTreeSet<String>> = current_checked
-        .iter()
-        .flat_map(|c| c.dictionaries.iter())
-        .map(|d| (d.platform.as_str(), &d.secret_shapes))
-        .collect();
     let installed = current.as_ref().map(|r| engine_pack::Installed {
         version: r.version,
         highest_version: r.highest_version,
         sha256: r.sha256,
-        secret_shapes: shapes.clone(),
+        signer: r.signer,
+        secret_shapes: floor_union(r.secret_floor.clone(), &current_shapes),
     });
-    let kind = engine_pack::install_kind(&checked, installed.as_ref(), &ctx.shipped, downgrade)?;
+    let kind = engine_pack::install_kind(&checked, installed.as_ref(), &ctx.shipped, ticks)?;
 
     // An upgrade keeps the engine's state; anything new comes in enabled unless another enabled
     // engine already serves one of its platforms.
@@ -660,7 +728,47 @@ pub async fn install(
         (Some(EngineState::Disabled), _) | (_, Some(_)) => EngineState::Disabled,
         _ => EngineState::Enabled,
     };
+    record_install(
+        tx,
+        ring,
+        deployment,
+        by,
+        &checked,
+        bundle,
+        kind,
+        state,
+        current.as_ref(),
+    )
+    .await?;
+    Ok(InstallOutcome {
+        engine: id,
+        version: checked.manifest.version,
+        kind: kind_word(kind),
+        state,
+        note: if state == EngineState::Disabled && keep != Some(EngineState::Disabled) {
+            conflict
+        } else {
+            None
+        },
+    })
+}
 
+/// The chain entry and the row an install writes, in the caller's transaction: shared by an
+/// operator's install and the image keeping its own engines in step.
+#[allow(clippy::too_many_arguments)]
+async fn record_install(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    deployment: &str,
+    by: &str,
+    checked: &Checked,
+    bundle: &[u8],
+    kind: InstallKind,
+    state: EngineState,
+    current: Option<&EngineRow>,
+) -> Result<(), EngineError> {
+    let id = &checked.manifest.id;
+    let version = checked.manifest.version;
     let from = match kind {
         InstallKind::Upgrade { from } | InstallKind::Downgrade { from } => Json::Int(from.into()),
         _ => Json::Null,
@@ -675,7 +783,7 @@ pub async fn install(
             EntryType::EngineInstalled,
             &[
                 ("engine", Json::Str(id.clone())),
-                ("version", Json::Int(checked.manifest.version.into())),
+                ("version", Json::Int(version.into())),
                 ("kind", Json::Str(kind_word(kind).into())),
                 ("from", from),
                 ("sha256", Json::Str(crypto::hex(&checked.sha256))),
@@ -686,35 +794,25 @@ pub async fn install(
         ),
     )
     .await?;
-    let version = checked.manifest.version;
     let row = EngineRow {
         id: id.clone(),
         state,
         version: Some(version),
-        highest_version: current
-            .as_ref()
-            .map_or(version, |r| r.highest_version.max(version)),
+        highest_version: current.map_or(version, |r| r.highest_version.max(version)),
         bundle: Some(bundle.to_vec()),
         sha256: Some(checked.sha256),
         signer: fingerprint,
+        secret_floor: floor_union(
+            current.map(|r| r.secret_floor.clone()).unwrap_or_default(),
+            &shapes_of(checked),
+        ),
         installed_by: by.to_owned(),
         changed_by: by.to_owned(),
         changed_unix: crypto::now_unix(),
         changed_seq: appended.seq,
-        row_version: current.as_ref().map_or(1, |r| r.row_version + 1),
+        row_version: current.map_or(1, |r| r.row_version + 1),
     };
-    row.write(tx, ring, current.is_none()).await?;
-    Ok(InstallOutcome {
-        engine: id,
-        version,
-        kind: kind_word(kind),
-        state,
-        note: if state == EngineState::Disabled && keep != Some(EngineState::Disabled) {
-            conflict
-        } else {
-            None
-        },
-    })
+    row.write(tx, ring, current.is_none()).await
 }
 
 /// Enable, disable or remove an engine. `if_version` is the row version the page read.
@@ -820,11 +918,7 @@ pub async fn trust_key(
     typed: &str,
 ) -> Result<[u8; 32], EngineError> {
     let name = name.trim();
-    if name.is_empty()
-        || name.chars().count() > 80
-        || name.chars().any(char::is_control)
-        || fathom_ingest::redact::looks_like_credential_bare(name)
-    {
+    if !engine_pack::line_ok(name, 80) {
         return Err(refused("give the key a name of 1 to 80 characters"));
     }
     let public_key = engine_pack::parse_public_key(typed).ok_or_else(|| {
@@ -940,7 +1034,7 @@ pub async fn seed_from_image(
         let current = read_row_for_update(tx, ring, id).await?;
         match current {
             None => {
-                let out = install(tx, ring, deployment, ctx, BY_IMAGE, bundle, false).await?;
+                let out = install(tx, ring, deployment, ctx, BY_IMAGE, bundle, Ticks::NONE).await?;
                 did.push(format!(
                     "installed {id} version {} ({})",
                     out.version,
@@ -956,50 +1050,36 @@ pub async fn seed_from_image(
             {
                 let checked = ctx.checked(bundle)?;
                 let version = checked.manifest.version;
-                if row.version.is_some_and(|v| version < v) {
+                let Some(installed) = row.version else {
+                    continue;
+                };
+                // Never backwards, and never new contents under the same version number: the
+                // image is held to the rule an operator's install is.
+                if version < installed {
                     did.push(format!(
                         "kept {id}: the image carries version {version}, older than the installed one"
                     ));
                     continue;
                 }
-                let appended = chains::append_site(
+                if version == installed {
+                    did.push(format!(
+                        "kept {id} version {version}: the image changed its contents without a \
+                         new version number, so the installed copy stays"
+                    ));
+                    continue;
+                }
+                record_install(
                     tx,
                     ring,
                     deployment,
-                    EntryType::EngineInstalled,
-                    &grants::entry_metadata(
-                        EntryType::EngineInstalled,
-                        &[
-                            ("engine", Json::Str(id.clone())),
-                            ("version", Json::Int(version.into())),
-                            ("kind", Json::Str("upgrade".into())),
-                            (
-                                "from",
-                                row.version.map_or(Json::Null, |v| Json::Int(v.into())),
-                            ),
-                            ("sha256", Json::Str(crypto::hex(&checked.sha256))),
-                            (
-                                "fingerprint",
-                                opt_hex(checked.signer.as_ref().map(|s| &s.fingerprint)),
-                            ),
-                            ("state", Json::Str(row.state.as_str().into())),
-                            ("by", Json::Str(BY_IMAGE.into())),
-                        ],
-                    ),
+                    BY_IMAGE,
+                    &checked,
+                    bundle,
+                    InstallKind::Upgrade { from: installed },
+                    row.state,
+                    Some(&row),
                 )
                 .await?;
-                let next = EngineRow {
-                    version: Some(version),
-                    highest_version: row.highest_version.max(version),
-                    bundle: Some(bundle.clone()),
-                    sha256: Some(checked.sha256),
-                    signer: checked.signer.as_ref().map(|s| s.fingerprint),
-                    changed_by: BY_IMAGE.into(),
-                    changed_seq: appended.seq,
-                    row_version: row.row_version + 1,
-                    ..row
-                };
-                next.write(tx, ring, false).await?;
                 did.push(format!("updated {id} to the image's version {version}"));
             }
             Some(_) => {}
@@ -1072,6 +1152,30 @@ fn trust_json(m: &mut BTreeMap<String, Json>, trust: &Trust) {
 
 /// `GET /engines/dictionaries`' answer: every enabled engine that verifies, and its
 /// dictionaries, sorted by platform.
+/// One dictionary as the browser's gate takes it. `floor` marks a shipped dictionary served
+/// because no enabled engine covers its platform (see [`EngineContext::floor`]).
+fn dictionary_json(d: &engine_pack::PlatformDict, engine: &str, floor: bool) -> Json {
+    let mut m = BTreeMap::new();
+    m.insert("platform".into(), Json::Str(d.platform.clone()));
+    m.insert("engine".into(), Json::Str(engine.to_owned()));
+    m.insert("floor".into(), Json::Bool(floor));
+    m.insert(
+        "files".into(),
+        Json::Arr(
+            d.files
+                .iter()
+                .map(|(name, source)| {
+                    let mut f = BTreeMap::new();
+                    f.insert("name".into(), Json::Str(name.clone()));
+                    f.insert("source".into(), Json::Str(source.clone()));
+                    Json::Obj(f)
+                })
+                .collect(),
+        ),
+    );
+    Json::Obj(m)
+}
+
 pub async fn served(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -1112,25 +1216,12 @@ pub async fn served(
         trust_json(&mut e, &Trust::of(checked.signer.as_ref(), &trusted));
         engines.push(Json::Obj(e));
         for d in &checked.dictionaries {
-            let mut m = BTreeMap::new();
-            m.insert("platform".into(), Json::Str(d.platform.clone()));
-            m.insert("engine".into(), Json::Str(row.id.clone()));
-            m.insert(
-                "files".into(),
-                Json::Arr(
-                    d.files
-                        .iter()
-                        .map(|(name, source)| {
-                            let mut f = BTreeMap::new();
-                            f.insert("name".into(), Json::Str(name.clone()));
-                            f.insert("source".into(), Json::Str(source.clone()));
-                            Json::Obj(f)
-                        })
-                        .collect(),
-                ),
-            );
-            dictionaries.push((d.platform.clone(), Json::Obj(m)));
+            dictionaries.push((d.platform.clone(), dictionary_json(d, &row.id, false)));
         }
+    }
+    let served: BTreeSet<String> = dictionaries.iter().map(|(p, _)| p.clone()).collect();
+    for (engine, d) in ctx.floor(&served)? {
+        dictionaries.push((d.platform.clone(), dictionary_json(&d, &engine, true)));
     }
     dictionaries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = BTreeMap::new();
@@ -1152,6 +1243,7 @@ pub async fn overview(
     let keys = read_keys(tx, ring).await?;
     let trusted = trusted_map(&keys);
     let mut engines = Vec::new();
+    let mut served = BTreeSet::new();
     for (row, ok) in read_rows(tx, ring).await? {
         let mut e = BTreeMap::new();
         e.insert("engine".into(), Json::Str(row.id.clone()));
@@ -1181,6 +1273,9 @@ pub async fn overview(
         };
         e.insert("problem".into(), problem.map_or(Json::Null, Json::Str));
         if let Some(Ok(c)) = &checked {
+            if row.state == EngineState::Enabled {
+                served.extend(c.dictionaries.iter().map(|d| d.platform.clone()));
+            }
             e.insert("name".into(), Json::Str(c.manifest.name.clone()));
             e.insert("vendor".into(), Json::Str(c.manifest.vendor.clone()));
             e.insert(
@@ -1228,8 +1323,14 @@ pub async fn overview(
         })
         .collect();
     let history = chains::site_history(tx, ring, &HISTORY_TYPES, HISTORY_SCAN).await?;
+    let floor = ctx
+        .floor(&served)?
+        .into_iter()
+        .map(|(_, d)| Json::Str(d.platform))
+        .collect();
     let mut out = BTreeMap::new();
     out.insert("engines".into(), Json::Arr(engines));
+    out.insert("floor".into(), Json::Arr(floor));
     out.insert("keys".into(), Json::Arr(keys_json));
     out.insert("history".into(), Json::Arr(history));
     out.insert(
@@ -1280,15 +1381,7 @@ async fn dictionaries(
         .transaction()
         .await
         .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let verified: Result<(), Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(())
-    }
-    .await;
+    let verified: Result<(), Refusal> = signed.verify_with(&state.sessions, &tx).await.map(|_| ());
     let answer = match verified {
         Ok(()) => Some(served(&tx, &state.ring, &state.ctx).await),
         Err(_) => None,
@@ -1443,21 +1536,26 @@ fn field_text(field: &[u8], what: &'static str) -> Result<String, EngineError> {
 }
 
 async fn admin_install(State(state): State<EnginesAdminState>, signed: Signed) -> Response {
-    let fields = match crate::admin::read_fields(&signed.body, 2) {
+    let fields = match crate::admin::read_fields(&signed.body, 3) {
         Ok(f) => f,
         Err(r) => return r.into_response(),
     };
-    let downgrade = match field_text(&fields[1], "downgrade").as_deref() {
-        Ok("yes") => true,
-        Ok("no") => false,
-        _ => return Refusal::from(SessionError::Malformed("downgrade")).into_response(),
+    let tick = |i: usize, what: &'static str| match field_text(&fields[i], what).as_deref() {
+        Ok("yes") => Ok(true),
+        Ok("no") => Ok(false),
+        _ => Err(Refusal::from(SessionError::Malformed(what))),
+    };
+    let ticks = match (tick(1, "downgrade"), tick(2, "new_signer")) {
+        (Ok(downgrade), Ok(new_signer)) => Ticks {
+            downgrade,
+            new_signer,
+        },
+        (Err(r), _) | (_, Err(r)) => return r.into_response(),
     };
     let bundle = fields[0].clone();
     let ctx = Arc::clone(&state.ctx);
     let outcome = act(&state, &signed, move |tx, ring, deployment, acting| {
-        Box::pin(
-            async move { install(tx, ring, deployment, &ctx, acting, &bundle, downgrade).await },
-        )
+        Box::pin(async move { install(tx, ring, deployment, &ctx, acting, &bundle, ticks).await })
     })
     .await
     .map(|out| {
@@ -1648,6 +1746,7 @@ mod tests {
             bundle: Some(vec![1, 2, 3]),
             sha256: Some([9; 32]),
             signer: None,
+            secret_floor: SecretShapes::new(),
             installed_by: "image".into(),
             changed_by: "op_1".into(),
             changed_unix: 0,
@@ -1664,8 +1763,32 @@ mod tests {
         let mut other = row.clone();
         other.state = EngineState::Disabled;
         assert_ne!(other.state_bytes(), base);
+        let mut other = row.clone();
+        other
+            .secret_floor
+            .entry("junos-srx".into())
+            .or_default()
+            .insert("x $".into());
+        assert_ne!(other.state_bytes(), base);
         // The digest binds the bytes; a bundle that does not match it is caught on read.
         assert!(!row.bundle_matches());
+    }
+
+    #[test]
+    fn the_secret_floor_round_trips_and_only_grows() {
+        let mut a = SecretShapes::new();
+        a.entry("junos-srx".into())
+            .or_default()
+            .insert("system root-authentication encrypted-password $".into());
+        let mut b = SecretShapes::new();
+        b.entry("junos-ex".into())
+            .or_default()
+            .insert("snmp community $".into());
+        let both = floor_union(a.clone(), &b);
+        assert_eq!(floor_parse(&floor_text(&both)).unwrap(), both);
+        assert_eq!(floor_union(both.clone(), &a), both);
+        assert!(floor_parse("no tab here").is_err());
+        assert_eq!(floor_parse("").unwrap(), SecretShapes::new());
     }
 
     #[test]

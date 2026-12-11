@@ -867,8 +867,10 @@ Know who signed it (ADR-0044 §6 and Rule 3).
 Admin › Engines lists each engine with who signed it: a name from your trusted author list,
 "unvouched" with the signer's fingerprint, or unsigned. Compare an unvouched fingerprint with one
 the author gave you some other way before you list their key. An older version than this server has
-had needs the Downgrade tick; a dictionary naming fewer secrets than the installed or shipped one is
-refused whatever you tick. Removing an engine keeps its record, so the version fence still holds if
+had needs the Downgrade tick, and one from a different signer than the installed one needs the
+Different signer tick; a dictionary naming fewer secrets than any version before it, or than the
+shipped one, is refused whatever you tick. Turning an engine off never lowers the gate below what
+Fathom shipped: those platforms fall back to the shipped dictionary. Removing an engine keeps its record, so the version fence still holds if
 it comes back. Every act is in the site chain. How to build, sign and check a pack: `docs/ENGINES.md`.
 
 The image installs its own engines on first start and keeps the ones it installed in step with newer

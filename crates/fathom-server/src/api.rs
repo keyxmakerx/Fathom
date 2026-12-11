@@ -127,9 +127,18 @@ impl Signed {
         state: &ApiState,
         tx: &Transaction<'_>,
     ) -> Result<VerifiedSession, Refusal> {
-        let session = state.sessions.verify_pending(tx, &self.pending).await?;
-        state
-            .sessions
+        self.verify_with(&state.sessions, tx).await
+    }
+
+    /// [`Signed::verify`] for a router whose state is not [`ApiState`]: the same two checks,
+    /// against `sessions`, inside `tx`.
+    pub async fn verify_with(
+        &self,
+        sessions: &sessions::SessionStore,
+        tx: &Transaction<'_>,
+    ) -> Result<VerifiedSession, Refusal> {
+        let session = sessions.verify_pending(tx, &self.pending).await?;
+        sessions
             .check_session_address(tx, session.id(), &self.address)
             .await?;
         Ok(session)

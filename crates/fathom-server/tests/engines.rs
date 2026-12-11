@@ -24,7 +24,7 @@ use fathom_canon::Json;
 use fathom_server::authority::SoftwareKey;
 use fathom_server::chains;
 use fathom_server::crypto::{self, Key32};
-use fathom_server::engine_pack::{self, SchemaFacts};
+use fathom_server::engine_pack::{self, SchemaFacts, Ticks};
 use fathom_server::engines::{self, EngineContext, EngineError, EngineState};
 use fathom_server::keys::KeyRing;
 
@@ -101,6 +101,24 @@ async fn served(pool: &Pool, ring: &KeyRing, ctx: &EngineContext) -> BTreeMap<St
         .collect()
 }
 
+/// The platforms `GET /engines/dictionaries` serves from the shipped floor.
+async fn floor_platforms(pool: &Pool, ring: &KeyRing, ctx: &EngineContext) -> Vec<String> {
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let page = engines::served(&tx, ring, ctx).await.expect("served");
+    tx.commit().await.unwrap();
+    let Json::Arr(list) = field(&page, "dictionaries") else {
+        panic!("no dictionaries")
+    };
+    list.iter()
+        .filter(|d| field(d, "floor") == &Json::Bool(true))
+        .map(|d| match field(d, "platform") {
+            Json::Str(p) => p.clone(),
+            _ => panic!(),
+        })
+        .collect()
+}
+
 fn field<'a>(e: &'a Json, key: &str) -> &'a Json {
     let Json::Obj(m) = e else { panic!() };
     m.get(key).unwrap_or_else(|| panic!("no {key}"))
@@ -159,7 +177,13 @@ async fn an_engine_from_install_to_removal() {
     let author = SoftwareKey::from_bytes(&[42u8; 32]).unwrap();
     let v2 = juniper(2, Some(&author));
     let out = custody!(pool, |tx| engines::install(
-        &tx, &ring, &dep, &ctx, "op_test", &v2, false
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &v2,
+        Ticks::NONE
     )
     .await
     .expect("an upgrade"));
@@ -200,23 +224,52 @@ async fn an_engine_from_install_to_removal() {
     // 3. Version 1 again: refused, then installed with the tick, and sealed as a downgrade.
     let v1 = juniper(1, None);
     let refused = custody!(pool, |tx| engines::install(
-        &tx, &ring, &dep, &ctx, "op_test", &v1, false
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &v1,
+        Ticks::NONE
     )
     .await);
     assert!(
         matches!(refused, Err(EngineError::Refused(_))),
         "{refused:?}"
     );
+    // Version 1 is unsigned and version 2 is signed: the Downgrade tick alone is not enough.
+    let downgrade_only = Ticks {
+        downgrade: true,
+        ..Ticks::NONE
+    };
+    let refused = custody!(pool, |tx| engines::install(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &v1,
+        downgrade_only
+    )
+    .await);
+    assert!(
+        matches!(&refused, Err(EngineError::Refused(r)) if r.to_string().contains("Different signer")),
+        "{refused:?}"
+    );
+    let both = Ticks {
+        downgrade: true,
+        new_signer: true,
+    };
     let out = custody!(pool, |tx| engines::install(
-        &tx, &ring, &dep, &ctx, "op_test", &v1, true
+        &tx, &ring, &dep, &ctx, "op_test", &v1, both
     )
     .await
-    .expect("a downgrade with the tick"));
+    .expect("a downgrade with both ticks"));
     assert_eq!(out.kind, "downgrade");
     // The same id and version with other bytes is refused, tick or not.
     let v1_signed = juniper(1, Some(&author));
     let same = custody!(pool, |tx| engines::install(
-        &tx, &ring, &dep, &ctx, "op_test", &v1_signed, true
+        &tx, &ring, &dep, &ctx, "op_test", &v1_signed, both
     )
     .await);
     assert!(
@@ -254,6 +307,12 @@ async fn an_engine_from_install_to_removal() {
     .await
     .expect("disabled"));
     assert!(!served(&pool, &ring, &ctx).await.contains_key("juniper"));
+    // The redaction floor: Junos's shipped dictionaries still reach the gate.
+    let floor = floor_platforms(&pool, &ring, &ctx).await;
+    assert!(
+        floor.contains(&"junos-srx".to_owned()) && floor.contains(&"junos-ex".to_owned()),
+        "{floor:?}"
+    );
 
     // 5. Export is byte-identical, disabled or not.
     let (bytes, version) = custody!(pool, |tx| engines::export(&tx, &ring, "juniper")
@@ -285,12 +344,27 @@ async fn an_engine_from_install_to_removal() {
     assert!(again.is_empty(), "{again:?}");
     // Version 1 after removal is still older than what this server has had.
     let back = custody!(pool, |tx| engines::install(
-        &tx, &ring, &dep, &ctx, "op_test", &v1, false
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &v1,
+        Ticks::NONE
     )
     .await);
     assert!(matches!(back, Err(EngineError::Refused(_))));
+    assert!(floor_platforms(&pool, &ring, &ctx)
+        .await
+        .contains(&"junos-srx".to_owned()));
     let out = custody!(pool, |tx| engines::install(
-        &tx, &ring, &dep, &ctx, "op_test", &v2, false
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &v2,
+        Ticks::NONE
     )
     .await
     .expect("version 2 back"));

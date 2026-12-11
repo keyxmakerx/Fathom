@@ -171,9 +171,12 @@ author's and operator's page; §6's sentence is in `docs/OPERATING.md` in those 
 - **Trust is the operator's list** (card pick A). A pack signed by a listed key shows its name; any
   other signature shows "unvouched" with its fingerprint; Fathom's own key is listed on a new
   install and can be removed. Rule 3 stands: unsigned and unvouched packs still install.
-- **Two fences the ADR did not name.** An older version than the server has had is refused unless
-  the operator ticks Downgrade (TUF's rollback attack). A dictionary naming fewer secret shapes than
-  the installed or the shipped one is refused with no override: Rule 2 as a check, not a promise.
+- **Fences the ADR did not name.** An older version than the server has had is refused unless
+  the operator ticks Downgrade (TUF's rollback attack). A version signed by a different key than
+  the installed one, or unsigned, is refused unless the operator ticks Different signer. A
+  dictionary naming fewer secret shapes than any earlier version or the shipped one is refused
+  with no override, and turning an engine off falls back to the shipped dictionary: Rule 2 as a
+  check, not a promise.
 - **§7's last item no longer holds:** `engine.yaml` and signature verification exist, so
   `corpus/engines/` may be called engines.
 - **Still deferred:** pinning per design (Rule 4's second half), the redaction-unproven refusal

@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS engines (
     bundle           bytea       NULL CHECK (bundle IS NULL OR octet_length(bundle) BETWEEN 16 AND 1048576),
     bundle_sha256    bytea       NULL CHECK (bundle_sha256 IS NULL OR octet_length(bundle_sha256) = 32),
     signer_fpr       bytea       NULL CHECK (signer_fpr IS NULL OR octet_length(signer_fpr) = 32),
+    -- Every shape any version under this id has named as secret, one `platform<TAB>shape` per
+    -- line, sorted; kept through Remove so a later install can never name fewer.
+    secret_floor     text        NOT NULL DEFAULT '' CHECK (char_length(secret_floor) <= 1048576),
     -- 'image' when the image installed it on start; otherwise the operator's id.
     installed_by     text        NOT NULL CHECK (char_length(installed_by) BETWEEN 1 AND 80),
     changed_by       text        NOT NULL CHECK (char_length(changed_by) BETWEEN 1 AND 80),

@@ -104,12 +104,20 @@ any of them, and a newer image never puts one back.
   is the rollback fence: an attacker who can hand you an old, genuinely signed pack can otherwise
   put back a dictionary that missed a secret (TUF specification 1.0.37, dated 2026-10-08, "Goals to protect
   against specific attacks", Rollback attacks, read 2026-12-11 at github.com/theupdateframework/specification);
-- a platform's dictionary names fewer secret shapes than the installed one, or than the one the
-  image ships. **No tick overrides this.** The gate may only grow.
+- the installed version is signed and this one is signed by a different key, or not signed,
+  unless **Different signer** is ticked. Trust never drops without the operator saying so;
+- a platform's dictionary names fewer secret shapes than any version this server has had under
+  that id (removed ones included), or than the one the image ships. **No tick overrides this.**
+  The gate may only grow.
 
 **Enable, Disable, Remove.** A disabled engine stays installed and is not handed to the gate. A
-removed one keeps its row (version, highest version, history) so the rollback fence still holds if
-it comes back. **Export** gives the installed pack back byte for byte, signature intact.
+removed one keeps its row (highest version, every secret shape it ever named, history) so both
+fences still hold if it comes back.
+
+**The redaction floor.** Turning an engine off or removing it never takes a secret out of the gate
+that Fathom shipped with: for any platform no enabled engine serves, the server hands the browser
+the image's own dictionary for it, if that dictionary names a secret. The page lists those
+platforms under "Still guarded". **Export** gives the installed pack back byte for byte, signature intact.
 
 Every act, the image's included, is a sealed site chain entry naming the engine, its version and
 its signer's fingerprint (`engine_installed`, `engine_set`, `engine_author_key_set`), written in
@@ -120,7 +128,8 @@ row key, and a row whose seal does not verify is not served.
 
 The image carries one engine per vendor, built from `corpus/engines/<id>/engine.yaml` and
 `corpus/dict/` on every start. One this server has never had is installed as `image`. One the image
-installed is kept in step with a newer image, never backwards. One an operator installed, upgraded
+installed is kept in step with a newer image, never backwards, and never to new contents under
+the same version number. One an operator installed, upgraded
 or removed is never touched. **Bump an engine's `version` whenever its dictionaries change.**
 
 Fathom's own signing key does not exist yet. Until the owner makes it on their own machine
