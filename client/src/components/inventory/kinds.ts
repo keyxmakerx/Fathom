@@ -26,8 +26,8 @@ import { formatLastChange, groupDeviceRows, whereText, type DeviceRow } from './
 import type { Place, PlaceIndex } from './placeIndex';
 import type { FacetSpec } from './rowQuery';
 
-export type Kind = 'devices' | 'ports' | 'parts' | 'racks' | 'cables' | 'networks' | 'prefixes' | 'vlans' | 'addresses' | 'models' | 'firmware' | 'passwords' | 'issues' | 'tags' | 'counts' | 'everywhere';
-/** The side list's kinds in quiet groups. Docs and Maintenance are not built, so not listed. Issues has its own body. */
+export type Kind = 'devices' | 'ports' | 'parts' | 'racks' | 'cables' | 'networks' | 'prefixes' | 'vlans' | 'addresses' | 'models' | 'firmware' | 'passwords' | 'issues' | 'docs' | 'maintenance' | 'tags' | 'counts' | 'everywhere';
+/** The side list's kinds in quiet groups. Issues has its own body. */
 export const KIND_GROUPS: ReadonlyArray<ReadonlyArray<{ key: Kind; label: string }>> = [
   [
     { key: 'devices', label: 'Devices' },
@@ -49,6 +49,9 @@ export const KIND_GROUPS: ReadonlyArray<ReadonlyArray<{ key: Kind; label: string
     { key: 'firmware', label: 'Firmware' },
     { key: 'passwords', label: 'Passwords' },
     { key: 'issues', label: 'Issues' },
+    // #375: the design's docs and maintenance plans, as tables; a row opens the doc or the plan where it lives.
+    { key: 'docs', label: 'Docs' },
+    { key: 'maintenance', label: 'Maintenance' },
     // ADR-0094: counts from Verify, waiting for someone with Draw to review. Its own body.
     { key: 'counts', label: 'Counts' },
   ],
@@ -72,12 +75,16 @@ const ONE: Partial<Record<Kind, string>> = {
   passwords: 'password',
   issues: 'issue',
   tags: 'tag',
+  docs: 'doc',
+  maintenance: 'plan',
 };
+/** A kind's word for many where its label is not one ("Maintenance" lists plans). */
+const MANY: Partial<Record<Kind, string>> = { maintenance: 'plans' };
 
 /** A kind's word in running text, for n rows: "1 device", "3 VLANs", "No VLANs yet". */
 export function kindNoun(kind: Kind, n = 2): string {
   const label = KINDS.find((k) => k.key === kind)?.label ?? kind;
-  const many = /^[A-Z]{2}/.test(label) ? label : label.toLowerCase();
+  const many = MANY[kind] ?? (/^[A-Z]{2}/.test(label) ? label : label.toLowerCase());
   return n === 1 ? (ONE[kind] ?? many) : many;
 }
 
@@ -155,6 +162,13 @@ export const FACETS: Partial<Record<Kind, readonly FacetSpec[]>> = {
     { key: 'b.role', label: 'Other end: what it is' },
     { key: 'b.rack', label: 'Other end: rack' },
     { key: 'b.site', label: 'Other end: site' },
+  ],
+  // #375: a doc or a plan stands where the things it is about stand.
+  docs: siteRoomRack,
+  maintenance: [
+    { key: 'state', label: 'State', hint: 'open: still to run (planned or doing); over: recorded or called off' },
+    { key: 'total', label: 'Steps in all', numeric: true },
+    ...siteRoomRack,
   ],
 };
 
@@ -254,6 +268,22 @@ const CORE_COLUMNS: Record<Kind, readonly Column[]> = {
   ],
   networks: [],
   issues: [],
+  docs: [
+    core('title', 'Doc', 200),
+    core('about', 'About', 170),
+    core('on', 'On', 90),
+    core('files', 'Files', 70, { type: 'number' }),
+    core('links', 'Links', 70, { type: 'number' }),
+    core('changed', 'Last changed', 120, { type: 'date' }),
+  ],
+  maintenance: [
+    core('title', 'Plan', 200),
+    core('state', 'State', 100),
+    core('window', 'Window', 190, { type: 'date' }),
+    core('steps', 'Steps done', 100, { type: 'number' }),
+    core('assigned', 'Assigned to', 140),
+    core('clashes', 'Clashes', 90, { type: 'number' }),
+  ],
   tags: [],
   firmware: [],
   passwords: [],
@@ -304,13 +334,15 @@ export function defaultColumnKeys(kind: Kind, lens: Lens): string[] {
   if (kind === 'prefixes') return ['prefix', 'vlan', 'site', 'used', 'gateway'];
   if (kind === 'vlans') return ['vlan', 'label', 'prefixes', 'site', 'devices', 'members'];
   if (kind === 'models') return ['model', 'platform', 'version', 'devices', 'behind', 'held'];
+  if (kind === 'docs') return ['title', 'about', 'files', 'changed'];
+  if (kind === 'maintenance') return ['title', 'state', 'window', 'steps', 'assigned', 'clashes'];
   return [];
 }
 
 /** Every column the kind can show: core, tags, then one per custom field. */
 export function allColumns(kind: Kind, defs: readonly FieldDefView[]): Column[] {
   const cols: Column[] = [...CORE_COLUMNS[kind]];
-  if (kind === 'parts' || kind === 'addresses' || kind === 'networks' || kind === 'prefixes' || kind === 'vlans' || kind === 'models' || kind === 'firmware') return cols;
+  if (kind === 'parts' || kind === 'addresses' || kind === 'networks' || kind === 'prefixes' || kind === 'vlans' || kind === 'models' || kind === 'firmware' || kind === 'docs' || kind === 'maintenance') return cols;
   cols.push(TAGS_COLUMN);
   const fieldFor = FIELD_FOR_KIND[kind];
   if (fieldFor) {

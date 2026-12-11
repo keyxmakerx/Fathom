@@ -15,6 +15,9 @@ const MEASURED: ReadonlyArray<readonly [string, number]> = [
   ['Part', 29.75], ['In', 12], ['Model or part no.', 118.88], ['Platform', 61.72], ['Chosen version', 104.58],
   ['Behind', 43.8], ['Held', 30.69], ['Prefix', 42.13], ['VLAN', 30.13], ['Site', 26.24], ['Gateway', 55.16],
   ['Prefixes', 57.47], ['Members', 57.57], ['Address', 55.36], ['Interface', 65.13], ['Subnet', 46.57], ['Tags', 30.49],
+  // #375's Docs and Maintenance heads, measured the same way on 2026-12-11.
+  ['Doc', 25.23], ['About', 39.45], ['On', 17], ['Files', 32.8], ['Links', 33.91], ['Last changed', 89.63], ['Plan', 30.13],
+  ['State', 35.75], ['Window', 49.89], ['Steps done', 74.47], ['Assigned to', 78.98], ['Clashes', 53.69],
 ];
 
 describe('headTextWidth', () => {

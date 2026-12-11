@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { WorkFields } from '../work/WorkFields';
 import { getSession } from '../../state/sessionState';
@@ -59,6 +59,7 @@ import { listKey, loadMemory, saveMemory, type ListMemory } from './listView';
 import { parseHash, placeLabel, type ListState } from './listState';
 import { FindBox } from './FindBox';
 import { buildSearchIndex, type Hit } from './search';
+import { useWorkKinds } from './useWorkKinds';
 import { WhereBar } from './WhereBar';
 import { CountPage, CountsList } from '../verify/CountsPage';
 import type { VerifyApi } from '../verify/useVerify';
@@ -151,6 +152,8 @@ export interface InventoryPlaceProps extends Omit<ShellProps, 'editor' | 'rail' 
   onSelectedChange?: (id: string | null) => void;
   /** An Inventory issue page's "Show on canvas": the Canvas place with that issue open. */
   onShowIssue?: (issueId: string) => void;
+  /** A Maintenance row (#375): the Canvas place with that plan open in its panel. */
+  onOpenPlan?: (planId: string) => void;
   /** The table as shown (columns, filtered and sorted rows), for the print pack; `null` when no table is shown. */
   onPrintableChange?: (printable: InventoryPrintable | null) => void;
   notesActions: NotesActions;
@@ -224,7 +227,7 @@ function writeSession(key: string, value: string | null): void {
  * beside it. Every edit goes through the same document commands the canvas editor uses.
  */
 export function InventoryPlace(props: InventoryPlaceProps) {
-  const { session, onShowOnRack, onShowIssue, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
+  const { session, onShowOnRack, onShowIssue, onOpenPlan, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, handleEdit, applyDocChange, reloadDesign } = session;
 
   const { ls, go, back: stepBack, backLabel, moves } = useListState();
@@ -345,7 +348,10 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   // person opens it (it would cover the list); a name in it opens that item's page.
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
-  const { mirrorNow } = useMirrorFor(designEngine, doc);
+  const { mirrorNow, withMirror } = useMirrorFor(designEngine, doc);
+  const cableName = useCallback((id: string) => rowsByKind.cables?.find((r) => r.ids.cableId === id)?.title, [rowsByKind]);
+  const workKinds = useWorkKinds({ doc, placeIdx, kind, withMirror, onOpenPlan, nameOf: cableName });
+  const { docs: docsList, maintenance: plansList } = workKinds;
   const linkFindings = useSiteLinkFindings(doc, organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, organisationId, session.designId);
   const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
@@ -393,8 +399,10 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     if (kind === 'prefixes') return prefixRows(ipam.prefixes).filter((r) => inWhere(r.places, where));
     if (kind === 'vlans') return vlanKindRows(ipam.vlans).filter((r) => inWhere(r.places, where));
     if (kind === 'models') return modelTableRows(modelRows(doc));
+    if (kind === 'docs') return docsList.filter((r) => inWhere(r.places, where));
+    if (kind === 'maintenance') return plansList.filter((r) => inWhere(r.places, where));
     return scoped[kind] ?? [];
-  }, [doc, kind, rowsByKind, scoped, networksDerived, ipam, where]);
+  }, [doc, kind, rowsByKind, scoped, networksDerived, ipam, where, docsList, plansList]);
   // In Termix (ADR-0080 decision 11): Termix's view laid over the rows, never written to the design.
   const baseRows = useMemo<InvRow[]>(
     () => (kind === 'devices' && termix.url ? docRows.map((r) => ({ ...r, cells: { ...r.cells, termix: presenceCell(presence.hosts, r.cells.mgmt ?? '') } })) : docRows),
@@ -459,6 +467,8 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     vlans: kind === 'vlans' ? baseRows.length : scopedCount(background?.vlans),
     addresses: kind === 'addresses' ? baseRows.length : (background?.addresses ?? null),
     issues: doc ? listIssues(doc).length : 0,
+    docs: scopedCount(docsList),
+    maintenance: scopedCount(plansList),
     tags: doc ? listTags(doc, { includeEmpty: true }).length : 0,
     counts: verify ? verify.store.list.filter((c) => c.state === 'finished').length : 0,
     models: modelCount,
@@ -1314,7 +1324,13 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                   canEdit={canDraw}
                   onCommit={onCommit}
                   onFilterTag={(tag) => go({ q: joinUnits([...units(q), `tags:${quoteValue(tag)}`]) })}
-                  onOpen={openPage}
+                  onOpen={(row) => {
+                    // A doc or a plan opens where it lives (#375); the list keeps its place and marks the row.
+                    if (workKinds.open(kind, row)) {
+                      rememberList({ lastOpened: row.key });
+                      setLastOpened(row.key);
+                    } else openPage(row);
+                  }}
                   rowMenu={(row) => deviceMenuOf(row.selection) ?? []}
                   sheet={sheet}
                   onToggleChecked={toggleChecked}

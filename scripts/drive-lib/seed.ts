@@ -29,6 +29,9 @@ import { tagObject } from './document/tags';
 import { addEdge, addNode, begin, createFreeBox, finish, setNodeField } from './document/freeform';
 import { setFirmwareHold, setTarget } from './document/firmware';
 import { addStock, addStore } from './document/stock';
+import { addDoc } from './document/docs';
+import { TYPED_AS_WRITTEN, addStep, callOff, createPlan, markDone, recordPlan, startPlan } from './document/plans';
+import { setWorkField } from './document/work';
 import { newUlid } from './document/ulid';
 import { naturalLabelCompare, viewOf, type PortView } from './document/view';
 
@@ -816,6 +819,60 @@ export function seedLookScene(catalogue: CatalogueModel[], me: string): Document
       .sort((x, y) => naturalLabelCompare(x.label, y.label));
   working = connectPorts(working, rj('fw-01', 'A-04')[1]!.id, rj('sw-09', 'R7')[0]!.id, { sheath: 'red' }, { actor: me });
   return working;
+}
+
+/** INV-2's drive (#375): the look scene (fw-01 in A-04, sw-09 in R7, a cable between them) with docs on a device,
+ * a rack, the cable, a model and the design, and five plans: two still to run on fw-01 in the same night (so they
+ * clash), one under way on sw-09, one recorded and one called off. `assignee` is assigned the fw-01 upgrade. */
+export function seedWorkScene(catalogue: CatalogueModel[], me: string, assignee: string): Document {
+  let doc = seedLookScene(catalogue, me);
+  const view = viewOf(doc, catalogue);
+  const rack = (label: string) => view.racks.find((r) => r.label === label)!;
+  const host = (name: string) => view.racks.flatMap((r) => r.chassis).find((c) => c.hostname === name)!;
+  const fw = host('fw-01');
+  const sw9 = host('sw-09');
+  const cable = view.cables.find((c) => c.ends.some((e) => 'portId' in e && sw9.ports.some((p) => p.id === e.portId)))!;
+  let t = Date.UTC(2026, 10, 2, 9, 0);
+  const at = () => ({ actor: me, now: (t += 3_600_000) });
+  const gate = TYPED_AS_WRITTEN;
+  const doc1 = (target: Parameters<typeof addDoc>[1], title: string, body: string) => {
+    doc = addDoc(doc, target, { title, body, how: 'typed' }, at()).doc;
+  };
+  doc1({ kind: 'design' }, 'Why the closet is laid out this way', 'Firewall at the top, switches under it.');
+  doc1({ kind: 'model', model: 'SRX340' }, 'SRX340: console and recovery', 'Console is RJ45 at 9600.');
+  doc1({ kind: 'thing', id: fw.deviceId }, 'fw-01 uplinks and zones', 'ge-0/0/0 to core, ge-0/0/1 to R7.');
+  doc1({ kind: 'thing', id: rack('R7').id }, 'R7 power feeds', 'Two feeds, A and B.');
+  doc1({ kind: 'thing', id: cable.id }, 'The long run to R7', 'Runs under the floor.');
+  const plan = (title: string, start: string, end: string, steps: Array<[string, string]>) => {
+    const made = createPlan(doc, { title, windowStart: start, windowEnd: end, gate, ...at() });
+    doc = made.doc;
+    const ids = steps.map(([change, target]) => {
+      const step = addStep(doc, made.id, { kind: 'other', change, targets: [target], gate, ...at() });
+      doc = step.doc;
+      return step.id;
+    });
+    return { id: made.id, steps: ids };
+  };
+  const upgrade = plan('Upgrade fw-01 to 22.4', '2026-12-05T22:00', '2026-12-06T01:00', [
+    ['Save the running config', fw.deviceId],
+    ['Load 22.4R3 and reboot', fw.deviceId],
+    ['Check both uplinks', fw.deviceId],
+  ]);
+  doc = setWorkField(doc, upgrade.id, 'assigned_to', assignee, { gate, ...at() });
+  plan('Re-patch the fw-01 uplink', '2026-12-05T23:00', '2026-12-06T00:00', [['Move the uplink to ge-0/0/2', fw.deviceId]]);
+  const move = plan('Move sw-09 into R3', '2026-12-03T20:00', '2026-12-03T23:00', [
+    ['Label both ends', cable.id],
+    ['Move sw-09 to R3', sw9.deviceId],
+  ]);
+  doc = startPlan(doc, move.id, at());
+  doc = markDone(doc, move.steps[0]!, { check: () => null, ...at() });
+  const label = plan('Label rack A-04', '2026-11-12T10:00', '2026-11-12T11:00', [['Print the labels', rack('A-04').id]]);
+  doc = startPlan(doc, label.id, at());
+  doc = markDone(doc, label.steps[0]!, { check: () => null, ...at() });
+  doc = recordPlan(doc, label.id, { outcome: 'succeeded', text: 'Done.', gate, ...at() });
+  const idea = plan('Add a second firewall', '2026-12-10T21:00', '2026-12-10T23:00', []);
+  doc = callOff(doc, idea.id, { reason: 'not_needed', gate, ...at() });
+  return doc;
 }
 
 /** Inventory v5's drives: a made-up estate (components/inventory/bulkEstate.ts). `scale` 1 is about
