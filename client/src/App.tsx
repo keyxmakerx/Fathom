@@ -571,7 +571,7 @@ export default function App() {
       if (!getSessionOn(OPERATOR_PLANE)) {
         await enterConsole(() => {});
         if (!getSessionOn(OPERATOR_PLANE)) {
-          setOwnError('Admin needs your verification code first. Type it above, then press Start drawing again.');
+          setOwnError('Admin needs your verification code first. Type it above, then press Continue again.');
           return false;
         }
       }

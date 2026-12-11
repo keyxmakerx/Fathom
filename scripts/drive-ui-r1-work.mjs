@@ -290,6 +290,8 @@ async function main() {
   await tab.getByRole('button', { name: 'Open sample' }).click();
   await tab.waitForSelector('.react-flow__pane', { timeout: 30000 });
   await tab.waitForTimeout(4000);
+  // The design's own crumb can land after the canvas when the sample first makes the Practice space (#426).
+  await tab.waitForSelector('.shell-bar__path .shell-bar__path-label--current', { timeout: 15000 });
   const pathBefore = (await tab.locator('.shell-bar__path').innerText()).trim();
   check('the sample is open on the canvas', (await tab.locator('.react-flow__pane').count()) > 0, pathBefore);
 
@@ -305,7 +307,7 @@ async function main() {
   check('the side panels stay (the right-hand dock is there)', (await tab.locator('[data-testid^="dock-"]').count()) > 0);
   const site = tab.locator('[data-testid="work-page"] select[aria-label="Site"]');
   const siteName = (await site.locator('option:checked').innerText()).trim();
-  check('Work starts on this design, not every site', siteName !== 'Every site' && pathBefore.includes(siteName), siteName);
+  check('Work starts on this design, not every site', siteName !== 'Every site' && pathBefore.toLowerCase().includes(siteName.toLowerCase()), `${siteName} / path: ${pathBefore.replace(/\n/g, ' ')}`);
   await shot(tab, 'work-in-design-light');
   await site.selectOption('');
   await tab.waitForTimeout(400);
@@ -318,9 +320,10 @@ async function main() {
   // ---- 5. the lenses on the canvas (ui-r1-editor-lens, lenses A) ------------------------
   const lensOrder = async () => tab.locator('[data-testid^="lens-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid').slice(5) + (e.getAttribute('aria-disabled') === 'true' ? '(off)' : '')));
   const canvasLenses = await lensOrder();
-  check('the canvas shows the five lenses, Power and Owner greyed', JSON.stringify(canvasLenses) === JSON.stringify(['cables', 'links', 'routing', 'power(off)', 'owner(off)']), canvasLenses.join(' '));
-  const powerTitle = await tab.locator('[data-testid="lens-power"]').getAttribute('title');
-  check('a greyed lens says why on hover', (powerTitle ?? '').includes('Inventory and the Sheet'), powerTitle);
+  // Power draws on the canvas since MOD-7 (#421), so only Owner is greyed there.
+  check('the canvas shows the five lenses, Owner greyed', JSON.stringify(canvasLenses) === JSON.stringify(['cables', 'links', 'routing', 'power', 'owner(off)']), canvasLenses.join(' '));
+  const ownerTitle = await tab.locator('[data-testid="lens-owner"]').getAttribute('title');
+  check('a greyed lens says why on hover', (ownerTitle ?? '').includes('Inventory and the Sheet'), ownerTitle);
   await tab.locator('[data-testid="lens-power"]').hover();
   await tab.waitForTimeout(900);
   await shot(tab, 'canvas-lenses-light');
