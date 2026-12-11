@@ -227,7 +227,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.38 -> 0.39 is NAT on firewalls: NatPool, HasNatPool, NatRule.match_destination_port.
     // 0.39 -> 0.40 is where a thing sits along a shelf: one optional field, `SitsOn.x_mm` (644).
     // 0.40 -> 0.41: two optional SystemSettings fields, telnet_enabled and http_enabled.
-    assert_eq!(tree.version.as_deref(), Some("0.41"));
+    // 0.41 -> 0.42 is `ups` and `pdu` on `Device.role` (MOD-7): two enum variants, no key.
+    assert_eq!(tree.version.as_deref(), Some("0.42"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

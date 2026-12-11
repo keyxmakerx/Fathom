@@ -53,7 +53,7 @@ mod body {
         pub fn os_version<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::OsVersion, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(8))
         }
-        /// `Device.role` — `enum { firewall, router, switch, load_balancer, server, access_point, other }`, card `0..1`, emit `—`.
+        /// `Device.role` — `enum { firewall, router, switch, load_balancer, server, access_point, ups, pdu, other }`, card `0..1`, emit `—`.
         /// What the box is FOR, in one word. ADR-0037 added `server` and `access_point`
         /// on 2026-08-16 and gives the whole argument; the short form is that the owner's
         /// brief is "design my network AND SERVERS for my home lab" and the five original
@@ -79,14 +79,20 @@ mod body {
         /// undecided about an AP).
         ///
         /// Deliberately NOT variants, so the next person does not re-litigate them:
-        /// `storage`/`nas` and `hypervisor` (fold into `server`, above); `pdu` and `ups`
-        /// (rack furniture with a management address that carries no traffic — they stay
-        /// `other` until someone wants power in the elevation, and that is a rack
-        /// question, not a role question); `camera`, `printer`, `phone`, `workstation`
+        /// `storage`/`nas` and `hypervisor` (fold into `server`, above); `camera`, `printer`, `phone`, `workstation`
         /// (leaves, not infrastructure, and one of them opens the door to all of them);
         /// `wireless_controller` and `nms` (software on a `server`); `modem`/`ont` (a
         /// media converter is a `PassiveNode` with ports and no config — 19 §3.6 — and a
         /// carrier CPE that routes is a `router`).
+        ///
+        /// `ups` and `pdu` were on this list until 0.42 (MOD-7, sign-off r-model-gaps,
+        /// 2026-12-09). The note said they would stay `other` "until someone wants power in
+        /// the elevation"; the owner now does. They carry no traffic, but a power chain needs
+        /// to know which box is the source (a UPS) and which only spreads it (a PDU), so
+        /// "Powered by UPS-1 -> PDU-A outlet 3" and "what is on this UPS" can be answered
+        /// from the power cables. Declared before `other`, as `server` and `access_point`
+        /// were: a schema enum is stored as its token, not its place (62 §7), so `other`
+        /// keeps reading last.
         ///
         /// `other` stays load-bearing and is not a failure state: it is the honest
         /// answer for a box the taxonomy has not decided, and keeping it honest is

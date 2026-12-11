@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.41";
+    pub const SCHEMA_VERSION: &str = "0.42";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -4167,6 +4167,8 @@ mod body {
         LoadBalancer,
         Server,
         AccessPoint,
+        Ups,
+        Pdu,
         Other,
         /// The generated unknown arm (62 §7 rule 2) — carries the
         /// unrecognised token verbatim; what makes a new variant a minor
@@ -4176,13 +4178,15 @@ mod body {
 
     impl DeviceRole {
         /// Declared tokens, declaration order.
-        pub const DECLARED: [&'static str; 7] = [
+        pub const DECLARED: [&'static str; 9] = [
             "firewall",
             "router",
             "switch",
             "load_balancer",
             "server",
             "access_point",
+            "ups",
+            "pdu",
             "other",
         ];
         /// Neutral token → variant; anything undeclared lands in `Unknown`.
@@ -4194,6 +4198,8 @@ mod body {
                 "load_balancer" => DeviceRole::LoadBalancer,
                 "server" => DeviceRole::Server,
                 "access_point" => DeviceRole::AccessPoint,
+                "ups" => DeviceRole::Ups,
+                "pdu" => DeviceRole::Pdu,
                 "other" => DeviceRole::Other,
                 other => DeviceRole::Unknown(other.to_owned()),
             }
@@ -4207,6 +4213,8 @@ mod body {
                 DeviceRole::LoadBalancer => "load_balancer",
                 DeviceRole::Server => "server",
                 DeviceRole::AccessPoint => "access_point",
+                DeviceRole::Ups => "ups",
+                DeviceRole::Pdu => "pdu",
                 DeviceRole::Other => "other",
                 DeviceRole::Unknown(t) => t,
             }

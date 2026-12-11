@@ -235,7 +235,8 @@ fn schema_version_is_the_trees() {
     // 0.39 -> 0.40: where a thing sits along a shelf. One optional field (SitsOn.x_mm),
     // field key 644; MINOR.
     // 0.40 -> 0.41: plaintext management services. Two optional fields on SystemSettings.
-    assert_eq!(SCHEMA_VERSION, "0.41");
+    // 0.41 -> 0.42: `ups` and `pdu` on `Device.role` (MOD-7); no field key; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.42");
 }
 
 #[test]
@@ -690,6 +691,8 @@ fn device_role_declares_the_home_lab_variants() {
             "load_balancer",
             "server",
             "access_point",
+            "ups",
+            "pdu",
             "other",
         ],
         "the declared roles, in declaration order, with `other` last"
