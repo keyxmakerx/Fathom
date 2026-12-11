@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.42"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.43"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -47,6 +47,7 @@ schema:
                     # 0.40  where a thing sits along a shelf
                     # 0.41  plaintext management services (telnet, plain HTTP); DHCP servers
                     # 0.42  Device.role ups and pdu (MOD-7)
+                    # 0.43  guests on a hypervisor, bridges (ADR-0095)
   oldest_readable: "0.10"   # The oldest header a reader opens. Kinds and edges added later say `since:`;
                             # schemagen derives the accepted versions and the kinds each may hold.
 
@@ -307,10 +308,13 @@ classes:
       - FieldValue
       # DHCP servers (0.41, sign-off r145): DhcpRelay's sibling, drawn the same way.
       - DhcpServer
+      # Guests on a hypervisor (0.43, ADR-0095): drawn on their node's Inside stop.
+      - Guest
+      - GuestNic
     doc: |
       Anything a person can put somewhere on the diagram. ADR-0035.
   - class: Notable
-    members: [Device, PhysicalPort, Rack, Cable, Vlan, ContainerNetwork, MaintenancePlan, Issue, StockItem]
+    members: [Device, PhysicalPort, Rack, Cable, Vlan, ContainerNetwork, MaintenancePlan, Issue, StockItem, Guest]
     doc: |
       The owners of Note (ADR-0053 §5). Device, not Chassis: the device has the page, the
       hostname and the capture, so a note about the box belongs where those already live.
@@ -318,10 +322,12 @@ classes:
       deliberate "no notes field" (ADR-0053 §5) stays true, because a note reached
       through Notable's containment edge is a node, never a field on Rack. 0.34: a plan,
       an issue and a stock item join, so the comments on a piece of work are its notes.
+      0.43: a guest (ADR-0095).
   - class: Taggable
-    members: [Device, PassiveNode, PhysicalPort, Cable, Rack, Premises, Vlan, ContainerNetwork, Container]
+    members: [Device, PassiveNode, PhysicalPort, Cable, Rack, Premises, Vlan, ContainerNetwork, Container, Guest]
     doc: |
-      The owners of TaggedWith (ADR-0059 decision 2). Widens later, as Placeable has.
+      The owners of TaggedWith (ADR-0059 decision 2). Widens later, as Placeable has. 0.43: a
+      guest, so a Proxmox tag lands as a Fathom tag (ADR-0095).
   - class: Fieldable
     members: [Device, PhysicalPort, Cable, Rack, Vlan, ContainerNetwork, StockItem]
     doc: |
@@ -548,7 +554,7 @@ kinds:
       not kinds (11 §6.1).
     fields:
       - { name: name, type: InterfaceName, card: "1", emit: R, comparator: parsed_then_raw, doc: "ge-0/0/0. parsed wins on comparison, raw wins on emit (11 §4.6)." }
-      - { name: form, type: "enum { ethernet, serial, loopback, management, irb }", card: "1", emit: "—", doc: "Discriminant, not a kind (11 §6.1)." }
+      - { name: form, type: "enum { ethernet, serial, loopback, management, irb, bridge }", card: "1", emit: "—", doc: "Discriminant, not a kind (11 §6.1). `bridge` (0.43, ADR-0095) is a Linux bridge on a hypervisor, such as Proxmox's vmbr0: the switch inside the box its guests' virtual NICs plug into." }
       - { name: description, type: Text, card: "0..1", emit: O }
       - { name: admin_up, type: bool, card: "0..1", emit: O, doc: Junos emits the negative (disable); the emitter owns that inversion. }
       - { name: mtu, type: Mtu, card: "0..1", emit: O, doc: L2Frame-layer by schema constraint (11 §4.4). }
@@ -557,6 +563,7 @@ kinds:
       - { name: flow_control, type: bool, card: "0..1", emit: O }
       - { name: vlan_tagging, type: bool, card: "0..1", emit: "R*", emit_required_when: { platforms: ["junos-*"] }, doc: Required on Junos before a unit may carry a VLAN id. }
           # VERIFY: the unit-carries-a-vlan half of the predicate is not stated in 62 §12.3 terms.
+      - { name: vlan_aware, type: bool, card: "0..1", emit: "—", doc: "A bridge's bridge-vlan-aware (0.43, ADR-0095): true when the bridge passes tagged frames and each guest NIC's tag picks its VLAN, so it draws as a small switch. Absent on anything that is not a bridge, and on a bridge whose reading did not say." }
     identity:
       - [ owner(Device), name.parsed ]
       - [ owner(Device), name.raw ]
@@ -2414,6 +2421,44 @@ kinds:
     fields:
       - { name: group_name, type: Identifier, card: "0..1", emit: O, doc: "The Junos dhcp-local-server group. Absent on EOS, which turns the server on per interface." }
     identity: []
+
+  # ADR-0095 (guests on a hypervisor, sign-off d57, 2026-12-11). Appended at the tail because
+  # order is wire identity (62 §13).
+  - kind: Guest
+    since: "0.43"
+    layer: config
+    emits: false
+    doc: |
+      A virtual machine or container a hypervisor runs (ADR-0095): Proxmox's QEMU VM or LXC
+      container, owned by the node that runs it now. Not a Device: a guest moves between the
+      nodes of a cluster and is numbered by the cluster, so it has a lifecycle and an
+      identity a box in a rack does not (ADR-0037's three-limb test, answered in ADR-0095).
+      Name, number, kind and state only. No description, cloud-init or start-up fields: a
+      guest's config keeps passwords and keys there, and a credential is protected by never
+      arriving (CLAUDE.md rule 4).
+    fields:
+      - { name: name, type: Text, card: "1", emit: "—", doc: "The guest's name as the hypervisor lists it (Proxmox `name`, or `hostname` for a container)." }
+      - { name: vmid, type: u32, card: "1", emit: "—", doc: "The hypervisor's number for the guest. Proxmox numbers guests across the whole cluster, so the number follows a guest that moves." }
+      - { name: guest_type, type: "enum { vm, container }", card: "1", emit: "—", doc: "`vm` is a QEMU virtual machine, `container` an LXC container (Proxmox `qemu` and `lxc`)." }
+      - { name: state, type: "enum { running, stopped, paused, other }", card: "0..1", emit: "—", doc: "As of the last reading Accepted. Absent means nobody read it." }
+      - { name: template, type: bool, card: "0..1", emit: "—", doc: "True for a template a person clones guests from; a template never runs." }
+    identity:
+      - [ owner(Device), vmid ]
+
+  - kind: GuestNic
+    since: "0.43"
+    layer: config
+    emits: false
+    doc: |
+      One virtual NIC of a guest (ADR-0095): Proxmox's net0, net1. Its bridge is a VNicOn
+      edge to the host's Interface, its VLAN the tag the hypervisor puts on its frames.
+    fields:
+      - { name: name, type: Identifier, card: "1", emit: "—", doc: "net0, net1: the hypervisor's own slot name." }
+      - { name: mac, type: MacAddress, card: "0..1", emit: "—" }
+      - { name: vlan_tag, type: VlanId, card: "0..1", emit: "—", doc: "The tag the bridge puts on this NIC's frames. Absent means untagged." }
+      - { name: address, type: InterfaceAddress, card: "0..n", emit: "—", doc: "Only where the guest's config states one (a container's ip=, a VM's cloud-init ipconfig). A guest that takes DHCP has none here." }
+    identity:
+      - [ owner(Guest), name ]
 
 edges:
   # reverse_index is true throughout: 12's DepKey::Adjacency and 19 §8.3's increment scope
@@ -4274,6 +4319,61 @@ edges:
     doc: |
       The units whose clients this server answers (sign-off r145). The VLAN is reached on
       from the unit by L3Interface, so "which VLANs does a server answer" is two hops.
+
+  # ADR-0095 (guests on a hypervisor, sign-off d57). Appended at the tail because order is
+  # wire identity (62 §13).
+  - edge: HasGuest
+    since: "0.43"
+    class: containment
+    from: [Device]
+    to: [Guest]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The node that runs the guest now. A guest that moves is re-owned, HasContainer's shape.
+  - edge: HasGuestNic
+    since: "0.43"
+    class: containment
+    from: [Guest]
+    to: [GuestNic]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: ADR-0095.
+  - edge: VNicOn
+    since: "0.43"
+    class: reference
+    from: [GuestNic]
+    to: [InterfaceLike]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      ADR-0095. The host interface a guest NIC plugs into, normally a bridge (vmbr0). A
+      virtual link: drawn on the Inside stop, never a cable, so it has no sheath.
+  - edge: BridgePort
+    since: "0.43"
+    class: reference
+    from: [InterfaceLike]
+    to: [Interface]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      ADR-0095. A host interface enslaved to a bridge (Linux bridge-ports): bond0 or a NIC to
+      vmbr0. The bridge is an Interface of form `bridge`.
 
 derived_edges:
   # Contract: separate arena, never serialised, never merged, never edited; rebuilt on load

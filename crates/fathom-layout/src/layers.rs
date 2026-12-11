@@ -398,6 +398,10 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         | NodeKind::ContainerNetwork
         | NodeKind::Container
         | NodeKind::PublishedPort
+        //     ADR-0095: a guest and its NICs are drawn by the client's Inside stop of
+        //     their node, never laid out here, so they stay UNTABLED like `Container`.
+        | NodeKind::Guest
+        | NodeKind::GuestNic
         //     ADR-0059: a tag is a name with no geometry, drawn UNTABLED
         //     like `Note` above -- the client draws no tag box.
         | NodeKind::Tag

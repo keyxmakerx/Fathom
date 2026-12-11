@@ -220,6 +220,8 @@ getrandom = { version = "0.4.3", default-features = false }
 # means the seal input has ONE spelling per value rather than whatever a
 # formatter happened to emit.
 fathom-canon = { path = "../fathom-canon" }
+# One HTTP/1.1 answer from bytes, shared with the device reader (ADR-0095); no dependencies.
+fathom-http1 = { path = "../fathom-http1" }
 
 # ---------------------------------------------------------------------------
 # PHASE 2's AUTHORITY LAYER. `docs/PHASE-2-ADMIN-AND-AUDIT-DESIGN.md` §15.3

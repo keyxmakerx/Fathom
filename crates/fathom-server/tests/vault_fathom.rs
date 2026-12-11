@@ -1938,3 +1938,278 @@ async fn refuse(
     .await
     .expect("counted")
 }
+
+/// ADR-0095 §3: a Proxmox node is confirmed by its certificate's SHA-256, by the last 8 hex
+/// digits a person reads off the node's Certificates page, apart from anything else at that
+/// address; only a read-only `api` login reads it; and the range's login waits for a Steward,
+/// since the token goes to whatever holds that certificate.
+#[tokio::test]
+async fn a_proxmox_certificate_is_confirmed_on_its_own_and_only_a_read_only_api_login_reads_it() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let fk = fathom_key();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let alice = a_member(&pool, &ring, &estate, "alice", Some(Capability::Draw)).await;
+    let a = enrol_vault(&pool, &ring, org, &alice).await;
+    let design = a_design(&pool, &estate).await;
+    let t = target(&design, "10.20.0.41");
+    // The reader's test certificate (`helpers/reader/tests/fixtures/node-cert.pem`) is not needed
+    // here: any well-formed SHA-256 in Proxmox's spelling is.
+    let fp = "7B:22:0A:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:3C:D9:E1";
+    assert!(device_reading::certificate_ok(fp));
+    assert!(!device_reading::certificate_ok(&fp.to_ascii_lowercase()));
+    assert!(!device_reading::certificate_ok(&fp.replace(':', "")));
+
+    let t1 = t.clone();
+    let seen = as_who(&pool, &ring, org, &alice, move |tx, auth, keys| {
+        Box::pin(async move {
+            device_reading::record_seen(tx, auth, &keys, &t1, Protocol::Proxmox, fp, None).await
+        })
+    })
+    .await
+    .expect("seen");
+    assert_eq!(
+        (seen.state.as_str(), seen.protocol),
+        ("seen", Protocol::Proxmox)
+    );
+    // An SSH server at the same address is a different row.
+    let t1 = t.clone();
+    let ssh = as_who(&pool, &ring, org, &alice, move |tx, auth, keys| {
+        Box::pin(async move {
+            device_reading::identity_at(
+                tx,
+                &keys,
+                &auth.ctx.tenant().to_string(),
+                Protocol::Ssh,
+                t1.address,
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap();
+    assert!(ssh.is_none(), "{ssh:?}");
+
+    // The last four pairs, typed with or without colons, in either case; not the first four.
+    for (typed, ok) in [
+        ("7B220A11", false),
+        ("AA3CD9E", false),
+        ("aa:3c:d9:e1", true),
+    ] {
+        let t1 = t.clone();
+        let r = as_who(&pool, &ring, org, &alice, move |tx, auth, keys| {
+            Box::pin(async move {
+                device_reading::approve_typed(tx, auth, &keys, &t1, Protocol::Proxmox, typed).await
+            })
+        })
+        .await;
+        assert_eq!(r.is_ok(), ok, "{typed}: {r:?}");
+        if ok {
+            let id = r.unwrap();
+            assert_eq!(id.state, "approved");
+            assert!(!id.by_steward);
+            assert!(device_reading::range_login_waits_for_a_steward(
+                Protocol::Proxmox,
+                true,
+                Some(&id)
+            ));
+            assert!(!device_reading::range_login_waits_for_a_steward(
+                Protocol::Proxmox,
+                false,
+                Some(&id)
+            ));
+        }
+    }
+
+    // Only an `api` login ticked read-only: the token id as its user, the secret as its password.
+    let api = |name: &str, read_only: bool| {
+        Meta::clean(name, "api", vec![(design.to_string(), "dev-1".to_string())])
+            .unwrap()
+            .with_read_only(read_only)
+    };
+    let token = a_login_with(
+        &pool,
+        &ring,
+        &estate,
+        &alice,
+        api("pve-reader", true),
+        &[(&a, alice.account.to_string())],
+    )
+    .await;
+    let c = consent(org, &token, &alice, &fk.id().to_string(), 1);
+    turn_on(
+        &pool,
+        &ring,
+        org,
+        &alice,
+        &fk,
+        &token,
+        c,
+        "5e2a9c1d-4b7f-4c3a-9e2d-0f1a2b3c4d5e",
+    )
+    .await
+    .expect("on");
+    let writable = a_login_with(
+        &pool,
+        &ring,
+        &estate,
+        &alice,
+        api("pve-admin", false),
+        &[(&a, alice.account.to_string())],
+    )
+    .await;
+    let c = consent(org, &writable, &alice, &fk.id().to_string(), 1);
+    turn_on(
+        &pool,
+        &ring,
+        org,
+        &alice,
+        &fk,
+        &writable,
+        c,
+        "6e2a9c1d-4b7f-4c3a-9e2d-0f1a2b3c4d5e",
+    )
+    .await
+    .expect("on");
+    let ssh_meta = Meta::clean(
+        "pve-ssh",
+        "login",
+        vec![(design.to_string(), "dev-1".to_string())],
+    )
+    .unwrap()
+    .with_read_only(true);
+    let shell = a_login_with(
+        &pool,
+        &ring,
+        &estate,
+        &alice,
+        ssh_meta,
+        &[(&a, alice.account.to_string())],
+    )
+    .await;
+    let c = consent(org, &shell, &alice, &fk.id().to_string(), 1);
+    turn_on(
+        &pool,
+        &ring,
+        org,
+        &alice,
+        &fk,
+        &shell,
+        c,
+        "read-only-pw-7Qx",
+    )
+    .await
+    .expect("on");
+
+    let over_api = |credential: String| {
+        let fk = Arc::clone(&fk);
+        let d = design.clone();
+        with_auth(&pool, &ring, org, alice.account, move |tx, auth| {
+            Box::pin(async move {
+                vault_fathom::use_login_to_read(
+                    tx,
+                    auth,
+                    &fk,
+                    &credential,
+                    &d,
+                    "dev-1",
+                    false,
+                    Protocol::Proxmox,
+                )
+                .await
+                .map(|(l, a)| (l.password.clone(), a))
+            })
+        })
+    };
+    let (secret, auth_name) = over_api(token.id.clone()).await.expect("an API login");
+    assert_eq!(secret, "5e2a9c1d-4b7f-4c3a-9e2d-0f1a2b3c4d5e");
+    assert_eq!(auth_name, None);
+    let refused = over_api(writable.id.clone()).await;
+    assert!(
+        matches!(refused, Err(VaultError::NotAllowed(_))),
+        "not ticked read-only: {refused:?}"
+    );
+    let refused = over_api(shell.id.clone()).await;
+    assert!(
+        matches!(refused, Err(VaultError::NotAllowed(_))),
+        "an SSH login is not a token: {refused:?}"
+    );
+}
+
+/// The token reaches the reader as `{token, secret}` with the confirmed certificate in the job,
+/// and a Proxmox reading is kept through the gate like any other (CLAUDE.md rule 4).
+#[tokio::test]
+async fn a_proxmox_reading_goes_through_the_gate_and_is_kept_as_its_own_kind() {
+    let t = target("01J0000000000000000000000D", "10.20.0.42");
+    let login = fathom_server::vault_fathom::UsedLogin {
+        user: "fathom@pve!reader".to_string(),
+        password: "5e2a9c1d-4b7f-4c3a-9e2d-0f1a2b3c4d5e".to_string(),
+        privacy: None,
+    };
+    let fp = "7B:22:0A:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:3C:D9:E1";
+    let req =
+        device_reading::proxmox_request(device_reading::proxmox_job(&t, Some(fp)), Some(&login));
+    let text = String::from_utf8(req.to_canonical_bytes()).unwrap();
+    assert!(text.contains(r#""op":"proxmox_read""#), "{text}");
+    assert!(text.contains(&format!(r#""certificate":"{fp}""#)), "{text}");
+    assert!(text.contains(r#""port":8006"#), "{text}");
+    assert!(
+        text.contains(r#""login":{"secret":"5e2a9c1d-4b7f-4c3a-9e2d-0f1a2b3c4d5e","token":"fathom@pve!reader"}"#),
+        "{text}"
+    );
+    // Without a confirmed certificate the job says so, and no login goes with it.
+    let first = device_reading::proxmox_request(device_reading::proxmox_job(&t, None), None);
+    let text = String::from_utf8(first.to_canonical_bytes()).unwrap();
+    assert!(
+        text.contains(r#""certificate":null"#) && !text.contains("login"),
+        "{text}"
+    );
+
+    // A guest name that reads as a password is withheld before anything is stored.
+    let answer = parse(&format!(
+        r#"{{"outcome":"read","certificate":"{fp}","drops":2,"unread":9,"reading":{{"version":"9.0.3","cluster":{{"name":"lab"}},
+            "nodes":[{{"name":"pve-01","online":true,"local":true,"interfaces":[]}}],
+            "guests":[{{"vmid":104,"node":"pve-01","type":"qemu","status":"running","template":false,"name":"gitea","tags":[],"nics":[]}},
+                      {{"vmid":105,"node":"pve-01","type":"qemu","status":"running","template":false,"name":"enable secret cisco123","tags":[],"nics":[]}}]}}}}"#
+    ));
+    let body = device_reading::kept(&answer, "proxmox");
+    let kept = String::from_utf8(body.to_canonical_bytes()).unwrap();
+    assert!(!kept.contains("cisco123"), "{kept}");
+    assert!(kept.contains("gitea"), "{kept}");
+    assert!(
+        kept.contains(r#""drops":2"#) && kept.contains(r#""unread":9"#),
+        "{kept}"
+    );
+    assert!(kept.contains(&format!(r#""certificate":"{fp}""#)), "{kept}");
+
+    // Migration 0220 lets a reading of kind `proxmox` be filed.
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let alice = a_member(&pool, &ring, &estate, "alice", Some(Capability::Draw)).await;
+    let design = a_design(&pool, &estate).await;
+    let t = target(&design, "10.20.0.42");
+    let t1 = t.clone();
+    let b = body.clone();
+    as_who(&pool, &ring, org, &alice, move |tx, auth, keys| {
+        Box::pin(async move {
+            device_reading::store(tx, auth, &keys, &t1, "proxmox", "cred_x", &b).await
+        })
+    })
+    .await
+    .expect("stored");
+    let d = design.clone();
+    let panel = as_who(&pool, &ring, org, &alice, move |tx, auth, keys| {
+        Box::pin(async move { device_reading::panel(tx, auth, &keys, &d, "dev-1").await })
+    })
+    .await
+    .expect("panel");
+    let text = String::from_utf8(panel.to_canonical_bytes()).unwrap();
+    assert!(text.contains(r#""proxmox":[{"#), "{text}");
+    assert!(
+        text.contains("gitea") && !text.contains("cisco123"),
+        "{text}"
+    );
+}

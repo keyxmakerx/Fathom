@@ -1,7 +1,8 @@
 //! **Fathom's device reader** (ADR-0082 §4.3). The only part of Fathom that may open a connection
 //! to a network device, and only to read: SNMPv3 GetRequest, GetNextRequest and GetBulkRequest, and
 //! SSH `exec` of an exact command from a fixed per-platform list. Nothing here can write to a
-//! device. It answers `ping`, `snmp_read` and `ssh_read`.
+//! device. It answers `ping`, `snmp_read`, `ssh_read` and `proxmox_read` (HTTPS GET to a Proxmox
+//! node's API from a fixed list, ADR-0095).
 //!
 //! # The protocol
 //!
@@ -22,6 +23,7 @@ pub mod address;
 pub mod ber;
 pub mod commands;
 pub mod gate;
+pub mod proxmox;
 pub mod purposes;
 pub mod snmp;
 pub mod ssh;
@@ -96,6 +98,10 @@ fn run(m: &Map<String, Value>) -> Result<Value, Refused> {
         "ssh_read" => {
             only(m, &["op", "protocol", "job", "login"])?;
             ssh_read(m)
+        }
+        "proxmox_read" => {
+            only(m, &["op", "protocol", "job", "login"])?;
+            proxmox_read(m)
         }
         _ => Err(refused("unknown step")),
     }
@@ -387,6 +393,109 @@ fn ssh_read(m: &Map<String, Value>) -> Result<Value, Refused> {
                 {
                     v["hostKey"] = json!(fp.trim_end_matches(';'));
                 }
+            }
+            v["failure"] = json!({"code": f.code, "message": f.message});
+            v["durationMs"] = elapsed();
+            Ok(v)
+        }
+    }
+}
+
+/// `proxmox_read`. The job is `{version: 1, device, address, port, ranges, certificate}` and the
+/// login `{token, secret}`, a Proxmox API token (ADR-0095).
+///
+/// - Without `certificate` the reader only learns the certificate the node presents and answers
+///   `outcome: "certificate"`: no token is sent to a certificate nobody confirmed. The login may
+///   be absent.
+/// - With it, a different certificate stops the read (`certificate_changed`, with the new
+///   `certificate`).
+/// - Otherwise the fixed list of GET calls runs once and the reading is answered: the cluster,
+///   its nodes and their networks, and its guests, field by field from the reader's own list.
+fn proxmox_read(m: &Map<String, Value>) -> Result<Value, Refused> {
+    use std::net::SocketAddr;
+    use std::time::Instant;
+
+    let job = m
+        .get("job")
+        .and_then(Value::as_object)
+        .ok_or_else(|| refused("the request has no job"))?;
+    only(
+        job,
+        &[
+            "version",
+            "device",
+            "address",
+            "port",
+            "ranges",
+            "certificate",
+        ],
+    )?;
+    if job.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(refused("this reader reads job version 1 only"));
+    }
+    let device = field(job, "device")?.to_string();
+    let (ip, port) = target(job)?;
+    let expected = match job.get("certificate") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if proxmox::fingerprint_ok(s) => Some(s.clone()),
+        Some(_) => {
+            return Err(refused(
+                "the job's certificate is not a SHA-256 fingerprint",
+            ))
+        }
+    };
+    let login = if expected.is_some() {
+        let l = m
+            .get("login")
+            .and_then(Value::as_object)
+            .ok_or_else(|| refused("the request has no login"))?;
+        only(l, &["token", "secret"])?;
+        Some(
+            proxmox::Login::new(field(l, "token")?, field(l, "secret")?)
+                .map_err(|f| refused(f.message))?,
+        )
+    } else {
+        None
+    };
+
+    let started = Instant::now();
+    let base = |outcome: &str| json!({"device": device, "address": ip.to_string(), "port": port, "outcome": outcome});
+    let elapsed = || json!(started.elapsed().as_millis() as u64);
+    match proxmox::read(
+        SocketAddr::new(ip, port),
+        expected,
+        login,
+        started + READ_BUDGET,
+    ) {
+        Ok(proxmox::Outcome::Certificate { fingerprint }) => {
+            let mut v = base("certificate");
+            v["certificate"] = json!(fingerprint);
+            v["durationMs"] = elapsed();
+            Ok(v)
+        }
+        Ok(proxmox::Outcome::Read {
+            fingerprint,
+            reading,
+            incomplete,
+            failed,
+            drops,
+            unread,
+        }) => {
+            let mut v = base("read");
+            v["certificate"] = json!(fingerprint);
+            v["digest"] = json!(digest(&reading));
+            v["reading"] = reading;
+            v["incomplete"] = json!(incomplete);
+            v["failed"] = Value::Object(failed);
+            v["drops"] = json!(drops);
+            v["unread"] = json!(unread);
+            v["durationMs"] = elapsed();
+            Ok(v)
+        }
+        Err(f) => {
+            let mut v = base("failed");
+            if let Some(fp) = f.certificate {
+                v["certificate"] = json!(fp);
             }
             v["failure"] = json!({"code": f.code, "message": f.message});
             v["durationMs"] = elapsed();

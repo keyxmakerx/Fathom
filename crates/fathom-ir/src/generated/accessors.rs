@@ -254,8 +254,8 @@ mod body {
         pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::InterfaceName, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(32))
         }
-        /// `Interface.form` — `enum { ethernet, serial, loopback, management, irb }`, card `1`, emit `—`.
-        /// Discriminant, not a kind (11 §6.1).
+        /// `Interface.form` — `enum { ethernet, serial, loopback, management, irb, bridge }`, card `1`, emit `—`.
+        /// Discriminant, not a kind (11 §6.1). `bridge` (0.43, ADR-0095) is a Linux bridge on a hypervisor, such as Proxmox's vmbr0: the switch inside the box its guests' virtual NICs plug into.
         pub fn form<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::InterfaceForm, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(33))
         }
@@ -290,6 +290,11 @@ mod body {
         /// Required on Junos before a unit may carry a VLAN id.
         pub fn vlan_tagging<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(40))
+        }
+        /// `Interface.vlan_aware` — `bool`, card `0..1`, emit `—`.
+        /// A bridge's bridge-vlan-aware (0.43, ADR-0095): true when the bridge passes tagged frames and each guest NIC's tag picks its VLAN, so it draws as a small switch. Absent on anything that is not a bridge, and on a bridge whose reading did not say.
+        pub fn vlan_aware<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(660))
         }
     }
     /// Typed reads for `AggregateInterface` fields.
@@ -2969,6 +2974,56 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(648))
         }
     }
+    /// Typed reads for `Guest` fields.
+    pub mod guest {
+        /// `Guest.name` — `Text`, card `1`, emit `—`.
+        /// The guest's name as the hypervisor lists it (Proxmox `name`, or `hostname` for a container).
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(661))
+        }
+        /// `Guest.vmid` — `u32`, card `1`, emit `—`.
+        /// The hypervisor's number for the guest. Proxmox numbers guests across the whole cluster, so the number follows a guest that moves.
+        pub fn vmid<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(662))
+        }
+        /// `Guest.guest_type` — `enum { vm, container }`, card `1`, emit `—`.
+        /// `vm` is a QEMU virtual machine, `container` an LXC container (Proxmox `qemu` and `lxc`).
+        pub fn guest_type<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::GuestGuestType, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(663))
+        }
+        /// `Guest.state` — `enum { running, stopped, paused, other }`, card `0..1`, emit `—`.
+        /// As of the last reading Accepted. Absent means nobody read it.
+        pub fn state<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::GuestState, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(664))
+        }
+        /// `Guest.template` — `bool`, card `0..1`, emit `—`.
+        /// True for a template a person clones guests from; a template never runs.
+        pub fn template<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(665))
+        }
+    }
+    /// Typed reads for `GuestNic` fields.
+    pub mod guest_nic {
+        /// `GuestNic.name` — `Identifier`, card `1`, emit `—`.
+        /// net0, net1: the hypervisor's own slot name.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(666))
+        }
+        /// `GuestNic.mac` — `MacAddress`, card `0..1`, emit `—`.
+        pub fn mac<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::MacAddress, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(667))
+        }
+        /// `GuestNic.vlan_tag` — `VlanId`, card `0..1`, emit `—`.
+        /// The tag the bridge puts on this NIC's frames. Absent means untagged.
+        pub fn vlan_tag<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::VlanId, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(668))
+        }
+        /// `GuestNic.address` — `InterfaceAddress`, card `0..n`, emit `—`.
+        /// Only where the guest's config states one (a container's ip=, a VM's cloud-init ipconfig). A guest that takes DHCP has none here.
+        pub fn address<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&Vec<crate::scalar::InterfaceAddress>, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(669))
+        }
+    }
     /// The declared slot type for a wire key: its `TypeId` and the exact type
     /// path the read accessors use, for every entry in the field-key registry,
     /// node and edge fields alike. `None` for a key this schema version does
@@ -3558,6 +3613,16 @@ mod body {
             646 => Some((core::any::TypeId::of::<bool>(), "bool")),
             647 => Some((core::any::TypeId::of::<bool>(), "bool")),
             648 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            660 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            661 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            662 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            663 => Some((core::any::TypeId::of::<crate::generated::ir_types::GuestGuestType>(), "crate::generated::ir_types::GuestGuestType")),
+            664 => Some((core::any::TypeId::of::<crate::generated::ir_types::GuestState>(), "crate::generated::ir_types::GuestState")),
+            665 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            666 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            667 => Some((core::any::TypeId::of::<crate::scalar::MacAddress>(), "crate::scalar::MacAddress")),
+            668 => Some((core::any::TypeId::of::<crate::scalar::VlanId>(), "crate::scalar::VlanId")),
+            669 => Some((core::any::TypeId::of::<Vec<crate::scalar::InterfaceAddress>>(), "Vec<crate::scalar::InterfaceAddress>")),
             _ => None,
         }
     }
@@ -4149,6 +4214,16 @@ mod body {
             646 => crate::canon::slot_to::<bool>(646, "bool", value),
             647 => crate::canon::slot_to::<bool>(647, "bool", value),
             648 => crate::canon::slot_to::<crate::scalar::Identifier>(648, "crate::scalar::Identifier", value),
+            660 => crate::canon::slot_to::<bool>(660, "bool", value),
+            661 => crate::canon::slot_to::<crate::scalar::Text>(661, "crate::scalar::Text", value),
+            662 => crate::canon::slot_to::<u32>(662, "u32", value),
+            663 => crate::canon::slot_to::<crate::generated::ir_types::GuestGuestType>(663, "crate::generated::ir_types::GuestGuestType", value),
+            664 => crate::canon::slot_to::<crate::generated::ir_types::GuestState>(664, "crate::generated::ir_types::GuestState", value),
+            665 => crate::canon::slot_to::<bool>(665, "bool", value),
+            666 => crate::canon::slot_to::<crate::scalar::Identifier>(666, "crate::scalar::Identifier", value),
+            667 => crate::canon::slot_to::<crate::scalar::MacAddress>(667, "crate::scalar::MacAddress", value),
+            668 => crate::canon::slot_to::<crate::scalar::VlanId>(668, "crate::scalar::VlanId", value),
+            669 => crate::canon::slot_to::<Vec<crate::scalar::InterfaceAddress>>(669, "Vec<crate::scalar::InterfaceAddress>", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4738,6 +4813,16 @@ mod body {
             646 => crate::canon::slot_from::<bool>(j),
             647 => crate::canon::slot_from::<bool>(j),
             648 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            660 => crate::canon::slot_from::<bool>(j),
+            661 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            662 => crate::canon::slot_from::<u32>(j),
+            663 => crate::canon::slot_from::<crate::generated::ir_types::GuestGuestType>(j),
+            664 => crate::canon::slot_from::<crate::generated::ir_types::GuestState>(j),
+            665 => crate::canon::slot_from::<bool>(j),
+            666 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            667 => crate::canon::slot_from::<crate::scalar::MacAddress>(j),
+            668 => crate::canon::slot_from::<crate::scalar::VlanId>(j),
+            669 => crate::canon::slot_from::<Vec<crate::scalar::InterfaceAddress>>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

@@ -16,6 +16,8 @@ export interface ReadRange {
   cidr: string;
   snmpPort: number;
   sshPort: number;
+  /** A Proxmox node's API port (ADR-0095); 8006 unless a Steward set another. */
+  proxmoxPort?: number;
   /** A read-only SNMP login (a vault entry id) a Steward set for the whole range, or null. */
   login?: string | null;
 }
@@ -43,7 +45,7 @@ export function parseDeviceReading(bytes: Uint8Array): DeviceReading {
     usable: r.usable === true,
     ranges: arrayOf(r, 'ranges', WHAT).map((item) => {
       const x = asRec(item, WHAT);
-      return { cidr: str(x, 'cidr', WHAT), snmpPort: port(x.snmpPort, 161), sshPort: port(x.sshPort, 22), login: optStr(x, 'login', WHAT) };
+      return { cidr: str(x, 'cidr', WHAT), snmpPort: port(x.snmpPort, 161), sshPort: port(x.sshPort, 22), proxmoxPort: port(x.proxmoxPort, 8006), login: optStr(x, 'login', WHAT) };
     }),
     setBy: optStr(r, 'setBy', WHAT),
     setAt: typeof r.setAt === 'number' ? r.setAt : null,
@@ -61,6 +63,7 @@ export function setBody(on: boolean, ranges: readonly ReadRange[]): string {
     if (r.login) parts.push(`"login":${JSON.stringify(r.login)}`);
     if (r.snmpPort !== 161) parts.push(`"snmpPort":${r.snmpPort}`);
     if (r.sshPort !== 22) parts.push(`"sshPort":${r.sshPort}`);
+    if (r.proxmoxPort !== undefined && r.proxmoxPort !== 8006) parts.push(`"proxmoxPort":${r.proxmoxPort}`);
     return `{${parts.join(',')}}`;
   });
   return `{"on":${on},"ranges":[${list.join(',')}]}\n`;
@@ -102,10 +105,10 @@ const READ = 'device reading answer';
  * What one read is for: the device itself or its MAC and ARP tables (read only on request, r91), both
  * over SNMPv3; or its configuration, over SSH with the platform's fixed read-only commands.
  */
-export type ReadKind = 'device' | 'macarp' | 'config';
+export type ReadKind = 'device' | 'macarp' | 'config' | 'proxmox';
 
-/** How a device is read. */
-export type ReadProtocol = 'snmp' | 'ssh';
+/** How a device is read: SNMPv3, SSH, or a Proxmox node's API (ADR-0095). */
+export type ReadProtocol = 'snmp' | 'ssh' | 'proxmox';
 
 /**
  * The platforms the reader has a fixed list of SSH commands for (`helpers/reader/src/commands.rs`, which
@@ -118,10 +121,10 @@ export const SSH_READ_PLATFORMS: Readonly<Record<string, { words: string; comman
 };
 
 export function protocolOf(kind: ReadKind): ReadProtocol {
-  return kind === 'config' ? 'ssh' : 'snmp';
+  return kind === 'config' ? 'ssh' : kind === 'proxmox' ? 'proxmox' : 'snmp';
 }
 
-/** What answered at an address: an SNMPv3 agent's engine id, or an SSH server's host key fingerprint and its type. */
+/** What answered at an address: an SNMPv3 agent's engine id, an SSH server's host key fingerprint and its type, or a Proxmox node's certificate SHA-256. */
 export interface Identity {
   protocol: ReadProtocol;
   value: string;
@@ -138,6 +141,8 @@ export type ReadAnswer =
 function identityIn(r: Record<string, unknown>): Identity | null {
   const host = optStr(r, 'hostKey', READ);
   if (host !== null) return { protocol: 'ssh', value: host, keyType: optStr(r, 'keyType', READ) };
+  const certificate = optStr(r, 'certificate', READ);
+  if (certificate !== null) return { protocol: 'proxmox', value: certificate, keyType: null };
   const engine = optStr(r, 'engineId', READ);
   return engine !== null ? { protocol: 'snmp', value: engine, keyType: null } : null;
 }
@@ -208,6 +213,8 @@ export interface KeptReading {
   /** A configuration read over SSH: the host key it was read under, and the platform whose commands ran. */
   hostKey: string | null;
   platform: string | null;
+  /** A Proxmox reading: the certificate it was read under. */
+  certificate: string | null;
   reading: Record<string, unknown> | null;
 }
 
@@ -238,6 +245,8 @@ export interface ReadingPanel {
   readings: KeptReading[];
   /** Configurations read over SSH, newest first; only the newest carries its text. */
   configs: KeptReading[];
+  /** Proxmox readings (ADR-0095), newest first; only the newest carries its reading. */
+  proxmox: KeptReading[];
   macArp: KeptReading | null;
   macArpChanges: { mac: { new: number; gone: number }; arp: { new: number; gone: number } } | null;
   dismissed: { field: string; value: string }[];
@@ -267,6 +276,7 @@ function kept(item: unknown): KeptReading {
     withheld: num(x.withheld),
     hostKey: optStr(x, 'hostKey', READ),
     platform: optStr(x, 'platform', READ),
+    certificate: optStr(x, 'certificate', READ),
     reading,
   };
 }
@@ -284,6 +294,7 @@ export function parseReadingPanel(bytes: Uint8Array): ReadingPanel {
     readings: arrayOf(r, 'readings', READ).map(kept),
     // A server from before SSH reads sends no `configs`.
     configs: Array.isArray(r.configs) ? arrayOf(r, 'configs', READ).map(kept) : [],
+    proxmox: Array.isArray(r.proxmox) ? arrayOf(r, 'proxmox', READ).map(kept) : [],
     macArp: macArp[0] ?? null,
     macArpChanges: ch ? { mac: counts(ch.mac), arp: counts(ch.arp) } : null,
     dismissed: arrayOf(r, 'dismissed', READ).map((item) => {
@@ -353,6 +364,7 @@ export async function approveEngines(organisation: string, protocol: ReadProtoco
  * hex and shown in capitals; a host key is base64, where case is part of the key, so it is shown as it is.
  */
 export function lastEight(protocol: ReadProtocol, value: string): string {
+  if (protocol === 'proxmox') return value.replace(/:/g, '').slice(-8).toUpperCase();
   const end = value.slice(-8);
   return protocol === 'snmp' ? end.toUpperCase() : end;
 }
@@ -360,6 +372,7 @@ export function lastEight(protocol: ReadProtocol, value: string): string {
 /** What a person typed, as it is compared with {@link lastEight}: spaces gone, and capitals only for an engine id. */
 export function typedEight(protocol: ReadProtocol, typed: string): string {
   const t = typed.replace(/\s+/g, '');
+  if (protocol === 'proxmox') return t.replace(/:/g, '').toUpperCase();
   return protocol === 'snmp' ? t.toUpperCase() : t;
 }
 
@@ -369,6 +382,8 @@ export function typedEight(protocol: ReadProtocol, typed: string): string {
  */
 export function identityGroups(identity: Identity): string[] {
   if (identity.protocol === 'snmp') return identity.value.toUpperCase().match(/.{1,2}/g) ?? [];
+  // A certificate as Proxmox shows it under the node's Certificates: hex pairs; the last four are what a person types.
+  if (identity.protocol === 'proxmox') return identity.value.split(':');
   const body = identity.value.startsWith('SHA256:') ? identity.value.slice(7) : identity.value;
   // Grouped from the end, so the last two groups are exactly the 8 characters a person types.
   const head = body.length % 4;

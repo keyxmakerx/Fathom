@@ -3,7 +3,7 @@
 
 /** `schema.yaml`'s declared `schema.version`, verbatim (62 §16.1). Mirrors
  * `fathom_ir::generated::SCHEMA_VERSION` — same source, both emitters. */
-export const SCHEMA_VERSION = "0.42";
+export const SCHEMA_VERSION = "0.43";
 
 /** Node kinds, declaration order (62 §2.3). */
 export type NodeKind =
@@ -101,7 +101,9 @@ export type NodeKind =
   | "IpamVlan"
   | "IpamAsnRange"
   | "IpamAsn"
-  | "DhcpServer";
+  | "DhcpServer"
+  | "Guest"
+  | "GuestNic";
 export const NODE_KINDS: readonly NodeKind[] = [
   "Site",
   "Device",
@@ -198,6 +200,8 @@ export const NODE_KINDS: readonly NodeKind[] = [
   "IpamAsnRange",
   "IpamAsn",
   "DhcpServer",
+  "Guest",
+  "GuestNic",
 ];
 
 /** Asserted edge kinds, declaration order. */
@@ -335,7 +339,11 @@ export type EdgeKind =
   | "ReservedFor"
   | "ForIssue"
   | "HasDhcpServer"
-  | "ServesDhcpOn";
+  | "ServesDhcpOn"
+  | "HasGuest"
+  | "HasGuestNic"
+  | "VNicOn"
+  | "BridgePort";
 export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasDevice",
   "HasChassis",
@@ -471,6 +479,10 @@ export const EDGE_KINDS: readonly EdgeKind[] = [
   "ForIssue",
   "HasDhcpServer",
   "ServesDhcpOn",
+  "HasGuest",
+  "HasGuestNic",
+  "VNicOn",
+  "BridgePort",
 ];
 
 /** Derived edge kinds — separate arena, never serialised (62 §11.4). */
@@ -497,7 +509,7 @@ export const DERIVED_EDGE_KINDS: readonly DerivedEdgeKind[] = [
 /** `schema.oldest_readable`. Mirrors `fathom_ir::generated::OLDEST_READABLE_SCHEMA_VERSION`. */
 export const OLDEST_READABLE_SCHEMA_VERSION = "0.10";
 /** The older headers a reader accepts. Mirrors `fathom_ir::generated::ACCEPTED_OLDER_SCHEMA_VERSIONS`. */
-export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41"];
+export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42"];
 /** The minor that first declared a node kind (`since:`); absent when as old as the oldest readable. */
 export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   NatPool: 39,
@@ -540,6 +552,8 @@ export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   IpamAsnRange: 36,
   IpamAsn: 36,
   DhcpServer: 41,
+  Guest: 43,
+  GuestNic: 43,
 };
 /** As `NODE_KIND_SINCE`, for asserted edge kinds. */
 export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
@@ -584,6 +598,10 @@ export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
   ForIssue: 30,
   HasDhcpServer: 41,
   ServesDhcpOn: 41,
+  HasGuest: 43,
+  HasGuestNic: 43,
+  VNicOn: 43,
+  BridgePort: 43,
 };
 /** Edge kinds marked `retired: true`: read where history names them, never added by a new change. */
 export const RETIRED_EDGE_KINDS: readonly EdgeKind[] = [
@@ -669,7 +687,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Chassis: ["member_index", "model", "serial", "slots"],
   RedundancyGroup: ["number", "node_priority", "preempt", "hold_down_interval", "gratuitous_arp_count"],
   ExternalPeer: ["label", "address", "organisation", "contact", "platform_guess", "far_design", "far_element"],
-  Interface: ["name", "form", "description", "admin_up", "mtu", "speed", "duplex", "flow_control", "vlan_tagging"],
+  Interface: ["name", "form", "description", "admin_up", "mtu", "speed", "duplex", "flow_control", "vlan_tagging", "vlan_aware"],
   AggregateInterface: ["name", "lacp_mode", "lacp_periodic", "minimum_links", "link_speed", "description", "admin_up", "mtu"],
   RethInterface: ["name", "minimum_links", "lacp_mode", "description", "admin_up", "mtu"],
   TunnelInterface: ["name", "technology", "description", "admin_up"],
@@ -759,6 +777,8 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   IpamAsnRange: ["name", "first", "last", "rir", "folder", "note"],
   IpamAsn: ["asn", "range", "meant_for", "allocation_key", "folder", "note"],
   DhcpServer: ["group_name"],
+  Guest: ["name", "vmid", "guest_type", "state", "template"],
+  GuestNic: ["name", "mac", "vlan_tag", "address"],
 };
 
 /** The field-key registry — append-only, keys never reused (62 §17.1). */
@@ -1346,4 +1366,14 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "SystemSettings.telnet_enabled": 646,
   "SystemSettings.http_enabled": 647,
   "DhcpServer.group_name": 648,
+  "Interface.vlan_aware": 660,
+  "Guest.name": 661,
+  "Guest.vmid": 662,
+  "Guest.guest_type": 663,
+  "Guest.state": 664,
+  "Guest.template": 665,
+  "GuestNic.name": 666,
+  "GuestNic.mac": 667,
+  "GuestNic.vlan_tag": 668,
+  "GuestNic.address": 669,
 };

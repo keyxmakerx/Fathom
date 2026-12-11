@@ -698,3 +698,15 @@ fields:
   SystemSettings.http_enabled: 647
   # 0.41: DHCP servers (sign-off r145)
   DhcpServer.group_name: 648
+  # 0.43: guests on a hypervisor (ADR-0095, sign-off d57). Keys from 660, clear of 0.43's
+  # load balancers (649-657) on their own branch.
+  Interface.vlan_aware: 660
+  Guest.name: 661
+  Guest.vmid: 662
+  Guest.guest_type: 663
+  Guest.state: 664
+  Guest.template: 665
+  GuestNic.name: 666
+  GuestNic.mac: 667
+  GuestNic.vlan_tag: 668
+  GuestNic.address: 669
