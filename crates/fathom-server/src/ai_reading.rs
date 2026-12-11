@@ -17,8 +17,9 @@
 //! * `addresses`: what pasted configs set and an AI needs to reason about a
 //!   network: IP addresses, VLANs, logical units, interface descriptions, a
 //!   device's management address and domain, overlay networks (a NetBird or
-//!   Tailscale network and its members, MOD-4), and the organisation's IP plan
-//!   (`ai_ipam`, MOD-3).
+//!   Tailscale network and its members, MOD-4), Wi-Fi networks, public hostnames and
+//!   DNS servers and zones (MOD-10 to MOD-12; never a passphrase), and the
+//!   organisation's IP plan (`ai_ipam`, MOD-3).
 //! * `notes`: shared notes, free-text labels and the notes fields on ports,
 //!   cables and premises; what a plan's steps say before and after, what was
 //!   typed while doing a plan or answering an issue, and where an issue pointed;
@@ -52,13 +53,14 @@ use fathom_graph::Graph;
 use fathom_ir::bag::FieldKey;
 use fathom_ir::generated::ir_types::{
     AddressField, AggregateInterfaceField, CableField, CableRunField, CableTieField, CardField,
-    ChassisField, ContainerField, ContainerNetworkField, DeviceField, EdgeKind, ExternalPeerField,
-    FieldValueField, FixedToField, InterfaceField, IssueField, IssueStepField, LabelField,
-    LineEndField, LineField, LogicalUnitField, MaintenancePlanField, MountedInField, NodeKind,
-    NoteField, OccupiesField, OverlayMemberField, OverlayNetworkField, PassiveNodeField,
-    PhysicalPortField, PlanStepField, PowerSupplyField, PremisesField, PublishedPortField,
-    RackField, SiteField, SitsOnField, StockItemField, StockLevelField, StoreField, SurfaceField,
-    TagField, TerminatesField, VlanField, VlanMemberField,
+    ChassisField, ContainerField, ContainerNetworkField, DeviceField, DnsServerField, DnsZoneField,
+    EdgeKind, ExternalPeerField, FieldValueField, FixedToField, ForwardsField, HostnameField,
+    InterfaceField, IssueField, IssueStepField, LabelField, LineEndField, LineField,
+    LogicalUnitField, MaintenancePlanField, MountedInField, NodeKind, NoteField, OccupiesField,
+    OverlayMemberField, OverlayNetworkField, PassiveNodeField, PhysicalPortField, PlanStepField,
+    PowerSupplyField, PremisesField, PublishedPortField, RackField, RoutedViaField, SiteField,
+    SitsOnField, StockItemField, StockLevelField, StoreField, SurfaceField, TagField,
+    TerminatesField, VlanField, VlanMemberField, WifiNetworkField,
 };
 
 /// The three things a key may be allowed to see.
@@ -283,6 +285,29 @@ const NODES: &[NodeRow] = &[
         kind: NodeKind::OverlayNetwork,
         fields: fields!(OverlayNetworkField: Name, Provider, Range),
     },
+    // Wi-Fi networks, public hostnames and DNS (MOD-10 to MOD-12, schema 0.44), beside the
+    // VLANs and overlay networks. WifiNetwork has no passphrase field and may never gain one
+    // (ADR-0042): a test holds that. A hostname is text and is never resolved.
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::WifiNetwork,
+        fields: fields!(WifiNetworkField: Ssid, Bands, VlanId, Security, Hidden),
+    },
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::Hostname,
+        fields: fields!(HostnameField: Name, Public),
+    },
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::DnsServer,
+        fields: fields!(DnsServerField: Software, Role, Forwarders),
+    },
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::DnsZone,
+        fields: fields!(DnsZoneField: Name),
+    },
     // ---- layout: maintenance plans and "It's down" issues (ADR-0061) ----
     NodeRow {
         tier: Tier::Layout,
@@ -350,6 +375,26 @@ const NODES: &[NodeRow] = &[
         tier: Tier::Notes,
         kind: NodeKind::OverlayNetwork,
         fields: fields!(OverlayNetworkField: Note),
+    },
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::WifiNetwork,
+        fields: fields!(WifiNetworkField: Note),
+    },
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::Hostname,
+        fields: fields!(HostnameField: Note),
+    },
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::DnsServer,
+        fields: fields!(DnsServerField: Note),
+    },
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::DnsZone,
+        fields: fields!(DnsZoneField: Note),
     },
     NodeRow {
         tier: Tier::Notes,
@@ -587,6 +632,53 @@ const EDGES: &[EdgeRow] = &[
         kind: EdgeKind::OverlayMember,
         fields: fields!(OverlayMemberField: Address, ExitNode, Routes),
     },
+    // MOD-10 to MOD-12 (schema 0.44): who broadcasts a Wi-Fi network, what answers a name and
+    // what sits in front of it, and which DNS server answers and forwards for what.
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::HasWifiNetwork,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::Broadcasts,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::HasHostname,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::ServedBy,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::RoutedVia,
+        fields: fields!(RoutedViaField: Tls),
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::HasDnsServer,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::HasDnsZone,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::Serves,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::Forwards,
+        fields: fields!(ForwardsField: Domain),
+    },
     EdgeRow {
         tier: Tier::Layout,
         kind: EdgeKind::InStore,
@@ -703,12 +795,13 @@ pub fn tier_opens(tier: Tier) -> &'static str {
         Tier::Addresses => {
             "VLANs and VLAN membership, interface addresses and logical units, management \
              addresses and domains, overlay networks such as NetBird or Tailscale and their \
-             members, and the IP plan (prefixes, ranges, addresses, reservations, VRFs, VLAN \
+             members, Wi-Fi networks (the name, bands, VLAN and security mode, never a \
+             passphrase), public hostnames, DNS servers and zones, and the IP plan (prefixes, ranges, addresses, reservations, VRFs, VLAN \
              groups and ASNs)"
         }
         Tier::Notes => {
-            "shared notes, free-text labels, the notes on ports, cables, premises and overlay \
-             networks, what a plan's steps say, and a spare's price and supplier"
+            "shared notes, free-text labels, the notes on ports, cables, premises, overlay \
+             networks, Wi-Fi networks, hostnames and DNS, what a plan's steps say, and a spare's price and supplier"
         }
     }
 }

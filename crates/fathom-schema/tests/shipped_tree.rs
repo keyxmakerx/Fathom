@@ -97,13 +97,18 @@ fn shipped_tree_declaration_counts_hold() {
     // NAT on firewalls (schema 0.39): +1 kind (`NatPool`), +1 edge (`HasNatPool`), +6 keys (638-643).
     // DHCP servers (schema 0.41, sign-off r145): +1 kind (`DhcpServer`), +2 edges
     // (`HasDhcpServer`, `ServesDhcpOn`), +1 key (648).
-    assert_eq!(tree.kinds.len(), 95, "kind count");
-    assert_eq!(tree.edges.len(), 142, "edge count (108 + 8 derived)");
+    // Wi-Fi, hostnames and DNS (schema 0.44, MOD-10 to MOD-12): +4 kinds (`WifiNetwork`,
+    // `Hostname`, `DnsServer`, `DnsZone`), +9 edges (`HasWifiNetwork`, `Broadcasts`,
+    // `HasHostname`, `ServedBy`, `RoutedVia`, `HasDnsServer`, `HasDnsZone`, `Serves`,
+    // `Forwards`), +1 class (`DnsHost`), +17 keys (649-665).
+    assert_eq!(tree.kinds.len(), 99, "kind count");
+    assert_eq!(tree.edges.len(), 151, "edge count (108 + 8 derived)");
     // Custom-field values (2026-10-02, schema 0.16): +1 kind (`FieldValue`), +1 edge
     // (`HasFieldValue`), +1 CLASS (`Fieldable`), +2 field keys (380 -> 382).
     assert_eq!(tree.scalars.len(), 61, "scalar count");
     assert_eq!(tree.enums.len(), 10, "enum file count");
-    assert_eq!(tree.classes.len(), 9, "class count");
+    // 9 -> 10: `DnsHost` (Device, Container), the owners of a DnsServer (schema 0.44).
+    assert_eq!(tree.classes.len(), 10, "class count");
     assert_eq!(tree.import_scopes.len(), 4, "import scope count");
     let fk = tree.field_keys.as_ref().expect("registry loads");
     // The owner's ticked ideas (schema 0.20): +2 field keys (`PhysicalPort.plate_x`, `.plate_y`,
@@ -126,7 +131,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 578 -> 579: where a thing sits along a shelf (`SitsOn.x_mm`, 644, schema 0.40).
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
-    assert_eq!(fk.entries.len(), 583, "field-key registry entries");
+    // 583 -> 600: Wi-Fi, hostnames and DNS (649-665, schema 0.44).
+    assert_eq!(fk.entries.len(), 600, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -228,7 +234,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.39 -> 0.40 is where a thing sits along a shelf: one optional field, `SitsOn.x_mm` (644).
     // 0.40 -> 0.41: two optional SystemSettings fields, telnet_enabled and http_enabled.
     // 0.41 -> 0.42 is `ups` and `pdu` on `Device.role` (MOD-7): two enum variants, no key.
-    assert_eq!(tree.version.as_deref(), Some("0.42"));
+    // 0.42 -> 0.44 is Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10 to MOD-12).
+    assert_eq!(tree.version.as_deref(), Some("0.44"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

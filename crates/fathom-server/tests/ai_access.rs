@@ -420,7 +420,7 @@ fn a_payload(seed: u128) -> Vec<u8> {
     fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
 }
 
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 42;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 44;
 
 fn save_body(payload: &[u8]) -> Vec<u8> {
     let mut out = CURRENT_SCHEMA_WIRE_VERSION.to_le_bytes().to_vec();
@@ -4582,6 +4582,408 @@ fn a_host_with_containers_reads_back_at_layout_and_its_addresses_at_addresses() 
         assert!(
             addresses.contains(word),
             "{word} missing at addresses: {addresses}"
+        );
+    }
+}
+
+/// A small estate holding every MOD-10, MOD-11 and MOD-12 kind (schema 0.44): an access point
+/// that broadcasts a Wi-Fi network, a hostname served by a container behind a proxy, and a DNS
+/// server that serves a zone and forwards to another. Every text field carries a marker word,
+/// so a test can say which ones reached a reading.
+fn wifi_names_and_dns_graph() -> Graph {
+    use fathom_ir::generated::ir_types::{
+        ContainerField, DnsServerField, DnsServerRole, DnsServerSoftware, DnsZoneField,
+        ForwardsField, HostnameField, RoutedViaField, RoutedViaTls, WifiNetworkBands,
+        WifiNetworkField, WifiNetworkSecurity,
+    };
+    let p = prov(9);
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(90)), "wifi names and dns fixture")
+        .expect("open batch");
+    let node = |g: &mut Graph, kind: NodeKind, n: u128| {
+        g.insert_node(kind, Ulid(n), p.clone()).expect("a node")
+    };
+    let site = node(&mut g, NodeKind::Site, 91);
+    let ap = node(&mut g, NodeKind::Device, 92);
+    let wifi = node(&mut g, NodeKind::WifiNetwork, 93);
+    let host = node(&mut g, NodeKind::Hostname, 94);
+    let proxy = node(&mut g, NodeKind::Container, 95);
+    let dns = node(&mut g, NodeKind::DnsServer, 96);
+    let upstream = node(&mut g, NodeKind::DnsServer, 97);
+    let zone = node(&mut g, NodeKind::DnsZone, 98);
+    g.set_field(
+        ap.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier("ap-hall".into()),
+        p.clone(),
+    )
+    .expect("hostname");
+    g.set_field(
+        proxy.into(),
+        ContainerField::Name.key(),
+        scalar::Identifier("caddy".into()),
+        p.clone(),
+    )
+    .expect("container name");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Ssid.key(),
+        scalar::Text("HomeNet".into()),
+        p.clone(),
+    )
+    .expect("ssid");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Bands.key(),
+        vec![
+            WifiNetworkBands::from_token("ghz5"),
+            WifiNetworkBands::from_token("ghz6"),
+        ],
+        p.clone(),
+    )
+    .expect("bands");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::VlanId.key(),
+        scalar::VlanId(30),
+        p.clone(),
+    )
+    .expect("vlan");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Security.key(),
+        WifiNetworkSecurity::from_token("wpa3_personal"),
+        p.clone(),
+    )
+    .expect("security");
+    g.set_field(wifi.into(), WifiNetworkField::Hidden.key(), true, p.clone())
+        .expect("hidden");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Note.key(),
+        scalar::Text("wifi-note-marker".into()),
+        p.clone(),
+    )
+    .expect("wifi note");
+    g.set_field(
+        host.into(),
+        HostnameField::Name.key(),
+        scalar::Fqdn("files.example.org".into()),
+        p.clone(),
+    )
+    .expect("hostname name");
+    g.set_field(host.into(), HostnameField::Public.key(), true, p.clone())
+        .expect("public");
+    g.set_field(
+        host.into(),
+        HostnameField::Note.key(),
+        scalar::Text("hostname-note-marker".into()),
+        p.clone(),
+    )
+    .expect("hostname note");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Software.key(),
+        DnsServerSoftware::from_token("unbound"),
+        p.clone(),
+    )
+    .expect("software");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Role.key(),
+        DnsServerRole::from_token("resolver"),
+        p.clone(),
+    )
+    .expect("role");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Forwarders.key(),
+        vec![scalar::IpAddr("9.9.9.9".parse().expect("an address"))],
+        p.clone(),
+    )
+    .expect("forwarders");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Note.key(),
+        scalar::Text("dns-note-marker".into()),
+        p.clone(),
+    )
+    .expect("dns note");
+    g.set_field(
+        upstream.into(),
+        DnsServerField::Software.key(),
+        DnsServerSoftware::from_token("pihole"),
+        p.clone(),
+    )
+    .expect("software");
+    g.set_field(
+        upstream.into(),
+        DnsServerField::Role.key(),
+        DnsServerRole::from_token("both"),
+        p.clone(),
+    )
+    .expect("role");
+    g.set_field(
+        zone.into(),
+        DnsZoneField::Name.key(),
+        scalar::Fqdn("home.arpa".into()),
+        p.clone(),
+    )
+    .expect("zone name");
+    g.set_field(
+        zone.into(),
+        DnsZoneField::Note.key(),
+        scalar::Text("zone-note-marker".into()),
+        p.clone(),
+    )
+    .expect("zone note");
+    let edge = |g: &mut Graph, kind: EdgeKind, n: u128, from, to| {
+        g.insert_edge(kind, Ulid(n), from, to, p.clone())
+            .expect("an edge")
+    };
+    edge(&mut g, EdgeKind::HasWifiNetwork, 100, site, wifi);
+    edge(&mut g, EdgeKind::Broadcasts, 101, ap, wifi);
+    edge(&mut g, EdgeKind::HasHostname, 102, site, host);
+    edge(&mut g, EdgeKind::ServedBy, 103, host, proxy);
+    let via = edge(&mut g, EdgeKind::RoutedVia, 104, host, proxy);
+    g.set_field(
+        via.into(),
+        RoutedViaField::Tls.key(),
+        RoutedViaTls::from_token("terminates"),
+        p.clone(),
+    )
+    .expect("tls");
+    edge(&mut g, EdgeKind::HasDnsServer, 105, ap, dns);
+    edge(&mut g, EdgeKind::HasDnsServer, 106, proxy, upstream);
+    edge(&mut g, EdgeKind::HasDnsZone, 107, site, zone);
+    edge(&mut g, EdgeKind::Serves, 108, dns, zone);
+    let fwd = edge(&mut g, EdgeKind::Forwards, 109, dns, upstream);
+    g.set_field(
+        fwd.into(),
+        ForwardsField::Domain.key(),
+        scalar::Fqdn("corp.example.org".into()),
+        p.clone(),
+    )
+    .expect("domain");
+    g.end_batch().expect("close batch");
+    g
+}
+
+/// MOD-10 to MOD-12: Wi-Fi networks, hostnames, DNS servers and zones, and their edges, are read
+/// and may be proposed at the addresses level, and at layout alone none of them leaves; their
+/// notes wait for the notes level, as an overlay network's does.
+#[test]
+fn wifi_hostnames_and_dns_are_absent_at_layout_and_read_and_proposed_at_addresses() {
+    use fathom_server::ai_reading::{
+        needed_tier_edge, needed_tier_node, reading, settable_edge_field, settable_edge_kind,
+        settable_node_field, settable_node_kind, shows_edge_kind, shows_node_kind, why_hidden,
+        why_hidden_edge, Hidden, Tier,
+    };
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers = |t: &[Tier]| -> BTreeSet<Tier> { t.iter().copied().collect() };
+    let read = |t: &[Tier]| {
+        let out = reading(&g, &tiers(t)).expect("a reading");
+        String::from_utf8(out.document.to_canonical_bytes()).expect("utf-8")
+    };
+    let layout_tiers = tiers(&[Tier::Layout]);
+    let addresses_tiers = tiers(&[Tier::Layout, Tier::Addresses]);
+    let kinds = [
+        NodeKind::WifiNetwork,
+        NodeKind::Hostname,
+        NodeKind::DnsServer,
+        NodeKind::DnsZone,
+    ];
+    let edges = [
+        EdgeKind::HasWifiNetwork,
+        EdgeKind::Broadcasts,
+        EdgeKind::HasHostname,
+        EdgeKind::ServedBy,
+        EdgeKind::RoutedVia,
+        EdgeKind::HasDnsServer,
+        EdgeKind::HasDnsZone,
+        EdgeKind::Serves,
+        EdgeKind::Forwards,
+    ];
+    for kind in kinds {
+        assert!(!shows_node_kind(&layout_tiers, kind), "{kind:?} at layout");
+        assert!(shows_node_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(needed_tier_node(kind), Some(Tier::Addresses), "{kind:?}");
+        assert!(!settable_node_kind(&layout_tiers, kind), "{kind:?}");
+        assert!(settable_node_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(
+            why_hidden(kind, &layout_tiers),
+            Some(Hidden::NeedsLevel(Tier::Addresses))
+        );
+        assert_eq!(why_hidden(kind, &addresses_tiers), None);
+    }
+    for kind in edges {
+        assert!(!shows_edge_kind(&layout_tiers, kind), "{kind:?} at layout");
+        assert!(shows_edge_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(needed_tier_edge(kind), Some(Tier::Addresses), "{kind:?}");
+        assert!(!settable_edge_kind(&layout_tiers, kind), "{kind:?}");
+        assert!(settable_edge_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(why_hidden_edge(kind, &addresses_tiers), None);
+    }
+    assert!(settable_edge_field(&addresses_tiers, EdgeKind::RoutedVia, "tls").is_some());
+    assert!(settable_edge_field(&addresses_tiers, EdgeKind::Forwards, "domain").is_some());
+    assert!(settable_node_field(&addresses_tiers, NodeKind::WifiNetwork, "ssid").is_some());
+    assert!(settable_node_field(&addresses_tiers, NodeKind::DnsServer, "forwarders").is_some());
+    assert!(settable_node_field(&addresses_tiers, NodeKind::DnsServer, "note").is_none());
+
+    // At layout, nothing of the four reaches the reading, and it says what is waiting.
+    let layout = read(&[Tier::Layout]);
+    for word in [
+        "HomeNet",
+        "files.example.org",
+        "home.arpa",
+        "9.9.9.9",
+        "unbound",
+        "wpa3_personal",
+        "corp.example.org",
+        "\"Broadcasts\"",
+        "\"Forwards\"",
+        "\"RoutedVia\"",
+        "\"Serves\"",
+    ] {
+        assert!(!layout.contains(word), "{word} must wait: {layout}");
+    }
+    assert!(
+        layout.contains(
+            "\"needsLevel\":{\"addresses\":{\"DnsServer\":2,\"DnsZone\":1,\"Hostname\":1,\"WifiNetwork\":1}}"
+        ),
+        "{layout}"
+    );
+    assert!(
+        layout.contains("ap-hall") && layout.contains("caddy"),
+        "{layout}"
+    );
+
+    // At addresses, every kind, every listed field and every edge, never a note.
+    let addresses = read(&[Tier::Layout, Tier::Addresses]);
+    for word in [
+        "HomeNet",
+        "\"bands\":[\"ghz5\",\"ghz6\"]",
+        "\"vlan_id\":\"30\"",
+        "\"security\":\"wpa3_personal\"",
+        "\"hidden\":true",
+        "files.example.org",
+        "\"public\":true",
+        "\"software\":\"unbound\"",
+        "\"role\":\"resolver\"",
+        "9.9.9.9",
+        "\"software\":\"pihole\"",
+        "home.arpa",
+        "corp.example.org",
+        "\"tls\":\"terminates\"",
+        "\"HasWifiNetwork\"",
+        "\"Broadcasts\"",
+        "\"HasHostname\"",
+        "\"ServedBy\"",
+        "\"RoutedVia\"",
+        "\"HasDnsServer\"",
+        "\"HasDnsZone\"",
+        "\"Serves\"",
+        "\"Forwards\"",
+    ] {
+        assert!(addresses.contains(word), "{word} missing: {addresses}");
+    }
+    for marker in [
+        "wifi-note-marker",
+        "hostname-note-marker",
+        "dns-note-marker",
+        "zone-note-marker",
+    ] {
+        assert!(
+            !addresses.contains(marker),
+            "{marker} is notes: {addresses}"
+        );
+    }
+
+    // At notes, the notes too.
+    let notes = read(&[Tier::Layout, Tier::Addresses, Tier::Notes]);
+    for marker in [
+        "wifi-note-marker",
+        "hostname-note-marker",
+        "dns-note-marker",
+        "zone-note-marker",
+    ] {
+        assert!(notes.contains(marker), "{marker} missing: {notes}");
+    }
+}
+
+/// MOD-10: a Wi-Fi network has no passphrase, key, secret or password field, in the schema and
+/// on every list an AI is shown or may set from (ADR-0042: that belongs in the vault).
+#[test]
+fn a_wifi_network_has_no_passphrase_like_field_on_any_list() {
+    use fathom_ir::generated::ir_types::WifiNetworkField;
+    use fathom_server::ai_reading::{reading, settable_node_field, Tier};
+    use std::collections::BTreeSet;
+
+    let banned = [
+        "pass",
+        "psk",
+        "key",
+        "secret",
+        "pwd",
+        "credential",
+        "token",
+        "shared",
+    ];
+    let declared: Vec<&str> = WifiNetworkField::ALL.iter().map(|f| f.name()).collect();
+    assert_eq!(
+        declared,
+        ["ssid", "bands", "vlan_id", "security", "hidden", "note"],
+        "the fields WifiNetwork declares: a new one is a decision, not an addition"
+    );
+    for name in &declared {
+        for word in banned {
+            assert!(!name.contains(word), "{name} looks like a secret ({word})");
+        }
+    }
+
+    let g = wifi_names_and_dns_graph();
+    let all: BTreeSet<Tier> = Tier::ALL.into_iter().collect();
+    let out = reading(&g, &all).expect("a reading");
+    let Json::Obj(doc) = out.document else {
+        panic!("a reading is an object")
+    };
+    let Some(Json::Arr(nodes)) = doc.get("nodes") else {
+        panic!("a reading lists nodes")
+    };
+    let mut seen = 0;
+    for node in nodes {
+        let Json::Obj(node) = node else { continue };
+        if !matches!(node.get("kind"), Some(Json::Str(k)) if k == "WifiNetwork") {
+            continue;
+        }
+        seen += 1;
+        let Some(Json::Obj(fields)) = node.get("fields") else {
+            panic!("a node lists its fields")
+        };
+        for name in fields.keys() {
+            assert!(
+                declared.contains(&name.as_str()),
+                "a Wi-Fi network listed {name}"
+            );
+        }
+        assert_eq!(fields.len(), declared.len(), "{fields:?}");
+    }
+    assert_eq!(seen, 1, "the fixture's one Wi-Fi network");
+
+    for guess in [
+        "passphrase",
+        "password",
+        "psk",
+        "pre_shared_key",
+        "key",
+        "secret",
+        "radius_secret",
+    ] {
+        assert!(
+            settable_node_field(&all, NodeKind::WifiNetwork, guess).is_none(),
+            "an AI may not set {guess}"
         );
     }
 }
