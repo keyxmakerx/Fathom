@@ -3380,20 +3380,11 @@ impl SessionStore {
         // (4) The principal — on both planes.
         set_account_id(tx, &row.principal_id).await?;
         match row.principal_kind {
-            PrincipalKind::Account => {
-                let disabled: Option<bool> = tx
-                    .query_opt(
-                        "SELECT disabled_at IS NOT NULL FROM accounts WHERE id = $1",
-                        &[&row.principal_id],
-                    )
-                    .await?
-                    .map(|r| r.get(0));
-                match disabled {
-                    Some(false) => {}
-                    Some(true) => return Err(SessionError::AccountDisabled),
-                    None => return Err(SessionError::NoSuchSession),
-                }
-            }
+            PrincipalKind::Account => match repo::account_disabled(tx, &row.principal_id).await? {
+                Some(false) => {}
+                Some(true) => return Err(SessionError::AccountDisabled),
+                None => return Err(SessionError::NoSuchSession),
+            },
             // **A suspended operator stops at the next request**, as `0013` §A
             // says of a disabled account and by the same mechanism: a column
             // re-read inside the transaction that will also authorise, never a
@@ -4536,7 +4527,8 @@ async fn query_sessions_in_organisation(
 /// account's rows stayed, so re-enabling it brought its old browsers back. Steward plane only:
 /// an operator bound to the account is the operator plane's, disabled there.
 ///
-/// `by` is whoever disabled it, carried into each `account_signed_out` entry.
+/// `by` is whoever disabled it, carried into each `account_signed_out` entry. The account's AI
+/// app connections end too: a token is a session an app holds.
 pub async fn end_every_session_of_disabled_account(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -4554,7 +4546,10 @@ pub async fn end_every_session_of_disabled_account(
         "",
         by,
     )
-    .await
+    .await?;
+    // And its AI app connections, by the same act (`ai::end_connections_of_disabled_account`).
+    crate::ai::end_connections_of_disabled_account(tx, account).await?;
+    Ok(())
 }
 
 /// One session, signed out: the entry, the revocation row, the delete. This is what
