@@ -11,6 +11,7 @@
 //! What enforces what, by function:
 //! - [`add`]: `read`; text cleaned as a scan's and a count note's are ([`counts::clean_read`],
 //!   [`counts::clean_note`]); capped per design and per person under an advisory lock; sealed.
+//! - [`set_note`]: `read`, and only the person who added the entry, while it is waiting.
 //! - [`add_photo`]: `read`, and only the person who added the entry, while it is waiting; two at
 //!   most; an image by its first bytes; at most [`MAX_PHOTO_BYTES`]; the design's waiting photos
 //!   capped in total. Sealed and bound to the entry and the slot.
@@ -519,6 +520,66 @@ pub async fn add_photo(
             "UPDATE unsorted_entries SET photos = $3, version = version + 1 \
              WHERE organisation_id = $1 AND id = $2 AND state = 'waiting' AND version = $4",
             &[&tenant, &entry, &slot, &version],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(DesignError::Refused);
+    }
+    let row = entry_row(tx, &tenant, entry).await?;
+    Opener::new(auth).open_entry(tx, &row).await
+}
+
+/// Change the note on a waiting entry the caller added (typed on the phone after the scan). Needs
+/// `read`; for anyone but the one who added it the entry is not there. What was read stays as read.
+pub async fn set_note(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: DesignId,
+    entry: &str,
+    note: &str,
+) -> Result<Entry, DesignError> {
+    authorise(tx, auth, design, Capability::Read).await?;
+    require_design(tx, auth, design).await?;
+    let note = counts::clean_note(note)?;
+    let tenant = auth.ctx.tenant().to_string();
+    let design_text = design.to_string();
+    let me = auth.ctx.actor().to_string();
+    let row = lock_entry(tx, &tenant, &design_text, entry).await?;
+    let e = Opener::new(auth).open_entry(tx, &row).await?;
+    if e.added_by != me {
+        return Err(DesignError::NoSuchUnsorted);
+    }
+    if e.state != "waiting" {
+        return Err(DesignError::UnsortedConflict {
+            state: e.state,
+            version: e.version,
+        });
+    }
+    let sealer = Sealer::new(tx, auth).await?;
+    let epoch = sealer.epoch();
+    let (ciphertext, nonce) = sealer
+        .seal(
+            tx,
+            &tenant,
+            &entry_aad(
+                &tenant,
+                entry,
+                &design_text,
+                &me,
+                e.place.as_deref(),
+                e.count.as_deref(),
+                e.scan.as_deref(),
+                epoch,
+            ),
+            &entry_body(&e.read, &note),
+        )
+        .await?;
+    let changed = tx
+        .execute(
+            "UPDATE unsorted_entries SET ciphertext = $3, nonce = $4, key_epoch = $5, \
+             version = version + 1 \
+             WHERE organisation_id = $1 AND id = $2 AND state = 'waiting' AND version = $6",
+            &[&tenant, &entry, &ciphertext, &nonce, &epoch, &e.version],
         )
         .await?;
     if changed != 1 {

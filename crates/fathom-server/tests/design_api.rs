@@ -10514,6 +10514,43 @@ async fn unsorted_three_boxes_received_become_one_device_and_two_spares() {
     let bare = expect_ok(call(addr, &ann, "POST", &path, &canon(vec![])).await).await;
     assert_eq!(text_of(&bare, "read"), "");
 
+    // A note typed after the scan, by the one who added it only.
+    let noted = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{e2}/note"),
+            &canon(vec![("note", jstr("two in one box"))]),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(text_of(&noted, "note"), "two in one box");
+    assert_eq!(
+        text_of(&noted, "read"),
+        "FOC2145X0AC",
+        "what was read stays"
+    );
+    let (status, _) = call(
+        addr,
+        &bob,
+        "POST",
+        &format!("{path}/{e2}/note"),
+        &canon(vec![("note", jstr("x"))]),
+    )
+    .await;
+    assert_eq!(status, "404");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{e2}/note"),
+        &canon(vec![("note", jstr("enable secret cisco123"))]),
+    )
+    .await;
+    assert_eq!(status, "422", "a note is checked as a count's is");
+
     // Photos: two at most, pictures only, and only by the one who added the entry.
     for (n, e) in [(1, &e1), (2, &e2), (3, &e3)] {
         let r = expect_ok(

@@ -4,6 +4,8 @@
 //! - `GET  .../designs/{d}/unsorted`: `[entry]`. `draw` sees every waiting entry and the newest
 //!   decided; `read` only its own.
 //! - `POST .../designs/{d}/unsorted`: body `{read?, note?, place?}`. Needs `read`. Answers the entry.
+//! - `POST .../designs/{d}/unsorted/{e}/note`: body `{note}`. Only the person who added the entry,
+//!   while it waits. Answers the entry.
 //! - `POST .../designs/{d}/unsorted/{e}/photos`: the body is the picture's bytes. Only the person
 //!   who added the entry, while it waits. Answers the entry.
 //! - `GET  .../designs/{d}/unsorted/{e}/photos/{slot}`: the picture's bytes, never rendered by the
@@ -41,6 +43,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/designs/{design}/unsorted/discard",
             post(discard_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/unsorted/{entry}/note",
+            post(note_handler),
         )
         .route(
             "/organisations/{organisation}/designs/{design}/unsorted/{entry}/photos",
@@ -148,6 +154,21 @@ async fn add_handler(
     let place = str_field(&mut m, "place")?;
     let made = with_auth!(state, signed, organisation, |tx, auth| {
         unsorted::add(&tx, &auth, design_id, &read, &note, place.as_deref()).await?
+    });
+    Ok(json_response(made.to_json()))
+}
+
+async fn note_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design, entry)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let entry = parse_entry_id(&entry)?;
+    let mut m = object_body(&signed.body, &["note"])?;
+    let note = str_field(&mut m, "note")?.ok_or_else(malformed)?;
+    let made = with_auth!(state, signed, organisation, |tx, auth| {
+        unsorted::set_note(&tx, &auth, design_id, &entry, &note).await?
     });
     Ok(json_response(made.to_json()))
 }
