@@ -122,12 +122,9 @@ export async function fetchPeople(organisation: string): Promise<People> {
   return parsePeople(await signedFetch('GET', `/organisations/${encodeURIComponent(organisation)}/people`));
 }
 
-/** Take away one access row. Only a grant made at a folder can be removed here;
- * the server refuses the rest, and `revocable` already says so. */
+/** Take away one access row, at a folder or across the whole organisation (#50). The
+ * server refuses the rest (genesis, inherited, your own), and `revocable` already says so. */
 export async function removeAccess(organisation: string, row: AccessRow): Promise<{ takesEffectAtUnix: number | null; delayed: boolean }> {
-  if (row.scopeId === null) {
-    throw new Error('Access given to the whole organisation cannot be removed from this screen yet.');
-  }
   return stopSharing(organisation, row.scopeId, row.grant);
 }
 

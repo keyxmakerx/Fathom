@@ -2656,7 +2656,8 @@ pub(crate) async fn access_lines(
         let direct = check
             .holds(tx, auth, verified, g.scope_id.as_deref())
             .await?;
-        let revocable = direct && !g.is_genesis && !g.is_recovery;
+        // The revoke gate's own rule (`revocable_grant_at`): never the caller's own grant.
+        let revocable = direct && !g.is_genesis && !g.is_recovery && g.subject_id != caller;
         let line = |scope: Option<String>, inherited: bool| AccessLine {
             scope,
             capability: g.capability,

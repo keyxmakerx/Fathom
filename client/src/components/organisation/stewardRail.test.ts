@@ -14,6 +14,11 @@ describe('the Steward list (ADR-0088)', () => {
     expect(entries.filter((e) => e.notFinished).map((e) => e.page)).toEqual([]);
   });
 
+  it('lists Signed-in browsers after Waiting for you, for a Steward of the whole organisation only (#50)', () => {
+    expect(shownRail({ waitingReady: true, rootSteward: true })[0].entries.map((e) => e.page)).toEqual(['people', 'teams', 'waiting', 'browsers']);
+    expect(shownRail({ waitingReady: true, rootSteward: false })[0].entries.map((e) => e.page)).toEqual(['people', 'teams', 'waiting']);
+  });
+
   it('leaves Waiting for you out until its count has loaded', () => {
     expect(shownRail({ waitingReady: false })[0].entries.map((e) => e.page)).toEqual(['people', 'teams']);
   });

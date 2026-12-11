@@ -136,6 +136,95 @@ export function shareGrantBytes(f: {
   });
 }
 
+/** A proposal must name this browser's own key as the granter's, or nothing is signed. */
+function requireOwnGranterKey(proposal: Record<string, unknown>, granterKeyFpr: Uint8Array): void {
+  if (text(proposal, 'granter_key_fpr') !== toHex(granterKeyFpr)) {
+    throw new Error('The server proposed a grant signed by a key that is not this browser’s, so it was not signed.');
+  }
+}
+
+/** How long a Steward grant may last (`grants::STEWARD_GRANT_LIFETIME_SECONDS`) and the
+ * sole-steward delay it must outlast (`grants::SOLE_STEWARD_DELAY_SECONDS`). */
+export const STEWARD_LIFETIME_SECONDS = 365 * 24 * 60 * 60;
+const SOLE_STEWARD_DELAY_SECONDS = 24 * 60 * 60;
+
+/** What making someone a Steward came to. */
+export interface StewardMade {
+  /** Another Steward must second it before it counts (Waiting for you). */
+  needsSecond: boolean;
+  /** When it starts: a day from now when you are the only Steward. */
+  effectiveFromUnix: number;
+}
+
+/**
+ * Make an existing member a Steward of `scope`, or of the whole organisation with `scope`
+ * null (#50). The server picks the expiry (a year) and whether this is the sole-steward path
+ * (a day's wait); the bytes are rebuilt here from the person, the place and those two
+ * values, each checked, and nothing is signed unless they match.
+ */
+export async function makeSteward(
+  organisation: string,
+  scope: string | null,
+  person: string,
+  nowUnix: number = Math.floor(Date.now() / 1000),
+): Promise<StewardMade> {
+  const key = await signingKey();
+  const granter = getSession()?.accountId;
+  if (!granter) throw new NoSigningKeyHere();
+  const granterKeyFpr = await ownKeyFingerprint();
+  const org = `/organisations/${encodeURIComponent(organisation)}`;
+  const proposal = parseJson(
+    await signedFetch('POST', `${org}/stewards/propose`, concatBytes(lp(utf8(toHex(granterKeyFpr))), lp(utf8(person)), lp(utf8(scope ?? '')))),
+    'proposal',
+  );
+  requireOwnGranterKey(proposal, granterKeyFpr);
+  const effectiveFromUnix = Number(text(proposal, 'effective_from_unix'));
+  const authEpoch = Number(text(proposal, 'auth_epoch'));
+  const expiresAtUnix = Number(text(proposal, 'expires_at_unix'));
+  const sole = proposal.sole_steward_appointment === true;
+  const refuse = (why: string): never => {
+    throw new Error(`The server proposed a Steward grant that is not the one you chose (${why}), so it was not signed.`);
+  };
+  if (text(proposal, 'subject') !== person) refuse('another person');
+  if (text(proposal, 'capability') !== 'steward') refuse('not a Steward');
+  if (![effectiveFromUnix, authEpoch, expiresAtUnix].every(Number.isSafeInteger)) refuse('unreadable numbers');
+  if (expiresAtUnix > nowUnix + STEWARD_LIFETIME_SECONDS + 300 || expiresAtUnix <= nowUnix + SOLE_STEWARD_DELAY_SECONDS) refuse('an expiry outside a year');
+  const local = grantBytes({
+    organisation,
+    rootPubkeyFpr: fromHex(text(proposal, 'root_pubkey_fpr')),
+    scope: scope ?? '',
+    subject: person,
+    subjectKeyFpr: fromHex(text(proposal, 'subject_key_fpr')),
+    capability: 'steward',
+    granter,
+    granterKeyFpr,
+    effectiveFromUnix,
+    expiresAtUnix,
+    soleSteward: sole,
+    authEpoch,
+  });
+  if (!sameBytes(local, fromHex(text(proposal, 'bytes')))) refuse('different bytes');
+  const signature = await signMessage(key, local);
+  const answer = parseJson(
+    await signedFetch(
+      'POST',
+      `${org}/stewards/sign`,
+      concatBytes(
+        lp(utf8(person)),
+        lp(utf8(scope ?? '')),
+        lp(utf8(String(effectiveFromUnix))),
+        lp(utf8(String(authEpoch))),
+        ...['granter_key_fpr', 'subject_key_fpr', 'root_pubkey_fpr'].map((f) => lp(utf8(text(proposal, f)))),
+        lp(utf8(String(expiresAtUnix))),
+        lp(utf8(sole ? '1' : '0')),
+        lp(utf8(toHex(signature))),
+      ),
+    ),
+    'steward',
+  );
+  return { needsSecond: answer.needs_second === true, effectiveFromUnix };
+}
+
 /** Give `person` View (`read`) or Draw at the scope: propose, sign, send. The
  * bytes signed are rebuilt here from the steward's own choice; a proposal whose
  * bytes differ is refused. */
@@ -159,9 +248,7 @@ export async function shareWith(
     ),
     'proposal',
   );
-  if (text(proposal, 'granter_key_fpr') !== toHex(granterKeyFpr)) {
-    throw new Error('The server proposed a grant signed by a key that is not this browser’s, so it was not signed.');
-  }
+  requireOwnGranterKey(proposal, granterKeyFpr);
   const effectiveFromUnix = Number(text(proposal, 'effective_from_unix'));
   const authEpoch = Number(text(proposal, 'auth_epoch'));
   const local = shareGrantBytes({
@@ -194,15 +281,17 @@ export async function shareWith(
   );
 }
 
-/** Take back one View/Draw grant made at this scope. The bytes to sign must be a
- * revocation of this grant, in this organisation, at the time being sent. */
+/** Take back one grant made at this scope, or with `scope` null one made to the whole
+ * organisation (#50). The bytes to sign must be a revocation of this grant, in this
+ * organisation, at the time being sent. */
 export async function stopSharing(
   organisation: string,
-  scope: string,
+  scope: string | null,
   grant: string,
 ): Promise<{ takesEffectAtUnix: number | null; delayed: boolean }> {
   const key = await signingKey();
-  const path = `${base(organisation, scope)}/grants/${encodeURIComponent(grant)}/revoke`;
+  const where = scope === null ? `/organisations/${encodeURIComponent(organisation)}` : base(organisation, scope);
+  const path = `${where}/grants/${encodeURIComponent(grant)}/revoke`;
   const prepared = parseJson(await signedFetch('GET', path), 'revoke');
   const at = Number(text(prepared, 'at'));
   const bytes = fromHex(text(prepared, 'bytes'));

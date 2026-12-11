@@ -136,7 +136,6 @@ export function whyNotRemovable(row: AccessRow, you: boolean): string | null {
   if (row.inherited) return 'Comes from a folder above; remove it there.';
   if (!row.revocable) return 'You do not steward this folder.';
   if (you) return 'You cannot remove your own access here.';
-  if (row.scopeId === null) return 'Given to the whole organisation; not removable from this screen yet.';
   return null;
 }
 
@@ -268,4 +267,30 @@ export function stewardNeeds(sole: boolean): string {
 export function expiryFromDays(days: number, nowUnix: number): number | null {
   if (!Number.isInteger(days) || days < 2 || days > 365) return null;
   return nowUnix + days * DAY_SECONDS;
+}
+
+/** A live Steward grant for the whole organisation on this row. */
+function liveRootSteward(a: AccessRow, nowMs: number): boolean {
+  return (
+    a.capability === 'steward' &&
+    a.scopeId === null &&
+    !a.awaitingSecond &&
+    !a.suspended &&
+    a.effectiveFromUnix * 1000 <= nowMs &&
+    (a.expiresAtUnix === null || a.expiresAtUnix * 1000 > nowMs)
+  );
+}
+
+/** Whether the person looking is a Steward of the whole organisation (what the organisation's
+ * Signed-in browsers need, #50). The server decides; this only hides what it would refuse. */
+export function youStewardTheOrganisation(people: readonly Person[], nowMs: number = Date.now()): boolean {
+  return people.some((p) => p.you && p.access.some((a) => liveRootSteward(a, nowMs)));
+}
+
+/** Whether exactly one person holds a live Steward grant for the whole organisation: the
+ * server's sole-steward test (`grants::server_choices`) as far as this list shows it. Only
+ * the words before signing use it; what the server answers after signing is the truth. */
+export function isSoleSteward(people: readonly Person[], nowMs: number = Date.now()): boolean {
+  const stewards = people.filter((p) => p.access.some((a) => liveRootSteward(a, nowMs)));
+  return stewards.length <= 1;
 }
