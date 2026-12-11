@@ -43,7 +43,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
-import { base32Decode, totpCode } from './drive-lib/kit.mjs';
+import { base32Decode, totpCode, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const ROOT = process.env.FATHOM_ROOT
   ?? fileURLToPath(new URL('..', import.meta.url));
@@ -51,7 +52,7 @@ const ROOT = process.env.FATHOM_ROOT
 // ground rule 3), so the binary is not always under ./target.
 const TARGET_DIR = process.env.CARGO_TARGET_DIR ?? join(ROOT, 'target');
 const SERVER_BIN = process.env.FATHOM_SERVER_BIN ?? join(TARGET_DIR, 'debug', 'fathom-server');
-const PORT = 18092;
+const PORT = await freePort();
 const SERVER_URL = `http://127.0.0.1:${PORT}`;
 const DB_NAME = 'fathom_place_csp';
 const RUNTIME_URL = runtimeUrl(DB_NAME);
@@ -86,18 +87,6 @@ function psql(sql, { allowFailure = false } = {}) {
   return sh('psql', ['-d', superuserUrl('postgres'), '-qc', sql], {
     allowFailure,
   });
-}
-
-async function waitForHttp(url, attempts = 100) {
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      const response = await fetch(url);
-      return response;
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error(`${url} never answered`);
 }
 
 let serverProc = null;
