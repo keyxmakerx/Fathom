@@ -10357,10 +10357,22 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
 // Receive and Unsorted (ADR-0094 decision 10; migration 0120; VER-5)
 // ---------------------------------------------------------------------------
 
-/// A tiny PNG's first bytes and some more: the server knows a picture by its signature only.
-fn a_png(tag: &str) -> Vec<u8> {
-    let mut b = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+/// A JPEG-shaped photo as a phone camera writes one: Exif with a GPS position before the picture.
+/// The server knows a picture by its segments only, so the scan data is just the tag.
+fn a_jpeg(tag: &str) -> Vec<u8> {
+    let exif = b"Exif\0\0MM\0*GPSLatitude 51.5007N";
+    let mut b = vec![0xff, 0xd8, 0xff, 0xe1];
+    b.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+    b.extend_from_slice(exif);
+    b.extend_from_slice(&a_clean_jpeg(tag)[2..]);
+    b
+}
+
+/// What the server keeps of [`a_jpeg`]: the picture, no metadata.
+fn a_clean_jpeg(tag: &str) -> Vec<u8> {
+    let mut b = vec![0xff, 0xd8, 0xff, 0xdb, 0, 3, 0, 0xff, 0xda, 0, 3, 1];
     b.extend_from_slice(tag.as_bytes());
+    b.extend_from_slice(&[0xff, 0xd9]);
     b
 }
 
@@ -10433,7 +10445,7 @@ async fn unsorted_refuses_a_caller_without_read_the_same_for_a_real_design_and_a
             receive_body("FOC2145X0AB", None, None),
         ),
         ("GET", String::new(), Vec::new()),
-        ("POST", format!("/{id}/photos"), a_png("x")),
+        ("POST", format!("/{id}/photos"), a_jpeg("x")),
         ("GET", format!("/{id}/photos/1"), Vec::new()),
         (
             "POST",
@@ -10559,7 +10571,7 @@ async fn unsorted_three_boxes_received_become_one_device_and_two_spares() {
                 &ann,
                 "POST",
                 &format!("{path}/{e}/photos"),
-                &a_png(&format!("box{n}")),
+                &a_jpeg(&format!("box{n}")),
             )
             .await,
         )
@@ -10572,7 +10584,7 @@ async fn unsorted_three_boxes_received_become_one_device_and_two_spares() {
             &ann,
             "POST",
             &format!("{path}/{e1}/photos"),
-            &a_png("label"),
+            &a_jpeg("label"),
         )
         .await,
     )
@@ -10582,7 +10594,7 @@ async fn unsorted_three_boxes_received_become_one_device_and_two_spares() {
         &ann,
         "POST",
         &format!("{path}/{e1}/photos"),
-        &a_png("3rd"),
+        &a_jpeg("3rd"),
     )
     .await;
     assert_eq!(status, "429", "a third photo");
@@ -10600,7 +10612,7 @@ async fn unsorted_three_boxes_received_become_one_device_and_two_spares() {
         &bob,
         "POST",
         &format!("{path}/{e2}/photos"),
-        &a_png("b"),
+        &a_jpeg("b"),
     )
     .await;
     assert_eq!(status, "404", "someone else's entry is not there");
@@ -10621,10 +10633,10 @@ async fn unsorted_three_boxes_received_become_one_device_and_two_spares() {
         .collect();
     let (status, photo) = call(addr, &drawer, "GET", &format!("{path}/{e1}/photos/2"), b"").await;
     assert_eq!(status, "200");
-    assert_eq!(photo, a_png("label"));
+    assert_eq!(photo, a_clean_jpeg("label"), "kept without its Exif");
     let (status, photo) = call(addr, &ann, "GET", &format!("{path}/{e1}/photos/1"), b"").await;
     assert_eq!(status, "200", "the one who added it reads it back");
-    assert_eq!(photo, a_png("box1"));
+    assert_eq!(photo, a_clean_jpeg("box1"));
 
     // A reader sorts nothing.
     let sorting = [
@@ -10735,7 +10747,7 @@ async fn unsorted_discarding_empties_what_was_read_and_the_photos() {
             &ann,
             "POST",
             &format!("{path}/{id}/photos"),
-            &a_png("p"),
+            &a_jpeg("p"),
         )
         .await,
     )
@@ -10770,6 +10782,99 @@ async fn unsorted_discarding_empties_what_was_read_and_the_photos() {
 }
 
 #[tokio::test]
+async fn unsorted_a_photo_is_refused_once_decided_under_another_design_and_over_the_limit() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (_other_scope, other) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let other_path = unsorted_path(&estate, other);
+    let photo = |id: &str, on: &str| format!("{on}/{id}/photos");
+
+    // Under another design's path an entry is not there, though Ann may use that design.
+    let e = receive(addr, &ann, &path, "LATE-PHOTO-0001").await;
+    let id = text_of(&e, "id");
+    let (status, _) = call(addr, &ann, "GET", &other_path, b"").await;
+    assert_eq!(status, "200", "Ann can read the other design");
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &other_path), &a_jpeg("x")).await;
+    assert_eq!(status, "404", "an entry under another design's path");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "GET",
+        &format!("{other_path}/{id}/photos/1"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "404");
+
+    // Over the limit, and pictures the phone never sends.
+    let mut big = a_jpeg("big");
+    big.splice(
+        big.len() - 2..big.len() - 2,
+        std::iter::repeat_n(7u8, 1_000_001),
+    );
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &path), &big).await;
+    assert_eq!(status, "400", "a photo over 1 MB");
+    let png = [
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+        b"tEXtGPS",
+    ]
+    .concat();
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &path), &png).await;
+    assert_eq!(
+        status, "400",
+        "a PNG: only a JPEG, which the server can clean"
+    );
+    let mut cut = a_jpeg("cut");
+    cut.truncate(cut.len() - 2);
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &path), &cut).await;
+    assert_eq!(status, "400", "a JPEG with no end");
+
+    // Once sorted or discarded, an entry takes no more photos.
+    let d = receive(addr, &ann, &path, "LATE-PHOTO-0002").await;
+    let did = text_of(&d, "id");
+    let became = format!("stock-item:{}", fathom_server::ids::new_ulid());
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/sort"),
+        &entries_body(&[(&id, int_of(&e, "version"), Some(&became))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/discard"),
+        &entries_body(&[(&did, int_of(&d, "version"), None)]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    for gone in [&id, &did] {
+        let (status, _) = call(addr, &ann, "POST", &photo(gone, &path), &a_jpeg("late")).await;
+        assert_eq!(status, "409", "a photo after the entry was decided");
+    }
+    let client = support::superuser_client_on_test_database().await;
+    let photos: i64 = client
+        .query_one(
+            "SELECT count(*) FROM unsorted_photos WHERE entry_id = ANY($1)",
+            &[&vec![id.clone(), did.clone()]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(photos, 0, "nothing was stored by any refused photo");
+}
+
+#[tokio::test]
 async fn unsorted_an_entry_and_a_photo_are_sealed_at_rest_and_bound_to_their_rows() {
     let _site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
@@ -10795,7 +10900,7 @@ async fn unsorted_an_entry_and_a_photo_are_sealed_at_rest_and_bound_to_their_row
     .await;
     let b = receive(addr, &ann, &path, "ZQX-5513-OTHER-BOX").await;
     let (a, b) = (text_of(&a, "id"), text_of(&b, "id"));
-    let picture = a_png("PICTURE-OF-A-LABEL-FOC2145X0AB");
+    let picture = a_jpeg("PICTURE-OF-A-LABEL-FOC2145X0AB");
     expect_ok(call(addr, &ann, "POST", &format!("{path}/{a}/photos"), &picture).await).await;
     expect_ok(
         call(
@@ -10803,7 +10908,7 @@ async fn unsorted_an_entry_and_a_photo_are_sealed_at_rest_and_bound_to_their_row
             &ann,
             "POST",
             &format!("{path}/{b}/photos"),
-            &a_png("other"),
+            &a_jpeg("other"),
         )
         .await,
     )
@@ -10868,7 +10973,7 @@ async fn unsorted_an_entry_and_a_photo_are_sealed_at_rest_and_bound_to_their_row
         .unwrap();
     let (status, photo) = call(addr, &drawer, "GET", &format!("{path}/{a}/photos/1"), b"").await;
     assert_eq!(status, "200", "the photo itself still opens");
-    assert_eq!(photo, picture);
+    assert_eq!(photo, a_clean_jpeg("PICTURE-OF-A-LABEL-FOC2145X0AB"));
 }
 
 #[tokio::test]
@@ -10889,7 +10994,7 @@ async fn unsorted_the_app_role_cannot_delete_or_rewrite_and_the_database_binds_w
             &ann,
             "POST",
             &format!("{path}/{id}/photos"),
-            &a_png("p"),
+            &a_jpeg("p"),
         )
         .await,
     )
@@ -10981,7 +11086,7 @@ async fn unsorted_entries_do_not_cross_organisations_and_are_capped() {
             &ann,
             "POST",
             &format!("{path}/{id}/photos"),
-            &a_png("p"),
+            &a_jpeg("p"),
         )
         .await,
     )

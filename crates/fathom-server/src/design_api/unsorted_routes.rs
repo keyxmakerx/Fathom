@@ -106,35 +106,13 @@ fn entries_field(
         .collect()
 }
 
-macro_rules! with_auth {
-    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr) => {{
-        let mut client = $state
-            .sessions
-            .pool()
-            .get()
-            .await
-            .map_err(SessionError::Pool)?;
-        let ($tx, ctx, tenant_key) =
-            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
-        let $auth = Authority {
-            ring: &$state.ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &$state.watch,
-        };
-        let out = $body;
-        $tx.commit().await.map_err(SessionError::Db)?;
-        out
-    }};
-}
-
 async fn list_handler(
     State(state): State<DesignApiState>,
     PathExtractor((organisation, design)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let design_id = parse_design(&design)?;
-    let found = with_auth!(state, signed, organisation, |tx, auth| {
+    let found = in_org!(state, signed, organisation, |tx, auth| {
         unsorted::list(&tx, &auth, design_id).await?
     });
     Ok(json_response(Json::Arr(
@@ -152,7 +130,7 @@ async fn add_handler(
     let read = str_field(&mut m, "read")?.unwrap_or_default();
     let note = str_field(&mut m, "note")?.unwrap_or_default();
     let place = str_field(&mut m, "place")?;
-    let made = with_auth!(state, signed, organisation, |tx, auth| {
+    let made = in_org!(state, signed, organisation, |tx, auth| {
         unsorted::add(&tx, &auth, design_id, &read, &note, place.as_deref()).await?
     });
     Ok(json_response(made.to_json()))
@@ -167,7 +145,7 @@ async fn note_handler(
     let entry = parse_entry_id(&entry)?;
     let mut m = object_body(&signed.body, &["note"])?;
     let note = str_field(&mut m, "note")?.ok_or_else(malformed)?;
-    let made = with_auth!(state, signed, organisation, |tx, auth| {
+    let made = in_org!(state, signed, organisation, |tx, auth| {
         unsorted::set_note(&tx, &auth, design_id, &entry, &note).await?
     });
     Ok(json_response(made.to_json()))
@@ -181,7 +159,7 @@ async fn add_photo_handler(
     let design_id = parse_design(&design)?;
     let entry = parse_entry_id(&entry)?;
     let bytes = signed.body.to_vec();
-    let made = with_auth!(state, signed, organisation, |tx, auth| {
+    let made = in_org!(state, signed, organisation, |tx, auth| {
         unsorted::add_photo(&tx, &auth, design_id, &entry, &bytes).await?
     });
     Ok(json_response(made.to_json()))
@@ -204,7 +182,7 @@ async fn photo_handler(
         "2" => 2,
         _ => return Err(SessionError::Malformed("photo slot").into()),
     };
-    let bytes = with_auth!(state, signed, organisation, |tx, auth| {
+    let bytes = in_org!(state, signed, organisation, |tx, auth| {
         unsorted::photo(&tx, &auth, design_id, &entry, slot).await?
     });
     Ok(download_response(bytes))
@@ -230,7 +208,7 @@ async fn decide(
     } else {
         Decision::Discard(&discards)
     };
-    let done = with_auth!(state, signed, organisation, |tx, auth| {
+    let done = in_org!(state, signed, organisation, |tx, auth| {
         unsorted::decide(&tx, &auth, design_id, decision).await?
     });
     Ok(json_response(Json::Arr(

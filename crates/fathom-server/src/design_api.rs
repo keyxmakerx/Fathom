@@ -399,6 +399,50 @@ pub fn router(state: DesignApiState) -> Router {
         .with_state(state)
 }
 
+/// Opens the organisation's transaction as the signed caller, binds `$tx` and `$auth` (and, in the
+/// third form, the device-reading keys as `$keys`), runs `$body`, and commits only if it got that
+/// far. The second form turns an `Err` from `$body` into a response with `$on_err` and does not
+/// commit. One copy for every child route module; the names it uses (`begin_org`, `Authority`,
+/// `SessionError`, `ReadingKeys`) are resolved where it is called.
+macro_rules! in_org {
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr) => {
+        in_org!(@open $state, $signed, $organisation, $tx, $auth, { $body })
+    };
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr, or $on_err:expr) => {
+        in_org!(@open $state, $signed, $organisation, $tx, $auth, {
+            match $body {
+                Ok(v) => v,
+                Err(e) => return Ok($on_err(e)),
+            }
+        })
+    };
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident, $keys:ident| $body:expr) => {
+        in_org!(@open $state, $signed, $organisation, $tx, $auth, {
+            let $keys = ReadingKeys::derive($auth.tenant_key, &$auth.ctx.tenant().to_string());
+            $body
+        })
+    };
+    (@open $state:expr, $signed:expr, $organisation:expr, $tx:ident, $auth:ident, $body:block) => {{
+        let mut client = $state
+            .sessions
+            .pool()
+            .get()
+            .await
+            .map_err(SessionError::Pool)?;
+        let ($tx, ctx, tenant_key) =
+            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
+        let $auth = Authority {
+            ring: &$state.ring,
+            ctx: &ctx,
+            tenant_key: &tenant_key,
+            watch: &$state.watch,
+        };
+        let out = $body;
+        $tx.commit().await.map_err(SessionError::Db)?;
+        out
+    }};
+}
+
 mod ai_routes;
 mod device_read_routes;
 // The estate index (ADR-0079): search and Inventory across every design.

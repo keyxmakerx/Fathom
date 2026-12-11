@@ -217,15 +217,57 @@ pub fn clean_scope(scope_kind: &str, scope: &str) -> Result<(String, String), De
     let Some(want) = scope_node_kind(scope_kind) else {
         return Err(bad("scope kind is one of room, rack, store, site"));
     };
+    match scope_node(scope) {
+        Some(kind) if kind == want => Ok((scope_kind.to_string(), scope.to_string())),
+        _ => Err(bad(SCOPE_REFUSAL)),
+    }
+}
+
+const SCOPE_REFUSAL: &str = "that scope is not a node id of the kind it names (room:, rack:, \
+                             store: or, for a site, premises:, and a ULID)";
+
+/// The kind of a place a count or an Unsorted entry can name: a room, rack, store or site
+/// (`premises:`) node id in its canonical form, or `None`. The one check of a place's id.
+fn scope_node(scope: &str) -> Option<NodeKind> {
     match NodeId::parse(scope) {
-        Ok(id) if id.kind == want && id.to_string() == scope => {
-            Ok((scope_kind.to_string(), scope.to_string()))
+        Ok(id)
+            if id.to_string() == scope
+                && matches!(
+                    id.kind,
+                    NodeKind::Room | NodeKind::Rack | NodeKind::Store | NodeKind::Premises
+                ) =>
+        {
+            Some(id.kind)
         }
-        _ => Err(bad(
-            "that scope is not a node id of the kind it names (room:, rack:, store: or, for a \
-             site, premises:, and a ULID)",
+        _ => None,
+    }
+}
+
+/// A place of any of the four kinds, as Unsorted keeps where a thing was.
+pub(crate) fn clean_any_scope(scope: &str) -> Result<String, DesignError> {
+    match scope_node(scope) {
+        Some(_) => Ok(scope.to_string()),
+        None => Err(bad(
+            "where it was is a room, rack, store or site node id (room:, rack:, store: or \
+             premises:, and a ULID)",
         )),
     }
+}
+
+/// Serialises the cap checks of one list (`what`) on one design or count, for the rest of the
+/// transaction. Counts and Unsorted share it so the key's shape is written once.
+pub(crate) async fn lock_list(
+    tx: &Transaction<'_>,
+    what: &str,
+    tenant: &str,
+    within: &str,
+) -> Result<(), DesignError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtext($1))",
+        &[&format!("{what}:{tenant}:{within}")],
+    )
+    .await?;
+    Ok(())
 }
 
 /// A scan's bucket and the node it matched. Only `unknown` has no node; any other bucket names
@@ -689,11 +731,7 @@ pub async fn start(
     let tenant = auth.ctx.tenant().to_string();
     let design_text = design.to_string();
     let starter = auth.ctx.actor().to_string();
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtext($1))",
-        &[&format!("verify_counts:{tenant}:{design_text}")],
-    )
-    .await?;
+    lock_list(tx, "verify_counts", &tenant, &design_text).await?;
     let tallies = tx
         .query_one(
             "SELECT count(*) FILTER (WHERE state = 'open'), \
@@ -795,11 +833,7 @@ pub async fn add_scan(
     if state != "open" {
         return Err(DesignError::CountConflict { state, version });
     }
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtext($1))",
-        &[&format!("verify_scans:{tenant}:{count}")],
-    )
-    .await?;
+    lock_list(tx, "verify_scans", &tenant, count).await?;
     let have: i64 = tx
         .query_one(
             "SELECT count(*) FROM verify_scans WHERE organisation_id = $1 AND count_id = $2",

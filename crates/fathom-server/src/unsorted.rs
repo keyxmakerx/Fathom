@@ -21,7 +21,8 @@
 //!   then); discarding empties the photos and re-seals the body as empty.
 //! - [`take_from_count`]: called by [`counts::decide`] when a count is accepted, in the same
 //!   transaction: each Not in Fathom scan becomes an entry, and the scan's own text is re-sealed
-//!   as empty, so what was read is held in one place.
+//!   as empty, so what was read is held in one place. Not held to the waiting caps, since the
+//!   count's notes are already saved by then; a count is capped at 2000 scans.
 //!
 //! Photos never go to an AI from here: nothing in this module or any AI route reads them.
 
@@ -35,7 +36,7 @@ use crate::authority::Capability;
 use crate::corrections::{authorise, require_design};
 use crate::counts::{self, Sealer};
 use crate::crypto;
-use crate::designs::{self, DesignError};
+use crate::designs::DesignError;
 use crate::grants::Authority;
 use crate::repo::DesignId;
 
@@ -113,26 +114,6 @@ impl Entry {
 
 fn bad(why: &'static str) -> DesignError {
     DesignError::InvalidUnsorted(why)
-}
-
-/// Where a thing was: a room, rack, store or site (premises) node id in its canonical form.
-pub fn clean_place(place: &str) -> Result<String, DesignError> {
-    use fathom_ir::generated::ir_types::NodeKind;
-    match NodeId::parse(place) {
-        Ok(id)
-            if id.to_string() == place
-                && matches!(
-                    id.kind,
-                    NodeKind::Room | NodeKind::Rack | NodeKind::Store | NodeKind::Premises
-                ) =>
-        {
-            Ok(place.to_string())
-        }
-        _ => Err(bad(
-            "where it was is a room, rack, store or site node id (room:, rack:, store: or \
-             premises:, and a ULID)",
-        )),
-    }
 }
 
 /// The node an entry became, as the client writes it.
@@ -321,11 +302,7 @@ async fn room_for(
     by: Option<&str>,
     adding: i64,
 ) -> Result<(), DesignError> {
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtext($1))",
-        &[&format!("unsorted:{tenant}:{design}")],
-    )
-    .await?;
+    counts::lock_list(tx, "unsorted", tenant, design).await?;
     let tallies = tx
         .query_one(
             "SELECT count(*), count(*) FILTER (WHERE added_by = $3) \
@@ -409,7 +386,7 @@ pub async fn add(
     require_design(tx, auth, design).await?;
     let read = clean_read_or_empty(read)?;
     let note = counts::clean_note(note)?;
-    let place = place.map(clean_place).transpose()?;
+    let place = place.map(counts::clean_any_scope).transpose()?;
 
     let tenant = auth.ctx.tenant().to_string();
     let design_text = design.to_string();
@@ -448,9 +425,11 @@ pub async fn add_photo(
             "a photo takes up to 1 MB once the phone has made it smaller",
         ));
     }
-    if designs::sniff_file(bytes) != Some(designs::FileMedia::Image) {
-        return Err(bad("a photo is a PNG, JPEG, GIF or WebP picture"));
-    }
+    // Only a JPEG, rewritten without Exif, GPS, XMP or any other metadata (`jpeg_clean`): the
+    // phone redraws every photo as a JPEG, and this is the server's own wall against location.
+    let cleaned = crate::jpeg_clean::strip(bytes)
+        .map_err(|_| bad("a photo is a JPEG picture, as the phone makes it"))?;
+    let bytes = cleaned.as_slice();
     let tenant = auth.ctx.tenant().to_string();
     let design_text = design.to_string();
     let me = auth.ctx.actor().to_string();
@@ -468,11 +447,7 @@ pub async fn add_photo(
             "an entry takes two photos at most",
         ));
     }
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtext($1))",
-        &[&format!("unsorted:{tenant}:{design_text}")],
-    )
-    .await?;
+    counts::lock_list(tx, "unsorted", &tenant, &design_text).await?;
     let held: i64 = tx
         .query_one(
             "SELECT COALESCE(sum(p.bytes), 0)::bigint FROM unsorted_photos p \
@@ -826,8 +801,11 @@ pub(crate) async fn take_from_count(
     }
     let tenant = auth.ctx.tenant().to_string();
     let me = auth.ctx.actor().to_string();
-    room_for(tx, &tenant, design, None, scans.len() as i64).await?;
-    let place = clean_place(scope).ok();
+    // Not held to the waiting caps: the client saves the count's notes before it accepts, so a
+    // refusal here would leave the notes in the design and the count unaccepted. A count is
+    // already capped at 2000 scans, and only someone with Draw accepts one. The entries do
+    // count against later Receives, which say to sort some first.
+    let place = counts::clean_any_scope(scope).ok();
     for (scan, read) in scans {
         insert_entry(
             tx,
@@ -855,7 +833,7 @@ mod tests {
     fn a_place_is_a_room_rack_store_or_site() {
         for kind in ["room", "rack", "store", "premises"] {
             let p = format!("{kind}:{ULID}");
-            assert_eq!(clean_place(&p).unwrap(), p);
+            assert_eq!(counts::clean_any_scope(&p).unwrap(), p);
         }
         for p in [
             format!("chassis:{ULID}"),
@@ -864,7 +842,10 @@ mod tests {
             "rack:".to_string(),
             "IDF-2".to_string(),
         ] {
-            assert!(clean_place(&p).is_err(), "{p} should be refused");
+            assert!(
+                counts::clean_any_scope(&p).is_err(),
+                "{p} should be refused"
+            );
         }
     }
 

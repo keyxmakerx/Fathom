@@ -96,6 +96,7 @@ pub mod healthcheck;
 pub mod ids;
 pub mod invitations;
 pub mod ipam;
+pub mod jpeg_clean;
 pub mod json_in;
 pub mod keyprovider;
 pub mod keys;
