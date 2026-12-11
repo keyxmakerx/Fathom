@@ -186,6 +186,16 @@ mod body {
         pub fn slots<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u8, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(21))
         }
+        /// `Chassis.drawn_model` — `Identifier`, card `0..1`, emit `—`.
+        /// 0.43 — the organisation's drawn model this box was placed from or saved as: the id in the organisation's catalogue on the server. Only the id; the drawing itself is the box's own FaceMarks and ports. Absent for a box nobody drew.
+        pub fn drawn_model<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(790))
+        }
+        /// `Chassis.drawn_version` — `u16`, card `0..1`, emit `—`.
+        /// 0.43 — which version of drawn_model the box was placed with. A newer version never changes the box until a person updates it (ADR-0101 §4).
+        pub fn drawn_version<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u16, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(791))
+        }
     }
     /// Typed reads for `RedundancyGroup` fields.
     pub mod redundancy_group {
@@ -2969,6 +2979,49 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(648))
         }
     }
+    /// Typed reads for `FaceMark` fields.
+    pub mod face_mark {
+        /// `FaceMark.face` — `enum { front, rear, left, right, top }`, card `1`, emit `—`.
+        /// The face it is drawn on, PhysicalPort.face's words.
+        pub fn face<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::FaceMarkFace, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(792))
+        }
+        /// `FaceMark.shape` — `enum { rect, rounded, line, polyline, light, fan, label, psu_bay, card_bay, drive_bay }`, card `1`, emit `—`.
+        /// What is drawn. rect, rounded, line and polyline are outline; light, fan and label are marks; the three bays take a part.
+        pub fn shape<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::FaceMarkShape, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(793))
+        }
+        /// `FaceMark.x_mm` — `u32`, card `1`, emit `—`.
+        /// Left edge, millimetres from the face's left. A line's first end.
+        pub fn x_mm<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(794))
+        }
+        /// `FaceMark.y_mm` — `u32`, card `1`, emit `—`.
+        /// Top edge, millimetres from the face's top. A line's first end.
+        pub fn y_mm<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(795))
+        }
+        /// `FaceMark.w_mm` — `u32`, card `0..1`, emit `—`.
+        /// Width, millimetres. A line's second end is (x_mm + w_mm, y_mm + h_mm). Absent for a status light.
+        pub fn w_mm<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(796))
+        }
+        /// `FaceMark.h_mm` — `u32`, card `0..1`, emit `—`.
+        /// Height, millimetres. Absent for a status light.
+        pub fn h_mm<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(797))
+        }
+        /// `FaceMark.points` — `Text`, card `0..1`, emit `—`.
+        /// A polyline's corners after the first, as "x,y x,y" in millimetres from the face's top-left. At most 64 points; the server refuses more.
+        pub fn points<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(798))
+        }
+        /// `FaceMark.text` — `Text`, card `0..1`, emit `—`.
+        /// A label's words, or a bay's slot name ("PSU 1", "Bay 3") that FittedIn or HasCard names.
+        pub fn text<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(799))
+        }
+    }
     /// The declared slot type for a wire key: its `TypeId` and the exact type
     /// path the read accessors use, for every entry in the field-key registry,
     /// node and edge fields alike. `None` for a key this schema version does
@@ -3558,6 +3611,16 @@ mod body {
             646 => Some((core::any::TypeId::of::<bool>(), "bool")),
             647 => Some((core::any::TypeId::of::<bool>(), "bool")),
             648 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            790 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            791 => Some((core::any::TypeId::of::<u16>(), "u16")),
+            792 => Some((core::any::TypeId::of::<crate::generated::ir_types::FaceMarkFace>(), "crate::generated::ir_types::FaceMarkFace")),
+            793 => Some((core::any::TypeId::of::<crate::generated::ir_types::FaceMarkShape>(), "crate::generated::ir_types::FaceMarkShape")),
+            794 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            795 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            796 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            797 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            798 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            799 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             _ => None,
         }
     }
@@ -4149,6 +4212,16 @@ mod body {
             646 => crate::canon::slot_to::<bool>(646, "bool", value),
             647 => crate::canon::slot_to::<bool>(647, "bool", value),
             648 => crate::canon::slot_to::<crate::scalar::Identifier>(648, "crate::scalar::Identifier", value),
+            790 => crate::canon::slot_to::<crate::scalar::Identifier>(790, "crate::scalar::Identifier", value),
+            791 => crate::canon::slot_to::<u16>(791, "u16", value),
+            792 => crate::canon::slot_to::<crate::generated::ir_types::FaceMarkFace>(792, "crate::generated::ir_types::FaceMarkFace", value),
+            793 => crate::canon::slot_to::<crate::generated::ir_types::FaceMarkShape>(793, "crate::generated::ir_types::FaceMarkShape", value),
+            794 => crate::canon::slot_to::<u32>(794, "u32", value),
+            795 => crate::canon::slot_to::<u32>(795, "u32", value),
+            796 => crate::canon::slot_to::<u32>(796, "u32", value),
+            797 => crate::canon::slot_to::<u32>(797, "u32", value),
+            798 => crate::canon::slot_to::<crate::scalar::Text>(798, "crate::scalar::Text", value),
+            799 => crate::canon::slot_to::<crate::scalar::Text>(799, "crate::scalar::Text", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4738,6 +4811,16 @@ mod body {
             646 => crate::canon::slot_from::<bool>(j),
             647 => crate::canon::slot_from::<bool>(j),
             648 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            790 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            791 => crate::canon::slot_from::<u16>(j),
+            792 => crate::canon::slot_from::<crate::generated::ir_types::FaceMarkFace>(j),
+            793 => crate::canon::slot_from::<crate::generated::ir_types::FaceMarkShape>(j),
+            794 => crate::canon::slot_from::<u32>(j),
+            795 => crate::canon::slot_from::<u32>(j),
+            796 => crate::canon::slot_from::<u32>(j),
+            797 => crate::canon::slot_from::<u32>(j),
+            798 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            799 => crate::canon::slot_from::<crate::scalar::Text>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

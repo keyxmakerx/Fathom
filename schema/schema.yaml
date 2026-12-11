@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.42"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.43"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -47,6 +47,7 @@ schema:
                     # 0.40  where a thing sits along a shelf
                     # 0.41  plaintext management services (telnet, plain HTTP); DHCP servers
                     # 0.42  Device.role ups and pdu (MOD-7)
+                    # 0.43  drawn equipment faces (ADR-0101)
   oldest_readable: "0.10"   # The oldest header a reader opens. Kinds and edges added later say `since:`;
                             # schemagen derives the accepted versions and the kinds each may hold.
 
@@ -307,6 +308,8 @@ classes:
       - FieldValue
       # DHCP servers (0.41, sign-off r145): DhcpRelay's sibling, drawn the same way.
       - DhcpServer
+      # Drawn faces (0.43, ADR-0101): Card's rule; drawn on its chassis's face, no box of its own.
+      - FaceMark
     doc: |
       Anything a person can put somewhere on the diagram. ADR-0035.
   - class: Notable
@@ -499,6 +502,9 @@ kinds:
       - { name: model,  type: Identifier, card: "0..1", emit: "—", doc: SRX345. }
       - { name: serial, type: Identifier, card: "0..1", emit: "—", doc: Inventory. Sensitive-ish; never leaves the workspace. }
       - { name: slots,  type: u8, card: "0..1", emit: "—", doc: "FPC count, for interface-name validation." }
+      # Drawn faces (ADR-0101, schema 0.43). Appended at the tail (62 §13).
+      - { name: drawn_model,   type: Identifier, card: "0..1", emit: "—", doc: "0.43 — the organisation's drawn model this box was placed from or saved as: the id in the organisation's catalogue on the server. Only the id; the drawing itself is the box's own FaceMarks and ports. Absent for a box nobody drew." }
+      - { name: drawn_version, type: u16,        card: "0..1", emit: "—", doc: "0.43 — which version of drawn_model the box was placed with. A newer version never changes the box until a person updates it (ADR-0101 §4)." }
     identity: []    # VERIFY: no identity tuple stated in 11 §10.3 for Chassis.
 
   - kind: RedundancyGroup
@@ -2415,6 +2421,33 @@ kinds:
       - { name: group_name, type: Identifier, card: "0..1", emit: O, doc: "The Junos dhcp-local-server group. Absent on EOS, which turns the server on per interface." }
     identity: []
 
+  # Drawn faces (ADR-0101; schema 0.43). Appended at the tail (62 §13).
+  - kind: FaceMark
+    since: "0.43"
+    layer: physical
+    emits: false
+    doc: |
+      One thing drawn on a box's face that is not a port (ADR-0101): an outline shape (a
+      rectangle, a rounded rectangle, a line or a polyline) for a box that is not a plate, a
+      mark (a status light, a fan grille, a label) or a bay (a PSU bay, a card slot or a drive
+      bay). Layout only, never identity: what the box IS stays in its ports, cards and
+      supplies. A bay is a place, not a part: a PSU bay is filled by FittedIn and a card or
+      drive bay by HasCard, each naming the slot by this mark's `text`, so a bay with nothing
+      seated stands empty.
+
+      Millimetres from the face's top-left corner, as you face that face. Contained by
+      Chassis through HasMark. Origin::Hand only: nothing parses a drawing.
+    fields:
+      - { name: face,   type: "enum { front, rear, left, right, top }", card: "1", emit: "—", doc: "The face it is drawn on, PhysicalPort.face's words." }
+      - { name: shape,  type: "enum { rect, rounded, line, polyline, light, fan, label, psu_bay, card_bay, drive_bay }", card: "1", emit: "—", doc: "What is drawn. rect, rounded, line and polyline are outline; light, fan and label are marks; the three bays take a part." }
+      - { name: x_mm,   type: u32, card: "1", emit: "—", doc: "Left edge, millimetres from the face's left. A line's first end." }
+      - { name: y_mm,   type: u32, card: "1", emit: "—", doc: "Top edge, millimetres from the face's top. A line's first end." }
+      - { name: w_mm,   type: u32, card: "0..1", emit: "—", doc: "Width, millimetres. A line's second end is (x_mm + w_mm, y_mm + h_mm). Absent for a status light." }
+      - { name: h_mm,   type: u32, card: "0..1", emit: "—", doc: "Height, millimetres. Absent for a status light." }
+      - { name: points, type: Text, card: "0..1", emit: "—", doc: "A polyline's corners after the first, as \"x,y x,y\" in millimetres from the face's top-left. At most 64 points; the server refuses more." }
+      - { name: text,   type: Text, card: "0..1", emit: "—", doc: "A label's words, or a bay's slot name (\"PSU 1\", \"Bay 3\") that FittedIn or HasCard names." }
+    identity: []    # layout only: a drawn mark has no physical coordinate of its own
+
 edges:
   # reverse_index is true throughout: 12's DepKey::Adjacency and 19 §8.3's increment scope
   # require reverse adjacency, and ADR-0007's reverse index already guarantees it (11 §14.3).
@@ -4274,6 +4307,18 @@ edges:
     doc: |
       The units whose clients this server answers (sign-off r145). The VLAN is reached on
       from the unit by L3Interface, so "which VLANs does a server answer" is two hops.
+  - edge: HasMark
+    since: "0.43"
+    class: containment
+    from: [Chassis]
+    to: [FaceMark]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: ADR-0101. The box a drawn mark is on. HasPort's shape for a face's other things.
 
 derived_edges:
   # Contract: separate arena, never serialised, never merged, never edited; rebuilt on load

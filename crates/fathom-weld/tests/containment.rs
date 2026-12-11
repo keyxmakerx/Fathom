@@ -170,7 +170,9 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // `Placeable`, +1 (its pin).
     // 167 -> 169 (DHCP servers, schema 0.41): `HasDhcpServer` (Device, DhcpServer), +1;
     // `DhcpServer` joins `Placeable`, +1 (its pin). `ServesDhcpOn` is REFERENCE.
-    assert_eq!(resolved, 169, "the containment pair set moved");
+    // 169 -> 171 (drawn faces, schema 0.43): `HasMark` (Chassis, FaceMark), +1; `FaceMark` joins
+    // `Placeable`, +1 (its pin).
+    assert_eq!(resolved, 171, "the containment pair set moved");
 
     // The 43 containment kinds are all still containment kinds, and every
     // kind but `LearnedRoute` and `Site` is somebody's containment child.
@@ -214,7 +216,8 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // Store, StockItem, StockLevel). `InStore`, `ReservedFor`, `ForIssue` are REFERENCE.
     // 76 (NAT pools, schema 0.39): `HasNatPool` (Device -> NatPool).
     // 77 (DHCP servers, schema 0.41): `HasDhcpServer` (Device -> DhcpServer).
-    assert_eq!(containment, 77);
+    // 78 (drawn faces, schema 0.43): `HasMark` (Chassis -> FaceMark).
+    assert_eq!(containment, 78);
     let orphans: Vec<&str> = NodeKind::ALL
         .into_iter()
         .filter(|child| {
