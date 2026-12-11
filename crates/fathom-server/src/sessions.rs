@@ -3767,6 +3767,107 @@ impl SessionStore {
         Ok(summaries)
     }
 
+    /// #50's Signed-in browsers for a whole organisation, or for one member of it: only
+    /// sessions that have opened `organisation` (#86). The caller has checked the asker
+    /// stewards it.
+    pub async fn list_in_organisation(
+        &self,
+        organisation: &str,
+        member: Option<&str>,
+    ) -> Result<(Vec<OrganisationSession>, bool), SessionError> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_organisation_sessions(&tx, organisation).await?;
+        let found = query_sessions_in_organisation(&tx, organisation, member).await?;
+        leave_session_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(found)
+    }
+
+    /// An administrator ends one of `member`'s sessions, **only if it has opened
+    /// `organisation`** (#86). Anything else, a session of someone else or one used only
+    /// elsewhere, is [`SessionError::NoSuchSession`], the same answer a made-up id gets.
+    pub async fn end_one_in_organisation(
+        &self,
+        organisation: &str,
+        member: &str,
+        session_id: &str,
+        by: &str,
+    ) -> Result<(), SessionError> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_organisation_sessions(&tx, organisation).await?;
+        let found = tx
+            .query_opt(
+                "SELECT 1 FROM sessions s \
+                   JOIN session_organisations so ON so.session_id = s.id \
+                  WHERE s.id = $1 AND s.principal_id = $2 AND s.principal_kind = $3 \
+                    AND so.organisation_id = $4",
+                &[
+                    &session_id,
+                    &member,
+                    &PrincipalKind::Steward.as_str(),
+                    &organisation,
+                ],
+            )
+            .await?;
+        if found.is_none() {
+            leave_session_custody(&tx).await?;
+            tx.commit().await?;
+            return Err(SessionError::NoSuchSession);
+        }
+        revoke_one(
+            &tx,
+            &self.ring,
+            &self.deployment,
+            PrincipalKind::Steward,
+            member,
+            session_id,
+            Some(by),
+        )
+        .await?;
+        leave_session_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// An administrator ends every session of `member` that has opened `organisation` (#86).
+    pub async fn end_member_in_organisation(
+        &self,
+        organisation: &str,
+        member: &str,
+        by: &str,
+    ) -> Result<(), SessionError> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_organisation_sessions(&tx, organisation).await?;
+        let rows = tx
+            .query(
+                "SELECT s.id FROM sessions s \
+                   JOIN session_organisations so ON so.session_id = s.id \
+                  WHERE s.principal_id = $1 AND s.principal_kind = $2 \
+                    AND so.organisation_id = $3",
+                &[&member, &PrincipalKind::Steward.as_str(), &organisation],
+            )
+            .await?;
+        for row in &rows {
+            let session_id: String = row.get(0);
+            revoke_one(
+                &tx,
+                &self.ring,
+                &self.deployment,
+                PrincipalKind::Steward,
+                member,
+                &session_id,
+                Some(by),
+            )
+            .await?;
+        }
+        leave_session_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Disable or re-enable an account, and record it on the site chain
     /// (§7.2's `account_disabled|enabled`).
     /// **Not reachable from any HTTP route in this build.** The operator surface
@@ -3807,6 +3908,11 @@ impl SessionStore {
             .await?;
         if changed == 0 {
             return Err(SessionError::NoSuchSession);
+        }
+        // ASVS 5.0.0 7.4.2 (#50), as `operators::set_account_disabled` does.
+        if disabled {
+            end_every_session_of_disabled_account(&tx, &self.ring, &self.deployment, account, None)
+                .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -3864,7 +3970,18 @@ pub async fn open_tenant_context(
     if session.kind != PrincipalKind::Steward {
         return Err(SessionError::NotATenantPrincipal);
     }
-    Ok(repo::open_tenant_context(tx, tenant, session.actor).await?)
+    let ctx = repo::open_tenant_context(tx, tenant, session.actor).await?;
+    // #86 (`0090`): the first time this session opens this organisation, say so, so the
+    // organisation's Stewards see and end only sessions that have been used here. After
+    // membership was checked, under the tenant and account the policy binds; a conflict
+    // writes nothing and takes no row lock on any later request.
+    tx.execute(
+        "INSERT INTO session_organisations (session_id, organisation_id, account_id) \
+         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        &[&session.id, &tenant.to_string(), &session.actor.to_string()],
+    )
+    .await?;
+    Ok(ctx)
 }
 
 impl SessionStore {
@@ -4216,6 +4333,9 @@ pub async fn end_other_sessions(
 /// ADR-0057 decision 8: ends every steward-plane session of `organisation` except those of
 /// `caller_account` (ASVS 5.0.0 7.4.5). Sets `app.tenant_id` itself, inside its own transaction:
 /// `sessions` has no organisation column, and the Steward check's transaction has committed.
+///
+/// **Only sessions that have opened this organisation** (`0090`, #86): a member's browser used
+/// only for another organisation is that organisation's business.
 pub async fn end_all_in_organisation_except(
     pool: &Pool,
     ring: &KeyRing,
@@ -4236,8 +4356,10 @@ pub async fn end_all_in_organisation_except(
     let rows = tx
         .query(
             "SELECT s.id, s.principal_id FROM sessions s \
+             JOIN session_organisations so ON so.session_id = s.id \
              JOIN memberships m ON m.account_id = s.principal_id \
-             WHERE m.organisation_id = $1 AND s.principal_kind = $2 AND s.principal_id <> $3",
+                               AND m.organisation_id = so.organisation_id \
+             WHERE so.organisation_id = $1 AND s.principal_kind = $2 AND s.principal_id <> $3",
             &[
                 &organisation,
                 &PrincipalKind::Steward.as_str(),
@@ -4262,6 +4384,121 @@ pub async fn end_all_in_organisation_except(
     leave_session_custody(&tx).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// The most rows one organisation's Signed-in browsers list carries (#50). Past it the answer
+/// says so; an organisation with more live sessions than this ends them all at once instead.
+pub const ORGANISATION_SESSIONS_MAX: i64 = 5000;
+
+/// One row of an organisation's Signed-in browsers (#50, ASVS 5.0.0 7.4.5): whose session it is
+/// and what a Steward may see of it.
+#[derive(Clone, Debug)]
+pub struct OrganisationSession {
+    pub account: String,
+    pub summary: SessionSummary,
+}
+
+/// Session custody plus `app.tenant_id`, for the organisation-scoped reads and ends below. The
+/// caller has already decided, in a committed transaction, that the asker stewards
+/// `organisation` (the pattern [`end_all_in_organisation_except`] set).
+async fn enter_organisation_sessions(
+    tx: &Transaction<'_>,
+    organisation: &str,
+) -> Result<(), SessionError> {
+    enter_session_custody(tx).await?;
+    tx.execute(
+        "SELECT set_config('app.tenant_id', $1, true)",
+        &[&organisation],
+    )
+    .await?;
+    Ok(())
+}
+
+/// The live steward-plane sessions that have opened `organisation` (`0090`), of members still in
+/// it, optionally of one member, most recently active first. Expired and idle rows are left out
+/// as [`query_sessions_of`] does. At most [`ORGANISATION_SESSIONS_MAX`] rows; the flag says
+/// whether there were more.
+///
+/// **No address.** `bound_address_class` is left `None` and `address_changed` false: a Steward
+/// sees the browser and when it was last active, never where the person is (#86, pick A).
+async fn query_sessions_in_organisation(
+    tx: &Transaction<'_>,
+    organisation: &str,
+    member: Option<&str>,
+) -> Result<(Vec<OrganisationSession>, bool), SessionError> {
+    let rows = tx
+        .query(
+            "SELECT s.id, s.principal_id, s.browser_label, \
+                    EXTRACT(EPOCH FROM s.last_seen_at)::bigint, \
+                    EXTRACT(EPOCH FROM s.issued_at)::bigint, \
+                    s.expires_at > now(), \
+                    EXTRACT(EPOCH FROM (now() - s.last_seen_at))::bigint \
+               FROM sessions s \
+               JOIN session_organisations so ON so.session_id = s.id \
+               JOIN memberships m ON m.account_id = s.principal_id \
+                                 AND m.organisation_id = so.organisation_id \
+              WHERE so.organisation_id = $1 AND s.principal_kind = $2 \
+                AND ($3::text IS NULL OR s.principal_id = $3) \
+                AND s.expires_at > now() \
+              ORDER BY s.last_seen_at DESC, s.id \
+              LIMIT $4",
+            &[
+                &organisation,
+                &PrincipalKind::Steward.as_str(),
+                &member,
+                &(ORGANISATION_SESSIONS_MAX + 1),
+            ],
+        )
+        .await?;
+    let idle_limit = idle_limit_seconds(PrincipalKind::Steward);
+    let more = rows.len() as i64 > ORGANISATION_SESSIONS_MAX;
+    let list = rows
+        .iter()
+        .take(ORGANISATION_SESSIONS_MAX as usize)
+        .filter(|row| {
+            let not_expired: bool = row.get(5);
+            let idle_seconds: i64 = row.get(6);
+            not_expired && idle_seconds < idle_limit
+        })
+        .map(|row| OrganisationSession {
+            account: row.get(1),
+            summary: SessionSummary {
+                session_id: row.get(0),
+                browser_label: row.get(2),
+                bound_address_class: None,
+                address_changed: false,
+                last_active_unix: row.get(3),
+                issued_at_unix: row.get(4),
+            },
+        })
+        .collect();
+    Ok((list, more))
+}
+
+/// ASVS 5.0.0 7.4.2: **disabling an account ends every one of its sessions**, recorded as
+/// sign-outs (`0014` §D), not only refused at their next request. Before this a disabled
+/// account's rows stayed, so re-enabling it brought its old browsers back. Steward plane only:
+/// an operator bound to the account is the operator plane's, disabled there.
+///
+/// `by` is whoever disabled it, carried into each `account_signed_out` entry.
+pub async fn end_every_session_of_disabled_account(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    deployment: &str,
+    account: &str,
+    by: Option<&str>,
+) -> Result<(), SessionError> {
+    end_other_sessions(
+        tx,
+        ring,
+        deployment,
+        PrincipalKind::Steward,
+        account,
+        // No exception: no session id is the empty string.
+        "",
+        by,
+    )
+    .await
 }
 
 /// One session, signed out: the entry, the revocation row, the delete. This is what

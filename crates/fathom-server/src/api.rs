@@ -618,6 +618,10 @@ pub fn credential_router(state: CredentialApiState) -> Router {
             post(admin_end_member_sessions_handler),
         )
         .route(
+            "/organisations/{organisation}/sessions",
+            axum::routing::get(admin_list_organisation_sessions_handler),
+        )
+        .route(
             "/organisations/{organisation}/sessions/end-all",
             post(admin_end_organisation_sessions_handler),
         )
@@ -1284,10 +1288,58 @@ async fn admin_list_member_sessions_handler(
     let session = verified(&state, &signed).await?;
     let member = admin_over_member(&state, &session, &organisation, &account).await?;
     let _ = read_fields(&signed.body, 0)?;
-    let list = state.sessions.list_sessions_of(&member).await?;
+    // Only sessions that have opened this organisation, with no address (#86, `0090`).
+    let (found, _) = state
+        .sessions
+        .list_in_organisation(&organisation_text(&organisation)?, Some(&member))
+        .await?;
+    let list: Vec<sessions::SessionSummary> = found.into_iter().map(|s| s.summary).collect();
     // Never this admin's own session on someone else's account: `""` equals no real
     // session id.
     Ok(bytes_response(write_session_summaries(&list, "")))
+}
+
+/// The organisation id in its canonical text, from path text a Steward check has already
+/// parsed: the form `session_organisations` and `memberships` store.
+fn organisation_text(organisation: &str) -> Result<String, Refusal> {
+    let tenant: OrganisationId = organisation
+        .parse()
+        .map_err(|_| Refusal::from(SessionError::Malformed("organisation id")))?;
+    Ok(tenant.to_string())
+}
+
+/// `GET /organisations/{organisation}/sessions`: #50's Signed-in browsers for the whole
+/// organisation (ASVS 5.0.0 7.4.5), for a Steward of its root. Only sessions that have opened
+/// this organisation, of people still in it, with no address (#86). No body.
+///
+/// Answer: `u32(count) ‖ u8(more)` then per row `LP(account) ‖` one
+/// [`write_session_summary`] record (address class empty, address changed 0, current 1 for the
+/// asker's own session). `more` is 1 when the organisation has more live sessions than
+/// [`sessions::ORGANISATION_SESSIONS_MAX`].
+async fn admin_list_organisation_sessions_handler(
+    State(state): State<CredentialApiState>,
+    Path(organisation): Path<String>,
+    signed: Signed,
+) -> Result<Response, CredentialRefusal> {
+    let session = verified(&state, &signed).await?;
+    let tenant = require_organisation_steward(&state, &session, &organisation).await?;
+    let _ = read_fields(&signed.body, 0)?;
+    let (found, more) = state
+        .sessions
+        .list_in_organisation(&tenant.to_string(), None)
+        .await?;
+    let mut out = Vec::with_capacity(16 + 128 * found.len());
+    crypto::u32_le(&mut out, found.len() as u32);
+    out.push(u8::from(more));
+    for row in &found {
+        crypto::lp(&mut out, row.account.as_bytes());
+        write_session_summary(
+            &mut out,
+            &row.summary,
+            row.summary.session_id == session.id(),
+        );
+    }
+    Ok(bytes_response(out))
 }
 
 /// Refuses an admin ending route whose `member` is the caller: ending one's own
@@ -1363,7 +1415,12 @@ async fn admin_end_member_session_handler(
     }
     match state
         .sessions
-        .end_one_of(&member, &target_session, Some(&session.principal_id()))
+        .end_one_in_organisation(
+            &organisation_text(&organisation)?,
+            &member,
+            &target_session,
+            &session.principal_id(),
+        )
         .await
     {
         Ok(()) => {}
@@ -1406,31 +1463,16 @@ async fn admin_end_member_sessions_handler(
             "verification code refused",
         ));
     }
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
+    // Every one of the member's sessions that has opened this organisation (#86), never the
+    // admin's own (`refuse_administering_self` refused that id).
     state
         .sessions
-        .end_other_sessions(
-            &tx,
-            PrincipalKind::Steward,
+        .end_member_in_organisation(
+            &organisation_text(&organisation)?,
             &member,
-            // No exception: this ends every one of the member's sessions, never the admin's
-            // own (`refuse_administering_self` refused that id).
-            "",
-            Some(&session.principal_id()),
+            &session.principal_id(),
         )
         .await?;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
     Ok(empty_response())
 }
 
@@ -1464,7 +1506,7 @@ async fn admin_end_organisation_sessions_handler(
     }
     state
         .sessions
-        .end_all_in_organisation_except(&organisation, &session.principal_id())
+        .end_all_in_organisation_except(&organisation_text(&organisation)?, &session.principal_id())
         .await?;
     Ok(empty_response())
 }

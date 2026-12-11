@@ -4707,6 +4707,34 @@ async fn session_row_exists(session_id: &str) -> bool {
         .is_some()
 }
 
+/// Marks `session_id` as having opened `organisation`, as `sessions::open_tenant_context` does
+/// on a real request (`0090`, #86). Written as the superuser so a test about the admin routes
+/// does not need a tenant route of its own; `opening_an_organisation_records_the_session` proves
+/// the real write.
+async fn opened_here(session_id: &str, organisation: &OrganisationId, account: &AccountId) {
+    support::superuser_client_on_test_database()
+        .await
+        .execute(
+            "INSERT INTO session_organisations (session_id, organisation_id, account_id) \
+             VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+            &[&session_id, &organisation.to_string(), &account.to_string()],
+        )
+        .await
+        .expect("insert session_organisations");
+}
+
+async fn opened_count(session_id: &str) -> i64 {
+    support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT count(*) FROM session_organisations WHERE session_id = $1",
+            &[&session_id],
+        )
+        .await
+        .expect("count")
+        .get(0)
+}
+
 async fn address_changed_at_is_set(session_id: &str) -> bool {
     support::superuser_client_on_test_database()
         .await
@@ -5707,6 +5735,18 @@ async fn an_admin_can_list_and_end_a_members_sessions_and_a_non_admin_cannot() {
     let (member_in_1, _member_key_1) = sign_in(&store, &member).await;
     let (member_in_2, member_key_2) = sign_in(&store, &member).await;
     let (bystander_in, bystander_key) = sign_in(&store, &bystander).await;
+    opened_here(
+        &member_in_1.session_id,
+        &estate.organisation,
+        &member.account,
+    )
+    .await;
+    opened_here(
+        &member_in_2.session_id,
+        &estate.organisation,
+        &member.account,
+    )
+    .await;
 
     let path = format!(
         "/organisations/{}/members/{}/sessions",
@@ -5996,6 +6036,9 @@ async fn an_admin_can_end_every_session_of_one_member() {
     let (m1, _m1_key) = sign_in(&store, &member).await;
     let (m2, _m2_key) = sign_in(&store, &member).await;
     let (m3, _m3_key) = sign_in(&store, &member).await;
+    for m in [&m1, &m2, &m3] {
+        opened_here(&m.session_id, &estate.organisation, &member.account).await;
+    }
 
     let path = format!(
         "/organisations/{}/members/{}/sessions/end-all",
@@ -6059,6 +6102,7 @@ async fn an_admin_ending_route_accepts_a_lowercase_member_id_and_still_ends_the_
 
     let admin = d8_enrol_totp(&pool, &ring, &store, &creds, &estate.steward).await;
     let (m1, _m1_key) = sign_in(&store, &member).await;
+    opened_here(&m1.session_id, &estate.organisation, &member.account).await;
 
     let lowercase_member = member.account.to_string().to_lowercase();
     let path = format!(
@@ -6107,6 +6151,8 @@ async fn an_admin_can_end_every_session_in_the_organisation_except_their_own() {
     let (admin_other_in, admin_other_key) = d8_sign_in_again(&store, &admin).await;
     let (a_in, _a_key) = sign_in(&store, &member_a).await;
     let (b_in, _b_key) = sign_in(&store, &member_b).await;
+    opened_here(&a_in.session_id, &estate.organisation, &member_a.account).await;
+    opened_here(&b_in.session_id, &estate.organisation, &member_b.account).await;
 
     let path = format!("/organisations/{}/sessions/end-all", estate.organisation);
     let code = adr55_a_fresh_code(&admin.secret).await;
@@ -6320,5 +6366,270 @@ async fn disabling_an_account_ends_every_one_of_its_sessions() {
     assert!(
         matches!(r2, Err(SessionError::AccountDisabled)),
         "session 2 must ALSO stop once the account is disabled, got {r2:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #50 and #86: an organisation's Signed-in browsers, scoped to that organisation
+// ---------------------------------------------------------------------------
+
+/// `GET /organisations/{o}/sessions`: `u32(count) ‖ u8(more)` then per row
+/// `LP(account) ‖` one summary record. Returns `(account, session id, address class,
+/// is current)` per row and the `more` flag.
+fn d50_org_sessions(bytes: &[u8]) -> (Vec<(String, String, String, bool)>, bool) {
+    let count = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    let more = bytes[4] != 0;
+    let mut rest = &bytes[5..];
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let (account, r) = read_lp(rest);
+        let (id, r) = read_lp(r);
+        let (_label, r) = read_lp(r);
+        let (class, r) = read_lp(r);
+        let r = &r[1..]; // address_changed
+        let r = &r[8..]; // last_active_unix
+        let r = &r[8..]; // issued_at_unix
+        let is_current = r[0] != 0;
+        out.push((
+            String::from_utf8(account.to_vec()).unwrap(),
+            String::from_utf8(id.to_vec()).unwrap(),
+            String::from_utf8(class.to_vec()).unwrap(),
+            is_current,
+        ));
+        rest = &r[1..];
+    }
+    assert!(rest.is_empty(), "no trailing bytes after the list");
+    (out, more)
+}
+
+/// A real request that opens an organisation's tenant context records the session against
+/// that organisation, once, and a request refused before membership is checked records
+/// nothing (`0090`).
+#[tokio::test]
+async fn opening_an_organisation_records_the_session() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let reader = a_member_with(&pool, &ring, &estate, "d50-opens", Some(Capability::Read)).await;
+    // A person with a key, signed in, in ANOTHER organisation only.
+    let outsider = bootstrap(&pool, &ring).await.steward;
+
+    let state = ApiState {
+        sessions: Arc::new(store(&pool, Arc::clone(&ring)).await),
+        watch: Arc::new(EpochWatch::new()),
+        ring: Arc::clone(&ring),
+        client_address: ClientAddress::header("x-forwarded-for"),
+    };
+    let addr = serve(api::router(state)).await;
+    let source = a_source_of_its_own();
+    let path = format!("/organisations/{}/capability", estate.organisation);
+
+    let rows_for = |account: AccountId| async move {
+        support::superuser_client_on_test_database()
+            .await
+            .query_one(
+                "SELECT count(*) FROM session_organisations \
+                  WHERE account_id = $1 AND organisation_id = $2",
+                &[&account.to_string(), &estate.organisation.to_string()],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let before = rows_for(reader.account).await;
+    let (status, _) = call_over_http(addr, &reader, "GET", &path, &source).await;
+    assert_eq!(status, "200");
+    assert_eq!(
+        rows_for(reader.account).await,
+        before + 1,
+        "the session that opened the organisation is recorded against it"
+    );
+
+    let (status, _) = call_over_http(addr, &outsider, "GET", &path, &source).await;
+    assert_ne!(status, "200", "an outsider is refused");
+    assert_eq!(
+        rows_for(outsider.account).await,
+        0,
+        "a session refused at membership opened nothing and is recorded nowhere"
+    );
+}
+
+/// The organisation-wide list: only sessions that opened this organisation, no address, the
+/// asker's own marked current; a plain member is refused.
+#[tokio::test]
+async fn a_steward_lists_every_browser_that_opened_the_organisation_and_no_address() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let member = a_member_with(&pool, &ring, &estate, "d50-list-member", None).await;
+    let store = Arc::new(store(&pool, Arc::clone(&ring)).await);
+    let creds = CredentialStore::new(
+        pool.clone(),
+        Arc::clone(&ring),
+        store.deployment().to_string(),
+    );
+    let addr = d8_credential_surface(&pool, &ring, Arc::clone(&store)).await;
+
+    let admin = d8_enrol_totp(&pool, &ring, &store, &creds, &estate.steward).await;
+    opened_here(
+        &admin.signed_in.session_id,
+        &estate.organisation,
+        &estate.steward.account,
+    )
+    .await;
+    let (here, here_key) = sign_in(&store, &member).await;
+    let (elsewhere, _) = sign_in(&store, &member).await;
+    opened_here(&here.session_id, &estate.organisation, &member.account).await;
+
+    let path = format!("/organisations/{}/sessions", estate.organisation);
+    let (status, body) = d8_signed_call(
+        addr,
+        &store,
+        &admin.signed_in,
+        &admin.session_key,
+        "GET",
+        &path,
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (rows, more) = d50_org_sessions(&body);
+    assert!(!more);
+    let ids: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+    assert!(ids.contains(&here.session_id.as_str()));
+    assert!(
+        !ids.contains(&elsewhere.session_id.as_str()),
+        "a browser that never opened this organisation is not this organisation's to see (#86)"
+    );
+    assert!(
+        rows.iter().all(|r| r.2.is_empty()),
+        "a Steward never sees an address class"
+    );
+    let mine = rows
+        .iter()
+        .find(|r| r.1 == admin.signed_in.session_id)
+        .expect("the asker's own session is listed");
+    assert!(mine.3, "the asker's own session is marked current");
+    assert_eq!(mine.0, estate.steward.account.to_string());
+    assert!(rows
+        .iter()
+        .any(|r| r.1 == here.session_id && r.0 == member.account.to_string()));
+
+    let (status, _) = d8_signed_call(addr, &store, &here, &here_key, "GET", &path, b"").await;
+    assert_eq!(
+        status, "403",
+        "a plain member cannot list the organisation's browsers"
+    );
+}
+
+/// #86 pick A: a session the member used only elsewhere is invisible to this organisation's
+/// Steward on the member route too, cannot be ended by its id, and survives "end all" of the
+/// member and of the organisation.
+#[tokio::test]
+async fn a_steward_cannot_see_or_end_a_session_that_never_opened_their_organisation() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let member = a_member_with(&pool, &ring, &estate, "d50-elsewhere", None).await;
+    let store = Arc::new(store(&pool, Arc::clone(&ring)).await);
+    let creds = CredentialStore::new(
+        pool.clone(),
+        Arc::clone(&ring),
+        store.deployment().to_string(),
+    );
+    let addr = d8_credential_surface(&pool, &ring, Arc::clone(&store)).await;
+    let admin = d8_enrol_totp(&pool, &ring, &store, &creds, &estate.steward).await;
+
+    let (elsewhere, elsewhere_key) = sign_in(&store, &member).await;
+    let (here, _) = sign_in(&store, &member).await;
+    opened_here(&here.session_id, &estate.organisation, &member.account).await;
+
+    let member_path = format!(
+        "/organisations/{}/members/{}/sessions",
+        estate.organisation, member.account
+    );
+    let (status, body) = d8_signed_call(
+        addr,
+        &store,
+        &admin.signed_in,
+        &admin.session_key,
+        "GET",
+        &member_path,
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let ids = d8_session_ids(&body);
+    assert!(ids.iter().any(|(id, _)| id == &here.session_id));
+    assert!(!ids.iter().any(|(id, _)| id == &elsewhere.session_id));
+
+    let code = adr55_a_fresh_code(&admin.secret).await;
+    let (status, _) = d8_signed_call(
+        addr,
+        &store,
+        &admin.signed_in,
+        &admin.session_key,
+        "POST",
+        &format!("{member_path}/end"),
+        &d8_end_session_body(&elsewhere.session_id, &code),
+    )
+    .await;
+    assert_eq!(status, "404", "ending it by id is the made-up-id answer");
+    assert!(session_row_exists(&elsewhere.session_id).await);
+
+    let code = adr55_a_fresh_code(&admin.secret).await;
+    let (status, _) = d8_signed_call(
+        addr,
+        &store,
+        &admin.signed_in,
+        &admin.session_key,
+        "POST",
+        &format!("{member_path}/end-all"),
+        &d8_code_body(&code),
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert!(
+        !session_row_exists(&here.session_id).await,
+        "the session used here ends"
+    );
+    assert_eq!(
+        opened_count(&here.session_id).await,
+        0,
+        "its row went with it"
+    );
+    assert!(
+        session_row_exists(&elsewhere.session_id).await,
+        "the session used only elsewhere survives the member's end-all"
+    );
+
+    let code = adr55_a_fresh_code(&admin.secret).await;
+    let (status, _) = d8_signed_call(
+        addr,
+        &store,
+        &admin.signed_in,
+        &admin.session_key,
+        "POST",
+        &format!("/organisations/{}/sessions/end-all", estate.organisation),
+        &d8_code_body(&code),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, _) = d8_signed_call(
+        addr,
+        &store,
+        &elsewhere,
+        &elsewhere_key,
+        "GET",
+        "/sessions",
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status, "200",
+        "and the organisation's end-all: it is still live"
     );
 }
