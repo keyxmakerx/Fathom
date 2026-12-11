@@ -21,3 +21,14 @@ export function useSteadyHandlers<H extends Handlers>(handlers: H): H {
   });
   return steady;
 }
+
+/** A Map that starts empty again whenever one of `keys` changes by identity: for answers worked out from them on
+ * demand, kept across renders while they hold. */
+export function useCacheFor<V>(keys: readonly unknown[]): Map<string, V> {
+  const held = useRef<{ keys: readonly unknown[]; map: Map<string, V> } | null>(null);
+  const was = held.current;
+  if (was == null || was.keys.length !== keys.length || was.keys.some((k, i) => !Object.is(k, keys[i]))) {
+    held.current = { keys, map: new Map() };
+  }
+  return held.current!.map;
+}

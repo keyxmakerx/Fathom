@@ -8,7 +8,6 @@ import {
   ReactFlowProvider,
   ViewportPortal,
   useReactFlow,
-  useUpdateNodeInternals,
   type ConnectionLineComponentProps,
   type Edge,
   type EdgeMouseHandler,
@@ -62,7 +61,6 @@ import {
   RACK_HEADER_PX,
   RACK_INNER_PX,
   U_PX,
-  cableWidthScale,
   cameraStopAt,
   openingFit,
   overlapsRack,
@@ -146,7 +144,10 @@ import { PEER_DOT_PX, peerMarks } from './peerMarks';
 import { useDrawingNodeCaches } from './useDrawingNodeCaches';
 import { easeOut, glideOptions } from './motion';
 import { useMovedNodes } from './movedNodes';
-import { useSteadyHandlers } from './useSteady';
+import { useCacheFor, useSteadyHandlers } from './useSteady';
+import { useBandRemeasure } from './bandRemeasure';
+import { CableScale } from './cableScale';
+import { useStableEdges } from './stableEdges';
 import { useSettle } from './useSettle';
 import { liveSagPath, markFreshCable } from './cableMotion';
 import { useCameraHub, type CameraHub } from './camera';
@@ -594,6 +595,11 @@ function DrawingInner({
   // What a plain left-drag on empty canvas does. Pan by default; Shift+drag draws a selection box either way.
   const [tool, setTool] = useState<CanvasTool>('pan');
   const [wheel, setWheel] = useWheelMode('scroll');
+  // The same object while the handlers are the same, so the free layer's nodes are not rebuilt on every render.
+  const freeActions = useMemo(
+    () => ({ onAddFreeBox, onAddDeviceAt, onMoveFree, onConnectBoxes, onAddLabel, onSetLabel, onRemoveFree, onDuplicateFree, onAddFreeBoxFromTemplate }),
+    [onAddFreeBox, onAddDeviceAt, onMoveFree, onConnectBoxes, onAddLabel, onSetLabel, onRemoveFree, onDuplicateFree, onAddFreeBoxFromTemplate],
+  );
   const free = useFreeLayer({
     view,
     canDraw,
@@ -603,7 +609,7 @@ function DrawingInner({
     onSelect,
     tool,
     templates: faceplateTemplates,
-    actions: { onAddFreeBox, onAddDeviceAt, onMoveFree, onConnectBoxes, onAddLabel, onSetLabel, onRemoveFree, onDuplicateFree, onAddFreeBoxFromTemplate },
+    actions: freeActions,
   });
 
   // ADR-0060 decision 4: a right-click opens Fathom's own menu, not the
@@ -1101,14 +1107,10 @@ function DrawingInner({
   // crosses into another stop or zoom band, so a wheel tick renders nothing.
   const cameraStopRef = useRef(cameraStop);
   const zoomBandRef = useRef(zoomBand);
-  const cableKRef = useRef(0);
+  const [cableScale] = useState(() => new CableScale());
   const followCamera = useCallback((vp: Viewport) => {
     // Cables keep their on-screen width when zoomed out; a CSS property, so no cable re-renders.
-    const k = Math.round(cableWidthScale(vp.zoom) * 100) / 100;
-    if (k !== cableKRef.current && containerRef.current != null) {
-      cableKRef.current = k;
-      containerRef.current.style.setProperty('--cable-k', String(k));
-    }
+    cableScale.follow(containerRef.current, vp.zoom);
     const pct = Math.round(vp.zoom * 100);
     const stop = cameraStopAt(pct);
     if (stop !== cameraStopRef.current) {
@@ -1120,7 +1122,9 @@ function DrawingInner({
       zoomBandRef.current = band;
       setZoomBand(band);
     }
-  }, []);
+  }, [cableScale]);
+  // A spot drawn since the last camera move gets the exact cable width too (`cableScale.ts`).
+  useLayoutEffect(() => cableScale.refresh());
   const restoredPctRef = useRef<number | null>(initialViewport != null ? Math.round(initialViewport.zoom * 100) : null);
   const zoomRef = useRef(zoom);
   const onZoomChangeRef = useRef(onZoomChange);
@@ -1354,16 +1358,9 @@ function DrawingInner({
     },
     caches.nodes,
   );
-  // A wall or shelf thing's port glyphs keep their size on screen (`.drawing-port-glyph--budgeted`), so each zoom
-  // band moves its ports inside its box without changing the box's size. React Flow measures handles only when a
-  // node's size changes, so the cables kept ending where the ports were at the band the node was first measured
-  // in: on the sample's desk switch, above its ports (sign-off r160). Measure them again at each band.
-  const updateNodeInternals = useUpdateNodeInternals();
+  // Walls and shelves measure their ports again at each band, those on screen first (`bandRemeasure.ts`).
   const remeasureKey = nodes.flatMap((n) => (n.type === 'surface' || n.type === 'shelf' ? [n.id] : [])).join('|');
-  useEffect(() => {
-    if (remeasureKey === '') return;
-    updateNodeInternals(remeasureKey.split('|'));
-  }, [zoomBand, remeasureKey, updateNodeInternals]);
+  useBandRemeasure(remeasureKey, zoomBand, settled.rect);
 
   // Centres the selected chassis in the strip above the drawer at the faceplate
   // stop, once when the drawer opens or the chassis changes.
@@ -1514,7 +1511,15 @@ function DrawingInner({
   // its port's edge. A power inlet that routes to a rail or anchor has no box.
   const plates = new Map<string, { x: number; y: number; node: RFNode }>();
   for (const n of nodes) if (n.type === 'chassis') plates.set((n.data as ChassisNodeData).chassis.id, { x: n.position.x, y: n.position.y, node: n });
+  // Asked for each cable end several times a render; the same while the view, the nodes and the stop are.
+  const portBoxes = useCacheFor<PortPoint | null>([view, nodes, cameraStop]);
   function portBox(end: { portId: string; chassisId: string }): PortPoint | null {
+    const key = `${end.chassisId}|${end.portId}`;
+    let box = portBoxes.get(key);
+    if (box === undefined) portBoxes.set(key, (box = measurePortBox(end)));
+    return box;
+  }
+  function measurePortBox(end: { portId: string; chassisId: string }): PortPoint | null {
     const plate = plates.get(end.chassisId);
     if (plate == null) return null;
     const data = plate.node.data as ChassisNodeData;
@@ -1649,6 +1654,13 @@ function DrawingInner({
     return planTies(inputs);
   })();
 
+  // One identity each, so an edge that draws the same keeps its object (`stableEdges.ts`).
+  const edgeHandlers = useSteadyHandlers({
+    selectCable: (cableId: string) => onSelect({ kind: 'cable', id: cableId }),
+    panTo: handlePanTo,
+    clipTie: (p: { x: number; y: number }, cableIds: readonly string[]): boolean => handleClipTie?.(p, cableIds) ?? false,
+  });
+
   function buildCableEdge(cable: CableView, portPairLabel?: string): CableEdgeType | null {
     const real = cable.ends.filter((e): e is { portId: string; chassisId: string; rackId: string | null } => 'portId' in e);
     const outside = cable.ends.find((e): e is { outside: true; label: string } => 'outside' in e && e.outside);
@@ -1670,18 +1682,18 @@ function DrawingInner({
     const l1 = endLabels.get(`${cable.id}:1`);
     const edgeData: CableEdgeData = {
       cable,
-      onSelect: (cableId: string) => onSelect({ kind: 'cable', id: cableId }),
+      onSelect: edgeHandlers.selectCable,
       onHoverChange: handleHoverCable,
       portPairLabel,
       ends: boxes[0] != null || boxes[1] != null ? boxes : undefined,
       endLabels: l0 != null && l1 != null ? [l0, l1] : undefined,
       stub: real.length === 2 ? stubFor(cable.id, real[0]!, real[1]!, boxes[0], boxes[1]) : undefined,
-      onPanTo: handlePanTo,
+      onPanTo: edgeHandlers.panTo,
       dashed: dashedCableIds?.has(cable.id) ?? false,
       tied: tiePlan?.routes.get(cable.id),
       ties: tiePlan?.ties.get(cable.id),
       waypoints: orderedWaypoints(waypointsByCable.get(cable.id), boxes[0]),
-      onClipTie: handleClipTie,
+      onClipTie: handleClipTie != null ? edgeHandlers.clipTie : undefined,
     };
     return {
       id: cable.id,
@@ -1730,7 +1742,7 @@ function DrawingInner({
       onFan: setFannedBundleKey,
       ends: [side(bundle.chassisA), side(bundle.chassisB)],
       stub: stubForBundle(bundle, side(bundle.chassisA), side(bundle.chassisB)),
-      onPanTo: handlePanTo,
+      onPanTo: edgeHandlers.panTo,
     };
     edges.push({
       id: `bundle:${bundle.key}`,
@@ -1815,6 +1827,7 @@ function DrawingInner({
       data: {},
     } satisfies CableOverlayEdgeType);
   }
+  const steadyEdges = useStableEdges(edges);
 
   // What a press on a node selects. With Shift held it adds to, or takes from, what is already picked.
   const pressNode = useCallback(
@@ -2296,7 +2309,7 @@ function DrawingInner({
       }),
     [allNodes, peers, view],
   );
-  const allEdges = useMemo(() => [...edges, ...free.edges], [edges, free.edges]);
+  const allEdges = useMemo(() => [...steadyEdges, ...free.edges], [steadyEdges, free.edges]);
   // An open plan's marks and focus first; a Checks Show then fades on top and wins, and a trace on top of both.
   const plansShown = usePlansFade(allNodes, allEdges, resolvePlanPort);
   // An AI idea being shown: its proposed change, drawn as a plan is, until the person decides.
@@ -2315,7 +2328,7 @@ function DrawingInner({
   // Every drawn cable's id, for the copy above the devices (`CableTopLayer`); the ones a Show, a plan or a
   // trace has faded, which get no copy; and the ones "It's down" is checking, which a selected cable does not
   // dim. The same array and sets while what is in them is the same.
-  const topCableKey = edges.flatMap((e) => (e.type === 'cable' ? [e.id] : [])).join('|');
+  const topCableKey = steadyEdges.flatMap((e) => (e.type === 'cable' ? [e.id] : [])).join('|');
   const topCableIds = useMemo(() => (topCableKey === '' ? [] : topCableKey.split('|')), [topCableKey]);
   const cablesMarked = (mark: 'checksFaded' | 'troubleLit') => shown.edges.flatMap((e) => (e.type === 'cable' && (e.data as { checksFaded?: boolean; troubleLit?: boolean } | undefined)?.[mark] === true ? [e.id] : [])).join('|');
   const fadedCableKey = cablesMarked('checksFaded');

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
+import { copyHarness, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -30,50 +31,56 @@ const JSON_OUT = arg('json', null);
 const SCENE = arg('scene', 'cable-groups-speed');
 // --profile: a CPU profile from opening to the first draw, its top self time printed, then stop.
 const PROFILE = arg('profile', null); // open | wheel | select | edit
+const WHEEL_DELTA = Number(arg('wheel-delta', '40'));
+// --trace wheel|select|edit: a browser trace of that gesture, its main-thread time by kind of work.
+const TRACE = arg('trace', null);
 
 if (!existsSync(join(CLIENT, 'public/engine/fathom_wasm.wasm'))) {
   console.error('client/public/engine/fathom_wasm.wasm does not exist; run: bash scripts/build-wasm.sh');
   process.exit(2);
 }
 
-const HARNESS = {
-  [join(CLIENT, 'drive.html')]: null,
-  [join(CLIENT, 'src/drive.tsx')]: join(DRIVE_LIB, 'harness.tsx'),
-  [join(CLIENT, 'src/drive-seed.ts')]: join(DRIVE_LIB, 'seed.ts'),
-  [join(CLIENT, 'public/drive-catalogue.json')]: join(DRIVE_LIB, 'catalogue.json'),
-};
-for (const f of Object.keys(HARNESS)) {
-  if (existsSync(f)) {
-    console.error(`refusing to run: ${f} already exists (a drive running, or left from an earlier run?)`);
-    process.exit(2);
-  }
-}
+// This run's own harness file names (drive-lib/run.mjs), so a drive running alongside is left alone.
+const HARNESS = harnessFiles(CLIENT);
+const HARNESS_FILES = [HARNESS.html, HARNESS.tsx, HARNESS.seed, HARNESS.catalogue];
 
 const vite = await import(pathToFileURL(createRequire(join(CLIENT, 'package.json')).resolve('vite')).href);
 const out = mkdtempSync(join(tmpdir(), 'fathom-bench-drawing-'));
 let server = null;
 let browser = null;
 try {
-  for (const [to, from] of Object.entries(HARNESS)) {
-    if (from == null) {
-      writeFileSync(to, '<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>bench</title></head><body><div id="root"></div><script type="module" src="/src/drive.tsx"></script></body></html>\n');
-    } else copyFileSync(from, to);
-  }
+  writeFileSync(HARNESS.html, `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>bench</title></head><body><div id="root"></div><script type="module" src="${HARNESS.script}"></script></body></html>\n`);
+  copyHarness(join(DRIVE_LIB, 'harness.tsx'), HARNESS.tsx, HARNESS);
+  copyFileSync(join(DRIVE_LIB, 'seed.ts'), HARNESS.seed);
+  copyFileSync(join(DRIVE_LIB, 'catalogue.json'), HARNESS.catalogue);
   console.log('==> building the harness for production');
   await vite.build({
     root: CLIENT,
     configFile: join(CLIENT, 'vite.config.ts'),
     logLevel: 'error',
-    build: { outDir: out, emptyOutDir: true, minify: !PROFILE, rollupOptions: { input: { drive: join(CLIENT, 'drive.html') } } },
+    build: { outDir: out, emptyOutDir: true, minify: !PROFILE, rollupOptions: { input: { drive: HARNESS.html } } },
   });
 } finally {
-  for (const f of Object.keys(HARNESS)) rmSync(f, { force: true });
+  for (const f of HARNESS_FILES) rmSync(f, { force: true });
+}
+
+/** Main-thread time in a trace by kind of work: the top-level events and the rendering steps inside them. */
+function printTrace(trace) {
+  const events = (trace.traceEvents ?? trace).filter((e) => e.ph === 'X' && e.dur != null);
+  const main = new Map();
+  for (const e of events) if (e.name === 'RunTask') main.set(`${e.pid}:${e.tid}`, (main.get(`${e.pid}:${e.tid}`) ?? 0) + e.dur);
+  const [thread] = [...main].sort((a, b) => b[1] - a[1])[0] ?? [];
+  const by = new Map();
+  for (const e of events) if (`${e.pid}:${e.tid}` === thread) by.set(e.name, (by.get(e.name) ?? 0) + e.dur / 1000);
+  for (const [k, ms] of [...by].sort((a, b) => b[1] - a[1]).slice(0, 25)) console.log(`  ${String(Math.round(ms)).padStart(7)} ms  ${k}`);
 }
 
 /** Self time per function in a CPU profile, the largest 25. */
-function printProfile(profile) {
-  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+function printProfile(profiles) {
   const self = new Map();
+  const total = new Map();
+  for (const profile of [profiles].flat()) {
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
   const dt = profile.timeDeltas;
   for (let i = 0; i < profile.samples.length; i += 1) {
     const n = byId.get(profile.samples[i]);
@@ -81,11 +88,9 @@ function printProfile(profile) {
     const key = `${f.functionName || '(anonymous)'}  ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
     self.set(key, (self.get(key) ?? 0) + (dt[i] ?? 0) / 1000);
   }
-  for (const [k, ms] of [...self].sort((a, b) => b[1] - a[1]).slice(0, 25)) console.log(`  ${String(Math.round(ms)).padStart(7)} ms  ${k}`);
-  // Total time per function, counting what it called: where the self time above comes from.
+  // Total time per function, counting what it called: where the self time comes from.
   const parent = new Map();
   for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
-  const total = new Map();
   for (let i = 0; i < profile.samples.length; i += 1) {
     const seen = new Set();
     for (let id = profile.samples[i]; id != null; id = parent.get(id)) {
@@ -97,6 +102,8 @@ function printProfile(profile) {
       }
     }
   }
+  }
+  for (const [k, ms] of [...self].sort((a, b) => b[1] - a[1]).slice(0, 40)) console.log(`  ${String(Math.round(ms)).padStart(7)} ms  ${k}`);
   console.log('  -- total');
   for (const [k, ms] of [...total].sort((a, b) => b[1] - a[1]).slice(0, 45)) console.log(`  ${String(Math.round(ms)).padStart(7)} ms  ${k}`);
 }
@@ -115,14 +122,19 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
 
-  const cdp = PROFILE ? await page.context().newCDPSession(page) : null;
+  const cdp = PROFILE || TRACE ? await page.context().newCDPSession(page) : null;
   if (cdp) await cdp.send('Profiler.enable');
   const profileStart = async (what) => {
+    if (TRACE === what) await browser.startTracing(page, { categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline'] });
     if (PROFILE !== what) return;
     await cdp.send('Profiler.setSamplingInterval', { interval: 1000 });
     await cdp.send('Profiler.start');
   };
   const profileStop = async (what) => {
+    if (TRACE === what) {
+      printTrace(JSON.parse((await browser.stopTracing()).toString()));
+      throw new Error('trace written');
+    }
     if (PROFILE !== what) return;
     const { profile } = await cdp.send('Profiler.stop');
     printProfile(profile);
@@ -130,7 +142,7 @@ try {
   };
   await profileStart('open');
   const opened = Date.now();
-  await page.goto(`${base}/drive.html?scene=${SCENE}&count=${COUNT}&scale=${arg('scale', '1')}`);
+  await page.goto(`${base}/${HARNESS.page}?scene=${SCENE}&count=${COUNT}&scale=${arg('scale', '1')}`);
   await page.waitForFunction((n) => document.querySelectorAll('.react-flow__node-chassis').length >= n, Math.min(COUNT, 1), { timeout: 600_000 });
   await page.waitForTimeout(1500);
   console.log(`    ${await page.evaluate(() => document.querySelectorAll('.react-flow__node-chassis').length)} chassis nodes on the canvas`);
@@ -149,6 +161,7 @@ try {
     return t1 - t0;
   };
   const results = {};
+  const crossProfiles = [];
   const record = (name, ms) => {
     (results[name] ??= []).push(ms);
     console.log(`    ${name}: ${Math.round(ms)} ms`);
@@ -166,17 +179,29 @@ try {
   for (let pass = 0; pass < 40 && ((results['wheel, inside a band']?.length ?? 0) < RUNS || (results['wheel, across a band']?.length ?? 0) < RUNS); pass += 1) {
     const dir = Math.floor(pass / 10) % 2 === 0 ? -1 : 1;
     const before = await band();
+    if (PROFILE === 'cross') {
+      await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
+      await cdp.send('Profiler.start');
+    }
     const ms = await timed(async () => {
       await page.keyboard.down('Control');
-      await page.mouse.wheel(0, dir * 40);
+      await page.mouse.wheel(0, dir * WHEEL_DELTA);
       await page.keyboard.up('Control');
       // The band follows the camera: wait for it to settle before the frames are counted.
       await page.waitForTimeout(0);
     });
     const after = await band();
+    if (PROFILE === 'cross') {
+      const { profile } = await cdp.send('Profiler.stop');
+      if (before !== after) crossProfiles.push(profile);
+    }
     record(before === after ? 'wheel, inside a band' : 'wheel, across a band', ms);
   }
   await profileStop('wheel');
+  if (PROFILE === 'cross') {
+    printProfile(crossProfiles);
+    throw new Error('profile written');
+  }
   console.log(`    zoom now ${(await zoom()).toFixed(3)}, band ${await band()}`);
 
   // Zoom in until ports are drawn, at the first device, so hover and select act on drawn plates.

@@ -78,11 +78,17 @@ function utf8CompareBytes(a: string, b: string): number {
   return ab.length - bb.length;
 }
 
-/** A string with nothing to escape is written as it stands. */
-const NEEDS_ESCAPE = /["\\\u0000-\u001f]/;
+/** Whether a string holds a quote, a backslash or a control character, which the writer escapes. */
+function needsEscape(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x22 || c === 0x5c) return true;
+  }
+  return false;
+}
 
 function emitString(s: string, out: string[]): void {
-  if (!NEEDS_ESCAPE.test(s)) {
+  if (!needsEscape(s)) {
     out.push('"', s, '"');
     return;
   }

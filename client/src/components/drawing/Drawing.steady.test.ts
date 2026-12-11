@@ -119,3 +119,16 @@ describe('Drawing.tsx gives the node builder and React Flow only steady handlers
     expect(unsteadyHandlers(broken)).toContain('<ReactFlow> onNodeClick');
   });
 });
+
+describe('useCacheFor', () => {
+  it('keeps its map while the keys hold, and starts empty when one changes', async () => {
+    const { useCacheFor } = await import('./useSteady');
+    const a = {};
+    const first = render(() => useCacheFor<number>([a, 1]));
+    first.set('x', 1);
+    expect(render(() => useCacheFor<number>([a, 1]))).toBe(first);
+    const next = render(() => useCacheFor<number>([{}, 1]));
+    expect(next).not.toBe(first);
+    expect(next.size).toBe(0);
+  });
+});
