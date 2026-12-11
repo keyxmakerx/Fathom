@@ -860,6 +860,14 @@ impl crate::signed::SignedRoutes for FirmwareState {
     fn client_address(&self) -> &crate::client_address::ClientAddress {
         &self.store.client_address
     }
+    /// Every signed firmware route reads at this surface's own, smaller cap
+    /// ([`MAX_SIGNED_BODY`]); the image itself arrives on the upload route, which is not signed.
+    fn shape(&self, _method: &str, _route_path: &str) -> crate::signed::RouteShape {
+        crate::signed::RouteShape {
+            body_cap: MAX_SIGNED_BODY,
+            background: false,
+        }
+    }
 }
 
 /// The stored form of a firmware token: `H(LP(tag) ‖ LP(token))`, as

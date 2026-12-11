@@ -881,10 +881,37 @@ async fn a_steward_of_one_network_cannot_staff_a_team_or_grant_it_elsewhere() {
 /// any steward grant anywhere passed these checks.
 #[tokio::test]
 async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisation() {
+    use fathom_server::ai::{self, AiError, PolicyInput};
     use fathom_server::device_reading::{self, Protocol, ReadingKeys};
     use fathom_server::invitations::InviteError;
+    use fathom_server::orders::{self, OrderError, TypeRequest};
     use fathom_server::vault::VaultError;
-    use fathom_server::{device_read, teaching, termix};
+    use fathom_server::{device_read, invitations, teaching, termix};
+
+    // The Steward list's organisation-only pages (`stewardRail.ts`), each with the server check
+    // this test proves refuses a Steward of one folder. A page marked there and not proved here,
+    // or proved here and not marked there, fails: the rail hides exactly what the server refuses.
+    const ORGANISATION_ONLY: [&str; 5] = [
+        "firmware",
+        "device-reading",
+        "order-types",
+        "mail",
+        "ai-rules",
+    ];
+    let rail = include_str!("../../../client/src/components/organisation/stewardRail.ts");
+    let marked: Vec<&str> = rail
+        .lines()
+        .filter(|l| l.contains("organisationOnly: true"))
+        .filter_map(|l| l.split("page: '").nth(1)?.split('\'').next())
+        .collect();
+    assert_eq!(
+        marked, ORGANISATION_ONLY,
+        "the rail's organisation-only pages"
+    );
+    // The IP plan asks for Steward or Draw on the record's own folder (`ipam::Kind::to_change`),
+    // so a Steward of one folder uses it: listed, not organisation-only.
+    assert!(rail
+        .contains("{ page: 'ip-plan', label: 'IP plan', built: true, owner: 'ADR-0083 IP plan' }"));
 
     let pool = support::migrated_pool().await;
     let ring = keyring(230);
@@ -963,6 +990,47 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
         "device reading: {:?}",
         reading.err()
     );
+
+    // Firmware settings, Mail and AI rules: each handler asks `authorise_account(None, Steward)`.
+    let whole = grants::authorise_account(&tx, &auth, None, Capability::Steward).await;
+    assert!(
+        matches!(whole, Err(AuthorityError::NotAuthorised)),
+        "firmware settings and mail: {:?}",
+        whole.err()
+    );
+    let rules = ai::set_policy(&tx, &auth, PolicyInput::default(), 0).await;
+    assert!(
+        matches!(
+            rules,
+            Err(AiError::Authority(AuthorityError::NotAuthorised))
+        ),
+        "AI rules: {:?}",
+        rules.err()
+    );
+    let order_type = orders::save_type(
+        &tx,
+        &auth,
+        TypeRequest {
+            id: None,
+            source: String::new(),
+            field_sets: Vec::new(),
+            teams: Default::default(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            order_type,
+            Err(OrderError::Authority(AuthorityError::NotAuthorised))
+        ),
+        "order types: {:?}",
+        order_type.err()
+    );
+    // People tells the client which they are, so it hides the pages above.
+    let people = invitations::people(&tx, &ring, &auth)
+        .await
+        .expect("a folder's Steward sees People");
+    assert!(organisation_steward_flag(&people) == Some(false));
     tx.rollback().await.unwrap();
 
     // The organisation's Steward still may.
@@ -980,7 +1048,22 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
     termix::set_fetch(&tx, &auth, true)
         .await
         .expect("the organisation's Steward turns Fetch from Termix on");
+    grants::authorise_account(&tx, &auth, None, Capability::Steward)
+        .await
+        .expect("the organisation's Steward sets firmware, mail and AI rules");
+    let people = invitations::people(&tx, &ring, &auth).await.unwrap();
+    assert!(organisation_steward_flag(&people) == Some(true));
     tx.rollback().await.unwrap();
+
+    fn organisation_steward_flag(people: &fathom_canon::Json) -> Option<bool> {
+        match people {
+            fathom_canon::Json::Obj(m) => match m.get("organisation_steward") {
+                Some(fathom_canon::Json::Bool(b)) => Some(*b),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 #[tokio::test]
