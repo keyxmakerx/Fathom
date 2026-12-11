@@ -560,7 +560,7 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   hop, its reason written out, and the explainer for what the device does there (`basics.switch`, `.router`,
   `.firewall-zones`, `.access-port` or `.trunk` by the cable's VLAN mode, `ipsec.phase-split` for a tunnel), with
   its Unreviewed mark; a start, an end, a stop, a pool and a patch panel have none yet. At a load balancer's pool
-  every member is offered in no order, and the steps go on into that member's walk and its reply. The page adds
+  every member is offered in no order, and the steps go on into that member's walk and, when it gets there, its reply (a walk that stops short, such as at a load balancer behind another, ends the steps at its reason). The page adds
   no words about the flow of its own (`trace/traceSteps.ts`, `trace/TraceSteps.tsx`). Escape leaves the steps
   first, then the trace. Not built: a lesson step kind ("Walk this path"). `scripts/drive-step-through.mjs`
   drives it.

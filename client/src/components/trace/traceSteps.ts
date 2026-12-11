@@ -27,7 +27,8 @@ export interface Step {
   index: number;
 }
 
-/** Every step, in order: the trace's own hops, then (with a member picked) that member's walk and its reply. */
+/** Every step, in order: the trace's own hops, then (with a member picked) that member's walk and, when the walk got
+ * there, its reply. */
 export function stepsOf(result: TraceResult, member: number | null): Step[] {
   const out: Step[] = result.hops.map((hop, index) => ({
     leg: 'main',
@@ -39,6 +40,8 @@ export function stepsOf(result: TraceResult, member: number | null): Step[] {
   const m = member == null ? undefined : result.members[member];
   if (m == null) return out;
   m.to.hops.forEach((hop, index) => out.push({ leg: 'to', member, hop, walk: m.to.hops, index }));
+  // A walk to the member that stopped short ends the steps there: the engine traces no reply after it.
+  if (m.to.stopped !== '') return out;
   m.back.hops.forEach((hop, index) => out.push({ leg: 'back', member, hop, walk: m.back.hops, index }));
   return out;
 }
