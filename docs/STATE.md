@@ -1354,6 +1354,19 @@ browser or an unencrypted Ed25519 or ECDSA key pasted (RSA and keys with a passp
 the login's sealed secret, with its public key shown to put on the device. The reader signs with it, so
 the device is never handed a secret.
 
+**Found and the monitor's up or down** (sign-off research-discovery-status, Discovery A and Status A; #56,
+#58; migration 0180; `crates/fathom-http1`, `helpers/reader/src/source.rs`, `src/discovery.rs`,
+`design_api/discovery_routes.rs`, `components/found/`; draft). A Steward lists a Zabbix 7.0+ source (address
+inside a listed range, read-only API token from the vault) and can sweep a /24 of a listed range with
+SNMPv3 first contact; the reader alone reaches either, and swept agents join the approval list. Each
+design's Found tab lists what the reads already taken saw that the design lacks: LLDP neighbours, MAC
+and ARP tables' new hosts, the source's hosts, swept agents; merged by address and MAC; Add (one undo
+step, sharing the MAC-table card's `addSketchHost`), Hide, Ignore. Status: a dot on each box the monitor
+knows, matched by management address then name, refreshed every three minutes while the design is in
+view, held two minutes in server memory, never stored; grey when old, never "up" from an old read. Not
+built: Prometheus and Uptime Kuma sources; matching by Zabbix `hostid` (no schema field yet, so a
+renamed and re-addressed host is not followed); the reader's rustls packages await the owner's tick.
+
 **Termix in the work** (ADR-0080 decisions 2 to 11; schema 0.34, field keys 552-554; migration 0063;
 `components/termix/`, `components/plans/SeenBox.tsx`, `components/plans/checkSeen.ts`). Every part is
 optional and has its plain way beside it (OPERATING.md, "Termix's add-ons"). A plan lists its devices with

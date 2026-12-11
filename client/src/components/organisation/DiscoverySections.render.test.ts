@@ -43,6 +43,7 @@ describe('Steward › Device reading: sources and the sweep', () => {
     expect(html).toContain('https://zbx.example.net/zabbix/api_jsonrpc.php');
     expect(html).toContain('zabbix ro');
     expect(html).toContain('Fathom itself polls nothing');
+    expect(html).toMatch(/Nov 2026/);
   });
 
   it('says what a sweep found and where the new ones wait', () => {

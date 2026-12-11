@@ -963,10 +963,10 @@ mod tests {
     fn a_source_is_checked_before_it_is_kept() {
         let s = settings(&["10.20.0.0/16"]);
         let login = crate::ids::new_ulid().to_string();
-        let ok = Json::parse_canonical(
-            format!(r#"{{"address":"10.20.1.5","login":"{login}","name":"Zabbix"}}"#).as_bytes(),
-        )
-        .unwrap();
+        let parse = |b: &str| Json::parse_canonical(format!("{b}\n").as_bytes()).unwrap();
+        let ok = parse(&format!(
+            r#"{{"address":"10.20.1.5","login":"{login}","name":"Zabbix"}}"#
+        ));
         let src = Source::from_json(&ok, &s).unwrap();
         assert_eq!(
             (src.port, src.path.as_str()),
@@ -1004,7 +1004,7 @@ mod tests {
                 "Fathom reads Zabbix as a source so far",
             ),
         ] {
-            let j = Json::parse_canonical(body.as_bytes()).unwrap();
+            let j = parse(&body);
             assert_eq!(Source::from_json(&j, &s).unwrap_err(), why, "{body}");
         }
     }

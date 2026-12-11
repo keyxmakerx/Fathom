@@ -15,12 +15,13 @@
 
 import type { FindDecision, Found, FoundReading, SweptAgent } from '../../api/discovery';
 import { foldIntoOneBatch } from '../../document/bulk';
-import { BOX_W, pinOf } from '../../document/freeform';
 import { isIpAddr } from '../../document/edit';
 import { addSketchHost, devicesAt, portsWithMac, suggestHosts, type ArpRow, type MacTable } from '../../document/hosts';
 import { asString, edgesIn, fieldValue, macAddress, parseNodeId, type Document } from '../../document/model';
 import { sameName, shortName } from '../reading/differences';
 import { macRows } from '../reading/macTable';
+import { openCanvasSpots } from '../racks/canvasSpots';
+import { viewOf } from '../../document/view';
 
 type Rec = Record<string, unknown>;
 
@@ -269,43 +270,21 @@ export function finds(doc: Document, found: Found): Find[] {
   return out;
 }
 
-const GAP = 32;
-const LABEL_ROOM = 200;
-
-/** Where added finds go: a row under every box already pinned, from the left-most one; the top left on an empty canvas. */
-export function foundOrigin(doc: Document): { x: number; y: number } {
-  let left = Infinity;
-  let bottom = -Infinity;
-  for (const n of doc.nodes) {
-    if (n.absentSince !== undefined || parseNodeId(n.id).kind !== 'Chassis') continue;
-    const at = pinOf(doc, n.id);
-    if (at === null) continue;
-    left = Math.min(left, at.x);
-    bottom = Math.max(bottom, at.y);
-  }
-  return Number.isFinite(left) ? { x: left, y: bottom + LABEL_ROOM } : { x: 40, y: 40 };
-}
-
 const LABEL = 'devices from Found';
 
-/** The finds a person ticked, added as one undo step: each a sketch box in a row from `origin`, with its name, its
- * address, a port with its MAC, and its cable to the switch port it was found on. Matched again against `doc`, so a
- * find drawn since is skipped. */
-export function addFinds(
-  doc: Document,
-  found: Found,
-  keys: ReadonlySet<string>,
-  origin: { x: number; y: number },
-  opts?: { actor?: string; now?: number },
-): Document {
+/** The finds a person ticked, added as one undo step: each a sketch box at the next open spot on the canvas (clear of
+ * the racks and boxes already there, as any device added without a place is), with its name, its address, a port with
+ * its MAC, and its cable to the switch port it was found on. Matched again against `doc`, so a find drawn since is
+ * skipped. */
+export function addFinds(doc: Document, found: Found, keys: ReadonlySet<string>, opts?: { actor?: string; now?: number }): Document {
+  const chosen = finds(doc, found).filter((f) => keys.has(f.key));
+  if (chosen.length === 0) return doc;
+  const spots = openCanvasSpots(viewOf(doc, []), chosen.length);
   const from = doc.batches.length;
   let working = doc;
-  let placed = 0;
-  for (const f of finds(doc, found)) {
-    if (!keys.has(f.key)) continue;
-    const host = { name: f.name, ip: f.ip, mac: f.mac, cableTo: f.port?.localPortId ?? null, x: origin.x + placed * (BOX_W + GAP), y: origin.y };
+  chosen.forEach((f, i) => {
+    const host = { name: f.name, ip: f.ip, mac: f.mac, cableTo: f.port?.localPortId ?? null, ...spots[i]! };
     working = addSketchHost(working, host, opts).doc;
-    placed += 1;
-  }
-  return working === doc ? doc : foldIntoOneBatch(working, from, LABEL);
+  });
+  return foldIntoOneBatch(working, from, LABEL);
 }

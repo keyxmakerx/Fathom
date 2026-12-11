@@ -11,7 +11,7 @@ import type { Document } from '../../document/model';
 import { Info } from '../ai/parts';
 import { PanelHead } from '../shell/PanelHead';
 import type { SideTab } from '../shell/sideSlot';
-import { addFinds, finds, foundOrigin, FROM_WORDS, type Find } from './found';
+import { addFinds, finds, FROM_WORDS, type Find } from './found';
 import { ago } from './status';
 import type { FoundLoad } from './useFound';
 import '../ai/ai.css';
@@ -274,7 +274,7 @@ export function FoundPanel({ organisation, designId, doc, load, reload, canDraw,
                 className="btn-main"
                 data-testid="found-add"
                 disabled={ticked.length === 0}
-                onClick={() => onApply(addFinds(doc, found, new Set(ticked.map((f) => f.key)), foundOrigin(doc), actor !== undefined ? { actor } : undefined))}
+                onClick={() => onApply(addFinds(doc, found, new Set(ticked.map((f) => f.key)), actor !== undefined ? { actor } : undefined))}
               >
                 Add {plural(ticked.length, 'device', 'devices')}
               </button>

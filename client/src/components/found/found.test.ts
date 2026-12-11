@@ -5,7 +5,7 @@ import { addSketchPort, createSketchDevice } from '../../document/commands';
 import { setDeviceField, setPortMac } from '../../document/edit';
 import { asString, edgesIn, edgesOut, emptyDocument, fieldValue, parseNodeId, readPhysicalPortFields, type Document } from '../../document/model';
 import { undo } from '../../document/undo';
-import { addFinds, deviceName, finds, foundOrigin, tablesOf } from './found';
+import { addFinds, deviceName, finds, tablesOf } from './found';
 
 const OPTS = { now: 1_700_000_000_000, actor: 'test' };
 
@@ -147,7 +147,7 @@ describe('the Found list (#56)', () => {
     const { doc, sw } = design();
     const f = found(sw.deviceId);
     const keys = new Set(['ip:10.20.20.41', 'ip:10.20.40.2']);
-    const next = addFinds(doc, f, keys, foundOrigin(doc), OPTS);
+    const next = addFinds(doc, f, keys, OPTS);
     expect(next.batches.length).toBe(doc.batches.length + 1);
     const devices = next.nodes.filter((n) => parseNodeId(n.id).kind === 'Device' && !doc.nodes.some((o) => o.id === n.id));
     const byName = new Map(devices.map((n) => [asString(fieldValue(n.fields, 'Device.hostname')), n]));
@@ -171,6 +171,6 @@ describe('the Found list (#56)', () => {
 
   it('adds nothing when nothing is ticked', () => {
     const { doc, sw } = design();
-    expect(addFinds(doc, found(sw.deviceId), new Set(), { x: 0, y: 0 }, OPTS)).toBe(doc);
+    expect(addFinds(doc, found(sw.deviceId), new Set(), OPTS)).toBe(doc);
   });
 });

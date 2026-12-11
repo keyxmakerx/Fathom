@@ -79,7 +79,7 @@ export function SourcesView({ sources, tokens, ranges, busy, error, onAdd, onRem
                   {s.path}
                 </td>
                 <td>{tokens.find((t) => t.id === s.login)?.name ?? 'a vault login'}</td>
-                <td>{dateTimeLabel(s.addedAt)}</td>
+                <td>{dateTimeLabel(Math.floor(s.addedAt / 1000))}</td>
                 <td className="org-table__actions">
                   <button type="button" className="home__btn btn-small" disabled={busy} onClick={() => onRemove(s.id)}>
                     Remove
