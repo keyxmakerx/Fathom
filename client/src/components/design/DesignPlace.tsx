@@ -1434,6 +1434,7 @@ export function DesignPlace(props: DesignPlaceProps) {
           onPlaceChange={(next) => {
             setScanning(false);
             setAiIdeasOpen(false);
+            setWorkOpen(false);
             onPlaceChange(next);
           }}
           onScan={() => {
@@ -1442,6 +1443,16 @@ export function DesignPlace(props: DesignPlaceProps) {
             setScanning(true);
           }}
           scanning={scanning}
+          work={
+            workTab && {
+              on: workTab.on,
+              onOpen: () => {
+                setScanning(false);
+                setAiIdeasOpen(false);
+                workTab.onOpen();
+              },
+            }
+          }
           ideas={aiIdeas.open.length}
           ideasOpen={aiIdeasOpen}
           onIdeas={() => {

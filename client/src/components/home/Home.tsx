@@ -607,14 +607,44 @@ export function Home({
   }
 
   return (
-    <div className="home">
+    <div className="home" data-tab={shownTab}>
       <aside className="home__rail">
-        <div className="home__label">Your organisations</div>
+        {/* Sign-off ui-r1-narrow: below 1000 wide the lists below give way to this one picker (home.css). */}
+        {organisations.status === 'ready' && organisations.value.length > 0 && (
+          <label className="home__org-picker">
+            <span className="home__org-picker-label">Organisation</span>
+            <select
+              data-testid="home-org-picker"
+              value={selectedOrgId ?? ''}
+              onChange={(e) => setSelectedOrgId(e.currentTarget.value)}
+            >
+              {realOrganisations.length > 0 && (
+                <optgroup label="Your organisations">
+                  {realOrganisations.map((org) => (
+                    <option key={org.organisationId} value={org.organisationId}>
+                      {org.displayName}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {practiceOrganisations.length > 0 && (
+                <optgroup label="Practice: only you see it">
+                  {practiceOrganisations.map((org) => (
+                    <option key={org.organisationId} value={org.organisationId}>
+                      {org.displayName}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+        )}
+        <div className="home__label home__org-lists">Your organisations</div>
         {organisations.status === 'loading' && <SkeletonRows rows={2} />}
         {organisations.status === 'error' && <p className="home__error">{organisations.message}</p>}
         {organisations.status === 'ready' && realOrganisations.length === 0 && (
           <>
-            <p className="home__muted">
+            <p className="home__muted home__org-lists">
               {practice
                 ? "None. That's fine: you look after the server, and organisations look after their own designs."
                 : 'You belong to no organisations yet.'}
@@ -642,7 +672,7 @@ export function Home({
           </>
         )}
         {organisations.status === 'ready' && realOrganisations.length > 0 && (
-          <ul className="home__org-list">
+          <ul className="home__org-list home__org-lists">
             {realOrganisations.map((org) => (
               <li key={org.organisationId}>
                 <button
@@ -662,8 +692,8 @@ export function Home({
         )}
         {practiceOrganisations.length > 0 && (
           <>
-            <div className="home__label home__label--spaced">Practice</div>
-            <ul className="home__org-list">
+            <div className="home__label home__label--spaced home__org-lists">Practice</div>
+            <ul className="home__org-list home__org-lists">
               {practiceOrganisations.map((org) => (
                 <li key={org.organisationId}>
                   <button
@@ -676,7 +706,7 @@ export function Home({
                 </li>
               ))}
             </ul>
-            <p className="home__muted home__org-note">Only you see it.</p>
+            <p className="home__muted home__org-note home__org-lists">Only you see it.</p>
           </>
         )}
       </aside>

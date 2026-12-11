@@ -154,6 +154,7 @@ import { LooseCableNode, looseCableNodeId, type LooseCableNodeData, type LooseCa
 import { looseRect, LOOSE_NODE_W, LOOSE_RUN_PX } from './looseEnd';
 import { isLoosePort } from './missingLinks';
 import { BackButton } from '../ui/NavButtons';
+import { isTabletNow } from '../phone/usePhone';
 
 const NODE_TYPES = {
   rack: RackNode,
@@ -1016,6 +1017,10 @@ function DrawingInner({
     const isFirstRun = !hasFitOnceRef.current;
     hasFitOnceRef.current = true;
     if (!lookSwitched && !shouldFitOnMount(isFirstRun, selected, showRequest != null && showRequest !== handledShowRef.current)) return; // a pending focus wins outright, once
+    // Sign-off ui-r1-narrow: opened on a phone or at a tablet's width, the drawing fits whole. A camera kept from a
+    // wide screen showed a phone nothing, and the racks at their stop left the walls and desks off screen.
+    const narrowOpen = isFirstRun && isTabletNow();
+    if (narrowOpen) restoredCameraRef.current = false;
     if (isFirstRun && restoredCameraRef.current && initialViewport != null) {
       // The camera was restored: that replaces the fit, unless it no longer shows anything that is drawn. A wall,
       // a desk and a box on the open canvas count as a rack does: a design left zoomed in on its desk reopens there.
@@ -1033,13 +1038,13 @@ function DrawingInner({
       }
       restoredCameraRef.current = false;
     }
-    const whole = isFirstRun && fitWholeOnOpen;
+    const whole = isFirstRun && (fitWholeOnOpen || narrowOpen);
     const raf = requestAnimationFrame(() => {
       const wholeOptions = clearOfCovers(closetFitViewOptions(view.racks, view.surfaces ?? [], alsoFramed()));
       const pane = containerRef.current;
       // The whole closet only when its names can still be read; otherwise the racks, at their own stop.
       let useWhole = whole;
-      if (whole && pane != null && pane.clientWidth > 0 && pane.clientHeight > 0) {
+      if (whole && !narrowOpen && pane != null && pane.clientWidth > 0 && pane.clientHeight > 0) {
         const bounds = rf.getNodesBounds(wholeOptions.nodes.map((n) => n.id));
         const fit = getViewportForBounds(bounds, pane.clientWidth, pane.clientHeight, wholeOptions.minZoom, wholeOptions.maxZoom, wholeOptions.padding);
         useWhole = openingFit(fit.zoom) === 'whole';
