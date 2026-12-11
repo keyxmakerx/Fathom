@@ -1123,7 +1123,10 @@ optional; black and white with colours as words; title block and page x of y. Po
 .xlsx. From Inventory the pack also prints the table as shown (its columns, filters and sort).
 
 **Phone field view and labels** (ADR-0075, card r39-phone). Under 760px wide: tabs Scan, Find (Inventory)
-and Canvas (read-only), plus Ideas while an AI idea waits; desk chrome folded away; a design opens on Find.
+Canvas (read-only) and Work (ADR-0088 §8), plus Ideas while an AI idea waits; desk chrome folded away; a
+design opens on Find. Sign-off ui-r1-narrow (2026-12-11): Find is never the Sheet on a phone (one tab bar)
+and shows Name and Where; Canvas fits whole on open up to 1024px; Home moves its side panel under the page
+below 1200px and turns the organisations into a picker below 1000px.
 A label's QR code is `/scan#<design>/<id>`; scanning it (phone Camera app, or Scan with `BarcodeDetector`
 or typing) opens the item's Inventory page after sign-in. Same-server links only; other text goes to Find.
 Add to Home Screen (manifest, no service worker). Inventory › tick rows › Print labels: devices, racks,

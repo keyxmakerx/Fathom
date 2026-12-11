@@ -68,10 +68,10 @@ export function IfPath({ controller, plan, step }: { controller: PlansController
         />
         <TypedSentence />
         <p className="plans-step__actions">
-          <button type="submit" className="plans-btn btn-main">
+          <button type="submit" className="btn btn-main">
             {when.trim() === '' ? 'Take the If path away' : 'Save'}
           </button>
-          <button type="button" className="plans-btn" onClick={() => setEditing(false)}>
+          <button type="button" className="btn" onClick={() => setEditing(false)}>
             Cancel
           </button>
         </p>
@@ -180,7 +180,7 @@ export function TakeIfPath({ controller, plan, step }: { controller: PlansContro
         ))}
       </ol>
       <p>
-        <button type="button" className="plans-btn btn-main" onClick={() => void controller.takeIfPath(step.id)}>
+        <button type="button" className="btn btn-main" onClick={() => void controller.takeIfPath(step.id)}>
           Take the If path
         </button>
       </p>
@@ -225,7 +225,7 @@ export function StepFollowUp({ controller, plan, step }: { controller: PlansCont
         controller.canTroubleshoot &&
         !isOver(plan) && (
           <p className="plans-step__actions">
-            <button type="button" className="plans-btn" data-testid="plans-troubleshoot" onClick={() => controller.troubleshoot(step.id)}>
+            <button type="button" className="btn" data-testid="plans-troubleshoot" onClick={() => controller.troubleshoot(step.id)}>
               Troubleshoot
             </button>
             <span className="plans-note">Opens It&apos;s down on this step&apos;s device, with what you wrote.</span>
@@ -280,10 +280,10 @@ export function ReleaseNotes({ controller, plan }: { controller: PlansController
         />
         <p className="plans-note">Pasted text goes through the password check in this browser before it is saved.</p>
         <p className="plans-step__actions">
-          <button type="submit" className="plans-btn btn-main">
+          <button type="submit" className="btn btn-main">
             {draft.trim() === '' ? 'Take them off' : 'Save'}
           </button>
-          <button type="button" className="plans-btn" onClick={() => setEditing(false)}>
+          <button type="button" className="btn" onClick={() => setEditing(false)}>
             Cancel
           </button>
         </p>
@@ -295,7 +295,7 @@ export function ReleaseNotes({ controller, plan }: { controller: PlansController
       <p>
         <button
           type="button"
-          className="plans-btn"
+          className="btn"
           data-testid="plans-notes-add"
           onClick={() => {
             setDraft('');
@@ -396,7 +396,7 @@ function AddCheck({ controller }: { controller: PlansController }) {
         A check after the work
       </label>
       <input id={id} className="plans-input" value={text} placeholder="BGP to the ISP is Established" onChange={(e) => setText(e.target.value)} onPaste={paste.onPaste} data-testid="plans-check-input" />
-      <button type="submit" className="plans-btn" disabled={text.trim() === ''}>
+      <button type="submit" className="btn" disabled={text.trim() === ''}>
         Add check
       </button>
     </form>
@@ -499,7 +499,7 @@ function AfterItem({ controller, plan, index }: { controller: PlansController; p
           )}
           {c.answer === 'not_ok' && controller.canTroubleshoot && (
             <p className="plans-step__actions">
-              <button type="button" className="plans-btn" data-testid="plans-check-troubleshoot" onClick={() => controller.troubleshootCheck(index)}>
+              <button type="button" className="btn" data-testid="plans-check-troubleshoot" onClick={() => controller.troubleshootCheck(index)}>
                 Troubleshoot
               </button>
             </p>

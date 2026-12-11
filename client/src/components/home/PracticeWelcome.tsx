@@ -13,6 +13,7 @@ import {
 import { downloadRecoveryKey } from '../claim/ClaimOrganisation';
 import { HOME_SAMPLE } from './sampleModels';
 import { sample } from './sampleNetwork';
+import { KeySaveActions, KeySaveConfirm } from '../ui/KeySave';
 
 /** Sign-off r147: the first card opens the sample home lab, so it says so, in the words Home's sample card uses
  * afterwards. "Practice lab" is the other sample only, the one with mistakes planted (ADR-0069 decision 6). */
@@ -66,7 +67,7 @@ export function PracticeWelcome({
             {sample(HOME_SAMPLE).summary} It opens in a practice space of your own: no organisation to run, nothing to
             manage, and only you can see it. Break anything you like.
           </p>
-          <button type="button" className="home__btn home-sample__open" onClick={onOpen} disabled={offer.busy}>
+          <button type="button" className="btn home-sample__open" onClick={onOpen} disabled={offer.busy}>
             {offer.busy ? 'Making your practice space…' : FIRST_SAMPLE_WORDS.open}
           </button>
           {offer.codePrompt}
@@ -146,7 +147,7 @@ export function OwnNetworkCard({ offer }: { offer: OwnNetworkOffer }) {
             autoComplete="off"
             onChange={(e) => setName(e.target.value)}
           />
-          <button type="submit" className="home__btn home-sample__open practice-welcome__go" disabled={preparing}>
+          <button type="submit" className="btn home-sample__open practice-welcome__go" disabled={preparing}>
             {preparing ? 'Making its key…' : 'Start drawing'}
           </button>
           {problem && <p className="home__error">{problem}</p>}
@@ -162,40 +163,13 @@ export function OwnNetworkCard({ offer }: { offer: OwnNetworkOffer }) {
         <h2 className="home-sample__title">Save {sendable}&apos;s recovery key</h2>
         <p className="home-sample__body">
           Fathom can&apos;t use it for anything yet; a future recovery will need it. It can&apos;t be shown again.
-          Nothing is made until you press Start drawing.
+          Nothing is made until you press Continue.
         </p>
         <p className="signin__mono signin__mono--wrap practice-welcome__key" data-testid="own-network-recovery-key">
           {prepared.recoveryKeyText}
         </p>
-        <div className="claim__row">
-          <button type="button" className="signin__switch" onClick={() => downloadRecoveryKey(prepared.recoveryKeyText)} disabled={offer.busy}>
-            Download
-          </button>
-          <button type="button" className="signin__switch" onClick={() => window.print()} disabled={offer.busy}>
-            Print
-          </button>
-        </div>
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={saved}
-          className={saved ? 'signin__toggle signin__toggle--on' : 'signin__toggle'}
-          onClick={() => setSaved(!saved)}
-          disabled={offer.busy}
-        >
-          <span className="signin__toggle-box" aria-hidden="true">
-            {saved ? '✓' : ''}
-          </span>
-          <span>I have saved this.</span>
-        </button>
-        <button
-          type="button"
-          className="home__btn home-sample__open practice-welcome__go"
-          disabled={!saved || offer.busy}
-          onClick={() => void offer.onMake(sendable, prepared)}
-        >
-          {offer.busy ? `Making ${sendable}…` : 'Start drawing'}
-        </button>
+        <KeySaveActions copyText={prepared.recoveryKeyText} onDownload={() => downloadRecoveryKey(prepared.recoveryKeyText)} onPrint={() => window.print()} disabled={offer.busy} />
+        <KeySaveConfirm saved={saved} onSavedChange={setSaved} onContinue={() => void offer.onMake(sendable, prepared)} busy={offer.busy} busyLabel={`Making ${sendable}…`} />
         {offer.codePrompt}
         {offer.error && <p className="home__error">{offer.error}</p>}
       </div>

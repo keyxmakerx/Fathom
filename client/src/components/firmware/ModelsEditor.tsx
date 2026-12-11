@@ -21,7 +21,7 @@ export function ModelsEditor({ api, imageId, current, known }: { api: FirmwareAp
     return (
       <button
         type="button"
-        className="fw-btn btn-quiet"
+        className="btn btn-quiet"
         onClick={() => {
           setPicked(new Set(current));
           setExtra('');
@@ -77,10 +77,10 @@ export function ModelsEditor({ api, imageId, current, known }: { api: FirmwareAp
       </div>
       <input className="fw-input" value={extra} disabled={busy} placeholder="Other models, separated by commas" aria-label="Other models" onChange={(e) => setExtra(e.currentTarget.value)} />
       <div className="fw-toolbar">
-        <button type="submit" className="fw-btn" disabled={busy}>
+        <button type="submit" className="btn" disabled={busy}>
           {busy ? 'Saving…' : 'Save models'}
         </button>
-        <button type="button" className="fw-btn btn-quiet" disabled={busy} onClick={() => setOpen(false)}>
+        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => setOpen(false)}>
           Cancel
         </button>
       </div>

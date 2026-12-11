@@ -105,7 +105,7 @@ export function AiSection({ organisations }: { organisations: OrganisationRow[] 
             />
             <button
               type="button"
-              className={ai.allowed ? 'console__btn btn-danger' : 'console__btn btn-main'}
+              className={ai.allowed ? 'btn btn-danger' : 'btn btn-main'}
               disabled={busy || (ai.allowed && reason.trim() === '')}
               onClick={() => void act(() => setServerAi(!ai.allowed, reason.trim(), ai.version))}
             >
@@ -128,14 +128,14 @@ export function AiSection({ organisations }: { organisations: OrganisationRow[] 
               <div className="console-ai__row">
                 <button
                   type="button"
-                  className="console__btn btn-main"
+                  className="btn btn-main"
                   data-testid="admin-ai-work-save"
                   disabled={busy}
                   onClick={() => void act(() => setServerAi(ai.allowed, ai.reason ?? '', ai.version, ceiling))}
                 >
                   Save the limit
                 </button>
-                <button type="button" className="console__btn btn-main" disabled={busy} onClick={() => setCeiling(null)}>
+                <button type="button" className="btn btn-main" disabled={busy} onClick={() => setCeiling(null)}>
                   Undo
                 </button>
               </div>
@@ -178,7 +178,7 @@ export function AiSection({ organisations }: { organisations: OrganisationRow[] 
                     </td>
                     <td>
                       {k.state === 'on' && (
-                        <button type="button" className="console__btn" onClick={() => setStopping(k)}>
+                        <button type="button" className="btn" onClick={() => setStopping(k)}>
                           Turn off
                         </button>
                       )}
@@ -207,13 +207,13 @@ export function AiSection({ organisations }: { organisations: OrganisationRow[] 
               <div className="console-ai__row">
                 <button
                   type="button"
-                  className="console__btn btn-danger"
+                  className="btn btn-danger"
                   disabled={busy || why.trim() === ''}
                   onClick={() => void act(() => disableAiKeyAsAdmin(stopping.organisation, stopping.id, why.trim()))}
                 >
                   Turn off now
                 </button>
-                <button type="button" className="console__btn" onClick={() => setStopping(null)}>
+                <button type="button" className="btn" onClick={() => setStopping(null)}>
                   Cancel
                 </button>
               </div>

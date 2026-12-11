@@ -45,10 +45,10 @@ export function PlanListPage({ controller, plan }: { controller: PlansController
           <p className="plans-page__meta">{bandSentence(plan, controller.doc, controller.canon)}</p>
         </div>
         <p className="plans-page__tools no-print">
-          <button type="button" className="plans-btn" onClick={() => window.print()} data-testid="plans-print">
+          <button type="button" className="btn" onClick={() => window.print()} data-testid="plans-print">
             Print
           </button>
-          <button type="button" className="plans-btn" onClick={back} data-testid="plans-back">
+          <button type="button" className="btn" onClick={back} data-testid="plans-back">
             Back to canvas
           </button>
         </p>
