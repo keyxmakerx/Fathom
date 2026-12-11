@@ -53,6 +53,7 @@ import { devicesOf, partsOfDevice } from '../plans/plansModel';
 import { getSession } from '../../state/sessionState';
 import { ScanButton } from '../phone/ScanButton';
 import { ShipmentMoves, shipmentWords } from './ShipmentMoves';
+import { SpareFirmware } from './SpareFirmware';
 import './stock.css';
 
 function actorOpts(): { actor: string } | undefined {
@@ -133,6 +134,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
     store: item.storeId ?? '',
     bin: item.bin ?? '',
     note: item.note ?? '',
+    version: item.version ?? '',
   });
   const [verb, setVerb] = useState<'' | 'repair' | 'lend' | 'order' | 'take'>('');
   const [extra, setExtra] = useState({ rma: '', due: '', issue: '', to: '', take: '1' });
@@ -173,6 +175,8 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
                 storeId: form.store === '' ? null : form.store,
                 bin: form.bin,
                 note: form.note,
+                // INV-4: only when it changed, so its scheme is read again only then.
+                version: form.version === (item.version ?? '') ? undefined : form.version || null,
               },
               actorOpts(),
             ),
@@ -206,6 +210,9 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
         </Field>
         <Field label="Bin">
           <input className="stock__input" value={form.bin} onChange={(e) => set('bin', e.target.value)} placeholder="bin 3" />
+        </Field>
+        <Field label="Firmware">
+          <input className="stock__input stock__input--mono" value={form.version} onChange={(e) => set('version', e.target.value)} placeholder="21.4R3-S5" />
         </Field>
         <Field label="Note" wide>
           <input className="stock__input" value={form.note} onChange={(e) => set('note', e.target.value)} />
@@ -436,6 +443,7 @@ function ItemRows({
             <span className="stock__row-name">
               {itemTitle(i)}
               {i.count > 1 ? <span className="stock__count"> × {i.count}</span> : null}
+              <SpareFirmware doc={doc} item={i} />
             </span>
             <span>{PART_LABEL[i.part]}</span>
             <span className="stock__mono">{i.serial ?? ''}</span>
@@ -474,6 +482,7 @@ function Preview({ rows, skipped, onAdd }: { rows: NewStock[]; skipped: { line: 
                 <th>Serial</th>
                 <th>How many</th>
                 <th>Name</th>
+                {rows.some((r) => r.version) ? <th>Firmware</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -484,6 +493,7 @@ function Preview({ rows, skipped, onAdd }: { rows: NewStock[]; skipped: { line: 
                   <td className="stock__mono">{r.serial ?? ''}</td>
                   <td>{r.count ?? 1}</td>
                   <td>{r.name ?? ''}</td>
+                  {rows.some((x) => x.version) ? <td className="stock__mono">{r.version ?? ''}</td> : null}
                 </tr>
               ))}
             </tbody>
@@ -545,7 +555,8 @@ function AddStock({
   const readText = async (raw: string) => {
     const clean = await redact(raw);
     const facts = readFacts(clean);
-    setRead(facts?.parts?.length ? { rows: stockFromFacts(facts, defaults), skipped: [] } : readStockRows(clean, defaults));
+    const fromDevice = facts ? stockFromFacts(facts, defaults) : [];
+    setRead(fromDevice.length > 0 ? { rows: fromDevice, skipped: [] } : readStockRows(clean, defaults));
   };
 
   return (

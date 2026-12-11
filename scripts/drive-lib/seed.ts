@@ -1244,6 +1244,24 @@ export function seedFirmwareScene(catalogue: CatalogueModel[], me: string): Docu
   return working;
 }
 
+/** INV-4 (#377): the firmware scene with spares on the shelf. EX2300-24P's chosen version is 23.4R2: one spare is
+ * behind it, one is on it, one has no version recorded; a C9300-48P spare is behind 17.9.4. */
+export function seedSpareFirmwareScene(catalogue: CatalogueModel[], me: string): Document {
+  let doc = seedFirmwareScene(catalogue, me);
+  const store = addStore(doc, { name: 'Comms cupboard', place: '2nd floor' }, { actor: me });
+  doc = addStock(
+    store.doc,
+    [
+      { part: 'device', model: 'EX2300-24P', name: 'Spare access switch', serial: 'HW0218AF0101', storeId: store.id, bin: 'bin 1', version: '21.4R3-S5' },
+      { part: 'device', model: 'EX2300-24P', name: 'Spare access switch', serial: 'HW0218AF0102', storeId: store.id, bin: 'bin 1', version: '23.4R2' },
+      { part: 'device', model: 'EX2300-24P', name: 'Spare access switch', serial: 'HW0218AF0103', storeId: store.id, bin: 'bin 2' },
+      { part: 'device', model: 'C9300-48P', name: 'Spare distribution switch', serial: 'FOC2231X0AB', storeId: store.id, bin: 'bin 4', version: '17.9.3' },
+    ],
+    { actor: me },
+  ).doc;
+  return doc;
+}
+
 /** Who is plugged in where (r29-autofill-a): switch-1 with four ports and nas-1, whose eth0 already carries its
  * MAC, as boxes on the canvas with no cables. */
 export function seedHostsScene(me: string): Document {

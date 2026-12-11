@@ -1347,7 +1347,7 @@ mod body {
                 NodeKind::Room => &[crate::bag::FieldKey(519), crate::bag::FieldKey(520)],
                 NodeKind::RoomCorner => &[crate::bag::FieldKey(521), crate::bag::FieldKey(522), crate::bag::FieldKey(523)],
                 NodeKind::Store => &[crate::bag::FieldKey(524), crate::bag::FieldKey(525), crate::bag::FieldKey(526)],
-                NodeKind::StockItem => &[crate::bag::FieldKey(527), crate::bag::FieldKey(528), crate::bag::FieldKey(529), crate::bag::FieldKey(530), crate::bag::FieldKey(531), crate::bag::FieldKey(532), crate::bag::FieldKey(533), crate::bag::FieldKey(534), crate::bag::FieldKey(535), crate::bag::FieldKey(536), crate::bag::FieldKey(537), crate::bag::FieldKey(538), crate::bag::FieldKey(539), crate::bag::FieldKey(560), crate::bag::FieldKey(561), crate::bag::FieldKey(770), crate::bag::FieldKey(771)],
+                NodeKind::StockItem => &[crate::bag::FieldKey(527), crate::bag::FieldKey(528), crate::bag::FieldKey(529), crate::bag::FieldKey(530), crate::bag::FieldKey(531), crate::bag::FieldKey(532), crate::bag::FieldKey(533), crate::bag::FieldKey(534), crate::bag::FieldKey(535), crate::bag::FieldKey(536), crate::bag::FieldKey(537), crate::bag::FieldKey(538), crate::bag::FieldKey(539), crate::bag::FieldKey(560), crate::bag::FieldKey(561), crate::bag::FieldKey(770), crate::bag::FieldKey(771), crate::bag::FieldKey(772), crate::bag::FieldKey(773)],
                 NodeKind::StockLevel => &[crate::bag::FieldKey(540), crate::bag::FieldKey(541)],
                 NodeKind::IpamVrf => &[crate::bag::FieldKey(562), crate::bag::FieldKey(563), crate::bag::FieldKey(564), crate::bag::FieldKey(565), crate::bag::FieldKey(566), crate::bag::FieldKey(567)],
                 NodeKind::IpamRouteTarget => &[crate::bag::FieldKey(568), crate::bag::FieldKey(569)],
@@ -11769,12 +11769,14 @@ mod body {
         Ticket,
         Carrier,
         Tracking,
+        Version,
+        Platform,
     }
 
     impl StockItemField {
-        pub const COUNT: usize = 17;
+        pub const COUNT: usize = 19;
         /// Every field, declaration order.
-        pub const ALL: [StockItemField; 17] = [
+        pub const ALL: [StockItemField; 19] = [
             StockItemField::Part,
             StockItemField::Model,
             StockItemField::Name,
@@ -11792,6 +11794,8 @@ mod body {
             StockItemField::Ticket,
             StockItemField::Carrier,
             StockItemField::Tracking,
+            StockItemField::Version,
+            StockItemField::Platform,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -11815,6 +11819,8 @@ mod body {
                 StockItemField::Ticket => "ticket",
                 StockItemField::Carrier => "carrier",
                 StockItemField::Tracking => "tracking",
+                StockItemField::Version => "version",
+                StockItemField::Platform => "platform",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -11837,6 +11843,8 @@ mod body {
                 StockItemField::Ticket => crate::bag::FieldKey(561),
                 StockItemField::Carrier => crate::bag::FieldKey(770),
                 StockItemField::Tracking => crate::bag::FieldKey(771),
+                StockItemField::Version => crate::bag::FieldKey(772),
+                StockItemField::Platform => crate::bag::FieldKey(773),
             }
         }
     }
@@ -13028,7 +13036,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 585] = [
+    pub const FIELD_KEYS: [(&str, u32); 587] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -13614,6 +13622,8 @@ mod body {
         ("DhcpServer.group_name", 648),
         ("StockItem.carrier", 770),
         ("StockItem.tracking", 771),
+        ("StockItem.version", 772),
+        ("StockItem.platform", 773),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit

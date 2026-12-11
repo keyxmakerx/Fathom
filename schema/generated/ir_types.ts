@@ -745,7 +745,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Room: ["label", "floor"],
   RoomCorner: ["x_mm", "y_mm", "seq"],
   Store: ["name", "place", "note"],
-  StockItem: ["part", "model", "name", "serial", "count", "state", "bin", "optic", "due", "rma", "lent_to", "came_from", "note", "assigned_to", "ticket", "carrier", "tracking"],
+  StockItem: ["part", "model", "name", "serial", "count", "state", "bin", "optic", "due", "rma", "lent_to", "came_from", "note", "assigned_to", "ticket", "carrier", "tracking", "version", "platform"],
   StockLevel: ["model", "at_least"],
   IpamVrf: ["name", "route_distinguisher", "enforce_unique", "import_targets", "export_targets", "note"],
   IpamRouteTarget: ["value", "note"],
@@ -1348,4 +1348,6 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "DhcpServer.group_name": 648,
   "StockItem.carrier": 770,
   "StockItem.tracking": 771,
+  "StockItem.version": 772,
+  "StockItem.platform": 773,
 };

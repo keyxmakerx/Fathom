@@ -2192,6 +2192,8 @@ kinds:
       - { name: ticket, type: Text, card: "0..1", emit: "—", doc: "0.34 — its order, repair or loan in an outside tool: a link or a number." }
       - { name: carrier, type: Text, card: "0..1", emit: "—", doc: "0.43 — who is bringing it while it is in transit, as typed: \"DHL\". Never looked up." }
       - { name: tracking, type: Text, card: "0..1", emit: "—", doc: "0.43 — the carrier's tracking number while it is in transit, as typed. Never looked up, never sent to an AI (ADR-0076 decision 10's rule for an RMA number)." }
+      - { name: version, type: OsVersion, card: "0..1", emit: "—", doc: "0.43 — the firmware it carries, as read or typed, so a spare behind its model's FirmwareTarget is flagged before it is fitted (INV-4)." }
+      - { name: platform, type: PlatformId, card: "0..1", emit: "—", doc: "0.43 — which version scheme `version` is read in. Filled when the version is written, from the model's FirmwareTarget or a device of that model; a version with no scheme is never ordered (INV-4)." }
     identity: []
 
   - kind: StockLevel

@@ -701,3 +701,6 @@ fields:
   # 0.43: shipments on spares (INV-3, #376; this thread's range 770 to 779)
   StockItem.carrier: 770
   StockItem.tracking: 771
+  # 0.43: the firmware a spare carries (INV-4, #377)
+  StockItem.version: 772
+  StockItem.platform: 773

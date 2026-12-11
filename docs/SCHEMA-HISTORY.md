@@ -161,3 +161,5 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.43
 
 0.43 is shipments on spares (INV-3, #376; ADR-0096, proposed 2026-12-11): one enum variant, `in_transit`, on StockItem.state, declared after `on_order`; and two optional Text fields, StockItem.carrier and StockItem.tracking (field keys 770 and 771, from the range given to this work so two threads' keys do not collide). `due` keeps meaning the expected date. Both fields are typed only: Fathom never looks a tracking number up, and the AI reading never lists it. Nothing removed, retyped or reordered on the wire. 62 §16.2: a new variant on a closed enum and a new optional field are each minor. Whole change = MINOR. The reader still opens 0.10 to 0.42.
+
+0.43 also carries the firmware a spare runs (INV-4, #377): StockItem.version, an optional OsVersion, and StockItem.platform, the PlatformId it is read in (field keys 772 and 773, same range), so a spare behind its model's FirmwareTarget is flagged before it is fitted (`stock.spare.behind-chosen-version`). Optional fields: minor. If INV-3 and INV-4 land apart, the combiner gives this its own number.

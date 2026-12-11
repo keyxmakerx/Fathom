@@ -2604,6 +2604,16 @@ mod body {
         pub fn tracking<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(771))
         }
+        /// `StockItem.version` — `OsVersion`, card `0..1`, emit `—`.
+        /// 0.43 — the firmware it carries, as read or typed, so a spare behind its model's FirmwareTarget is flagged before it is fitted (INV-4).
+        pub fn version<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::OsVersion, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(772))
+        }
+        /// `StockItem.platform` — `PlatformId`, card `0..1`, emit `—`.
+        /// 0.43 — which version scheme `version` is read in. Filled when the version is written, from the model's FirmwareTarget or a device of that model; a version with no scheme is never ordered (INV-4).
+        pub fn platform<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::PlatformId, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(773))
+        }
     }
     /// Typed reads for `StockLevel` fields.
     pub mod stock_level {
@@ -3570,6 +3580,8 @@ mod body {
             648 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             770 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             771 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            772 => Some((core::any::TypeId::of::<crate::scalar::OsVersion>(), "crate::scalar::OsVersion")),
+            773 => Some((core::any::TypeId::of::<crate::scalar::PlatformId>(), "crate::scalar::PlatformId")),
             _ => None,
         }
     }
@@ -4163,6 +4175,8 @@ mod body {
             648 => crate::canon::slot_to::<crate::scalar::Identifier>(648, "crate::scalar::Identifier", value),
             770 => crate::canon::slot_to::<crate::scalar::Text>(770, "crate::scalar::Text", value),
             771 => crate::canon::slot_to::<crate::scalar::Text>(771, "crate::scalar::Text", value),
+            772 => crate::canon::slot_to::<crate::scalar::OsVersion>(772, "crate::scalar::OsVersion", value),
+            773 => crate::canon::slot_to::<crate::scalar::PlatformId>(773, "crate::scalar::PlatformId", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4754,6 +4768,8 @@ mod body {
             648 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             770 => crate::canon::slot_from::<crate::scalar::Text>(j),
             771 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            772 => crate::canon::slot_from::<crate::scalar::OsVersion>(j),
+            773 => crate::canon::slot_from::<crate::scalar::PlatformId>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
