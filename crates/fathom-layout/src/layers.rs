@@ -357,6 +357,10 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         //     to its obvious sibling is still inventing a row.
         | NodeKind::NatRule
         | NodeKind::NatPool
+        // ADR-0092: a load balancer's virtual servers and pools are listed on its panel.
+        | NodeKind::VirtualServer
+        | NodeKind::LbPool
+        | NodeKind::LbPoolMember
         | NodeKind::AddressSet
         | NodeKind::ApplicationSet
         // (e) Per-device settings, and the redundancy group §4.2 draws as a

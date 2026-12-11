@@ -9,6 +9,7 @@ import '../../styles/drawing.css';
 import '../config/config.css';
 import { DEVICE_ROLES } from '../../document/edit';
 import { PowerSection } from './PowerSection';
+import { VirtualAddressesSection } from './VirtualAddressesSection';
 import { PORT_CONNECTOR_VALUES, PORT_FACE_VALUES, PORT_SERVICE_VALUES, faceWords, type PortFace } from '../../document/compat';
 import { expandPortPattern, previewLabels } from '../../document/portPattern';
 // `OWNERSHIP_VALUES` (`Cable.ownership`'s own enum) — the same "mirrored
@@ -2553,6 +2554,7 @@ function panelFor(
                     sections={{
                       connections: <ConnectionsSection chassis={chassis} view={view} actions={actions} />,
                       power: <PowerSection id={chassis.deviceId} />,
+                      virtual: <VirtualAddressesSection deviceId={chassis.deviceId} role={chassis.role} />,
                       management: (
                         <Fold title="Management" summary={chassis.managementAddress || 'no address'} testId="management-fold">
                           <div className="drawing-editor__field">

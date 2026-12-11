@@ -236,7 +236,8 @@ fn schema_version_is_the_trees() {
     // field key 644; MINOR.
     // 0.40 -> 0.41: plaintext management services. Two optional fields on SystemSettings.
     // 0.41 -> 0.42: `ups` and `pdu` on `Device.role` (MOD-7); no field key; MINOR.
-    assert_eq!(SCHEMA_VERSION, "0.42");
+    // 0.42 -> 0.43: load balancers (ADR-0093). Three kinds, five edges, keys 649-657; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.43");
 }
 
 #[test]
@@ -793,7 +794,8 @@ fn dispatch_names_every_registry_key() {
     // 578 -> 579: where a thing sits along a shelf (`SitsOn.x_mm`, 644, schema 0.40).
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
-    assert_eq!(FIELD_KEYS.len(), 583, "the registry grew or shrank");
+    // 583 -> 592: load balancers (649-657, schema 0.43).
+    assert_eq!(FIELD_KEYS.len(), 592, "the registry grew or shrank");
     // `()` is no slot type, so every key must reach an arm and refuse on the
     // type — which proves the arm exists. A missing arm would answer
     // `UnknownKey` instead.

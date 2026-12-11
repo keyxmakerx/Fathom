@@ -14,6 +14,7 @@ import { openElsewhere } from '../../api/estate';
 import type { TraceController } from './useTraceController';
 import type { Elsewhere } from './traceElsewhere';
 import { PanelHead } from '../shell/PanelHead';
+import { TraceMembers } from './TraceMembers';
 import { ThingName } from '../shell/ThingName';
 import './trace.css';
 
@@ -213,7 +214,8 @@ export function TracePanel({
               <Hop key={h.n} hop={h} only={only} phase={hopPhase(i, revealed)} />
             ))}
           </ol>
-          {result.stopped === '' && <p className="trace-end">{endLine(result, target?.label)}</p>}
+          {result.stopped === '' && result.members.length === 0 && <p className="trace-end">{endLine(result, target?.label)}</p>}
+          <TraceMembers members={result.members} from={result.hops[result.hops.length - 1]?.title ?? ''} Hop={Hop} only={only} />
           {continueIn != null && (
             <p className="trace-end" data-testid="trace-continue">
               The path leaves this site here ·{' '}

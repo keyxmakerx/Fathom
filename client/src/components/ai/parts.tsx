@@ -18,8 +18,8 @@ export const TIER_WORDS: Record<Tier, string> = {
 /** What each tick opens to the AI app, in the words `whoami` gives it (MOD-1, sign-off r-model-gaps): the server's
  * `ai_reading::tier_opens` says the same, so a person and their AI read one list. */
 export const TIER_OPENS: Record<Tier, string> = {
-  layout: 'Places, racks, devices with their cards, power supplies and optics, ports, cables, containers, plans, issues and spares.',
-  addresses: 'VLANs and VLAN membership, interface addresses, management addresses, VPNs such as NetBird or Tailscale, and the IP plan.',
+  layout: "Places, racks, devices with their cards, power supplies and optics, ports, cables, containers, load balancers' virtual servers and pools, plans, issues and spares.",
+  addresses: 'VLANs and VLAN membership, interface addresses, management addresses, virtual and pool member addresses, VPNs such as NetBird or Tailscale, and the IP plan.',
   notes: "Shared notes and labels, notes on ports, cables and VPNs, what a plan's steps say, and a spare's price and supplier.",
 };
 
