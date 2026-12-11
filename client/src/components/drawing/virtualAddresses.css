@@ -68,3 +68,10 @@
   gap: var(--s1);
   margin: var(--s1) 0;
 }
+
+/* vpns.css gives its inputs one control's height; the members box shows the three rows it asks for. */
+.lb-form textarea.vpns__input {
+  height: auto;
+  padding: var(--s1);
+  resize: vertical;
+}
