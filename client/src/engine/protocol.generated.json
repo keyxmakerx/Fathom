@@ -76,10 +76,10 @@
     "FACE_CLASH": 40,
     "FACE_CLASH_WHO": 41,
     "FACE_RUNNING": 42,
-    "FACE_DOCKER_HEAD": 43,
-    "FACE_DOCKER_NETWORK": 44,
-    "FACE_DOCKER_CONTAINER": 45,
-    "FACE_DOCKER_NOTE": 46
+    "FACE_DOCKER_HEAD": 44,
+    "FACE_DOCKER_NETWORK": 45,
+    "FACE_DOCKER_CONTAINER": 46,
+    "FACE_DOCKER_NOTE": 47
   },
   "faceColumns": {
     "FACE_HEADER": ["kind_label", "column_1", "column_2", "column_3", "column_4", "column_5", "column_6", "opinions"],
