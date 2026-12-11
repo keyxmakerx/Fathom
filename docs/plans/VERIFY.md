@@ -102,6 +102,15 @@ time (pick it when placing, as Inventory's add does).
 Shipments' "Arrived" opens Receive with the order filled in, so the serial is scanned as it comes off
 the truck.
 
+**Built 2026-12-11, waiting on the owner's sign-off**, on INV-3 (#450, ADR-0096), proved by
+`scripts/drive-verify.mjs` O1 to O11 (screenshots `docs/80-review/evidence/2026-12-11-order-*.png`). An
+order on order or in transit offers "Scan serials as they come off": Receive opens titled with the order
+("Receiving EX4300-48P ×3"), counts "n of 3 scanned" and receives into the order's store. Each entry keeps
+the order inside its sealed body. At a desk a box from an order comes off it through Shipments' own verbs:
+`arriveAsDevice` for a device to place (it takes the order's model), `receiveStock` for a spare or part,
+one at a time with its serial (`receiveStock` gained `count` and `serial` for this). A box whose order has
+all arrived is made as any other.
+
 ### VER-R · Research: a barcode reader for iPhones (S, research only)
 
 Safari on iPhone has no in-page barcode reader. Compare a Rust crate compiled for the browser with
