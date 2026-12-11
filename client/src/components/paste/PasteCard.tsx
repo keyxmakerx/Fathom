@@ -4,6 +4,7 @@
 // or add a new one. Cancelling stores nothing.
 import { useEffect, useRef, useState, type JSX } from 'react';
 
+import type { DockerRead } from '../../engine/engine';
 import type { PastePlatform } from '../../engine/frames';
 import { PLATFORM_WORDS, type PastePreview } from './pasteConfig';
 import { useGhostRef } from '../shell/ghost';
@@ -14,7 +15,9 @@ export type PasteState =
   | { kind: 'reading' }
   | { kind: 'which'; candidates: PastePlatform[] }
   | { kind: 'card'; preview: PastePreview; base: unknown }
-  | { kind: 'refused'; message: string };
+  | { kind: 'refused'; message: string }
+  /** MOD-8: Docker output, read; `DockerCard` draws this one, not `PasteCard`. */
+  | { kind: 'docker'; read: DockerRead };
 
 export interface PasteCardProps {
   state: PasteState;

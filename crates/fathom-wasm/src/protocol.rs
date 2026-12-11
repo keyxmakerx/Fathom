@@ -259,6 +259,17 @@ pub const FACE_CLASH_WHO: u8 = 41;
 /// `OP_WORK_CLASHES` on a device: `<plan display id> <its finished steps there, newest first,
 /// display ids one per line>`.
 pub const FACE_RUNNING: u8 = 42;
+/// `OP_DOCKER_READ`, record 0: `<source: ps or compose> <environment> <labels> <command> <other>
+/// <credential-like names> <exposed, not published>`. The five counts are decimal strings: what the
+/// reader destroyed unread, never the values.
+pub const FACE_DOCKER_HEAD: u8 = 43;
+/// One network: `<name> <driver> <assumed: "1" or ""> <subnets, one per line> <gateways, the same>`.
+pub const FACE_DOCKER_NETWORK: u8 = 44;
+/// One container: `<name> <networks, one per line> <ports, one per line: protocol TAB container
+/// port TAB host port or empty TAB host address or empty>`.
+pub const FACE_DOCKER_CONTAINER: u8 = 45;
+/// One item left out or kept on an assumption: `<"skipped" or "note"> <what> <why>`.
+pub const FACE_DOCKER_NOTE: u8 = 46;
 
 // --- the shape reply (`49` §19 phase 0, item 3) ---
 
@@ -1749,6 +1760,85 @@ pub fn encode_running_reply(rows: &[fathom_inventory::Running]) -> Vec<u8> {
         write_face_record(&mut records, &rec);
     }
     face_reply(records, rows.len(), blob)
+}
+
+/// `OP_DOCKER_READ`'s reply.
+pub fn encode_docker_reply(r: &fathom_ingest::docker::DockerRead) -> Vec<u8> {
+    let mut blob = Blob::default();
+    let mut records: Vec<u8> = Vec::new();
+    let d = &r.destroyed;
+    let counts = [
+        d.environment.to_string(),
+        d.labels.to_string(),
+        d.command.to_string(),
+        d.other.to_string(),
+        d.credential_names.to_string(),
+        r.exposed_only.to_string(),
+    ];
+    let rec = face_slots(
+        &mut blob,
+        FACE_DOCKER_HEAD,
+        7,
+        &[
+            r.source.word(),
+            &counts[0],
+            &counts[1],
+            &counts[2],
+            &counts[3],
+            &counts[4],
+            &counts[5],
+        ],
+    );
+    write_face_record(&mut records, &rec);
+    let mut count = 1usize;
+    for n in &r.networks {
+        let rec = face_slots(
+            &mut blob,
+            FACE_DOCKER_NETWORK,
+            5,
+            &[
+                &n.name,
+                &n.driver,
+                if n.driver_assumed { "1" } else { "" },
+                &n.subnets.join("\n"),
+                &n.gateways.join("\n"),
+            ],
+        );
+        write_face_record(&mut records, &rec);
+        count += 1;
+    }
+    for c in &r.containers {
+        let ports = c
+            .ports
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}\t{}\t{}\t{}",
+                    p.protocol,
+                    p.container_port,
+                    p.host_port.map(|h| h.to_string()).unwrap_or_default(),
+                    p.host_address.as_deref().unwrap_or("")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rec = face_slots(
+            &mut blob,
+            FACE_DOCKER_CONTAINER,
+            3,
+            &[&c.name, &c.networks.join("\n"), &ports],
+        );
+        write_face_record(&mut records, &rec);
+        count += 1;
+    }
+    for (kind, list) in [("skipped", &r.skipped), ("note", &r.notes)] {
+        for n in list {
+            let rec = face_slots(&mut blob, FACE_DOCKER_NOTE, 3, &[kind, &n.what, &n.why]);
+            write_face_record(&mut records, &rec);
+            count += 1;
+        }
+    }
+    face_reply(records, count, blob)
 }
 
 /// `OP_VAULT_KDF`'s reply: one `FACE_VAULT_KEY` row.

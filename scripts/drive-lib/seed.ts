@@ -1175,6 +1175,13 @@ export function seedHostsScene(me: string): Document {
   return setPortMac(doc, port.id, '000f.fe84.bb73', { actor: me });
 }
 
+/** MOD-8: two boxes on the canvas, blackopal (a server, the host a Docker paste goes to) and switch-1 (not one). */
+export function seedDockerPasteScene(me: string): Document {
+  let doc = createPremises(emptyDocument(), { actor: me }).doc;
+  doc = createFreeBox(doc, { hostname: 'blackopal', role: 'server', x: 120, y: 120, actor: me }).doc;
+  return createFreeBox(doc, { hostname: 'switch-1', role: 'switch', x: 560, y: 120, actor: me }).doc;
+}
+
 /** A dropped folder of configs (r29-pull A): srx-edge is drawn with no config yet, nas-1 beside it. */
 export function seedFolderScene(me: string): Document {
   let doc = createPremises(emptyDocument(), { actor: me }).doc;

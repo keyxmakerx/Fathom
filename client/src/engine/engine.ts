@@ -742,6 +742,97 @@ function readRunningReply(rows: FaceRow[]): RunningHere[] {
 
 const workFrame = (mode: 0 | 1, id: string): Uint8Array => concatBytes(new Uint8Array([mode]), new TextEncoder().encode(id));
 
+/** One published port as `OP_DOCKER_READ` reads it (`docker run -p`'s own terms). */
+export interface DockerPortRead {
+  protocol: 'tcp' | 'udp' | 'sctp';
+  containerPort: number;
+  hostPort: number | null;
+  /** An IPv4 bind; null is the daemon's default (every host address). */
+  hostAddress: string | null;
+}
+
+export interface DockerContainerRead {
+  name: string;
+  networks: string[];
+  ports: DockerPortRead[];
+}
+
+export interface DockerNetworkRead {
+  name: string;
+  driver: 'bridge' | 'host' | 'none' | 'macvlan' | 'ipvlan' | 'overlay' | 'other';
+  /** The paste did not say; bridge is Docker's default and a guess. */
+  driverAssumed: boolean;
+  subnets: string[];
+  gateways: string[];
+}
+
+export interface DockerNoteRead {
+  what: string;
+  why: string;
+}
+
+/** `OP_DOCKER_READ`, decoded: what the Rust reader let through, and counts of what it destroyed unread. */
+export interface DockerRead {
+  source: 'ps' | 'compose';
+  containers: DockerContainerRead[];
+  networks: DockerNetworkRead[];
+  destroyed: { environment: number; labels: number; command: number; other: number; credentialNames: number };
+  skipped: DockerNoteRead[];
+  notes: DockerNoteRead[];
+  /** Ports exposed but not published, counted and left out. */
+  exposedOnly: number;
+}
+
+const splitLines = (s: string): string[] => (s === '' ? [] : s.split('\n'));
+const DOCKER_DRIVERS = ['bridge', 'host', 'none', 'macvlan', 'ipvlan', 'overlay', 'other'] as const;
+
+function readDockerReply(rows: FaceRow[]): DockerRead {
+  const head = rows[0];
+  if (!head || head.role !== FACES.FACE_DOCKER_HEAD) {
+    throw new Error(`OP_DOCKER_READ reply: record 0 is not the FACE_DOCKER_HEAD (got role ${head?.role})`);
+  }
+  const s = head.strings;
+  if (s[0] !== 'ps' && s[0] !== 'compose') throw new Error(`OP_DOCKER_READ reply: unknown source "${s[0]}"`);
+  const out: DockerRead = {
+    source: s[0],
+    containers: [],
+    networks: [],
+    destroyed: {
+      environment: parseCount(s[1], 'docker environment'),
+      labels: parseCount(s[2], 'docker labels'),
+      command: parseCount(s[3], 'docker command'),
+      other: parseCount(s[4], 'docker other'),
+      credentialNames: parseCount(s[5], 'docker credential names'),
+    },
+    skipped: [],
+    notes: [],
+    exposedOnly: parseCount(s[6], 'docker exposed'),
+  };
+  for (const row of rows.slice(1)) {
+    const f = row.strings;
+    if (row.role === FACES.FACE_DOCKER_NETWORK) {
+      const driver = (DOCKER_DRIVERS as readonly string[]).includes(f[1]) ? (f[1] as DockerNetworkRead['driver']) : 'other';
+      out.networks.push({ name: f[0], driver, driverAssumed: f[2] === '1', subnets: splitLines(f[3]), gateways: splitLines(f[4]) });
+    } else if (row.role === FACES.FACE_DOCKER_CONTAINER) {
+      const ports = splitLines(f[2]).map((p): DockerPortRead => {
+        const [protocol, container, host, address] = p.split('\t');
+        return {
+          protocol: protocol === 'udp' || protocol === 'sctp' ? protocol : 'tcp',
+          containerPort: parseCount(container, 'docker container port'),
+          hostPort: host === '' ? null : parseCount(host, 'docker host port'),
+          hostAddress: address === '' ? null : address,
+        };
+      });
+      out.containers.push({ name: f[0], networks: splitLines(f[1]), ports });
+    } else if (row.role === FACES.FACE_DOCKER_NOTE) {
+      (f[0] === 'skipped' ? out.skipped : out.notes).push({ what: f[1], why: f[2] });
+    } else {
+      throw new Error(`OP_DOCKER_READ reply: unexpected role ${row.role} (${row.roleName ?? 'unknown'})`);
+    }
+  }
+  return out;
+}
+
 function readChecksReply(rows: FaceRow[]): ChecksResult {
   const head = rows[0];
   if (!head || head.role !== FACES.FACE_CHECK_HEAD) {
@@ -1025,6 +1116,13 @@ export class Engine {
   /** `OP_WORK_CLASHES` on a device (or a port on it): the plans under way there. Never writes. */
   runningOn(deviceId: string): RunningHere[] {
     return readRunningReply(this.callFaces(OPCODES.OP_WORK_CLASHES, workFrame(1, deviceId)));
+  }
+
+  /** `OP_DOCKER_READ` (MOD-8): `docker ps --format json` lines or a compose file read into containers, networks
+   * and published ports. The Rust reader keeps names, ports and networks and destroys the rest unread; it needs no
+   * design and writes nothing. Throws an `EngineError` for text that is neither shape. */
+  dockerRead(text: string): DockerRead {
+    return readDockerReply(this.callFaces(OPCODES.OP_DOCKER_READ, new TextEncoder().encode(text)));
   }
 
   /** `OP_CHECK_GESTURE`, a field edit: `key` is a field key id from the registry. */

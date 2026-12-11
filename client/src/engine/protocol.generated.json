@@ -29,7 +29,8 @@
     "OP_PLAN_PREVIEW": 35,
     "OP_TRACE": 36,
     "OP_VAULT_KDF": 37,
-    "OP_WORK_CLASHES": 38
+    "OP_WORK_CLASHES": 38,
+    "OP_DOCKER_READ": 39
   },
   "faces": {
     "FACE_HEADER": 0,
@@ -74,7 +75,11 @@
     "FACE_CLASH_HEAD": 39,
     "FACE_CLASH": 40,
     "FACE_CLASH_WHO": 41,
-    "FACE_RUNNING": 42
+    "FACE_RUNNING": 42,
+    "FACE_DOCKER_HEAD": 43,
+    "FACE_DOCKER_NETWORK": 44,
+    "FACE_DOCKER_CONTAINER": 45,
+    "FACE_DOCKER_NOTE": 46
   },
   "faceColumns": {
     "FACE_HEADER": ["kind_label", "column_1", "column_2", "column_3", "column_4", "column_5", "column_6", "opinions"],
@@ -119,7 +124,11 @@
     "FACE_CLASH_HEAD": ["free_start", "free_end", "", "", "", "", "", ""],
     "FACE_CLASH": ["kind", "id", "title", "stage", "devices", "ports", "window_start", "window_end"],
     "FACE_CLASH_WHO": ["team", "assigned_to", "author", "theirs_start", "theirs_end", "", "", ""],
-    "FACE_RUNNING": ["plan", "steps", "", "", "", "", "", ""]
+    "FACE_RUNNING": ["plan", "steps", "", "", "", "", "", ""],
+    "FACE_DOCKER_HEAD": ["source", "environment", "labels", "command", "other", "credential_names", "exposed_only", ""],
+    "FACE_DOCKER_NETWORK": ["name", "driver", "assumed", "subnets", "gateways", "", "", ""],
+    "FACE_DOCKER_CONTAINER": ["name", "networks", "ports", "", "", "", "", ""],
+    "FACE_DOCKER_NOTE": ["kind", "what", "why", "", "", "", "", ""]
   },
   "errors": {
     "ERR_UNKNOWN_OP": 1,

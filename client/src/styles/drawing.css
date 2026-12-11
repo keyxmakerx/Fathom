@@ -2275,6 +2275,24 @@
   padding-top: var(--s2);
 }
 
+/* MOD-8: a host's Docker containers, one line each. */
+.drawing-editor__containers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.drawing-editor__container-name {
+  font-family: var(--mono);
+  margin-right: var(--s2);
+}
+.drawing-editor__container-meta {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 /* r31 pictures: the device panel. One head (what and where, the name, what it is, its state as chips), a faceplate
    you can read, then quiet sections with their labels in a column. */
 .drawing-editor__panel--device {

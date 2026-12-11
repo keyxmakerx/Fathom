@@ -423,6 +423,15 @@ pub const OP_VAULT_KDF: u32 = 37;
 /// no rows. Never writes.
 pub const OP_WORK_CLASHES: u32 = 38;
 
+/// A Docker paste read (MOD-8): `docker ps --format json` lines or a compose file, in; the
+/// containers, networks and published ports out, by `fathom_ingest::docker`. Request: the raw
+/// UTF-8 text, no frame. Reply: one `FACE_DOCKER_HEAD` (source, then the counts of what the reader
+/// destroyed unread), one `FACE_DOCKER_NETWORK` per network, one `FACE_DOCKER_CONTAINER` per
+/// container, one `FACE_DOCKER_NOTE` per item left out or kept on an assumption. Needs no estate
+/// and no dictionary, writes nothing, keeps nothing. Environment values, labels and commands are
+/// never in the reply, not even their names; an input that is neither shape is `ERR_INGEST_REFUSED`.
+pub const OP_DOCKER_READ: u32 = 39;
+
 // There is deliberately no OP_RACK_LIST. A rack is inventory -- it has a
 // label, a capacity and a count of what is in it -- so it is an `InvKind` and
 // `OP_INV_ROWS` already lists it. A bespoke opcode would have been a second

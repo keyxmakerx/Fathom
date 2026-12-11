@@ -860,6 +860,10 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   grouped per rack, the Gaps section, one page as the editor, and Show on rack. A column is at least as wide
   as its head needs, sort mark included, so no head is cut (`inventory/headRoom.ts`; r149). Networks kind: VLANs,
   subnets, Docker networks with containers and published ports.
+- **Docker from a paste** (MOD-8, #412). `docker ps --format json` lines or a compose file pasted on the canvas
+  open a card: which server, one tick per container with networks and ports, then Add in one undo step. The Rust
+  reader `fathom-ingest/src/docker.rs` (`OP_DOCKER_READ`) keeps names, ports and networks and destroys the rest
+  unread, counted; a second paste only adds. A host's panel lists its containers read-only. `scripts/drive-docker-paste.mjs`.
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps

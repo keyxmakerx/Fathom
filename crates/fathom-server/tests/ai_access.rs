@@ -4207,3 +4207,145 @@ async fn a_host_ai_sends_a_protocol_by_name_and_a_version_with_its_os_name() {
     let after = String::from_utf8_lossy(&read(7).await.to_canonical_bytes()).into_owned();
     assert!(after.contains("\"os_version\":\"26.04\""), "{after}");
 }
+
+/// MOD-8: what a Docker paste adds (a host, a container, its network, the attachment and a
+/// published port) reads back through `read_design`'s own reading. At layout an AI sees the
+/// containers, networks and ports; the bind address and the subnet are addresses, so they wait
+/// for that tier, and so does the attachment itself (`AttachedTo` is an addresses edge).
+#[test]
+fn a_host_with_containers_reads_back_at_layout_and_its_addresses_at_addresses() {
+    use fathom_ir::generated::ir_types::{
+        ContainerField, ContainerNetworkDriver, ContainerNetworkField, EdgeKind, PublishedPortField,
+    };
+    use fathom_server::ai_reading::{reading, Tier};
+    use std::collections::BTreeSet;
+
+    let p = prov(8);
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(80)), "docker fixture")
+        .expect("open batch");
+    let host = g
+        .insert_node(NodeKind::Device, Ulid(81), p.clone())
+        .expect("host");
+    g.set_field(
+        host.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier("blackopal".into()),
+        p.clone(),
+    )
+    .expect("hostname");
+    let container = g
+        .insert_node(NodeKind::Container, Ulid(82), p.clone())
+        .expect("container");
+    g.set_field(
+        container.into(),
+        ContainerField::Name.key(),
+        scalar::Identifier("jellyfin".into()),
+        p.clone(),
+    )
+    .expect("container name");
+    let network = g
+        .insert_node(NodeKind::ContainerNetwork, Ulid(83), p.clone())
+        .expect("network");
+    g.set_field(
+        network.into(),
+        ContainerNetworkField::Name.key(),
+        scalar::Text("media_default".into()),
+        p.clone(),
+    )
+    .expect("network name");
+    g.set_field(
+        network.into(),
+        ContainerNetworkField::Driver.key(),
+        ContainerNetworkDriver::from_token("bridge"),
+        p.clone(),
+    )
+    .expect("driver");
+    g.set_field(
+        network.into(),
+        ContainerNetworkField::Subnet.key(),
+        vec![scalar::IpPrefix {
+            addr: "172.28.0.0".parse().expect("an address"),
+            len: 16,
+        }],
+        p.clone(),
+    )
+    .expect("subnet");
+    let port = g
+        .insert_node(NodeKind::PublishedPort, Ulid(84), p.clone())
+        .expect("port");
+    g.set_field(
+        port.into(),
+        PublishedPortField::Protocol.key(),
+        scalar::IpProtocol(6),
+        p.clone(),
+    )
+    .expect("protocol");
+    g.set_field(
+        port.into(),
+        PublishedPortField::ContainerPort.key(),
+        scalar::L4Port(8096),
+        p.clone(),
+    )
+    .expect("container port");
+    g.set_field(
+        port.into(),
+        PublishedPortField::HostPort.key(),
+        scalar::L4Port(8096),
+        p.clone(),
+    )
+    .expect("host port");
+    g.set_field(
+        port.into(),
+        PublishedPortField::HostAddress.key(),
+        scalar::IpAddr("10.0.0.5".parse().expect("an address")),
+        p.clone(),
+    )
+    .expect("host address");
+    for (n, kind, from, to) in [
+        (85, EdgeKind::HasContainer, host, container),
+        (86, EdgeKind::HasContainerNetwork, host, network),
+        (87, EdgeKind::HasPublishedPort, container, port),
+        (88, EdgeKind::AttachedTo, container, network),
+    ] {
+        g.insert_edge(kind, Ulid(n), from, to, p.clone())
+            .expect("an edge");
+    }
+    g.end_batch().expect("close batch");
+
+    let read = |tiers: &[Tier]| {
+        let tiers: BTreeSet<Tier> = tiers.iter().copied().collect();
+        let out = reading(&g, &tiers).expect("a reading");
+        String::from_utf8(out.document.to_canonical_bytes()).expect("utf-8")
+    };
+
+    let layout = read(&[Tier::Layout]);
+    for word in [
+        "blackopal",
+        "jellyfin",
+        "media_default",
+        "\"driver\":\"bridge\"",
+        "\"container_port\":\"8096\"",
+        "\"host_port\":\"8096\"",
+        "\"protocol\":\"6\"",
+        "\"HasContainer\"",
+        "\"HasContainerNetwork\"",
+        "\"HasPublishedPort\"",
+    ] {
+        assert!(layout.contains(word), "{word} missing at layout: {layout}");
+    }
+    for word in ["10.0.0.5", "172.28.0.0", "\"AttachedTo\""] {
+        assert!(
+            !layout.contains(word),
+            "{word} must wait for addresses: {layout}"
+        );
+    }
+
+    let addresses = read(&[Tier::Layout, Tier::Addresses]);
+    for word in ["10.0.0.5", "172.28.0.0/16", "\"AttachedTo\""] {
+        assert!(
+            addresses.contains(word),
+            "{word} missing at addresses: {addresses}"
+        );
+    }
+}

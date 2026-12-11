@@ -52,6 +52,7 @@ import {
 import { findDevice, findFixture, findOccupant, findRack, findShelf, locatePort } from './lookup';
 import { connectorName, describePorts, faceplateLayoutFor } from './faceplate';
 import { EmptyState } from '../ui/EmptyState';
+import { ContainersSection } from './ContainersSection';
 import { DeviceSections } from './DeviceSections';
 import { Fold } from './Fold';
 import { CardsSection, OpticSection } from './Parts';
@@ -2498,6 +2499,7 @@ function panelFor(
                   <DeviceSections
                     sections={{
                       connections: <ConnectionsSection chassis={chassis} view={view} actions={actions} />,
+                      containers: <ContainersSection deviceId={chassis.deviceId} actions={actions} />,
                       management: (
                         <Fold title="Management" summary={chassis.managementAddress || 'no address'} testId="management-fold">
                           <div className="drawing-editor__field">

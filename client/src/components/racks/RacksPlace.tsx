@@ -51,6 +51,8 @@ import { JotView } from '../jot/JotView';
 import { ShelfRoom } from './ShelfRoom';
 import { deviceChassis, jotPlates, jotSpot, originOf } from '../jot/jotLayout';
 import { PasteCard, type PasteState } from '../paste/PasteCard';
+import { DockerCard } from '../paste/DockerCard';
+import { appliedNotice, containerRows, looksLikeDocker, portWords } from '../paste/dockerPaste';
 import { SuggestCard } from '../suggest/SuggestCard';
 import { FolderCard } from '../paste/FolderCard';
 import { applyFolder, dragHasFiles, filesFromDrop, planFolder, type FolderFile, type FolderRow } from '../paste/configFolder';
@@ -1331,7 +1333,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   const [suggest, setSuggest] = useState<{ deviceId: string | null; text?: string } | null>(null);
   const suggestStore = useMemo(createSuggestStore, []);
   const selectedChassis = selection?.kind === 'chassis' ? selection.id : null;
-  const startPaste = useCallback(
+  const startConfigPaste = useCallback(
     (text: string, platform?: PastePlatform) => {
       if (doc == null || !canDraw) return;
       pendingPasteRef.current = null;
@@ -1363,6 +1365,21 @@ export function RacksPlace(props: RacksPlaceProps) {
         });
     },
     [doc, canDraw, withMirror, openSpot, accountId, selectedChassis, mirrorLoadedDocRef],
+  );
+  const dockerActor = useMemo(() => actorOpts(accountId), [accountId]);
+  // MOD-8: Docker output (`docker ps --format json` lines or a compose file) is read before any config platform is
+  // tried. The Rust reader decides; text it refuses falls through to the ordinary paste.
+  const startPaste = useCallback(
+    (text: string, platform?: PastePlatform) => {
+      if (doc == null || !canDraw) return;
+      if (platform !== undefined || !looksLikeDocker(text)) return startConfigPaste(text, platform);
+      pendingPasteRef.current = null;
+      setPasteState({ kind: 'reading' });
+      withMirror()
+        .then((mirror) => setPasteState({ kind: 'docker', read: mirror.dockerRead(text) }))
+        .catch(() => startConfigPaste(text));
+    },
+    [doc, canDraw, withMirror, startConfigPaste],
   );
   // A folder of configs dropped on the canvas (r29-pull A): each file read as a paste, matched by hostname. One file
   // dropped is a paste. The texts are held only while the card is open.
@@ -2043,6 +2060,9 @@ export function RacksPlace(props: RacksPlaceProps) {
             // ADR-0053 §5/§6 — every reader may read a Notes section; only a
             // writer may add or remove one.
             notesOf: notesActions.notesOf,
+            // MOD-8: a host's Docker containers, read-only.
+            containersOf: (deviceId) =>
+              doc == null ? [] : containerRows(doc, deviceId).map((c) => ({ id: c.id, name: c.name, networks: c.networks, ports: c.ports.map(portWords) })),
             onAddNote: canDraw ? notesActions.onAddNote : undefined,
             onRemoveNote: canDraw ? notesActions.onRemoveNote : undefined,
             // ADR-0059 — every reader may read
@@ -2432,7 +2452,8 @@ export function RacksPlace(props: RacksPlaceProps) {
         </InSideSlot>
       ) : null}
       {doc != null ? <PortPeek doc={doc} view={displayView} /> : null}
-      <QuickCard view={displayView} doc={doc} />
+      {/* The peek card sits above a paste card; the Docker card is wide enough to meet it, so it waits. */}
+      {pasteState?.kind === 'docker' ? null : <QuickCard view={displayView} doc={doc} />}
       {deviceLabels != null ? <LabelsPreview items={deviceLabels} onClose={() => setDeviceLabels(null)} /> : null}
       {drawerAsk != null && pasteState == null ? (
         <PasteCard
@@ -2443,7 +2464,22 @@ export function RacksPlace(props: RacksPlaceProps) {
           onCancel={() => setDrawerAsk(null)}
         />
       ) : null}
-      {pasteState != null ? (
+      {pasteState?.kind === 'docker' && doc != null ? (
+        <DockerCard
+          read={pasteState.read}
+          doc={doc}
+          selectedChassisId={selectedChassis}
+          actor={dockerActor}
+          onApply={(applied, host) => {
+            applyDocChange(applied.doc);
+            if (host.chassisId !== null) setSelection({ kind: 'chassis', id: host.chassisId });
+            setPasteState(null);
+            setPastedNote(appliedNotice(applied));
+          }}
+          onCancel={() => setPasteState(null)}
+        />
+      ) : null}
+      {pasteState != null && pasteState.kind !== 'docker' ? (
         <PasteCard
           state={pasteState}
           onText={(t) => startPaste(t)}

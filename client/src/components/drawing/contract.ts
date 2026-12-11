@@ -334,6 +334,15 @@ export type EditorChange =
  * Exception: `'duplicate-device'` always writes its copy, placed or not,
  * and reuses `{ refused }` as a NOTICE when the copy landed unplaced — the
  * document did still change. */
+/** One Docker container on a host, as the device panel lists it (MOD-8). */
+export interface ContainerView {
+  id: string;
+  name: string;
+  networks: string[];
+  /** `8080→80/tcp`, `127.0.0.1:8443→443/tcp`. */
+  ports: string[];
+}
+
 export interface EditorActions {
   /** Optional — ADR-0052 §5's view-only rendering: a caller that holds only
    * `read` capability (`RacksPlace.tsx`'s `canDraw`) omits this entirely
@@ -365,6 +374,10 @@ export interface EditorActions {
    * absent renders no Notes section at all, not an empty one (ADR-0052 §5's
    * "no action, not a disabled one"). */
   notesOf?(ownerId: string): NoteView[];
+  /** MOD-8 — the Docker containers on `deviceId`, with their networks and published ports in words, read fresh off
+   * the caller's held `Document` like `notesOf`. Optional; the panel shows a Containers section only for a host that
+   * has some. Read-only: containers are added by pasting `docker ps` output or a compose file. */
+  containersOf?(deviceId: string): ContainerView[];
   /** Typed text is stored exactly as given; pasted text is the caller's own
    * job to run through the redaction gate FIRST (`engine.ts`'s
    * `redactText`, ADR-0053 §6) before this is ever called — this function

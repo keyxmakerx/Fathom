@@ -21,6 +21,7 @@ import {
   seedCanvasScene,
   seedSuggestScene,
   seedHostsScene,
+  seedDockerPasteScene,
   seedFolderScene,
   seedLookScene,
   seedCableGroupsScene,
@@ -200,6 +201,7 @@ async function main() {
   else if (scene === 'canvas') doc = seedCanvasScene(catalogue, ME);
   else if (scene === 'suggest') doc = seedSuggestScene(ME);
   else if (scene === 'hosts') doc = seedHostsScene(ME);
+  else if (scene === 'docker-paste') doc = seedDockerPasteScene(ME);
   else if (scene === 'folder') doc = seedFolderScene(ME);
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);

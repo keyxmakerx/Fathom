@@ -6,6 +6,7 @@ import { loadJsonPref, saveJsonPref } from '../../prefs';
 
 export const DEVICE_SECTIONS = [
   { id: 'connections', title: 'Connections' },
+  { id: 'containers', title: 'Containers' },
   { id: 'management', title: 'Management' },
   { id: 'firmware', title: 'Firmware' },
   { id: 'about', title: 'About' },
