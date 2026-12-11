@@ -78,16 +78,18 @@ pub(crate) fn is_unsafe_char(c: char) -> bool {
             | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{10FFFF}')
 }
 
-fn clean_text(raw: &str, max: usize, what: &'static str) -> Result<String, DesignError> {
+/// `raw` with runs of white space made one space, or `None` when it is empty, longer than `max`
+/// characters, or holds a control or invisible character.
+pub(crate) fn clean_words(raw: &str, max: usize) -> Option<String> {
     if raw.chars().any(is_unsafe_char) {
-        return Err(bad(what));
+        return None;
     }
     let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let t = t.as_str();
-    if t.is_empty() || t.chars().count() > max || t.chars().any(is_unsafe_char) {
-        return Err(bad(what));
-    }
-    Ok(t.to_string())
+    (!t.is_empty() && t.chars().count() <= max).then_some(t)
+}
+
+fn clean_text(raw: &str, max: usize, what: &'static str) -> Result<String, DesignError> {
+    clean_words(raw, max).ok_or(bad(what))
 }
 
 pub fn clean_name(raw: &str) -> Result<String, DesignError> {

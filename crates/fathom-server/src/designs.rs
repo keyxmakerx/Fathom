@@ -173,6 +173,11 @@ pub enum DesignError {
     NoSuchTemplate,
     /// A Cables list (migration `0076`) of the wrong shape or size.
     InvalidCableView(&'static str),
+    /// An organisation tag (migration `0160`) that fails the name or meaning rules, or whose
+    /// name the list already holds.
+    InvalidTag(&'static str),
+    /// No such organisation tag.
+    NoSuchTag,
     /// A cable correction that fails the kind, cable or text rules.
     InvalidCorrection(&'static str),
     /// Correction text the redaction gate's bare check reads as a credential.
@@ -316,6 +321,8 @@ impl fmt::Display for DesignError {
             }
             Self::InvalidTemplate(why) | Self::InvalidCableView(why) => f.write_str(why),
             Self::NoSuchTemplate => f.write_str("no such faceplate template"),
+            Self::InvalidTag(why) => f.write_str(why),
+            Self::NoSuchTag => f.write_str("no such organisation tag"),
             Self::InvalidCorrection(why) | Self::CorrectionCap(why) => f.write_str(why),
             Self::CorrectionLooksSecret => f.write_str("correction text looks like a credential"),
             Self::NoSuchCorrection => f.write_str("no such correction"),
@@ -1049,7 +1056,7 @@ pub async fn read_version_in_tx(
 }
 
 /// The wire number of this build's schema version (`"0.13"` is 13).
-fn current_schema_number() -> i32 {
+pub(crate) fn current_schema_number() -> i32 {
     fathom_ir::generated::ir_types::SCHEMA_VERSION
         .strip_prefix("0.")
         .and_then(|minor| minor.parse().ok())

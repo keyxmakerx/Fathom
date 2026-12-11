@@ -289,6 +289,16 @@ const TABLES: &[TableClaim] = &[
               sealed blob. In the clear: the template id, who made it and when, the key epoch.",
     },
     TableClaim {
+        name: "organisation_tags",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "the organisation's tag list (migration 0160, sign-off d86): each tag's name and \
+              meaning, one sealed blob. In the clear: the tag id, who made it, when it was made \
+              and last changed, the key epoch.",
+    },
+    TableClaim {
         name: "member_cable_views",
         protection: Protection::KeyProtected {
             columns: &["ciphertext"],
@@ -1049,6 +1059,17 @@ const TABLES: &[TableClaim] = &[
         why: "keyed hashes (HMAC under a key derived from the tenant key) of the words a row is \
               found by, beside the design and element ids. A hash cannot be read back; what \
               the database learns is which rows share a term (ADR-0079 decision 3).",
+    },
+    TableClaim {
+        name: "estate_tags",
+        protection: Protection::KeyProtected {
+            columns: &["sealed"],
+            under: "the estate index key, derived from the tenant key by HKDF under its own \
+                    label (ADR-0079 decision 3)",
+        },
+        why: "one row per design (migration 0160, sign-off d86): every tag the design holds and \
+              how many things carry it, sealed. In the clear: the design id and the version it \
+              was built from.",
     },
     TableClaim {
         name: "estate_built",

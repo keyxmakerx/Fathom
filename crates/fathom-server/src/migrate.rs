@@ -512,6 +512,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // Organisation-wide tags and each design's tags in the estate index (sign-off d86). Numbered
+    // 0160: the director gave this build 0160 to 0169.
+    Migration {
+        version: 160,
+        name: "0160_organisation_tags.sql",
+        sql: include_str!("../migrations/0160_organisation_tags.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

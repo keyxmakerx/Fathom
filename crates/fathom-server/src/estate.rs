@@ -246,13 +246,102 @@ fn text(value: &Option<Json>) -> String {
 /// An element's fields as the snapshot carries them.
 type Fields = Vec<(fathom_ir::bag::FieldKey, Option<Json>)>;
 
-/// Every indexed thing in one design, from its plain face.
-pub fn rows_of(plain: &[u8]) -> Result<Vec<Row>, &'static str> {
+/// Every indexed thing in one design, and its tags, from its plain face.
+pub fn rows_of(plain: &[u8]) -> Result<(Vec<Row>, DesignTags), &'static str> {
     let graph = fathom_workspace::read_plain(plain).map_err(|_| "the design could not be read")?;
     let snap = graph
         .to_snapshot()
         .map_err(|_| "the design could not be read")?;
-    Ok(rows_of_snapshot(&snap))
+    Ok((rows_of_snapshot(&snap), DesignTags::of(&graph)))
+}
+
+/// One tag in a design, as Steward › Tags counts it (sign-off d86).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagUse {
+    pub name: String,
+    pub things: i64,
+}
+
+/// A design's tags: each one with how many things carry it, and the tags on each thing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DesignTags {
+    pub uses: Vec<TagUse>,
+    pub by_element: BTreeMap<String, Vec<String>>,
+}
+
+impl DesignTags {
+    pub fn of(graph: &fathom_graph::Graph) -> Self {
+        let groups = fathom_workspace::tags::tag_groups(graph);
+        Self {
+            uses: groups
+                .values()
+                .map(|g| TagUse {
+                    name: g.name.clone(),
+                    things: g.things.len() as i64,
+                })
+                .collect(),
+            by_element: fathom_workspace::tags::tags_by_object(&groups)
+                .into_iter()
+                .map(|(id, names)| (id.to_string(), names))
+                .collect(),
+        }
+    }
+
+    /// The tags on a row: a device's own. A port's tags never reach its optic's row.
+    fn on(&self, row: &Row) -> &[String] {
+        match (row.kind, self.by_element.get(&row.element)) {
+            ("device", Some(names)) => names,
+            _ => &[],
+        }
+    }
+
+    fn to_json(&self) -> Json {
+        Json::Arr(
+            self.uses
+                .iter()
+                .map(|u| {
+                    let mut m = BTreeMap::new();
+                    m.insert("name".into(), Json::Str(u.name.clone()));
+                    m.insert("things".into(), Json::Int(u.things));
+                    Json::Obj(m)
+                })
+                .collect(),
+        )
+    }
+
+    fn uses_from_json(json: &Json) -> Option<Vec<TagUse>> {
+        let Json::Arr(items) = json else {
+            return None;
+        };
+        items
+            .iter()
+            .map(|item| match item {
+                Json::Obj(m) => match (m.get("name"), m.get("things")) {
+                    (Some(Json::Str(name)), Some(Json::Int(things))) => Some(TagUse {
+                        name: name.clone(),
+                        things: *things,
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The term a device carrying a tag is found by: `tag:` and the tag's key, whole, spaces and all.
+pub fn tag_term(name: &str) -> String {
+    format!("{TAG_PREFIX}{}", fathom_workspace::tags::tag_key(name))
+}
+
+const TAG_PREFIX: &str = "tag:";
+
+fn tags_aad(organisation: &str, design: &str) -> Vec<u8> {
+    let mut aad = b"fathom estate tags 1".to_vec();
+    for part in [organisation, design] {
+        crypto::lp(&mut aad, part.as_bytes());
+    }
+    aad
 }
 
 /// [`rows_of`] over a snapshot already in hand.
@@ -695,6 +784,17 @@ const PORTS_INDEXED: &str = "ports:indexed";
 /// The terms a query asks for: each word, cut to [`MAX_PREFIX`] characters so a
 /// long word still matches its longest stored prefix.
 pub fn query_terms(query: &str) -> Vec<String> {
+    // `tag:card payments` asks for one tag, by its key, spaces and all.
+    let trimmed = query.trim();
+    if trimmed.len() > TAG_PREFIX.len()
+        && trimmed.is_char_boundary(TAG_PREFIX.len())
+        && trimmed[..TAG_PREFIX.len()].eq_ignore_ascii_case(TAG_PREFIX)
+    {
+        let name = &trimmed[TAG_PREFIX.len()..];
+        if !name.trim().is_empty() {
+            return vec![tag_term(name)];
+        }
+    }
     let mut out: Vec<String> = words(query)
         .map(|w| w.chars().take(MAX_PREFIX).collect())
         .collect();
@@ -716,6 +816,7 @@ pub async fn replace_design(
     design: &str,
     version: i64,
     rows: &[Row],
+    tags: &DesignTags,
 ) -> Result<(), String> {
     let db = |e: tokio_postgres::Error| e.to_string();
     // One rebuild of a design at a time across every server: the scheduler that coalesces
@@ -763,8 +864,17 @@ pub async fn replace_design(
         let aad = row_aad(organisation, design, &row.element, row.kind);
         let number = numbers.get(&row.element).copied();
         let mut json = row.to_json();
-        if let (Some(n), Json::Obj(m)) = (number, &mut json) {
-            m.insert("number".into(), Json::Int(n));
+        let on = tags.on(row);
+        if let Json::Obj(m) = &mut json {
+            if let Some(n) = number {
+                m.insert("number".into(), Json::Int(n));
+            }
+            if !on.is_empty() {
+                m.insert(
+                    "tags".into(),
+                    Json::Arr(on.iter().map(|t| Json::Str(t.clone())).collect()),
+                );
+            }
         }
         let body = crypto::seal(&keys.seal, &nonce, &json.to_canonical_bytes(), &aad)
             .map_err(|e| format!("{e:?}"))?;
@@ -776,6 +886,7 @@ pub async fn replace_design(
         for term in terms_of(row)
             .into_iter()
             .chain(port_terms(row))
+            .chain(on.iter().map(|t| tag_term(t)))
             .chain(number_term)
         {
             term_hashes.push(keys.term_hash(&term));
@@ -803,6 +914,33 @@ pub async fn replace_design(
         "INSERT INTO estate_terms (organisation_id, term, design_id, element_id) \
          SELECT DISTINCT $1, t, $2, e FROM unnest($3::bytea[], $4::text[]) AS u(t, e)",
         &[&organisation, &design, &term_hashes, &term_elements],
+    )
+    .await
+    .map_err(db)?;
+    tx.execute(
+        "DELETE FROM estate_tags WHERE organisation_id = $1 AND design_id = $2",
+        &[&organisation, &design],
+    )
+    .await
+    .map_err(db)?;
+    let nonce = crypto::random_nonce().map_err(|e| format!("{e:?}"))?;
+    let sealed_tags = crypto::seal(
+        &keys.seal,
+        &nonce,
+        &tags.to_json().to_canonical_bytes(),
+        &tags_aad(organisation, design),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    tx.execute(
+        "INSERT INTO estate_tags (organisation_id, design_id, design_version, sealed, nonce) \
+         VALUES ($1, $2, $3, $4, $5)",
+        &[
+            &organisation,
+            &design,
+            &version,
+            &sealed_tags,
+            &nonce.to_vec(),
+        ],
     )
     .await
     .map_err(db)?;
@@ -1225,6 +1363,50 @@ pub async fn built_versions(
     Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
+/// Each of `designs`' tags as its last rebuild counted them, by design (sign-off d86). A design
+/// never indexed, or whose row does not open, is left out.
+pub async fn design_tags(
+    tx: &Transaction<'_>,
+    keys: &IndexKeys,
+    organisation: &str,
+    designs: &[String],
+) -> Result<BTreeMap<String, Vec<TagUse>>, String> {
+    let rows = tx
+        .query(
+            "SELECT design_id, sealed, nonce FROM estate_tags \
+             WHERE organisation_id = $1 AND design_id = ANY($2)",
+            &[&organisation, &designs],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let design: String = row.get(0);
+        let sealed: Vec<u8> = row.get(1);
+        let nonce: Vec<u8> = row.get(2);
+        let Ok(nonce) = <[u8; NONCE_LEN]>::try_from(nonce.as_slice()) else {
+            continue;
+        };
+        let Ok(plain) = crypto::open(
+            &keys.seal,
+            &nonce,
+            &sealed,
+            &tags_aad(organisation, &design),
+        ) else {
+            continue;
+        };
+        let Some(uses) = Json::parse_canonical(&plain)
+            .ok()
+            .as_ref()
+            .and_then(DesignTags::uses_from_json)
+        else {
+            continue;
+        };
+        out.insert(design, uses);
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // When to rebuild
 // ---------------------------------------------------------------------------
@@ -1336,6 +1518,47 @@ mod tests {
         );
         let long = "x".repeat(40);
         assert_eq!(query_terms(&long), vec!["x".repeat(MAX_PREFIX)]);
+    }
+
+    #[test]
+    fn a_tag_query_asks_for_the_whole_tag_by_its_key() {
+        assert_eq!(query_terms("tag:PCI"), vec!["tag:pci"]);
+        assert_eq!(
+            query_terms("  TAG:Card   Payments "),
+            vec!["tag:card payments"]
+        );
+        assert_eq!(
+            query_terms("tag:"),
+            vec!["tag:"],
+            "no name: an ordinary word"
+        );
+        assert_eq!(tag_term("Card  payments"), "tag:card payments");
+    }
+
+    #[test]
+    fn a_devices_tags_reach_its_row_and_a_ports_never_reach_an_optic() {
+        let mut tags = DesignTags::default();
+        tags.by_element.insert("e1".into(), vec!["pci".into()]);
+        let device = row();
+        assert_eq!(tags.on(&device), ["pci".to_string()]);
+        let mut optic = row();
+        optic.kind = "optic";
+        assert!(tags.on(&optic).is_empty());
+        let json = DesignTags {
+            uses: vec![TagUse {
+                name: "pci".into(),
+                things: 3,
+            }],
+            by_element: BTreeMap::new(),
+        }
+        .to_json();
+        assert_eq!(
+            DesignTags::uses_from_json(&json),
+            Some(vec![TagUse {
+                name: "pci".into(),
+                things: 3
+            }])
+        );
     }
 
     #[test]

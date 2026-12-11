@@ -106,6 +106,7 @@ pub mod migrate;
 pub mod oauth;
 pub mod operators;
 pub mod orders;
+pub mod org_tags;
 pub mod plan_approval;
 pub mod repo;
 pub mod rls;
