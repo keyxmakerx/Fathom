@@ -127,7 +127,7 @@ fn shipped_tree_declaration_counts_hold() {
     // 578 -> 579: where a thing sits along a shelf (`SitsOn.x_mm`, 644, schema 0.40).
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
-    // 583 -> 589: connection points and ArrangementPin (649-654, schema 0.43).
+    // 583 -> 589: connection points and ArrangementPin (660-665, schema 0.43).
     assert_eq!(fk.entries.len(), 589, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a

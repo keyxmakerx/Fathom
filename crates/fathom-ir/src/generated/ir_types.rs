@@ -1319,7 +1319,7 @@ mod body {
                 NodeKind::SystemSettings => &[crate::bag::FieldKey(198), crate::bag::FieldKey(199), crate::bag::FieldKey(200), crate::bag::FieldKey(646), crate::bag::FieldKey(647)],
                 NodeKind::NtpServer => &[crate::bag::FieldKey(201), crate::bag::FieldKey(202), crate::bag::FieldKey(203)],
                 NodeKind::SyslogTarget => &[crate::bag::FieldKey(204), crate::bag::FieldKey(205), crate::bag::FieldKey(206), crate::bag::FieldKey(207)],
-                NodeKind::PhysicalPort => &[crate::bag::FieldKey(208), crate::bag::FieldKey(209), crate::bag::FieldKey(210), crate::bag::FieldKey(211), crate::bag::FieldKey(325), crate::bag::FieldKey(412), crate::bag::FieldKey(413), crate::bag::FieldKey(462), crate::bag::FieldKey(553), crate::bag::FieldKey(649), crate::bag::FieldKey(650), crate::bag::FieldKey(651), crate::bag::FieldKey(212), crate::bag::FieldKey(213), crate::bag::FieldKey(214), crate::bag::FieldKey(215)],
+                NodeKind::PhysicalPort => &[crate::bag::FieldKey(208), crate::bag::FieldKey(209), crate::bag::FieldKey(210), crate::bag::FieldKey(211), crate::bag::FieldKey(325), crate::bag::FieldKey(412), crate::bag::FieldKey(413), crate::bag::FieldKey(462), crate::bag::FieldKey(553), crate::bag::FieldKey(660), crate::bag::FieldKey(661), crate::bag::FieldKey(662), crate::bag::FieldKey(212), crate::bag::FieldKey(213), crate::bag::FieldKey(214), crate::bag::FieldKey(215)],
                 NodeKind::Cable => &[crate::bag::FieldKey(216), crate::bag::FieldKey(217), crate::bag::FieldKey(218), crate::bag::FieldKey(219), crate::bag::FieldKey(220), crate::bag::FieldKey(221), crate::bag::FieldKey(222), crate::bag::FieldKey(223), crate::bag::FieldKey(224), crate::bag::FieldKey(312), crate::bag::FieldKey(478)],
                 NodeKind::PassiveNode => &[crate::bag::FieldKey(225), crate::bag::FieldKey(226), crate::bag::FieldKey(227), crate::bag::FieldKey(228), crate::bag::FieldKey(229), crate::bag::FieldKey(350)],
                 NodeKind::Premises => &[crate::bag::FieldKey(230), crate::bag::FieldKey(231), crate::bag::FieldKey(232), crate::bag::FieldKey(233), crate::bag::FieldKey(234), crate::bag::FieldKey(235), crate::bag::FieldKey(236)],
@@ -1375,7 +1375,7 @@ mod body {
                 NodeKind::IpamAsnRange => &[crate::bag::FieldKey(625), crate::bag::FieldKey(626), crate::bag::FieldKey(627), crate::bag::FieldKey(628), crate::bag::FieldKey(629), crate::bag::FieldKey(630)],
                 NodeKind::IpamAsn => &[crate::bag::FieldKey(631), crate::bag::FieldKey(632), crate::bag::FieldKey(633), crate::bag::FieldKey(634), crate::bag::FieldKey(635), crate::bag::FieldKey(636)],
                 NodeKind::DhcpServer => &[crate::bag::FieldKey(648)],
-                NodeKind::ArrangementPin => &[crate::bag::FieldKey(652), crate::bag::FieldKey(653), crate::bag::FieldKey(654)],
+                NodeKind::ArrangementPin => &[crate::bag::FieldKey(663), crate::bag::FieldKey(664), crate::bag::FieldKey(665)],
             }
         }
     }
@@ -9995,9 +9995,9 @@ mod body {
                 PhysicalPortField::PlateY => crate::bag::FieldKey(413),
                 PhysicalPortField::Mac => crate::bag::FieldKey(462),
                 PhysicalPortField::ConsoleBaud => crate::bag::FieldKey(553),
-                PhysicalPortField::ConnectionPoint => crate::bag::FieldKey(649),
-                PhysicalPortField::Circuit => crate::bag::FieldKey(650),
-                PhysicalPortField::Carrier => crate::bag::FieldKey(651),
+                PhysicalPortField::ConnectionPoint => crate::bag::FieldKey(660),
+                PhysicalPortField::Circuit => crate::bag::FieldKey(661),
+                PhysicalPortField::Carrier => crate::bag::FieldKey(662),
                 PhysicalPortField::SpeedMax => crate::bag::FieldKey(212),
                 PhysicalPortField::Transceiver => crate::bag::FieldKey(213),
                 PhysicalPortField::Notes => crate::bag::FieldKey(214),
@@ -12627,9 +12627,9 @@ mod body {
         /// The stable wire key (`schema/field-keys.yaml`).
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
-                ArrangementPinField::Arrangement => crate::bag::FieldKey(652),
-                ArrangementPinField::X => crate::bag::FieldKey(653),
-                ArrangementPinField::Y => crate::bag::FieldKey(654),
+                ArrangementPinField::Arrangement => crate::bag::FieldKey(663),
+                ArrangementPinField::X => crate::bag::FieldKey(664),
+                ArrangementPinField::Y => crate::bag::FieldKey(665),
             }
         }
     }
@@ -13781,24 +13781,24 @@ mod body {
         ("SystemSettings.telnet_enabled", 646),
         ("SystemSettings.http_enabled", 647),
         ("DhcpServer.group_name", 648),
-        ("PhysicalPort.connection_point", 649),
-        ("PhysicalPort.circuit", 650),
-        ("PhysicalPort.carrier", 651),
-        ("ArrangementPin.arrangement", 652),
-        ("ArrangementPin.x", 653),
-        ("ArrangementPin.y", 654),
+        ("PhysicalPort.connection_point", 660),
+        ("PhysicalPort.circuit", 661),
+        ("PhysicalPort.carrier", 662),
+        ("ArrangementPin.arrangement", 663),
+        ("ArrangementPin.x", 664),
+        ("ArrangementPin.y", 665),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 82] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 84] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01, 0x70,
+        0x01, 0x00, 0x80, 0x03,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

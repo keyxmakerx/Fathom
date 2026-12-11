@@ -1229,17 +1229,17 @@ mod body {
         /// `PhysicalPort.connection_point` — `enum { customer_handoff, carrier_circuit, cross_connect, splice, our_sites }`, card `0..1`, emit `—`.
         /// 0.43 (ADR-0095 decision 8): where one network meets another at this port. Absent means unmarked; a port whose cable is a link to another design is a connection point all the same.
         pub fn connection_point<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::PhysicalPortConnectionPoint, crate::bag::FieldError> {
-            crate::bag::typed(bag, crate::bag::FieldKey(649))
+            crate::bag::typed(bag, crate::bag::FieldKey(660))
         }
         /// `PhysicalPort.circuit` — `Text`, card `0..1`, emit `—`.
         /// 0.43: the circuit's id at this connection point (NW-4471, CUST-0193), as the carrier or customer writes it. Text until Circuit exists (ADR-0068 point 7).
         pub fn circuit<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
-            crate::bag::typed(bag, crate::bag::FieldKey(650))
+            crate::bag::typed(bag, crate::bag::FieldKey(661))
         }
         /// `PhysicalPort.carrier` — `Text`, card `0..1`, emit `—`.
         /// 0.43: who provides the circuit at this connection point (FibreCo).
         pub fn carrier<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
-            crate::bag::typed(bag, crate::bag::FieldKey(651))
+            crate::bag::typed(bag, crate::bag::FieldKey(662))
         }
         /// `PhysicalPort.speed_max` — `Bandwidth`, card `0..1`, emit `—`.
         /// The cage's ceiling — a different fact from Interface.speed.
@@ -2989,17 +2989,17 @@ mod body {
         /// `ArrangementPin.arrangement` — `enum { by_network }`, card `1`, emit `—`.
         /// Which arrangement of the Diagram view this place is in.
         pub fn arrangement<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::ArrangementPinArrangement, crate::bag::FieldError> {
-            crate::bag::typed(bag, crate::bag::FieldKey(652))
+            crate::bag::typed(bag, crate::bag::FieldKey(663))
         }
         /// `ArrangementPin.x` — `i32`, card `1`, emit `—`.
         /// Absolute scene x in that arrangement, on the 4 px grid.
         pub fn x<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&i32, crate::bag::FieldError> {
-            crate::bag::typed(bag, crate::bag::FieldKey(653))
+            crate::bag::typed(bag, crate::bag::FieldKey(664))
         }
         /// `ArrangementPin.y` — `i32`, card `1`, emit `—`.
         /// Absolute scene y in that arrangement, on the 4 px grid.
         pub fn y<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&i32, crate::bag::FieldError> {
-            crate::bag::typed(bag, crate::bag::FieldKey(654))
+            crate::bag::typed(bag, crate::bag::FieldKey(665))
         }
     }
     /// The declared slot type for a wire key: its `TypeId` and the exact type
@@ -3591,12 +3591,12 @@ mod body {
             646 => Some((core::any::TypeId::of::<bool>(), "bool")),
             647 => Some((core::any::TypeId::of::<bool>(), "bool")),
             648 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
-            649 => Some((core::any::TypeId::of::<crate::generated::ir_types::PhysicalPortConnectionPoint>(), "crate::generated::ir_types::PhysicalPortConnectionPoint")),
-            650 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
-            651 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
-            652 => Some((core::any::TypeId::of::<crate::generated::ir_types::ArrangementPinArrangement>(), "crate::generated::ir_types::ArrangementPinArrangement")),
-            653 => Some((core::any::TypeId::of::<i32>(), "i32")),
-            654 => Some((core::any::TypeId::of::<i32>(), "i32")),
+            660 => Some((core::any::TypeId::of::<crate::generated::ir_types::PhysicalPortConnectionPoint>(), "crate::generated::ir_types::PhysicalPortConnectionPoint")),
+            661 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            662 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            663 => Some((core::any::TypeId::of::<crate::generated::ir_types::ArrangementPinArrangement>(), "crate::generated::ir_types::ArrangementPinArrangement")),
+            664 => Some((core::any::TypeId::of::<i32>(), "i32")),
+            665 => Some((core::any::TypeId::of::<i32>(), "i32")),
             _ => None,
         }
     }
@@ -4188,12 +4188,12 @@ mod body {
             646 => crate::canon::slot_to::<bool>(646, "bool", value),
             647 => crate::canon::slot_to::<bool>(647, "bool", value),
             648 => crate::canon::slot_to::<crate::scalar::Identifier>(648, "crate::scalar::Identifier", value),
-            649 => crate::canon::slot_to::<crate::generated::ir_types::PhysicalPortConnectionPoint>(649, "crate::generated::ir_types::PhysicalPortConnectionPoint", value),
-            650 => crate::canon::slot_to::<crate::scalar::Text>(650, "crate::scalar::Text", value),
-            651 => crate::canon::slot_to::<crate::scalar::Text>(651, "crate::scalar::Text", value),
-            652 => crate::canon::slot_to::<crate::generated::ir_types::ArrangementPinArrangement>(652, "crate::generated::ir_types::ArrangementPinArrangement", value),
-            653 => crate::canon::slot_to::<i32>(653, "i32", value),
-            654 => crate::canon::slot_to::<i32>(654, "i32", value),
+            660 => crate::canon::slot_to::<crate::generated::ir_types::PhysicalPortConnectionPoint>(660, "crate::generated::ir_types::PhysicalPortConnectionPoint", value),
+            661 => crate::canon::slot_to::<crate::scalar::Text>(661, "crate::scalar::Text", value),
+            662 => crate::canon::slot_to::<crate::scalar::Text>(662, "crate::scalar::Text", value),
+            663 => crate::canon::slot_to::<crate::generated::ir_types::ArrangementPinArrangement>(663, "crate::generated::ir_types::ArrangementPinArrangement", value),
+            664 => crate::canon::slot_to::<i32>(664, "i32", value),
+            665 => crate::canon::slot_to::<i32>(665, "i32", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4783,12 +4783,12 @@ mod body {
             646 => crate::canon::slot_from::<bool>(j),
             647 => crate::canon::slot_from::<bool>(j),
             648 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
-            649 => crate::canon::slot_from::<crate::generated::ir_types::PhysicalPortConnectionPoint>(j),
-            650 => crate::canon::slot_from::<crate::scalar::Text>(j),
-            651 => crate::canon::slot_from::<crate::scalar::Text>(j),
-            652 => crate::canon::slot_from::<crate::generated::ir_types::ArrangementPinArrangement>(j),
-            653 => crate::canon::slot_from::<i32>(j),
-            654 => crate::canon::slot_from::<i32>(j),
+            660 => crate::canon::slot_from::<crate::generated::ir_types::PhysicalPortConnectionPoint>(j),
+            661 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            662 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            663 => crate::canon::slot_from::<crate::generated::ir_types::ArrangementPinArrangement>(j),
+            664 => crate::canon::slot_from::<i32>(j),
+            665 => crate::canon::slot_from::<i32>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

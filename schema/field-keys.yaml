@@ -699,9 +699,9 @@ fields:
   # 0.41: DHCP servers (sign-off r145)
   DhcpServer.group_name: 648
   # 0.43: connection points and arrangement pins (ADR-0095)
-  PhysicalPort.connection_point: 649
-  PhysicalPort.circuit: 650
-  PhysicalPort.carrier: 651
-  ArrangementPin.arrangement: 652
-  ArrangementPin.x: 653
-  ArrangementPin.y: 654
+  PhysicalPort.connection_point: 660
+  PhysicalPort.circuit: 661
+  PhysicalPort.carrier: 662
+  ArrangementPin.arrangement: 663
+  ArrangementPin.x: 664
+  ArrangementPin.y: 665
