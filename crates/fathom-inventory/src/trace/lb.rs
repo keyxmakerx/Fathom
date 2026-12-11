@@ -19,9 +19,10 @@ use crate::element::display_name;
 pub const NOT_RECORDED: &str =
     "Which member gets a flow depends on health and balancing settings Fathom does not record.";
 
-/// Member walks inside member walks stop here: a chain of load balancers deeper than this is
-/// said, not followed.
-const MAX_DEPTH: u8 = 2;
+/// A member walk that meets another load balancer's virtual address stops there and says so:
+/// the wire carries one level of member walks, and walking a chain would multiply the walks
+/// (every member of the first pool times every member of the second).
+const MAX_DEPTH: u8 = 1;
 
 /// One pool member's walk from a load balancer (ADR-0093 decision 2).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

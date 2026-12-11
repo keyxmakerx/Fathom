@@ -2906,3 +2906,83 @@ fn a_virtual_server_with_no_pool_says_where_it_stops() {
     let t = trace(&lb.b.g, &lb.client.to_string(), "172.16.0.11", None);
     assert!(t.stopped.contains("names no pool"), "{}", t.stopped);
 }
+
+#[test]
+fn a_load_balancer_behind_another_stops_its_member_walk_and_says_so() {
+    let mut lb = vip_estate(St::Automap);
+    // f5-inner on the server switch answers for 10.50.0.40:443 with a pool of its own.
+    let inner = lb.b.device("f5-inner");
+    lb.b.set(
+        inner,
+        "Device.role",
+        fathom_ir::generated::ir_types::DeviceRole::LoadBalancer,
+    );
+    let c = lb.b.chassis(inner);
+    let p = lb.b.port(c, "1.1");
+    lb.b.unit(inner, p, "1.1", Some((ip("10.50.0.30"), 24)), None);
+    lb.b.cable(p, lb.sw[3]);
+    let vs = lb.b.node(NodeKind::VirtualServer);
+    lb.b.set(
+        vs,
+        "VirtualServer.name",
+        scalar::Identifier("inner-443".into()),
+    );
+    lb.b.set(
+        vs,
+        "VirtualServer.destination",
+        scalar::IpAddr(ip("10.50.0.40")),
+    );
+    lb.b.set(vs, "VirtualServer.port", scalar::L4Port(443));
+    lb.b.edge(EdgeKind::HasVirtualServer, inner, vs);
+    let pool = lb.b.node(NodeKind::LbPool);
+    lb.b.set(pool, "LbPool.name", scalar::Identifier("inner".into()));
+    lb.b.edge(EdgeKind::HasLbPool, inner, pool);
+    lb.b.edge(EdgeKind::UsesPool, vs, pool);
+    let m = lb.b.node(NodeKind::LbPoolMember);
+    lb.b.set(m, "LbPoolMember.address", scalar::IpAddr(ip("10.50.0.22")));
+    lb.b.edge(EdgeKind::HasPoolMember, pool, m);
+    lb.member("10.50.0.40");
+
+    let t = lb.trace();
+    assert_eq!(t.members.len(), 3);
+    let chained = t
+        .members
+        .iter()
+        .find(|m| m.label.starts_with("10.50.0.40"))
+        .expect("the inner virtual address is a member");
+    assert!(
+        chained.to.stopped.contains("behind another"),
+        "{}",
+        chained.to.stopped
+    );
+    assert!(
+        chained.to.hops.iter().any(|h| h.title == "f5-inner"),
+        "the walk reaches f5-inner before it stops"
+    );
+    for m in &t.members {
+        assert!(
+            m.to.members.is_empty() && m.back.members.is_empty(),
+            "{}",
+            m.label
+        );
+    }
+}
+
+#[test]
+fn a_large_pool_walks_each_member_once() {
+    let mut lb = vip_estate(St::Automap);
+    for i in 1..=198u32 {
+        lb.member(&format!("10.60.{}.{}", i / 250, i % 250 + 1));
+    }
+    let t = lb.trace();
+    assert_eq!(t.members.len(), 200);
+    assert!(t
+        .members
+        .iter()
+        .all(|m| m.to.members.is_empty() && m.back.members.is_empty()));
+    let arrived = t.members.iter().filter(|m| m.to.stopped.is_empty()).count();
+    assert_eq!(
+        arrived, 2,
+        "web-1 and web-2 arrive; the rest are not in the design"
+    );
+}

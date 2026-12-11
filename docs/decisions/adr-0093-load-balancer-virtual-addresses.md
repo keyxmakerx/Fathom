@@ -1,7 +1,7 @@
 # ADR-0093: Load balancers: virtual addresses and pools in the graph and the trace
 
 > **Status:** Proposed 2026-12-11. Needs the owner's decision on the Sign-offs page. Card r163
-> (2026-11-30) approved building the F5 engine; this record settles how. Schema 0.41 and the trace
+> (2026-11-30) approved building the F5 engine; this record settles how. Schema 0.43 and the trace
 > are built on the recommended picks below so the owner can judge them working; any pick the owner
 > changes is changed in code before the PR is called ready. Plan: `docs/plans/F5-BIGIP.md` (F5-0).
 
@@ -27,7 +27,7 @@ servers. Card r163 asked for BIG-IP drawn as what it is and traced through.
 
 ## Decisions
 
-1. **DECISION — new kinds, not NAT.** Three config-layer kinds and five edges (schema 0.41):
+1. **DECISION — new kinds, not NAT.** Three config-layer kinds and five edges (schema 0.43):
 
    | Kind | Fields | Contained by |
    |---|---|---|
