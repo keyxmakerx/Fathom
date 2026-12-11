@@ -310,10 +310,7 @@ export function Console({ operatorId, onClaimNow }: ConsoleProps) {
       )}
 
       {section === 'engines' && (
-        <section className="console__section" aria-labelledby="console-engines">
-          <h2 id="console-engines" className="console__h2">
-            Engines
-          </h2>
+        <section className="console__section" aria-label="Engines">
           <EnginesSection />
         </section>
       )}

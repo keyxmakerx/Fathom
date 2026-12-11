@@ -91,8 +91,8 @@ dictionary names none says so in words.
 - **Unsigned:** no signature at all.
 
 Unvouched and unsigned engines still install; trust is a label, not a lock (ADR-0044 Rule 3). The
-list of trusted author keys is below the engines: add one by name and public key (hex), remove one
-in two steps. A new install lists the keys in `corpus/engines/trusted-authors.yaml`; you can remove
+list of trusted author keys is below the engines: add one by name and public key (hex), or remove
+one. A new install lists the keys in `corpus/engines/trusted-authors.yaml`; you can remove
 any of them, and a newer image never puts one back.
 
 **Install** takes a pack file. It is refused, with the reason in words, when:

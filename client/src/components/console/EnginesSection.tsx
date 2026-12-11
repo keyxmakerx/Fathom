@@ -24,6 +24,7 @@ import {
 } from "../../api/engines";
 import { describeConsoleError } from "./describeConsoleError";
 import { SkeletonRows } from "../ui/Skeleton";
+import { PageHeader } from "../ui/PageHeader";
 
 /** "Vouched: Fathom", "Unvouched, key 1a2b 3c4d …", "Unvouched, not signed". */
 export function trustWords(
@@ -105,12 +106,10 @@ export function EnginesSectionView({
 
   return (
     <div data-testid="admin-engines">
-      <p className="console__note">
-        An engine is what Fathom knows about one vendor’s configs. The redaction
-        gate in each person’s browser loads the enabled engines, so what it can
-        recognise as a secret is what is installed here. A signature says who
-        wrote an engine, not that anyone checked it.
-      </p>
+      <PageHeader
+        title="Engines"
+        lede="An engine is what Fathom knows about one vendor’s configs. The redaction gate in each person’s browser loads the enabled engines, so what it can recognise as a secret is what is installed here. A signature says who wrote an engine, not that anyone checked it."
+      />
       {error && (
         <p className="console__error" role="alert">
           {error}
@@ -195,7 +194,7 @@ export function EnginesSectionView({
                     {e.state === "enabled" ? (
                       <button
                         type="button"
-                        className="console__btn"
+                        className="btn btn-small"
                         disabled={busy}
                         onClick={() => onSetState(e, "disabled")}
                       >
@@ -204,7 +203,7 @@ export function EnginesSectionView({
                     ) : (
                       <button
                         type="button"
-                        className="console__btn"
+                        className="btn btn-small"
                         disabled={busy || e.problem != null}
                         onClick={() => onSetState(e, "enabled")}
                       >
@@ -213,7 +212,7 @@ export function EnginesSectionView({
                     )}
                     <button
                       type="button"
-                      className="console__btn"
+                      className="btn btn-small"
                       disabled={busy || e.problem != null}
                       onClick={() => onExport(e)}
                     >
@@ -223,7 +222,7 @@ export function EnginesSectionView({
                       <>
                         <button
                           type="button"
-                          className="console__btn"
+                          className="btn btn-small btn-danger"
                           disabled={busy}
                           data-testid={`admin-engine-remove-yes-${e.engine}`}
                           onClick={() => {
@@ -235,7 +234,7 @@ export function EnginesSectionView({
                         </button>
                         <button
                           type="button"
-                          className="console__btn"
+                          className="btn btn-small btn-quiet"
                           onClick={() => setConfirming(null)}
                         >
                           Keep it
@@ -244,7 +243,7 @@ export function EnginesSectionView({
                     ) : (
                       <button
                         type="button"
-                        className="console__btn"
+                        className="btn btn-small"
                         disabled={busy}
                         onClick={() => setConfirming(e.engine)}
                       >
@@ -327,7 +326,7 @@ export function EnginesSectionView({
         <div className="console__row">
           <button
             type="button"
-            className="console__btn"
+            className="btn btn-main"
             data-testid="admin-engines-install-button"
             disabled={busy || pack == null || tooBig}
             onClick={() => pack && onInstall(pack.bytes, downgrade)}
@@ -370,7 +369,7 @@ export function EnginesSectionView({
                 <td>
                   <button
                     type="button"
-                    className="console__btn"
+                    className="btn btn-small"
                     disabled={busy}
                     onClick={() => onUntrust(k.fingerprint)}
                   >
@@ -411,7 +410,7 @@ export function EnginesSectionView({
         <div className="console__row">
           <button
             type="button"
-            className="console__btn"
+            className="btn"
             disabled={busy || keyName.trim() === "" || keyHex.trim() === ""}
             onClick={() => {
               onTrust(keyName.trim(), keyHex.trim());
