@@ -1,4 +1,4 @@
-# ADR-0092: Load balancers: virtual addresses and pools in the graph and the trace
+# ADR-0093: Load balancers: virtual addresses and pools in the graph and the trace
 
 > **Status:** Proposed 2026-12-11. Needs the owner's decision on the Sign-offs page. Card r163
 > (2026-11-30) approved building the F5 engine; this record settles how. Schema 0.41 and the trace
