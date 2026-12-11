@@ -3,7 +3,7 @@
 // here, with this browser's enrolled key: the server fixes the bytes first and
 // re-derives every field of them when the signature comes back.
 
-import { concatBytes, fromHex, lp, toHex, u64LE, utf8 } from '../crypto/bytes';
+import { concatBytes, fromHex, lp, toHex, u32LE, u64LE, utf8 } from '../crypto/bytes';
 import { exportPublicKeyRaw, getEnrolledKeyPair, signMessage } from '../crypto/keys';
 import { getSession } from '../state/sessionState';
 import { keySlot } from './constants';
@@ -147,6 +147,8 @@ function requireOwnGranterKey(proposal: Record<string, unknown>, granterKeyFpr: 
  * sole-steward delay it must outlast (`grants::SOLE_STEWARD_DELAY_SECONDS`). */
 export const STEWARD_LIFETIME_SECONDS = 365 * 24 * 60 * 60;
 const SOLE_STEWARD_DELAY_SECONDS = 24 * 60 * 60;
+/** How far the server's clock may be from this browser's for a time it asks us to sign. */
+const SKEW_SECONDS = 300;
 
 /** What making someone a Steward came to. */
 export interface StewardMade {
@@ -166,6 +168,7 @@ export async function makeSteward(
   organisation: string,
   scope: string | null,
   person: string,
+  expectSole: boolean | null = null,
   nowUnix: number = Math.floor(Date.now() / 1000),
 ): Promise<StewardMade> {
   const key = await signingKey();
@@ -188,7 +191,20 @@ export async function makeSteward(
   if (text(proposal, 'subject') !== person) refuse('another person');
   if (text(proposal, 'capability') !== 'steward') refuse('not a Steward');
   if (![effectiveFromUnix, authEpoch, expiresAtUnix].every(Number.isSafeInteger)) refuse('unreadable numbers');
-  if (expiresAtUnix > nowUnix + STEWARD_LIFETIME_SECONDS + 300 || expiresAtUnix <= nowUnix + SOLE_STEWARD_DELAY_SECONDS) refuse('an expiry outside a year');
+  if (expiresAtUnix > nowUnix + STEWARD_LIFETIME_SECONDS + SKEW_SECONDS || expiresAtUnix <= nowUnix + SOLE_STEWARD_DELAY_SECONDS) refuse('an expiry outside a year');
+  // The wait is what stands in for a second Steward, so its start is checked as closely as the
+  // flag: a sole appointment starts a day from now, any other now. Without this a server could
+  // propose a sole appointment that starts at once, and one signature would make a Steward.
+  const startsIn = effectiveFromUnix - nowUnix;
+  if (sole ? Math.abs(startsIn - SOLE_STEWARD_DELAY_SECONDS) > SKEW_SECONDS : Math.abs(startsIn) > SKEW_SECONDS) refuse('a start that skips the wait');
+  // What the page told the person before they pressed sign: a day's wait, or a second Steward.
+  if (expectSole !== null && expectSole !== sole) {
+    throw new Error(
+      sole
+        ? 'The Stewards here changed since this page loaded: this now waits 24 hours instead of a second Steward. Nothing was signed; open the page again.'
+        : 'The Stewards here changed since this page loaded: this now needs a second Steward instead of waiting 24 hours. Nothing was signed; open the page again.',
+    );
+  }
   const local = grantBytes({
     organisation,
     rootPubkeyFpr: fromHex(text(proposal, 'root_pubkey_fpr')),
@@ -295,11 +311,15 @@ export async function stopSharing(
   const prepared = parseJson(await signedFetch('GET', path), 'revoke');
   const at = Number(text(prepared, 'at'));
   const bytes = fromHex(text(prepared, 'bytes'));
-  const head = concatBytes(lp(utf8('fathom/grant/revoke/v1')), lp(utf8(organisation)), lp(utf8(grant)));
+  // LP(tag) ‖ LP(organisation) ‖ LP(grant) ‖ LP(H(grant bytes), 32 bytes) ‖ u64(at): only the
+  // hash is the server's to fill in, and `at` must be now, so a revocation cannot be backdated.
+  const head = concatBytes(lp(utf8('fathom/grant/revoke/v1')), lp(utf8(organisation)), lp(utf8(grant)), u32LE(32));
   const tail = u64LE(at);
+  const nowUnix = Math.floor(Date.now() / 1000);
   if (
     !Number.isSafeInteger(at) ||
-    bytes.length < head.length + tail.length ||
+    Math.abs(at - nowUnix) > SKEW_SECONDS ||
+    bytes.length !== head.length + 32 + tail.length ||
     !sameBytes(bytes.subarray(0, head.length), head) ||
     !sameBytes(bytes.subarray(bytes.length - tail.length), tail)
   ) {

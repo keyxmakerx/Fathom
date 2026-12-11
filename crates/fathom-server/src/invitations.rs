@@ -2064,8 +2064,15 @@ pub async fn confirm(
             return Err(refuse(BatchReason::KeyChanged));
         }
 
-        let sole = grants::is_sole_steward_appointment(tx, &organisation, item.capability, now)
-            .await
+        let scope_text = item.scope.map(|s| s.to_string());
+        let sole = grants::is_sole_steward_appointment(
+            tx,
+            &organisation,
+            scope_text.as_deref(),
+            item.capability,
+            now,
+        )
+        .await
             .map_err(|e| batch_error_from(index, e))?;
         let proposal = grants::GrantProposal {
             organisation: organisation.clone(),

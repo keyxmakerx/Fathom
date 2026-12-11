@@ -287,10 +287,22 @@ export function youStewardTheOrganisation(people: readonly Person[], nowMs: numb
   return people.some((p) => p.you && p.access.some((a) => liveRootSteward(a, nowMs)));
 }
 
-/** Whether exactly one person holds a live Steward grant for the whole organisation: the
- * server's sole-steward test (`grants::server_choices`) as far as this list shows it. Only
- * the words before signing use it; what the server answers after signing is the truth. */
+/** Whether a Steward appointment at `scopeId` (null: the whole organisation) would be the
+ * sole-steward path: the server's test (`grants::steward_count`) as far as this list shows it.
+ * Like the server it counts a Steward grant at that place or the whole organisation that has
+ * started and not expired, suspended or awaiting a second included, because either could
+ * still second it. A Steward of a folder above `scopeId` is not in this list's reach; the
+ * server's proposal is checked against this answer before anything is signed (`makeSteward`). */
+export function soleStewardAt(people: readonly Person[], scopeId: string | null, nowMs: number = Date.now()): boolean {
+  const counts = (a: AccessRow) =>
+    a.capability === 'steward' &&
+    (a.scopeId === null || a.scopeId === scopeId) &&
+    a.effectiveFromUnix * 1000 <= nowMs &&
+    (a.expiresAtUnix === null || a.expiresAtUnix * 1000 > nowMs);
+  return people.filter((p) => p.access.some(counts)).length <= 1;
+}
+
+/** [`soleStewardAt`] for the whole organisation. */
 export function isSoleSteward(people: readonly Person[], nowMs: number = Date.now()): boolean {
-  const stewards = people.filter((p) => p.access.some((a) => liveRootSteward(a, nowMs)));
-  return stewards.length <= 1;
+  return soleStewardAt(people, null, nowMs);
 }
