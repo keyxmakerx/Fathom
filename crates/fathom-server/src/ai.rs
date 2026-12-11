@@ -2639,6 +2639,15 @@ pub fn whoami(session: &AiSession) -> Json {
                 .collect(),
         ),
     );
+    // MOD-1: each level, whether this connection has it, and what it opens; MOD-2: what no
+    // level opens. So an AI can tell a missing tick from a policy from a missing feature.
+    let has = tiers(&session.key, &session.policy);
+    let ceiling = &session.policy.ceiling;
+    m.insert(
+        "levels".into(),
+        ai_reading::levels_report(&has, |t| ceiling.iter().any(|c| c == t.as_str())),
+    );
+    m.insert("keptFromAI".into(), ai_reading::kept_report());
     m.insert("scopes".into(), strs(&session.key.scopes));
     m.insert("mayRecommend".into(), Json::Bool(session.key.may_recommend));
     // mayChange: it may propose changes, which wait for a person. An AI never writes to a

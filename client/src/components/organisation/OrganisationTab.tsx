@@ -30,7 +30,11 @@ import { PasswordsPage } from '../vault/Screens';
 import { initialPageLink, showPageLink } from '../home/pageLink';
 import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
+import { MailPage } from './MailPage';
 import { shownRail } from './stewardRail';
+import { NotFinishedMark } from '../ui/NotFinished';
+import { IpPlanPage } from './IpPlanPage';
+import { OrderTypesPage } from '../orders/OrderTypesPage';
 import { TeamsPage, ThroughTeams } from '../teams/TeamsPage';
 import './organisation.css';
 
@@ -49,6 +53,7 @@ type Page =
   | { kind: 'teams' }
   | { kind: 'device-reading' }
   | { kind: 'order-types' }
+  | { kind: 'ip-plan' }
   | { kind: 'mail' };
 
 export interface OrganisationTabProps {
@@ -78,6 +83,17 @@ const opensOnFirmware = (): boolean => {
   const link = initialPageLink();
   return link?.tab === 'steward' && link.page === 'firmware';
 };
+
+/** Folders for the IP plan's pickers, each named by its readable ancestors: "Northgate / Block A". */
+export function planFolders(scopes: readonly Scope[]): { id: string; label: string }[] {
+  const byId = new Map(scopes.map((s) => [s.scopeId, s]));
+  const label = (s: Scope): string => {
+    const names = [s.displayName];
+    for (let up = s.parentScopeId ? byId.get(s.parentScopeId) : undefined; up && names.length < 16; up = up.parentScopeId ? byId.get(up.parentScopeId) : undefined) names.unshift(up.displayName);
+    return names.join(' / ');
+  };
+  return scopes.map((s) => ({ id: s.scopeId, label: label(s) }));
+}
 
 export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm, onSetPlace, estate, aiOnly = false }: OrganisationTabProps) {
   const org = organisation.organisationId;
@@ -195,6 +211,19 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
   function content() {
     if (page.kind === 'firmware') return <FirmwareSettingsPage organisationId={org} />;
     if (page.kind === 'device-reading') return <DeviceReadingPage organisationId={org} />;
+    if (page.kind === 'order-types') return <OrderTypesPage organisationId={org} />;
+    if (page.kind === 'ip-plan') {
+      const everyone = people.status === 'ready' ? people.value.people : [];
+      return (
+        <IpPlanPage
+          organisationId={org}
+          folders={planFolders(scopes.status === 'ready' ? scopes.value : [])}
+          names={new Map(everyone.map((p) => [p.account, p.name]))}
+          you={everyone.find((p) => p.you)?.account ?? null}
+        />
+      );
+    }
+    if (page.kind === 'mail') return <MailPage organisationId={org} />;
     if (page.kind === 'teams') return <TeamsPage organisation={org} where="steward" scopes={scopes.status === 'ready' ? scopes.value : []} grantable={folders} />;
     if (page.kind === 'passwords') {
       return <PasswordsPage organisation={org} organisationName={organisation.displayName} mode="admin" />;
@@ -390,6 +419,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
                 onClick={() => go({ kind: entry.page })}
               >
                 {entry.page === 'waiting' && needs > 0 ? `${entry.label} (${needs})` : entry.label}
+                {entry.notFinished && <NotFinishedMark />}
               </button>
             ))}
           </div>

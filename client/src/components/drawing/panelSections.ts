@@ -6,6 +6,8 @@ import { loadJsonPref, saveJsonPref } from '../../prefs';
 
 export const DEVICE_SECTIONS = [
   { id: 'connections', title: 'Connections' },
+  // MOD-7: what powers the device, followed to its UPS; a UPS or PDU lists what it feeds.
+  { id: 'power', title: 'Power' },
   { id: 'management', title: 'Management' },
   { id: 'firmware', title: 'Firmware' },
   { id: 'about', title: 'About' },
