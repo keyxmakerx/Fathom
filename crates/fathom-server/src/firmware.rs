@@ -76,8 +76,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes, HttpBody};
-use axum::extract::{FromRequest, Path as PathExtractor, Request, State};
+use axum::body::{Body, HttpBody};
+use axum::extract::{Path as PathExtractor, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -99,9 +99,7 @@ use crate::firmware_commands::commands_with;
 use crate::grants::{self, Authority, EpochWatch};
 use crate::keys::{self, KeyRing, KeyStoreError};
 use crate::repo::{self, FirmwareImageId, OrganisationId, RepoError, ScopeId};
-use crate::sessions::{
-    self, PendingRequest, SessionError, SessionStore, SignedRequest, VerifiedSession,
-};
+use crate::sessions::{self, SessionError, SessionStore, VerifiedSession};
 
 // ---- Constants that are this module's own ----
 
@@ -850,124 +848,26 @@ impl IntoResponse for FirmwareError {
     }
 }
 
-// ---- The signed extractor: `api::Signed`'s shape for this state ----
+// ---- The signed extractor: the one `crate::signed::Signed` ----
 
-/// A request whose single-use nonce has been spent and which awaits verification
-/// inside the handler's own transaction.
-///
-/// Verification and the authorisation after it share one database snapshot (see
-/// `api::Signed`, `design_api::Signed`), so this is deliberately a third
-/// implementation, not a shortcut to a shared one.
-pub struct Signed {
-    pending: PendingRequest,
-    body: Bytes,
-    /// ADR-0057 decision 7, captured at extraction like `api::Signed`'s.
-    address: String,
-}
+use crate::signed::header_hex;
+pub use crate::signed::Signed;
 
-impl Signed {
-    async fn verify(
-        &self,
-        state: &FirmwareState,
-        tx: &Transaction<'_>,
-    ) -> Result<VerifiedSession, SessionError> {
-        let session = state.sessions.verify_pending(tx, &self.pending).await?;
-        state
-            .sessions
-            .check_session_address(tx, session.id(), &self.address)
-            .await?;
-        Ok(session)
+impl crate::signed::SignedRoutes for FirmwareState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
     }
-
-    /// As [`Signed::verify`], but commits `tx` whatever the outcome and hands it back
-    /// on success. `verify` only borrows `tx`, so an ending it makes there would be
-    /// undone when the route refuses the request that found it.
-    async fn verify_and_commit<'a>(
-        &self,
-        state: &FirmwareState,
-        tx: Transaction<'a>,
-    ) -> Result<(VerifiedSession, Transaction<'a>), SessionError> {
-        match self.verify(state, &tx).await {
-            Ok(session) => Ok((session, tx)),
-            Err(e) => {
-                let _ = tx.commit().await;
-                Err(e)
-            }
+    fn client_address(&self) -> &crate::client_address::ClientAddress {
+        &self.store.client_address
+    }
+    /// Every signed firmware route reads at this surface's own, smaller cap
+    /// ([`MAX_SIGNED_BODY`]); the image itself arrives on the upload route, which is not signed.
+    fn shape(&self, _method: &str, _route_path: &str) -> crate::signed::RouteShape {
+        crate::signed::RouteShape {
+            body_cap: MAX_SIGNED_BODY,
+            background: false,
         }
     }
-}
-
-impl FromRequest<FirmwareState> for Signed {
-    type Rejection = FirmwareError;
-
-    async fn from_request(
-        request: Request,
-        state: &FirmwareState,
-    ) -> Result<Self, Self::Rejection> {
-        let (parts, body) = request.into_parts();
-        let method = parts.method.as_str().to_string();
-        let path = parts
-            .uri
-            .path_and_query()
-            .map(|p| p.as_str().to_string())
-            .unwrap_or_else(|| parts.uri.path().to_string());
-        let headers = parts.headers;
-        let address = state.store.client_address.of(&headers, &parts.extensions);
-
-        let unsigned = || SessionError::NotSigned;
-        let session_id = header_text(&headers, api::HEADER_SESSION).ok_or_else(unsigned)?;
-        let nonce: [u8; 32] = header_hex(&headers, api::HEADER_NONCE)
-            .ok_or_else(unsigned)?
-            .as_slice()
-            .try_into()
-            .map_err(|_| unsigned())?;
-        let unix_ms = header_number(&headers, api::HEADER_TIMESTAMP).ok_or_else(unsigned)?;
-        let counter = header_number(&headers, api::HEADER_COUNTER).ok_or_else(unsigned)?;
-        let signature: [u8; 64] = header_hex(&headers, api::HEADER_SIGNATURE)
-            .ok_or_else(unsigned)?
-            .as_slice()
-            .try_into()
-            .map_err(|_| unsigned())?;
-
-        let body = axum::body::to_bytes(body, MAX_SIGNED_BODY)
-            .await
-            .map_err(|_| SessionError::Malformed("request body"))?;
-
-        let pending = state
-            .sessions
-            .begin_request(&SignedRequest {
-                session_id: &session_id,
-                method: &method,
-                path: &path,
-                body: &body,
-                nonce,
-                unix_ms,
-                counter,
-                signature,
-            })
-            .await?;
-
-        Ok(Self {
-            pending,
-            body,
-            address,
-        })
-    }
-}
-
-fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-}
-
-fn header_hex(headers: &HeaderMap, name: &str) -> Option<Vec<u8>> {
-    unhex(&header_text(headers, name)?)
-}
-
-fn header_number(headers: &HeaderMap, name: &str) -> Option<i64> {
-    header_text(headers, name)?.parse::<i64>().ok()
 }
 
 /// The stored form of a firmware token: `H(LP(tag) ‖ LP(token))`, as

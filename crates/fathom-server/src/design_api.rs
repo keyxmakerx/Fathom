@@ -74,8 +74,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::body::Bytes;
-use axum::extract::{FromRequest, Path as PathExtractor, Request, State};
+use axum::extract::{Path as PathExtractor, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
@@ -104,9 +103,7 @@ use crate::invitations::{self, BatchReason, InviteError};
 use crate::keys::KeyRing;
 use crate::live::{self, Live};
 use crate::repo::{self, DesignId, OrganisationId, ScopeId, TenantContext};
-use crate::sessions::{
-    self, PendingRequest, SessionError, SessionStore, SignedRequest, VerifiedSession,
-};
+use crate::sessions::{self, SessionError, SessionStore, VerifiedSession};
 use crate::teaching;
 
 // ---- State ----
@@ -441,65 +438,33 @@ mod orders_routes;
 mod plan_approval_routes;
 mod teams_routes;
 
-// ---- The extractor: `api::Signed`'s pattern, against `DesignApiState` ----
+// ---- The extractor: the one `crate::signed::Signed`, shaped for these routes ----
 
-/// A request that has spent its single-use nonce and awaits verification inside
-/// the handler's own transaction. See `api::Signed` for the reasoning.
-pub struct Signed {
-    pending: PendingRequest,
-    body: Bytes,
-    /// The raw query string, captured because `Signed` consumes the whole `Request`.
-    query: Option<String>,
-    /// ADR-0057 decision 7, captured at extraction like `api::Signed`'s.
-    address: String,
-}
+pub use crate::signed::Signed;
 
-impl Signed {
-    /// Run the rest of §4.1 clause (b) inside `tx`, so what the handler authorises
-    /// next sees the snapshot the session was verified against.
-    async fn verify(
-        &self,
-        state: &DesignApiState,
-        tx: &Transaction<'_>,
-    ) -> Result<VerifiedSession, SessionError> {
-        let session = state.sessions.verify_pending(tx, &self.pending).await?;
-        state
-            .sessions
-            .check_session_address(tx, session.id(), &self.address)
-            .await?;
-        Ok(session)
+impl crate::signed::SignedRoutes for DesignApiState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
     }
-
-    /// As [`Signed::verify`], but commits `tx` whatever the outcome and hands it back
-    /// on success. `verify` only borrows `tx`, so an ending it makes there would be
-    /// undone when the route refuses the request that found it.
-    async fn verify_and_commit<'a>(
-        &self,
-        state: &DesignApiState,
-        tx: Transaction<'a>,
-    ) -> Result<(VerifiedSession, Transaction<'a>), SessionError> {
-        match self.verify(state, &tx).await {
-            Ok(session) => Ok((session, tx)),
-            Err(e) => {
-                let _ = tx.commit().await;
-                Err(e)
-            }
+    fn client_address(&self) -> &crate::client_address::ClientAddress {
+        &self.client_address
+    }
+    /// Read at the small cap unless method and path alone (known before any header is
+    /// trusted) name one of the large-body routes. See [`is_large_body_route`].
+    fn shape(&self, method: &str, route_path: &str) -> crate::signed::RouteShape {
+        let body_cap = if is_file_route(method, route_path) {
+            MAX_FILE_BODY
+        } else if is_large_body_route(method, route_path) {
+            MAX_SIGNED_BODY
+        } else if is_change_route(method, route_path) {
+            designs::MAX_CHANGE_BYTES + 4
+        } else {
+            api::MAX_SIGNED_BODY
+        };
+        crate::signed::RouteShape {
+            body_cap,
+            background: is_background_route(method, route_path),
         }
-    }
-
-    /// One query parameter, unescaped. Every value read here is a bare integer or
-    /// `true`/`1`, so no percent-decoding is needed.
-    fn query_param(&self, key: &str) -> Option<&str> {
-        let q = self.query.as_deref()?;
-        q.split('&').find_map(|pair| {
-            let mut parts = pair.splitn(2, '=');
-            let name = parts.next()?;
-            if name == key {
-                Some(parts.next().unwrap_or(""))
-            } else {
-                None
-            }
-        })
     }
 }
 
@@ -576,105 +541,6 @@ fn is_large_body_route(method: &str, path: &str) -> bool {
         segments.as_slice(),
         ["organisations", _organisation, "scopes", _scope, "designs"]
     )
-}
-
-impl FromRequest<DesignApiState> for Signed {
-    type Rejection = RouteError;
-
-    async fn from_request(
-        request: Request,
-        state: &DesignApiState,
-    ) -> Result<Self, Self::Rejection> {
-        let (parts, body) = request.into_parts();
-        let method = parts.method.as_str().to_string();
-        let query = parts.uri.query().map(|q| q.to_string());
-        let route_path = parts.uri.path().to_string();
-        let path = parts
-            .uri
-            .path_and_query()
-            .map(|p| p.as_str().to_string())
-            .unwrap_or_else(|| parts.uri.path().to_string());
-        let headers = parts.headers;
-        let address = state.client_address.of(&headers, &parts.extensions);
-
-        // As `api::Signed`: a missing or unreadable header is `NotSigned`, never
-        // `Malformed`, so someone presenting rubbish learns nothing about which part was
-        // wrong.
-        let unsigned = || SessionError::NotSigned;
-        let session_id = header_text(&headers, api::HEADER_SESSION).map_err(|_| unsigned())?;
-        let nonce: [u8; 32] = header_hex(&headers, api::HEADER_NONCE)
-            .map_err(|_| unsigned())?
-            .as_slice()
-            .try_into()
-            .map_err(|_| unsigned())?;
-        let unix_ms = header_number(&headers, api::HEADER_TIMESTAMP).map_err(|_| unsigned())?;
-        let counter = header_number(&headers, api::HEADER_COUNTER).map_err(|_| unsigned())?;
-        let signature: [u8; 64] = header_hex(&headers, api::HEADER_SIGNATURE)
-            .map_err(|_| unsigned())?
-            .as_slice()
-            .try_into()
-            .map_err(|_| unsigned())?;
-
-        // Read at the small cap unless method and path alone (known before any header is
-        // trusted) name one of the two large-body routes. See [`is_large_body_route`].
-        let cap = if is_file_route(&method, &route_path) {
-            MAX_FILE_BODY
-        } else if is_large_body_route(&method, &route_path) {
-            MAX_SIGNED_BODY
-        } else if is_change_route(&method, &route_path) {
-            designs::MAX_CHANGE_BYTES + 4
-        } else {
-            api::MAX_SIGNED_BODY
-        };
-        let body = axum::body::to_bytes(body, cap)
-            .await
-            .map_err(|_| SessionError::Malformed("request body"))?;
-
-        let pending = state
-            .sessions
-            .begin_request(&SignedRequest {
-                session_id: &session_id,
-                method: &method,
-                path: &path,
-                body: &body,
-                nonce,
-                unix_ms,
-                counter,
-                signature,
-            })
-            .await?;
-        let pending = if is_background_route(&method, &route_path) {
-            pending.background()
-        } else {
-            pending
-        };
-
-        Ok(Self {
-            pending,
-            body,
-            query,
-            address,
-        })
-    }
-}
-
-fn header_text(headers: &HeaderMap, name: &'static str) -> Result<String, SessionError> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .ok_or(SessionError::Malformed("request headers"))
-}
-
-fn header_hex(headers: &HeaderMap, name: &'static str) -> Result<Vec<u8>, SessionError> {
-    let text = header_text(headers, name)?;
-    unhex(&text).ok_or(SessionError::Malformed("request headers"))
-}
-
-fn header_number(headers: &HeaderMap, name: &'static str) -> Result<i64, SessionError> {
-    header_text(headers, name)?
-        .parse::<i64>()
-        .map_err(|_| SessionError::Malformed("request headers"))
 }
 
 // ---- Errors ----
