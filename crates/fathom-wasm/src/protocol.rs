@@ -263,14 +263,14 @@ pub const FACE_RUNNING: u8 = 42;
 /// `OP_DOCKER_READ`, record 0: `<source: ps or compose> <environment> <labels> <command> <other>
 /// <credential-like names> <exposed, not published>`. The five counts are decimal strings: what the
 /// reader destroyed unread, never the values.
-pub const FACE_DOCKER_HEAD: u8 = 43;
+pub const FACE_DOCKER_HEAD: u8 = 44;
 /// One network: `<name> <driver> <assumed: "1" or ""> <subnets, one per line> <gateways, the same>`.
-pub const FACE_DOCKER_NETWORK: u8 = 44;
+pub const FACE_DOCKER_NETWORK: u8 = 45;
 /// One container: `<name> <networks, one per line> <ports, one per line: protocol TAB container
 /// port TAB host port or empty TAB host address or empty>`.
-pub const FACE_DOCKER_CONTAINER: u8 = 45;
+pub const FACE_DOCKER_CONTAINER: u8 = 46;
 /// One item left out or kept on an assumption: `<"skipped" or "note"> <what> <why>`.
-pub const FACE_DOCKER_NOTE: u8 = 46;
+pub const FACE_DOCKER_NOTE: u8 = 47;
 
 // --- the shape reply (`49` §19 phase 0, item 3) ---
 
