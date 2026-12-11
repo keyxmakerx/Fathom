@@ -297,7 +297,8 @@ async function runProof(browser, ctxA, seed) {
   const init = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'drive', version: '1' } });
   check('M2. initialize answers the version and the tools capability', init.status === 200 && init.body.result.protocolVersion === '2025-11-25' && init.body.result.capabilities.tools != null);
   const listed = await rpc('tools/list', {});
-  check('M3. six tools, propose_change among them, since both ticks are on', listed.body.result.tools.length === 6 && listed.body.result.tools.some((t) => t.name === 'propose_change'), listed.body.result.tools.map((t) => t.name).join(','));
+  // Seven since the IP plan (#339, MOD-3): read_ip_plan comes with the addresses level.
+  check('M3. seven tools, propose_change and read_ip_plan among them, since both ticks are on', listed.body.result.tools.length === 7 && ['propose_change', 'read_ip_plan'].every((n) => listed.body.result.tools.some((t) => t.name === n)), listed.body.result.tools.map((t) => t.name).join(','));
   const who = await rpc('tools/call', { name: 'whoami', arguments: {} });
   check('M4. whoami says it reads layout and addresses, may propose changes, and is read-only', JSON.stringify(who.body.result.structuredContent.sees) === '["layout","addresses"]' && who.body.result.structuredContent.mayChange === true && who.body.result.structuredContent.readOnly === true);
   const designs = await rpc('tools/call', { name: 'list_designs', arguments: {} });
