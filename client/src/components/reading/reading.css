@@ -107,7 +107,7 @@ table.macs tr.hit td { background: var(--caution-wash); }
 .read-dialog .pve-facts { display: grid; grid-template-columns: 110px minmax(0, 1fr); row-gap: 6px; column-gap: 10px; align-items: baseline; }
 .read-dialog .pve-facts .lbl { margin-bottom: 0; }
 .read-dialog .m, .reading-tab .m { font-family: var(--mono); font-size: var(--t-mono); }
-.pve-cmds { margin: 0 0 6px; padding: 8px 10px; border: var(--rule-hair) solid var(--hairline); background: var(--surface); font-family: var(--mono); font-size: var(--t-mono); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pve-cmds { margin: 0 0 6px; padding: 8px 10px; border: var(--rule-hair) solid var(--hairline); background: var(--surface); font-family: var(--mono); font-size: var(--t-mono); line-height: 1.6; white-space: pre; overflow-x: auto; }
 .pve-review { display: flex; flex-direction: column; gap: 12px; font-size: var(--t-small); }
 .pve-review .muted { color: var(--muted); }
 .pve-review .small { font-size: var(--t-small); }

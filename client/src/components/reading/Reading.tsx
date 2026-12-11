@@ -750,6 +750,8 @@ export function ReadingsTab({ deviceId }: { deviceId: string }) {
   let body: ReactNode;
   if (panel.status === 'loading') body = <div className="small muted">Loading readings…</div>;
   else if (panel.status === 'error') body = <div className="read-fail">{panel.message}</div>;
+  // A Proxmox host is read over its API; the SNMP part says nothing until it has been read that way too.
+  else if (!latest && d.isProxmox) body = null;
   else if (!latest)
     body = (
       <div className="small muted" data-testid="never-read">
@@ -824,7 +826,13 @@ export function ReadingsTab({ deviceId }: { deviceId: string }) {
       ) : null}
       <WorkNote work={d.work} />
       <Refusal d={d} deviceId={deviceId} />
-      {d.off && d.off.todo && place.canDraw ? (
+      {d.isProxmox && panel.status === 'ready' ? (
+        <>
+          <div className="dev-panel__h">Proxmox</div>
+          <ProxmoxPart d={d} deviceId={deviceId} />
+        </>
+      ) : null}
+      {d.off && d.off.todo && place.canDraw && !d.isProxmox ? (
         <div className="why-off" data-testid="why-off">
           <div>
             <span className="q">{d.off.head}</span>
@@ -835,11 +843,19 @@ export function ReadingsTab({ deviceId }: { deviceId: string }) {
       {body}
       {panel.status === 'ready' ? (
         <>
-          <div className="dev-panel__h">MAC and ARP</div>
-          <MacArp d={d} deviceId={deviceId} />
-          <div className="dev-panel__h">Configuration</div>
-          <Configuration d={d} deviceId={deviceId} />
-          {d.isProxmox || d.proxmoxLogins.length > 0 ? (
+          {!d.isProxmox || panel.value.macArp ? (
+            <>
+              <div className="dev-panel__h">MAC and ARP</div>
+              <MacArp d={d} deviceId={deviceId} />
+            </>
+          ) : null}
+          {!d.isProxmox || configsOf(d).length ? (
+            <>
+              <div className="dev-panel__h">Configuration</div>
+              <Configuration d={d} deviceId={deviceId} />
+            </>
+          ) : null}
+          {!d.isProxmox && d.proxmoxLogins.length > 0 ? (
             <>
               <div className="dev-panel__h">Proxmox</div>
               <ProxmoxPart d={d} deviceId={deviceId} />

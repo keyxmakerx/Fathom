@@ -358,6 +358,10 @@ describe('a Proxmox host, read over its API (ADR-0095, card d57)', () => {
     expect(tab).toContain('certificate <span class="m">…66778899AA3CD9E1</span>');
     expect(tab).toContain('2 values that looked like a password were dropped in the reader.');
     expect(tab).toContain('Review what it found');
+    // A Proxmox host's tab is about Proxmox: no SNMP warning, and no MAC and ARP or Configuration part never read.
+    expect(tab).not.toContain('why-off');
+    expect(tab).not.toContain('MAC and ARP');
+    expect(tab).not.toContain('Configuration');
     // A Proxmox read counts in the head's line when nothing else was ever read.
     seedReading(DESIGN, device, { panel: { status: 'ready', value: panel({ readings: [], proxmox: [kept] }) } }, ORG, on);
     const line = render(place, createElement(ReadLine, { deviceId: device }));
