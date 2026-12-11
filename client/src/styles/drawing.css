@@ -3003,3 +3003,34 @@
 .trace-faded-label {
   opacity: var(--phantom);
 }
+
+/* MOD-7: the device panel's Power section — what a device is powered by, and what a UPS or PDU feeds. */
+.power-section__summary {
+  margin: var(--s1) 0;
+  font-weight: 600;
+}
+.power-section__summary--caution {
+  color: var(--caution);
+}
+.power-section__none {
+  color: var(--muted);
+}
+.power-section__feeds {
+  margin-top: var(--s2);
+}
+.power-section__list {
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.power-section__list li {
+  padding: 2px 0;
+}
+.power-section__via {
+  color: var(--muted);
+}
+.power-section__hint {
+  margin: var(--s1) 0 0;
+  font-size: var(--t-micro);
+  color: var(--muted);
+}

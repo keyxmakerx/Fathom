@@ -135,6 +135,20 @@
   font-size: var(--t-small);
 }
 
+/* MOD-1: under each tick, what it opens to the AI app; under the ticks, what none opens. */
+.ai-tick__opens {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.ai-ticks__kept {
+  margin: var(--s1) 0 0;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
 .ai-switch {
   display: flex;
   gap: var(--s2);
@@ -621,6 +635,31 @@
   text-transform: uppercase;
   color: var(--sheath-purple);
   min-width: 56px;
+}
+
+/* The IP plan's ideas (MOD-3): the same card, under a heading that says whose list it adds to. */
+.ai-plan-ideas {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  border-top: var(--rule-hair) solid var(--hairline);
+  padding-top: var(--s3);
+}
+
+.ai-plan-ideas__h {
+  margin: 0;
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-head);
+  text-transform: uppercase;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.ai-plan-ideas__details {
+  margin: 0;
+  font-size: var(--t-small);
 }
 
 .ai-mark {

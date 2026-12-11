@@ -17,6 +17,10 @@
 //! - `GET  /ai/v1/designs/{design}`: one design, as `ai_reading` lets it leave.
 //! - `GET  /ai/v1/designs/{design}/recommendations`: what this key recommended there.
 //! - `POST /ai/v1/designs/{design}/recommendations`: recommend; canonical JSON body.
+//! - `GET  /ai/v1/ip-plan[/{kind}]`: the organisation's IP plan, at the addresses level.
+//! - `GET  /ai/v1/ip-plan/ideas`: what this key suggested for the IP plan.
+//! - `POST /ai/v1/ip-plan/ideas`: suggest one IP plan record, which a person accepts or
+//!   dismisses (`ai_ipam_ideas`).
 //!
 //! With `FATHOM_AI_PUBLIC_URL` set, the connector's routes too (ADR-0072 decisions 13 to
 //! 20; `crate::oauth`, `crate::mcp`). None of them takes a session either:
@@ -67,6 +71,12 @@ pub fn router(state: AiApiState) -> Router {
         .route("/ai/v1/server", get(server_handler))
         .route("/ai/v1/whoami", get(whoami_handler))
         .route("/ai/v1/designs", get(designs_handler))
+        .route("/ai/v1/ip-plan", get(ip_plan_handler))
+        .route(
+            "/ai/v1/ip-plan/ideas",
+            get(own_plan_ideas_handler).post(suggest_plan_handler),
+        )
+        .route("/ai/v1/ip-plan/{kind}", get(ip_plan_kind_handler))
         .route("/ai/v1/designs/{design}", get(reading_handler))
         .route(
             "/ai/v1/designs/{design}/recommendations",
@@ -224,6 +234,84 @@ async fn designs_handler(
     let answer = ai::ai_designs(&tx, &auth, &session, None).await?;
     tx.commit().await?;
     Ok(json(answer))
+}
+
+/// MOD-3: the organisation's IP plan at the addresses level (`ai_ipam`).
+async fn ip_plan_handler(
+    State(state): State<AiApiState>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    ip_plan(state, signed, None).await
+}
+
+async fn ip_plan_kind_handler(
+    State(state): State<AiApiState>,
+    Path(kind): Path<String>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    ip_plan(state, signed, Some(kind)).await
+}
+
+async fn ip_plan(
+    state: AiApiState,
+    signed: AiSigned,
+    kind: Option<String>,
+) -> Result<Response, AiError> {
+    let mut client = state.pool.get().await?;
+    let tx = client.transaction().await?;
+    let session = ai::open(&tx, &state.ring, &signed.verified).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &session.ctx,
+        tenant_key: &session.tenant_key,
+        watch: &state.watch,
+    };
+    let answer = crate::ai_ipam::ai_ip_plan(&tx, &auth, &session, kind.as_deref()).await?;
+    tx.commit().await?;
+    Ok(json(answer))
+}
+
+/// MOD-3: what this connection suggested for the IP plan (`ai_ipam_ideas`).
+async fn own_plan_ideas_handler(
+    State(state): State<AiApiState>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    let mut client = state.pool.get().await?;
+    let tx = client.transaction().await?;
+    let session = ai::open(&tx, &state.ring, &signed.verified).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &session.ctx,
+        tenant_key: &session.tenant_key,
+        watch: &state.watch,
+    };
+    let found = crate::ai_ipam_ideas::own(&tx, &auth, &session).await?;
+    tx.commit().await?;
+    Ok(json(Json::Arr(
+        found
+            .iter()
+            .map(crate::ai_ipam_ideas::PlanIdea::to_json)
+            .collect(),
+    )))
+}
+
+/// MOD-3: one record an AI thinks belongs in the IP plan, checked now and kept for a person.
+async fn suggest_plan_handler(
+    State(state): State<AiApiState>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    let mut client = state.pool.get().await?;
+    let tx = client.transaction().await?;
+    let session = ai::open(&tx, &state.ring, &signed.verified).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &session.ctx,
+        tenant_key: &session.tenant_key,
+        watch: &state.watch,
+    };
+    let made = crate::ai_ipam_ideas::suggest(&tx, &auth, &session, &signed.body).await?;
+    tx.commit().await?;
+    Ok(json(made.to_json()))
 }
 
 async fn reading_handler(

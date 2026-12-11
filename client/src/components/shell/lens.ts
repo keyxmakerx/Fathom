@@ -19,9 +19,10 @@ export const LENS_LABEL: Record<Lens, string> = {
  * anything (the shell brief "the lit one has an ink background and page-coloured
  * text"). */
 /** The lenses shown in each place: only those that change what it draws
- * (the owner, 2026-09-23). Links draws in the Diagram look (r109); Power and Owner have no drawing yet. */
+ * (the owner, 2026-09-23). Links draws in the Diagram look (r109); Power greys what a selected UPS does not
+ * feed (MOD-7); Owner has no drawing yet. */
 export const LENSES_IN: Record<'racks' | 'inventory', readonly Lens[]> = {
-  racks: ['cables', 'links', 'routing'],
+  racks: ['cables', 'links', 'routing', 'power'],
   inventory: ['cables', 'routing', 'power', 'owner'],
 };
 
