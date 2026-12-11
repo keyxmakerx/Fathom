@@ -1103,6 +1103,23 @@ const TABLES: &[TableClaim] = &[
               as a whole second: ids and a number. Sessions issued before it are refused in \
               that organisation.",
     },
+    TableClaim {
+        name: "view_link_settings",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "per organisation, whether view links are allowed, a generation number, and who \
+              changed it when (#50, 0091): a flag, a number, an id and a time.",
+    },
+    TableClaim {
+        name: "view_links",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "a view link's snapshot of a design (#50, 0091): one sealed blob holding the \
+              narrowed design, its name and the catalogue models it uses. The plaintext \
+              columns are ids, the SHA-256 of the link's token (never the token), times, the \
+              two ticks and open counts.",
+    },
 ];
 
 /// Schemas a migration may create besides `public`. Each one's tables are named `schema.table`

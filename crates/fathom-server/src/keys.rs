@@ -444,7 +444,7 @@ pub async fn tenant_key(
 ///
 /// **`pub(crate)`, and the caller list is the whole argument.** §4 pins the
 /// tenant key from the request context, never from the row being read;
-/// [`TenantContext`] is that rule as a type. This has exactly two callers, both
+/// [`TenantContext`] is that rule as a type. This has exactly three callers, all
 /// acts with no account:
 ///
 ///  1. `rewrap_master_key`: deployment-wide, enumerates organisations from
@@ -458,6 +458,14 @@ pub async fn tenant_key(
 ///     checked against the named tenant, the act writes only a suspension and
 ///     its chain entries, and `0011`'s `CHECK` refuses `unsuspend` for an
 ///     operator principal so the verb is one-way.
+///  3. `view_links::open` (#50): someone with no account opening a view link.
+///     **The same deliberate crossing.** The organisation is the one the link's
+///     own row names, found only by the SHA-256 of a 256-bit token the caller
+///     presented; nothing the caller sends names it. Compensations: no
+///     `app.account_id` is ever set, so no policy that binds an account lets a
+///     row through; the transaction reads one sealed snapshot, bumps that link's
+///     open counter and files one `view_link_opened` entry as the system account,
+///     and nothing else.
 ///
 /// It stays `pub(crate)` so nothing outside this crate can name a tenant that
 /// did not come from `repo::TenantContext`.
@@ -740,7 +748,17 @@ pub async fn org_content_key_at_epoch(
     tenant_key: &DataKey,
     epoch: i32,
 ) -> Result<Key32, KeyStoreError> {
-    let tenant = ctx.tenant().to_string();
+    org_content_key_at_epoch_for(tx, &ctx.tenant().to_string(), tenant_key, epoch).await
+}
+
+/// The half of [`org_content_key_at_epoch`] that takes the organisation id directly, for the
+/// callers of [`tenant_key_for`] (the same argument, and the same `pub(crate)`).
+pub(crate) async fn org_content_key_at_epoch_for(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    tenant_key: &DataKey,
+    epoch: i32,
+) -> Result<Key32, KeyStoreError> {
     let row = tx
         .query_opt(
             "SELECT wrapped_key, wrap_nonce FROM org_content_keys \
@@ -755,7 +773,7 @@ pub async fn org_content_key_at_epoch(
         &tenant_key.key,
         &wrapped,
         &nonce,
-        &org_content_key_aad(&tenant, epoch),
+        &org_content_key_aad(tenant, epoch),
         "organisation content key",
     )
 }

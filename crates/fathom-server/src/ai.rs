@@ -317,7 +317,7 @@ fn opt_int(v: Option<i64>) -> Json {
     v.map_or(Json::Null, Json::Int)
 }
 
-fn metadata(entry_type: EntryType, fields: &[(&str, Json)]) -> Vec<u8> {
+pub(crate) fn metadata(entry_type: EntryType, fields: &[(&str, Json)]) -> Vec<u8> {
     let mut map = BTreeMap::new();
     map.insert(
         "entry_type".to_string(),

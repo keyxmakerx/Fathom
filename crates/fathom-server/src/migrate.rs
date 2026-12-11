@@ -519,6 +519,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0090_session_organisations.sql",
         sql: include_str!("../migrations/0090_session_organisations.sql"),
     },
+    Migration {
+        version: 91,
+        name: "0091_view_links.sql",
+        sql: include_str!("../migrations/0091_view_links.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

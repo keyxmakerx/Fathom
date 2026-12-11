@@ -404,6 +404,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
         .merge(orders_routes::routes())
+        .merge(view_link_routes::routes())
         .with_state(state)
 }
 
@@ -422,6 +423,8 @@ mod orders_routes;
 // Teams (ADR-0081): propose, sign, list, rename, history.
 mod plan_approval_routes;
 mod teams_routes;
+// View links (#50): a Steward's switch, making and ending links, and the open with no account.
+mod view_link_routes;
 
 // ---- The extractor: the one `crate::signed::Signed`, shaped for these routes ----
 
