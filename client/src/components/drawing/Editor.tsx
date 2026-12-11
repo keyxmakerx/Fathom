@@ -14,6 +14,7 @@ import { expandPortPattern, previewLabels } from '../../document/portPattern';
 // once, never guessed" reasoning `DEVICE_ROLES` above already gives, for
 // the cable panel.
 import { OWNERSHIP_VALUES } from '../../document/cables';
+import { tagKey } from '../../document/tags';
 import { SHEATH_VAR, needsHairlineOutline, sheathsFor } from './sheath';
 // `FixtureView`/`Placement` are not in `contract.ts`'s own re-export list
 // (frozen this session — that file's header: "the view re-exports stay"),
@@ -1814,6 +1815,9 @@ export function TagsSection({ ownerId, actions }: { ownerId: string; actions: Ed
   if (!actions.tagsOf && !actions.onAddTag) return null;
   const tags = actions.tagsOf ? actions.tagsOf(ownerId) : [];
   const suggestions = actions.allTags ? actions.allTags() : [];
+  // Sign-off d86: an organisation tag is renamed in Steward › Tags, where it reaches every design.
+  const listed = new Set(suggestions.filter((s) => s.organisation !== undefined).map((s) => tagKey(s.name)));
+  const rename = actions.onRenameTag;
 
   return (
     <div className="drawing-editor__field">
@@ -1824,7 +1828,17 @@ export function TagsSection({ ownerId, actions }: { ownerId: string; actions: Ed
         suggestions={suggestions}
         onAdd={actions.onAddTag ? (name) => actions.onAddTag!(ownerId, name) : undefined}
         onRemove={actions.onRemoveTag ? (tagId) => actions.onRemoveTag!(ownerId, tagId) : undefined}
-        onRename={actions.onRenameTag}
+        onRename={
+          rename
+            ? (tagId, name) => {
+                const chip = tags.find((t) => t.tagId === tagId);
+                if (chip && listed.has(tagKey(chip.name))) {
+                  return { refused: 'This tag is the organisation’s. A Steward renames it in Steward › Tags, in every design at once.' };
+                }
+                return rename(tagId, name);
+              }
+            : undefined
+        }
       />
     </div>
   );

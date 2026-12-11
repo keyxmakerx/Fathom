@@ -1018,6 +1018,15 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   Inventory has a Tags column and chip filter; typing `tag:edge` (or `Model:x`) in + Filter picks the column.
   Inventory › Tags (r111) lists every tag with its count, empty ones last as Not used, and renames or
   deletes one (one undoable change); suggestions and cable groups skip tags nothing carries.
+  **Organisation tags** (sign-off d86, migration 0160, ADR-0059 as amended): Steward › Tags keeps the
+  organisation's list, each tag with a one-line meaning and how many designs and things carry it (from the
+  estate index), and lists tags found only in designs, to join the list or merge into one on it. Only the
+  organisation's Steward changes the list; every member reads it. Add tag offers the list first, with each
+  meaning, then the design's own, then "Add … to this design only". A rename, delete or merge reaches every
+  design: one change each, built on the server (`fathom_workspace::tags`) and written in the Steward's name
+  through the browser's own path; a design that refuses is named and keeps the old name. Inventory › Tags
+  marks the organisation's tags and leaves their renaming to Steward › Tags. `tag:pci` in Ctrl K finds in
+  the open design and, through the estate index, devices in every design the person may read.
 
 **Saves, designs, scopes** (ADR-0054). A save names its base version; a stale base is refused naming both
 numbers and nothing is written (the wash offers Reload). Draw can create a design, a steward of the parent

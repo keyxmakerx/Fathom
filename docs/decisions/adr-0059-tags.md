@@ -36,6 +36,29 @@ the cable groups (#54) and search.
    `Premises`, `Vlan`, `ContainerNetwork` and `Container`. It can widen later, as `Placeable` has.
 3. **Tags are plain ink.** A tag has no colour. On a cable, colour keeps meaning the real sheath.
 4. **One tag list per design.** Tags that span an organisation come later.
+   *Amended 2026-12-11 (owner, sign-off card d86, both picks A):* each design keeps its own list,
+   and anyone with Draw still makes a tag there. The organisation also keeps a list of its own,
+   outside every design (migration 0160, `organisation_tags`, sealed under the organisation
+   content key as faceplate templates are): each tag's name and a one-line meaning. Only the
+   organisation's Steward (the organisation-root grant) adds, renames, explains or deletes one;
+   every member reads it, and Add tag offers it first. An organisation tag is the same tag as
+   every design tag whose name has the same key: whitespace collapsed, upper- then lower-cased,
+   which is the identity `schema/schema.yaml` gives a tag. Nothing in a design points at the list,
+   so no schema field was added. A rename, delete or merge on the list reaches every design the
+   Steward may read that holds the tag: one change per design, built on the server
+   (`fathom_workspace::tags`) and written through the browser's path (ADR-0063) in the Steward's
+   name, so each design's History shows who did it. A rename onto a tag the design already holds
+   moves each object to it, which is the merge "what it gives up" deferred, for organisation
+   tags only. A design that refuses the change (a folder that needs a second person, a change
+   freeze) is named in the answer and keeps the old name; Steward › Tags then lists it as found
+   only in that design. Each design's tags and their counts are kept in the estate index
+   (`estate_tags`, sealed under the index key), and a device's tags give it the search term
+   `tag:<key>` (ADR-0079), so `tag:pci` in Ctrl K finds across designs.
+   *What it gives up:* the browser's fold (decision 5) also folds compatibility forms (NFKC); the
+   server, which has no Unicode normalisation of its own, keys by case only. A tag spelled with
+   full-width letters in one design is one tag there and a separate one to the organisation's
+   list, which Steward › Tags offers to merge. Renaming a tag inside one design (decision 8) is
+   refused for an organisation tag, in Inventory › Tags and on a chip: the Steward renames it.
 5. **A name is a tag's identity.** A name is trimmed, runs of spaces inside it become one, and it is
    stored in Unicode's composed form (NFC). It is 1 to 64 characters long, counted in code points,
    and may not hold control characters, invisible formatting characters such as the zero-width

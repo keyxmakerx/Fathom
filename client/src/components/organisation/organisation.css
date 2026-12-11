@@ -826,7 +826,24 @@
   flex: 1 1 240px;
 }
 
-.org-tags__num {
+.org-tags__table {
+  table-layout: fixed;
+}
+
+.org-tags__col-tag {
+  width: 18%;
+}
+
+.org-tags__col-num {
+  width: 9%;
+}
+
+.org-tags__col-act {
+  width: 32%;
+}
+
+.org-tags__num,
+.org-table th.org-tags__num {
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -871,4 +888,60 @@
 
 .org-tags__loose-head {
   margin-top: var(--s3);
+}
+
+/* Steward › Tags on a phone: each tag becomes a short block, its meaning and buttons on their own
+   lines, the counts labelled since the column heads are hidden. */
+@media (max-width: 720px) {
+  .org-tags__table {
+    table-layout: auto;
+  }
+
+  .org-tags__table,
+  .org-tags__table tbody {
+    display: block;
+  }
+
+  .org-tags__table colgroup,
+  .org-tags__table thead {
+    display: none;
+  }
+
+  .org-tags__table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--s1) var(--s3);
+    padding: var(--s2) 0;
+    border-bottom: var(--rule-hair) solid var(--hairline);
+  }
+
+  .org-tags__table td {
+    display: block;
+    border: 0;
+    padding: 0;
+  }
+
+  .org-tags__table td:nth-child(2),
+  .org-tags__table td:last-child {
+    flex-basis: 100%;
+  }
+
+  .org-tags__table td:nth-child(2) {
+    order: 1;
+  }
+
+  .org-tags__table td.org-tags__num {
+    text-align: left;
+    order: 2;
+  }
+
+  .org-tags__table td:last-child {
+    order: 3;
+  }
+
+  .org-tags__num::after {
+    content: ' ' attr(data-label);
+    color: var(--muted);
+  }
 }

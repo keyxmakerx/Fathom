@@ -63,6 +63,17 @@ export function reachedWords(what: string, r: Reached | null): string {
 
 type Editing = { id: string; field: 'name' | 'meaning'; draft: string } | null;
 
+/** One set of columns for both tables, so the list and the tags found only in designs line up. */
+const columns = (
+  <colgroup>
+    <col className="org-tags__col-tag" />
+    <col />
+    <col className="org-tags__col-num" />
+    <col className="org-tags__col-num" />
+    <col className="org-tags__col-act" />
+  </colgroup>
+);
+
 /** The page, given what the server answered. Separate so a test can render it without a server. */
 export function OrgTagsView({
   data,
@@ -173,6 +184,7 @@ export function OrgTagsView({
         </p>
       ) : (
         <table className="org-table org-tags__table" data-testid="org-tags-list">
+          {columns}
           <thead>
             <tr>
               <th scope="col">Tag</th>
@@ -211,8 +223,8 @@ export function OrgTagsView({
                     </button>
                   )}
                 </td>
-                <td className="org-tags__num">{t.designs}</td>
-                <td className="org-tags__num">{t.things}</td>
+                <td className="org-tags__num" data-label={t.designs === 1 ? 'design' : 'designs'}>{t.designs}</td>
+                <td className="org-tags__num" data-label={t.things === 1 ? 'thing' : 'things'}>{t.things}</td>
                 <td>
                   {confirming === t.id ? (
                     <span className="org-table__actions" role="group" aria-label={`Delete tag ${t.name}?`}>
@@ -257,6 +269,7 @@ export function OrgTagsView({
             Found only in designs · {count(data.loose.length, 'tag that could join the list', 'tags that could join the list')}
           </div>
           <table className="org-table org-tags__table" data-testid="org-tags-loose">
+            {columns}
             <tbody>
               {data.loose.map((l) => {
                 const near = nearTag(l.name, data.tags);
@@ -270,8 +283,8 @@ export function OrgTagsView({
                       {whereWords(l)}
                       {near ? <span className="org-tags__near"> · same as {near.name}?</span> : null}
                     </td>
-                    <td className="org-tags__num">{l.designs.length}</td>
-                    <td className="org-tags__num">{things}</td>
+                    <td className="org-tags__num" data-label={l.designs.length === 1 ? 'design' : 'designs'}>{l.designs.length}</td>
+                    <td className="org-tags__num" data-label={things === 1 ? 'thing' : 'things'}>{things}</td>
                     <td>
                       <span className="org-table__actions">
                         {near ? (
