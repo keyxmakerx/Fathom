@@ -43,7 +43,7 @@
 
 .ff-body {
   display: grid;
-  grid-template-columns: minmax(300px, 380px) 1fr;
+  grid-template-columns: minmax(320px, 440px) 1fr;
   flex: 1;
   min-height: 0;
 }
@@ -245,6 +245,9 @@
 /* The filter's chip on the canvas tool row. */
 .filter-chip {
   max-width: 420px;
+  /* The tool row lets the pointer through to the drawing; the chip takes it back. */
+  pointer-events: auto;
+  background: var(--page);
 }
 .filter-chip__text {
   overflow: hidden;
