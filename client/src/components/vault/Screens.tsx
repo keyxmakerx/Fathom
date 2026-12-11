@@ -65,6 +65,9 @@ function useVaultActs(vault: Vault, organisationName: string, place: VaultPlace 
           );
           changed = true;
         }
+        if (r && r.failed > 0) {
+          said.push(`${r.failed === 1 ? 'One login' : `${r.failed} logins`} could not be checked against the breach list just now. ${r.failed === 1 ? 'It is' : 'They are'} checked at a later unlock.`);
+        }
       } catch (e) {
         said.push(`The breach checks that are due did not run. ${describeError(e)}`);
       }
@@ -117,8 +120,9 @@ function useVaultActs(vault: Vault, organisationName: string, place: VaultPlace 
           secret={dialog.kind === 'change' ? dialog.secret : undefined}
           usedOn={usedOn}
           onClose={() => setDialog(null)}
-          onDone={() => {
+          onDone={(_saved, note) => {
             setDialog(null);
+            if (note) setNotice(note);
             vault.reload();
           }}
         />

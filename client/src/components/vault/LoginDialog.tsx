@@ -24,8 +24,17 @@ export interface LoginDialogProps {
   secret?: Secret;
   /** Devices to start with, when adding from a device's Logins tab. */
   usedOn?: UsedOn[];
-  onDone: (entry: VaultEntry) => void;
+  /** `note`: what the person still needs to know once it is saved (a breach check that did not run). */
+  onDone: (entry: VaultEntry, note: string | null) => void;
   onClose: () => void;
+}
+
+/** What to tell the person once a login is saved, when its breach check did not fully happen:
+ * the list could not be reached, or the result could not be recorded. Never silent. */
+export function breachSaveNote({ listReached, recorded }: { listReached: boolean; recorded: boolean }): string | null {
+  if (!listReached) return 'Saved. The breach list could not be reached, so this password is not checked yet. It is checked at a later unlock.';
+  if (!recorded) return 'Saved. Its breach check ran but could not be recorded, so it shows “Not checked yet” until a later unlock checks it again.';
+  return null;
 }
 
 export function LoginDialog({ organisation, overview, place, entry, secret, usedOn, onDone, onClose }: LoginDialogProps) {
@@ -108,22 +117,22 @@ export function LoginDialog({ organisation, overview, place, entry, secret, used
 
   /** Checks a new password against the breach list where the policy says to. Answers whether to
    * go on, and how many breaches it was found in (null when not checked). */
-  async function breachGate(): Promise<{ go: boolean; times: number | null }> {
-    if (!policy.level.enabled || !newPassword || password === '') return { go: true, times: null };
+  async function breachGate(): Promise<{ go: boolean; times: number | null; unreached: boolean }> {
+    if (!policy.level.enabled || !newPassword || password === '') return { go: true, times: null, unreached: false };
     let times: number;
     try {
       times = await timesBreached(password);
     } catch {
-      // The list could not be reached: saving is not held hostage to a third party. The login
-      // shows "Not checked yet" and is checked at a later unlock.
+      // The list could not be reached: saving is not held hostage to a third party, but the
+      // person is told the password was not checked (it is checked at a later unlock).
       setBreachNote(null);
-      return { go: true, times: null };
+      return { go: true, times: null, unreached: true };
     }
-    if (times === 0) return { go: true, times };
+    if (times === 0) return { go: true, times, unreached: false };
     const refuse = policy.level.action === 'refuse';
     setBreachNote({ times, refuse });
-    if (refuse) return { go: false, times };
-    return { go: keptBreached === password, times };
+    if (refuse) return { go: false, times, unreached: false };
+    return { go: keptBreached === password, times, unreached: false };
   }
 
   async function save() {
@@ -133,13 +142,19 @@ export function LoginDialog({ organisation, overview, place, entry, secret, used
       const gate = await breachGate();
       if (!gate.go) return;
       const recipients = await chooseRecipients(organisation, overview, others);
-      const done = (saved: VaultEntry) => {
-        // Best effort: the record is what the list shows; a failure leaves it "Not checked yet".
-        if (gate.times !== null) void recordBreach(organisation, saved.id, saved.epoch, gate.times > 0).catch(() => undefined);
-        onDone(saved);
+      const done = async (saved: VaultEntry) => {
+        let recorded = true;
+        if (gate.times !== null) {
+          try {
+            await recordBreach(organisation, saved.id, saved.epoch, gate.times > 0);
+          } catch {
+            recorded = false;
+          }
+        }
+        onDone(saved, breachSaveNote({ listReached: !gate.unreached, recorded }));
       };
       if (!entry) {
-        done(await storeLogin(organisation, recipients, { name: name.trim(), kind, usedOn: devices, readOnly, snmpAuth: auth, secret: theSecret }));
+        await done(await storeLogin(organisation, recipients, { name: name.trim(), kind, usedOn: devices, readOnly, snmpAuth: auth, secret: theSecret }));
         return;
       }
       let current = entry;
@@ -147,7 +162,7 @@ export function LoginDialog({ organisation, overview, place, entry, secret, used
       if (secretChanged || holdersChanged) {
         current = await reshareLogin(organisation, current, recipients, secretChanged ? 'changed' : 'shared', theSecret);
       }
-      done(current);
+      await done(current);
     } catch (e) {
       setError(describeError(e));
     } finally {
