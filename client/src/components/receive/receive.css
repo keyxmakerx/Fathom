@@ -1,0 +1,222 @@
+/* Receive and Unsorted (ADR-0094 decision 10). Verify's flat look: ink and hairline, no radius, no
+   shadow; a row that wants a person's eye carries a rule on the left, never a colour. */
+
+.receive-sheet__picker {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.receive-sheet__ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: var(--rule-hair) solid var(--ink);
+}
+.receive-sheet__buttons,
+.receive-row__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.receive-sheet button:not(.verify-sheet__go),
+.unsorted-page button,
+.unsorted-sort button {
+  min-height: 44px;
+  padding: 0 var(--s3);
+  border: var(--rule-hair) solid var(--ink);
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.receive-sheet button:disabled,
+.unsorted-page button:disabled,
+.unsorted-sort button:disabled {
+  border-color: var(--hairline);
+  color: var(--muted);
+  cursor: default;
+}
+.receive-sheet__nolabel {
+  align-self: flex-start;
+}
+.receive-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s2) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+  font-size: 14px;
+}
+.receive-row__read {
+  font-weight: 700;
+}
+.receive-row__meta {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.receive-row__note {
+  display: flex;
+  gap: var(--s2);
+}
+.receive-row__note input,
+.unsorted-sort input,
+.unsorted-sort select {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 var(--s2);
+  border: var(--rule-hair) solid var(--ink);
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+}
+
+/* Unsorted, in Inventory. */
+.unsorted-page__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin: var(--s2) 0 var(--s3);
+}
+.unsorted-page__toolbar .unsorted-page__go,
+.unsorted-sort .unsorted-page__go {
+  background: var(--ink);
+  color: var(--page);
+  font-weight: 700;
+}
+.unsorted-page__toolbar .unsorted-page__go:disabled,
+.unsorted-sort .unsorted-page__go:disabled {
+  background: var(--surface);
+  color: var(--muted);
+}
+.unsorted-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: var(--rule-hair) solid var(--hairline);
+}
+.unsorted-item {
+  display: grid;
+  grid-template-columns: auto 72px minmax(0, 1fr);
+  gap: var(--s1) var(--s3);
+  align-items: start;
+  padding: var(--s2) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.unsorted-item--ticked {
+  border-left: var(--rule-sel) solid var(--ink);
+  padding-left: var(--s2);
+}
+.unsorted-item input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+}
+.unsorted-item__photo {
+  width: 72px;
+  height: 54px;
+  object-fit: cover;
+  border: var(--rule-hair) solid var(--hairline);
+  background: var(--surface);
+}
+.unsorted-item__nophoto {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 54px;
+  border: var(--rule-hair) dashed var(--hairline);
+  color: var(--muted);
+  font-size: 11px;
+}
+.unsorted-item__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.unsorted-item__read {
+  font-family: var(--mono, monospace);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.unsorted-item__meta {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* The Sort dialog: what they become, then one serial per row. */
+.unsorted-sort {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  margin: var(--s3) 0;
+  padding: var(--s3);
+  border: var(--rule-hair) solid var(--ink);
+}
+.unsorted-sort__kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.unsorted-sort__kinds legend {
+  margin-bottom: var(--s1);
+  font-size: 12px;
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+}
+.unsorted-sort__kinds label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: 44px;
+  padding: 0 var(--s3);
+  border: var(--rule-hair) solid var(--hairline);
+  cursor: pointer;
+}
+.unsorted-sort__kinds label:has(input:checked) {
+  border-color: var(--ink);
+  font-weight: 700;
+}
+.unsorted-sort__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  font-size: 13px;
+}
+.unsorted-sort__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--s2) var(--s3);
+}
+.unsorted-sort__serials {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.unsorted-sort__serials li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: var(--s2);
+  align-items: center;
+  padding: var(--s1) 0;
+}
+.unsorted-sort__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+@media (max-width: 760px) {
+  .unsorted-sort__serials li {
+    grid-template-columns: 1fr;
+  }
+}

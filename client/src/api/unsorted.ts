@@ -105,6 +105,12 @@ export async function addEntry(
   return parseEntry(parse(await signedFetch('POST', base(organisationId, designId), body(entry))));
 }
 
+/** Changes the note on an entry this person added, while it waits. What was read stays as read. */
+export async function setEntryNote(organisationId: string, designId: string, entryId: string, note: string): Promise<EntryView> {
+  const path = `${base(organisationId, designId)}/${encodeURIComponent(entryId)}/note`;
+  return parseEntry(parse(await signedFetch('POST', path, body({ note }))));
+}
+
 /** Adds a photo to an entry this person added, while it waits. Two at most. */
 export async function addEntryPhoto(organisationId: string, designId: string, entryId: string, bytes: Uint8Array): Promise<EntryView> {
   const path = `${base(organisationId, designId)}/${encodeURIComponent(entryId)}/photos`;

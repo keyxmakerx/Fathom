@@ -60,6 +60,9 @@ import { FindBox } from './FindBox';
 import { buildSearchIndex, type Hit } from './search';
 import { WhereBar } from './WhereBar';
 import { CountPage, CountsList } from '../verify/CountsPage';
+import { ReceiveSheet } from '../receive/ReceiveSheet';
+import { UnsortedPage } from '../receive/UnsortedPage';
+import { useUnsorted } from '../receive/useUnsorted';
 import type { VerifyApi } from '../verify/useVerify';
 import type { CountScope } from '../verify/classify';
 import { verifyScopeFromWhere } from '../verify/scope';
@@ -272,6 +275,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const [mine, setMine] = useState<SavedView[]>(loadMine);
 
   const corrections = useCorrections(organisationId, session.designId);
+  const unsorted = useUnsorted(organisationId, verify ? (session.designId ?? undefined) : undefined);
   const firmware = useContext(FirmwareContext);
 
   const view = useMemo<ClosetView>(() => (doc ? viewOfAll(doc, catalogue) : EMPTY_VIEW), [doc, catalogue]);
@@ -447,6 +451,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     issues: doc ? listIssues(doc).length : 0,
     tags: doc ? listTags(doc, { includeEmpty: true }).length : 0,
     counts: verify ? verify.store.list.filter((c) => c.state === 'finished').length : 0,
+    unsorted: verify ? unsorted.list.filter((e) => e.state === 'waiting').length : 0,
     models: modelCount,
     firmware: firmwareCount,
     passwords: vaultCount,
@@ -562,7 +567,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
 
   useEffect(() => {
     if (!onPrintableChange) return undefined;
-    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'counts' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
+    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'counts' || kind === 'unsorted' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
       onPrintableChange(null);
       return undefined;
     }
@@ -785,6 +790,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     void verify.begin(scope).then((refused) => setVerifyMsg(refused));
   };
   const openCount = (id: string) => push({ kind: 'counts', q: '', sorts: [], view: '', open: id, tab: '' });
+  // Receive and Unsorted (ADR-0094 decision 10): kept beside Verify, and absent where Verify is.
+  const [receiving, setReceiving] = useState(false);
+  const receivePlace = verifyHere?.scope ? { id: verifyHere.scope.id, label: verifyHere.words } : null;
   const openCountedItem = (nodeId: string) => {
     const hash = doc ? scanHash(doc, nodeId) : null;
     const st = hash ? parseHash(hash) : null;
@@ -1012,6 +1020,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       doing={doc != null ? doing : undefined}
     >
       {labels ? <LabelsPreview items={labels.items} note={labels.note} cables={labels.cables} brotherRows={labels.brotherRows} onClose={() => setLabels(null)} /> : null}
+      {receiving && verify ? <ReceiveSheet store={unsorted} place={receivePlace} onClose={() => setReceiving(false)} /> : null}
       {doc == null ? (
         <div className="inventory-place__loading">{loadError ?? <SkeletonRows label="Opening the design…" rows={9} />}</div>
       ) : (
@@ -1078,6 +1087,27 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                 />
               ) : (
                 <CountsList api={verify} doc={doc} onOpen={openCount} />
+              )}
+            </div>
+          ) : kind === 'unsorted' ? (
+            <div className="inventory-place__main">
+              {!verify || !session.designId ? (
+                <p className="inventory-place__muted">Unsorted is kept with a saved design.</p>
+              ) : (
+                <UnsortedPage
+                  store={unsorted}
+                  doc={doc}
+                  getDoc={() => liveDoc.current}
+                  canDraw={canDraw}
+                  accountId={accountId ?? ''}
+                  actor={ctx.actor ?? undefined}
+                  organisationId={organisationId}
+                  designId={session.designId}
+                  premisesId={addTo}
+                  apply={(next) => session.applyAndConfirm(next)}
+                  onReceive={() => setReceiving(true)}
+                  receiveInto={receivePlace?.label ?? null}
+                />
               )}
             </div>
           ) : kind === 'networks' ? (

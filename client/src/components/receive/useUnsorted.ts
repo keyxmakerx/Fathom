@@ -11,6 +11,7 @@ import {
   discardEntries,
   fetchEntryPhoto,
   fetchUnsorted,
+  setEntryNote,
   sortEntries,
   type EntryView,
 } from '../../api/unsorted';
@@ -22,6 +23,7 @@ export interface UnsortedStore {
   loaded: boolean;
   refresh(): Promise<void>;
   add(entry: { read: string; note?: string; place?: string }): Promise<Refused | EntryView>;
+  setNote(entry: Pick<EntryView, 'id'>, note: string): Promise<Refused | EntryView>;
   /** Makes the photo smaller (and drops what the camera wrote beside the pixels), then sends it. */
   addPhoto(entry: Pick<EntryView, 'id'>, file: Blob): Promise<Refused | EntryView>;
   photo(entry: Pick<EntryView, 'id'>, slot: 1 | 2): Promise<Refused | Uint8Array>;
@@ -74,6 +76,16 @@ export function useUnsorted(organisationId: string, designId: string | undefined
           return made;
         } catch (e) {
           return words(e, 'That was refused.');
+        }
+      },
+      async setNote(entry, note) {
+        if (!designId) return { refused: 'No design is open.' };
+        try {
+          const made = await setEntryNote(organisationId, designId, entry.id, note);
+          put([made]);
+          return made;
+        } catch (e) {
+          return words(e, 'That note was refused.');
         }
       },
       async addPhoto(entry, file) {
