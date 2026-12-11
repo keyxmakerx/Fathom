@@ -28,7 +28,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl } from './drive-lib/db.mjs';
 import { makeAccount } from './drive-lib/bitwarden-account.mjs';
-import { check, fails } from './drive-lib/kit.mjs';
+import { check, fails, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -43,8 +44,8 @@ const WORK = process.env.FATHOM_DRIVE_DIR ?? join(process.env.TMPDIR ?? '/tmp', 
 mkdirSync(SHOTS, { recursive: true });
 mkdirSync(WORK, { recursive: true });
 
-const PORT = 18194;
-const VW_PORT = 18443;
+const PORT = await freePort();
+const VW_PORT = await freePort();
 const VW_URL = `https://localhost:${VW_PORT}`;
 const URL_ = `http://127.0.0.1:${PORT}`;
 const DB_NAME = 'fathom_test';
@@ -81,18 +82,6 @@ const OUTSIDE = {
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', ...opts });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitForHttp(url, timeoutMs = 60000) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      return await fetch(url);
-    } catch (e) {
-      if (Date.now() > end) throw e;
-      await sleep(300);
-    }
-  }
-}
 
 async function until(fn, timeoutMs = 10000) {
   const end = Date.now() + timeoutMs;

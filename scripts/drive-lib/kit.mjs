@@ -2,6 +2,7 @@
 // answer, and the TOTP code a drive types at sign-in. One copy here; a drive imports what it uses.
 import { webcrypto } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
+import { listenerIsOurs, mustBeOurs } from './run.mjs';
 
 /** The names of the checks that failed, in order. A drive exits non-zero when this is not empty. */
 export const fails = [];
@@ -180,12 +181,35 @@ export async function waitForServer(url, timeoutMs) {
   for (;;) {
     try {
       const res = await fetch(url);
-      if (res.ok) return true;
+      if (res.ok) {
+        // Only this drive's own server counts (`run.mjs`): a stranger on the port is a failed start.
+        if (listenerIsOurs(url)) return true;
+        console.error(`${url} answered, but not from a server this drive started`);
+        return false;
+      }
     } catch {
       // not up yet
     }
     if (Date.now() - start > timeoutMs) return false;
     await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+/** The first answer from `url`, whatever its status, once it comes from this drive's own server (`run.mjs`). Throws
+ * when nothing answers within `timeoutMs`, or when a process this drive did not start holds the port. */
+export async function waitForHttp(url, timeoutMs = 60_000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    let res = null;
+    try {
+      res = await fetch(url);
+    } catch (e) {
+      if (Date.now() > end) throw new Error(`${url} never answered: ${e}`);
+      await new Promise((r) => setTimeout(r, 200));
+      continue;
+    }
+    mustBeOurs(url);
+    return res;
   }
 }
 
