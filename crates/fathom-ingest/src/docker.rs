@@ -2451,6 +2451,34 @@ volumes:
     }
 
     #[test]
+    fn short_real_passwords_tokens_keys_and_compose_secrets_never_arrive() {
+        // Rule 2: values at the lengths real images take. Postgres takes an 8-character
+        // POSTGRES_PASSWORD; Redis, MariaDB and Gitea tokens and keys are as short as people make
+        // them. Every one sits where a compose file really puts it.
+        let r = read(
+            "name: lab\nservices:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: hunter22\n      GITEA__security__SECRET_KEY: k3yk3y\n    env_file: [.env, db.env]\n    secrets: [db_pw]\n    healthcheck:\n      test: [\"CMD\", \"pg_isready\", \"--password=pw9x\"]\n  app:\n    build:\n      context: .\n      args:\n        API_TOKEN: tok7q\n    environment:\n      - REDIS_PASSWORD=r3d1s\n      - CF_API_KEY=cfk9\n    entrypoint: [\"/run\", \"--key=ent9k\"]\n    ports: [\"8080:80\"]\nsecrets:\n  db_pw:\n    environment: DB_PW_SRC\n  other:\n    file: ./pw.txt\nconfigs:\n  app_cfg:\n    content: \"password=cfgpw1\"\n",
+        );
+        assert_eq!(r.containers.len(), 2);
+        let all = format!("{r:?}");
+        for secret in [
+            "hunter22", "k3yk3y", "pw9x", "tok7q", "r3d1s", "cfk9", "ent9k", "cfgpw1",
+            "POSTGRES_PASSWORD", "SECRET_KEY", "API_TOKEN", "REDIS_PASSWORD", "CF_API_KEY",
+            "DB_PW_SRC", "pw.txt", "db.env", ".env",
+        ] {
+            assert!(!all.contains(secret), "{secret} reached the output: {all}");
+        }
+    }
+
+    #[test]
+    fn docker_inspect_output_is_not_read_and_leaks_nothing() {
+        // `docker inspect` carries Config.Env with every value. It is not one of the two shapes,
+        // so the reader refuses it whole and the paste goes to the ordinary path and its gate.
+        let inspect = br#"[{"Id":"4f2a","Name":"/db","Config":{"Env":["POSTGRES_PASSWORD=hunter22","PATH=/usr/bin"],"Labels":{"com.docker.compose.project":"lab"}},"NetworkSettings":{"Networks":{"lab_default":{"IPAddress":"172.18.0.2"}}}}]"#;
+        assert!(!looks_like_docker(inspect));
+        assert!(matches!(read_docker(inspect), Err(DockerRefusal::NotDocker)));
+    }
+
+    #[test]
     fn not_docker_is_refused() {
         assert!(read_docker(b"set system host-name fw1\n").is_err());
         assert!(!looks_like_docker(b"set system host-name fw1\n"));
