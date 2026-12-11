@@ -142,8 +142,8 @@ cooldown; `rustls-webpki` and `webpki-roots` are admitted young for an advisory
 | `deadpool-runtime` | `0.3.1` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:36:45 GMT | https://github.com/deadpool-rs/deadpool |
 | `der` | `0.8.2` | Apache-2.0 OR MIT | transitive | no | no | Sat, 05 Sep 2026 14:12:58 GMT | https://github.com/RustCrypto/formats |
 | `digest` | `0.11.3` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:57:12 GMT | https://github.com/RustCrypto/traits |
-| `ecdsa` | `0.17.0` | Apache-2.0 OR MIT | DIRECT | no | no | Thu, 02 Jul 2026 14:36:11 GMT | https://github.com/RustCrypto/signatures |
-| `elliptic-curve` | `0.14.1` | Apache-2.0 OR MIT | transitive | no | no | Mon, 29 Jun 2026 02:53:53 GMT | https://github.com/RustCrypto/traits |
+| `ecdsa` | `0.17.1` | Apache-2.0 OR MIT | DIRECT | no | no | Wed, 09 Dec 2026 20:37:03 GMT | https://github.com/RustCrypto/signatures |
+| `elliptic-curve` | `0.14.3` | Apache-2.0 OR MIT | transitive | no | no | Sun, 25 Oct 2026 15:50:54 GMT | https://github.com/RustCrypto/traits |
 | `errno` | `0.3.14` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:08:03 GMT | https://github.com/lambda-fairy/rust-errno |
 | `fallible-iterator` | `0.2.0` | MIT/Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 14:36:53 GMT | https://github.com/sfackler/rust-fallible-iterator |
 | `ff` | `0.14.0` | MIT/Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:39:58 GMT | https://github.com/zkcrypto/ff |
@@ -191,7 +191,7 @@ cooldown; `rustls-webpki` and `webpki-roots` are admitted young for an advisory
 | `phc` | `0.6.1` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 17:35:35 GMT | https://github.com/RustCrypto/formats |
 | `phf` | `0.13.1` | MIT | transitive | no | no | Sun, 28 Jun 2026 17:04:03 GMT | https://github.com/rust-phf/rust-phf |
 | `phf_shared` | `0.13.1` | MIT | transitive | no | no | Sun, 28 Jun 2026 17:04:01 GMT | https://github.com/rust-phf/rust-phf |
-| `pin-project-lite` | `0.2.17` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 14:40:19 GMT | https://github.com/taiki-e/pin-project-lite |
+| `pin-project-lite` | `0.2.19` | Apache-2.0 OR MIT | transitive | no | no | Wed, 02 Dec 2026 16:29:15 GMT | https://github.com/taiki-e/pin-project-lite |
 | `poly1305` | `0.9.1` | Apache-2.0 OR MIT | transitive | no | no | Wed, 08 Jul 2026 16:33:34 GMT | https://github.com/RustCrypto/universal-hashes |
 | `postgres-protocol` | `0.6.12` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:10:21 GMT | https://github.com/rust-postgres/rust-postgres |
 | `postgres-types` | `0.2.14` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 16:41:16 GMT | https://github.com/rust-postgres/rust-postgres |
@@ -211,9 +211,9 @@ cooldown; `rustls-webpki` and `webpki-roots` are admitted young for an advisory
 | `rustversion` | `1.0.23` | MIT OR Apache-2.0 | transitive | no | yes | Tue, 07 Jul 2026 02:10:27 GMT | https://github.com/dtolnay/rustversion |
 | `scopeguard` | `1.2.0` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 15:31:51 GMT | https://github.com/bluss/scopeguard |
 | `sec1` | `0.8.1` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 17:13:56 GMT | https://github.com/RustCrypto/formats |
-| `serde` | `1.0.229` | MIT OR Apache-2.0 | transitive | yes | no | Sat, 18 Jul 2026 23:05:14 GMT | https://github.com/serde-rs/serde |
-| `serde_core` | `1.0.229` | MIT OR Apache-2.0 | transitive | yes | no | Sat, 18 Jul 2026 23:05:12 GMT | https://github.com/serde-rs/serde |
-| `serde_derive` | `1.0.229` | MIT OR Apache-2.0 | transitive | no | yes | Sat, 18 Jul 2026 23:05:08 GMT | https://github.com/serde-rs/serde |
+| `serde` | `1.0.228` | MIT OR Apache-2.0 | transitive | yes | no | Sun, 28 Jun 2026 16:28:51 GMT | https://github.com/serde-rs/serde |
+| `serde_core` | `1.0.228` | MIT OR Apache-2.0 | transitive | yes | no | Sun, 28 Jun 2026 16:26:25 GMT | https://github.com/serde-rs/serde |
+| `serde_derive` | `1.0.228` | MIT OR Apache-2.0 | transitive | no | yes | Sun, 28 Jun 2026 16:27:15 GMT | https://github.com/serde-rs/serde |
 | `sha1` | `0.11.0` | MIT OR Apache-2.0 | DIRECT | no | no | Sun, 28 Jun 2026 17:51:00 GMT | https://github.com/RustCrypto/hashes |
 | `sha2` | `0.11.0` | MIT OR Apache-2.0 | DIRECT | no | no | Sun, 28 Jun 2026 17:17:31 GMT | https://github.com/RustCrypto/hashes |
 | `sharded-slab` | `0.1.7` | MIT | transitive | no | no | Sun, 28 Jun 2026 15:19:03 GMT | https://github.com/hawkw/sharded-slab |

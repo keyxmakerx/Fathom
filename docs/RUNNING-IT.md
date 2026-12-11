@@ -386,6 +386,19 @@ it. Two ways in, read from Arcane's source on 2026-09-19 (it drives Compose thro
   environment. Leave `FATHOM_TAG` unset for the newest published build, or pin `sha-<commit>`. The
   `build:` section is ignored unless a build is asked for; the image is pulled.
 
+**Checking an image before you run it.** Every image published from `main` carries a signed record
+of the repository, workflow and commit that built it. One command checks it:
+
+```
+gh attestation verify oci://ghcr.io/keyxmakerx/fathom-server@sha256:<digest> \
+  --repo keyxmakerx/Fathom \
+  --signer-workflow keyxmakerx/Fathom/.github/workflows/publish.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+The other images, and where to find a digest, are in `docs/IS-IT-SAFE.md`, "Checking that a release
+is really ours".
+
 Either way the setup password opens the first screen the same way as above — typed into the page,
 nothing copied out of the container.
 
@@ -483,8 +496,9 @@ from them.
 
 - **Private notes are not built.** Device logins have the vault (ADR-0071, `docs/OPERATING.md`);
   a note is seen by everyone who can read the design.
-- **Nothing is emailed.** An invitation is a token you hand over yourself, and the two-operator
-  interlock on settings refuses correctly but notifies nobody.
-- **Nothing talks to a live device.** Everything comes from pasted text, through the redaction gate.
+- **Little is emailed.** With mail set up, Fathom sends a password reset and an invitation link a
+  Steward ticks to mail (ADR-0085 part one); the two-operator interlock on settings refuses correctly
+  but notifies nobody, and there are no work or order notices by mail.
+- **Devices are read only when a person starts it.** Fathom reads a device over SNMPv3 or SSH, read-only (ADR-0082), with logins from the vault. Everything else comes from pasted text, through the redaction gate.
 - **The audit trail is unwitnessed** unless you set `FATHOM_AUDIT_SYSLOG`. Without it, entries are
   sealed and stored and nothing outside the machine holds a copy; the server says so at startup.

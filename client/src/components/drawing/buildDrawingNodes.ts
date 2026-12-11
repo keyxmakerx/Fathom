@@ -36,6 +36,11 @@ const TRAY_GAP_PX = 12;
 /** Where a wall, desk, ceiling or floor stands in the stack: under every rack (0), and so under what a rack holds. */
 const SURFACE_Z = -1;
 
+/** Whether a row's label is drawn at the closet stop: when the row has a name, or there are rows to tell apart. */
+export function rowLabelShown(label: string | null, rowCount: number): boolean {
+  return label != null || rowCount > 1;
+}
+
 export interface DrawingNodeCaches {
   nodeCache: IdCache<Node>;
   faceplateItemsCache: IdCache<readonly FaceplateItem[]>;
@@ -72,6 +77,9 @@ export interface BuildDrawingNodesInput {
   cameraStop: CameraStop;
   elevationFor: (rackId: string) => Facing;
   canDraw: boolean;
+  /** The Pan tool is on: a drag that starts on a rack moves the view, so the rack is not one to pick up
+   * (sign-off r167). Its devices still are. */
+  racksStay?: boolean;
   portSheath: ReadonlyMap<string, Sheath>;
   dragOverride: { id: string; position: { x: number; y: number } } | null;
   selectedChassisId: string | null;
@@ -126,6 +134,7 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
     cameraStop,
     elevationFor,
     canDraw,
+    racksStay = false,
     portSheath,
     dragOverride,
     selectedChassisId,
@@ -148,7 +157,8 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
 
   rowLayouts.forEach((layout, rowIndex) => {
     const y = rowBandY(rowLayouts, rowIndex, rackNodeHeight, ROW_GAP_PX);
-    if (cameraStop === 'closet' && layout.racks.length > 0) {
+    // A lone row with no name would only say "row" (its flip is hidden outside the rack stop), so it gets no label.
+    if (cameraStop === 'closet' && layout.racks.length > 0 && rowLabelShown(layout.label, rowLayouts.length)) {
       const key = rowKey(rowViews[rowIndex]!, rowIndex);
       const bandHeight = Math.max(0, ...layout.racks.map((r) => rackNodeHeight(r)));
       nodes.push(
@@ -186,11 +196,11 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
         rackSnapshotEqual,
       );
       nodes.push(
-        caches.nodeCache.get(rackNodeId(rack.id), [rackSnapshot, items, elevation, pos.x, pos.y, canDraw], () => ({
+        caches.nodeCache.get(rackNodeId(rack.id), [rackSnapshot, items, elevation, pos.x, pos.y, canDraw, racksStay], () => ({
           id: rackNodeId(rack.id),
           type: 'rack',
           position: pos,
-          draggable: canDraw,
+          draggable: canDraw && !racksStay,
           selectable: true,
           ariaLabel: rackSays(rack),
           domAttributes: SAID_AS.rack,

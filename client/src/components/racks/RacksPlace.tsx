@@ -101,10 +101,13 @@ import { missingLinksOf } from '../drawing/missingLinks';
 import { findDevice, findShelf } from '../drawing/lookup';
 import { mediaCandidates } from '../checks/checksModel';
 import { CheckMarksContext, ChecksContext } from '../checks/checksStore';
+import { PlannedMarksContext } from '../checks/PlannedMark';
 import { useChecksController } from '../checks/useChecksController';
 import { routingMarks, tableLit, tableNames } from '../drawing/routingLens';
 import { linksMarks } from '../drawing/linksLens';
 import { RoutingContext, type RoutingApi } from '../drawing/RoutingTab';
+import { PowerLensContext } from '../drawing/powerFade';
+import { powerLensKeys } from '../../document/powerChain';
 import { TracePanel } from '../trace/TracePanel';
 import { useTraceElsewhere } from '../trace/traceElsewhere';
 import { InSideSlot, type SideTab } from '../shell/sideSlot';
@@ -171,7 +174,9 @@ import { EMPTY_HINT, autoOpenEquipment } from './emptyHints';
 import { cameraStopAt } from '../drawing/geometry';
 import { cameraForStop } from './zoomAim';
 import { siteLinkTouching } from '../../document/siteLinks';
+import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
+import { fetchOrderHolds } from '../../api/orders';
 
 // `canDrawFor`/`refusalFor` now live in `components/design/useDesignSession.ts`,
 // re-exported here unchanged, so the two
@@ -557,13 +562,24 @@ export function RacksPlace(props: RacksPlaceProps) {
   const designEngine = engine ?? ownEngine;
   const { mirrorRef, engineRef, mirrorLoadedDocRef, discardTrapped, ensureMirror, loadInto, loadCostMs } = designEngine;
   const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
-  const siteLinkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
-  const checks = useChecksController({ doc, boot: ensureMirror, mirrorNow, loadCostMs, extra: siteLinkFindings });
+  const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
+  const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
+  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
+  const planAside = useMemo(
+    () =>
+      planChecks.ignored > 0
+        ? { text: `${planChecks.ignored} IP plan ${planChecks.ignored === 1 ? 'finding' : 'findings'} ignored in this browser`, action: { label: 'Show again', run: async () => planChecks.unignore() } }
+        : null,
+    [planChecks],
+  );
+  const checks = useChecksController({ doc, boot: ensureMirror, mirrorNow, loadCostMs, extra: extraFindings, aside: planAside });
   // Maintenance plans (ADR-0061 round 7): the same engine and mirror; every command goes through applyDocChange.
   const redact = useCallback(() => {
     const engine = engineRef.current;
     return engine == null ? null : (t: string) => engine.redactText(t).text;
   }, [engineRef]);
+  const holdsOrg = session.organisationId;
+  const loadOrderHolds = useMemo(() => (holdsOrg ? () => fetchOrderHolds(holdsOrg) : undefined), [holdsOrg]);
   const plans = usePlansController({
     doc,
     boot: ensureMirror,
@@ -578,6 +594,9 @@ export function RacksPlace(props: RacksPlaceProps) {
     findings: checks.result?.findings ?? null,
     onTroubleshoot: (from) => troubleRef.current?.start(from.deviceId, { stepId: from.stepId, said: from.said }),
     onOpenIssue: (id) => troubleRef.current?.openIssue(id),
+    // ADR-0084 decision 18: what open orders hold shows beside the plan's other work.
+    loadHolds: loadOrderHolds,
+    designId: session.designId,
   });
   // "It's down" (ADR-0061 troubleshooting): the draft stays in memory; Plan a fix opens the plan in the plans surface.
   const trouble = useTroubleController({
@@ -1009,6 +1028,12 @@ export function RacksPlace(props: RacksPlaceProps) {
   // Path trace (ADR-0061 item 9): the same module; opened from a device's right-click.
   const trace = useTraceController({ doc, view: realView, boot: ensureMirror, mirrorNow, table: tableChoice?.current ?? null });
   // The device panel's Routing tab, while the Routing lens is lit (sign-off r101).
+  // MOD-7: the Power lens keeps a selected device's power chain lit (`powerFade.tsx`).
+  const powerKeys = useMemo(() => {
+    if (shellProps.lens !== 'power' || doc == null || selectedChassisId == null) return null;
+    const deviceId = edgesIn(doc, selectedChassisId, 'HasChassis')[0]?.from;
+    return deviceId == null ? null : powerLensKeys(doc, deviceId);
+  }, [shellProps.lens, doc, selectedChassisId]);
   const routingApi = useMemo((): RoutingApi | null => (doc == null ? null : { lit: shellProps.lens === 'routing', doc, applyDocChange: canDraw ? applyDocChange : undefined }), [doc, shellProps.lens, canDraw, applyDocChange]);
   // A traced path that crosses a link between sites offers to continue there (ADR-0079 decision 5).
   const traceContinuation = useMemo(() => {
@@ -2255,6 +2280,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         : shelfPath;
 
   return (
+    <PowerLensContext.Provider value={powerKeys}>
     <SelectThing.Provider value={selectThing}>
     <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
@@ -2271,6 +2297,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         </InSideSlot>
       ) : null}
       <CheckMarksContext.Provider value={layerOn(layers, 'checks')}>
+      <PlannedMarksContext.Provider value={planChecks.planned}>
       <PlansContext.Provider value={plans.store}>
       <SuggestContext.Provider value={suggestStore}>
       <TroubleContext.Provider value={trouble.store}>
@@ -2503,10 +2530,12 @@ export function RacksPlace(props: RacksPlaceProps) {
       </TroubleContext.Provider>
       </SuggestContext.Provider>
       </PlansContext.Provider>
+      </PlannedMarksContext.Provider>
       </CheckMarksContext.Provider>
       </NoteAuthorsContext.Provider>
       </ChecksContext.Provider>
     </Shell>
     </SelectThing.Provider>
+    </PowerLensContext.Provider>
   );
 }

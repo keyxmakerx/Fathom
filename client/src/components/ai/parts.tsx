@@ -15,6 +15,18 @@ export const TIER_WORDS: Record<Tier, string> = {
   notes: "Notes, and a spare's custom fields such as its price and supplier",
 };
 
+/** What each tick opens to the AI app, in the words `whoami` gives it (MOD-1, sign-off r-model-gaps): the server's
+ * `ai_reading::tier_opens` says the same, so a person and their AI read one list. */
+export const TIER_OPENS: Record<Tier, string> = {
+  layout: 'Places, racks, devices with their cards, power supplies and optics, ports, cables, containers, plans, issues and spares.',
+  addresses: 'VLANs and VLAN membership, interface addresses, management addresses, VPNs such as NetBird or Tailscale, and the IP plan.',
+  notes: "Shared notes and labels, notes on ports, cables and VPNs, what a plan's steps say, and a spare's price and supplier.",
+};
+
+/** What no tick opens, and why (MOD-2): an AI that cannot see these is told they are kept from it on purpose. */
+export const KEPT_FROM_AI_WORDS =
+  'Never at any level: firewall policy, NAT and IPsec, captured device output, attached files, system settings, passwords and serial numbers.';
+
 export const DAY_WORDS: Record<number, string> = { 30: '30 days', 90: '90 days', 365: '1 year' };
 
 /** The server's own sentence for an AI refusal, which is written to be read. */
@@ -59,10 +71,12 @@ export function Ticks({
             <span>
               {TIER_WORDS[tier]}
               {!allowed && <span className="ai-tick__why"> · not allowed in this organisation</span>}
+              <span className="ai-tick__opens">{TIER_OPENS[tier]}</span>
             </span>
           </label>
         );
       })}
+      <p className="ai-ticks__kept">{KEPT_FROM_AI_WORDS}</p>
     </div>
   );
 }

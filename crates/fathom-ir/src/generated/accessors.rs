@@ -53,7 +53,7 @@ mod body {
         pub fn os_version<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::OsVersion, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(8))
         }
-        /// `Device.role` — `enum { firewall, router, switch, load_balancer, server, access_point, other }`, card `0..1`, emit `—`.
+        /// `Device.role` — `enum { firewall, router, switch, load_balancer, server, access_point, ups, pdu, other }`, card `0..1`, emit `—`.
         /// What the box is FOR, in one word. ADR-0037 added `server` and `access_point`
         /// on 2026-08-16 and gives the whole argument; the short form is that the owner's
         /// brief is "design my network AND SERVERS for my home lab" and the five original
@@ -79,14 +79,20 @@ mod body {
         /// undecided about an AP).
         ///
         /// Deliberately NOT variants, so the next person does not re-litigate them:
-        /// `storage`/`nas` and `hypervisor` (fold into `server`, above); `pdu` and `ups`
-        /// (rack furniture with a management address that carries no traffic — they stay
-        /// `other` until someone wants power in the elevation, and that is a rack
-        /// question, not a role question); `camera`, `printer`, `phone`, `workstation`
+        /// `storage`/`nas` and `hypervisor` (fold into `server`, above); `camera`, `printer`, `phone`, `workstation`
         /// (leaves, not infrastructure, and one of them opens the door to all of them);
         /// `wireless_controller` and `nms` (software on a `server`); `modem`/`ont` (a
         /// media converter is a `PassiveNode` with ports and no config — 19 §3.6 — and a
         /// carrier CPE that routes is a `router`).
+        ///
+        /// `ups` and `pdu` were on this list until 0.42 (MOD-7, sign-off r-model-gaps,
+        /// 2026-12-09). The note said they would stay `other` "until someone wants power in
+        /// the elevation"; the owner now does. They carry no traffic, but a power chain needs
+        /// to know which box is the source (a UPS) and which only spreads it (a PDU), so
+        /// "Powered by UPS-1 -> PDU-A outlet 3" and "what is on this UPS" can be answered
+        /// from the power cables. Declared before `other`, as `server` and `access_point`
+        /// were: a schema enum is stored as its token, not its place (62 §7), so `other`
+        /// keeps reading last.
         ///
         /// `other` stays load-bearing and is not a failure state: it is the honest
         /// answer for a box the taxonomy has not decided, and keeping it honest is
@@ -1125,6 +1131,18 @@ mod body {
         /// Batfish DNS_Servers.
         pub fn name_servers<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&Vec<crate::scalar::IpAddr>, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(200))
+        }
+        /// `SystemSettings.telnet_enabled` — `bool`, card `0..1`, emit `—`.
+        /// 0.41 (sign-off r137). The device's own config turns on a telnet server for managing
+        /// it. Absent means the config says nothing Fathom reads, not that telnet is off.
+        pub fn telnet_enabled<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(646))
+        }
+        /// `SystemSettings.http_enabled` — `bool`, card `0..1`, emit `—`.
+        /// 0.41 (sign-off r137). The device's own config turns on unencrypted HTTP for managing
+        /// it (Junos `system services web-management http`). Absent means not read, not off.
+        pub fn http_enabled<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(647))
         }
     }
     /// Typed reads for `NtpServer` fields.
@@ -2943,6 +2961,14 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(636))
         }
     }
+    /// Typed reads for `DhcpServer` fields.
+    pub mod dhcp_server {
+        /// `DhcpServer.group_name` — `Identifier`, card `0..1`, emit `O`.
+        /// The Junos dhcp-local-server group. Absent on EOS, which turns the server on per interface.
+        pub fn group_name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(648))
+        }
+    }
     /// The declared slot type for a wire key: its `TypeId` and the exact type
     /// path the read accessors use, for every entry in the field-key registry,
     /// node and edge fields alike. `None` for a key this schema version does
@@ -3529,6 +3555,9 @@ mod body {
             643 => Some((core::any::TypeId::of::<crate::scalar::L4Port>(), "crate::scalar::L4Port")),
             644 => Some((core::any::TypeId::of::<u16>(), "u16")),
             645 => Some((core::any::TypeId::of::<u16>(), "u16")),
+            646 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            647 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            648 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             _ => None,
         }
     }
@@ -4117,6 +4146,9 @@ mod body {
             643 => crate::canon::slot_to::<crate::scalar::L4Port>(643, "crate::scalar::L4Port", value),
             644 => crate::canon::slot_to::<u16>(644, "u16", value),
             645 => crate::canon::slot_to::<u16>(645, "u16", value),
+            646 => crate::canon::slot_to::<bool>(646, "bool", value),
+            647 => crate::canon::slot_to::<bool>(647, "bool", value),
+            648 => crate::canon::slot_to::<crate::scalar::Identifier>(648, "crate::scalar::Identifier", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4703,6 +4735,9 @@ mod body {
             643 => crate::canon::slot_from::<crate::scalar::L4Port>(j),
             644 => crate::canon::slot_from::<u16>(j),
             645 => crate::canon::slot_from::<u16>(j),
+            646 => crate::canon::slot_from::<bool>(j),
+            647 => crate::canon::slot_from::<bool>(j),
+            648 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

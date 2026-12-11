@@ -135,6 +135,20 @@
   font-size: var(--t-small);
 }
 
+/* MOD-1: under each tick, what it opens to the AI app; under the ticks, what none opens. */
+.ai-tick__opens {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.ai-ticks__kept {
+  margin: var(--s1) 0 0;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
 .ai-switch {
   display: flex;
   gap: var(--s2);
@@ -559,6 +573,11 @@
   display: flex;
   flex-direction: column;
   gap: var(--s3);
+}
+
+/* In the side panel, the body sits under the head's own inset; the phone sheet pads itself. */
+.dock-side > .ai-ideas {
+  padding: var(--s3) var(--s4);
 }
 
 .ai-idea {
