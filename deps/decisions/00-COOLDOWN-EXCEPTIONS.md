@@ -29,6 +29,8 @@ months.
 
 | crate | version | expires | why the young release is the safer one |
 |---|---|---|---|
+| `lettre` | `0.11.26` | 2026-12-17 | Ten RustSec advisories reach 0.11.23 (read from `rustsec/advisory-db`, 2026-12-11; list in `lettre.md`). Six, dated 2026-11-17, are fixed from 0.11.24; four, dated 2026-12-09, only in 0.11.26. RUSTSEC-2026-0560 lets a man-in-the-middle forge the replies to commands sent after `STARTTLS`, and Fathom's default STARTTLS mode sends with `Tls::Required`: a rejected mail can be made to look accepted. Holding back means sending password resets over a client with known reply-injection and command-injection faults. No new crates. Published Wed, 09 Dec 2026 14:09:49 GMT; clears the window on its own 2026-12-16. |
+| `ecdsa` | `0.17.1` | 2026-12-17 | 0.17.0 was yanked from crates.io, and `cargo deny` fails on a yanked crate. RUSTSEC-2026-0662 (dated 2026-12-09, read from `rustsec/advisory-db` 2026-12-11) is why: `ecdsa` 0.17.0 under `p521` can leak a P-521 key through deterministic prehash signing. The server signs with P-256 (`p256`), not P-521, so the advisory itself does not reach it, but the yanked version cannot stay, and 0.17.1 is the only release after it. It moved `elliptic-curve` 0.14.1 to 0.14.3 (published 2026-10-25, outside the window). Published Wed, 09 Dec 2026 20:37:03 GMT; clears the window on its own 2026-12-16. |
 
 <!-- cooldown:end -->
 
