@@ -173,10 +173,11 @@ author's and operator's page; §6's sentence is in `docs/OPERATING.md` in those 
   install and can be removed. Rule 3 stands: unsigned and unvouched packs still install.
 - **Fences the ADR did not name.** An older version than the server has had is refused unless
   the operator ticks Downgrade (TUF's rollback attack). A version signed by a different key than
-  the installed one, or unsigned, is refused unless the operator ticks Different signer. A
-  dictionary naming fewer secret shapes than any earlier version or the shipped one is refused
-  with no override, and turning an engine off falls back to the shipped dictionary: Rule 2 as a
-  check, not a promise.
+  the last one installed, removed or not, or unsigned, is refused unless the operator ticks
+  Different signer. A dictionary naming fewer secret shapes than any earlier version or the
+  shipped one is refused with no override, at install, at Enable and when the image updates its
+  own engines; serving checks it once more, and a platform whose engine is off or falls short gets
+  the shipped dictionary: Rule 2 as a check, not a promise.
 - **§7's last item no longer holds:** `engine.yaml` and signature verification exist, so
   `corpus/engines/` may be called engines.
 - **Still deferred:** pinning per design (Rule 4's second half), the redaction-unproven refusal

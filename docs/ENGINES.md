@@ -98,25 +98,32 @@ any of them, and a newer image never puts one back.
 **Install** takes a pack file. It is refused, with the reason in words, when:
 
 - the pack fails any check above, or a signature on it does not verify;
-- the same engine and version is already installed with other bytes (the same version must mean
-  the same thing everywhere);
+- the same engine and version is installed with other bytes, or was the highest version this
+  server has had under that id with other bytes, removed or not (the same version must mean the
+  same thing everywhere);
 - its version is older than the highest this server has had, unless **Downgrade** is ticked. This
   is the rollback fence: an attacker who can hand you an old, genuinely signed pack can otherwise
   put back a dictionary that missed a secret (TUF specification 1.0.37, dated 2026-10-08, "Goals to protect
   against specific attacks", Rollback attacks, read 2026-12-11 at github.com/theupdateframework/specification);
-- the installed version is signed and this one is signed by a different key, or not signed,
-  unless **Different signer** is ticked. Trust never drops without the operator saying so;
+- the last version installed under that id was signed, removed or not, and this one is signed by
+  a different key, or not signed, unless **Different signer** is ticked. Trust never drops without
+  the operator saying so, and Remove then install is held to the same tick;
 - a platform's dictionary names fewer secret shapes than any version this server has had under
   that id (removed ones included), or than the one the image ships. **No tick overrides this.**
   The gate may only grow.
 
-**Enable, Disable, Remove.** A disabled engine stays installed and is not handed to the gate. A
-removed one keeps its row (highest version, every secret shape it ever named, history) so both
-fences still hold if it comes back.
+**Enable, Disable, Remove.** A disabled engine stays installed and is not handed to the gate.
+Enable is held to the secrets rule again, against what the image ships now, so an engine installed
+before an image grew its dictionary cannot be turned back on short. A removed one keeps its row
+(highest version and its bytes' digest, its last signer, every secret shape it ever named,
+history) so every fence still holds if it comes back.
 
 **The redaction floor.** Turning an engine off or removing it never takes a secret out of the gate
 that Fathom shipped with: for any platform no enabled engine serves, the server hands the browser
-the image's own dictionary for it, if that dictionary names a secret. The page lists those
+the image's own dictionary for it, if that dictionary names a secret. Serving checks the rule once
+more: an enabled engine's dictionary that names fewer secrets than the image ships, or than its id
+has named, is not served, the shipped one guards that platform instead, and the page says so on
+the engine's row. The page lists those
 platforms under "Still guarded". **Export** gives the installed pack back byte for byte, signature intact.
 
 Every act, the image's included, is a sealed site chain entry naming the engine, its version and
@@ -128,8 +135,9 @@ row key, and a row whose seal does not verify is not served.
 
 The image carries one engine per vendor, built from `corpus/engines/<id>/engine.yaml` and
 `corpus/dict/` on every start. One this server has never had is installed as `image`. One the image
-installed is kept in step with a newer image, never backwards, and never to new contents under
-the same version number. One an operator installed, upgraded
+installed is kept in step with a newer image under the install rule with no ticks: never
+backwards, never to new contents under a version number already used, never to another signer,
+and never to fewer secrets. One it cannot take is kept, and the start log says why. One an operator installed, upgraded
 or removed is never touched. **Bump an engine's `version` whenever its dictionaries change.**
 
 Fathom's own signing key does not exist yet. Until the owner makes it on their own machine

@@ -1527,9 +1527,10 @@ into the distroless runtime stage from the build stage. `FATHOM_SCHEMA_ROOT` ove
   `fathom/engine/v1`, ES256 low-S), stored in `engines` (migration `0170`), every act a sealed site
   chain entry. Admin › Engines installs, enables, disables, removes and exports, and keeps the trusted
   author keys; anything signed by another key shows "unvouched" with its fingerprint. An older version
-  needs the Downgrade tick, a different signer the Different signer tick; fewer secret shapes than
-  any earlier version or the shipped one is refused outright, and turning an engine off falls back to
-  the shipped dictionary, so the gate never drops below what shipped. The
+  needs the Downgrade tick, a different signer than the last one (kept through Remove) the Different
+  signer tick; fewer secret shapes than any earlier version or the shipped one is refused outright, at
+  install, Enable and image updates alike, and a platform whose engine is off or falls short gets the
+  shipped dictionary, so the gate never drops below what shipped. The
   browser's gate gets its dictionaries from `GET /engines/dictionaries`, no longer from its bundle. The
   image's engines are built from `corpus/engines/` and `corpus/dict/` on start; they install unsigned
   until Fathom's own key exists. `fathom-server engine` builds, signs and inspects packs

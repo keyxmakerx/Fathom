@@ -32,7 +32,12 @@ CREATE TABLE IF NOT EXISTS engines (
     highest_version  integer     NOT NULL CHECK (highest_version >= 1),
     bundle           bytea       NULL CHECK (bundle IS NULL OR octet_length(bundle) BETWEEN 16 AND 1048576),
     bundle_sha256    bytea       NULL CHECK (bundle_sha256 IS NULL OR octet_length(bundle_sha256) = 32),
+    -- Who signed the last version installed, kept through Remove (NULL: it was unsigned), so
+    -- Remove then install is held to the Different signer tick.
     signer_fpr       bytea       NULL CHECK (signer_fpr IS NULL OR octet_length(signer_fpr) = 32),
+    -- The SHA-256 of the pack installed at highest_version, kept through Remove and downgrades:
+    -- that version number can only ever come back byte for byte.
+    highest_sha256   bytea       NOT NULL CHECK (octet_length(highest_sha256) = 32),
     -- Every shape any version under this id has named as secret, one `platform<TAB>shape` per
     -- line, sorted; kept through Remove so a later install can never name fewer.
     secret_floor     text        NOT NULL DEFAULT '' CHECK (char_length(secret_floor) <= 1048576),

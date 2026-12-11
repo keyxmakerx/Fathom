@@ -10,7 +10,10 @@
 //! 4. A disabled engine is not served; a removed one keeps its highest version.
 //! 5. Export hands back the bytes exactly as installed.
 //! 6. A row edited in PostgreSQL does not verify and is not served.
-//! 7. A committed `signature` file that no longer verifies fails here, so the image never ships
+//! 7. The rule holds through Remove, Enable, serving and the image's own upgrades: the last
+//!    signer and the highest version's bytes survive Remove, Enable and serving are held to what
+//!    ships, and an image upgrade that names fewer secrets is kept out.
+//! 8. A committed `signature` file that no longer verifies fails here, so the image never ships
 //!    an engine whose signature was left off.
 
 mod support;
@@ -55,7 +58,11 @@ fn schema() -> SchemaFacts {
 }
 
 async fn deployment() -> (Pool, String) {
-    let pool = support::isolated_deployment(TAG).await;
+    deployment_tagged(TAG).await
+}
+
+async fn deployment_tagged(tag: &str) -> (Pool, String) {
+    let pool = support::isolated_deployment(tag).await;
     let client = pool.get().await.expect("connection");
     let id = chains::register_deployment(&**client)
         .await
@@ -118,6 +125,51 @@ async fn floor_platforms(pool: &Pool, ring: &KeyRing, ctx: &EngineContext) -> Ve
         })
         .collect()
 }
+
+/// An image like this one, with Juniper at `version` and, when `drop_tacacs` is set, the SRX
+/// dictionary no longer naming the TACACS+ key as secret. Built in a copy of the corpus.
+fn image(name: &str, version: i32, drop_tacacs: bool) -> EngineContext {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+    let at = std::env::temp_dir().join(format!("fathom-engines-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&at);
+    copy(&root().join("corpus"), &at.join("corpus"));
+    let manifest = at.join("corpus/engines/juniper/engine.yaml");
+    let m = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        m.replace("version: 1", &format!("version: {version}")),
+    )
+    .unwrap();
+    if drop_tacacs {
+        let system = at.join("corpus/dict/junos-srx/system.yaml");
+        let s = std::fs::read_to_string(&system).unwrap();
+        // The entry goes altogether: the dictionary gates refuse a secret-looking path that is
+        // neither secret nor exempt, and this image must still build.
+        let cut = s.replace(
+            "  - id: junos-srx/system.tacplus-server.secret\n    path: [system, tacplus-server, \"$ip\", secret, \"$v\"]\n    secret: { label: tacacs-key }\n    versions: \"*\"\n    reviewed_by: <named human>\n",
+            "",
+        );
+        assert_ne!(cut, s, "the TACACS+ entry moved; update this test");
+        std::fs::write(&system, cut).unwrap();
+    }
+    let tree = fathom_schema::SchemaTree::load(&root().join("schema")).expect("schema");
+    let (ctx, _) = EngineContext::load(&at, &tree).expect("the altered image builds");
+    let _ = std::fs::remove_dir_all(&at);
+    ctx
+}
+
+const TACACS: &str = "system tacplus-server $ secret $";
 
 fn field<'a>(e: &'a Json, key: &str) -> &'a Json {
     let Json::Obj(m) = e else { panic!() };
@@ -434,4 +486,204 @@ fn every_committed_signature_still_verifies() {
             "re-run `fathom-server engine sign-tree` for {id}"
         );
     }
+}
+
+/// Each way round the rule an independent check found on 44480b1f, closed.
+#[tokio::test]
+async fn the_rule_holds_through_remove_enable_serving_and_the_image() {
+    let ring = ring();
+    let ctx = context();
+    let row_version = |page: &Json, id: &str| -> i32 {
+        let Json::Arr(list) = field(page, "engines") else {
+            panic!()
+        };
+        let row = list
+            .iter()
+            .find(|e| field(e, "engine") == &Json::Str(id.into()))
+            .unwrap();
+        let Json::Int(v) = field(row, "row_version") else {
+            panic!()
+        };
+        *v as i32
+    };
+
+    // (1) Remove does not reset whose engine it is, or which bytes its highest version had.
+    let (pool, dep) = deployment_tagged("engines_rules_remove").await;
+    engines::seed_on_start(&pool, &ring, &dep, &ctx)
+        .await
+        .unwrap();
+    let author = SoftwareKey::from_bytes(&[43u8; 32]).unwrap();
+    let signed_v2 = juniper(2, Some(&author));
+    custody!(pool, |tx| engines::install(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &signed_v2,
+        Ticks::NONE
+    )
+    .await
+    .expect("signed version 2"));
+    let page = custody!(pool, |tx| engines::overview(&tx, &ring, &ctx)
+        .await
+        .unwrap());
+    custody!(pool, |tx| engines::set_state(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        "juniper",
+        EngineState::Removed,
+        row_version(&page, "juniper")
+    )
+    .await
+    .expect("removed"));
+    let other = SoftwareKey::from_bytes(&[44u8; 32]).unwrap();
+    for (pack, what) in [
+        (juniper(2, None), "unsigned, same version"),
+        (juniper(3, None), "unsigned, later version"),
+        (juniper(3, Some(&other)), "another key"),
+    ] {
+        let refused = custody!(pool, |tx| engines::install(
+            &tx,
+            &ring,
+            &dep,
+            &ctx,
+            "op_test",
+            &pack,
+            Ticks::NONE
+        )
+        .await);
+        assert!(
+            matches!(&refused, Err(EngineError::Refused(r)) if r.to_string().contains("Different signer")),
+            "{what}: {refused:?}"
+        );
+    }
+    // With the tick, version 2 with other bytes is still refused: it was here before.
+    let ticked = Ticks {
+        new_signer: true,
+        ..Ticks::NONE
+    };
+    let refused = custody!(pool, |tx| engines::install(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &juniper(2, None),
+        ticked
+    )
+    .await);
+    assert!(
+        matches!(&refused, Err(EngineError::Refused(r)) if r.to_string().contains("other contents")),
+        "{refused:?}"
+    );
+    // The same bytes come back as a re-install, no tick needed.
+    let out = custody!(pool, |tx| engines::install(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &signed_v2,
+        Ticks::NONE
+    )
+    .await
+    .expect("the same bytes back"));
+    assert_eq!(out.kind, "reinstall");
+
+    // (2) An enabled engine that names fewer secrets than the image now ships does not guard
+    // its platform, and Enable is held to the rule.
+    let short = image("short", 2, true);
+    let (pool, dep) = deployment_tagged("engines_rules_floor").await;
+    let did = engines::seed_on_start(&pool, &ring, &dep, &short)
+        .await
+        .unwrap();
+    assert!(
+        did.iter().any(|l| l.contains("installed juniper")),
+        "{did:?}"
+    );
+    // The full image is what runs now (an upgrade that grew the shipped dictionary); the
+    // installed version 2 is newer, so the image does not replace it.
+    let did = engines::seed_on_start(&pool, &ring, &dep, &ctx)
+        .await
+        .unwrap();
+    assert!(did.iter().any(|l| l.starts_with("kept juniper")), "{did:?}");
+    let floor = floor_platforms(&pool, &ring, &ctx).await;
+    assert!(floor.contains(&"junos-srx".to_owned()), "{floor:?}");
+    assert!(!floor.contains(&"junos-ex".to_owned()), "{floor:?}");
+    let page = custody!(pool, |tx| engines::overview(&tx, &ring, &ctx)
+        .await
+        .unwrap());
+    assert!(
+        matches!(field(&page, "floor"), Json::Arr(l) if l.contains(&Json::Str("junos-srx".into()))),
+        "{page:?}"
+    );
+    let Json::Arr(list) = field(&page, "engines") else {
+        panic!()
+    };
+    let row = list
+        .iter()
+        .find(|e| field(e, "engine") == &Json::Str("juniper".into()))
+        .unwrap();
+    assert!(
+        matches!(field(row, "problem"), Json::Str(p) if p.contains("junos-srx")),
+        "{row:?}"
+    );
+    let rv = row_version(&page, "juniper");
+    custody!(pool, |tx| engines::set_state(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        "juniper",
+        EngineState::Disabled,
+        rv
+    )
+    .await
+    .expect("disabled"));
+    let refused = custody!(pool, |tx| engines::set_state(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        "juniper",
+        EngineState::Enabled,
+        rv + 1
+    )
+    .await);
+    assert!(
+        matches!(&refused, Err(EngineError::Refused(r)) if r.to_string().contains(TACACS)),
+        "{refused:?}"
+    );
+
+    // (3) The image's own upgrade is held to the rule: a version that names fewer secrets
+    // than this id has named is kept out.
+    let (pool, dep) = deployment_tagged("engines_rules_image").await;
+    engines::seed_on_start(&pool, &ring, &dep, &ctx)
+        .await
+        .unwrap();
+    let did = engines::seed_on_start(&pool, &ring, &dep, &short)
+        .await
+        .unwrap();
+    assert!(
+        did.iter()
+            .any(|l| l.starts_with("kept juniper") && l.contains(TACACS)),
+        "{did:?}"
+    );
+    let page = custody!(pool, |tx| engines::overview(&tx, &ring, &short)
+        .await
+        .unwrap());
+    let Json::Arr(list) = field(&page, "engines") else {
+        panic!()
+    };
+    let row = list
+        .iter()
+        .find(|e| field(e, "engine") == &Json::Str("juniper".into()))
+        .unwrap();
+    assert_eq!(field(row, "version"), &Json::Int(1));
 }

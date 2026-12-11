@@ -215,7 +215,8 @@ impl EngineContext {
     }
 
     /// The redaction floor: every dictionary the image ships that names a secret, for each
-    /// platform no enabled engine serves (`served`). Turning an engine off or removing it must
+    /// platform no enabled engine serves (`served`; a dictionary that names fewer secrets than it
+    /// must does not count as serving, see [`short_of`]). Turning an engine off or removing it must
     /// never take a secret out of the browser's gate that Fathom shipped with (ADR-0044 Rule 2),
     /// so those pastes fall back to the shipped dictionary. Returns `(image engine id, dictionary)`.
     pub fn floor(
@@ -295,6 +296,9 @@ struct EngineRow {
     highest_version: i32,
     bundle: Option<Vec<u8>>,
     sha256: Option<[u8; 32]>,
+    /// The digest of the pack installed at `highest_version`, kept through Remove and downgrades.
+    highest_sha256: [u8; 32],
+    /// Who signed the last version installed, kept through Remove (`None`: unsigned).
     signer: Option<[u8; 32]>,
     /// Per platform, every shape any version under this id has named as secret.
     secret_floor: SecretShapes,
@@ -309,7 +313,7 @@ type SecretShapes = BTreeMap<String, BTreeSet<String>>;
 
 const ENGINE_COLUMNS: &str = "engine_id, state, version, highest_version, bundle, bundle_sha256, \
      signer_fpr, installed_by, changed_by, extract(epoch FROM changed_at)::bigint, changed_seq, \
-     row_version, secret_floor, row_seal";
+     row_version, secret_floor, highest_sha256, row_seal";
 
 /// `secret_floor` as stored: one `platform<TAB>shape` per line, sorted.
 fn floor_text(floor: &SecretShapes) -> String {
@@ -372,13 +376,15 @@ impl EngineRow {
                 sha256: fixed(row.get(5), "engines.bundle_sha256")?,
                 signer: fixed(row.get(6), "engines.signer_fpr")?,
                 secret_floor: floor_parse(row.get::<_, &str>(12))?,
+                highest_sha256: fixed(row.get(13), "engines.highest_sha256")?
+                    .ok_or(EngineError::Unverifiable("engines.highest_sha256"))?,
                 installed_by: row.get(7),
                 changed_by: row.get(8),
                 changed_unix: row.get(9),
                 changed_seq: row.get(10),
                 row_version: row.get(11),
             },
-            row.get(13),
+            row.get(14),
         ))
     }
 
@@ -398,6 +404,10 @@ impl EngineRow {
         );
         m.insert("sha256".into(), opt_hex(self.sha256.as_ref()));
         m.insert("signer".into(), opt_hex(self.signer.as_ref()));
+        m.insert(
+            "highest_sha256".into(),
+            Json::Str(crypto::hex(&self.highest_sha256)),
+        );
         m.insert(
             "secret_floor".into(),
             Json::Str(floor_text(&self.secret_floor)),
@@ -441,12 +451,13 @@ impl EngineRow {
         let sha = self.sha256.map(|d| d.to_vec());
         let signer = self.signer.map(|d| d.to_vec());
         let floor = floor_text(&self.secret_floor);
+        let highest = self.highest_sha256.to_vec();
         let changed = if insert {
             tx.execute(
                 "INSERT INTO engines (engine_id, state, version, highest_version, bundle, \
                      bundle_sha256, signer_fpr, installed_by, changed_by, changed_seq, \
-                     row_version, row_seal, secret_floor) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+                     row_version, row_seal, secret_floor, highest_sha256) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
                  ON CONFLICT (engine_id) DO NOTHING",
                 &[
                     &self.id,
@@ -462,6 +473,7 @@ impl EngineRow {
                     &self.row_version,
                     &seal,
                     &floor,
+                    &highest,
                 ],
             )
             .await?
@@ -470,7 +482,7 @@ impl EngineRow {
                 "UPDATE engines SET state = $2, version = $3, highest_version = $4, bundle = $5, \
                      bundle_sha256 = $6, signer_fpr = $7, installed_by = $8, changed_by = $9, \
                      changed_at = now(), changed_seq = $10, row_version = $11, row_seal = $12, \
-                     secret_floor = $13 \
+                     secret_floor = $13, highest_sha256 = $14 \
                  WHERE engine_id = $1 AND row_version = $11 - 1",
                 &[
                     &self.id,
@@ -486,6 +498,7 @@ impl EngineRow {
                     &self.row_version,
                     &seal,
                     &floor,
+                    &highest,
                 ],
             )
             .await?
@@ -688,6 +701,24 @@ pub struct InstallOutcome {
     pub note: Option<String>,
 }
 
+/// A row as the install rule reads it. Its floor is what any version under this id has named as
+/// secret, plus the installed version's own shapes from its (re-checked) pack, in case the row
+/// predates its floor.
+fn installed_of(ctx: &EngineContext, r: &EngineRow) -> Result<engine_pack::Installed, EngineError> {
+    let current_shapes = match r.bundle.as_deref() {
+        Some(b) => shapes_of(&*ctx.checked(b)?),
+        None => SecretShapes::new(),
+    };
+    Ok(engine_pack::Installed {
+        version: r.version,
+        highest_version: r.highest_version,
+        sha256: r.sha256,
+        highest_sha256: r.highest_sha256,
+        signer: r.signer,
+        secret_shapes: floor_union(r.secret_floor.clone(), &current_shapes),
+    })
+}
+
 /// Install a pack, or refuse it. `by` is the operator's id, or [`BY_IMAGE`].
 pub async fn install(
     tx: &Transaction<'_>,
@@ -701,19 +732,7 @@ pub async fn install(
     let checked = ctx.checked(bundle)?;
     let id = checked.manifest.id.clone();
     let current = read_row_for_update(tx, ring, &id).await?;
-    // What any version under this id has named as secret, and the installed version's own
-    // shapes from its (re-checked) pack, in case the row predates its floor.
-    let current_shapes = match current.as_ref().and_then(|r| r.bundle.as_deref()) {
-        Some(b) => shapes_of(&*ctx.checked(b)?),
-        None => SecretShapes::new(),
-    };
-    let installed = current.as_ref().map(|r| engine_pack::Installed {
-        version: r.version,
-        highest_version: r.highest_version,
-        sha256: r.sha256,
-        signer: r.signer,
-        secret_shapes: floor_union(r.secret_floor.clone(), &current_shapes),
-    });
+    let installed = current.as_ref().map(|r| installed_of(ctx, r)).transpose()?;
     let kind = engine_pack::install_kind(&checked, installed.as_ref(), &ctx.shipped, ticks)?;
 
     // An upgrade keeps the engine's state; anything new comes in enabled unless another enabled
@@ -801,6 +820,10 @@ async fn record_install(
         highest_version: current.map_or(version, |r| r.highest_version.max(version)),
         bundle: Some(bundle.to_vec()),
         sha256: Some(checked.sha256),
+        highest_sha256: match current {
+            Some(r) if r.highest_version > version => r.highest_sha256,
+            _ => checked.sha256,
+        },
         signer: fingerprint,
         secret_floor: floor_union(
             current.map(|r| r.secret_floor.clone()).unwrap_or_default(),
@@ -845,6 +868,13 @@ pub async fn set_state(
         let bundle = current.bundle.as_deref().ok_or(EngineError::Conflict)?;
         // Re-checked before it is served again: framing, signature and every gate.
         let checked = ctx.checked(bundle)?;
+        // The image may have grown since this was installed: Enable is held to the rule an
+        // install is, against what ships now and what this id has ever named.
+        engine_pack::must_grow(
+            &checked.dictionaries,
+            &ctx.shipped,
+            Some(&current.secret_floor),
+        )?;
         let served = platforms_served_elsewhere(tx, ring, ctx, id).await?;
         if let Some(why) = clash(&checked, &served) {
             return Err(refused(why));
@@ -879,7 +909,9 @@ pub async fn set_state(
             current.bundle.clone()
         },
         sha256: if removed { None } else { current.sha256 },
-        signer: if removed { None } else { current.signer },
+        // `signer`, `highest_sha256` and `secret_floor` come through Remove unchanged: removing
+        // an engine must not reset whose it is, which bytes its highest version had, or what it
+        // named as secret, or Remove then install would skip the rule.
         changed_by: by.to_owned(),
         changed_seq: appended.seq,
         row_version: current.row_version + 1,
@@ -1050,24 +1082,22 @@ pub async fn seed_from_image(
             {
                 let checked = ctx.checked(bundle)?;
                 let version = checked.manifest.version;
-                let Some(installed) = row.version else {
-                    continue;
+                // Held to the rule an operator's install is, with no ticks: never backwards,
+                // never new contents under a version number already used, never another signer,
+                // and never fewer secrets than this id has named.
+                let kind = match engine_pack::install_kind(
+                    &checked,
+                    Some(&installed_of(ctx, &row)?),
+                    &ctx.shipped,
+                    Ticks::NONE,
+                ) {
+                    Ok(kind @ InstallKind::Upgrade { .. }) => kind,
+                    Ok(_) => continue,
+                    Err(why) => {
+                        did.push(format!("kept {id}: {why}"));
+                        continue;
+                    }
                 };
-                // Never backwards, and never new contents under the same version number: the
-                // image is held to the rule an operator's install is.
-                if version < installed {
-                    did.push(format!(
-                        "kept {id}: the image carries version {version}, older than the installed one"
-                    ));
-                    continue;
-                }
-                if version == installed {
-                    did.push(format!(
-                        "kept {id} version {version}: the image changed its contents without a \
-                         new version number, so the installed copy stays"
-                    ));
-                    continue;
-                }
                 record_install(
                     tx,
                     ring,
@@ -1075,7 +1105,7 @@ pub async fn seed_from_image(
                     BY_IMAGE,
                     &checked,
                     bundle,
-                    InstallKind::Upgrade { from: installed },
+                    kind,
                     row.state,
                     Some(&row),
                 )
@@ -1176,6 +1206,18 @@ fn dictionary_json(d: &engine_pack::PlatformDict, engine: &str, floor: bool) -> 
     Json::Obj(m)
 }
 
+/// What a dictionary of `row`'s pack leaves out of what it must name as secret: what the image
+/// ships for its platform and what this id has ever named. Installs, Enable and the image are all
+/// held to this already; serving checks it again, so a dictionary that falls short is never what
+/// guards its platform: it is left out, and the shipped one (the floor) guards it instead.
+fn short_of<'a>(
+    ctx: &'a EngineContext,
+    row: &'a EngineRow,
+    d: &engine_pack::PlatformDict,
+) -> Vec<&'a str> {
+    engine_pack::secrets_missing(d, &ctx.shipped, Some(&row.secret_floor))
+}
+
 pub async fn served(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -1216,6 +1258,11 @@ pub async fn served(
         trust_json(&mut e, &Trust::of(checked.signer.as_ref(), &trusted));
         engines.push(Json::Obj(e));
         for d in &checked.dictionaries {
+            let missing = short_of(ctx, &row, d);
+            if !missing.is_empty() {
+                tracing::error!(engine = %row.id, platform = %d.platform, missing = %missing.join("; "), "an enabled engine's dictionary names fewer secrets than it must; the shipped one guards its platform");
+                continue;
+            }
             dictionaries.push((d.platform.clone(), dictionary_json(d, &row.id, false)));
         }
     }
@@ -1264,17 +1311,36 @@ pub async fn overview(
             (true, Some(b)) => Some(ctx.checked(b)),
             _ => None,
         };
+        let short: Vec<String> = match &checked {
+            Some(Ok(c)) => c
+                .dictionaries
+                .iter()
+                .filter(|d| !short_of(ctx, &row, d).is_empty())
+                .map(|d| d.platform.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
         let problem = match (&checked, ok) {
             (_, false) => {
                 Some("this row does not verify under its seal, so it is not served".to_owned())
             }
             (Some(Err(e)), _) => Some(e.to_string()),
+            _ if !short.is_empty() => Some(format!(
+                "its dictionary for {} names fewer secrets than Fathom ships, so it is not \
+                 served; the shipped one guards that platform",
+                short.join(", ")
+            )),
             _ => None,
         };
         e.insert("problem".into(), problem.map_or(Json::Null, Json::Str));
         if let Some(Ok(c)) = &checked {
             if row.state == EngineState::Enabled {
-                served.extend(c.dictionaries.iter().map(|d| d.platform.clone()));
+                served.extend(
+                    c.dictionaries
+                        .iter()
+                        .map(|d| d.platform.clone())
+                        .filter(|p| !short.contains(p)),
+                );
             }
             e.insert("name".into(), Json::Str(c.manifest.name.clone()));
             e.insert("vendor".into(), Json::Str(c.manifest.vendor.clone()));
@@ -1745,6 +1811,7 @@ mod tests {
             highest_version: 3,
             bundle: Some(vec![1, 2, 3]),
             sha256: Some([9; 32]),
+            highest_sha256: [8; 32],
             signer: None,
             secret_floor: SecretShapes::new(),
             installed_by: "image".into(),
@@ -1759,6 +1826,9 @@ mod tests {
         assert_ne!(other.state_bytes(), base);
         let mut other = row.clone();
         other.signer = Some([1; 32]);
+        assert_ne!(other.state_bytes(), base);
+        let mut other = row.clone();
+        other.highest_sha256 = [7; 32];
         assert_ne!(other.state_bytes(), base);
         let mut other = row.clone();
         other.state = EngineState::Disabled;

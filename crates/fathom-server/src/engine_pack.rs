@@ -647,7 +647,11 @@ pub struct Installed {
     /// read 2026-12-11), so the rule reads this, not only what is installed now.
     pub highest_version: i32,
     pub sha256: Option<[u8; 32]>,
-    /// Who signed the installed version; `None` when it is unsigned or removed.
+    /// The SHA-256 of the pack installed at `highest_version`, kept through Remove and a
+    /// downgrade, so that version can only ever come back byte for byte.
+    pub highest_sha256: [u8; 32],
+    /// Who signed the last version installed, kept through Remove; `None` when it was unsigned.
+    /// Removing an engine must not reset whose engine it is.
     pub signer: Option<[u8; 32]>,
     /// Per platform, every shape any version installed under this id has named as secret,
     /// removed or not: what a new version must still name.
@@ -686,35 +690,36 @@ pub enum InstallKind {
     Reinstall,
 }
 
-/// The rule, as a pure function:
-///
-/// - **Same id, same version, other bytes: refused.** Two packs that say the same version and
-///   mean different things is how a pin stops meaning anything; the author bumps the version.
-/// - **Older than the highest version ever installed: refused** unless `downgrade` is ticked.
-/// - **Another signer: refused** unless `new_signer` is ticked, when the installed version is
-///   signed and this one is signed by a different key or not at all: trust never drops silently.
-/// - **Fewer secrets: refused, tick or not.** For every platform, what the new version names as
-///   secret must include what the installed version names and what the shipped (image) engine
-///   names (`.context/conventions.md`: the ingest gate only ever grows; union, never replace).
-pub fn install_kind(
-    new: &Checked,
-    installed: Option<&Installed>,
+/// What `dict` leaves out of what it must name as secret: everything the shipped (image)
+/// dictionary for its platform names, and everything any version under this engine id has named
+/// (`floor`). Shared by an install, Enable, the image keeping its engines in step, and serving.
+pub fn secrets_missing<'a>(
+    dict: &PlatformDict,
+    shipped: &'a BTreeMap<String, BTreeSet<String>>,
+    floor: Option<&'a BTreeMap<String, BTreeSet<String>>>,
+) -> Vec<&'a str> {
+    let mut must: BTreeSet<&'a String> = BTreeSet::new();
+    if let Some(s) = shipped.get(&dict.platform) {
+        must.extend(s.iter());
+    }
+    if let Some(s) = floor.and_then(|f| f.get(&dict.platform)) {
+        must.extend(s.iter());
+    }
+    must.into_iter()
+        .filter(|shape| !dict.secret_shapes.contains(*shape))
+        .map(String::as_str)
+        .collect()
+}
+
+/// The must-grow rule over every dictionary of a pack: refused, tick or not, when any names
+/// fewer secrets than [`secrets_missing`] requires.
+pub fn must_grow(
+    dicts: &[PlatformDict],
     shipped: &BTreeMap<String, BTreeSet<String>>,
-    ticks: Ticks,
-) -> Result<InstallKind, PackRefused> {
-    for dict in &new.dictionaries {
-        let mut must: BTreeSet<&String> = BTreeSet::new();
-        if let Some(s) = shipped.get(&dict.platform) {
-            must.extend(s.iter());
-        }
-        if let Some(s) = installed.and_then(|i| i.secret_shapes.get(&dict.platform)) {
-            must.extend(s.iter());
-        }
-        let missing: Vec<&str> = must
-            .into_iter()
-            .filter(|shape| !dict.secret_shapes.contains(*shape))
-            .map(String::as_str)
-            .collect();
+    floor: Option<&BTreeMap<String, BTreeSet<String>>>,
+) -> Result<(), PackRefused> {
+    for dict in dicts {
+        let missing = secrets_missing(dict, shipped, floor);
         if !missing.is_empty() {
             return Err(PackRefused::Rule(format!(
                 "this engine's {} dictionary names fewer secrets than the one Fathom already \
@@ -724,6 +729,32 @@ pub fn install_kind(
             )));
         }
     }
+    Ok(())
+}
+
+/// The rule, as a pure function:
+///
+/// - **Same id, same version, other bytes: refused.** Two packs that say the same version and
+///   mean different things is how a pin stops meaning anything; the author bumps the version.
+///   Held for the installed version and for the highest version ever installed, removed or not.
+/// - **Older than the highest version ever installed: refused** unless `downgrade` is ticked.
+/// - **Another signer: refused** unless `new_signer` is ticked, when the installed version is
+///   signed and this one is signed by a different key or not at all: trust never drops silently.
+///   The last signer is kept through Remove, so Remove then install is held to the same tick.
+/// - **Fewer secrets: refused, tick or not.** For every platform, what the new version names as
+///   secret must include what the installed version names and what the shipped (image) engine
+///   names (`.context/conventions.md`: the ingest gate only ever grows; union, never replace).
+pub fn install_kind(
+    new: &Checked,
+    installed: Option<&Installed>,
+    shipped: &BTreeMap<String, BTreeSet<String>>,
+    ticks: Ticks,
+) -> Result<InstallKind, PackRefused> {
+    must_grow(
+        &new.dictionaries,
+        shipped,
+        installed.map(|i| &i.secret_shapes),
+    )?;
     let version = new.manifest.version;
     let Some(installed) = installed else {
         return Ok(InstallKind::New);
@@ -754,6 +785,13 @@ pub fn install_kind(
                 new.manifest.id
             )
         }));
+    }
+    if version == installed.highest_version && installed.highest_sha256 != new.sha256 {
+        return Err(PackRefused::Rule(format!(
+            "{} version {version} was installed here before with other contents. The same \
+             version must mean the same thing everywhere: ask the author for a new version number",
+            new.manifest.id
+        )));
     }
     let from = installed.version.unwrap_or(installed.highest_version);
     if version < installed.highest_version {
@@ -1196,6 +1234,7 @@ mod tests {
             version: Some(version),
             highest_version: 2,
             sha256: Some(sha),
+            highest_sha256: sha,
             signer: None,
             secret_shapes: shapes.clone(),
         };
@@ -1232,11 +1271,32 @@ mod tests {
             install_kind(&v2, Some(&removed), &none, Ticks::NONE),
             Ok(InstallKind::Reinstall)
         );
+        // Removed at v2: v2 with other contents is still refused, and so it is once v1 is back.
+        let other_v2 = checked(&with_manifest(|m| {
+            m.replace("version: 1", "version: 2")
+                .replacen("name: ", "name: Other ", 1)
+        }));
+        assert_ne!(other_v2.sha256, v2.sha256);
+        for at in [
+            removed.clone(),
+            Installed {
+                version: Some(1),
+                sha256: Some(v1.sha256),
+                ..at_v2.clone()
+            },
+        ] {
+            let err = install_kind(&other_v2, Some(&at), &none, Ticks::NONE).unwrap_err();
+            assert!(
+                err.to_string().contains("before with other contents"),
+                "{err}"
+            );
+        }
         let (version, sha, shapes) = installed_from(&v1);
         let at_v1 = Installed {
             version: Some(version),
             highest_version: 1,
             sha256: Some(sha),
+            highest_sha256: sha,
             signer: None,
             secret_shapes: shapes.clone(),
         };
@@ -1258,6 +1318,7 @@ mod tests {
             version: Some(version),
             highest_version: 1,
             sha256: Some(sha),
+            highest_sha256: sha,
             signer: Some(fpr),
             secret_shapes: shapes,
         };
@@ -1288,6 +1349,17 @@ mod tests {
             install_kind(&checked(&signed2), Some(&at_v1), &none, Ticks::NONE),
             Ok(InstallKind::Upgrade { from: 1 })
         );
+        // Removed: the last signer is still the signer, so Remove then install is held to the
+        // same tick, at the same version or a later one.
+        let removed = Installed {
+            version: None,
+            sha256: None,
+            ..at_v1.clone()
+        };
+        for pack in [&unsigned, &checked(&juniper())] {
+            let err = install_kind(pack, Some(&removed), &none, Ticks::NONE).unwrap_err();
+            assert!(err.to_string().contains("Different signer"), "{err}");
+        }
         // An unsigned engine may become signed without a tick.
         let unsigned_at_v1 = Installed {
             signer: None,
@@ -1348,6 +1420,7 @@ mod tests {
             version: Some(1),
             highest_version: 1,
             sha256: Some([0; 32]),
+            highest_sha256: [0; 32],
             signer: None,
             secret_shapes: installed_shapes,
         };
