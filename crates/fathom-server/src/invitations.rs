@@ -78,9 +78,9 @@ pub const CONFIRM_BATCH_MAX: usize = 500;
 /// and at confirm; nothing sweeps.
 pub const JOINED_WINDOW_SECONDS: i64 = 14 * 24 * 60 * 60;
 
-/// How long a steward grant made through an invitation lasts. `0011` refuses a
-/// steward grant with no expiry, and this is the number the owner chose.
-pub const STEWARD_GRANT_LIFETIME_SECONDS: i64 = 365 * 24 * 60 * 60;
+/// How long a steward grant lasts; one rule for invitations and for making an existing member
+/// a Steward (#50), kept in `grants.rs`.
+pub use crate::grants::STEWARD_GRANT_LIFETIME_SECONDS;
 
 /// The longest display name an invitation carries, in characters.
 pub const DISPLAY_NAME_MAX: usize = 100;
@@ -1828,19 +1828,9 @@ async fn hide_outside_scope(
     Ok(Some(row))
 }
 
-/// The expiry a request implies: none for read and draw, and for a steward grant
-/// the one named or [`STEWARD_GRANT_LIFETIME_SECONDS`] from `now`. An expiry past
-/// that lifetime, or not in the future, is refused.
+/// [`grants::grant_expiry`], as an invitation error.
 fn grant_expiry(capability: Capability, asked: Option<i64>, now: i64) -> Result<i64, InviteError> {
-    if capability != Capability::Steward {
-        return Ok(0);
-    }
-    let latest = now + STEWARD_GRANT_LIFETIME_SECONDS;
-    match asked {
-        None => Ok(latest),
-        Some(at) if at > now + grants::SOLE_STEWARD_DELAY_SECONDS && at <= latest => Ok(at),
-        Some(_) => Err(InviteError::Malformed("expires at")),
-    }
+    grants::grant_expiry(capability, asked, now).map_err(|_| InviteError::Malformed("expires at"))
 }
 
 /// Propose a confirm: for each item the grant the caller would sign, as

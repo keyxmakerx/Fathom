@@ -52,6 +52,32 @@ use crate::repo::{self, AccountId, OrganisationId, RepoError, ScopeId, TenantCon
 /// need a surface that does not exist yet (named as unbuilt in `0011`).
 pub const SOLE_STEWARD_DELAY_SECONDS: i64 = 24 * 60 * 60;
 
+/// How long a steward grant lasts. `0011` refuses a steward grant with no expiry, and this is
+/// the number the owner chose. One rule for every way a Steward is made: an invitation and
+/// making an existing member a Steward (#50).
+pub const STEWARD_GRANT_LIFETIME_SECONDS: i64 = 365 * 24 * 60 * 60;
+
+/// The expiry a grant request implies: none for read, draw and firmware, and for a steward
+/// grant the one named or [`STEWARD_GRANT_LIFETIME_SECONDS`] from `now`. An expiry past that
+/// lifetime, or not past the sole-steward delay, is refused.
+pub fn grant_expiry(
+    capability: Capability,
+    asked: Option<i64>,
+    now: i64,
+) -> Result<i64, AuthorityError> {
+    if capability != Capability::Steward {
+        return Ok(0);
+    }
+    let latest = now + STEWARD_GRANT_LIFETIME_SECONDS;
+    match asked {
+        None => Ok(latest),
+        Some(at) if at > now + SOLE_STEWARD_DELAY_SECONDS && at <= latest => Ok(at),
+        Some(_) => Err(AuthorityError::Stale(
+            "the steward grant's expiry is out of range",
+        )),
+    }
+}
+
 /// How far into the past a proposal's `effective_from` may have drifted when the
 /// signed grant comes back (§3.3).
 ///
@@ -2389,13 +2415,14 @@ pub struct RevokeView {
     pub steward: bool,
 }
 
-/// The message to sign to revoke one grant made exactly at `scope`: `read`,
-/// `draw`, or `steward`. Never a genesis or recovery grant, which are
-/// root-signed and have their own controls.
+/// The message to sign to revoke one grant made exactly at `scope` (`None`: the
+/// organisation itself, #50): `read`, `draw`, `firmware` or `steward`. Never a genesis or
+/// recovery grant, which are root-signed and have their own controls, and never the
+/// caller's own.
 pub async fn revoke_bytes_for_share(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    scope: ScopeId,
+    scope: Option<ScopeId>,
     grant_id: &str,
     at_unix: i64,
 ) -> Result<RevokeView, AuthorityError> {
@@ -2412,12 +2439,12 @@ pub async fn revoke_bytes_for_share(
     })
 }
 
-/// [`revoke_grant`], limited to a non-genesis grant made exactly at `scope`.
-/// Answers when it takes effect.
+/// [`revoke_grant`], limited to a non-genesis grant of someone else made exactly at `scope`
+/// (`None`: the organisation itself). Answers when it takes effect.
 pub async fn revoke_shared_grant(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    scope: ScopeId,
+    scope: Option<ScopeId>,
     grant_id: &str,
     signature: &[u8],
     at_unix: i64,
@@ -2426,20 +2453,27 @@ pub async fn revoke_shared_grant(
     revoke_grant(tx, auth, grant_id, signature, at_unix).await
 }
 
+/// The one gate in front of both revoke routes, scoped or organisation-wide: the caller
+/// stewards `scope` (the organisation root for `None`), and the grant is a live, non-genesis,
+/// non-recovery grant made exactly there, **to someone other than the caller** (#50: removing
+/// your own access, at the root above all, could leave nobody to steward it; a person leaves
+/// by another Steward's hand).
 async fn revocable_grant_at(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    scope: ScopeId,
+    scope: Option<ScopeId>,
     grant_id: &str,
 ) -> Result<Grant, AuthorityError> {
-    authorise_account(tx, auth, Some(scope), Capability::Steward).await?;
+    authorise_account(tx, auth, scope, Capability::Steward).await?;
     let grant = read_grant(tx, grant_id)
         .await?
         .ok_or(AuthorityError::NotAuthorised)?;
+    let scope_text = scope.map(|s| s.to_string());
     if grant.organisation_id != auth.organisation()
-        || grant.scope_id.as_deref() != Some(scope.to_string().as_str())
+        || grant.scope_id != scope_text
         || grant.is_genesis
         || grant.is_recovery
+        || grant.subject_id == auth.actor()
     {
         return Err(AuthorityError::NotAuthorised);
     }

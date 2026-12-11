@@ -220,6 +220,18 @@ pub fn router(state: DesignApiState) -> Router {
             get(second_view_handler).post(second_grant_handler),
         )
         .route(
+            "/organisations/{organisation}/stewards/propose",
+            post(propose_steward_handler),
+        )
+        .route(
+            "/organisations/{organisation}/stewards/sign",
+            post(sign_steward_handler),
+        )
+        .route(
+            "/organisations/{organisation}/grants/{grant}/revoke",
+            get(revoke_root_bytes_handler).post(revoke_root_handler),
+        )
+        .route(
             "/organisations/{organisation}/grants/{grant}/second",
             get(second_view_any_scope_handler).post(second_grant_any_scope_handler),
         )
@@ -1867,13 +1879,72 @@ async fn propose_share_handler(
     PathExtractor((organisation, scope)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
     let mut rest: &[u8] = &signed.body;
     let granter_key_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
     let subject = lp_text(&mut rest, "account id")?.to_string();
     let capability = shareable(lp_text(&mut rest, "capability")?)?;
+    propose_grant_to_member(
+        state,
+        &organisation,
+        Some(scope_id),
+        granter_key_fpr,
+        subject,
+        capability,
+        signed,
+    )
+    .await
+}
 
+/// `POST /organisations/{organisation}/stewards/propose`: make an existing member a Steward
+/// (#50). Body `LP(granter_key_fpr hex) ‖ LP(account) ‖ LP(scope id, or empty for the whole
+/// organisation)`. The answer is the share proposal's, with the server-chosen
+/// `expires_at_unix` (a year) and `sole_steward_appointment` (a day's delay when the caller is
+/// the only Steward) inside the bytes. While others steward, the grant is not usable until a
+/// second Steward seconds it, from Waiting for you as for an invited Steward.
+async fn propose_steward_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut rest: &[u8] = &signed.body;
+    let granter_key_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
+    let subject = lp_text(&mut rest, "account id")?.to_string();
+    let scope_id = optional_scope(lp_text(&mut rest, "scope")?)?;
+    propose_grant_to_member(
+        state,
+        &organisation,
+        scope_id,
+        granter_key_fpr,
+        subject,
+        Capability::Steward,
+        signed,
+    )
+    .await
+}
+
+/// A scope id, or the empty string for the organisation itself.
+fn optional_scope(text: &str) -> Result<Option<ScopeId>, SessionError> {
+    if text.is_empty() {
+        Ok(None)
+    } else {
+        parse_scope(text).map(Some)
+    }
+}
+
+/// The one body of both propose routes. The caller's Steward at `scope` comes first, so a
+/// non-steward learns nothing about who belongs to the organisation; the subject must be
+/// another member; every server choice is `grants::propose_grant_with_key`'s.
+async fn propose_grant_to_member(
+    state: DesignApiState,
+    organisation: &str,
+    scope_id: Option<ScopeId>,
+    granter_key_fpr: [u8; 32],
+    subject: String,
+    capability: Capability,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let tenant = parse_organisation(organisation)?;
     let mut client = state
         .sessions
         .pool()
@@ -1892,22 +1963,22 @@ async fn propose_share_handler(
         tenant_key: &tenant_key,
         watch: &state.watch,
     };
-    // The caller's own authority first, so a non-steward learns nothing about
-    // who belongs to the organisation.
-    grants::authorise_account(&tx, &auth, Some(scope_id), Capability::Steward)
+    grants::authorise_account(&tx, &auth, scope_id, Capability::Steward)
         .await
         .map_err(SessionError::Authority)?;
     let subject = require_other_member(&tx, &ctx, &subject).await?;
+    let expires_at_unix =
+        grants::grant_expiry(capability, None, unix_now()).map_err(SessionError::Authority)?;
     let proposal = grants::propose_grant_with_key(
         &tx,
         &auth,
         &grants::GrantRequest {
-            scope: Some(scope_id),
+            scope: scope_id,
             subject: subject
                 .parse()
                 .map_err(|_| SessionError::Malformed("account id"))?,
             capability,
-            expires_at_unix: 0,
+            expires_at_unix,
         },
         &granter_key_fpr,
     )
@@ -1941,8 +2012,48 @@ async fn propose_share_handler(
         "root_pubkey_fpr".to_string(),
         Json::Str(hex(&proposal.root_pubkey_fpr)),
     );
+    if capability == Capability::Steward {
+        map.insert(
+            "expires_at_unix".to_string(),
+            Json::Int(proposal.expires_at_unix),
+        );
+        map.insert(
+            "sole_steward_appointment".to_string(),
+            Json::Bool(proposal.sole_steward_appointment),
+        );
+    }
     map.insert("bytes".to_string(), Json::Str(hex(&proposal.bytes)));
     Ok(json_response(Json::Obj(map)))
+}
+
+/// The proposal's fields as a sign route reads them back.
+struct SignedFields {
+    subject: String,
+    effective_from_unix: i64,
+    auth_epoch: i32,
+    granter_key_fpr: [u8; 32],
+    subject_key_fpr: [u8; 32],
+    root_pubkey_fpr: [u8; 32],
+}
+
+fn read_signed_fields(rest: &mut &[u8], subject: String) -> Result<SignedFields, SessionError> {
+    let effective_from_unix = lp_number(rest, "effective-from")?;
+    let auth_epoch = i32::try_from(lp_number(rest, "authority epoch")?)
+        .map_err(|_| SessionError::Malformed("authority epoch"))?;
+    Ok(SignedFields {
+        subject,
+        effective_from_unix,
+        auth_epoch,
+        granter_key_fpr: fixed32(lp_text(rest, "key fingerprint")?, "key fingerprint")?,
+        subject_key_fpr: fixed32(lp_text(rest, "key fingerprint")?, "key fingerprint")?,
+        root_pubkey_fpr: fixed32(lp_text(rest, "key fingerprint")?, "key fingerprint")?,
+    })
+}
+
+fn read_signature(rest: &mut &[u8]) -> Result<Vec<u8>, SessionError> {
+    unhex(lp_text(rest, "signature")?)
+        .filter(|s| s.len() == 64)
+        .ok_or(SessionError::Malformed("signature"))
 }
 
 /// `POST .../scopes/{scope}/grants/sign`: body `LP(account) ‖ LP(capability) ‖
@@ -1955,21 +2066,80 @@ async fn sign_share_handler(
     PathExtractor((organisation, scope)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
     let mut rest: &[u8] = &signed.body;
     let subject = lp_text(&mut rest, "account id")?.to_string();
     let capability = shareable(lp_text(&mut rest, "capability")?)?;
-    let effective_from_unix = lp_number(&mut rest, "effective-from")?;
-    let auth_epoch = i32::try_from(lp_number(&mut rest, "authority epoch")?)
-        .map_err(|_| SessionError::Malformed("authority epoch"))?;
-    let granter_key_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
-    let subject_key_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
-    let root_pubkey_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
-    let signature = unhex(lp_text(&mut rest, "signature")?)
-        .filter(|s| s.len() == 64)
-        .ok_or(SessionError::Malformed("signature"))?;
+    let fields = read_signed_fields(&mut rest, subject)?;
+    let signature = read_signature(&mut rest)?;
+    sign_grant_to_member(
+        state,
+        &organisation,
+        Some(scope_id),
+        capability,
+        fields,
+        0,
+        false,
+        signature,
+        signed,
+    )
+    .await
+}
 
+/// `POST /organisations/{organisation}/stewards/sign` (#50): body `LP(account) ‖ LP(scope id,
+/// or empty) ‖ LP(effective_from) ‖ LP(auth_epoch) ‖ LP(granter_key_fpr hex) ‖
+/// LP(subject_key_fpr hex) ‖ LP(root_pubkey_fpr hex) ‖ LP(expires_at) ‖
+/// LP(sole_steward_appointment: "1" or "0") ‖ LP(signature hex)`. The expiry must be inside
+/// the steward lifetime and the sole flag what the state says now; `grants::sign_grant`
+/// re-derives both and refuses a proposal the state has overtaken.
+async fn sign_steward_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut rest: &[u8] = &signed.body;
+    let subject = lp_text(&mut rest, "account id")?.to_string();
+    let scope_id = optional_scope(lp_text(&mut rest, "scope")?)?;
+    let fields = read_signed_fields(&mut rest, subject)?;
+    let expires_at_unix = lp_number(&mut rest, "expires at")?;
+    let sole = match lp_text(&mut rest, "sole steward")? {
+        "1" => true,
+        "0" => false,
+        _ => return Err(SessionError::Malformed("sole steward").into()),
+    };
+    let signature = read_signature(&mut rest)?;
+    grants::grant_expiry(Capability::Steward, Some(expires_at_unix), unix_now())
+        .map_err(|_| SessionError::Malformed("expires at"))?;
+    sign_grant_to_member(
+        state,
+        &organisation,
+        scope_id,
+        Capability::Steward,
+        fields,
+        expires_at_unix,
+        sole,
+        signature,
+        signed,
+    )
+    .await
+}
+
+/// The one body of both sign routes: the caller's Steward at `scope` again, another member as
+/// subject, then the proposal rebuilt from its fields and handed to `grants::sign_grant`, which
+/// re-derives every server choice, checks the epoch and verifies the signature.
+#[allow(clippy::too_many_arguments)]
+async fn sign_grant_to_member(
+    state: DesignApiState,
+    organisation: &str,
+    scope_id: Option<ScopeId>,
+    capability: Capability,
+    fields: SignedFields,
+    expires_at_unix: i64,
+    sole_steward_appointment: bool,
+    signature: Vec<u8>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let tenant = parse_organisation(organisation)?;
     let mut client = state
         .sessions
         .pool()
@@ -1988,23 +2158,23 @@ async fn sign_share_handler(
         tenant_key: &tenant_key,
         watch: &state.watch,
     };
-    grants::authorise_account(&tx, &auth, Some(scope_id), Capability::Steward)
+    grants::authorise_account(&tx, &auth, scope_id, Capability::Steward)
         .await
         .map_err(SessionError::Authority)?;
-    let subject = require_other_member(&tx, &ctx, &subject).await?;
+    let subject = require_other_member(&tx, &ctx, &fields.subject).await?;
     let proposal = grants::GrantProposal {
         organisation: ctx.tenant().to_string(),
-        scope: Some(scope_id.to_string()),
+        scope: scope_id.map(|s| s.to_string()),
         subject,
-        subject_key_fpr,
+        subject_key_fpr: fields.subject_key_fpr,
         capability,
         granter: ctx.actor().to_string(),
-        granter_key_fpr,
-        root_pubkey_fpr,
-        effective_from_unix,
-        expires_at_unix: 0,
-        auth_epoch,
-        sole_steward_appointment: false,
+        granter_key_fpr: fields.granter_key_fpr,
+        root_pubkey_fpr: fields.root_pubkey_fpr,
+        effective_from_unix: fields.effective_from_unix,
+        expires_at_unix,
+        auth_epoch: fields.auth_epoch,
+        sole_steward_appointment,
         bytes: Vec::new(),
     }
     .rebuilt();
@@ -2015,17 +2185,42 @@ async fn sign_share_handler(
 
     let mut map = BTreeMap::new();
     map.insert("grant".to_string(), Json::Str(grant_id));
+    map.insert(
+        "needs_second".to_string(),
+        Json::Bool(capability == Capability::Steward && !sole_steward_appointment),
+    );
     Ok(json_response(Json::Obj(map)))
 }
 
-/// `GET .../grants/{grant}/revoke`: the time and the bytes to sign to revoke it.
+/// `GET .../scopes/{scope}/grants/{grant}/revoke`: the time and the bytes to sign to revoke it.
 async fn revoke_bytes_handler(
     State(state): State<DesignApiState>,
     PathExtractor((organisation, scope, grant)): PathExtractor<(String, String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
+    revoke_bytes_at(state, &organisation, Some(scope_id), grant, signed).await
+}
+
+/// `GET /organisations/{organisation}/grants/{grant}/revoke`: the same for a grant made to the
+/// whole organisation (#50), for a Steward of its root.
+async fn revoke_root_bytes_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, grant)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    revoke_bytes_at(state, &organisation, None, grant, signed).await
+}
+
+/// The one body of both revoke-bytes routes; `grants::revoke_bytes_for_share` holds the gate.
+async fn revoke_bytes_at(
+    state: DesignApiState,
+    organisation: &str,
+    scope_id: Option<ScopeId>,
+    grant: String,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let tenant = parse_organisation(organisation)?;
     let at = unix_now();
     let mut client = state
         .sessions
@@ -2062,15 +2257,36 @@ async fn revoke_bytes_handler(
     Ok(json_response(Json::Obj(map)))
 }
 
-/// `POST .../grants/{grant}/revoke`: body `LP(at) ‖ LP(signature hex)`. Takes
+/// `POST .../scopes/{scope}/grants/{grant}/revoke`: body `LP(at) ‖ LP(signature hex)`. Takes
 /// effect on the next request: `authorise_account` reads the revocation each time.
 async fn revoke_share_handler(
     State(state): State<DesignApiState>,
     PathExtractor((organisation, scope, grant)): PathExtractor<(String, String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
+    revoke_at(state, &organisation, Some(scope_id), grant, signed).await
+}
+
+/// `POST /organisations/{organisation}/grants/{grant}/revoke`: the same for a grant made to
+/// the whole organisation (#50).
+async fn revoke_root_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, grant)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    revoke_at(state, &organisation, None, grant, signed).await
+}
+
+/// The one body of both revoke routes; `grants::revoke_shared_grant` holds the gate.
+async fn revoke_at(
+    state: DesignApiState,
+    organisation: &str,
+    scope_id: Option<ScopeId>,
+    grant: String,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let tenant = parse_organisation(organisation)?;
     let mut rest: &[u8] = &signed.body;
     let at = lp_number(&mut rest, "revoke time")?;
     let signature = unhex(lp_text(&mut rest, "signature")?)
