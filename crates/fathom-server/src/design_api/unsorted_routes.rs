@@ -15,15 +15,14 @@
 use std::collections::BTreeMap;
 
 use axum::extract::{Path as PathExtractor, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use fathom_canon::Json;
 
 use super::{
-    begin_org, json_response, object_body, parse_design, str_field, DesignApiState, RouteError,
-    Signed,
+    begin_org, download_response, json_response, object_body, parse_design, parse_ulid, str_field,
+    DesignApiState, RouteError, Signed,
 };
 use crate::grants::Authority;
 use crate::sessions::SessionError;
@@ -54,9 +53,7 @@ pub(super) fn routes() -> Router<DesignApiState> {
 }
 
 fn parse_entry_id(text: &str) -> Result<String, SessionError> {
-    fathom_id::Ulid::decode(text)
-        .map(|u| u.to_string())
-        .map_err(|_| SessionError::Malformed("entry id"))
+    parse_ulid(text, "entry id")
 }
 
 fn malformed() -> SessionError {
@@ -189,16 +186,7 @@ async fn photo_handler(
     let bytes = with_auth!(state, signed, organisation, |tx, auth| {
         unsorted::photo(&tx, &auth, design_id, &entry, slot).await?
     });
-    let mut headers = HeaderMap::new();
-    for (name, value) in [
-        (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
-        (axum::http::header::CONTENT_DISPOSITION, "attachment"),
-        (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (axum::http::header::CACHE_CONTROL, "no-store"),
-    ] {
-        headers.insert(name, value.parse().expect("a static header value is valid"));
-    }
-    Ok((StatusCode::OK, headers, bytes).into_response())
+    Ok(download_response(bytes))
 }
 
 async fn decide(

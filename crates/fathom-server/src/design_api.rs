@@ -3197,7 +3197,12 @@ async fn read_file_handler(
     };
     let bytes = designs::read_file_in_tx(&tx, &auth, design_id, scope, &file).await?;
     tx.commit().await.map_err(SessionError::Db)?;
+    Ok(download_response(bytes))
+}
 
+/// Stored bytes handed back as a download, never rendered: `application/octet-stream`,
+/// `attachment`, `nosniff`, `no-store`. Doc files and Unsorted photos both answer with it.
+fn download_response(bytes: Vec<u8>) -> Response {
     let mut headers = HeaderMap::new();
     for (name, value) in [
         (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
@@ -3207,7 +3212,7 @@ async fn read_file_handler(
     ] {
         headers.insert(name, value.parse().expect("a static header value is valid"));
     }
-    Ok((StatusCode::OK, headers, bytes).into_response())
+    (StatusCode::OK, headers, bytes).into_response()
 }
 
 // ---- Save ----
@@ -4987,10 +4992,15 @@ async fn reopen_correction_handler(
 
 // ---- Verify: counts ----
 
-fn parse_count_id(text: &str) -> Result<String, SessionError> {
+/// A ULID path segment in its canonical form; `what` names it in the refusal.
+fn parse_ulid(text: &str, what: &'static str) -> Result<String, SessionError> {
     fathom_id::Ulid::decode(text)
         .map(|u| u.to_string())
-        .map_err(|_| SessionError::Malformed("count id"))
+        .map_err(|_| SessionError::Malformed(what))
+}
+
+fn parse_count_id(text: &str) -> Result<String, SessionError> {
+    parse_ulid(text, "count id")
 }
 
 /// `GET /organisations/{o}/designs/{d}/counts`: a `draw` caller sees every open and finished count

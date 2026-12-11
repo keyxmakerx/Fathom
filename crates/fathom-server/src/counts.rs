@@ -458,18 +458,41 @@ const SCAN_COLUMNS: &str = "s.id, s.count_id, s.scanned_by, s.bucket, s.node, \
      (extract(epoch from s.created_at) * 1000)::bigint, \
      (SELECT a.display_name FROM accounts a WHERE a.id = s.scanned_by)";
 
-/// Opens count and scan rows, fetching each key epoch once per request.
-struct Opener<'a> {
+/// Opens count and scan rows (and Unsorted's, `crate::unsorted`), fetching each key epoch once
+/// per request.
+pub(crate) struct Opener<'a> {
     auth: &'a Authority<'a>,
     keys: BTreeMap<i32, crypto::Key32>,
 }
 
 impl<'a> Opener<'a> {
-    fn new(auth: &'a Authority<'a>) -> Self {
+    pub(crate) fn new(auth: &'a Authority<'a>) -> Self {
         Self {
             auth,
             keys: BTreeMap::new(),
         }
+    }
+
+    /// The plaintext of one body sealed under the organisation content key at `epoch`, bound to
+    /// `aad`. A body that does not open is `Refused`, never a partial answer.
+    pub(crate) async fn open_bytes(
+        &mut self,
+        tx: &Transaction<'_>,
+        epoch: i32,
+        nonce: Vec<u8>,
+        ciphertext: &[u8],
+        aad: &[u8],
+        what: &'static str,
+    ) -> Result<Vec<u8>, DesignError> {
+        if !self.keys.contains_key(&epoch) {
+            let key =
+                keys::org_content_key_at_epoch(tx, self.auth.ctx, self.auth.tenant_key, epoch)
+                    .await?;
+            self.keys.insert(epoch, key);
+        }
+        let nonce: [u8; crypto::NONCE_LEN] =
+            nonce.try_into().map_err(|_| DesignError::Corrupt(what))?;
+        crypto::open(&self.keys[&epoch], &nonce, ciphertext, aad).map_err(|_| DesignError::Refused)
     }
 
     /// The one text in a sealed body, `field` of the stored `{field: text}`. `columns` are the row's
@@ -485,17 +508,16 @@ impl<'a> Opener<'a> {
     ) -> Result<String, DesignError> {
         let epoch: i32 = row.get(columns.2);
         let ciphertext: Vec<u8> = row.get(columns.0);
-        let nonce: Vec<u8> = row.get(columns.1);
-        if !self.keys.contains_key(&epoch) {
-            let key =
-                keys::org_content_key_at_epoch(tx, self.auth.ctx, self.auth.tenant_key, epoch)
-                    .await?;
-            self.keys.insert(epoch, key);
-        }
-        let nonce: [u8; crypto::NONCE_LEN] =
-            nonce.try_into().map_err(|_| DesignError::Corrupt(what))?;
-        let plain = crypto::open(&self.keys[&epoch], &nonce, &ciphertext, &aad(epoch))
-            .map_err(|_| DesignError::Refused)?;
+        let plain = self
+            .open_bytes(
+                tx,
+                epoch,
+                row.get(columns.1),
+                &ciphertext,
+                &aad(epoch),
+                what,
+            )
+            .await?;
         let Ok(Json::Obj(mut m)) = Json::parse_canonical(&plain) else {
             return Err(DesignError::Corrupt(what));
         };

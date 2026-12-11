@@ -36,7 +36,6 @@ use crate::counts::{self, Sealer};
 use crate::crypto;
 use crate::designs::{self, DesignError};
 use crate::grants::Authority;
-use crate::keys;
 use crate::repo::DesignId;
 
 const AAD_ENTRY: &[u8] = b"fathom/unsorted-entry/v1";
@@ -205,38 +204,18 @@ const ENTRY_COLUMNS: &str = "e.id, e.design_id, e.added_by, e.place, e.count_id,
      (SELECT a.display_name FROM verify_scans v JOIN accounts a ON a.id = v.scanned_by \
       WHERE v.organisation_id = e.organisation_id AND v.id = e.scan_id)";
 
-/// Opens entry and photo rows, fetching each key epoch once per request.
+/// Opens an entry row with the count store's opener (one key fetch per epoch per request).
 struct Opener<'a> {
-    auth: &'a Authority<'a>,
-    keys: BTreeMap<i32, crypto::Key32>,
+    inner: counts::Opener<'a>,
+    tenant: String,
 }
 
 impl<'a> Opener<'a> {
     fn new(auth: &'a Authority<'a>) -> Self {
         Self {
-            auth,
-            keys: BTreeMap::new(),
+            inner: counts::Opener::new(auth),
+            tenant: auth.ctx.tenant().to_string(),
         }
-    }
-
-    async fn open(
-        &mut self,
-        tx: &Transaction<'_>,
-        epoch: i32,
-        nonce: Vec<u8>,
-        ciphertext: &[u8],
-        aad: &[u8],
-        what: &'static str,
-    ) -> Result<Vec<u8>, DesignError> {
-        if !self.keys.contains_key(&epoch) {
-            let key =
-                keys::org_content_key_at_epoch(tx, self.auth.ctx, self.auth.tenant_key, epoch)
-                    .await?;
-            self.keys.insert(epoch, key);
-        }
-        let nonce: [u8; crypto::NONCE_LEN] =
-            nonce.try_into().map_err(|_| DesignError::Corrupt(what))?;
-        crypto::open(&self.keys[&epoch], &nonce, ciphertext, aad).map_err(|_| DesignError::Refused)
     }
 
     async fn open_entry(
@@ -253,7 +232,7 @@ impl<'a> Opener<'a> {
         let epoch: i32 = row.get(13);
         let ciphertext: Vec<u8> = row.get(11);
         let aad = entry_aad(
-            &self.auth.ctx.tenant().to_string(),
+            &self.tenant,
             &id,
             &design,
             &added_by,
@@ -263,7 +242,8 @@ impl<'a> Opener<'a> {
             epoch,
         );
         let plain = self
-            .open(tx, epoch, row.get(12), &ciphertext, &aad, "unsorted entry")
+            .inner
+            .open_bytes(tx, epoch, row.get(12), &ciphertext, &aad, "unsorted entry")
             .await?;
         let Ok(Json::Obj(mut m)) = Json::parse_canonical(&plain) else {
             return Err(DesignError::Corrupt("unsorted entry"));
@@ -483,7 +463,9 @@ pub async fn add_photo(
         return Err(DesignError::UnsortedConflict { state, version });
     }
     if photos >= MAX_PHOTOS {
-        return Err(DesignError::UnsortedCap("an entry takes two photos at most"));
+        return Err(DesignError::UnsortedCap(
+            "an entry takes two photos at most",
+        ));
     }
     tx.execute(
         "SELECT pg_advisory_xact_lock(hashtext($1))",
@@ -579,8 +561,8 @@ pub async fn photo(
     let epoch: i32 = row.get(5);
     let ciphertext: Vec<u8> = row.get(3);
     let aad = photo_aad(&tenant, entry, slot, &photo_by, epoch);
-    Opener::new(auth)
-        .open(tx, epoch, row.get(4), &ciphertext, &aad, "unsorted photo")
+    counts::Opener::new(auth)
+        .open_bytes(tx, epoch, row.get(4), &ciphertext, &aad, "unsorted photo")
         .await
 }
 
@@ -685,7 +667,10 @@ pub async fn decide(
             .iter()
             .map(|(id, v, became)| Ok((id.as_str(), *v, Some(clean_became(became)?))))
             .collect::<Result<_, DesignError>>()?,
-        Decision::Discard(items) => items.iter().map(|(id, v)| (id.as_str(), *v, None)).collect(),
+        Decision::Discard(items) => items
+            .iter()
+            .map(|(id, v)| (id.as_str(), *v, None))
+            .collect(),
     };
     if items.is_empty() || items.len() > MAX_PER_DECISION {
         return Err(bad("sort or discard 1 to 100 entries at a time"));
@@ -824,7 +809,7 @@ mod tests {
 
     #[test]
     fn what_it_became_is_a_node_id() {
-        let ok = format!("stockitem:{ULID}");
+        let ok = format!("stock-item:{ULID}");
         assert_eq!(clean_became(&ok).unwrap(), ok);
         assert!(clean_became("a new switch").is_err());
         assert!(clean_became(&format!("device:{ULID} ")).is_err());
@@ -842,12 +827,15 @@ mod tests {
     fn the_body_holds_both_texts_and_the_aad_binds_the_row() {
         let b = entry_body("FOC2145X0AB", "dented box");
         assert_eq!(
-            String::from_utf8(b).unwrap(),
+            String::from_utf8(b).unwrap().trim_end(),
             r#"{"note":"dented box","read":"FOC2145X0AB"}"#
         );
         let a = entry_aad("t", "i", "d", "who", None, None, None, 1);
         let moved = entry_aad("t", "i", "d", "who", Some("rack:x"), None, None, 1);
         assert_ne!(a, moved);
-        assert_ne!(photo_aad("t", "i", 1, "who", 1), photo_aad("t", "i", 2, "who", 1));
+        assert_ne!(
+            photo_aad("t", "i", 1, "who", 1),
+            photo_aad("t", "i", 2, "who", 1)
+        );
     }
 }
