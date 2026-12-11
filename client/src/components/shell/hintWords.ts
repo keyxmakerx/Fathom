@@ -58,7 +58,7 @@ export const LENS_HINT_INVENTORY: Record<Lens, string> = {
 };
 
 export const TOOL_HINT = {
-  select: 'Drag a box around things to select them.',
+  select: 'Drag a box around things to select them. Drag a rack to move it.',
   pan: 'Drag the drawing to move around it.',
   wheelZooms: 'The mouse wheel zooms. Press to make it scroll instead. Ctrl and the wheel always zooms.',
   wheelScrolls: 'The mouse wheel scrolls. Press to make it zoom instead. Ctrl and the wheel always zooms.',

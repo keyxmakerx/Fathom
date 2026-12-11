@@ -73,6 +73,8 @@ export const DEVICE_ROLES = [
   'load_balancer',
   'server',
   'access_point',
+  'ups',
+  'pdu',
   'other',
 ] as const;
 

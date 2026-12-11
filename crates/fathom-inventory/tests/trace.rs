@@ -2539,3 +2539,109 @@ mod nat {
         assert_eq!(t.hops.last().unwrap().title, "fw-1");
     }
 }
+
+// ---- two load balancers, one internal and one DMZ, to one server (2026-11-30) ----
+
+/// A device with the load_balancer role and one addressed port.
+fn lb(b: &mut B, name: &str, addr: &str, len: u8) -> (NodeId, NodeId) {
+    let d = b.device(name);
+    b.set(
+        d,
+        "Device.role",
+        fathom_ir::generated::ir_types::DeviceRole::LoadBalancer,
+    );
+    let c = b.chassis(d);
+    let p = b.port(c, "1.1");
+    b.unit(d, p, "1.1", Some((ip(addr), len)), None);
+    (d, p)
+}
+
+/// One server address, two separate routes to it:
+/// f5-int --- sw-srv --- srv (10.50.0.20)            (same subnet, direct)
+/// f5-dmz --- rtr-dmz --- sw-srv                     (172.16.0.0/24, routed in)
+#[test]
+fn two_load_balancers_reach_one_server_address_by_separate_routes() {
+    let mut b = B::new();
+    let sw = b.vlan10_switch("sw-srv", 3);
+    let (srv, sp) = b.host("srv", "10.50.0.20");
+    b.cable(sw[2], sp);
+    let (f5i, ip_) = lb(&mut b, "f5-int", "10.50.0.5", 24);
+    b.cable(ip_, sw[0]);
+    let (f5d, dp) = lb(&mut b, "f5-dmz", "172.16.0.5", 24);
+    let r = b.device("rtr-dmz");
+    let rc = b.chassis(r);
+    let rd = b.port(rc, "dmz");
+    let ri = b.port(rc, "in");
+    b.unit(r, rd, "dmz", Some((ip("172.16.0.1"), 24)), None);
+    b.unit(r, ri, "in", Some((ip("10.50.0.1"), 24)), None);
+    b.cable(dp, rd);
+    b.cable(ri, sw[1]);
+    b.route(f5d, (ip("10.50.0.0"), 24), via("172.16.0.1"));
+    let ti = trace(&b.g, &f5i.to_string(), &srv.to_string(), None);
+    let td = trace(&b.g, &f5d.to_string(), &srv.to_string(), None);
+    assert!(ti.stopped.is_empty(), "{}", ti.stopped);
+    assert!(td.stopped.is_empty(), "{}", td.stopped);
+    assert!(titles(&td).iter().any(|t| t.contains("rtr-dmz")));
+    assert!(!titles(&ti).iter().any(|t| t.contains("rtr-dmz")));
+}
+
+/// A dual-homed server: eth0 10.50.0.20 inside, eth1 172.16.0.20 in the DMZ.
+fn dual_homed() -> (B, NodeId, NodeId, NodeId, NodeId) {
+    let mut b = B::new();
+    let swi = b.vlan10_switch("sw-int", 2);
+    let swd = b.vlan10_switch("sw-dmz", 2);
+    let srv = b.device("srv");
+    let c = b.chassis(srv);
+    let e0 = b.port(c, "eth0");
+    let e1 = b.port(c, "eth1");
+    b.unit(srv, e0, "eth0", Some((ip("10.50.0.20"), 24)), None);
+    b.unit(srv, e1, "eth1", Some((ip("172.16.0.20"), 24)), None);
+    b.cable(swi[1], e0);
+    b.cable(swd[1], e1);
+    let (f5i, pi) = lb(&mut b, "f5-int", "10.50.0.5", 24);
+    let (f5d, pd) = lb(&mut b, "f5-dmz", "172.16.0.5", 24);
+    b.cable(pi, swi[0]);
+    b.cable(pd, swd[0]);
+    (b, srv, e1, f5i, f5d)
+}
+
+#[test]
+fn a_dual_homed_server_is_reached_by_each_address_from_its_own_side() {
+    let (b, _srv, _e1, f5i, f5d) = dual_homed();
+    let ti = trace(&b.g, &f5i.to_string(), "10.50.0.20", None);
+    let td = trace(&b.g, &f5d.to_string(), "172.16.0.20", None);
+    assert!(ti.stopped.is_empty(), "{}", ti.stopped);
+    assert!(td.stopped.is_empty(), "{}", td.stopped);
+}
+
+#[test]
+fn a_dual_homed_server_picked_by_its_dmz_port_is_reached() {
+    let (b, _srv, e1, _f5i, f5d) = dual_homed();
+    let td = trace(&b.g, &f5d.to_string(), &e1.to_string(), None);
+    assert!(td.stopped.is_empty(), "{}", td.stopped);
+}
+
+/// Picked by name, the far end holds two addresses; each load balancer is walked to the one it
+/// reaches, and the end hop names it. Before 2026-11-30 the lowest address was always taken,
+/// so the DMZ side stopped at "no route covers 10.50.0.20".
+#[test]
+fn a_dual_homed_server_picked_by_name_is_reached_from_both_sides() {
+    let (b, srv, _e1, f5i, f5d) = dual_homed();
+    let ti = trace(&b.g, &f5i.to_string(), &srv.to_string(), None);
+    let td = trace(&b.g, &f5d.to_string(), &srv.to_string(), None);
+    assert!(ti.stopped.is_empty(), "INT: {}", ti.stopped);
+    assert!(td.stopped.is_empty(), "DMZ: {}", td.stopped);
+    let end = |t: &Trace| t.hops.last().unwrap().detail.last().unwrap().clone();
+    assert_eq!(end(&ti), "holds 10.50.0.20");
+    assert_eq!(end(&td), "holds 172.16.0.20");
+    assert!(titles(&td).iter().any(|t| t == "sw-dmz"));
+}
+
+#[test]
+fn when_no_address_is_reached_the_walk_to_the_first_says_where_it_stopped() {
+    let (mut b, srv, _e1, _f5i, _f5d) = dual_homed();
+    // A third balancer on a network of its own, cabled to nothing.
+    let (f5x, _) = lb(&mut b, "f5-lab", "192.168.9.5", 24);
+    let t = trace(&b.g, &f5x.to_string(), &srv.to_string(), None);
+    assert!(t.stopped.contains("10.50.0.20"), "{}", t.stopped);
+}

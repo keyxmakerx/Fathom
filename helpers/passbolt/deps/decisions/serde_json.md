@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Job** | Reading and writing the helper's socket messages, one small JSON object each way |
-| **Version** | `=1.0.154` |
+| **Version** | `=1.0.157` |
 | **Publisher** | serde-rs, by repository URL (`https://github.com/serde-rs/json`); the publisher caveat applies |
 | **Licence** | `MIT OR Apache-2.0` |
 | **Ships or tooling** | **Ships, in the helper's image only** |

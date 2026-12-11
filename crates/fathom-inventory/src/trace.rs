@@ -114,7 +114,37 @@ pub fn trace(g: &Graph, from: &str, to: &str, flow: Option<Flow>) -> Trace {
 /// on a device itself, not on one of its interfaces, and that device has VRFs.
 /// A start device with VRFs but no table of that name stops the walk and says so.
 pub fn trace_in(g: &Graph, from: &str, to: &str, flow: Option<Flow>, table: Option<&str>) -> Trace {
-    let mut w = Walk {
+    // A far end picked as a device (or port) holding several addresses: a dual-homed server,
+    // one NIC inside and one in a DMZ, is reached by a different address from each side. Each
+    // address is walked in turn and the first walk that reaches the device is the answer; its
+    // end hop names the address. Every hop is still only what the design states. When no
+    // address is reached, the walk to the first one says where it stopped, as before.
+    let addrs = walk_for(g, flow, table, from, to, None).end_addrs(to);
+    if addrs.len() > 1 {
+        let mut first = None;
+        for a in addrs {
+            let t = walk_for(g, flow, table, from, to, Some(a)).go(from, to);
+            if t.stopped.is_empty() {
+                return t;
+            }
+            first.get_or_insert(t);
+        }
+        if let Some(t) = first {
+            return t;
+        }
+    }
+    walk_for(g, flow, table, from, to, None).go(from, to)
+}
+
+fn walk_for<'a>(
+    g: &'a Graph,
+    flow: Option<Flow>,
+    table: Option<&str>,
+    from: &str,
+    to: &str,
+    dest: Option<IpAddr>,
+) -> Walk<'a> {
+    Walk {
         steps: std::cell::Cell::new(0),
         g,
         flow,
@@ -128,11 +158,34 @@ pub fn trace_in(g: &Graph, from: &str, to: &str, flow: Option<Flow>, table: Opti
                 .unwrap_or_default(),
             ..Trace::default()
         },
-    };
-    if let Err(why) = w.run(from, to) {
-        w.stop(&why);
+        dest_pick: dest,
     }
-    w.t
+}
+
+impl Walk<'_> {
+    fn go(mut self, from: &str, to: &str) -> Trace {
+        if let Err(why) = self.run(from, to) {
+            self.stop(&why);
+        }
+        self.t
+    }
+
+    /// Every address the far end holds when it names a device, port or unit; empty otherwise.
+    fn end_addrs(&self, text: &str) -> Vec<IpAddr> {
+        let Some(ElementId::Node(n)) = parse_display_id(self.g, text) else {
+            return Vec::new();
+        };
+        match n.kind {
+            NodeKind::Device => self.device_addrs(n),
+            NodeKind::LogicalUnit => self.unit_addrs(n),
+            NodeKind::PhysicalPort => self
+                .units_on(n)
+                .into_iter()
+                .flat_map(|u| self.unit_addrs(u))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 struct Walk<'a> {
@@ -145,6 +198,8 @@ struct Walk<'a> {
     /// The device the walk starts on, once read.
     start_dev: Option<NodeId>,
     t: Trace,
+    /// Which of a far-end device's addresses this walk is for; see [`trace_in`].
+    dest_pick: Option<IpAddr>,
 }
 
 /// A routing table on one device: `None` is its default table, `Some` a VRF.
@@ -189,6 +244,9 @@ impl Walk<'_> {
         let (mut dev, mut ingress, mut src) = self.start(from)?;
         self.start_dev = Some(dev);
         let (mut dest, mut dest_dev) = self.end(to)?;
+        if let Some(a) = self.dest_pick {
+            dest = a;
+        }
         // The address the flow was sent to, before any NAT on the way.
         let sent_to = dest;
         // A source address is set only when the person gave it (an address as the start), or the start

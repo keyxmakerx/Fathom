@@ -20,7 +20,7 @@ publish = false
 
 [dependencies]
 # The version the Passbolt helper already records.
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # SNMPv3's USM (RFC 3414, RFC 7860) and its privacy (RFC 3826). The versions measured for r87.
 hmac = "=0.13.0"
 sha1 = "=0.11.0"
