@@ -191,7 +191,7 @@ export function BrowsersPage({ organisation, people, account = null, initial, en
                         ) : (
                           <button
                             type="button"
-                            className="org-btn"
+                            className="btn"
                             disabled={busy}
                             onClick={() => start({ kind: 'one', account: r.account, sessionId: r.session.sessionId, who, browser })}
                           >
@@ -207,7 +207,7 @@ export function BrowsersPage({ organisation, people, account = null, initial, en
           )}
           {kept.length > shown && (
             <div className="org-actions">
-              <button type="button" className="org-btn" onClick={() => setShown(shown + BROWSERS_PAGE_SIZE)}>
+              <button type="button" className="btn" onClick={() => setShown(shown + BROWSERS_PAGE_SIZE)}>
                 Show {Math.min(BROWSERS_PAGE_SIZE, kept.length - shown)} more
               </button>
             </div>
@@ -215,12 +215,12 @@ export function BrowsersPage({ organisation, people, account = null, initial, en
           {list.more && <p className="org-note">There are more browsers than one list holds. Signing everyone out still reaches all of them.</p>}
           <div className="org-actions">
             {account !== null && others.length > 0 && person && !people.some((p) => p.account === account && p.you) && (
-              <button type="button" className="org-btn" disabled={busy} onClick={() => start({ kind: 'person', account, who: person })}>
+              <button type="button" className="btn" disabled={busy} onClick={() => start({ kind: 'person', account, who: person })}>
                 Sign {person} out everywhere here
               </button>
             )}
             {account === null && others.length > 0 && (
-              <button type="button" className="org-btn" disabled={busy} onClick={() => start({ kind: 'everyone' })}>
+              <button type="button" className="btn" disabled={busy} onClick={() => start({ kind: 'everyone' })}>
                 Sign everyone else out
               </button>
             )}
@@ -250,10 +250,10 @@ export function BrowsersPage({ organisation, people, account = null, initial, en
             </p>
           )}
           <div className="org-actions">
-            <button type="submit" className="org-btn btn-main" disabled={busy || code.trim() === ''}>
+            <button type="submit" className="btn btn-main" disabled={busy || code.trim() === ''}>
               {busy ? 'Signing out…' : 'Sign out'}
             </button>
-            <button type="button" className="org-btn" onClick={() => setEnding(null)}>
+            <button type="button" className="btn" onClick={() => setEnding(null)}>
               Keep
             </button>
           </div>

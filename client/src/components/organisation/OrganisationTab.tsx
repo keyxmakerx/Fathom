@@ -382,7 +382,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
                 <div className="home__label">Signed-in browsers</div>
                 <p className="org-note">The browsers {person.name} has used here, and signing them out of one or all.</p>
                 <div className="org-actions">
-                  <button type="button" className="org-btn" onClick={() => go({ kind: 'browsers', account: person.account })}>
+                  <button type="button" className="btn" onClick={() => go({ kind: 'browsers', account: person.account })}>
                     See their browsers
                   </button>
                 </div>
