@@ -300,10 +300,10 @@ export function Home({
   // ADR-0069: the practice space is listed apart, as practice, never as an organisation to run.
   const realOrganisations = organisations.status === 'ready' ? organisations.value.filter((o) => !o.practice) : [];
   const practiceOrganisations = organisations.status === 'ready' ? organisations.value.filter((o) => o.practice) : [];
-  // Sign-off ui-r1-sample A: the sample opens only in a Practice space. It is offered where there is one, or where
-  // one can be made (the person runs the server, ADR-0069); nobody else is given a sample that would land in real work.
+  // Sign-off ui-r1-sample A: the sample opens in a Practice space, where there is one or where one can be made (the
+  // person runs the server, ADR-0069).
   const sampleHomeOrg = organisations.status === 'ready' ? sampleHome(organisations.value) : null;
-  const sampleOffered = sampleHomeOrg != null || practice !== undefined;
+  const sampleInPractice = sampleHomeOrg != null || practice !== undefined;
   useEffect(() => {
     if (organisationCount !== null && organisationCount > 0) clearJoinedFromInvitation(address);
   }, [organisationCount, address]);
@@ -353,6 +353,8 @@ export function Home({
     (scopes.status === 'ready' && scopes.value.some((scope) => canDrawFor(scope.capability))) ||
     (organisations.status === 'ready' && organisations.value.some((org) => org.organisationId === selectedOrgId && (org.role === 'admin' || org.practice)));
   const inOrganisation = organisations.status === 'ready' && organisations.value.some((org) => org.organisationId === selectedOrgId);
+  // Anyone else may still open it where they draw (see `openSample`); the card names where it goes.
+  const sampleOffered = sampleInPractice || canMakeDesigns;
   // The first step names the button that is really here: the welcome's Start drawing, Home's New design, or neither.
   const startsWith = homeStartsWith(
     organisationCount === 0 && practice !== undefined && !waitingInvitee,
@@ -453,9 +455,14 @@ export function Home({
       await openSampleIn(home, sampleId);
       return;
     }
-    if (practice === undefined) return;
-    sampleAfterPractice = sampleId;
-    await practice.onMake();
+    if (practice !== undefined) {
+      sampleAfterPractice = sampleId;
+      await practice.onMake();
+      return;
+    }
+    // Someone who does not run the server cannot have a Practice space yet (ADR-0069, "Not decided"). Until that is
+    // decided their sample opens where they draw, as before, but as one copy that reopens, and the card says so.
+    if (selectedOrganisation && canMakeDesigns) await openSampleIn(selectedOrganisation, sampleId);
   }
 
   /** Open `sampleId` in `organisation` (the Practice space): its existing copy, or a fresh one made there. */
@@ -464,22 +471,17 @@ export function Home({
     setSampleBusy(true);
     try {
       const spec = sample(sampleId);
-      const here = organisation.organisationId === selectedOrgId;
-      const list = here && designs.status === 'ready' ? designs.value : await fetchDesigns(organisation.organisationId);
+      // Asked afresh, never read from Home's state: the selection may have just moved to the Practice space, and
+      // what Home holds can still be the last organisation's list and folders.
+      const list = await fetchDesigns(organisation.organisationId);
       const existing = findSampleCopy(list, loadFirstSteps(accountId), sampleId, spec.name, HOME_SAMPLE);
-      const named = existing ?? (await copySample(organisation, spec, spec.name, await scopesOf(organisation)));
+      const named = existing ?? (await copySample(organisation, spec, spec.name, await fetchScopes(organisation.organisationId)));
       rememberSample(accountId, named.designId, sampleId);
       onOpenRacks(organisation, named);
     } catch (error: unknown) {
       setSampleError(describeError(error));
       setSampleBusy(false);
     }
-  }
-
-  /** The folders of `organisation`: the ones Home has loaded when it is the selected one, else asked for. */
-  async function scopesOf(organisation: Organisation): Promise<Scope[]> {
-    if (organisation.organisationId === selectedOrgId && scopes.status === 'ready') return scopes.value;
-    return fetchScopes(organisation.organisationId);
   }
 
   /** A fresh copy of a sample as a design of the person's own, in the place New design puts one, named `name`. */
@@ -802,6 +804,7 @@ export function Home({
             disabled={organisations.status !== 'ready'}
             error={sampleError ?? (sampleHomeOrg == null ? (practice?.error ?? null) : null)}
             onOpen={() => void openSample()}
+            opensIn={sampleInPractice ? null : selectedOrganisation.displayName}
             practice={{ summary: sample(PRACTICE_SAMPLE).summary, onOpen: () => void openSample(PRACTICE_SAMPLE) }}
           />
         )}

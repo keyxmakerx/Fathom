@@ -476,12 +476,19 @@ function AccountForm({ onMinted, onMade }: { onMinted: (m: Minted) => void; onMa
  * this id is not in it. */
 function SignedInAs({ operatorId, operators }: { operatorId: string; operators: Loaded<OperatorRow[]> }) {
   const me = operators.status === 'ready' ? operators.value.find((row) => row.id === operatorId) : undefined;
-  if (me === undefined) return <code className="console__id">{operatorId}</code>;
+  // The id stays on the element for the browser drives; a person reads the name.
+  if (me === undefined) {
+    return (
+      <code className="console__id" data-operator-id={operatorId}>
+        {operatorId}
+      </code>
+    );
+  }
   return (
-    <>
+    <span className="console__id console__id--named" data-operator-id={operatorId} title={operatorId}>
       <strong>{me.displayName}</strong>
       {me.address !== null && me.address !== me.displayName && <> ({me.address})</>}
-    </>
+    </span>
   );
 }
 

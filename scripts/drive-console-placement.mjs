@@ -511,7 +511,7 @@ async function main() {
     'the console opened on the FIRST press: the first run ended on a session that had proved the second factor',
     (await page.locator('.home [role="alert"]').count()) === 0,
   );
-  const operatorId = (await page.locator('.console__id').innerText()).trim();
+  const operatorId = ((await page.locator('.console__id').getAttribute('data-operator-id')) ?? '').trim();
   check('and the console names the operator id', /^[0-9A-HJKMNP-TV-Z]{26}$/.test(operatorId), operatorId);
   const bannerText = await page.locator('.console-banner').innerText().catch(() => '');
   check(

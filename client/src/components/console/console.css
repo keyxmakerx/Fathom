@@ -17,6 +17,10 @@
   font-family: var(--mono, ui-monospace, monospace);
 }
 
+.console__id--named {
+  font-family: inherit;
+}
+
 .console__section {
   max-width: 64rem;
   border-top: var(--rule-hair) solid var(--hairline);
