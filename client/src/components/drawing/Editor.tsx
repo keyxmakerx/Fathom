@@ -7,6 +7,7 @@ import '../../styles/drawing.css';
 // here, read-only, rather than copied.
 import '../config/config.css';
 import { DEVICE_ROLES } from '../../document/edit';
+import { PowerSection } from './PowerSection';
 import { PORT_CONNECTOR_VALUES, PORT_FACE_VALUES, PORT_SERVICE_VALUES, faceWords, type PortFace } from '../../document/compat';
 import { expandPortPattern, previewLabels } from '../../document/portPattern';
 // `OWNERSHIP_VALUES` (`Cable.ownership`'s own enum) — the same "mirrored
@@ -2499,6 +2500,7 @@ function panelFor(
                   <DeviceSections
                     sections={{
                       connections: <ConnectionsSection chassis={chassis} view={view} actions={actions} />,
+                      power: <PowerSection id={chassis.deviceId} />,
                       containers: <ContainersSection deviceId={chassis.deviceId} actions={actions} />,
                       management: (
                         <Fold title="Management" summary={chassis.managementAddress || 'no address'} testId="management-fold">
@@ -2767,6 +2769,8 @@ function panelFor(
             ))}
           </div>
         ) : null}
+
+        <PowerSection id={fixture.id} />
 
         <PlacedOnControl itemId={fixture.id} placement={placement} view={view} actions={actions} />
 

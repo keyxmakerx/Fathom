@@ -490,8 +490,14 @@ impl<F: FnMut() -> Ulid> Builder<'_, F> {
             }
             Ask::AddNode { kind, name, fields } => {
                 let kind = NodeKind::from_name(kind)
-                    .filter(|k| ai_reading::settable_node_kind(self.tiers, *k))
-                    .ok_or_else(|| op_refused(index, "adds a kind this connection may not add"))?;
+                    .ok_or_else(|| op_refused(index, "adds a kind Fathom does not know"))?;
+                if !ai_reading::settable_node_kind(self.tiers, kind) {
+                    let why = ai_reading::why_hidden(kind, self.tiers);
+                    return Err(op_refused(
+                        index,
+                        ai_reading::refusal_words(kind.name(), why),
+                    ));
+                }
                 self.permit(index, ai_work::work_of_node(kind))?;
                 self.only_kind(index, kind.name())?;
                 let rec = self.record();
@@ -514,8 +520,14 @@ impl<F: FnMut() -> Ulid> Builder<'_, F> {
                 fields,
             } => {
                 let kind = EdgeKind::from_name(kind)
-                    .filter(|k| ai_reading::settable_edge_kind(self.tiers, *k))
-                    .ok_or_else(|| op_refused(index, "adds a kind this connection may not add"))?;
+                    .ok_or_else(|| op_refused(index, "adds a kind Fathom does not know"))?;
+                if !ai_reading::settable_edge_kind(self.tiers, kind) {
+                    let why = ai_reading::why_hidden_edge(kind, self.tiers);
+                    return Err(op_refused(
+                        index,
+                        ai_reading::refusal_words(kind.name(), why),
+                    ));
+                }
                 self.permit(index, ai_work::work_of_edge(kind))?;
                 self.only_kind(index, kind.name())?;
                 let from = self.resolve_node(index, from)?;
@@ -1238,9 +1250,17 @@ mod tests {
         for (ops, why) in [
             (
                 r#"{"op":"add_node","kind":"SecurityPolicy"}"#,
-                "adds a kind",
+                "keeps from AI apps on purpose",
             ),
-            (r#"{"op":"add_node","kind":"Note"}"#, "adds a kind"),
+            (
+                r#"{"op":"add_node","kind":"Note"}"#,
+                "needs the notes access level",
+            ),
+            (
+                r#"{"op":"add_node","kind":"Lesson"}"#,
+                "does not offer to AI apps yet",
+            ),
+            (r#"{"op":"add_node","kind":"Nonsense"}"#, "does not know"),
             (
                 r#"{"op":"add_node","kind":"Device","fields":{"serial_number":"X1"}}"#,
                 "may not change",

@@ -134,6 +134,15 @@
   user-select: none;
 }
 
+/* With the Pan tool a drag that starts on a rack moves the view (sign-off r167), so the pointer on the rack is
+   the one bare canvas shows. */
+.drawing[data-canvas-tool='pan'] .react-flow__node-rack:not(.draggable) {
+  cursor: grab;
+}
+.drawing[data-canvas-tool='pan']:has(.react-flow__pane.dragging) .react-flow__node-rack:not(.draggable) {
+  cursor: grabbing;
+}
+
 .drawing-rack__label {
   height: 16px;
   /* `font-size` comes from the counter-scale rule near the top of this
@@ -1055,11 +1064,12 @@
   opacity: 0.4;
 }
 
-/* Where cables cross under the pointer: how many, which one is lit, and the key that moves on. */
+/* Where cables cross under the pointer: how many, which one is lit, and the key that moves on. Above the zoom
+   pill, as the empty design's note is (`.drawing-empty-hint`): the pill lay over its middle (sign-off r167). */
 .drawing-cable-crossing {
   position: absolute;
   left: 50%;
-  bottom: var(--s2);
+  bottom: calc(var(--s3) + var(--control-h, 28px) + var(--s4));
   z-index: 6;
   transform: translateX(-50%);
   padding: 2px var(--s2);
@@ -1921,6 +1931,33 @@
 
 /* A port's speed where its line meets the box (r109): small mono ink, haloed by the page so a line under it
    stays readable. Never a box, never a colour. */
+/* A switch's port strip (sign-off r109): its data ports along the bottom of its box, a cabled one filled
+   ink. Its lines leave the box under their port. Ink only: a coloured box means a warning. */
+.drawing-diagram-box--strip {
+  position: relative;
+  padding-bottom: 20px;
+}
+.drawing-port-strip {
+  position: absolute;
+  inset: -2px;
+  pointer-events: none;
+}
+.drawing-port-strip__port {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--ink);
+  background: var(--page);
+  font-family: var(--mono);
+  font-size: 6px;
+  line-height: 5px;
+  text-align: center;
+  color: var(--ink);
+  overflow: hidden;
+}
+.drawing-port-strip__port--cabled {
+  background: var(--ink);
+  color: var(--page);
+}
 .drawing-speed-tag {
   font-family: var(--mono);
   font-size: 9px;
@@ -3020,4 +3057,35 @@
 /* A line's words fade with the line when a trace does not cross it. */
 .trace-faded-label {
   opacity: var(--phantom);
+}
+
+/* MOD-7: the device panel's Power section — what a device is powered by, and what a UPS or PDU feeds. */
+.power-section__summary {
+  margin: var(--s1) 0;
+  font-weight: 600;
+}
+.power-section__summary--caution {
+  color: var(--caution);
+}
+.power-section__none {
+  color: var(--muted);
+}
+.power-section__feeds {
+  margin-top: var(--s2);
+}
+.power-section__list {
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.power-section__list li {
+  padding: 2px 0;
+}
+.power-section__via {
+  color: var(--muted);
+}
+.power-section__hint {
+  margin: var(--s1) 0 0;
+  font-size: var(--t-micro);
+  color: var(--muted);
 }

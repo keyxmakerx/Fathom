@@ -89,7 +89,7 @@ over this lock in `scripts/gate-reader.sh` and CI's `reader` job.
 | `der` | `0.8.3` | Apache-2.0 OR MIT | transitive | no | no | Sun, 25 Oct 2026 22:03:45 GMT | https://github.com/RustCrypto/formats |
 | `des` | `0.9.0` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:30:26 GMT | https://github.com/RustCrypto/block-ciphers |
 | `digest` | `0.11.3` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:57:12 GMT | https://github.com/RustCrypto/traits |
-| `ecdsa` | `0.17.0` | Apache-2.0 OR MIT | transitive | no | no | Thu, 02 Jul 2026 14:36:11 GMT | https://github.com/RustCrypto/signatures |
+| `ecdsa` | `0.17.1` | Apache-2.0 OR MIT | transitive | no | no | Wed, 09 Dec 2026 20:37:03 GMT | https://github.com/RustCrypto/signatures |
 | `ed25519` | `3.0.0` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 18:07:23 GMT | https://github.com/RustCrypto/signatures |
 | `ed25519-dalek` | `3.0.0` | BSD-3-Clause | transitive | no | no | Mon, 06 Jul 2026 16:23:11 GMT | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek |
 | `elliptic-curve` | `0.14.3` | Apache-2.0 OR MIT | transitive | no | no | Sun, 25 Oct 2026 15:50:55 GMT | https://github.com/RustCrypto/traits |
@@ -137,13 +137,13 @@ over this lock in `scripts/gate-reader.sh` and CI's `reader` job.
 | `once_cell` | `1.21.4` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 15:34:01 GMT | https://github.com/matklad/once_cell |
 | `p256` | `0.14.0` | Apache-2.0 OR MIT | transitive | no | no | Fri, 03 Jul 2026 17:56:53 GMT | https://github.com/RustCrypto/elliptic-curves |
 | `p384` | `0.14.0` | Apache-2.0 OR MIT | transitive | no | no | Mon, 06 Jul 2026 16:39:17 GMT | https://github.com/RustCrypto/elliptic-curves |
-| `p521` | `0.14.0` | Apache-2.0 OR MIT | transitive | no | no | Wed, 08 Jul 2026 21:10:15 GMT | https://github.com/RustCrypto/elliptic-curves |
+| `p521` | `0.14.1` | Apache-2.0 OR MIT | transitive | no | no | Thu, 10 Dec 2026 00:52:03 GMT | https://github.com/RustCrypto/elliptic-curves |
 | `pageant` | `0.2.5` | Apache-2.0 | transitive | no | no | Sun, 25 Oct 2026 16:41:15 GMT | https://github.com/warp-tech/russh |
 | `password-hash` | `0.6.1` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 18:01:07 GMT | https://github.com/RustCrypto/traits |
 | `pbkdf2` | `0.13.0` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:46:46 GMT | https://github.com/RustCrypto/password-hashes |
 | `pem-rfc7468` | `1.0.0` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 16:56:04 GMT | https://github.com/RustCrypto/formats |
 | `phc` | `0.6.1` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 17:35:35 GMT | https://github.com/RustCrypto/formats |
-| `pin-project-lite` | `0.2.17` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 14:40:19 GMT | https://github.com/taiki-e/pin-project-lite |
+| `pin-project-lite` | `0.2.19` | Apache-2.0 OR MIT | transitive | no | no | Wed, 02 Dec 2026 16:29:15 GMT | https://github.com/taiki-e/pin-project-lite |
 | `pkcs1` | `0.8.0-rc.4` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 16:48:39 GMT | https://github.com/RustCrypto/formats |
 | `pkcs5` | `0.8.1` | Apache-2.0 OR MIT | transitive | no | no | Mon, 29 Jun 2026 04:17:34 GMT | https://github.com/RustCrypto/formats |
 | `pkcs8` | `0.11.0` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 17:57:04 GMT | https://github.com/RustCrypto/formats |
@@ -168,10 +168,10 @@ over this lock in `scripts/gate-reader.sh` and CI's `reader` job.
 | `scrypt` | `0.12.0` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:03:30 GMT | https://github.com/RustCrypto/password-hashes |
 | `sec1` | `0.8.1` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 17:13:56 GMT | https://github.com/RustCrypto/formats |
 | `semver` | `1.0.28` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:11:15 GMT | https://github.com/dtolnay/semver |
-| `serde` | `1.0.229` | MIT OR Apache-2.0 | transitive | yes | no | Sat, 18 Jul 2026 23:05:14 GMT | https://github.com/serde-rs/serde |
-| `serde_core` | `1.0.229` | MIT OR Apache-2.0 | transitive | yes | no | Sat, 18 Jul 2026 23:05:12 GMT | https://github.com/serde-rs/serde |
-| `serde_derive` | `1.0.229` | MIT OR Apache-2.0 | transitive | no | yes | Sat, 18 Jul 2026 23:05:08 GMT | https://github.com/serde-rs/serde |
-| `serde_json` | `1.0.154` | MIT OR Apache-2.0 | DIRECT | yes | no | Sun, 11 Oct 2026 15:31:47 GMT | https://github.com/serde-rs/json |
+| `serde` | `1.0.228` | MIT OR Apache-2.0 | transitive | yes | no | Sun, 28 Jun 2026 16:28:51 GMT | https://github.com/serde-rs/serde |
+| `serde_core` | `1.0.228` | MIT OR Apache-2.0 | transitive | yes | no | Sun, 28 Jun 2026 16:26:25 GMT | https://github.com/serde-rs/serde |
+| `serde_derive` | `1.0.228` | MIT OR Apache-2.0 | transitive | no | yes | Sun, 28 Jun 2026 16:27:15 GMT | https://github.com/serde-rs/serde |
+| `serde_json` | `1.0.157` | MIT OR Apache-2.0 | DIRECT | yes | no | Mon, 07 Dec 2026 03:08:16 GMT | https://github.com/serde-rs/json |
 | `serdect` | `0.4.3` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 16:55:14 GMT | https://github.com/RustCrypto/formats |
 | `sha1` | `0.11.0` | MIT OR Apache-2.0 | DIRECT | no | no | Sun, 28 Jun 2026 17:51:00 GMT | https://github.com/RustCrypto/hashes |
 | `sha2` | `0.11.1` | MIT OR Apache-2.0 | DIRECT | no | no | Mon, 12 Oct 2026 18:58:24 GMT | https://github.com/RustCrypto/hashes |

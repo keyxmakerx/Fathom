@@ -28,7 +28,9 @@ import {
   seedCableGroupsSpeedScene,
   seedShowScene,
   seedRoutingScene,
+  seedPowerScene,
   seedLinksScene,
+  seedStripScene,
   seedRoutingVrfScene,
   seedRoutingNatScene,
   seedBesideChange,
@@ -51,6 +53,7 @@ import {
   seedPrintScene,
   seedShelfScene,
   seedShelfRoomScene,
+  seedShelfCableScene,
   seedSweetchScene,
   seedSweetchCrossScene,
   seedBulkEstate,
@@ -206,7 +209,9 @@ async function main() {
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
+  else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
   else if (scene === 'links') doc = seedLinksScene(catalogue, ME);
+  else if (scene === 'strip') doc = seedStripScene(catalogue, ME);
   else if (scene === 'routing-vrf') doc = seedRoutingVrfScene(catalogue, ME);
   else if (scene === 'routing-nat') doc = seedRoutingNatScene(catalogue, ME);
   else if (scene === 'conflict') doc = seedConflictingChange(catalogue, ME, COLLEAGUE);
@@ -228,6 +233,7 @@ async function main() {
   else if (scene === 'node-identity') doc = seedManyDevicesScene(catalogue, ME);
   else if (scene === 'shelf') doc = seedShelfScene(catalogue, ME);
   else if (scene === 'shelf-room') doc = seedShelfRoomScene(catalogue, ME);
+  else if (scene === 'shelf-cable') doc = seedShelfCableScene(catalogue, ME);
   else if (scene === 'sweetch') doc = seedSweetchScene(catalogue, ME);
   else if (scene === 'sweetch-cross') doc = seedSweetchCrossScene(catalogue, ME);
   else if (scene === 'trace') doc = await seedTraceScene(catalogue);

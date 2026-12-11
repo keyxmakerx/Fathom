@@ -9,6 +9,7 @@ import { passToWallThing } from './cableYield';
 import { pointAlong, polylineLength, type Pt, type Tie, type TiedRoute, type Waypoint } from './cableRoute';
 import { cableShape, FadedTips, useCableSway } from './cableShape';
 import type { CableView } from './contract';
+import { cableMeant } from './cableMeant';
 import { FRESH_PLAY_MS, isFreshCable, markCablePlayed } from './cableMotion';
 import { useLive, useLiveStore } from './liveStore';
 import { PlanEdgeTag } from './PlanGhostEdge';
@@ -223,8 +224,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
     // Over a port or a device on a wall the press is that thing's (`cableYield.ts`).
     if (passToWallThing(event.nativeEvent)) return event.stopPropagation();
     // Where cables cross, the click selects the one the pointer picked (nearest, or Tabbed to).
-    const picked = store.getState().hoveredCableId;
-    const id = picked != null && store.getState().hoverStack.includes(picked) ? picked : cable.id;
+    const id = cableMeant(store, cable.id);
     // The cable's own press, not the canvas's; its card still comes, for the cable picked (`ownPress.ts`).
     ownPress(event, { kind: 'cable', id });
     onSelect(id);
