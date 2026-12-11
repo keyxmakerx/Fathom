@@ -43,6 +43,7 @@ const SHOTS = process.env.FATHOM_SHOTS ?? '/mnt/project-files/briefs/passkeys';
 mkdirSync(WORK, { recursive: true });
 mkdirSync(SHOTS, { recursive: true });
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failures = 0;
 function check(what, ok, detail = '') {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? ' — ' + detail : ''}`);
@@ -230,6 +231,8 @@ async function main() {
 
   const shots = [];
   const shot = async (name, opts = {}) => {
+    await page.mouse.move(0, 0);
+    await sleep(600);
     const path = join(SHOTS, `${name}.png`);
     await page.screenshot({ path, fullPage: opts.fullPage ?? false });
     shots.push(path);
@@ -278,6 +281,7 @@ async function main() {
   await page.emulateMedia({ colorScheme: 'light' });
 
   // ---- 3. sign out, then back in with the passkey --------------------------
+  await page.click('.account__back');
   await page.click('[aria-label="Account menu"]');
   await page.click('text=Sign out');
   await page.waitForSelector('#signin-password', { timeout: 20000 });

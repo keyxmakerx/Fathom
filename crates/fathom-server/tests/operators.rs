@@ -4000,6 +4000,9 @@ fn exactly_one_route_in_this_server_has_a_field_a_password_could_arrive_in() {
         "async fn request_reset_handler",
         "async fn redeem_reset_handler",
         "async fn operator_setup_handler",
+        // ADR-0100: adding a passkey asks for the current password, as replacing the
+        // authenticator app does (ADR-0057 decision 3).
+        "async fn begin_passkey_handler",
         // The router that carries them: it names the paths.
         "pub fn credential_router",
         // `sessions.rs` — the sign-in path, which is ONE act spread over a
@@ -4011,6 +4014,8 @@ fn exactly_one_route_in_this_server_has_a_field_a_password_could_arrive_in() {
         "pub struct SignInAttempt",
         "pub async fn sign_in(",
         "pub async fn sign_in_with_credentials",
+        // ADR-0100: the same act with a passkey assertion beside the password.
+        "pub async fn sign_in_with_second_factor",
         "async fn attempt_sign_in",
         "async fn check_second_factor",
         // The setup-only gate's predicate (2026-09-21 fix round, S1): reads

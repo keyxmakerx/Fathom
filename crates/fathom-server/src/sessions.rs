@@ -2406,6 +2406,20 @@ impl SessionStore {
                 ));
             }
 
+            // **The site chain's lock before the account row's** (2026-12-11). The second
+            // factor below writes `accounts` (the app code's last step) and so locks the row;
+            // a disable takes the chain lock first and then updates the same row. Taking the
+            // chain lock here, after the password's argon2id so sign-ins do not queue behind
+            // each other's hashing, gives both the same order, so they wait rather than
+            // deadlock. The lock is the one `append_site` takes below, held to commit.
+            chains::lock_site(tx, &self.deployment).await.map_err(|_| {
+                (
+                    Some(AccountBucket::Account(account.clone())),
+                    "database",
+                    SessionError::Corrupt("site chain lock"),
+                )
+            })?;
+
             // The app code, when one is enrolled. Six digits is a TOTP code;
             // anything else is tried as a backup code (resolution 3), so a lost
             // phone is recoverable without a second form field.
@@ -2535,6 +2549,43 @@ impl SessionStore {
         let digest = key
             .as_ref()
             .map(|_| evidence_digest(&challenge, evidence_sig));
+        // **A disable that races this sign-in** (People's attack round, 2026-12-11). The
+        // `disabled_at` read above ran before the site chain's lock, so a disable that committed
+        // since would miss this session. Take that lock (already held after a password; taking
+        // it twice is harmless) and read it again: a disable appends its own entry first, so it
+        // has either committed, and is seen now, or waits for this commit and then ends this
+        // session. The row is held FOR SHARE so a disable's UPDATE waits for this transaction
+        // whatever order it locks in. Before this sign-in's own entry, so a refusal here leaves
+        // no `account_signin` beside its `account_signin_failed`.
+        if kind == PrincipalKind::Account {
+            chains::lock_site(tx, &self.deployment).await.map_err(|_| {
+                (
+                    Some(AccountBucket::Account(account.clone())),
+                    "database",
+                    SessionError::Corrupt("site chain lock"),
+                )
+            })?;
+            let still = tx
+                .query_opt(
+                    "SELECT disabled_at IS NULL FROM accounts WHERE id = $1 FOR SHARE",
+                    &[&account],
+                )
+                .await
+                .map_err(|e| {
+                    (
+                        Some(AccountBucket::Account(account.clone())),
+                        "database",
+                        SessionError::Db(e),
+                    )
+                })?;
+            if !matches!(still, Some(ref r) if r.get::<_, bool>(0)) {
+                return Err((
+                    Some(AccountBucket::Account(account.clone())),
+                    "account_disabled",
+                    SessionError::SignInRefused,
+                ));
+            }
+        }
         // §7.2 names both; which one this is is the one fact a reader of the site
         // chain can group by without the metadata key.
         let entry_type = match kind {

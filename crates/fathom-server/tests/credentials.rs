@@ -166,6 +166,7 @@ async fn operator_store(pool: &Pool, ring: Arc<KeyRing>) -> OperatorStore {
 }
 
 /// One account and the key it would sign with if it had one enrolled.
+#[derive(Clone)]
 struct Person {
     account: repo::AccountId,
     address: String,
@@ -3017,4 +3018,99 @@ async fn the_sign_in_route_offers_passkeys_and_takes_an_assertion() {
     let blob = assertion_blob(&cdj, &auth, &sig, b"wire-key");
     let (status, _, _) = post_full(addr, "/session", &body("", Some(&blob))).await;
     assert_eq!(status, "200", "a ten-field body with a passkey signs in");
+}
+
+/// **A disable that commits while a sign-in is in flight refuses that sign-in** (People's attack
+/// round, 2026-12-11). The sign-in reads `disabled_at` early; the disable here lands after that
+/// read and before the session row is written. The site chain's lock is held from outside so the
+/// sign-in stops at its own chain entry, between the two, and the disable is written then.
+#[tokio::test]
+async fn a_disable_landing_during_a_sign_in_refuses_it() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions = Arc::new(sessions_store(&pool, Arc::clone(&ring)).await);
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let enrolled = an_enrolled_account(&pool, &ring, &sessions, &creds, "disable-race").await;
+    let code = wait_for_a_fresh_code(&enrolled.secret).await;
+
+    let holder = superuser().await;
+    let deployment_id = chains::deployment_id(&holder).await.expect("deployment");
+    holder
+        .execute(
+            "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+            &[&format!("site:{deployment_id}")],
+        )
+        .await
+        .expect("hold the site chain's lock");
+
+    let account_id = enrolled.person.account.to_string();
+    let before = sessions_of(&holder, &account_id).await;
+
+    let racing = {
+        let sessions = Arc::clone(&sessions);
+        let person = enrolled.person.clone();
+        let code = code.clone();
+        tokio::spawn(async move { sign_in_with(&sessions, &person, A_REAL_PASSWORD, &code).await })
+    };
+    // Let the sign-in pass its first `disabled_at` read and block on the chain lock.
+    let mut waiting = false;
+    for _ in 0..100 {
+        let n: i64 = holder
+            .query_one(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if n > 0 {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        waiting,
+        "the sign-in must reach the chain lock for this test to mean anything"
+    );
+
+    holder
+        .execute(
+            "UPDATE accounts SET disabled_at = now() WHERE id = $1",
+            &[&enrolled.person.account.to_string()],
+        )
+        .await
+        .expect("disable the account while the sign-in waits");
+    holder
+        .execute(
+            "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+            &[&format!("site:{deployment_id}")],
+        )
+        .await
+        .unwrap();
+
+    let outcome = racing.await.expect("the sign-in task");
+    assert!(
+        matches!(outcome, Err(SessionError::SignInRefused)),
+        "a sign-in must not open a session for an account disabled before its session row was \
+         written, got {:?}",
+        outcome.map(|_| ())
+    );
+    assert_eq!(
+        sessions_of(&holder, &account_id).await,
+        before,
+        "no session row was written"
+    );
+}
+
+async fn sessions_of(client: &tokio_postgres::Client, account: &str) -> i64 {
+    client
+        .query_one(
+            "SELECT count(*) FROM sessions WHERE principal_id = $1",
+            &[&account],
+        )
+        .await
+        .expect("count sessions")
+        .get(0)
 }
