@@ -1,3 +1,4 @@
+import type { OverviewData } from '../places/EstateOverview';
 import type { ReactNode } from 'react';
 
 import type { DesignSummary } from '../../api/designs';
@@ -226,6 +227,8 @@ export interface ShellProps {
       designs: readonly DesignSummary[];
       onDesignMade: (design: DesignSummary) => void;
     };
+    /** ADR-0095: the Every site stop as the overview. */
+    overview?: OverviewData;
   };
 
   /** r30-panels: more tabs for the right-hand panel (Checks, a plan, "It's down", a trace). What each draws goes

@@ -5,7 +5,7 @@
 import { body } from './fieldDefinitions';
 import { signedFetch } from './signedFetch';
 
-export type EstateKind = 'device' | 'card' | 'optic' | 'power_supply' | 'spare' | 'plan' | 'issue';
+export type EstateKind = 'device' | 'card' | 'optic' | 'power_supply' | 'spare' | 'plan' | 'issue' | 'connection';
 
 export interface EstateHit {
   design: string;
@@ -97,6 +97,7 @@ export const ESTATE_KIND_WORD: Record<EstateKind, string> = {
   spare: 'Spare',
   plan: 'Plan',
   issue: 'Issue',
+  connection: 'Connection point',
 };
 
 /** Ask the app to open a thing in another design, the way a scanned label does (ADR-0075). */
@@ -149,4 +150,78 @@ export async function fetchFarEnds(organisationId: string, ends: ReadonlyArray<{
     out.push(...parseFar(await signedFetch('POST', path, body({ ends: chunk }))));
   }
   return out;
+}
+
+/** What kind of connection point a port is (`PhysicalPort.connection_point`, schema 0.43; ADR-0095 decision 8). */
+export type ConnectionKind = 'customer_handoff' | 'carrier_circuit' | 'cross_connect' | 'splice' | 'our_sites';
+
+export const CONNECTION_KINDS: readonly ConnectionKind[] = ['customer_handoff', 'carrier_circuit', 'cross_connect', 'splice', 'our_sites'];
+
+export const CONNECTION_KIND_WORD: Record<ConnectionKind, string> = {
+  customer_handoff: 'Customer handoff',
+  carrier_circuit: 'Carrier circuit',
+  cross_connect: 'Cross-connect',
+  splice: 'Splice',
+  our_sites: 'Our two sites',
+};
+
+/** One connection point, as `/estate/connections` answers it: a port marked as one, or a port whose cable ends in
+ * another design (ADR-0079). The far end is named only from a design this person may read; otherwise `their` is the
+ * near design's own word for it and `far` stays absent. */
+export interface ConnectionPoint {
+  design: string;
+  designName: string | null;
+  /** The port. */
+  element: string;
+  port: string;
+  device: string;
+  place: string;
+  kind: ConnectionKind | null;
+  circuit: string;
+  carrier: string;
+  their: string;
+  /** The other design and port, when the cable ends in another design. */
+  far: { design: string; element: string } | null;
+  /** Present only when the far design is one this person may read. */
+  farOpen: { designName: string | null; device: string; port: string } | null;
+}
+
+export interface ConnectionsAnswer {
+  points: ConnectionPoint[];
+  designs: number;
+  behind: number;
+  /** The list stopped at the server's cap. */
+  more: boolean;
+}
+
+export function parseConnections(bytes: Uint8Array): ConnectionsAnswer {
+  const raw = JSON.parse(new TextDecoder().decode(bytes)) as { hits?: unknown[]; designs?: unknown; behind?: unknown; more?: unknown };
+  const points = (raw.hits ?? []).map((h): ConnectionPoint => {
+    const o = (h ?? {}) as Record<string, unknown>;
+    const p = (o.point ?? {}) as Record<string, unknown>;
+    const meets = str(p.meets);
+    const farDesign = str(p.farDesign);
+    const farElement = str(p.farElement);
+    const readable = 'farDesignName' in o;
+    return {
+      design: str(o.design),
+      designName: typeof o.designName === 'string' ? o.designName : null,
+      element: str(o.element),
+      port: str(o.name),
+      device: str(o.device),
+      place: str(o.place),
+      kind: (CONNECTION_KINDS as readonly string[]).includes(meets) ? (meets as ConnectionKind) : null,
+      circuit: str(p.circuit),
+      carrier: str(p.carrier),
+      their: str(p.their),
+      far: farDesign !== '' && farElement !== '' ? { design: farDesign, element: farElement } : null,
+      farOpen: readable ? { designName: typeof o.farDesignName === 'string' ? o.farDesignName : null, device: str(o.farDevice), port: str(o.farPort) } : null,
+    };
+  });
+  return { points, designs: Number(raw.designs ?? 0), behind: Number(raw.behind ?? 0), more: raw.more === true };
+}
+
+export async function fetchConnections(organisationId: string): Promise<ConnectionsAnswer> {
+  const path = `/organisations/${encodeURIComponent(organisationId)}/estate/connections`;
+  return parseConnections(await signedFetch('POST', path, body({})));
 }

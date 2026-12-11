@@ -320,6 +320,7 @@ export function Shell({
               onOpenScope={places.onOpenScope}
               onBack={() => setAbove(null)}
               floorPlan={places.floorPlan}
+              overview={places.overview}
             />
           )}
           {toolsOnCanvas && (

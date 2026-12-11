@@ -1293,6 +1293,11 @@ export default function App() {
         designs: orgDesigns,
         onDesignMade: (design: DesignSummary) => setOrgDesigns((current) => [...current, design]),
       },
+      overview: {
+        organisationId: view.organisation.organisationId,
+        designs: orgDesigns,
+        onScopeChanged: (scope: Scope) => setScopes((current) => current.map((s) => (s.scopeId === scope.scopeId ? scope : s))),
+      },
     },
   };
 
