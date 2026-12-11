@@ -126,7 +126,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 578 -> 579: where a thing sits along a shelf (`SitsOn.x_mm`, 644, schema 0.40).
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
-    assert_eq!(fk.entries.len(), 583, "field-key registry entries");
+    // 583 -> 584: a doc's kind (`Doc.kind`, 780, schema 0.43).
+    assert_eq!(fk.entries.len(), 584, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -228,6 +229,7 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.39 -> 0.40 is where a thing sits along a shelf: one optional field, `SitsOn.x_mm` (644).
     // 0.40 -> 0.41: two optional SystemSettings fields, telnet_enabled and http_enabled.
     // 0.41 -> 0.42 is `ups` and `pdu` on `Device.role` (MOD-7): two enum variants, no key.
+    // 0.42 -> 0.43 is a doc's kind: one optional field, `Doc.kind` (780).
     assert_eq!(tree.version.as_deref(), Some("0.43"));
 }
 

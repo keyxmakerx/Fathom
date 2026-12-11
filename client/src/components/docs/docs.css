@@ -438,6 +438,7 @@
   padding: var(--s1) 0;
   list-style: none;
   background: var(--pop-bg);
+  -webkit-backdrop-filter: var(--pop-blur);
   backdrop-filter: var(--pop-blur);
   box-shadow: var(--shadow-pop);
   border: var(--rule-hair) solid var(--control-line);
@@ -587,12 +588,12 @@
   white-space: nowrap;
 }
 
-.doc-history__list {
-  table-layout: fixed;
-}
-
-.doc-history__list th:first-child {
-  width: 7.5em;
+/* Version and When take what they need on one line; Who and Comment share the rest. */
+.doc-history__list th:first-child,
+.doc-history__list th:nth-child(3),
+.doc-history__list td:nth-child(3) {
+  width: 1%;
+  white-space: nowrap;
 }
 
 .doc-history__list tr {

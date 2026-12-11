@@ -44,6 +44,7 @@ export function DocHistory({ api, id, nameOf }: { api: DocsApi; id: string; name
   if (!latest) return <p className="docs-note">No versions are kept for this doc.</p>;
   const a = versions.find((v) => v.n === left) ?? versions[0]!;
   const b = versions.find((v) => v.n === right) ?? latest;
+  const anyComment = versions.some((v) => v.comment);
   const [older, newer] = a.n <= b.n ? [a, b] : [b, a];
   const label = (v: DocVersion) => `Version ${v.n} · ${nameOf(v.who)} · ${when(v.when)}${v.n === latest.n ? ' (now)' : ''}`;
   const picker = (value: number, set: (n: number) => void, aria: string) => (
@@ -98,13 +99,14 @@ export function DocHistory({ api, id, nameOf }: { api: DocsApi; id: string; name
         </div>
       ) : null}
       {refusal != null ? <p className="docs-problem">{refusal}</p> : null}
+      {/* Comment only when some version carries one: an empty column costs the narrow panel its width. */}
       <table className="docs-table doc-history__list">
         <thead>
           <tr>
             <th>Version</th>
             <th>Who</th>
             <th>When</th>
-            <th>Comment</th>
+            {anyComment ? <th>Comment</th> : null}
           </tr>
         </thead>
         <tbody>
@@ -113,7 +115,7 @@ export function DocHistory({ api, id, nameOf }: { api: DocsApi; id: string; name
               <td>{v.n}</td>
               <td>{nameOf(v.who)}</td>
               <td className="docs-table__when">{when(v.when)}</td>
-              <td>{v.comment || '—'}</td>
+              {anyComment ? <td>{v.comment || '—'}</td> : null}
             </tr>
           ))}
         </tbody>

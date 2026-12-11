@@ -5674,7 +5674,10 @@ mod tests {
             g.end_batch().unwrap();
             g
         };
-        assert_eq!(fathom_workspace::find_credential(&graph_with(body(""))), None);
+        assert_eq!(
+            fathom_workspace::find_credential(&graph_with(body(""))),
+            None
+        );
         assert_eq!(
             fathom_workspace::find_credential(&graph_with(body("admin password: Hunter2!"))),
             Some(("Doc", 7))

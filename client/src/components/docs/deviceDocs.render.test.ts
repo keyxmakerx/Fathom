@@ -3,9 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { startDevicePage } from '../../document/devicePage';
-import { factBlock } from '../../document/docFacts';
+import { factBlock, type LoginsOf } from '../../document/docFacts';
 import { docVersions } from '../../document/docHistory';
-import { linkTargets, mentionsOf, refLabel } from '../../document/docRefs';
+import { linkTargets, mentionsOf, refLabel, type FactSet } from '../../document/docRefs';
 import { addDoc, devicePageOf, docView, docsOf, editDoc, thingLabel } from '../../document/docs';
 import { at, house } from '../../document/docFixture';
 import type { Document } from '../../document/model';
@@ -22,7 +22,7 @@ function apiOver(doc: Document, canEdit = true): DocsApi {
     all: () => [],
     label: (id: string) => thingLabel(doc, id),
     refLabel: (id: string) => refLabel(doc, id),
-    facts: (id, set, logins) => factBlock(doc, id, set, logins),
+    facts: (id: string, set: FactSet, logins: LoginsOf) => factBlock(doc, id, set, logins),
     mentions: (id: string) => mentionsOf(doc, id),
     targets: (q: string) => linkTargets(doc, q),
     devicePage: (id: string) => devicePageOf(doc, id),
