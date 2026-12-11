@@ -2180,6 +2180,34 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_f5_series_keep_the_printed_port_names() {
+        // F5-5 (#392): F5 prints and configures "1.0", not "1", so the ports
+        // are named, and a tmsh interface name can find its port (F5-4).
+        let cat =
+            Catalogue::load_platform(&repo_root(), "f5").expect("the shipped F5 catalogue loads");
+        for model in ["r2000", "r4000"] {
+            let m = cat.model(model).expect("each series is reachable by name");
+            let names: Vec<String> = m
+                .faceplate(Face::Front)
+                .expect("front face present")
+                .ports()
+                .into_iter()
+                .filter_map(|p| p.name)
+                .collect();
+            assert_eq!(
+                names,
+                ["1.0", "2.0", "3.0", "4.0", "5.0", "6.0", "7.0", "8.0", "mgmt", "console"],
+                "{model}"
+            );
+            assert_eq!(
+                m.psu_slots.len(),
+                2,
+                "{model}: one supply, and a bay for a second"
+            );
+        }
+    }
+
+    #[test]
     fn the_shipped_shelf_has_no_ports_and_carries_its_form() {
         let cat = Catalogue::load_platform(&repo_root(), "tripplite")
             .expect("the shipped Tripp Lite catalogue loads");
