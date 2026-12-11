@@ -145,7 +145,13 @@ describe('links follow the thing by id', () => {
   it('offers devices, racks and docs to the picker, by their words', () => {
     const h = house();
     const made = addDoc(h.doc, { kind: 'design' }, { title: 'The house network', body: '', how: 'typed', kind: 'overview' }, at());
-    expect(linkTargets(made.doc, 'sw').map((x) => x.label)).toEqual(['sw-core']);
+    // A device whose name starts with the words comes first; an unlabelled cable reads as its two ends.
+    expect(linkTargets(made.doc, 'sw').map((x) => x.label)).toEqual([
+      'sw-core',
+      'the cable from pdu-a to sw-core',
+      'the cable from sw-core to dock-01',
+      'the cable from sw-core to fw-01',
+    ]);
     expect(linkTargets(made.doc, 'house').map((x) => x.what)).toEqual(['doc']);
     expect(linkTargets(made.doc, 'R1').map((x) => x.what)).toEqual(['rack']);
     expect(refLabel(made.doc, made.id)).toBe('Overview · The house network');

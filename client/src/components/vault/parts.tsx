@@ -1,6 +1,7 @@
 // Small pieces the vault screens share.
 
 import { useEffect, useState } from 'react';
+import { printOnly } from '../../print/printOnly';
 
 import { KIND_LABELS, type VaultEntry, type VaultOverview } from '../../api/vault';
 import { fingerprintText } from '../../vault/crypto';
@@ -82,15 +83,7 @@ export function KitSheet({ kind, organisationName, code, fingerprint }: { kind: 
     a.click();
     URL.revokeObjectURL(url);
   };
-  const print = () => {
-    document.body.classList.add('vault-printing');
-    const done = () => {
-      document.body.classList.remove('vault-printing');
-      window.removeEventListener('afterprint', done);
-    };
-    window.addEventListener('afterprint', done);
-    window.print();
-  };
+  const print = () => printOnly('vault-printing');
   return (
     <div className={kind === 'kit' ? 'vault-kit' : 'vault-kit vault-kit--sheet'} data-testid={kind === 'kit' ? 'vault-kit-sheet' : 'vault-recovery-sheet'}>
       <div className="vault-kit__head">

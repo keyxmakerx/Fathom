@@ -5,6 +5,7 @@
 // passes it: the `]]` closing the id keeps the ULID from reading as a token, which is why a fact set comes before the id (pinned in `fathom-workspace`).
 
 import { allDocs, docKindWord, thingLabel, type DocView } from './docs';
+import { elementName } from './liveDoc';
 import { asNumber, edgesIn, fieldValue, findNode, parseNodeId, type Document, type NodeKind } from './model';
 
 const ID = '[a-z][a-z0-9-]*:[0-9A-HJKMNP-TV-Z]{26}';
@@ -76,7 +77,9 @@ export function refLabel(doc: Document, id: string): string {
     const name = fieldValue(n.fields, 'Vlan.name');
     return `VLAN ${vid ?? '?'}${typeof name === 'string' && name !== '' ? ` ${name}` : ''}`;
   }
-  return thingLabel(doc, id);
+  const own = thingLabel(doc, id);
+  // A cable with no label is said by what it joins.
+  return kind === 'Cable' && own === 'Cable' ? elementName(doc, id, false) : own;
 }
 
 export interface LinkTarget {
