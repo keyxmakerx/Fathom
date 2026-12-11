@@ -62,6 +62,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::redact::looks_like_credential;
 use crate::{MAX_PASTE_BYTES, MAX_PASTE_LINES};
+use fathom_canon::outside::{self, Fractions, Options};
+use fathom_canon::Json;
+use fathom_ir::scalar::{IpAddr, L4Port, Scalar};
 
 /// Nesting deeper than this is not read, in both the JSON and the YAML readers.
 pub const MAX_DEPTH: usize = 40;
@@ -178,11 +181,7 @@ pub fn looks_like_docker(paste: &[u8]) -> bool {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let first = text.trim_start();
     if first.starts_with('{') || first.starts_with('[') {
-        let mut p = Json::new(first);
-        return match p.value(0) {
-            Ok(v) => is_docker_root(&v),
-            Err(_) => false,
-        };
+        return first_json(first).is_some_and(|v| is_docker_root(&v));
     }
     text.lines().take(MAX_PASTE_LINES).any(|l| {
         let l = strip_comment(l).trim_end();
@@ -655,11 +654,9 @@ fn port_range(s: &str) -> Option<(u16, u16)> {
     (a <= b).then_some((a, b))
 }
 
+/// A port Docker can publish: the schema's own `L4Port` grammar, without 0.
 fn port(s: &str) -> Option<u16> {
-    if s.is_empty() || s.len() > 5 || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse::<u16>().ok().filter(|p| *p != 0)
+    L4Port::parse(s).ok().map(|p| p.0).filter(|p| *p != 0)
 }
 
 /// A bind address as the daemon default (`None`), a specific IPv4, or why not.
@@ -679,15 +676,9 @@ fn bind_address(ip: &str) -> Result<Option<String>, &'static str> {
     }
 }
 
+/// The schema's own `IpAddr` grammar, IPv4 only (ADR-0058 decision 8).
 fn is_ipv4(s: &str) -> bool {
-    let parts: Vec<&str> = s.split('.').collect();
-    parts.len() == 4
-        && parts.iter().all(|p| {
-            !p.is_empty()
-                && p.len() <= 3
-                && p.bytes().all(|b| b.is_ascii_digit())
-                && p.parse::<u16>().is_ok_and(|n| n <= 255)
-        })
+    IpAddr::parse(s).is_ok_and(|a| a.0.is_ipv4())
 }
 
 // ---------------------------------------------------------------------------
@@ -1280,210 +1271,66 @@ fn long_port(item: &Yv, acc: &mut Acc) -> PortResult {
 }
 
 // ---------------------------------------------------------------------------
-// JSON
+// JSON, through the one outside-JSON reader (`fathom_canon::outside`)
 
-/// Reads every JSON value in `text`, one after another. A value that fails is
-/// listed and reading resumes at the next line.
+/// Duplicate keys, lone surrogates and control characters stay refused; a number with a
+/// fraction (a compose file's `cpus: 0.5`) reads as null, because nothing here reads one.
+const JSON_OPTIONS: Options = Options {
+    max_depth: MAX_DEPTH,
+    fractions: Fractions::AsNull,
+};
+
+fn json_value(text: &str) -> Result<Yv, &'static str> {
+    outside::parse_with(text.as_bytes(), JSON_OPTIONS).map(yv_of)
+}
+
+/// The shared tree as this module's. A boolean or a number becomes its text, as YAML gives it.
+fn yv_of(j: Json) -> Yv {
+    match j {
+        Json::Null | Json::Float(_) => Yv::Null,
+        Json::Bool(b) => Yv::Str(if b { "true" } else { "false" }.to_owned()),
+        Json::Int(i) => Yv::Str(i.to_string()),
+        Json::Str(s) => Yv::Str(s),
+        Json::Arr(items) => Yv::Seq(items.into_iter().map(yv_of).collect()),
+        Json::Obj(m) => Yv::Map(m.into_iter().map(|(k, v)| (k, yv_of(v))).collect()),
+    }
+}
+
+/// One JSON value (a compose file, an array), or `docker ps`'s one object per line. A line that
+/// fails is listed and the rest are still read.
 fn json_stream(text: &str, acc: &mut Acc) -> Vec<Yv> {
+    if let Ok(v) = json_value(text) {
+        return vec![v];
+    }
     let mut out = Vec::new();
-    let mut p = Json::new(text);
     let mut failures = 0;
-    loop {
-        p.skip_ws_and_commas();
-        if p.at_end() {
-            break;
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim().trim_end_matches(',');
+        if line.is_empty() || line == "[" || line == "]" {
+            continue;
         }
-        let start = p.pos;
-        match p.value(0) {
+        match json_value(line) {
             Ok(v) => out.push(v),
             Err(why) => {
                 failures += 1;
-                let line = 1 + text
-                    .get(..start)
-                    .map_or(0, |t| t.bytes().filter(|b| *b == b'\n').count());
-                acc.skip(format!("line {line}"), format!("not valid JSON: {why}"));
+                acc.skip(format!("line {}", i + 1), format!("not valid JSON: {why}"));
                 if failures >= 25 {
                     acc.skip("the rest of the paste", "too many lines that are not JSON");
                     break;
                 }
-                p.pos = start;
-                p.skip_line();
             }
         }
     }
     out
 }
 
-struct Json<'a> {
-    s: &'a str,
-    pos: usize,
-    nodes: usize,
-}
-
-impl<'a> Json<'a> {
-    fn new(s: &'a str) -> Self {
-        Json {
-            s,
-            pos: 0,
-            nodes: 0,
-        }
-    }
-
-    fn at_end(&self) -> bool {
-        self.pos >= self.s.len()
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.s.get(self.pos..)?.chars().next()
-    }
-
-    fn bump(&mut self) -> Option<char> {
-        let c = self.peek()?;
-        self.pos += c.len_utf8();
-        Some(c)
-    }
-
-    fn skip_ws(&mut self) {
-        while self.peek().is_some_and(char::is_whitespace) {
-            self.bump();
-        }
-    }
-
-    fn skip_ws_and_commas(&mut self) {
-        while self.peek().is_some_and(|c| c.is_whitespace() || c == ',') {
-            self.bump();
-        }
-    }
-
-    fn skip_line(&mut self) {
-        while let Some(c) = self.bump() {
-            if c == '\n' {
-                break;
-            }
-        }
-    }
-
-    fn value(&mut self, depth: usize) -> Result<Yv, &'static str> {
-        if depth > MAX_DEPTH {
-            return Err("nested too deeply");
-        }
-        self.nodes += 1;
-        if self.nodes > MAX_NODES {
-            return Err("too large");
-        }
-        self.skip_ws();
-        match self.peek() {
-            Some('{') => {
-                self.bump();
-                let mut entries = Vec::new();
-                loop {
-                    self.skip_ws_and_commas();
-                    match self.peek() {
-                        Some('}') => {
-                            self.bump();
-                            break;
-                        }
-                        Some('"') => {
-                            let key = self.string()?;
-                            self.skip_ws();
-                            if self.bump() != Some(':') {
-                                return Err("a key has no colon");
-                            }
-                            let v = self.value(depth + 1)?;
-                            entries.push((key, v));
-                        }
-                        _ => return Err("an object is not closed"),
-                    }
-                }
-                Ok(Yv::Map(entries))
-            }
-            Some('[') => {
-                self.bump();
-                let mut items = Vec::new();
-                loop {
-                    self.skip_ws_and_commas();
-                    match self.peek() {
-                        Some(']') => {
-                            self.bump();
-                            break;
-                        }
-                        None => return Err("an array is not closed"),
-                        _ => items.push(self.value(depth + 1)?),
-                    }
-                }
-                Ok(Yv::Seq(items))
-            }
-            Some('"') => Ok(Yv::Str(self.string()?)),
-            Some(c) if c == '-' || c.is_ascii_digit() => {
-                let start = self.pos;
-                while self
-                    .peek()
-                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
-                {
-                    self.bump();
-                }
-                Ok(Yv::Str(
-                    self.s.get(start..self.pos).unwrap_or("").to_owned(),
-                ))
-            }
-            Some(c) if c.is_ascii_alphabetic() => {
-                let start = self.pos;
-                while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
-                    self.bump();
-                }
-                match self.s.get(start..self.pos).unwrap_or("") {
-                    "null" => Ok(Yv::Null),
-                    w @ ("true" | "false") => Ok(Yv::Str(w.to_owned())),
-                    _ => Err("not a JSON value"),
-                }
-            }
-            _ => Err("not a JSON value"),
-        }
-    }
-
-    fn string(&mut self) -> Result<String, &'static str> {
-        self.bump(); // the opening quote
-        let mut out = String::new();
-        loop {
-            match self.bump() {
-                None => return Err("a string is not closed"),
-                Some('"') => return Ok(out),
-                Some('\\') => match self.bump() {
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-                    Some('r') => out.push('\r'),
-                    Some('b') => out.push('\u{8}'),
-                    Some('f') => out.push('\u{c}'),
-                    Some('u') => {
-                        let hi = self.hex4()?;
-                        if (0xd800..0xdc00).contains(&hi)
-                            && self.s.get(self.pos..).is_some_and(|r| r.starts_with("\\u"))
-                        {
-                            self.pos += 2;
-                            let lo = self.hex4()?;
-                            let c = 0x10000 + ((hi - 0xd800) << 10) + lo.wrapping_sub(0xdc00);
-                            out.push(char::from_u32(c).unwrap_or('\u{fffd}'));
-                        } else {
-                            out.push(char::from_u32(hi).unwrap_or('\u{fffd}'));
-                        }
-                    }
-                    Some(c) => out.push(c),
-                    None => return Err("a string is not closed"),
-                },
-                Some(c) => out.push(c),
-            }
-        }
-    }
-
-    fn hex4(&mut self) -> Result<u32, &'static str> {
-        let digits = self
-            .s
-            .get(self.pos..self.pos + 4)
-            .ok_or("a \\u escape is cut short")?;
-        let n = u32::from_str_radix(digits, 16).map_err(|_| "a \\u escape is not hex")?;
-        self.pos += 4;
-        Ok(n)
-    }
+/// The first JSON value of a paste: the whole text, else its first line.
+fn first_json(text: &str) -> Option<Yv> {
+    json_value(text).ok().or_else(|| {
+        text.lines()
+            .next()
+            .and_then(|l| json_value(l.trim().trim_end_matches(',')).ok())
+    })
 }
 
 // ---------------------------------------------------------------------------

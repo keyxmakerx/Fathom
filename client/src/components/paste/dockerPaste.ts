@@ -9,6 +9,7 @@
 // person ticks a container that the paste no longer lists.
 
 import {
+  DOCKER_PROTOCOL_NUMBERS,
   DockerRefusalError,
   addContainer,
   addContainerNetwork,
@@ -113,6 +114,17 @@ function numberOf(v: unknown): number | null {
   return Number.isInteger(n) ? n : null;
 }
 
+/** `IpProtocol`'s number back to docker's word, from docker.ts's one table; tcp when unset. */
+function protocolWord(n: number | null): DockerPortRead['protocol'] {
+  const hit = Object.entries(DOCKER_PROTOCOL_NUMBERS).find(([, v]) => v === n);
+  return (hit?.[0] ?? 'tcp') as DockerPortRead['protocol'];
+}
+
+/** What the host panel's Containers section lists. */
+export function containerViews(doc: Document, deviceId: string): { id: string; name: string; networks: string[]; ports: string[] }[] {
+  return containerRows(doc, deviceId).map((c) => ({ id: c.id, name: c.name, networks: c.networks, ports: c.ports.map(portWords) }));
+}
+
 /** The live containers on `deviceId` with their networks and published ports, as the design holds them. */
 export function containerRows(doc: Document, deviceId: string): ExistingContainer[] {
   return containersOnDevice(doc, deviceId).map(({ id, name }) => {
@@ -130,7 +142,7 @@ export function containerRows(doc: Document, deviceId: string): ExistingContaine
       const container = numberOf(fieldValue(n.fields, 'PublishedPort.container_port'));
       if (container === null) continue;
       ports.push({
-        protocol: proto === 17 ? 'udp' : proto === 132 ? 'sctp' : 'tcp',
+        protocol: protocolWord(proto),
         containerPort: container,
         hostPort: numberOf(fieldValue(n.fields, 'PublishedPort.host_port')),
         hostAddress: asString(fieldValue(n.fields, 'PublishedPort.host_address')) ?? null,

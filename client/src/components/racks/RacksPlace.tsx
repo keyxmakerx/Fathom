@@ -52,7 +52,7 @@ import { ShelfRoom } from './ShelfRoom';
 import { deviceChassis, jotPlates, jotSpot, originOf } from '../jot/jotLayout';
 import { PasteCard, type PasteState } from '../paste/PasteCard';
 import { DockerCard } from '../paste/DockerCard';
-import { appliedNotice, containerRows, looksLikeDocker, portWords } from '../paste/dockerPaste';
+import { appliedNotice, containerViews, looksLikeDocker } from '../paste/dockerPaste';
 import { SuggestCard } from '../suggest/SuggestCard';
 import { FolderCard } from '../paste/FolderCard';
 import { applyFolder, dragHasFiles, filesFromDrop, planFolder, type FolderFile, type FolderRow } from '../paste/configFolder';
@@ -2086,8 +2086,7 @@ export function RacksPlace(props: RacksPlaceProps) {
             // writer may add or remove one.
             notesOf: notesActions.notesOf,
             // MOD-8: a host's Docker containers, read-only.
-            containersOf: (deviceId) =>
-              doc == null ? [] : containerRows(doc, deviceId).map((c) => ({ id: c.id, name: c.name, networks: c.networks, ports: c.ports.map(portWords) })),
+            containersOf: (deviceId) => (doc == null ? [] : containerViews(doc, deviceId)),
             onAddNote: canDraw ? notesActions.onAddNote : undefined,
             onRemoveNote: canDraw ? notesActions.onRemoveNote : undefined,
             // ADR-0059 — every reader may read
