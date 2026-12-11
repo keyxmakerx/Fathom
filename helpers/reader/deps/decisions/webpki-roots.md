@@ -13,5 +13,7 @@ source and it is trusted beside these, for that source only.
 
 ## Approval
 
-Waiting on the owner's tick for the reader, Sign-offs card `discovery-status-build`, with
-`rustls`.
+Approved for the reader by the owner, Key Maker, on 2026-12-11, with `rustls`: Sign-offs card
+`discovery-status-build` ("reader packages", pick A), and in project chat, "Yes but run by
+director for security". Security-checked by the director the same day, passed:
+`/mnt/project-files/briefs/security-checks/reader-rustls-2026-12-11.md`.

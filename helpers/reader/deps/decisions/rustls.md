@@ -25,8 +25,10 @@ verification.
 
 ## Approval
 
-Waiting on the owner's tick for the reader, Sign-offs card `discovery-status-build` ("reader
-packages"), pre-selected. The server's copy was approved on 2026-10-26 (r34-vault-crates,
+Approved for the reader by the owner, Key Maker, on 2026-12-11: Sign-offs card
+`discovery-status-build` ("reader packages", pick A), and in project chat, "Yes but run by
+director for security". Security-checked by the director the same day, passed:
+`/mnt/project-files/briefs/security-checks/reader-rustls-2026-12-11.md`. The server's copy was approved on 2026-10-26 (r34-vault-crates,
 r34-vault-crates24).
 
 ## Advisories
