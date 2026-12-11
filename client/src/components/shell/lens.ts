@@ -18,8 +18,9 @@ export const LENS_LABEL: Record<Lens, string> = {
  * lens? Extracted so the lit/unlit decision is testable without rendering
  * anything (the shell brief "the lit one has an ink background and page-coloured
  * text"). */
-/** The lenses shown in each place: only those that change what it draws
- * (the owner, 2026-09-23). Links draws in the Diagram look (r109); Power and Owner have no drawing yet. */
+/** The lenses that change what each place draws (the owner, 2026-09-23). Links draws in the Diagram look (r109);
+ * Power and Owner have no drawing yet. UI review r1 (ui-r1-editor-lens): every place shows all five, in the same
+ * order and place; the others are greyed, with the reason (`LENS_OFF_WHY`), and are never the lit one. */
 export const LENSES_IN: Record<'racks' | 'inventory', readonly Lens[]> = {
   racks: ['cables', 'links', 'routing'],
   inventory: ['cables', 'routing', 'power', 'owner'],

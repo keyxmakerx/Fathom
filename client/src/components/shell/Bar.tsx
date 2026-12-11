@@ -603,7 +603,9 @@ function ViewTabs({
     const measure = () => {
       const on = row.querySelector<HTMLElement>('[aria-current="page"]');
       setMark((prev) => {
-        if (on == null) return prev;
+        // UI review r1 (ui-r1-work): nothing current (another Home tab, Admin) draws no mark. Keeping the last one
+        // left Work underlined on Steward and Passwords after a visit to Work.
+        if (on == null) return null;
         if (prev != null && prev.left === on.offsetLeft && prev.width === on.offsetWidth) return prev;
         return { left: on.offsetLeft, width: on.offsetWidth };
       });

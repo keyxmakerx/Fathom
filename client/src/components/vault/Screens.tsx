@@ -438,7 +438,13 @@ export function LoginsTabLabel({ deviceId }: { deviceId: string }) {
       : 0;
   return (
     <>
-      Logins{n > 0 ? <span className="vault-count"> {n}</span> : null}
+      Logins
+      {n > 0 ? (
+        <>
+          {' '}
+          <span className="vault-count drawing-tabs__count">{n}</span>
+        </>
+      ) : null}
     </>
   );
 }

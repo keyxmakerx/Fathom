@@ -18,6 +18,7 @@ import {
   loadFilters,
   saveFilters,
   WORK_EMPTY,
+  WORK_EMPTY_HERE,
   type Filters,
   type KindFilter,
 } from './workModel';
@@ -44,25 +45,34 @@ function remembered(memory: Map<string, WorkAnswer> | undefined, organisationId:
 export function WorkPage({
   organisationId,
   currentDesign = null,
+  designName = '',
+  scoped = false,
   memory,
 }: {
   organisationId: string;
   currentDesign?: string | null;
+  /** The open design's name, so the site menu names it before it has any work. */
+  designName?: string;
+  /** UI review r1 (ui-r1-work): Work as the design's fifth view. It starts on this design's work, and keeps its
+   * own filters for it; "Every site" in the menu gives the whole list, as on Home. */
+  scoped?: boolean;
   /** The last list per organisation, shown at once on coming back while a fresh one is fetched. */
   memory?: Map<string, WorkAnswer>;
 }) {
   const [loaded, setLoaded] = useState<Loaded>(() => remembered(memory, organisationId));
   const [done, setDone] = useState<{ open: boolean; answer: WorkAnswer | null; error: string | null }>({ open: false, answer: null, error: null });
   const store = typeof window === 'undefined' ? undefined : window.sessionStorage;
-  const [filters, setFiltersState] = useState<Filters>(() => loadFilters(store, organisationId));
-  const [filtersFor, setFiltersFor] = useState(organisationId);
-  if (filtersFor !== organisationId) {
-    setFiltersFor(organisationId);
-    setFiltersState(loadFilters(store, organisationId));
+  const filtersDesign = scoped ? currentDesign : null;
+  const filtersKey = `${organisationId}/${filtersDesign ?? ''}`;
+  const [filters, setFiltersState] = useState<Filters>(() => loadFilters(store, organisationId, filtersDesign));
+  const [filtersFor, setFiltersFor] = useState(filtersKey);
+  if (filtersFor !== filtersKey) {
+    setFiltersFor(filtersKey);
+    setFiltersState(loadFilters(store, organisationId, filtersDesign));
   }
   const setFilters = (next: Filters) => {
     setFiltersState(next);
-    saveFilters(store, organisationId, next);
+    saveFilters(store, organisationId, next, filtersDesign);
   };
   const busy = useRef(false);
 
@@ -111,12 +121,14 @@ export function WorkPage({
   if (loaded.status === 'error') return <p className="work__muted">Could not gather the work: {loaded.message}</p>;
   const { answer } = loaded;
   const { now, coming, counts } = sections(answer.rows, filters, answer.you);
-  const sites = sitesOf(answer.rows);
+  const sites = sitesOf(answer.rows, filtersDesign ? { id: filtersDesign, name: designName } : null);
+  const hereOnly = filtersDesign != null && filters.design === filtersDesign;
+  const hereEmpty = hereOnly && !answer.rows.some((r) => r.design === filtersDesign);
   const today = todayIso();
   const doneRows = done.answer ? sections(done.answer.rows, { ...filters }, done.answer.you) : null;
 
   return (
-    <div className="work" data-testid="work-page">
+    <div className={scoped ? 'work work--in-design' : 'work'} data-testid="work-page">
       <div className="work__bar">
         <div className="work__kinds" role="group" aria-label="Kind of work">
           {KIND_FILTERS.map(([k, label]) => (
@@ -152,9 +164,12 @@ export function WorkPage({
         </label>
       </div>
 
-      {answer.rows.length === 0 ? (
+      {answer.rows.length === 0 && !hereOnly ? (
         // No work at any site: say what gathers here and how the first piece starts.
         <EmptyState title="Nothing under way or planned.">{WORK_EMPTY}</EmptyState>
+      ) : hereEmpty ? (
+        // Inside a design with no work of its own: how the first piece starts, and where the rest is.
+        <EmptyState title="Nothing under way or planned in this design.">{WORK_EMPTY_HERE}</EmptyState>
       ) : (
         <>
           <WorkSection title="Now" note="updates live" rows={now} answer={answer} today={today} currentDesign={currentDesign} empty="Nothing under way." />

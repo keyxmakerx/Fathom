@@ -29,6 +29,7 @@ import { DocsSection } from '../docs/DocsSection';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { FirmwareChip, FirmwareSection } from '../firmware/FirmwareSection';
 import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, ReadingsTabLabel, useReadingShown } from '../reading/Reading';
+import { HistoryList, useHistoryShown } from './HistoryList';
 import { AboutSection } from '../learn/AboutSection';
 import { TermixActions } from '../termix/TermixActions';
 import { ConnectLines } from '../termix/ConnectLines';
@@ -1174,7 +1175,13 @@ function AddSketchPortForm({ chassisId, actions }: { chassisId: string; actions:
 
 /** The unit's ports in words, so the plate can stay clean: connector, count,
  * numbers, rows and where they sit. */
+/** The top of the Ports tab on Inventory's page (`PanelPortsSlot`); nothing in the canvas panel. */
+function PortsTop() {
+  return <>{useContext(PanelPortsSlot)}</>;
+}
+
 function PortsInWords({ chassis }: { chassis: ChassisView }) {
+  const slotted = useContext(PanelPortsSlot) != null;
   const lines = useMemo(() => {
     const out: string[] = [];
     for (const face of PORT_FACE_VALUES) {
@@ -1184,7 +1191,8 @@ function PortsInWords({ chassis }: { chassis: ChassisView }) {
     }
     return out;
   }, [chassis.ports, chassis.heightU, chassis.hostname]);
-  if (lines.length === 0) return null;
+  // On Inventory's page the table of ports says it all, row by row.
+  if (slotted || lines.length === 0) return null;
   return (
     <div className="drawing-editor__field">
       <div className="drawing-editor__field-label">Ports on this unit</div>
@@ -1258,12 +1266,36 @@ type PanelTab = {
   body: ReactNode;
   /** Shown only while this lens is lit. */
   lens?: 'routing';
-  /** Shown only where devices can be read (ADR-0082): a saved design on a server that reads them. */
-  needs?: 'reading';
+  /** Shown only where devices can be read (ADR-0082): a saved design on a server that reads them; or, for
+   * 'history', where a design is open to read the changes from. */
+  needs?: 'reading' | 'history';
 };
 
-/** 'flat' where the page around the panel already has tabs of its own (Inventory's item page). */
+/** 'flat' where the page around the panel already has tabs of its own (Inventory's page for a thing that is not a device). */
 export const PanelTabsMode = createContext<'tabs' | 'flat'>('tabs');
+
+/** UI review r1 (ui-r1-editor-lens): Inventory's page holds the open tab in its address, so Back lands on it. With
+ * this given the panel's tabs follow it instead of the tab last opened in this browser. */
+export const PanelTabsControl = createContext<{ tab: string | null; onTab: (id: string) => void } | null>(null);
+
+/** What Inventory's page, the panel at full width, puts at the top of the Ports tab in place of the ports in words:
+ * what the device is plugged into, its ties and the table of its ports. */
+export const PanelPortsSlot = createContext<ReactNode>(null);
+
+/** A tab's label with its count beside it, as Inventory's lists show theirs. No count, or none yet: the word alone. */
+function Counted({ word, count }: { word: string; count: number }) {
+  return (
+    <>
+      {word}
+      {count > 0 ? (
+        <>
+          {' '}
+          <span className="drawing-tabs__count">{count}</span>
+        </>
+      ) : null}
+    </>
+  );
+}
 
 /** Brings a details-panel tab forward: `detail.tab` is its id ("ports", "details"). */
 export const SHOW_PANEL_TAB = 'fathom:panel-tab';
@@ -1309,13 +1341,22 @@ let lastTab: string | null = loadJsonPref(PANEL_TAB_KEY, (raw) => (typeof raw ==
 
 function PanelTabs({ tabs: all, initial }: { tabs: readonly PanelTab[]; initial?: string }) {
   const mode = useContext(PanelTabsMode);
+  const control = useContext(PanelTabsControl);
   // A lens's own tab shows only while that lens is lit, and is the one shown first then (sign-off r101).
   const routingLit = useRoutingLit();
   const readingShown = useReadingShown();
-  const tabs = all.filter((t) => (t.lens == null || (t.lens === 'routing' && routingLit)) && (t.needs == null || readingShown));
+  const historyShown = useHistoryShown();
+  const tabs = all.filter(
+    (t) => (t.lens == null || (t.lens === 'routing' && routingLit)) && (t.needs == null || (t.needs === 'reading' ? readingShown : historyShown)),
+  );
   const lensTab = tabs.find((t) => t.lens != null)?.id;
-  const [picked, setPickedState] = useState(lensTab ?? initial ?? lastTab ?? tabs[0].id);
+  const [pickedHere, setPickedState] = useState(lensTab ?? initial ?? lastTab ?? tabs[0].id);
+  const picked = control != null ? (control.tab ?? lensTab ?? initial ?? tabs[0].id) : pickedHere;
   const setPicked = (id: string) => {
+    if (control != null) {
+      control.onTab(id);
+      return;
+    }
     lastTab = id;
     saveJsonPref(PANEL_TAB_KEY, id);
     setPickedState(id);
@@ -2530,9 +2571,10 @@ function panelFor(
             },
             {
               id: 'ports',
-              label: 'Ports',
+              label: <Counted word="Ports" count={chassis.ports.length} />,
               body: (
                 <>
+                  <PortsTop />
                   <Field label="Ports" value={chassis.ports.length > 0 ? `${chassis.ports.filter((p) => p.cable != null).length} of ${chassis.ports.length} cabled` : 'None yet'} />
                   {/* Sign-off r60: an empty tab says what to do next. */}
                   {chassis.ports.length === 0 ? (
@@ -2618,7 +2660,7 @@ function panelFor(
             },
             {
               id: 'notes',
-              label: 'Notes',
+              label: <Counted word="Notes" count={actions.notesOf ? actions.notesOf(chassis.deviceId).length : 0} />,
               body: (
                 <>
                   <FieldsSection ownerId={chassis.deviceId} actions={actions} />
@@ -2632,6 +2674,13 @@ function panelFor(
 
                 </>
               ),
+            },
+            {
+              // UI review r1 (ui-r1-editor-lens): History here too, so the panel and Inventory's page have the same five.
+              id: 'history',
+              label: 'History',
+              needs: 'history',
+              body: <HistoryList ids={[chassis.deviceId, chassis.id, ...chassis.ports.map((p) => p.id)]} />,
             },
           ]}
         />

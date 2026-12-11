@@ -946,6 +946,16 @@
   z-index: 3;
 }
 
+/* UI review r1 (ui-r1-editor-lens): a device's page is the canvas panel; the page's head already names it. */
+.inv-page--panel .dev-panel__name {
+  display: none;
+}
+.inv-page__ports-top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
 /* The page header and the Notes tab already carry the title and notes. */
 .inv-page__overview .drawing-editor__title,
 .inv-page__overview .drawing-editor__field--notes {
@@ -2410,7 +2420,13 @@ button.inv-path__host {
   text-transform: uppercase;
   white-space: nowrap;
 }
-.inv-toolrow > .shell-bar__lenses {
+.inv-toolrow > .shell-bar__lenses,
+.inv-toolrow > .shell-popover-host {
   flex: none;
   margin: var(--s2) 0;
+}
+/* UI review r1: the lens group leads the row, as on the canvas; with no Back before it, it keeps the row's inset. */
+.inv-toolrow > .shell-bar__lenses:first-child,
+.inv-toolrow > .shell-popover-host:first-child {
+  margin-left: var(--s3);
 }

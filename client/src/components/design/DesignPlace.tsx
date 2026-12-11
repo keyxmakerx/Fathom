@@ -6,6 +6,12 @@ import { fieldForOwner, fieldsOf as fieldsOfDoc, setFieldValue, type FieldType }
 import { useFieldDefinitions } from './useFieldDefinitions';
 import { asString, fieldValue, findNode, isNodeOfKind, type Document } from '../../document/model';
 import { WorkPlaceContext, type WorkPlace } from '../work/WorkFields';
+import { WorkPage } from '../work/WorkPage';
+import type { WorkAnswer } from '../../api/work';
+import { saveLook } from '../drawing/look';
+import { saveSheet } from '../inventory/sheetPref';
+import { Shell } from '../Shell';
+import { ElementHistoryContext } from '../drawing/HistoryList';
 import { listTags, renameTag, tagObject, tagsOf as tagsOfDoc, untagObject } from '../../document/tags';
 import { pressAgainSentence, skippedSentence } from '../../document/liveDoc';
 import { whoWord } from '../collab/changesSince';
@@ -1231,10 +1237,52 @@ export function DesignPlace(props: DesignPlaceProps) {
   const aiTab = phone ? null : aiIdeasTab(aiIdeas, aiIdeasOpen, setAiIdeasOpen, aiIdeasContent);
   const designSideTabs = [...(docsTab != null ? [docsTab] : []), ...(aiTab != null ? [aiTab] : [])];
 
+  // UI review r1 (ui-r1-work, pick A): Work is the design's fifth view. Pressing it keeps the design open, with the
+  // bar, path and side panels as they were, and lists this design's work; "Every site" gives the whole list. Home
+  // keeps its own Work tab. A new design, a scanned label or a row opened from the list goes back to the views.
+  const [workOpen, setWorkOpen] = useState(false);
+  const [workFor, setWorkFor] = useState(designId);
+  if (workFor !== designId) {
+    setWorkFor(designId);
+    setWorkOpen(false);
+  }
+  useEffect(() => {
+    if (scanRequest != null) setWorkOpen(false);
+  }, [scanRequest]);
+  const workMemory = useRef(new Map<string, WorkAnswer>());
+  const workTab: ShellProps['work'] = shellProps.work != null ? { on: workOpen, onOpen: () => setWorkOpen(true) } : undefined;
+  const workMainView: NonNullable<ShellProps['mainView']> = {
+    value: null,
+    onChange: (next) => {
+      const target: Place = next === 'diagram' || next === 'canvas' ? 'racks' : 'inventory';
+      if (target === 'racks') saveLook(accountId, designId, next === 'diagram' ? 'diagram' : 'rack');
+      else saveSheet(next === 'sheet');
+      setWorkOpen(false);
+      if (target !== props.place) onPlaceChange(target);
+    },
+  };
+
   const place =
-    props.place === 'racks' ? (
+    workOpen && workTab != null ? (
+      <Shell
+        {...sharedShellProps}
+        place="inventory"
+        onPlaceChange={switchPlace}
+        work={workTab}
+        mainView={workMainView}
+        editor={null}
+        history={historyView?.panel}
+        sideTabs={designSideTabs.length > 0 ? designSideTabs : undefined}
+        viewOnly={!session.canDraw}
+      >
+        <div className="design-work" data-testid="design-work">
+          <WorkPage organisationId={organisationId} currentDesign={designId} designName={designLabel} scoped memory={workMemory.current} />
+        </div>
+      </Shell>
+    ) : props.place === 'racks' ? (
       <RacksPlace
         {...sharedShellProps}
+        work={workTab}
         engine={designEngine}
         sideTabs={designSideTabs.length > 0 ? designSideTabs : undefined}
         historyView={historyView}
@@ -1271,6 +1319,7 @@ export function DesignPlace(props: DesignPlaceProps) {
     ) : (
       <InventoryPlace
         {...sharedShellProps}
+        work={workTab}
         history={historyView?.panel}
         engine={designEngine}
         sideTabs={designSideTabs.length > 0 ? designSideTabs : undefined}
@@ -1294,6 +1343,8 @@ export function DesignPlace(props: DesignPlaceProps) {
       />
     );
 
+  // UI review r1 (ui-r1-editor-lens): the device panel's History tab, the same on the canvas and on Inventory's page.
+  const elementHistory = useMemo(() => (session.doc != null ? { doc: session.doc, accountId, designId } : null), [session.doc, accountId, designId]);
   // Sign-off r74: the Work tab's parts on this design's plans, issues and spares.
   const workPlace = useMemo<WorkPlace>(
     () => ({ organisationId, designId, accountId, doc: session.doc, canDraw: session.canDraw, applyDocChange: session.applyDocChange, redact }),
@@ -1312,7 +1363,9 @@ export function DesignPlace(props: DesignPlaceProps) {
             <DocsContext.Provider value={docs.api}>
               <LearnContext.Provider value={learn.api}>
                 <CollabContext.Provider value={collab}>
-                  <WorkPlaceContext.Provider value={workPlace}>{place}</WorkPlaceContext.Provider>
+                  <WorkPlaceContext.Provider value={workPlace}>
+                    <ElementHistoryContext.Provider value={elementHistory}>{place}</ElementHistoryContext.Provider>
+                  </WorkPlaceContext.Provider>
                 </CollabContext.Provider>
               </LearnContext.Provider>
             </DocsContext.Provider>

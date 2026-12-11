@@ -280,6 +280,16 @@ span.shell-bar__tab {
   color: var(--ink);
 }
 
+/* UI review r1 (ui-r1-editor-lens): a lens that changes nothing in this view stays in its place, faded; its hover
+   says why. */
+.shell-lens.shell-lens--off,
+.shell-lens.shell-lens--off:hover {
+  color: var(--muted);
+  opacity: 0.45;
+  background: transparent;
+  cursor: default;
+}
+
 .shell-lens--on,
 .shell-lens--on:not(:disabled):hover {
   background: var(--control-on);

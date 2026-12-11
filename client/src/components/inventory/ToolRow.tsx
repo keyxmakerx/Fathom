@@ -1,4 +1,5 @@
-// r116: Inventory's and the Sheet's tool row, under the bar: Back (only from a page), Find, and the lens beside it.
+// r116: Inventory's and the Sheet's tool row, under the bar. UI review r1 (ui-r1-editor-lens): Back (only from a
+// page), then the lens group at the left as on the canvas, then Find.
 
 import type { ReactNode } from 'react';
 
@@ -22,8 +23,8 @@ export function ToolRow({ back, find, lens, onLensChange }: ToolRowProps) {
           <span aria-hidden="true">←</span> Back
         </button>
       ) : null}
-      {find ?? <span className="inv-toolrow__grow" />}
       <LensGroup place="inventory" lens={lens} onLensChange={onLensChange} />
+      {find ?? <span className="inv-toolrow__grow" />}
     </div>
   );
 }
