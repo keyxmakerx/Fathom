@@ -381,7 +381,7 @@ fn count_aad(
     a
 }
 
-fn scan_aad(
+pub(crate) fn scan_aad(
     tenant: &str,
     id: &str,
     count: &str,
@@ -403,7 +403,7 @@ fn scan_aad(
 }
 
 /// `{field: text}` as canonical JSON: the whole of a sealed body.
-fn body_bytes(field: &str, text: &str) -> Vec<u8> {
+pub(crate) fn body_bytes(field: &str, text: &str) -> Vec<u8> {
     let mut body = BTreeMap::new();
     body.insert(field.to_string(), Json::Str(text.to_string()));
     Json::Obj(body).to_canonical_bytes()
@@ -411,23 +411,26 @@ fn body_bytes(field: &str, text: &str) -> Vec<u8> {
 
 /// Seals under the CURRENT organisation content key. The key is fetched once, so a dismissal that
 /// re-seals many scans does not fetch it for each.
-struct Sealer {
+pub(crate) struct Sealer {
     key: keys::DataKey,
 }
 
 impl Sealer {
-    async fn new(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Self, DesignError> {
+    pub(crate) async fn new(
+        tx: &Transaction<'_>,
+        auth: &Authority<'_>,
+    ) -> Result<Self, DesignError> {
         Ok(Self {
             key: keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?,
         })
     }
 
-    fn epoch(&self) -> i32 {
+    pub(crate) fn epoch(&self) -> i32 {
         self.key.epoch
     }
 
     /// Ciphertext and nonce for `plain`, bound to `aad` (built with [`Sealer::epoch`]).
-    async fn seal(
+    pub(crate) async fn seal(
         &self,
         tx: &Transaction<'_>,
         tenant: &str,
@@ -589,7 +592,7 @@ impl<'a> Opener<'a> {
 /// For a route `read` or `draw` may both call: whether the caller holds `draw`; otherwise `read`
 /// is required, and a caller with neither gets the same `NotAuthorised` as for a design that is
 /// not there. A caller who cleared it is told when the design is not there.
-async fn reach(
+pub(crate) async fn reach(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     design: DesignId,
@@ -909,13 +912,70 @@ pub async fn decide(
     let actor = auth.ctx.actor().to_string();
     let changed = match verb {
         Verb::Accept => {
-            tx.execute(
-                "UPDATE verify_counts SET state = 'accepted', decided_by = $4, \
-                 decided_at = now(), version = version + 1 \
-                 WHERE organisation_id = $1 AND id = $2 AND version = $3 AND state = 'finished'",
-                &[&tenant, &id, &if_version, &actor],
-            )
-            .await?
+            let changed = tx
+                .execute(
+                    "UPDATE verify_counts SET state = 'accepted', decided_by = $4, \
+                     decided_at = now(), version = version + 1 \
+                     WHERE organisation_id = $1 AND id = $2 AND version = $3 \
+                       AND state = 'finished'",
+                    &[&tenant, &id, &if_version, &actor],
+                )
+                .await?;
+            // Not in Fathom goes to Unsorted (ADR-0094 decision 3; VER-5), and the scan's own
+            // text is emptied, so what was read is held in one place.
+            let rows = tx
+                .query(
+                    &format!(
+                        "SELECT {SCAN_COLUMNS} FROM verify_scans s \
+                         WHERE s.organisation_id = $1 AND s.count_id = $2 \
+                           AND s.bucket = 'unknown' \
+                         ORDER BY s.created_at, s.id FOR UPDATE OF s"
+                    ),
+                    &[&tenant, &id],
+                )
+                .await?;
+            let mut unknown = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let scan = opener.open_scan(tx, row).await?;
+                if !scan.read.is_empty() {
+                    unknown.push(scan);
+                }
+            }
+            if !unknown.is_empty() {
+                let sealer = Sealer::new(tx, auth).await?;
+                let epoch = sealer.epoch();
+                let moving: Vec<(String, String)> = unknown
+                    .iter()
+                    .map(|s| (s.id.clone(), s.read.clone()))
+                    .collect();
+                crate::unsorted::take_from_count(
+                    tx,
+                    &sealer,
+                    auth,
+                    &design_text,
+                    id,
+                    &c.scope,
+                    &moving,
+                )
+                .await?;
+                for s in &unknown {
+                    let (ciphertext, nonce) = sealer
+                        .seal(
+                            tx,
+                            &tenant,
+                            &scan_aad(&tenant, &s.id, id, &s.scanned_by, "unknown", None, epoch),
+                            &body_bytes("read", ""),
+                        )
+                        .await?;
+                    tx.execute(
+                        "UPDATE verify_scans SET ciphertext = $3, nonce = $4, key_epoch = $5 \
+                         WHERE organisation_id = $1 AND id = $2",
+                        &[&tenant, &s.id, &ciphertext, &nonce, &epoch],
+                    )
+                    .await?;
+                }
+            }
+            changed
         }
         Verb::Dismiss => {
             let sealer = Sealer::new(tx, auth).await?;

@@ -394,6 +394,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
         .merge(orders_routes::routes())
+        .merge(unsorted_routes::routes())
         .with_state(state)
 }
 
@@ -412,6 +413,8 @@ mod orders_routes;
 // Teams (ADR-0081): propose, sign, list, rename, history.
 mod plan_approval_routes;
 mod teams_routes;
+// Receive and Unsorted (ADR-0094 decision 10): things taken in, waiting to be sorted.
+mod unsorted_routes;
 
 // ---- The extractor: `api::Signed`'s pattern, against `DesignApiState` ----
 
@@ -830,6 +833,20 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         DesignError::CountConflict { state, version } => (
             StatusCode::CONFLICT,
             format!("that count is {state} (at version {version}); reload and try again\n"),
+        )
+            .into_response(),
+        DesignError::InvalidUnsorted(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::UnsortedCap(why) => {
+            (StatusCode::TOO_MANY_REQUESTS, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchUnsorted => {
+            (StatusCode::NOT_FOUND, "no such unsorted entry\n").into_response()
+        }
+        DesignError::UnsortedConflict { state, version } => (
+            StatusCode::CONFLICT,
+            format!("that entry is {state} (at version {version}); reload and try again\n"),
         )
             .into_response(),
         DesignError::NoSuchFile => (StatusCode::NOT_FOUND, "no such file\n").into_response(),
