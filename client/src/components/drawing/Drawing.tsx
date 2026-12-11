@@ -147,6 +147,7 @@ import { PEER_DOT_PX, peerMarks } from './peerMarks';
 import { useDrawingNodeCaches } from './useDrawingNodeCaches';
 import { easeOut, glideOptions } from './motion';
 import { useMovedNodes } from './movedNodes';
+import { useSteadyHandlers } from './useSteady';
 import { useSettle } from './useSettle';
 import { liveSagPath, markFreshCable } from './cableMotion';
 import { useCameraHub, type CameraHub } from './camera';
@@ -2330,6 +2331,27 @@ function DrawingInner({
     [canDraw, onEdit],
   );
 
+  // One identity each for the life of the drawing: React Flow hands these to every node (`useSteady.ts`).
+  const flow = useSteadyHandlers({
+    onMoveStart: handleMoveStart,
+    onMove: handleMove,
+    onMoveEnd: handleMoveEnd,
+    onNodeClick: handleNodeClick,
+    onNodeDoubleClick: handleNodeDoubleClick,
+    onNodeDragStart: handleNodeDragStart,
+    onNodeContextMenu: handleNodeContextMenu,
+    onEdgeContextMenu: handleEdgeContextMenu,
+    onPaneContextMenu: handlePaneContextMenu,
+    onNodeDrag: handleNodeDrag,
+    onNodeDragStop: handleNodeDragStop,
+    isValidConnection,
+    onConnectStart: handleConnectStart,
+    onConnectEnd: handleConnectEnd,
+    onPaneClick: () => {
+      if (!free.onPaneClick()) onSelect(null);
+    },
+  });
+
   return (
     <LiveStoreProvider value={liveStore}>
       <CableRunActionsContext.Provider value={cableRunActions}>
@@ -2363,21 +2385,19 @@ function DrawingInner({
         // A selected wall must not rise over the boxes in front of it.
         elevateNodesOnSelect={false}
         defaultViewport={defaultViewport}
-        onMoveStart={handleMoveStart}
-        onMove={handleMove}
-        onMoveEnd={handleMoveEnd}
-        onNodeClick={handleNodeClick}
-        onNodeDoubleClick={handleNodeDoubleClick}
-        onPaneClick={() => {
-          if (!free.onPaneClick()) onSelect(null);
-        }}
-        onNodeDragStart={handleNodeDragStart}
-        onNodeContextMenu={handleNodeContextMenu}
-        onEdgeContextMenu={handleEdgeContextMenu}
-        onPaneContextMenu={handlePaneContextMenu}
+        onMoveStart={flow.onMoveStart}
+        onMove={flow.onMove}
+        onMoveEnd={flow.onMoveEnd}
+        onNodeClick={flow.onNodeClick}
+        onNodeDoubleClick={flow.onNodeDoubleClick}
+        onPaneClick={flow.onPaneClick}
+        onNodeDragStart={flow.onNodeDragStart}
+        onNodeContextMenu={flow.onNodeContextMenu}
+        onEdgeContextMenu={flow.onEdgeContextMenu}
+        onPaneContextMenu={flow.onPaneContextMenu}
         proOptions={PRO_OPTIONS}
-        onNodeDrag={handleNodeDrag}
-        onNodeDragStop={handleNodeDragStop}
+        onNodeDrag={flow.onNodeDrag}
+        onNodeDragStop={flow.onNodeDragStop}
         minZoom={zoomFloor}
         maxZoom={MAX_ZOOM}
         // Left-drag on empty canvas pans (Shift+drag is the marquee); the middle button, Space+drag, the wheel or a trackpad pan too (pinch zooms).
@@ -2398,9 +2418,9 @@ function DrawingInner({
         // has moved this many flow px past the port glyph's own `onClick`
         // handler already firing for a plain click.
         connectionDragThreshold={PORT_CLICK_DRAG_THRESHOLD_PX}
-        isValidConnection={isValidConnection}
-        onConnectStart={handleConnectStart}
-        onConnectEnd={handleConnectEnd}
+        isValidConnection={flow.isValidConnection}
+        onConnectStart={flow.onConnectStart}
+        onConnectEnd={flow.onConnectEnd}
         // ADR-0052 §5: the pane-level defaults a reader's document is drawn
         // under — every node above still names its own `draggable: canDraw`
         // too (React Flow's own per-node field wins over this default when
