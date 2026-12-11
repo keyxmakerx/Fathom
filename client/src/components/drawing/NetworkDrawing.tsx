@@ -204,7 +204,7 @@ function NetworkInner({ doc, view, derived, overlays, spots, selected, onSelect,
     return { id: 'net-ink', type: 'netInk', position: { x: ox, y: oy }, width: w, height: h, zIndex: -1, draggable: false, selectable: false, focusable: false, className: 'drawing-net-ink', data: { layout, ox, oy, bandKey, slots, onBand } };
   }, [layout, bandKey, slots, onBand]);
 
-  const lit = bandKey != null ? (layout.members.get(bandKey) ?? new Set<string>()) : null;
+  const lit = useMemo(() => (bandKey != null ? (layout.members.get(bandKey) ?? new Set<string>()) : null), [bandKey, layout]);
   const shown: Node[] = useMemo(
     () => [
       ...layout.boxes.map((b) => ({

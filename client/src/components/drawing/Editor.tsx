@@ -1,3 +1,4 @@
+import { CONNECTION_KINDS, CONNECTION_KIND_WORD, type ConnectionKind } from '../../api/estate';
 import { vendorName } from '../../document/vendorName';
 import { cloneElement, createContext, isValidElement, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 
@@ -335,6 +336,56 @@ function PortConsoleField({ port, actions }: { port: PortView; actions: EditorAc
       </div>
       <SerialConsole {...(port.consoleBaud !== undefined ? { baud: port.consoleBaud } : {})} />
     </>
+  );
+}
+
+/** ADR-0095 decision 8: this port as a connection point, where one network meets another: its kind, and the circuit
+ * and carrier that meet here. It puts a diamond on the overview and a row in the Connection points list. */
+function PortConnectionPointField({ port, actions }: { port: PortView; actions: EditorActions }) {
+  const [refusal, setRefusal] = useState<string | null>(null);
+  if (port.service === 'console' || port.service === 'power') return null;
+  const edit = actions.onEdit;
+  const kind = port.connectionPoint ?? '';
+  return (
+    <div className="drawing-editor__section" data-testid="port-connection-point">
+      <div className="drawing-editor__field">
+        <div className="drawing-editor__field-label">Connection point</div>
+        {edit != null ? (
+          <select
+            className="drawing-editor__field-value"
+            aria-label="Connection point"
+            value={kind}
+            onChange={(e) => {
+              const result = edit({ kind: 'port', id: port.id, field: 'connection_point', value: e.target.value === '' ? null : e.target.value });
+              setRefusal(result?.refused ?? null);
+            }}
+            data-testid="port-connection-kind"
+          >
+            <option value="">Not one</option>
+            {CONNECTION_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {CONNECTION_KIND_WORD[k]}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="drawing-editor__field-value">{kind !== '' ? (CONNECTION_KIND_WORD[kind as ConnectionKind] ?? kind) : ABSENT}</span>
+        )}
+        {refusal != null ? <div style={CAUTION_STYLE}>{refusal}</div> : null}
+      </div>
+      {(kind !== '' || port.circuit !== undefined || port.carrier !== undefined) && (
+        <>
+          <div className="drawing-editor__field">
+            <div className="drawing-editor__field-label">Circuit</div>
+            <EditableValue value={port.circuit ?? ''} placeholder={ABSENT} editorKind="text" onCommit={edit ? (v) => edit({ kind: 'port', id: port.id, field: 'circuit', value: v }) : undefined} />
+          </div>
+          <div className="drawing-editor__field">
+            <div className="drawing-editor__field-label">Carrier</div>
+            <EditableValue value={port.carrier ?? ''} placeholder={ABSENT} editorKind="text" onCommit={edit ? (v) => edit({ kind: 'port', id: port.id, field: 'carrier', value: v }) : undefined} />
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -2983,6 +3034,7 @@ function panelFor(
         <PortSpeedField port={port} actions={actions} />
         <PortMacField port={port} actions={actions} />
         <PortConsoleField port={port} actions={actions} />
+        <PortConnectionPointField port={port} actions={actions} />
         <FieldsSection ownerId={port.id} actions={actions} />
         <NotesSection ownerId={port.id} actions={actions} />
         <TagsSection ownerId={port.id} actions={actions} />
@@ -3006,6 +3058,7 @@ function panelFor(
         <PortSpeedField port={port} actions={actions} />
         <PortMacField port={port} actions={actions} />
         <PortConsoleField port={port} actions={actions} />
+        <PortConnectionPointField port={port} actions={actions} />
         <FieldsSection ownerId={port.id} actions={actions} />
         <NotesSection ownerId={port.id} actions={actions} />
         <TagsSection ownerId={port.id} actions={actions} />
@@ -3028,6 +3081,7 @@ function panelFor(
       <PortSpeedField port={port} actions={actions} />
         <PortMacField port={port} actions={actions} />
       <PortConsoleField port={port} actions={actions} />
+        <PortConnectionPointField port={port} actions={actions} />
       <FieldsSection ownerId={port.id} actions={actions} />
       <NotesSection ownerId={port.id} actions={actions} />
       <TagsSection ownerId={port.id} actions={actions} />

@@ -63,7 +63,7 @@ export interface OrganisationTabProps {
   onCreateScope: (parentId: string | null, parentLabel: string, child: string) => void;
   scopeForm: ReactNode;
   /** ADR-0074: a steward sets a folder's kind of place and role. */
-  onSetPlace?: (scopeId: string, place: Place) => Promise<void>;
+  onSetPlace?: (scopeId: string, place: Place, servedBy?: string | null) => Promise<void>;
   /** ADR-0074 §8: what the NetBox import needs; absent, the Folders page has no import. */
   estate?: FoldersPanelProps['estate'];
   /** Someone a Steward named to connect AI apps, who is not an admin here: the tab is AI

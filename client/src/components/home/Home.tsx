@@ -13,7 +13,7 @@ import {
 } from '../../api/designs';
 import { ApiRefusal } from '../../api/errors';
 import { fetchOrganisations, type Organisation } from '../../api/organisations';
-import { createScope, fetchScopes, setScopePlace, type Place, type Scope } from '../../api/scopes';
+import { createScope, fetchScopes, setScopeOverview, setScopePlace, type Place, type Scope } from '../../api/scopes';
 import { openDesign } from '../../api/payload';
 import { publishedLesson } from '../../document/lessons';
 import { emptyDocument } from '../../document/model';
@@ -578,11 +578,13 @@ export function Home({
 
   /** ADR-0074: a steward changed a folder's kind of place or role; the answer replaces
    * the folder in the loaded list. A refusal is thrown in words for the row to show. */
-  async function setPlace(scopeId: string, place: Place) {
+  async function setPlace(scopeId: string, place: Place, servedBy?: string | null) {
     if (selectedOrgId === null) return;
     let scope: Scope;
     try {
       scope = await setScopePlace(selectedOrgId, scopeId, place);
+      // ADR-0095 decision 10: a customer site's serving hub, set by hand; the role went first, as the server asks.
+      if (servedBy !== undefined && (scope.servedBy ?? null) !== servedBy) scope = await setScopeOverview(selectedOrgId, scopeId, { servedBy });
     } catch (error: unknown) {
       throw new Error(describeError(error));
     }

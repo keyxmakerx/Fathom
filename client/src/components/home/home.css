@@ -828,6 +828,13 @@
   padding: var(--s1) 0;
 }
 
+/* ADR-0095 decision 10: the hub a customer site folds behind on the overview. */
+.home-folders__served-by {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
 .home-folders__row {
   flex-wrap: wrap;
 }
