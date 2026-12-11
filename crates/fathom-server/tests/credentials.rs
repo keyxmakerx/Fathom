@@ -2784,18 +2784,19 @@ async fn adding_and_removing_a_passkey_follow_their_rules() {
         .finish(&verified, &begun.challenge, &cdj, &att, "Phone")
         .await
         .expect("added once");
-    // A new factor signs out the account's other browsers, as a new authenticator app does.
-    assert!(
-        try_verify(
-            &sessions,
-            &other.0,
-            &other.1,
-            "GET",
-            "/credentials/passkeys",
-            b""
+    // A new factor signs out the account's other browsers, as a new authenticator app does: the
+    // other session's row is gone.
+    let left: i64 = support::superuser_on_isolated("cred")
+        .await
+        .query_one(
+            "SELECT count(*) FROM sessions WHERE id = $1",
+            &[&other.0.session_id],
         )
         .await
-        .is_err(),
+        .expect("count")
+        .get(0);
+    assert_eq!(
+        left, 0,
         "adding a passkey ends the account's other sessions"
     );
     let verified = verify(
