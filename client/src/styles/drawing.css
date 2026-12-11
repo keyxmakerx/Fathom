@@ -3189,3 +3189,75 @@
 .drawing-editor__note-actions > button {
   white-space: nowrap;
 }
+
+/* The Diagram's By network arrangement (ADR-0095, card d42): bands, one ink line per interface, a dot where it
+   joins a band. The picture sits under the boxes; only a band answers a press. */
+.react-flow__node.drawing-net-ink {
+  pointer-events: none;
+  cursor: default;
+}
+.drawing-net {
+  display: block;
+  overflow: visible;
+}
+.drawing-net__band {
+  pointer-events: all;
+  cursor: pointer;
+  outline: none;
+}
+.drawing-net__band:focus-visible rect {
+  stroke: var(--ink);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+.drawing-net__title {
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  fill: var(--ink);
+}
+.drawing-net__detail {
+  font-family: var(--mono);
+  font-weight: 400;
+  fill: var(--muted);
+}
+.drawing-net__band--docker .drawing-net__title {
+  font-weight: 500;
+  font-size: 11px;
+}
+.drawing-net--faded {
+  opacity: var(--phantom);
+}
+.drawing-net-container {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 var(--s2);
+  border: 1px solid var(--ink);
+  background: var(--page);
+  color: var(--ink);
+  overflow: hidden;
+}
+.drawing-net-container__name {
+  font-family: var(--sans);
+  font-size: var(--t-small);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drawing-net-container__detail {
+  font-family: var(--mono);
+  font-size: var(--t-small);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drawing--by-network .react-flow__node-diagramBox.draggable .drawing-diagram-box {
+  cursor: grab;
+}

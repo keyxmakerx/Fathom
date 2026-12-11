@@ -88,11 +88,16 @@ import { CableGroupsPopover } from '../drawing/CableGroupsPopover';
 import { loadCableView, peekCableView, storeCableView } from '../drawing/cableViewStore';
 import { CAMERA_STOPS } from '../drawing/geometry';
 import { DiagramDrawing } from '../drawing/DiagramDrawing';
+import { NetworkDrawing } from '../drawing/NetworkDrawing';
+import { ArrangementSwitch } from '../drawing/ArrangementSwitch';
+import { arrangementSpots, placeInArrangement } from '../../document/arrangement';
+import { deriveNetworks } from '../../document/networks-derive';
+import { NetworkPage, deviceHostname } from '../inventory/NetworksPanel';
 import { layerWords } from '../drawing/layerLabels';
 import { useLearn } from '../learn/context';
 import { learnNotes } from '../learn/learnNotes';
 import { layerOn, loadLayers, saveLayers, type LayerId, type LayerSet } from '../drawing/layers';
-import { loadDiagramStyle, saveDiagramStyle, type DiagramStyle } from '../drawing/diagramStyle';
+import { loadDiagramArrangement, loadDiagramStyle, saveDiagramArrangement, saveDiagramStyle, type DiagramArrangement, type DiagramStyle } from '../drawing/diagramStyle';
 import { loadCableColour, loadCableStyle, saveCableColour, saveCableStyle, type CableColour, type CableStyle } from '../drawing/cableStyle';
 import { loadLook, saveLook, type Look } from '../drawing/look';
 import { InsideStop } from '../inside/InsideStop';
@@ -484,6 +489,26 @@ export function RacksPlace(props: RacksPlaceProps) {
     },
     [accountId, session.designId],
   );
+  // By cable or By network in the Diagram look (ADR-0095): this person's choice, kept in this browser. The band
+  // selected in By network opens its network's page in the panel.
+  const [arrangement, setArrangementState] = useState<DiagramArrangement>(() => loadDiagramArrangement(accountId, session.designId));
+  useEffect(() => setArrangementState(loadDiagramArrangement(accountId, session.designId)), [accountId, session.designId]);
+  const [bandKey, setBandKey] = useState<string | null>(null);
+  // Decision 5: a selected band opens its network's page in the panel, not a quick card (a VPN keeps its own card).
+  useEffect(() => {
+    if (bandKey != null && !bandKey.startsWith('vpn:')) window.dispatchEvent(new Event(SHOW_DETAILS_EVENT));
+  }, [bandKey]);
+  const onLensChange = shellProps.onLensChange;
+  const changeArrangement = useCallback(
+    (next: DiagramArrangement) => {
+      setArrangementState(next);
+      setBandKey(null);
+      saveDiagramArrangement(accountId, session.designId, next);
+      // Decision 6: Links is lit on arriving in By network; any other lens can be chosen after.
+      if (next === 'by_network') onLensChange?.('links');
+    },
+    [accountId, session.designId, onLensChange],
+  );
   // The Show menu's ticked layers: this person's, this design's, this browser's.
   const [layers, setLayers] = useState<LayerSet>(() => loadLayers(accountId, session.designId));
   useEffect(() => setLayers(loadLayers(accountId, session.designId)), [accountId, session.designId]);
@@ -864,6 +889,17 @@ export function RacksPlace(props: RacksPlaceProps) {
     [doc, displayView, layers, learnExplainers],
   );
   const vpns = useMemo(() => (doc != null && layerOn(layers, 'vpns') ? listOverlays(doc) : undefined), [doc, layers]);
+  const byNetwork = look === 'diagram' && arrangement === 'by_network';
+  const netDerived = useMemo(() => (doc != null && byNetwork ? deriveNetworks(doc) : null), [doc, byNetwork]);
+  const netOverlays = useMemo(() => (doc != null && byNetwork ? listOverlays(doc) : []), [doc, byNetwork]);
+  const netSpots = useMemo(() => (doc != null && byNetwork ? arrangementSpots(doc, 'by_network') : new Map<string, { x: number; y: number }>()), [doc, byNetwork]);
+  const netHostname = useCallback((deviceId: string) => (doc == null ? '' : deviceHostname(doc, deviceId)), [doc]);
+  const placeByNetwork = useCallback(
+    (moves: { id: string; x: number; y: number }[]) => {
+      if (doc != null) applyDocChange(placeInArrangement(doc, 'by_network', moves, actorOpts(accountId)));
+    },
+    [doc, applyDocChange, accountId],
+  );
 
   // The Cables list, each person's own per design. With an organisation it lives on the server
   // (sign-off r114, `cableViewStore.ts`); the first render draws the memory copy when there is one
@@ -2164,6 +2200,8 @@ export function RacksPlace(props: RacksPlaceProps) {
           Reload
         </button>
       </div>
+    ) : doc != null && selection == null && byNetwork && bandKey != null && netDerived != null && !bandKey.startsWith('vpn:') ? (
+      <NetworkPage doc={doc} derived={netDerived} view={displayView} bandKey={bandKey} applyDocChange={applyDocChange} canDraw={canDraw} onClose={() => setBandKey(null)} />
     ) : doc != null && selection == null && groupIds.length >= 2 ? (
       <MultiDevicePanel
         ids={groupIds}
@@ -2323,6 +2361,30 @@ export function RacksPlace(props: RacksPlaceProps) {
       <TraceContext.Provider value={trace.store}>
       {doc == null ? (
         <div className="racks-place__loading">{loadError ?? <SkeletonRacks label="Opening the design…" />}</div>
+      ) : byNetwork && netDerived != null ? (
+        <NetworkDrawing
+          doc={doc}
+          view={displayView}
+          derived={netDerived}
+          overlays={netOverlays}
+          spots={netSpots}
+          selected={selection}
+          onSelect={setSelection}
+          bandKey={bandKey}
+          onBand={(key) => {
+            setBandKey(key);
+            if (key != null) setSelection(null);
+          }}
+          onPlace={canDraw ? placeByNetwork : undefined}
+          hostnameOf={netHostname}
+          zoom={shellProps.zoom}
+          onZoomChange={onZoomChange}
+          fitRequest={fitRequest}
+          cameraHub={cameraHub}
+          minimap={canvasAids.prefs.minimap}
+          links={links}
+          routing={routing}
+        />
       ) : look === 'diagram' ? (
         <DiagramDrawing
           view={displayView}
@@ -2474,6 +2536,11 @@ export function RacksPlace(props: RacksPlaceProps) {
           templateOwner={templateOwner}
           onApplyTemplate={canDraw ? handleApplyTemplate : undefined}
         />
+      ) : null}
+      {doc != null && look === 'diagram' ? (
+        <InSideSlot id="canvas-tools">
+          <ArrangementSwitch value={arrangement} onChange={changeArrangement} />
+        </InSideSlot>
       ) : null}
       {doc != null ? (
         <InSideSlot id="jump-trail">

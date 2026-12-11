@@ -30,6 +30,7 @@ import {
   seedRoutingScene,
   seedPowerScene,
   seedLinksScene,
+  seedByNetworkScene,
   seedStripScene,
   seedRoutingVrfScene,
   seedRoutingNatScene,
@@ -211,6 +212,7 @@ async function main() {
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
   else if (scene === 'links') doc = seedLinksScene(catalogue, ME);
+  else if (scene === 'by-network') doc = seedByNetworkScene(catalogue, ME);
   else if (scene === 'strip') doc = seedStripScene(catalogue, ME);
   else if (scene === 'routing-vrf') doc = seedRoutingVrfScene(catalogue, ME);
   else if (scene === 'routing-nat') doc = seedRoutingNatScene(catalogue, ME);

@@ -73,6 +73,8 @@ import { TagChips } from '../TagChips';
 import { formatLastChange } from './rows';
 import './networks.css';
 import { EmptyState } from '../ui/EmptyState';
+import { CloseButton } from '../ui/NavButtons';
+import { PageHeader } from '../ui/PageHeader';
 import { RoutesSection } from './RoutesSection';
 import { VpnSection } from './VpnSection';
 
@@ -147,7 +149,8 @@ function actorOpts(): { actor: string } | undefined {
   return accountId !== undefined ? { actor: accountId } : undefined;
 }
 
-function deviceHostname(doc: Document, deviceId: string): string {
+/** A device's name, or the unnamed word; the By network drawing names its Docker bands with it. */
+export function deviceHostname(doc: Document, deviceId: string): string {
   const n = findNode(doc, deviceId);
   return (n && readDeviceFields(n).hostname) || UNNAMED_HOSTNAME;
 }
@@ -591,6 +594,83 @@ function matchesFilter(text: string, filter: string): boolean {
   return filter.trim() === '' || text.toLowerCase().includes(filter.trim().toLowerCase());
 }
 
+type NetworkRowOf = { kind: 'vlan'; row: VlanRow } | { kind: 'subnet'; row: SubnetRow } | { kind: 'docker'; row: DockerNetworkRow };
+
+/** Removes a whole network, as its row's "remove network" does. A Docker network's button shows only once it has no
+ * containers, so the "refused while containers are attached" case never fires from here. */
+function removeNetworkRow(doc: Document, net: NetworkRowOf): Document {
+  if (net.kind === 'vlan') return removeVlanNetwork(doc, net.row.vlanNodeIds, actorOpts());
+  if (net.kind === 'subnet') return removeSubnetNetwork(doc, net.row.addressNodeIds, actorOpts());
+  return removeContainerNetwork(doc, net.row.containerNetworkId, actorOpts());
+}
+
+/** The network a By network band stands for (`networkLayout.ts`'s band keys: `vlan:`, `subnet:`, `docker:`). */
+export function networkOfBand(derived: NetworksDerived, bandKey: string): NetworkRowOf | null {
+  const at = bandKey.indexOf(':');
+  const [kind, key] = [bandKey.slice(0, at), bandKey.slice(at + 1)];
+  if (kind === 'vlan') {
+    const row = derived.vlanRows.find((r) => r.key === key);
+    return row == null ? null : { kind, row };
+  }
+  if (kind === 'subnet') {
+    const row = derived.subnetRows.find((r) => r.key === key);
+    return row == null ? null : { kind, row };
+  }
+  if (kind === 'docker') {
+    const row = derived.dockerNetworkRows.find((r) => r.containerNetworkId === key);
+    return row == null ? null : { kind, row };
+  }
+  return null;
+}
+
+export interface NetworkPageProps {
+  doc: Document;
+  derived: NetworksDerived;
+  view: ClosetView;
+  bandKey: string;
+  applyDocChange: (next: Document) => void;
+  canDraw: boolean;
+  onClose: () => void;
+}
+
+/** A network's page in the panel, opened by selecting its band in the Diagram's By network arrangement (ADR-0095
+ * decision 5). Its body is the one Inventory › Networks opens under the network's row. */
+export function NetworkPage({ doc, derived, view, bandKey, applyDocChange, canDraw, onClose }: NetworkPageProps) {
+  const net = networkOfBand(derived, bandKey);
+  if (net == null) return null;
+  const hostnameOf = (id: string) => deviceHostname(doc, id);
+  const remove = () => {
+    applyDocChange(removeNetworkRow(doc, net));
+    onClose();
+  };
+  const close = <CloseButton what="network" onClick={onClose} testId="network-page-close" />;
+  if (net.kind === 'vlan') {
+    const { row } = net;
+    return (
+      <section className="network-page" data-testid="network-page">
+        <PageHeader title={`VLAN ${row.vlanId}${row.name ? ` · ${row.name}` : ''}`} actions={close} lede={[vlanIdCell(row), plural(row.members.length, 'member'), row.joined ? null : 'same id, not joined'].filter(Boolean).join(' · ')} />
+        <VlanOpen row={row} onRemove={remove} onDetach={(edgeId) => applyDocChange(detachVlanMember(doc, edgeId, actorOpts()))} canDraw={canDraw} hostnameOf={hostnameOf} doc={doc} view={view} applyDocChange={applyDocChange} />
+      </section>
+    );
+  }
+  if (net.kind === 'subnet') {
+    const { row } = net;
+    return (
+      <section className="network-page" data-testid="network-page">
+        <PageHeader title={row.label || row.prefix} actions={close} lede={`subnet ${row.prefix} · ${plural(row.members.length, 'member')}`} />
+        <SubnetOpen row={row} onRemove={remove} onDetach={(addrId) => applyDocChange(detachAddress(doc, addrId, actorOpts()))} canDraw={canDraw} hostnameOf={hostnameOf} />
+      </section>
+    );
+  }
+  const { row } = net;
+  return (
+    <section className="network-page" data-testid="network-page">
+      <PageHeader title={row.name} actions={close} lede={`Docker ${row.driver} network on ${hostnameOf(row.hostDeviceId)} · ${row.idCidr}`} />
+      <DockerOpen row={row} onRemove={remove} canDraw={canDraw} hostnameOf={hostnameOf} doc={doc} applyDocChange={applyDocChange} />
+    </section>
+  );
+}
+
 export function NetworksPanel(props: NetworksPanelProps) {
   const { doc, derived, view, applyDocChange, canDraw } = props;
   const [chip, setChip] = useState<Chip>('all');
@@ -627,17 +707,15 @@ export function NetworksPanel(props: NetworksPanelProps) {
   const dockerHosts = [...new Set(derived.dockerNetworkRows.map((r) => r.hostDeviceId))].map(hostnameOf);
 
   function removeVlanRow(row: VlanRow) {
-    applyDocChange(removeVlanNetwork(doc, row.vlanNodeIds, actorOpts()));
+    applyDocChange(removeNetworkRow(doc, { kind: 'vlan', row }));
     setOpen(null);
   }
   function removeSubnetRow(row: SubnetRow) {
-    applyDocChange(removeSubnetNetwork(doc, row.addressNodeIds, actorOpts()));
+    applyDocChange(removeNetworkRow(doc, { kind: 'subnet', row }));
     setOpen(null);
   }
   function removeDockerRow(row: DockerNetworkRow) {
-    // The button is only shown once `row.containers.length === 0`, so the
-    // "refused while containers are attached" case never fires from here.
-    applyDocChange(removeContainerNetwork(doc, row.containerNetworkId, actorOpts()));
+    applyDocChange(removeNetworkRow(doc, { kind: 'docker', row }));
     setOpen(null);
   }
 
@@ -800,6 +878,78 @@ function conflictText(ownVlanId: number, c: VlanRow['conflicts'][number], hostna
   return `VLAN ${ownVlanId} and VLAN ${c.otherVlanId} meet ${where}`;
 }
 
+/** A VLAN's page: its members, tags and actions. The open row in Inventory › Networks and the panel a band opens
+ * in the Diagram's By network arrangement (ADR-0095 decision 5) are this one page. */
+function VlanOpen(props: { row: VlanRow; onRemove: () => void; onDetach: (vlanMemberEdgeId: string) => void; canDraw: boolean; hostnameOf: (id: string) => string; doc: Document; view: ClosetView; applyDocChange: (next: Document) => void }) {
+  const { row, onRemove, onDetach, canDraw, hostnameOf, doc, view, applyDocChange } = props;
+  return (
+    <div className="networks-grid__open">
+      {row.conflicts.map((c) => (
+        <div key={`${c.otherVlanId}:${c.viaDeviceId ?? ''}`} className="networks-grid__warning">
+          {conflictText(row.vlanId, c, hostnameOf)} — a real misconfiguration, not merged here.
+        </div>
+      ))}
+      {row.members.map((m) => (
+        <div key={m.unitId} className="networks-grid__member">
+          <div className="networks-grid__member-rail" />
+          <div className="networks-grid__member-name">
+            {m.container ? `└ ${m.container.name}` : `${hostnameOf(m.deviceId)} · ${m.interfaceLabel}`}
+            {m.portRemoved ? ' (port removed)' : m.interfaceLabelIsFallback ? ' (inferred)' : ''}
+          </div>
+          <div>{m.container ? 'via macvlan/ipvlan' : m.mode === 'trunk' ? 'tagged' : m.mode === 'access' ? 'untagged' : '—'}</div>
+          <div>
+            {m.address ? m.address : m.farDeviceId ? `→ ${m.farIsSameDevice ? 'itself' : hostnameOf(m.farDeviceId)}${m.farInterfaceLabel ? ` · ${m.farInterfaceLabel}` : ''}` : '—'}
+          </div>
+          <div>{roleText(doc, m)}</div>
+          <div>
+            {m.isGateway ? 'gateway · ' : ''}
+            {cableText(doc, view, m.cableId, m.deviceId) ?? ''}
+          </div>
+        </div>
+      ))}
+      {row.members.length === 0 ? (
+        <EmptyState className="networks-editor__empty" title="No members yet." compact>
+          Ports join a VLAN from the port's own panel.
+        </EmptyState>
+      ) : null}
+      {/* ADR-0059 decision 6 — a VLAN row is tagged through its members;
+          the chips shown are the union of every member's tags. */}
+      <div className="networks-grid__tags">
+        <TagChips
+          key={row.key}
+          tags={tagsOfVlanRow(doc, row.vlanNodeIds).map((t) => ({
+            id: t.tagId,
+            name: t.name,
+            coverage: t.carriedBy < t.total ? `${t.carriedBy} of ${t.total}` : undefined,
+          }))}
+          suggestions={listTags(doc)}
+          {...tagHandlers(
+            applyDocChange,
+            canDraw,
+            (name) => tagVlanRow(doc, row.vlanNodeIds, name, actorOpts()),
+            (tagId) => untagVlanRow(doc, row.vlanNodeIds, tagId, actorOpts()),
+          )}
+          onRename={renameTagHandler(doc, applyDocChange, canDraw)}
+        />
+      </div>
+      {canDraw ? (
+        <div className="networks-grid__open-actions">
+          {row.members.map((m) =>
+            m.vlanMemberEdgeId ? (
+              <button key={m.unitId} type="button" className="networks-grid__link" onClick={() => onDetach(m.vlanMemberEdgeId!)}>
+                detach {hostnameOf(m.deviceId)} · {m.interfaceLabel}
+              </button>
+            ) : null,
+          )}
+          <button type="button" className="networks-grid__link" onClick={onRemove}>
+            remove network
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function VlanRowGroup(props: {
   row: VlanRow;
   open: boolean;
@@ -840,73 +990,48 @@ function VlanRowGroup(props: {
         {row.lastChangeMs != null ? formatLastChange(row.lastChangeMs) : '—'}
       </div>
 
-      {open ? (
-        <div className="networks-grid__open">
-          {row.conflicts.map((c) => (
-            <div key={`${c.otherVlanId}:${c.viaDeviceId ?? ''}`} className="networks-grid__warning">
-              {conflictText(row.vlanId, c, hostnameOf)} — a real misconfiguration, not merged here.
-            </div>
-          ))}
-          {row.members.map((m) => (
-            <div key={m.unitId} className="networks-grid__member">
-              <div className="networks-grid__member-rail" />
-              <div className="networks-grid__member-name">
-                {m.container ? `└ ${m.container.name}` : `${hostnameOf(m.deviceId)} · ${m.interfaceLabel}`}
-                {m.portRemoved ? ' (port removed)' : m.interfaceLabelIsFallback ? ' (inferred)' : ''}
-              </div>
-              <div>{m.container ? 'via macvlan/ipvlan' : m.mode === 'trunk' ? 'tagged' : m.mode === 'access' ? 'untagged' : '—'}</div>
-              <div>
-                {m.address ? m.address : m.farDeviceId ? `→ ${m.farIsSameDevice ? 'itself' : hostnameOf(m.farDeviceId)}${m.farInterfaceLabel ? ` · ${m.farInterfaceLabel}` : ''}` : '—'}
-              </div>
-              <div>{roleText(doc, m)}</div>
-              <div>
-                {m.isGateway ? 'gateway · ' : ''}
-                {cableText(doc, view, m.cableId, m.deviceId) ?? ''}
-              </div>
-            </div>
-          ))}
-          {row.members.length === 0 ? (
-            <EmptyState className="networks-editor__empty" title="No members yet." compact>
-              Ports join a VLAN from the port's own panel.
-            </EmptyState>
-          ) : null}
-          {/* ADR-0059 decision 6 — a VLAN row is tagged through its members;
-              the chips shown are the union of every member's tags. */}
-          <div className="networks-grid__tags">
-            <TagChips
-              key={row.key}
-              tags={tagsOfVlanRow(doc, row.vlanNodeIds).map((t) => ({
-                id: t.tagId,
-                name: t.name,
-                coverage: t.carriedBy < t.total ? `${t.carriedBy} of ${t.total}` : undefined,
-              }))}
-              suggestions={listTags(doc)}
-              {...tagHandlers(
-                applyDocChange,
-                canDraw,
-                (name) => tagVlanRow(doc, row.vlanNodeIds, name, actorOpts()),
-                (tagId) => untagVlanRow(doc, row.vlanNodeIds, tagId, actorOpts()),
-              )}
-              onRename={renameTagHandler(doc, applyDocChange, canDraw)}
-            />
-          </div>
-          {canDraw ? (
-            <div className="networks-grid__open-actions">
-              {row.members.map((m) =>
-                m.vlanMemberEdgeId ? (
-                  <button key={m.unitId} type="button" className="networks-grid__link" onClick={() => onDetach(m.vlanMemberEdgeId!)}>
-                    detach {hostnameOf(m.deviceId)} · {m.interfaceLabel}
-                  </button>
-                ) : null,
-              )}
-              <button type="button" className="networks-grid__link" onClick={onRemove}>
-                remove network
-              </button>
-            </div>
-          ) : null}
+      {open ? <VlanOpen row={row} onRemove={onRemove} onDetach={onDetach} canDraw={canDraw} hostnameOf={hostnameOf} doc={doc} view={view} applyDocChange={applyDocChange} /> : null}
+    </>
+  );
+}
+
+/** A subnet with no VLAN: its members and actions (the open row, and the By network panel). */
+function SubnetOpen(props: { row: SubnetRow; onRemove: () => void; onDetach: (addressNodeId: string) => void; canDraw: boolean; hostnameOf: (id: string) => string }) {
+  const { row, onRemove, onDetach, canDraw, hostnameOf } = props;
+  return (
+    <div className="networks-grid__open">
+      {row.roleHintDeviceId ? (
+        <div className="networks-grid__warning">
+          {hostnameOf(row.roleHintDeviceId)} has no role; set it to switch to join its ports.
         </div>
       ) : null}
-    </>
+      {row.members.map((m) => (
+        <div key={m.addressNodeId} className="networks-grid__member">
+          <div className="networks-grid__member-rail" />
+          <div className="networks-grid__member-name">
+            {m.container ? `└ ${m.container.name}` : `${hostnameOf(m.deviceId)} · ${m.interfaceLabel}`}
+            {m.portRemoved ? ' (port removed)' : m.interfaceLabelIsFallback ? ' (inferred)' : ''}
+          </div>
+          <div>{m.container ? 'container · via macvlan/ipvlan' : 'subnet'}</div>
+          <div>{m.address}</div>
+          <div>{m.description ?? ''}</div>
+        </div>
+      ))}
+      {canDraw ? (
+        <div className="networks-grid__open-actions">
+          {row.members
+            .filter((m) => m.container === undefined)
+            .map((m) => (
+              <button key={m.addressNodeId} type="button" className="networks-grid__link" onClick={() => onDetach(m.addressNodeId)}>
+                detach {hostnameOf(m.deviceId)} · {m.interfaceLabel}
+              </button>
+            ))}
+          <button type="button" className="networks-grid__link" onClick={onRemove}>
+            remove network
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -945,41 +1070,7 @@ function SubnetRowGroup(props: {
         {row.lastChangeMs != null ? formatLastChange(row.lastChangeMs) : '—'}
       </div>
 
-      {open ? (
-        <div className="networks-grid__open">
-          {row.roleHintDeviceId ? (
-            <div className="networks-grid__warning">
-              {hostnameOf(row.roleHintDeviceId)} has no role; set it to switch to join its ports.
-            </div>
-          ) : null}
-          {row.members.map((m) => (
-            <div key={m.addressNodeId} className="networks-grid__member">
-              <div className="networks-grid__member-rail" />
-              <div className="networks-grid__member-name">
-                {m.container ? `└ ${m.container.name}` : `${hostnameOf(m.deviceId)} · ${m.interfaceLabel}`}
-                {m.portRemoved ? ' (port removed)' : m.interfaceLabelIsFallback ? ' (inferred)' : ''}
-              </div>
-              <div>{m.container ? 'container · via macvlan/ipvlan' : 'subnet'}</div>
-              <div>{m.address}</div>
-              <div>{m.description ?? ''}</div>
-            </div>
-          ))}
-          {canDraw ? (
-            <div className="networks-grid__open-actions">
-              {row.members
-                .filter((m) => m.container === undefined)
-                .map((m) => (
-                  <button key={m.addressNodeId} type="button" className="networks-grid__link" onClick={() => onDetach(m.addressNodeId)}>
-                    detach {hostnameOf(m.deviceId)} · {m.interfaceLabel}
-                  </button>
-                ))}
-              <button type="button" className="networks-grid__link" onClick={onRemove}>
-                remove network
-              </button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      {open ? <SubnetOpen row={row} onRemove={onRemove} onDetach={onDetach} canDraw={canDraw} hostnameOf={hostnameOf} /> : null}
     </>
   );
 }
@@ -1206,6 +1297,102 @@ function DockerMemberRow(props: {
   );
 }
 
+/** A Docker network: its containers, tags and actions (the open row, and the By network panel). */
+function DockerOpen(props: { row: DockerNetworkRow; onRemove: () => void; canDraw: boolean; hostnameOf: (id: string) => string; doc: Document; applyDocChange: (next: Document) => void }) {
+  const { row, onRemove, canDraw, hostnameOf, doc, applyDocChange } = props;
+  const [addingContainer, setAddingContainer] = useState(false);
+  const [addingPortFor, setAddingPortFor] = useState<string | null>(null);
+  return (
+    <div className="networks-grid__open">
+      {row.parentSameHost ? null : (
+        <div className="networks-grid__warning">
+          {row.name}&rsquo;s parent interface is on a different host than {hostnameOf(row.hostDeviceId)} — parentunit.same-host is broken here,
+          not merged or guessed.
+        </div>
+      )}
+      {row.containers
+        .filter((c) => !c.sameHost)
+        .map((c) => (
+          <div key={c.containerId} className="networks-grid__warning">
+            {c.name} is on a different host than {hostnameOf(row.hostDeviceId)} — attachedto.same-host is broken here, not merged or guessed.
+          </div>
+        ))}
+      {row.containers.map((c) => (
+        <DockerMemberRow key={c.containerId} container={c} hostnameOf={hostnameOf} doc={doc} applyDocChange={applyDocChange} canDraw={canDraw} />
+      ))}
+      {row.containers.length === 0 ? (
+        <EmptyState className="networks-editor__empty" title="No containers yet." compact>
+          Containers on this network are read from the host's captured config.
+        </EmptyState>
+      ) : null}
+      {/* ADR-0059 decision 2 — a Docker network takes its tag directly. */}
+      <div className="networks-grid__tags">
+        <TagChips
+          key={row.containerNetworkId}
+          tags={tagsOfDoc(doc, row.containerNetworkId).map((t) => ({ id: t.tagId, name: t.name }))}
+          suggestions={listTags(doc)}
+          {...tagHandlers(
+            applyDocChange,
+            canDraw,
+            (name) => tagObject(doc, row.containerNetworkId, name, actorOpts()),
+            (tagId) => untagObject(doc, row.containerNetworkId, tagId, actorOpts()),
+          )}
+          onRename={renameTagHandler(doc, applyDocChange, canDraw)}
+        />
+      </div>
+      {addingContainer ? (
+        <AttachContainerForm doc={doc} applyDocChange={applyDocChange} row={row} onClose={() => setAddingContainer(false)} />
+      ) : null}
+      {addingPortFor ? (
+        <AddPublishedPortForm doc={doc} applyDocChange={applyDocChange} containerId={addingPortFor} onClose={() => setAddingPortFor(null)} />
+      ) : null}
+      {canDraw ? (
+        <div className="networks-grid__open-actions">
+          {!addingContainer ? (
+            <button type="button" className="networks-grid__link" onClick={() => setAddingContainer(true)}>
+              + attach a container
+            </button>
+          ) : null}
+          {row.containers.map((c) => (
+            <span key={c.containerId} style={{ display: 'contents' }}>
+              {addingPortFor !== c.containerId ? (
+                <button type="button" className="networks-grid__link" onClick={() => setAddingPortFor(c.containerId)}>
+                  publish a port on {c.name}
+                </button>
+              ) : null}
+              {c.publishedPorts.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="networks-grid__link"
+                  onClick={() => applyDocChange(removePublishedPort(doc, p.id, actorOpts()))}
+                >
+                  unpublish {c.name} {publishedPortText(p)}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="networks-grid__link"
+                onClick={() => applyDocChange(detachContainerFromNetwork(doc, c.attachedToEdgeId, actorOpts()))}
+              >
+                detach {c.name}
+              </button>
+              <button type="button" className="networks-grid__link" onClick={() => applyDocChange(removeContainer(doc, c.containerId, actorOpts()))}>
+                remove {c.name}
+              </button>
+            </span>
+          ))}
+          {row.containers.length === 0 ? (
+            <button type="button" className="networks-grid__link" onClick={onRemove}>
+              remove network
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function DockerNetworkRowGroup(props: {
   row: DockerNetworkRow;
   open: boolean;
@@ -1217,8 +1404,6 @@ function DockerNetworkRowGroup(props: {
   applyDocChange: (next: Document) => void;
 }) {
   const { row, open, onToggle, onRemove, canDraw, hostnameOf, doc, applyDocChange } = props;
-  const [addingContainer, setAddingContainer] = useState(false);
-  const [addingPortFor, setAddingPortFor] = useState<string | null>(null);
   return (
     <>
       <div className={open ? 'networks-grid__cell networks-grid__row--open' : 'networks-grid__cell'} onClick={onToggle}>
@@ -1250,95 +1435,7 @@ function DockerNetworkRowGroup(props: {
         {row.lastChangeMs != null ? formatLastChange(row.lastChangeMs) : '—'}
       </div>
 
-      {open ? (
-        <div className="networks-grid__open">
-          {row.parentSameHost ? null : (
-            <div className="networks-grid__warning">
-              {row.name}&rsquo;s parent interface is on a different host than {hostnameOf(row.hostDeviceId)} — parentunit.same-host is broken here,
-              not merged or guessed.
-            </div>
-          )}
-          {row.containers
-            .filter((c) => !c.sameHost)
-            .map((c) => (
-              <div key={c.containerId} className="networks-grid__warning">
-                {c.name} is on a different host than {hostnameOf(row.hostDeviceId)} — attachedto.same-host is broken here, not merged or guessed.
-              </div>
-            ))}
-          {row.containers.map((c) => (
-            <DockerMemberRow key={c.containerId} container={c} hostnameOf={hostnameOf} doc={doc} applyDocChange={applyDocChange} canDraw={canDraw} />
-          ))}
-          {row.containers.length === 0 ? (
-            <EmptyState className="networks-editor__empty" title="No containers yet." compact>
-              Containers on this network are read from the host's captured config.
-            </EmptyState>
-          ) : null}
-          {/* ADR-0059 decision 2 — a Docker network takes its tag directly. */}
-          <div className="networks-grid__tags">
-            <TagChips
-              key={row.containerNetworkId}
-              tags={tagsOfDoc(doc, row.containerNetworkId).map((t) => ({ id: t.tagId, name: t.name }))}
-              suggestions={listTags(doc)}
-              {...tagHandlers(
-                applyDocChange,
-                canDraw,
-                (name) => tagObject(doc, row.containerNetworkId, name, actorOpts()),
-                (tagId) => untagObject(doc, row.containerNetworkId, tagId, actorOpts()),
-              )}
-              onRename={renameTagHandler(doc, applyDocChange, canDraw)}
-            />
-          </div>
-          {addingContainer ? (
-            <AttachContainerForm doc={doc} applyDocChange={applyDocChange} row={row} onClose={() => setAddingContainer(false)} />
-          ) : null}
-          {addingPortFor ? (
-            <AddPublishedPortForm doc={doc} applyDocChange={applyDocChange} containerId={addingPortFor} onClose={() => setAddingPortFor(null)} />
-          ) : null}
-          {canDraw ? (
-            <div className="networks-grid__open-actions">
-              {!addingContainer ? (
-                <button type="button" className="networks-grid__link" onClick={() => setAddingContainer(true)}>
-                  + attach a container
-                </button>
-              ) : null}
-              {row.containers.map((c) => (
-                <span key={c.containerId} style={{ display: 'contents' }}>
-                  {addingPortFor !== c.containerId ? (
-                    <button type="button" className="networks-grid__link" onClick={() => setAddingPortFor(c.containerId)}>
-                      publish a port on {c.name}
-                    </button>
-                  ) : null}
-                  {c.publishedPorts.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className="networks-grid__link"
-                      onClick={() => applyDocChange(removePublishedPort(doc, p.id, actorOpts()))}
-                    >
-                      unpublish {c.name} {publishedPortText(p)}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className="networks-grid__link"
-                    onClick={() => applyDocChange(detachContainerFromNetwork(doc, c.attachedToEdgeId, actorOpts()))}
-                  >
-                    detach {c.name}
-                  </button>
-                  <button type="button" className="networks-grid__link" onClick={() => applyDocChange(removeContainer(doc, c.containerId, actorOpts()))}>
-                    remove {c.name}
-                  </button>
-                </span>
-              ))}
-              {row.containers.length === 0 ? (
-                <button type="button" className="networks-grid__link" onClick={onRemove}>
-                  remove network
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      {open ? <DockerOpen row={row} onRemove={onRemove} canDraw={canDraw} hostnameOf={hostnameOf} doc={doc} applyDocChange={applyDocChange} /> : null}
     </>
   );
 }

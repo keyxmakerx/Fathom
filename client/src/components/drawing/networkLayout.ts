@@ -139,7 +139,9 @@ export function layoutNetworks({ doc, diagramBoxes, derived, overlays, spots, dr
   }
   for (const row of [...derived.subnetRows].sort((a, b) => a.prefix.localeCompare(b.prefix))) {
     if (vlanCidrs.has(row.prefix)) continue;
-    const band: Wide = { key: `subnet:${row.key}`, kind: 'subnet', title: row.label || row.prefix, detail: row.label && row.label !== row.prefix ? row.prefix : null, vlanId: null, interfaces: new Map() };
+    // Titled by its prefix; two rows of one prefix (not joined) are told apart by where each starts, as Inventory does.
+    const twins = derived.subnetRows.filter((r) => r.prefix === row.prefix).length > 1;
+    const band: Wide = { key: `subnet:${row.key}`, kind: 'subnet', title: row.prefix, detail: twins ? `at ${row.label} · not joined` : null, vlanId: null, interfaces: new Map() };
     for (const m of row.members) if (m.container == null) iface(band, m.deviceId, m.interfaceId);
     wide.push(band);
   }
