@@ -1,0 +1,267 @@
+// Times the drawing at scale (#72): hover, select, a one-device edit, and wheel ticks inside and across a zoom
+// band, on a production build of the drive harness, median of N. Each time runs from the input to the frame after
+// the page has drawn its answer (two animation frames), measured in the page.
+//
+// Usage: bash scripts/build-wasm.sh (once), `npm ci` in client/, then
+//   node scripts/bench-drawing.mjs [--count 2100] [--runs 5] [--json out.json]
+// Overrides: FATHOM_ROOT, PW_PLAYWRIGHT, PW_CHROMIUM, FATHOM_DRIVE_CPU_THROTTLE.
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
+
+const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
+const { chromium } = pw.default ?? pw;
+
+const ROOT = process.env.FATHOM_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const CLIENT = join(ROOT, 'client');
+const DRIVE_LIB = join(ROOT, 'scripts/drive-lib');
+const CHROME = process.env.PW_CHROMIUM || '/opt/pw-browsers/chromium';
+const arg = (name, dflt) => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 ? process.argv[i + 1] : dflt;
+};
+const COUNT = Number(arg('count', '2100'));
+const RUNS = Number(arg('runs', '5'));
+const JSON_OUT = arg('json', null);
+// `cable-groups-speed` places COUNT devices one by one; `scale` is the bulk estate (scripts/drive-lib/seed.ts).
+const SCENE = arg('scene', 'cable-groups-speed');
+// --profile: a CPU profile from opening to the first draw, its top self time printed, then stop.
+const PROFILE = arg('profile', null); // open | wheel | select | edit
+
+if (!existsSync(join(CLIENT, 'public/engine/fathom_wasm.wasm'))) {
+  console.error('client/public/engine/fathom_wasm.wasm does not exist; run: bash scripts/build-wasm.sh');
+  process.exit(2);
+}
+
+const HARNESS = {
+  [join(CLIENT, 'drive.html')]: null,
+  [join(CLIENT, 'src/drive.tsx')]: join(DRIVE_LIB, 'harness.tsx'),
+  [join(CLIENT, 'src/drive-seed.ts')]: join(DRIVE_LIB, 'seed.ts'),
+  [join(CLIENT, 'public/drive-catalogue.json')]: join(DRIVE_LIB, 'catalogue.json'),
+};
+for (const f of Object.keys(HARNESS)) {
+  if (existsSync(f)) {
+    console.error(`refusing to run: ${f} already exists (a drive running, or left from an earlier run?)`);
+    process.exit(2);
+  }
+}
+
+const vite = await import(pathToFileURL(createRequire(join(CLIENT, 'package.json')).resolve('vite')).href);
+const out = mkdtempSync(join(tmpdir(), 'fathom-bench-drawing-'));
+let server = null;
+let browser = null;
+try {
+  for (const [to, from] of Object.entries(HARNESS)) {
+    if (from == null) {
+      writeFileSync(to, '<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>bench</title></head><body><div id="root"></div><script type="module" src="/src/drive.tsx"></script></body></html>\n');
+    } else copyFileSync(from, to);
+  }
+  console.log('==> building the harness for production');
+  await vite.build({
+    root: CLIENT,
+    configFile: join(CLIENT, 'vite.config.ts'),
+    logLevel: 'error',
+    build: { outDir: out, emptyOutDir: true, minify: !PROFILE, rollupOptions: { input: { drive: join(CLIENT, 'drive.html') } } },
+  });
+} finally {
+  for (const f of Object.keys(HARNESS)) rmSync(f, { force: true });
+}
+
+/** Self time per function in a CPU profile, the largest 25. */
+function printProfile(profile) {
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+  const self = new Map();
+  const dt = profile.timeDeltas;
+  for (let i = 0; i < profile.samples.length; i += 1) {
+    const n = byId.get(profile.samples[i]);
+    const f = n.callFrame;
+    const key = `${f.functionName || '(anonymous)'}  ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
+    self.set(key, (self.get(key) ?? 0) + (dt[i] ?? 0) / 1000);
+  }
+  for (const [k, ms] of [...self].sort((a, b) => b[1] - a[1]).slice(0, 25)) console.log(`  ${String(Math.round(ms)).padStart(7)} ms  ${k}`);
+  // Total time per function, counting what it called: where the self time above comes from.
+  const parent = new Map();
+  for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
+  const total = new Map();
+  for (let i = 0; i < profile.samples.length; i += 1) {
+    const seen = new Set();
+    for (let id = profile.samples[i]; id != null; id = parent.get(id)) {
+      const f = byId.get(id).callFrame;
+      const key = `${f.functionName || '(anonymous)'}  ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        total.set(key, (total.get(key) ?? 0) + (dt[i] ?? 0) / 1000);
+      }
+    }
+  }
+  console.log('  -- total');
+  for (const [k, ms] of [...total].sort((a, b) => b[1] - a[1]).slice(0, 45)) console.log(`  ${String(Math.round(ms)).padStart(7)} ms  ${k}`);
+}
+
+const median = (xs) => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length === 0 ? NaN : s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+};
+
+try {
+  server = await vite.preview({ root: CLIENT, configFile: false, logLevel: 'error', build: { outDir: out }, preview: { host: '127.0.0.1', port: 0 } });
+  const base = server.resolvedUrls.local[0].replace(/\/$/, '');
+  browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await applyDriveCpuThrottle(page);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+
+  const cdp = PROFILE ? await page.context().newCDPSession(page) : null;
+  if (cdp) await cdp.send('Profiler.enable');
+  const profileStart = async (what) => {
+    if (PROFILE !== what) return;
+    await cdp.send('Profiler.setSamplingInterval', { interval: 1000 });
+    await cdp.send('Profiler.start');
+  };
+  const profileStop = async (what) => {
+    if (PROFILE !== what) return;
+    const { profile } = await cdp.send('Profiler.stop');
+    printProfile(profile);
+    throw new Error('profile written');
+  };
+  await profileStart('open');
+  const opened = Date.now();
+  await page.goto(`${base}/drive.html?scene=${SCENE}&count=${COUNT}&scale=${arg('scale', '1')}`);
+  await page.waitForFunction((n) => document.querySelectorAll('.react-flow__node-chassis').length >= n, Math.min(COUNT, 1), { timeout: 600_000 });
+  await page.waitForTimeout(1500);
+  console.log(`    ${await page.evaluate(() => document.querySelectorAll('.react-flow__node-chassis').length)} chassis nodes on the canvas`);
+  console.log(`==> ${COUNT} devices drawn in ${((Date.now() - opened) / 1000).toFixed(1)} s`);
+  await profileStop('open');
+
+  // Resolves two frames after the page has done what `act` set off: the frame that drew it has been presented.
+  await page.evaluate(() => {
+    window.__twoFrames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(performance.now()))));
+  });
+  const timed = async (act) => {
+    await page.evaluate(() => window.__twoFrames());
+    const t0 = await page.evaluate(() => performance.now());
+    await act();
+    const t1 = await page.evaluate(() => window.__twoFrames());
+    return t1 - t0;
+  };
+  const results = {};
+  const record = (name, ms) => {
+    (results[name] ??= []).push(ms);
+    console.log(`    ${name}: ${Math.round(ms)} ms`);
+  };
+
+  const pane = await page.locator('.react-flow__pane').boundingBox();
+  const cx = pane.x + pane.width / 2;
+  const cy = pane.y + pane.height / 2;
+  const band = () => page.evaluate(() => document.querySelector('.drawing')?.getAttribute('data-zoom-band') ?? '');
+  const zoom = () => page.evaluate(() => Number(/scale\(([\d.]+)\)/.exec(document.querySelector('.react-flow__viewport').style.transform)?.[1] ?? 'NaN'));
+
+  // Wheel: small Ctrl+wheel ticks at the pane's centre, sorted by whether the band changed. In, then back out.
+  await page.mouse.move(cx, cy);
+  await profileStart('wheel');
+  for (let pass = 0; pass < 40 && ((results['wheel, inside a band']?.length ?? 0) < RUNS || (results['wheel, across a band']?.length ?? 0) < RUNS); pass += 1) {
+    const dir = Math.floor(pass / 10) % 2 === 0 ? -1 : 1;
+    const before = await band();
+    const ms = await timed(async () => {
+      await page.keyboard.down('Control');
+      await page.mouse.wheel(0, dir * 40);
+      await page.keyboard.up('Control');
+      // The band follows the camera: wait for it to settle before the frames are counted.
+      await page.waitForTimeout(0);
+    });
+    const after = await band();
+    record(before === after ? 'wheel, inside a band' : 'wheel, across a band', ms);
+  }
+  await profileStop('wheel');
+  console.log(`    zoom now ${(await zoom()).toFixed(3)}, band ${await band()}`);
+
+  // Zoom in until ports are drawn, at the first device, so hover and select act on drawn plates.
+  await page.keyboard.press('Escape');
+  const first = page.locator('.react-flow__node-chassis', { hasText: 'dev-0001' }).first();
+  const dev = (await first.count()) > 0 ? first : page.locator('.react-flow__node-chassis').first();
+  await dev.scrollIntoViewIfNeeded().catch(() => {});
+
+  // Select: a press on each of N devices in view, then a press on empty pane.
+  const inView = await page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll('.react-flow__node-chassis')) {
+      const r = el.getBoundingClientRect();
+      if (r.top > 80 && r.bottom < innerHeight - 80 && r.left > 80 && r.right < innerWidth - 400 && r.height > 6) out.push({ x: r.left + 4, y: r.top + r.height / 2 });
+      if (out.length >= 12) break;
+    }
+    return out;
+  });
+  await profileStart('select');
+  for (let i = 0; i < Math.min(RUNS, inView.length); i += 1) {
+    record('select a device', await timed(() => page.mouse.click(inView[i].x, inView[i].y)));
+    await page.waitForTimeout(200);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+  }
+
+  await profileStop('select');
+
+  // Hover: onto a device plate and off it again.
+  for (let i = 0; i < Math.min(RUNS, inView.length); i += 1) {
+    await page.mouse.move(pane.x + 20, pane.y + 20);
+    await page.waitForTimeout(150);
+    record('hover on', await timed(() => page.mouse.move(inView[i].x, inView[i].y)));
+    await page.waitForTimeout(150);
+    record('hover off', await timed(() => page.mouse.move(pane.x + 20, pane.y + 20)));
+    await page.waitForTimeout(150);
+  }
+
+  // Hover a cable: dev-01 and dev-02 are joined by one.
+  const edge = page.locator('.react-flow__edge').first();
+  if ((await edge.count()) > 0) {
+    const e = await edge.boundingBox();
+    if (e) {
+      for (let i = 0; i < RUNS; i += 1) {
+        await page.mouse.move(pane.x + 20, pane.y + 20);
+        await page.waitForTimeout(150);
+        record('hover a cable', await timed(() => page.mouse.move(e.x + e.width / 2, e.y + e.height / 2)));
+        await page.waitForTimeout(150);
+      }
+    }
+  }
+
+  // A one-device edit: rename a device in view, timed from the Enter that saves it.
+  const names = await page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll('.drawing-chassis__hostname')) {
+      const r = el.getBoundingClientRect();
+      if (r.top > 80 && r.bottom < innerHeight - 80 && r.left > 80 && r.right < innerWidth - 400 && r.width > 4) out.push({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+      if (out.length >= 12) break;
+    }
+    return out;
+  });
+  await profileStart('edit');
+  for (let i = 0; i < Math.min(RUNS, names.length); i += 1) {
+    await page.mouse.dblclick(names[i].x, names[i].y);
+    const field = page.locator('input.inline-name');
+    if (!(await field.waitFor({ timeout: 10_000 }).then(() => true, () => false))) break;
+    await field.fill(`bench-${i}`);
+    const saves = await page.evaluate(() => window.__saveCount__ ?? 0);
+    record('edit (rename one device)', await timed(() => page.keyboard.press('Enter')));
+    await page.waitForFunction((n) => (window.__saveCount__ ?? 0) > n, saves, { timeout: 60_000 }).catch(() => {});
+    await page.waitForTimeout(400);
+  }
+  await profileStop('edit');
+
+  console.log(`\n${COUNT} devices, median of ${RUNS} (ms):`);
+  const summary = {};
+  for (const [name, xs] of Object.entries(results)) {
+    summary[name] = { median: Math.round(median(xs)), n: xs.length, all: xs.map((x) => Math.round(x)) };
+    console.log(`  ${name.padEnd(28)} ${String(summary[name].median).padStart(6)}   [${summary[name].all.join(', ')}]`);
+  }
+  if (errors.length) console.log('page errors:', errors.slice(0, 5));
+  if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ count: COUNT, runs: RUNS, summary }, null, 2));
+} finally {
+  await browser?.close();
+  await server?.close();
+  rmSync(out, { recursive: true, force: true });
+}

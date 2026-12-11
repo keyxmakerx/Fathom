@@ -61,11 +61,14 @@ function place(
   hostname: string,
   actor: string,
 ): Document {
-  let working = placeChassis(doc, rackId, model, positionU, 'front', { actor });
-  const rack = viewOf(working, catalogue).racks.find((r) => r.id === rackId)!;
-  const chassis = rack.chassis.find((c) => c.positionU === positionU)!;
-  working = setDeviceField(working, chassis.deviceId, 'hostname', hostname, { actor });
-  return working;
+  const working = placeChassis(doc, rackId, model, positionU, 'front', { actor });
+  // The device this placement added, from its own batch: rebuilding the view each time made a big scene quadratic.
+  const added = working.batches.at(-1)?.ops.find((o) => o.type === 'add_node' && parseNodeId(o.node).kind === 'Device');
+  const deviceId =
+    added?.type === 'add_node'
+      ? added.node
+      : viewOf(working, catalogue).racks.find((r) => r.id === rackId)!.chassis.find((c) => c.positionU === positionU)!.deviceId;
+  return setDeviceField(working, deviceId, 'hostname', hostname, { actor });
 }
 
 /** The device's lowest-numbered front RJ45 port, so both cable ends always
