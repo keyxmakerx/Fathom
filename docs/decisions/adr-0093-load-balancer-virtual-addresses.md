@@ -57,7 +57,7 @@ servers. Card r163 asked for BIG-IP drawn as what it is and traced through.
 
    ```text
    F5-DMZ    in on 1.1
-             virtual address 10.1.1.10 port 443 (tcp)
+             virtual address 10.1.1.10 port 443 (TCP)
              pool web (3 members)
              Which member gets a flow depends on health and balancing settings Fathom does not record.
    ```

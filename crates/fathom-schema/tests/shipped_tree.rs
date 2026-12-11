@@ -228,7 +228,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.39 -> 0.40 is where a thing sits along a shelf: one optional field, `SitsOn.x_mm` (644).
     // 0.40 -> 0.41: two optional SystemSettings fields, telnet_enabled and http_enabled.
     // 0.41 -> 0.42 is `ups` and `pdu` on `Device.role` (MOD-7): two enum variants, no key.
-    assert_eq!(tree.version.as_deref(), Some("0.42"));
+    // 0.42 -> 0.43 is load balancers (ADR-0093): three kinds, five edges, keys 649-657.
+    assert_eq!(tree.version.as_deref(), Some("0.43"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

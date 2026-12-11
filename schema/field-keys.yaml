@@ -698,3 +698,13 @@ fields:
   SystemSettings.http_enabled: 647
   # 0.41: DHCP servers (sign-off r145)
   DhcpServer.group_name: 648
+  # 0.43: load balancers (ADR-0093)
+  VirtualServer.name: 649
+  VirtualServer.destination: 650
+  VirtualServer.port: 651
+  VirtualServer.protocol: 652
+  VirtualServer.enabled: 653
+  VirtualServer.source_translation: 654
+  LbPool.name: 655
+  LbPoolMember.address: 656
+  LbPoolMember.port: 657

@@ -574,6 +574,11 @@ fn faces() -> Vec<FaceEntry> {
             ],
         },
         FaceEntry {
+            name: "FACE_TR_MEMBER",
+            code: p::FACE_TR_MEMBER as u32,
+            columns: &["member", "label", "part", "stopped", "note", "hop_count", "", ""],
+        },
+        FaceEntry {
             name: "FACE_VAULT_KEY",
             code: p::FACE_VAULT_KEY as u32,
             columns: &["key_hex", "", "", "", "", "", "", ""],
