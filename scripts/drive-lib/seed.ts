@@ -29,7 +29,8 @@ import { tagObject } from './document/tags';
 import { addEdge, addNode, begin, createFreeBox, finish, setNodeField } from './document/freeform';
 import { setFirmwareHold, setTarget } from './document/firmware';
 import { addStock, addStore } from './document/stock';
-import { addDoc } from './document/docs';
+import { addDoc, editDoc } from './document/docs';
+import { startDevicePage } from './document/devicePage';
 import { TYPED_AS_WRITTEN, addStep, callOff, createPlan, markDone, recordPlan, startPlan } from './document/plans';
 import { setWorkField } from './document/work';
 import { newUlid } from './document/ulid';
@@ -1487,4 +1488,59 @@ function findDevice(doc: Document, chassisId: string): string {
   const e = doc.edges.find((x) => x.to === chassisId && x.id.startsWith('has-chassis:'));
   if (!e) throw new Error(`no device holds ${chassisId}`);
   return e.from;
+}
+
+/** #59's drive: the power scene (core-sw1 fed by ups-01 through pdu-a) with core-sw1 cabled to fw-01, nas-01 and
+ * nvr-01, a management address, and docs: core-sw1's page with its text filled in, a runbook saved three times
+ * (by `me` and `colleague`) that links to core-sw1 and fw-01, an incident and an overview. nas-01 has no page. */
+export function seedDocsScene(catalogue: CatalogueModel[], me: string, colleague: string): Document {
+  let doc = seedPowerScene(catalogue, me);
+  const chassis = firstRack(doc, catalogue).chassis;
+  const host = (name: string) => chassis.find((c) => c.hostname === name)!;
+  const rj = (name: string) =>
+    host(name)
+      .ports.filter((p) => p.connector.toLowerCase() === 'rj45')
+      .sort((x, y) => naturalLabelCompare(x.label, y.label));
+  const sw = host('core-sw1');
+  doc = connectPorts(doc, rj('core-sw1')[0]!.id, rj('fw-01')[0]!.id, { sheath: 'green' }, { actor: me });
+  doc = connectPorts(doc, rj('core-sw1')[1]!.id, rj('nas-01')[0]!.id, { sheath: 'blue' }, { actor: me });
+  doc = connectPorts(doc, rj('core-sw1')[2]!.id, rj('nvr-01')[0]!.id, { sheath: 'blue' }, { actor: me });
+  doc = setDeviceField(doc, sw.deviceId, 'management_address', '10.0.10.2', { actor: me });
+  let t = Date.UTC(2026, 10, 18, 14, 40);
+  const by = (who: string) => ({ actor: who, now: (t += 86_400_000) });
+  const fw = host('fw-01').deviceId;
+  const runbook = addDoc(
+    doc,
+    { kind: 'design' },
+    {
+      title: 'Core switch swap',
+      body: `1. Move the trunk from [[${sw.deviceId}]] port 1 to the spare.\n2. Reboot [[${fw}]].\n3. Check VLAN 10 on the NAS.`,
+      how: 'typed',
+      kind: 'runbook',
+    },
+    by(colleague),
+  );
+  doc = runbook.doc;
+  doc = editDoc(doc, runbook.id, { body: `1. Move the trunk from [[${sw.deviceId}]] port 1 to the spare.\n2. Check VLAN 10 on the NAS.` }, by(colleague));
+  doc = editDoc(
+    doc,
+    runbook.id,
+    { body: `1. Move the trunk from [[${sw.deviceId}]] port 1 to the spare.\n2. Check VLAN 10 on the NAS.\n3. Tell the house in the group chat.` },
+    by(me),
+  );
+  const incident = addDoc(
+    doc,
+    { kind: 'design' },
+    { title: '3 Dec power cut', body: `[[${sw.deviceId}]] dropped when pdu-a lost its feed. [[${fw}]] stayed up on its own supply.`, how: 'typed', kind: 'incident' },
+    by(me),
+  );
+  doc = incident.doc;
+  doc = addDoc(doc, { kind: 'design' }, { title: 'The house network', body: `Everything hangs off [[${sw.deviceId}]].`, how: 'typed', kind: 'overview' }, by(me)).doc;
+  const page = startDevicePage(doc, sw.deviceId, by(me));
+  doc = page.doc;
+  const body = (findNode(doc, page.id)!.fields['Doc.body']!.value as string)
+    .replace('## What it does\n\n', `## What it does\nCore switch for the house. Every VLAN is carried here; the trunk to [[${fw}]] is port 1.\n`)
+    .replace('## If it goes down\n\n', `## If it goes down\nFollow [[${runbook.id}]].\n`);
+  doc = editDoc(doc, page.id, { body }, by(me));
+  return doc;
 }

@@ -702,10 +702,13 @@
   margin: calc(-1 * var(--s2)) 0 0 -10px;
 }
 
-/* Tabs: spaced capitals, the open one underlined with a 2px ink line. */
+/* Tabs: spaced capitals, the open one underlined with a 2px ink line. A label and its count stay on one line;
+   a strip wider than the panel scrolls sideways rather than breaking a tab in two. */
 .drawing-tabs {
   display: flex;
-  gap: var(--s4);
+  gap: var(--s3);
+  overflow-x: auto;
+  scrollbar-width: none;
   margin: 0 calc(-1 * var(--s4));
   padding: 0 var(--s4);
   border-bottom: var(--rule-hair) solid var(--hairline);
@@ -719,6 +722,7 @@
   font-size: var(--t-tab);
   letter-spacing: var(--control-track);
   text-transform: uppercase;
+  white-space: nowrap;
   color: var(--muted);
 }
 .drawing-tabs__tab:not(:disabled):hover {

@@ -134,6 +134,19 @@ export function openLinkBefore(text: string, caret: number): { start: number; qu
   return { start: at, query };
 }
 
+/** A body with each link read as the name it has now and each fact block as one line naming it, for comparing two
+ * versions in words rather than ids. */
+export function readableBody(body: string, label: (id: string) => string): string {
+  return body
+    .split('\n')
+    .map((line) => {
+      const f = factsOfLine(line);
+      if (f) return `[${f.set === 'ports' ? 'ports in use' : 'live facts'}: ${label(f.id)}]`;
+      return line.replace(LINK, (_, id: string) => label(id));
+    })
+    .join('\n');
+}
+
 /** Docs that link to `id` and the ones it links to, for the Inventory list's "Links to" column. */
 export function linkedWords(doc: Document, body: string): string[] {
   return linksIn(body).map((id) => refLabel(doc, id));

@@ -3,15 +3,21 @@
 
 import { useState } from 'react';
 import type { DocVersion } from '../../document/docHistory';
+import { readableBody } from '../../document/docRefs';
 import { diffLines } from '../../document/textDiff';
 import type { DocsApi } from './context';
 
 function when(ms: number): string {
-  return ms > 0 ? new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  if (ms <= 0) return '';
+  const d = new Date(ms);
+  const day = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  return `${day} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-function VersionText({ v, against, side }: { v: DocVersion; against: DocVersion; side: 'older' | 'newer' }) {
-  const lines = side === 'older' ? diffLines(v.body, against.body) : diffLines(against.body, v.body);
+function VersionText({ v, against, side, label }: { v: DocVersion; against: DocVersion; side: 'older' | 'newer'; label: (id: string) => string }) {
+  const mine = readableBody(v.body, label);
+  const theirs = readableBody(against.body, label);
+  const lines = side === 'older' ? diffLines(mine, theirs) : diffLines(theirs, mine);
   return (
     <pre className="doc-history__text">
       {lines
@@ -71,15 +77,17 @@ export function DocHistory({ api, id, nameOf }: { api: DocsApi; id: string; name
         <div className="doc-history__compare">
           <div>
             <div className="doc-history__side">Version {older.n}{older.title !== newer.title ? ` · ${older.title}` : ''}</div>
-            <VersionText v={older} against={newer} side="older" />
+            <VersionText v={older} against={newer} side="older" label={api.refLabel} />
           </div>
           <div>
             <div className="doc-history__side">{newer.n === latest.n ? `Now · version ${newer.n}` : `Version ${newer.n}`}{older.title !== newer.title ? ` · ${newer.title}` : ''}</div>
-            <VersionText v={newer} against={older} side="newer" />
+            <VersionText v={newer} against={older} side="newer" label={api.refLabel} />
           </div>
         </div>
       )}
-      {api.canEdit && older.n !== latest.n ? (
+      {older.n !== latest.n && older.body === latest.body && older.title === latest.title ? (
+        <p className="docs-note">Version {older.n} reads the same as now.</p>
+      ) : api.canEdit && older.n !== latest.n ? (
         <div className="doc-history__restore">
           <button type="button" className="btn-main" onClick={restore} data-testid="doc-restore">
             Restore version {older.n}

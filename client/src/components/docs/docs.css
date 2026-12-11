@@ -536,7 +536,7 @@
 
 .doc-history__compare {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(18em, 1fr));
   gap: var(--s3);
 }
 
@@ -573,7 +573,8 @@
 
 .doc-history__restore {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
   gap: var(--s3);
   margin: var(--s3) 0;
 }
@@ -582,18 +583,24 @@
   margin: 0;
 }
 
+.doc-history__restore .btn-main {
+  white-space: nowrap;
+}
+
+.doc-history__list {
+  table-layout: fixed;
+}
+
+.doc-history__list th:first-child {
+  width: 7.5em;
+}
+
 .doc-history__list tr {
   cursor: pointer;
 }
 
 .doc-history__list tr.is-picked td:first-child {
   box-shadow: inset var(--rule-sel) 0 0 var(--ink);
-}
-
-@media (max-width: 640px) {
-  .doc-history__compare {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* Printing a doc prints its page alone, facts drawn as they stand, in ink on white. */
@@ -606,6 +613,18 @@
   body.docs-printing .docs-print * {
     visibility: visible;
     color: black;
+  }
+
+  body.docs-printing .react-flow,
+  body.docs-printing .drawing {
+    display: none;
+  }
+
+  /* Every box holding the page lets it reach the paper's top left. */
+  body.docs-printing *:has(.docs-print) {
+    position: static !important;
+    transform: none !important;
+    overflow: visible !important;
   }
 
   body.docs-printing .docs-print {
