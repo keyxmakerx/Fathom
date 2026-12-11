@@ -84,7 +84,7 @@ describe('refusalFor', () => {
     const { doc, deviceId } = docWithDevice();
     const e = caught(() => setDeviceField(doc, deviceId, 'role', 'router-ish', { now: NOW }));
     expect(refusalFor(e)).toEqual({
-      refused: 'Device.role: "router-ish" is not one of: firewall, router, switch, load_balancer, server, access_point, other',
+      refused: 'Device.role: "router-ish" is not one of: firewall, router, switch, load_balancer, server, access_point, ups, pdu, other',
     });
   });
 

@@ -20,7 +20,7 @@ publish = false
 pgp = { version = "=0.21.0", default-features = false }
 # The versions rpgp itself takes; no second copy.
 rand = "=0.8.8"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [profile.release]
 panic = "abort"

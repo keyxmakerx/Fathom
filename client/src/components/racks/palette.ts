@@ -94,6 +94,8 @@ export const COMMON_PALETTE_ITEMS: readonly PaletteItem[] = [
   ['Firewall', 'firewall'],
   ['Server', 'server'],
   ['Access point', 'access_point'],
+  ['UPS', 'ups'],
+  ['PDU', 'pdu'],
 ].map(([label, role]) => ({
   vendor: SKETCH_DEVICE_PALETTE_ITEM.vendor,
   model: SKETCH_DEVICE_MODEL,

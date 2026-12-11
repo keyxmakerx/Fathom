@@ -221,3 +221,31 @@ describe('buildDrawingNodes — Tab stops (r159)', () => {
     for (const n of [...byType('rack'), ...byType('chassis')]) expect(n.focusable).not.toBe(false);
   });
 });
+
+describe('buildDrawingNodes — the Pan tool (r167)', () => {
+  it('a rack is not one to pick up while the Pan tool is on; its devices still are', () => {
+    const racks = racksFor((r, u) => chassisFor(r, u));
+    const input = { ...baseInput(racks), canDraw: true };
+    const caches = createDrawingNodeCaches();
+    const byType = (nodes: readonly { type?: string }[], type: string) => nodes.filter((n) => n.type === type) as { draggable?: boolean }[];
+
+    const select = buildDrawingNodes(input, caches);
+    for (const n of [...byType(select.nodes, 'rack'), ...byType(select.nodes, 'chassis')]) expect(n.draggable).toBe(true);
+
+    const pan = buildDrawingNodes({ ...input, racksStay: true }, caches);
+    for (const n of byType(pan.nodes, 'rack')) expect(n.draggable).toBe(false);
+    for (const n of byType(pan.nodes, 'chassis')) expect(n.draggable).toBe(true);
+    // Only the racks are made again: every device keeps its node.
+    const devices = (nodes: readonly { type?: string }[]) => nodes.filter((n) => n.type === 'chassis');
+    devices(pan.nodes).forEach((n, i) => expect(n).toBe(devices(select.nodes)[i]));
+  });
+
+  it('a reader picks nothing up under either tool', () => {
+    const racks = racksFor((r, u) => chassisFor(r, u));
+    const input = { ...baseInput(racks), canDraw: false };
+    for (const racksStay of [false, true]) {
+      const built = buildDrawingNodes({ ...input, racksStay }, createDrawingNodeCaches());
+      for (const n of built.nodes.filter((x) => x.type === 'rack' || x.type === 'chassis')) expect(n.draggable).toBe(false);
+    }
+  });
+});
