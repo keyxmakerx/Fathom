@@ -34,9 +34,9 @@ import type { Scope } from "../../api/scopes";
 import { HowToConnect } from "./HowToConnect";
 import { AccessBadge, accessOf, workInEffect } from "./Access";
 import { lowerAll, WorkTable, workInWords } from "./WorkTable";
+import { ago } from "../../time";
 import {
   aiError,
-  ago,
   DAY_WORDS,
   FolderChips,
   PlainWords,

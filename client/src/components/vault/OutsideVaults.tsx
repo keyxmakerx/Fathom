@@ -35,7 +35,7 @@ import {
 import { openForConnect } from '../../vault/outside';
 import { describeError } from '../design/useDesignSession';
 import { VaultModal } from './Modal';
-import { ago } from './parts';
+import { daysAgo } from '../../time';
 
 /** A random collection name, so nobody files their own things there by mistake. */
 export function suggestCollectionName(): string {
@@ -400,7 +400,7 @@ export function ConnectOutsideDialog({
 
 function stateText(c: OutsideConnection): string {
   if (c.state === 'waiting') return 'Waiting for one folder to be shared with Fathom’s user';
-  if (c.state === 'on') return c.checkedAt ? `On · checked ${ago(c.checkedAt)}` : 'On';
+  if (c.state === 'on') return c.checkedAt ? `On · checked ${daysAgo(c.checkedAt)}` : 'On';
   if (c.state === 'stopped') return `Stopped: ${c.stoppedReason ?? 'a check failed'}`;
   return 'Disconnected';
 }

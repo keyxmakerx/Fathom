@@ -269,21 +269,18 @@ fn seal_of(row_key: &Key32, d: &RoleDef) -> [u8; 32] {
     )
 }
 
-/// The head's digest entries for role definitions: every row, recomputed.
-pub(crate) fn digest_entries(defs: &[RoleDef], row_key: &Key32) -> Vec<(String, [u8; 32])> {
-    defs.iter()
-        .map(|d| (format!("team_role_defs/{}", d.id), seal_of(row_key, d)))
-        .collect()
-}
-
-/// Every definition's stored seal recomputes.
-pub(crate) fn verify_stored_seals(defs: &[RoleDef], row_key: &Key32) -> Result<(), AuthorityError> {
-    for d in defs {
-        if d.row_seal != seal_of(row_key, d) {
-            return Err(AuthorityError::Unverifiable("role definition row seal"));
-        }
+impl crate::sealed_list::SealedRow for RoleDef {
+    const TABLE: &'static str = "team_role_defs";
+    const WHAT: &'static str = "role definition row seal";
+    fn id(&self) -> &str {
+        &self.id
     }
-    Ok(())
+    fn stored_seal(&self) -> &[u8] {
+        &self.row_seal
+    }
+    fn seal(&self, row_key: &Key32) -> [u8; 32] {
+        seal_of(row_key, self)
+    }
 }
 
 fn bytes_of(organisation: &str, root_fpr: &[u8; 32], d: &RoleDef) -> Vec<u8> {
@@ -300,15 +297,6 @@ fn bytes_of(organisation: &str, root_fpr: &[u8; 32], d: &RoleDef) -> Vec<u8> {
         at_unix: d.at_unix,
         auth_epoch: d.auth_epoch,
     })
-}
-
-fn is_a_disqualification(error: &AuthorityError) -> bool {
-    matches!(
-        error,
-        AuthorityError::Unverifiable(_)
-            | AuthorityError::Signature(_)
-            | AuthorityError::NoSigningKey
-    )
 }
 
 const POISON: &str = "the role walk's lock is never held across an await";
@@ -376,7 +364,7 @@ impl<'a> Roles<'a> {
         .await
         {
             Ok(key) => key,
-            Err(e) if is_a_disqualification(&e) => return Ok(false),
+            Err(e) if crate::sealed_list::is_a_disqualification(&e) => return Ok(false),
             Err(e) => return Err(e),
         };
         if signer.account_id != d.signed_by

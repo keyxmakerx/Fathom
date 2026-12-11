@@ -23,7 +23,7 @@ use fathom_canon::Json;
 
 use crate::chain::EntryType;
 use crate::chains;
-use crate::grants::{self, Authority, AuthorityError, StewardCheck};
+use crate::grants::{self, Authority, AuthorityError};
 use crate::invitations::InviteError;
 use crate::repo::AccountId;
 
@@ -75,12 +75,8 @@ pub async fn set(
     // which the tenant context already proved. Anything else needs a steward,
     // asked before any row is read so a member cannot probe who is in.
     if !(on && account == actor) {
-        let verified = grants::verify_authority_state(tx, auth).await?;
-        let mut check = StewardCheck::new();
-        if grants::steward_anchors(tx, auth, &verified, &mut check)
-            .await?
-            .is_empty()
-        {
+        // The organisation's Steward: what this sets is organisation-wide (`grants::is_steward`).
+        if !grants::is_steward(tx, auth).await? {
             return Err(InviteError::Authority(AuthorityError::NotAuthorised));
         }
     }

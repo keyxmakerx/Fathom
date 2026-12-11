@@ -33,7 +33,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::ChaCha20Poly1305;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 /// Every key in this system is 32 bytes. See [`Key32`].
 pub const KEY_LEN: usize = 32;
@@ -232,6 +232,15 @@ pub fn read_lp(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 /// (RustCrypto ships none, and hand-rolling one is forbidden), with
 /// constant-time tag comparison read from `digest 0.11.3`'s `Mac` trait rather
 /// than assumed.
+/// `H(LP(tag) ‖ LP(token))`: how a bearer token is stored, so the table never holds the token.
+/// The one copy; each kind of token names its own tag (sessions, enrolment, firmware).
+pub fn token_hash(tag: &[u8], token: &[u8]) -> [u8; 32] {
+    let mut msg = Vec::with_capacity(tag.len() + token.len() + 8);
+    lp(&mut msg, tag);
+    lp(&mut msg, token);
+    Sha256::digest(&msg).into()
+}
+
 pub fn mac(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut m =
         <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC takes a key of any length");

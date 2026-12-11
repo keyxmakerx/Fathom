@@ -36,11 +36,12 @@ use crate::chain::EntryType;
 use crate::chains;
 use crate::crypto::{self, Key32, NONCE_LEN};
 use crate::device_read::{Range, Settings, Transport, PROTOCOL};
-use crate::grants::{self, Authority, AuthorityError, StewardCheck};
+use crate::grants::{self, Authority, AuthorityError};
 use crate::keys::DataKey;
 use crate::repo::{DesignId, ScopeId};
 use crate::vault::{entry_metadata, VaultError};
 use crate::vault_fathom::{self, FathomKey, UsedLogin};
+use crate::wire::obj;
 
 /// The purposes of a device reading, and of a MAC and ARP reading (r91: on request).
 pub const DEVICE_PURPOSES: [&str; 4] = ["system", "inventory", "interfaces", "lldp"];
@@ -228,15 +229,6 @@ fn canonical_ip(ip: IpAddr) -> String {
 
 fn s(v: &str) -> Json {
     Json::Str(v.to_string())
-}
-
-fn obj(fields: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        fields
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
 }
 
 fn now_ms() -> i64 {
@@ -699,14 +691,11 @@ pub async fn approve_typed(
     Ok(identity)
 }
 
-/// Whether the signed-in person is a Steward now.
-pub async fn is_steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<bool, VaultError> {
-    let verified = grants::verify_authority_state(tx, auth).await?;
-    let mut check = StewardCheck::new();
-    Ok(!grants::steward_anchors(tx, auth, &verified, &mut check)
-        .await?
-        .is_empty())
-}
+/// Whether the signed-in person is a Steward of the organisation: the one check
+/// (`grants::is_steward`, `steward` at the organisation's root), because what it guards here
+/// (every agent and host key waiting, the batch approval, a range's login over SSH) is
+/// organisation-wide. A Steward of one folder is not one of these (code structure review, H1).
+pub use crate::vault::is_steward;
 
 async fn require_steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<(), VaultError> {
     if !is_steward(tx, auth).await? {

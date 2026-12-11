@@ -40,6 +40,9 @@ use crate::keys;
 use crate::keys::KeyRing;
 use crate::roles::Power;
 use crate::teams::{self, OrderPeople};
+use crate::wire::int_or_null;
+use crate::wire::obj;
+use crate::wire::str_or_null;
 
 const AAD_ORDER_TYPE: &[u8] = b"fathom/order-type/v1";
 const AAD_ORDER_EVENT: &[u8] = b"fathom/order-event/v1";
@@ -286,19 +289,6 @@ fn check_action(a: &Action) -> Result<(), OrderError> {
 // JSON: values and actions, for the store and the API alike
 // ---------------------------------------------------------------------------
 
-fn obj(entries: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        entries
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
-}
-
-fn opt_str(v: &Option<String>) -> Json {
-    v.as_ref().map_or(Json::Null, |s| Json::Str(s.clone()))
-}
-
 pub fn value_to_json(v: &Value) -> Json {
     match v {
         Value::Text(t) | Value::Date(t) => Json::Str(t.clone()),
@@ -308,7 +298,7 @@ pub fn value_to_json(v: &Value) -> Json {
         Value::Ref(r) => obj(vec![
             ("design", Json::Str(r.design.clone())),
             ("device", Json::Str(r.device.clone())),
-            ("port", opt_str(&r.port)),
+            ("port", str_or_null(r.port.as_deref())),
         ]),
     }
 }
@@ -408,7 +398,7 @@ pub fn action_to_json(a: &Action) -> Json {
         } => obj(vec![
             ("field", Json::Str(field.clone())),
             ("value", value.as_ref().map_or(Json::Null, value_to_json)),
-            ("reason", opt_str(reason)),
+            ("reason", str_or_null(reason.as_deref())),
         ]),
         Action::PickUp { job } | Action::Finish { job } => {
             obj(vec![("job", Json::Str(job.clone()))])
@@ -1441,10 +1431,6 @@ fn actor_json(a: &Actor) -> Json {
     }
 }
 
-fn opt_int(v: Option<u64>) -> Json {
-    v.map_or(Json::Null, |n| Json::Int(n as i64))
-}
-
 impl OrderView {
     pub fn to_json(&self) -> Json {
         let o = &self.order;
@@ -1477,15 +1463,20 @@ impl OrderView {
                                     ("team", Json::Str(o.team_of(job).to_owned())),
                                     ("own_team", Json::Str(job.team.clone())),
                                     ("status", Json::Str(job_status_word(js.status).into())),
-                                    ("due_at", opt_int(o.due_at(job))),
+                                    (
+                                        "due_at",
+                                        int_or_null(
+                                            o.due_at(job).and_then(|n| i64::try_from(n).ok()),
+                                        ),
+                                    ),
                                     (
                                         "fired",
                                         Json::Arr(
                                             js.fired.iter().map(|t| Json::Int(*t as i64)).collect(),
                                         ),
                                     ),
-                                    ("escalated", opt_str(&js.escalated)),
-                                    ("picked_by", opt_str(&js.picked_by)),
+                                    ("escalated", str_or_null(js.escalated.as_deref())),
+                                    ("picked_by", str_or_null(js.picked_by.as_deref())),
                                     (
                                         "steps",
                                         Json::Arr(
@@ -1504,13 +1495,23 @@ impl OrderView {
                                             job.asks.iter().cloned().map(Json::Str).collect(),
                                         ),
                                     ),
-                                    ("ready_at", opt_int(js.ready_at)),
-                                    ("finished_at", opt_int(js.finished_at)),
+                                    (
+                                        "ready_at",
+                                        int_or_null(
+                                            js.ready_at.and_then(|n| i64::try_from(n).ok()),
+                                        ),
+                                    ),
+                                    (
+                                        "finished_at",
+                                        int_or_null(
+                                            js.finished_at.and_then(|n| i64::try_from(n).ok()),
+                                        ),
+                                    ),
                                     (
                                         "finished_by",
                                         js.finished_by.as_ref().map_or(Json::Null, actor_json),
                                     ),
-                                    ("note", opt_str(&js.note)),
+                                    ("note", str_or_null(js.note.as_deref())),
                                     (
                                         "plan",
                                         js.plan.as_ref().map_or(Json::Null, |(d, p)| {
@@ -1526,7 +1527,7 @@ impl OrderView {
                         obj(vec![
                             ("id", Json::Str(stage.id.clone())),
                             ("name", Json::Str(stage.name.clone())),
-                            ("approval", opt_str(&stage.approval)),
+                            ("approval", str_or_null(stage.approval.as_deref())),
                             (
                                 "status",
                                 Json::Str(
@@ -1536,7 +1537,7 @@ impl OrderView {
                             ),
                             (
                                 "approved_by",
-                                st.map_or(Json::Null, |s| opt_str(&s.approved_by)),
+                                st.map_or(Json::Null, |s| str_or_null(s.approved_by.as_deref())),
                             ),
                             ("jobs", Json::Arr(jobs)),
                         ])
@@ -1558,7 +1559,7 @@ impl OrderView {
                     ("field", Json::Str(h.field)),
                     ("design", Json::Str(h.what.design)),
                     ("device", Json::Str(h.what.device)),
-                    ("port", opt_str(&h.what.port)),
+                    ("port", str_or_null(h.what.port.as_deref())),
                 ])
             })
             .collect();
@@ -1582,7 +1583,7 @@ impl OrderView {
             ("type", Json::Str(self.type_id.clone())),
             ("type_version", Json::Int(i64::from(self.type_version))),
             ("name", Json::Str(def.name.clone())),
-            ("code", opt_str(&def.number)),
+            ("code", str_or_null(def.number.as_deref())),
             ("status", Json::Str(status_word(o.status()).into())),
             ("opened_by", Json::Str(o.opened_by().to_string())),
             ("opened_at", Json::Int(self.opened_at)),
@@ -1672,9 +1673,9 @@ fn field_json(f: &fathom_orders::Field) -> Json {
         ),
         ("min", f.min.map_or(Json::Null, Json::Int)),
         ("max", f.max.map_or(Json::Null, Json::Int)),
-        ("help", opt_str(&f.help)),
+        ("help", str_or_null(f.help.as_deref())),
         ("when", opt_condition(&f.when)),
-        ("from_set", opt_str(&f.from_set)),
+        ("from_set", str_or_null(f.from_set.as_deref())),
         ("line", Json::Int(f.line as i64)),
     ])
 }
@@ -1722,7 +1723,7 @@ fn job_json(j: &fathom_orders::Job) -> Json {
                 ])
             }),
         ),
-        ("reserves", opt_str(&j.reserves)),
+        ("reserves", str_or_null(j.reserves.as_deref())),
         ("holds", strs(&j.holds)),
         ("line", Json::Int(j.line as i64)),
     ])
@@ -1735,7 +1736,7 @@ pub fn definition_json(def: &Definition) -> Json {
     obj(vec![
         ("id", Json::Str(def.id.clone())),
         ("name", Json::Str(def.name.clone())),
-        ("code", opt_str(&def.number)),
+        ("code", str_or_null(def.number.as_deref())),
         (
             "fields",
             Json::Arr(def.fields.iter().map(field_json).collect()),
@@ -1749,7 +1750,7 @@ pub fn definition_json(def: &Definition) -> Json {
                         obj(vec![
                             ("id", Json::Str(lane.id.clone())),
                             ("name", Json::Str(lane.name.clone())),
-                            ("starts_after", opt_str(&lane.starts_after)),
+                            ("starts_after", str_or_null(lane.starts_after.as_deref())),
                             ("implicit", Json::Bool(lane.implicit)),
                             ("line", Json::Int(lane.line as i64)),
                             (
@@ -1761,7 +1762,7 @@ pub fn definition_json(def: &Definition) -> Json {
                                             obj(vec![
                                                 ("id", Json::Str(s.id.clone())),
                                                 ("name", Json::Str(s.name.clone())),
-                                                ("approval", opt_str(&s.approval)),
+                                                ("approval", str_or_null(s.approval.as_deref())),
                                                 (
                                                     "jobs",
                                                     Json::Arr(

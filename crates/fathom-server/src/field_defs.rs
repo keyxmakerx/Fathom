@@ -78,16 +78,27 @@ pub(crate) fn is_unsafe_char(c: char) -> bool {
             | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{10FFFF}')
 }
 
-fn clean_text(raw: &str, max: usize, what: &'static str) -> Result<String, DesignError> {
-    if raw.chars().any(is_unsafe_char) {
-        return Err(bad(what));
+/// The one cleaner for a line of text a person typed (`.context/conventions.md`, one copy of
+/// each rule): control and invisible characters ([`is_unsafe_char`]) refused, runs of white
+/// space made one space, then 1 to `max` characters. `line_breaks_are_spaces` lets a line
+/// break, carriage return or tab through as white space (text pasted from elsewhere); every
+/// other unsafe character is still refused. `None` when the text fails; the caller says why.
+pub fn clean_line(raw: &str, max: usize, line_breaks_are_spaces: bool) -> Option<String> {
+    if has_unsafe_char(raw, line_breaks_are_spaces) {
+        return None;
     }
     let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let t = t.as_str();
-    if t.is_empty() || t.chars().count() > max || t.chars().any(is_unsafe_char) {
-        return Err(bad(what));
-    }
-    Ok(t.to_string())
+    (!t.is_empty() && t.chars().count() <= max).then_some(t)
+}
+
+/// Whether `raw` holds a character [`clean_line`] refuses.
+pub fn has_unsafe_char(raw: &str, line_breaks_are_spaces: bool) -> bool {
+    raw.chars()
+        .any(|c| is_unsafe_char(c) && !(line_breaks_are_spaces && matches!(c, '\n' | '\r' | '\t')))
+}
+
+fn clean_text(raw: &str, max: usize, what: &'static str) -> Result<String, DesignError> {
+    clean_line(raw, max, false).ok_or_else(|| bad(what))
 }
 
 pub fn clean_name(raw: &str) -> Result<String, DesignError> {
@@ -511,4 +522,95 @@ pub async fn archive(
     def.archived = true;
     def.version += 1;
     Ok(def)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clean_line, has_unsafe_char, is_unsafe_char};
+
+    #[test]
+    fn the_shared_cleaner_refuses_hidden_characters_and_tidies_spaces() {
+        assert_eq!(clean_line("  a   b ", 10, false).as_deref(), Some("a b"));
+        assert_eq!(clean_line("", 10, false), None);
+        assert_eq!(clean_line("   ", 10, false), None);
+        assert_eq!(clean_line("abcdefghijk", 10, false), None);
+        assert_eq!(
+            clean_line("é".repeat(10).as_str(), 10, false).as_deref(),
+            Some("éééééééééé")
+        );
+        for bad in ["a\u{202E}b", "a\u{200B}", "\u{FEFF}a", "a\u{0}b", "a\u{7F}"] {
+            assert_eq!(clean_line(bad, 10, false), None, "{bad:?}");
+            assert!(has_unsafe_char(bad, true), "{bad:?}");
+        }
+        // Line breaks and tabs are refused unless the caller treats them as spaces.
+        assert_eq!(clean_line("a\nb", 10, false), None);
+        assert_eq!(clean_line("a\n\tb", 10, true).as_deref(), Some("a b"));
+        assert!(!has_unsafe_char("a\r\nb", true));
+        assert!(has_unsafe_char("a\r\nb", false));
+    }
+
+    /// The client strips what the server would refuse before it sends imported text
+    /// (`client/src/import/text.ts`, `UNSAFE`). The two lists are written in two languages, so
+    /// this holds them to one another over every code point: the client's set is this one minus
+    /// the newline that notes keep.
+    #[test]
+    fn the_client_strips_exactly_what_the_server_refuses() {
+        let source = include_str!("../../../client/src/import/text.ts");
+        let start = source
+            .find("const UNSAFE = /[")
+            .expect("the client's UNSAFE class")
+            + 17;
+        let end = start + source[start..].find("]/gu").expect("the class's end");
+        let class = &source[start..end];
+
+        // Parse `\uXXXX`, `\u{X..}` and `a-b` ranges: all the class uses.
+        let mut points = Vec::new();
+        let mut rest = class;
+        while !rest.is_empty() {
+            let body = rest
+                .strip_prefix("\\u")
+                .expect("only \\u escapes in the class");
+            let (hex, after) = match body.strip_prefix('{') {
+                Some(braced) => {
+                    let close = braced.find('}').expect("a closing brace");
+                    (&braced[..close], &braced[close + 1..])
+                }
+                None => (&body[..4], &body[4..]),
+            };
+            points.push(u32::from_str_radix(hex, 16).expect("hex"));
+            rest = after;
+            if let Some(after_dash) = rest.strip_prefix('-') {
+                points.push(u32::MAX); // a range marker
+                rest = after_dash;
+            }
+        }
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let mut i = 0;
+        while i < points.len() {
+            if points.get(i + 1) == Some(&u32::MAX) {
+                ranges.push((points[i], points[i + 2]));
+                i += 3;
+            } else {
+                ranges.push((points[i], points[i]));
+                i += 1;
+            }
+        }
+        let in_client = |c: u32| ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi);
+
+        for c in (0..=0x10FFFFu32).filter_map(char::from_u32) {
+            let server = is_unsafe_char(c) && c != '\n';
+            assert_eq!(
+                in_client(c as u32),
+                server,
+                "U+{:04X}: the client {} it and the server {} it",
+                c as u32,
+                if in_client(c as u32) {
+                    "strips"
+                } else {
+                    "keeps"
+                },
+                if server { "refuses" } else { "takes" },
+            );
+        }
+    }
 }

@@ -214,7 +214,7 @@ pub const OPERATOR_IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// Which limit applies to a session of `kind`.
 fn idle_limit_seconds(kind: PrincipalKind) -> i64 {
     match kind {
-        PrincipalKind::Steward => ACCOUNT_IDLE_LIMIT.as_secs() as i64,
+        PrincipalKind::Account => ACCOUNT_IDLE_LIMIT.as_secs() as i64,
         PrincipalKind::Operator => OPERATOR_IDLE_LIMIT.as_secs() as i64,
     }
 }
@@ -544,10 +544,7 @@ pub fn body_digest(body: &[u8]) -> [u8; 32] {
 /// ciphertext, which need a signature under a key the server has never seen. It
 /// is hashed at rest so a database read does not hand over even that.
 pub fn token_hash(token: &[u8]) -> [u8; 32] {
-    let mut msg = Vec::with_capacity(64);
-    crypto::lp(&mut msg, TAG_SESSION_TOKEN);
-    crypto::lp(&mut msg, token);
-    Sha256::digest(&msg).into()
+    crypto::token_hash(TAG_SESSION_TOKEN, token)
 }
 
 /// §4.2's stored assurance evidence, in the software-key shape:
@@ -615,8 +612,11 @@ pub fn claimed_address_key(site_chain_key: &Key32, address: &str) -> [u8; 32] {
 /// `('account','operator')` — see `0013`'s departure 1.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PrincipalKind {
-    /// An account. §0: *"stewards hold the data."*
-    Steward,
+    /// An account: anyone who signs in to an organisation, as opposed to the machine-side
+    /// operator. Not the Steward *role* (`Capability::Steward`), which is a grant some accounts
+    /// hold; the wire and the database still spell this kind `steward` (§0: *"stewards hold the
+    /// data"*), so a stored session and an older client read the same.
+    Account,
     /// A machine-side administrator. §1.3, §4.5.
     Operator,
 }
@@ -624,14 +624,14 @@ pub enum PrincipalKind {
 impl PrincipalKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Steward => "steward",
+            Self::Account => "steward",
             Self::Operator => "operator",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "steward" => Some(Self::Steward),
+            "steward" => Some(Self::Account),
             "operator" => Some(Self::Operator),
             _ => None,
         }
@@ -1355,7 +1355,7 @@ impl SessionStore {
         // equivalent of an address, and possession of the enrolled private key is
         // the whole of the factor.
         let principal = match kind {
-            PrincipalKind::Steward => account_by_address(&tx, address).await?,
+            PrincipalKind::Account => account_by_address(&tx, address).await?,
             PrincipalKind::Operator => operator_by_id(&tx, address).await?,
         };
         let claimed = claimed_address_key(&grants::site_chain_key(&tx, &self.ring).await?, address);
@@ -1877,7 +1877,7 @@ impl SessionStore {
         let principal_kind: Option<String> = consumed.get(2);
         if bound_pubkey != session_pubkey
             || principal.as_deref() != Some(account)
-            || principal_kind.as_deref() != Some(PrincipalKind::Steward.as_str())
+            || principal_kind.as_deref() != Some(PrincipalKind::Account.as_str())
         {
             leave_session_custody(&tx).await?;
             tx.commit().await?;
@@ -1999,7 +1999,7 @@ impl SessionStore {
         // operator plane always (resolution 8) and on any account with no
         // password set (every account that existed before this build).
         let credentials = match kind {
-            PrincipalKind::Steward => credentials::read_credentials(tx, &self.ring, &account)
+            PrincipalKind::Account => credentials::read_credentials(tx, &self.ring, &account)
                 .await
                 .map_err(|_| {
                     (
@@ -2021,7 +2021,7 @@ impl SessionStore {
         let challenge = session_challenge(session_pubkey, nonce, &self.deployment);
 
         let key: Option<SignInKey> = match kind {
-            PrincipalKind::Steward => {
+            PrincipalKind::Account => {
                 let disabled = tx
                     .query_opt(
                         "SELECT disabled_at IS NOT NULL FROM accounts WHERE id = $1",
@@ -2418,7 +2418,7 @@ impl SessionStore {
         // §7.2 names both; which one this is is the one fact a reader of the site
         // chain can group by without the metadata key.
         let entry_type = match kind {
-            PrincipalKind::Steward => EntryType::AccountSignin,
+            PrincipalKind::Account => EntryType::AccountSignin,
             PrincipalKind::Operator => EntryType::OperatorSignin,
         };
         let appended = chains::append_site(
@@ -2543,7 +2543,7 @@ impl SessionStore {
         // `row.evidence_key_id` is still the single value the MAC covers, so
         // `session_row_state` and its pinned vectors are untouched.
         let (account_evidence, operator_evidence) = match kind {
-            PrincipalKind::Steward => (row.evidence_key_id.clone(), None),
+            PrincipalKind::Account => (row.evidence_key_id.clone(), None),
             PrincipalKind::Operator => (None, row.evidence_key_id.clone()),
         };
         tx.execute(
@@ -2642,10 +2642,10 @@ impl SessionStore {
         // its absolute lifetime does not. Not deleted here (this row is not the
         // one this request is signed with); its idle death belongs to the next
         // request made under it, through `verify_inside`.
-        if row.idle_seconds >= idle_limit_seconds(PrincipalKind::Steward) {
+        if row.idle_seconds >= idle_limit_seconds(PrincipalKind::Account) {
             return Err(SessionError::SignInRefused);
         }
-        if row.principal_kind != PrincipalKind::Steward || row.principal_id != account {
+        if row.principal_kind != PrincipalKind::Account || row.principal_id != account {
             return Err(SessionError::SignInRefused);
         }
         authority::verify_es256(&row.session_pubkey, challenge, account_session_sig)
@@ -2887,7 +2887,7 @@ impl SessionStore {
         rate_limited: bool,
     ) {
         let entry_type = match kind {
-            PrincipalKind::Steward => EntryType::AccountSigninFailed,
+            PrincipalKind::Account => EntryType::AccountSigninFailed,
             PrincipalKind::Operator => EntryType::OperatorSigninFailed,
         };
         let metadata = entry_metadata(
@@ -3374,7 +3374,7 @@ impl SessionStore {
         // (4) The principal — on both planes.
         set_account_id(tx, &row.principal_id).await?;
         match row.principal_kind {
-            PrincipalKind::Steward => {
+            PrincipalKind::Account => {
                 let disabled: Option<bool> = tx
                     .query_opt(
                         "SELECT disabled_at IS NOT NULL FROM accounts WHERE id = $1",
@@ -3416,7 +3416,7 @@ impl SessionStore {
         // operator session at its second request.
         if let Some(key_id) = &row.evidence_key_id {
             match row.principal_kind {
-                PrincipalKind::Steward => {
+                PrincipalKind::Account => {
                     match grants::signing_key_by_id(tx, &self.ring, key_id, now).await {
                         Ok(_) => {}
                         Err(AuthorityError::NoSigningKey) => {
@@ -3523,7 +3523,7 @@ impl SessionStore {
         // one act that matters. If decision 10 is read literally, delete the
         // stored-credential clause (`a_stored_credential`) and make
         // `tests/operators.rs`'s fixtures set a password and enrol a code first.
-        if row.principal_kind == PrincipalKind::Steward
+        if row.principal_kind == PrincipalKind::Account
             && !is_a_credential_path(&request.path)
             && credentials::holds_operator_custody(tx, &row.principal_id)
                 .await
@@ -3709,7 +3709,7 @@ impl SessionStore {
             .query_opt(
                 "SELECT principal_id FROM sessions \
                   WHERE id = $1 AND principal_kind = $2",
-                &[&session_id, &PrincipalKind::Steward.as_str()],
+                &[&session_id, &PrincipalKind::Account.as_str()],
             )
             .await?
             .map(|r| r.get(0));
@@ -3722,7 +3722,7 @@ impl SessionStore {
             &tx,
             &self.ring,
             &self.deployment,
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             principal_id,
             session_id,
             by,
@@ -3861,7 +3861,7 @@ pub async fn open_tenant_context(
     tenant: OrganisationId,
     session: &VerifiedSession,
 ) -> Result<TenantContext, SessionError> {
-    if session.kind != PrincipalKind::Steward {
+    if session.kind != PrincipalKind::Account {
         return Err(SessionError::NotATenantPrincipal);
     }
     Ok(repo::open_tenant_context(tx, tenant, session.actor).await?)
@@ -3918,7 +3918,7 @@ impl SessionStore {
 /// principal belongs to no organisation, so the honest answer is a typed
 /// refusal rather than an empty list.
 pub fn account_without_tenant(session: &VerifiedSession) -> Result<AccountId, SessionError> {
-    if session.kind != PrincipalKind::Steward {
+    if session.kind != PrincipalKind::Account {
         return Err(SessionError::NotATenantPrincipal);
     }
     Ok(session.actor)
@@ -4240,7 +4240,7 @@ pub async fn end_all_in_organisation_except(
              WHERE m.organisation_id = $1 AND s.principal_kind = $2 AND s.principal_id <> $3",
             &[
                 &organisation,
-                &PrincipalKind::Steward.as_str(),
+                &PrincipalKind::Account.as_str(),
                 &caller_account,
             ],
         )
@@ -4252,7 +4252,7 @@ pub async fn end_all_in_organisation_except(
             &tx,
             ring,
             deployment,
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &principal_id,
             &session_id,
             Some(caller_account),
@@ -4279,7 +4279,7 @@ async fn revoke_one(
     by: Option<&str>,
 ) -> Result<(), SessionError> {
     let entry_type = match kind {
-        PrincipalKind::Steward => EntryType::AccountSignedOut,
+        PrincipalKind::Account => EntryType::AccountSignedOut,
         PrincipalKind::Operator => EntryType::OperatorSignedOut,
     };
     let mut fields = vec![
@@ -4494,10 +4494,10 @@ async fn query_sessions_of(
                FROM sessions \
               WHERE principal_id = $1 AND principal_kind = $2 \
               ORDER BY last_seen_at DESC",
-            &[&principal_id, &PrincipalKind::Steward.as_str()],
+            &[&principal_id, &PrincipalKind::Account.as_str()],
         )
         .await?;
-    let idle_limit = idle_limit_seconds(PrincipalKind::Steward);
+    let idle_limit = idle_limit_seconds(PrincipalKind::Account);
     Ok(rows
         .iter()
         .filter(|row| {
@@ -5057,7 +5057,7 @@ mod tests {
         let facts = SessionFacts {
             id: "01JQZ0000000000000000000AA",
             principal_id: "01JQZ0000000000000000000BB",
-            principal_kind: PrincipalKind::Steward,
+            principal_kind: PrincipalKind::Account,
             token_hash: &token_hash,
             session_pubkey: &pubkey,
             bound_nonce: &nonce,

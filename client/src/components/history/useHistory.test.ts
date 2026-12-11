@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { HistoryEntry } from '../../api/history';
-import { FETCH, savesOf, withNewest, withOlder } from './useHistory';
+import type { HistoryEntry, VerifyOutcome } from '../../api/history';
+import { FETCH, checkLine, savesOf, withNewest, withOlder } from './useHistory';
 
 const entry = (seq: number, version = seq, entryType = 'change'): HistoryEntry => ({
   seq,
@@ -40,5 +40,12 @@ describe('History a page at a time', () => {
     const jumped = withNewest(first, run(500, 499 + FETCH));
     expect([...jumped.entries.keys()].sort((a, b) => a - b)[0]).toBe(500);
     expect(jumped.hasOlder).toBe(true);
+  });
+});
+
+describe('the history check line', () => {
+  it('says the check failed rather than keep an earlier result', async () => {
+    expect(await checkLine(Promise.reject(new Error('offline')))).toBe("Couldn't be checked just now");
+    expect(await checkLine(Promise.resolve<VerifyOutcome>({ kind: 'verified', entries: 3 }))).toBe('Checked: every save is intact');
   });
 });

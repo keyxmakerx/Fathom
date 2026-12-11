@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -31,7 +31,7 @@ use fathom_canon::Json;
 use crate::api::{Refusal, Signed};
 use crate::client_address::ClientAddress;
 use crate::device_read::{ping, Transport};
-use crate::sessions::{SessionError, SessionStore};
+use crate::sessions::SessionStore;
 
 /// The commit this binary was built from, when the build stamped one. Read at compile time, so
 /// a running server cannot be talked into reporting another.
@@ -72,11 +72,12 @@ pub struct AboutState {
     pub backup_dir: Option<std::path::PathBuf>,
 }
 
-impl axum::extract::FromRequest<AboutState> for Signed {
-    type Rejection = Refusal;
-
-    async fn from_request(request: Request, state: &AboutState) -> Result<Self, Self::Rejection> {
-        Signed::from_request_for(request, &state.sessions, &state.client_address).await
+impl crate::signed::SignedRoutes for AboutState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &ClientAddress {
+        &self.client_address
     }
 }
 
@@ -129,29 +130,7 @@ pub fn answer(connections: Connections, reader: bool) -> Json {
 }
 
 async fn about(State(state): State<AboutState>, signed: Signed) -> Result<Response, Refusal> {
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let verified: Result<(), Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(())
-    }
-    .await;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    verified?;
+    signed.verify_alone(&state).await?;
     let reader = match &state.reader {
         Some(t) => ping(t.as_ref()).await,
         None => false,

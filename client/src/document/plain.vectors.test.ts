@@ -42,10 +42,10 @@ function outcome(bytes: Uint8Array): Record<string, unknown> {
 }
 
 describe('Rust-made plain-face vectors', () => {
-  if (vectors.length === 0) {
-    it.skip('no client/src/document/vectors/plain.vectors in this tree', () => {});
-    return;
-  }
+  // Missing vectors fail, never skip: a suite that passes with nothing to check proves nothing.
+  it('finds client/src/document/vectors/plain.vectors', () => {
+    expect(vectors.length, 'no vectors in client/src/document/vectors/plain.vectors').toBeGreaterThan(0);
+  });
   for (const v of vectors) {
     const bytes = v.input_hex !== undefined ? fromHex(v.input_hex) : enc(v.input ?? '');
     if (v.expect.kind === 'opens') {
