@@ -1,8 +1,9 @@
-//! Migrations: the machinery for changing the schema, and no schema.
+//! Migrations: the machinery for changing the schema.
 //!
-//! **This order applies exactly one migration and it creates the migrations
-//! table** (WO-11 §6 G8). See `migrations/0001_migrations_table.sql` for why
-//! that is a gate rather than an oversight.
+//! Every file in `migrations/` is embedded and applied in order, each once:
+//! any version not yet recorded in the migrations table runs, so a gap left by
+//! a branch still in flight is filled when it lands. The first migration
+//! creates that table (`migrations/0001_migrations_table.sql`).
 //!
 //! # Why the files are embedded rather than read from disk
 //!
