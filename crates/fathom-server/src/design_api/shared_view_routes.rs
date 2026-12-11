@@ -8,6 +8,11 @@
 //! - `POST   /organisations/{o}/shared-views/{id}/rename`: body `{name}`. Its maker or a
 //!   Steward. Answers the view under its new id.
 //! - `DELETE /organisations/{o}/shared-views/{id}`: its maker or a Steward.
+//! - `GET    /organisations/{o}/designs/{d}/shared-views`: the views shared with one design (d48),
+//!   each as above plus `design`. Needs `read` on the design.
+//! - `POST   /organisations/{o}/designs/{d}/shared-views`: body as above. Needs `draw` on the
+//!   design. Rename and remove are the routes above; for such a view its maker must still draw on
+//!   the design.
 
 use axum::extract::{Path as PathExtractor, State};
 use axum::http::StatusCode;
@@ -16,7 +21,10 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use fathom_canon::Json;
 
-use super::{begin_org, json_response, object_body, str_field, DesignApiState, RouteError, Signed};
+use super::{
+    begin_org, json_response, object_body, parse_design, str_field, DesignApiState, RouteError,
+    Signed,
+};
 use crate::grants::Authority;
 use crate::sessions::SessionError;
 use crate::shared_views::{self, SharedView, ViewBody};
@@ -30,6 +38,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/shared-views/{view}",
             delete(remove_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/shared-views",
+            get(list_design_handler).post(create_design_handler),
         )
         .route(
             "/organisations/{organisation}/shared-views/{view}/rename",
@@ -77,6 +89,51 @@ async fn create_handler(
     PathExtractor(organisation): PathExtractor<String>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
+    create(state, organisation, None, signed).await
+}
+
+async fn create_design_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    create(state, organisation, Some(design), signed).await
+}
+
+async fn list_design_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let found = shared_views::list_for_design(&tx, &auth, design_id).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(Json::Arr(
+        found.iter().map(SharedView::to_json).collect(),
+    )))
+}
+
+/// One body for both lists: the organisation's, or one design's.
+async fn create(
+    state: DesignApiState,
+    organisation: String,
+    design: Option<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = design.as_deref().map(parse_design).transpose()?;
     let mut m = object_body(&signed.body, &["name", "kind", "q", "sorts"])?;
     let name = str_field(&mut m, "name")?.ok_or_else(malformed)?;
     let kind = str_field(&mut m, "kind")?.ok_or_else(malformed)?;
@@ -101,7 +158,10 @@ async fn create_handler(
         tenant_key: &tenant_key,
         watch: &state.watch,
     };
-    let saved = shared_views::create(&tx, &auth, body).await?;
+    let saved = match design_id {
+        None => shared_views::create(&tx, &auth, body).await?,
+        Some(d) => shared_views::create_for_design(&tx, &auth, d, body).await?,
+    };
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(saved.to_json()))
 }
