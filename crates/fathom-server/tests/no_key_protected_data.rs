@@ -1087,6 +1087,22 @@ const TABLES: &[TableClaim] = &[
               and slot), beside the record and parent ids, so the same request gets the same \
               answer (ADR-0083 decision 5).",
     },
+    // ---- 0090, which organisations a session has opened (#50, #86) ----------
+    TableClaim {
+        name: "session_organisations",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "one row the first time a session opens an organisation: the session id, the \
+              organisation id, the session's own account id (a foreign key to the session's \
+              principal) and a time. Ids and a time, nothing that was ever secret; it decides \
+              which sessions an organisation's Steward sees and may end.",
+    },
+    TableClaim {
+        name: "organisation_sign_outs",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "per organisation and person, the latest time a Steward signed them out there, \
+              as a whole second: ids and a number. Sessions issued before it are refused in \
+              that organisation.",
+    },
 ];
 
 /// Schemas a migration may create besides `public`. Each one's tables are named `schema.table`
