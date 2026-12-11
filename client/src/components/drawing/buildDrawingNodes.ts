@@ -72,6 +72,9 @@ export interface BuildDrawingNodesInput {
   cameraStop: CameraStop;
   elevationFor: (rackId: string) => Facing;
   canDraw: boolean;
+  /** The Pan tool is on: a drag that starts on a rack moves the view, so the rack is not one to pick up
+   * (sign-off r167). Its devices still are. */
+  racksStay?: boolean;
   portSheath: ReadonlyMap<string, Sheath>;
   dragOverride: { id: string; position: { x: number; y: number } } | null;
   selectedChassisId: string | null;
@@ -126,6 +129,7 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
     cameraStop,
     elevationFor,
     canDraw,
+    racksStay = false,
     portSheath,
     dragOverride,
     selectedChassisId,
@@ -186,11 +190,11 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
         rackSnapshotEqual,
       );
       nodes.push(
-        caches.nodeCache.get(rackNodeId(rack.id), [rackSnapshot, items, elevation, pos.x, pos.y, canDraw], () => ({
+        caches.nodeCache.get(rackNodeId(rack.id), [rackSnapshot, items, elevation, pos.x, pos.y, canDraw, racksStay], () => ({
           id: rackNodeId(rack.id),
           type: 'rack',
           position: pos,
-          draggable: canDraw,
+          draggable: canDraw && !racksStay,
           selectable: true,
           ariaLabel: rackSays(rack),
           domAttributes: SAID_AS.rack,
