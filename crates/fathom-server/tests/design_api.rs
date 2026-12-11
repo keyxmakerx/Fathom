@@ -4591,6 +4591,13 @@ async fn a_drawer_names_a_design_and_a_reader_cannot_and_the_name_is_never_store
     )
     .await;
     assert_eq!(status, "400");
+    // What the design name's own, older list let through until it took the one list every
+    // other name uses (code structure review, M4): a Hangul filler that draws as a blank, a
+    // variation selector and a tag character.
+    for sneaky in ["a\u{3164}b", "a\u{FE0F}b", "a\u{E0041}b"] {
+        let (status, _) = call(addr, &estate.steward, "POST", &name_path, sneaky.as_bytes()).await;
+        assert_eq!(status, "400", "{sneaky:?}");
+    }
     let (status, _) = call(addr, &estate.steward, "POST", &name_path, b"  ").await;
     assert_eq!(status, "200");
     let (_, body) = call(addr, &estate.steward, "GET", &list, b"").await;

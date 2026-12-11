@@ -237,6 +237,63 @@ async fn act(
     Ok((proposal.team, id))
 }
 
+/// A member who holds `steward` at one network only: proposed by the first root steward and
+/// seconded by the second (so `org` needs two root stewards).
+async fn a_network_steward(
+    pool: &Pool,
+    ring: &KeyRing,
+    org: &Org,
+    scope: ScopeId,
+    name: &str,
+) -> Person {
+    let person = a_member(pool, ring, org, name).await;
+    let mut client = pool.get().await.unwrap();
+    let (tx, ctx, tenant_key) = acting(&mut client, ring, org.id, org.stewards[0].account).await;
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let proposal = grants::propose_grant(
+        &tx,
+        &auth,
+        &GrantRequest {
+            scope: Some(scope),
+            subject: person.account,
+            capability: Capability::Steward,
+            expires_at_unix: now_unix() + 3600,
+        },
+    )
+    .await
+    .unwrap();
+    let signature = org.stewards[0].key.sign(&proposal.bytes);
+    let grant_id = grants::sign_grant(&tx, &auth, &proposal, &signature)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let (tx, ctx, tenant_key) = acting(&mut client, ring, org.id, org.stewards[1].account).await;
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let second = org.stewards[1]
+        .key
+        .sign(&fathom_server::authority::second_bytes(
+            &proposal.bytes,
+            &proposal.granter_key_fpr,
+        ));
+    grants::second_grant(&tx, &auth, &grant_id, &second)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    person
+}
+
 async fn may(
     pool: &Pool,
     ring: &KeyRing,
@@ -740,55 +797,7 @@ async fn a_steward_of_one_network_cannot_staff_a_team_or_grant_it_elsewhere() {
     let org = an_org(&pool, &ring, 2).await;
     let leeds = a_network(&pool, &org, "leeds").await;
     let york = a_network(&pool, &org, "york").await;
-    let site = a_member(&pool, &ring, &org, "site-steward").await;
-    {
-        let mut client = pool.get().await.unwrap();
-        let (tx, ctx, tenant_key) =
-            acting(&mut client, &ring, org.id, org.stewards[0].account).await;
-        let watch = EpochWatch::new();
-        let auth = Authority {
-            ring: &ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &watch,
-        };
-        let proposal = grants::propose_grant(
-            &tx,
-            &auth,
-            &GrantRequest {
-                scope: Some(leeds),
-                subject: site.account,
-                capability: Capability::Steward,
-                expires_at_unix: now_unix() + 3600,
-            },
-        )
-        .await
-        .unwrap();
-        let signature = org.stewards[0].key.sign(&proposal.bytes);
-        let grant_id = grants::sign_grant(&tx, &auth, &proposal, &signature)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-
-        let (tx, ctx, tenant_key) =
-            acting(&mut client, &ring, org.id, org.stewards[1].account).await;
-        let auth = Authority {
-            ring: &ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &watch,
-        };
-        let second = org.stewards[1]
-            .key
-            .sign(&fathom_server::authority::second_bytes(
-                &proposal.bytes,
-                &proposal.granter_key_fpr,
-            ));
-        grants::second_grant(&tx, &auth, &grant_id, &second)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
+    let site = a_network_steward(&pool, &ring, &org, leeds, "site-steward").await;
     assert!(may(
         &pool,
         &ring,
@@ -865,6 +874,113 @@ async fn a_steward_of_one_network_cannot_staff_a_team_or_grant_it_elsewhere() {
         matches!(refused, Err(AuthorityError::NotAuthorised)),
         "{refused:?}"
     );
+}
+
+/// What a Steward sets for the whole organisation needs `steward` at the organisation's root.
+/// A Steward of one network is refused each of them; before the code structure review (H1)
+/// any steward grant anywhere passed these checks.
+#[tokio::test]
+async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisation() {
+    use fathom_server::device_reading::{self, Protocol, ReadingKeys};
+    use fathom_server::invitations::InviteError;
+    use fathom_server::vault::VaultError;
+    use fathom_server::{device_read, teaching, termix};
+
+    let pool = support::migrated_pool().await;
+    let ring = keyring(230);
+    let org = an_org(&pool, &ring, 2).await;
+    let leeds = a_network(&pool, &org, "leeds").await;
+    let site = a_network_steward(&pool, &ring, &org, leeds, "site-steward").await;
+    let other = a_member(&pool, &ring, &org, "someone").await;
+    assert!(may(
+        &pool,
+        &ring,
+        &org,
+        site.account,
+        Some(leeds),
+        Capability::Steward
+    )
+    .await
+    .unwrap());
+
+    let mut client = pool.get().await.unwrap();
+    let (tx, ctx, tenant_key) = acting(&mut client, &ring, org.id, site.account).await;
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring: &ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let keys = ReadingKeys::derive(&tenant_key, &org.id.to_string());
+    fn not_allowed<T>(r: &Result<T, VaultError>) -> bool {
+        matches!(r, Err(VaultError::NotAllowed(_)))
+    }
+    fn not_authorised<T>(r: &Result<T, InviteError>) -> bool {
+        matches!(
+            r,
+            Err(InviteError::Authority(AuthorityError::NotAuthorised))
+        )
+    }
+
+    let waiting = device_reading::waiting(&tx, &auth, &keys).await;
+    assert!(
+        not_allowed(&waiting),
+        "the waiting agents and host keys: {:?}",
+        waiting.err()
+    );
+    let address: std::net::IpAddr = "10.20.0.7".parse().unwrap();
+    let approved =
+        device_reading::approve_batch(&tx, &auth, &keys, Protocol::Ssh, &[address]).await;
+    assert!(
+        not_allowed(&approved),
+        "approving host keys: {:?}",
+        approved.err()
+    );
+    assert!(!device_reading::is_steward(&tx, &auth).await.unwrap());
+
+    let fetch = termix::set_fetch(&tx, &auth, true).await;
+    assert!(
+        not_authorised(&fetch),
+        "Fetch from Termix: {:?}",
+        fetch.err()
+    );
+    let everyone = termix::set(&tx, &auth, None, true).await;
+    assert!(
+        not_authorised(&everyone),
+        "Termix for everyone: {:?}",
+        everyone.err()
+    );
+    let teach = teaching::set(&tx, &auth, &other.account.to_string(), true).await;
+    assert!(
+        not_authorised(&teach),
+        "type it yourself for someone else: {:?}",
+        teach.err()
+    );
+    let reading = device_read::set(&tx, &auth, false, None, true).await;
+    assert!(
+        not_authorised(&reading),
+        "device reading: {:?}",
+        reading.err()
+    );
+    tx.rollback().await.unwrap();
+
+    // The organisation's Steward still may.
+    let (tx, ctx, tenant_key) = acting(&mut client, &ring, org.id, org.stewards[0].account).await;
+    let auth = Authority {
+        ring: &ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let keys = ReadingKeys::derive(&tenant_key, &org.id.to_string());
+    device_reading::waiting(&tx, &auth, &keys)
+        .await
+        .expect("the organisation's Steward sees the waiting list");
+    termix::set_fetch(&tx, &auth, true)
+        .await
+        .expect("the organisation's Steward turns Fetch from Termix on");
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]
