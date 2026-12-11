@@ -52,7 +52,7 @@ Ten advisories reach 0.11.23, so lettre moved to **0.11.26**, the first version 
 It brings no new crates (`cargo update -p lettre --precise 0.11.26` changed only lettre's own entry).
 
 - Dated 2026-11-17, patched in 0.11.24: **RUSTSEC-2026-0560** (a man-in-the-middle can append
-  replies to the cleartext reply to `STARTTLS`; Fathom sends with `Tls::Required`, so this reached
+  replies to the cleartext reply to `STARTTLS`; Fathom's STARTTLS mode, the default, sends with `Tls::Required`, so this reached
   it), **-0561** (no dot-stuffing after a bare LF or CR, SMTP command injection through `send_raw`
   or an unencoded body), **-0562** (panic on an `EHLO` line of only white space), **-0563** (a quoted
   local part sent to a different address), **-0564** (panic on CR or LF in a display name),
