@@ -10,6 +10,7 @@ import {
   configOutputs,
   dismissDifference,
   identityGroups,
+  identityWords,
   lastEight,
   protocolOf,
   typedEight,
@@ -42,6 +43,8 @@ import {
   type ReadingPlace,
 } from './store';
 import { NO_WORK, plannedWords, workOnDevice, type WorkOnDevice } from './workOnDevice';
+import { ProxmoxReview, TokenSteps, proxmoxWords } from './Proxmox';
+import { readProxmox } from './proxmoxReview';
 import '../vault/vault.css';
 import './reading.css';
 
@@ -62,7 +65,8 @@ export interface UsableLogin {
 
 /**
  * Read-only logins this device may be read with: marked on it, or set for its range, and copied for Fathom
- * to use. Over SNMP, SNMP logins that name their authentication; over SSH, logins.
+ * to use. Over SNMP, SNMP logins that name their authentication; over SSH, logins; over the Proxmox
+ * API, API logins (the token id as the user, its secret as the password; ADR-0095).
  */
 export function usableLogins(
   entries: readonly VaultEntry[],
@@ -74,7 +78,8 @@ export function usableLogins(
   const out: UsableLogin[] = [];
   for (const e of entries) {
     if (!e.readOnly || e.fathom?.state !== 'on') continue;
-    if (protocol === 'snmp' ? e.kind !== 'snmp' || e.snmpAuth === null : e.kind !== 'login') continue;
+    const fits = protocol === 'snmp' ? e.kind === 'snmp' && e.snmpAuth !== null : protocol === 'ssh' ? e.kind === 'login' : e.kind === 'api';
+    if (!fits) continue;
     if (e.usedOn.some((u) => u.design === design && u.element === element)) out.push({ entry: e, from: 'Marked on this device' });
     else if (range?.login === e.id) out.push({ entry: e, from: `Set for the range ${range.cidr}` });
   }
@@ -92,7 +97,9 @@ export function whyOff(settings: DeviceReading, address: string | null, logins: 
       todo:
         protocol === 'snmp'
           ? 'Mark an SNMP login on this device, or a Steward sets one for its range. It must be ticked "This is a read-only account" and copied for Fathom to use.'
-          : 'Mark a login on this device, or a Steward sets one for its range. It must be ticked "This is a read-only account" and copied for Fathom to use.',
+          : protocol === 'proxmox'
+            ? 'Mark an API login on this device, or a Steward sets one for its range: the token id (fathom@pve!reader) as its user and the secret as its password. It must be ticked "This is a read-only account" and copied for Fathom to use.'
+            : 'Mark a login on this device, or a Steward sets one for its range. It must be ticked "This is a read-only account" and copied for Fathom to use.',
     };
   if (!settings.reader) return { head: "The reader isn't answering", todo: "This server's device reader did not answer just now. Its operator can check it." };
   return null;
@@ -119,20 +126,32 @@ function useDevice(deviceId: string) {
   const entries = vault.load.status === 'ready' ? vault.load.value.entries : [];
   const logins = usableLogins(entries, place.design, deviceId, range);
   const sshLogins = usableLogins(entries, place.design, deviceId, range, 'ssh');
+  const proxmoxLogins = usableLogins(entries, place.design, deviceId, range, 'proxmox');
   const loading = vault.load.status === 'loading' ? { head: 'Loading logins', todo: '' } : null;
   const off = loading ?? whyOff(s, address, logins);
   const sshOff = loading ?? whyOff(s, address, sshLogins, 'ssh');
+  const proxmoxOff = loading ?? whyOff(s, address, proxmoxLogins, 'proxmox');
+  const proxmox = state.panel.status === 'ready' ? state.panel.value.proxmox : [];
+  // A Proxmox host: read over its API when it has been before, or when an API login is offered and no SNMP one is (ADR-0095).
+  const isProxmox = proxmox.length > 0 || (proxmoxLogins.length > 0 && logins.length === 0);
   const latest = state.panel.status === 'ready' ? (state.panel.value.readings[0] ?? null) : null;
   const dismissed = state.panel.status === 'ready' ? state.panel.value.dismissed : [];
   const comparison = withWork(compare(place.doc, deviceId, latest?.reading ?? null, dismissed), work);
-  return { place, settings: s, state, address, hostname, platform, drawnPlatform, logins, sshLogins, off, sshOff, latest, comparison, work };
+  return { place, settings: s, state, address, hostname, platform, drawnPlatform, logins, sshLogins, proxmoxLogins, off, sshOff, proxmoxOff, proxmox, isProxmox, range, latest, comparison, work };
 }
 
 type Device = NonNullable<ReturnType<typeof useDevice>>;
 
 /** The logins offered for a kind of read, and why it can't be pressed. */
 function forKind(d: Device, kind: ReadKind): { logins: UsableLogin[]; off: Off | null } {
-  return protocolOf(kind) === 'ssh' ? { logins: d.sshLogins, off: d.sshOff } : { logins: d.logins, off: d.off };
+  const p = protocolOf(kind);
+  return p === 'ssh' ? { logins: d.sshLogins, off: d.sshOff } : p === 'proxmox' ? { logins: d.proxmoxLogins, off: d.proxmoxOff } : { logins: d.logins, off: d.off };
+}
+
+/** How a kind of read goes, in a few words. */
+function overWords(kind: ReadKind): string {
+  const p = protocolOf(kind);
+  return p === 'ssh' ? 'SSH' : p === 'proxmox' ? 'the Proxmox API' : 'SNMPv3';
 }
 
 /** True when this device's panel has a Readings tab: a saved design on a server that reads devices. */
@@ -166,7 +185,7 @@ function startRead(d: Device, deviceId: string, kind: ReadKind) {
   const { logins } = forKind(d, kind);
   const last = logins.find((l) => l.entry.id === d.state.login);
   const only = logins.length === 1 ? logins[0] : undefined;
-  const readBefore = kind === 'config' ? configsOf(d).length > 0 : d.latest !== null;
+  const readBefore = kind === 'config' ? configsOf(d).length > 0 : kind === 'proxmox' ? d.proxmox.length > 0 : d.latest !== null;
   const login = last ?? (readBefore ? only : undefined);
   if (login) void readThen(d.place, deviceId, kind, login.entry.id, null);
   else openDialog(d.place, deviceId, kind);
@@ -182,14 +201,16 @@ export function ReadNow({ deviceId }: { deviceId: string }) {
   const d = useDevice(deviceId);
   if (!d || !d.place.canDraw) return null;
   const busy = d.state.busy !== null;
+  const kind: ReadKind = d.isProxmox ? 'proxmox' : 'device';
+  const { off } = forKind(d, kind);
   return (
     <>
       <button
         type="button"
         className="btn-main read-now"
-        disabled={busy || d.off !== null}
-        title={d.off ? `${d.off.head}. ${d.off.todo}` : `Reads it over SNMPv3. Nothing on the device is changed.${d.work.running.length ? ` ${underWay(d.work)} is under way on it; what it reads may be half way through.` : ''}`}
-        onClick={() => startRead(d, deviceId, 'device')}
+        disabled={busy || off !== null}
+        title={off ? `${off.head}. ${off.todo}` : `Reads it over ${overWords(kind)}. Nothing on the device is changed.${d.work.running.length ? ` ${underWay(d.work)} is under way on it; what it reads may be half way through.` : ''}`}
+        onClick={() => startRead(d, deviceId, kind)}
         data-testid="read-now"
       >
         {busy ? 'Reading…' : 'Read now'}
@@ -225,12 +246,11 @@ export function ReadLine({ deviceId }: { deviceId: string }) {
   if (d.state.busy)
     return (
       <div className="read-line" data-testid="read-line">
-        Reading {d.address} over {d.state.busy.kind === 'config' ? 'SSH' : 'SNMPv3'}…
+        Reading {d.address} over {overWords(d.state.busy.kind)}…
       </div>
     );
   // The newest read of any kind: the device's details, or its configuration over SSH.
-  const config = configsOf(d)[0] ?? null;
-  const newest = d.latest && (!config || d.latest.readAt >= config.readAt) ? d.latest : config;
+  const newest = [d.latest, configsOf(d)[0] ?? null, d.proxmox[0] ?? null].reduce<KeptReading | null>((a, b) => (b && (!a || b.readAt > a.readAt) ? b : a), null);
   if (!newest) return d.state.panel.status === 'ready' ? <div className="read-line" data-testid="read-line">Never read</div> : null;
   return (
     <div className="read-line" data-testid="read-line">
@@ -346,14 +366,14 @@ function Refusal({ d, deviceId }: { d: Device; deviceId: string }) {
   if (!halt || halt.kind !== 'failed') return null;
   const again = () => startRead(d, deviceId, halt.read);
   const identity = halt.identity;
-  if ((halt.code === 'engine_changed' || halt.code === 'host_key_changed') && identity) {
+  if ((halt.code === 'engine_changed' || halt.code === 'host_key_changed' || halt.code === 'certificate_changed') && identity) {
     const p = identity.protocol;
     return (
       <div className="read-fail" role="alert" data-testid="read-fail">
         <b>Not read: this isn't the device Fathom read before</b>
         <span>
-          Its {p === 'ssh' ? 'SSH host key' : 'engine ID'} changed{halt.previous ? ` from …${lastEight(p, halt.previous)}` : ''} to …
-          {lastEight(p, identity.value)}. It may have been replaced or reset{p === 'ssh' ? ', or something else is answering at its address' : ''}. Nothing was
+          Its {identityWords(p)} changed{halt.previous ? ` from …${lastEight(p, halt.previous)}` : ''} to …
+          {lastEight(p, identity.value)}. It may have been replaced or reset{p !== 'snmp' ? ', or something else is answering at its address' : ''}. Nothing was
           sent to it.
         </span>
         {d.place.canDraw ? (
@@ -390,8 +410,12 @@ function Refusal({ d, deviceId }: { d: Device; deviceId: string }) {
         {refusedLogin
           ? protocolOf(halt.read) === 'ssh'
             ? 'The device answered SSH but refused this login. It was tried once and not again. Check the user and the password or key on the login.'
-            : 'The device answered SNMP but not this login. Check its privacy password and authentication on the login.'
-          : halt.message}
+            : protocolOf(halt.read) === 'proxmox'
+              ? 'Proxmox answered but refused this token. It was tried once and not again. Check the token id and secret on the login, and that the token has not expired.'
+              : 'The device answered SNMP but not this login. Check its privacy password and authentication on the login.'
+          : halt.code === 'not_allowed' && protocolOf(halt.read) === 'proxmox'
+            ? 'Proxmox took the token but would not show what Fathom asks for. Give the token the PVEAuditor role on /.'
+            : halt.message}
       </span>
       {(refusedLogin || waiting) && at ? (
         <span className="small muted" data-testid="read-wait">
@@ -645,6 +669,74 @@ function Configuration({ d, deviceId }: { d: Device; deviceId: string }) {
   );
 }
 
+/** A Proxmox host read over its API (ADR-0095): when, what it found, and the review. */
+function ProxmoxPart({ d, deviceId }: { d: Device; deviceId: string }) {
+  const [review, setReview] = useState(false);
+  const latest = d.proxmox[0] ?? null;
+  const reading = latest ? readProxmox(latest.reading) : null;
+  const busy = d.state.busy?.kind === 'proxmox';
+  const readButton = (label: string) =>
+    d.place.canDraw ? (
+      <button type="button" className="btn-small" disabled={d.state.busy !== null || d.proxmoxOff !== null} onClick={() => startRead(d, deviceId, 'proxmox')} data-testid="read-proxmox">
+        {busy ? 'Reading…' : label}
+      </button>
+    ) : null;
+  const off =
+    d.proxmoxOff && d.proxmoxOff.todo && d.place.canDraw ? (
+      <div className="why-off" data-testid="why-off-proxmox">
+        <div>
+          <span className="q">{d.proxmoxOff.head}</span>
+          {d.proxmoxOff.todo}
+        </div>
+      </div>
+    ) : null;
+  if (!latest || !reading)
+    return (
+      <>
+        {off}
+        <div className="small muted" data-testid="proxmox-never">
+          Not read over its API yet. Fathom asks for the node&apos;s certificate first and sends nothing else until you confirm it; then it reads the
+          nodes, bridges and guests with a read-only token and changes nothing.
+        </div>
+        <div>{readButton('Read over the Proxmox API')}</div>
+      </>
+    );
+  const missing = [...latest.failed, ...latest.incomplete];
+  return (
+    <>
+      {off}
+      <div className="read-meta" data-testid="proxmox-meta">
+        Read <b>{when(latest.readAt)}</b> by <b>{who(latest)}</b>, over the Proxmox API <span className="read-ro">(read-only)</span>: {proxmoxWords(reading)}
+        {latest.certificate ? (
+          <>
+            , certificate <span className="m">…{lastEight('proxmox', latest.certificate)}</span>
+          </>
+        ) : null}
+        .{latest.drops ? ` ${latest.drops} value${latest.drops === 1 ? '' : 's'} that looked like a password ${latest.drops === 1 ? 'was' : 'were'} dropped in the reader.` : ''}
+        {latest.withheld ? ` ${latest.withheld} more withheld by the second check.` : ''}
+        {missing.length ? ` Not all read: ${missing.join(', ')}.` : ''}
+      </div>
+      <div>
+        <button type="button" className="btn-small" onClick={() => setReview(true)} data-testid="proxmox-review">
+          Review what it found
+        </button>{' '}
+        {readButton('Read again')}
+      </div>
+      {review ? (
+        <ProxmoxReview
+          doc={d.place.doc}
+          deviceId={deviceId}
+          hostname={d.hostname ?? 'This host'}
+          latest={latest}
+          canDraw={d.place.canDraw}
+          onEdit={(c) => d.place.onEdit(c)}
+          onClose={() => setReview(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
 /** The Readings tab. */
 export function ReadingsTab({ deviceId }: { deviceId: string }) {
   const d = useDevice(deviceId);
@@ -717,7 +809,9 @@ export function ReadingsTab({ deviceId }: { deviceId: string }) {
               ? 'Reading the MAC and ARP tables.'
               : state.busy.kind === 'config'
                 ? 'Reading the configuration over SSH.'
-                : 'Reading system, inventory, interfaces and LLDP neighbours.'}
+                : state.busy.kind === 'proxmox'
+                  ? 'Reading the nodes, bridges and guests over the Proxmox API.'
+                  : 'Reading system, inventory, interfaces and LLDP neighbours.'}
           </span>
           <span className="wait">Usually a few seconds. It gives up after 50 seconds and says what it got.</span>
           <span>
@@ -744,6 +838,12 @@ export function ReadingsTab({ deviceId }: { deviceId: string }) {
           <MacArp d={d} deviceId={deviceId} />
           <div className="dev-panel__h">Configuration</div>
           <Configuration d={d} deviceId={deviceId} />
+          {d.isProxmox || d.proxmoxLogins.length > 0 ? (
+            <>
+              <div className="dev-panel__h">Proxmox</div>
+              <ProxmoxPart d={d} deviceId={deviceId} />
+            </>
+          ) : null}
         </>
       ) : null}
       {earlier.length ? (
@@ -780,25 +880,50 @@ function ReadDialog({ d, deviceId, kind }: { d: Device; deviceId: string; kind: 
   const groups = halt ? identityGroups(halt.identity) : [];
   // The last 8 characters: four pairs of an engine id, two groups of four of a host key.
   const mark = Math.max(0, groups.length - (protocol === 'ssh' ? 2 : 4));
-  const what = protocol === 'ssh' ? 'SSH host key' : 'engine ID';
+  const what = identityWords(protocol);
+  const pinned = protocol === 'proxmox' && !halt ? (d.proxmox[0]?.certificate ?? null) : null;
   return (
-    <VaultModal title={`Read ${d.hostname ?? 'this device'}`} onClose={close} testId="read-dialog">
+    <VaultModal title={`Read ${d.hostname ?? 'this device'}${protocol === 'proxmox' ? ' over the Proxmox API' : ''}`} onClose={close} testId="read-dialog">
       <div className="read-dialog">
         <div className="muted">
-          {kind === 'macarp'
+          {kind === 'proxmox'
+            ? 'Fathom reads and never writes. Every change it finds waits for you to accept it.'
+            : kind === 'macarp'
             ? `Fathom reads the MAC and ARP tables of ${d.address} over SNMPv3 and changes nothing on it.`
             : kind === 'config'
               ? `Fathom logs in to ${d.address} over SSH once and runs only ${(d.platform ? (SSH_READ_PLATFORMS[d.platform]?.commands ?? []) : []).map((c) => `“${c}”`).join(' and ')}. It changes nothing on it, and passwords in what it prints are removed before it leaves the reader.`
               : `Fathom reads ${d.address} over SNMPv3 and changes nothing on it. What it reads comes back as suggestions here.`}
         </div>
+        {protocol === 'proxmox' ? (
+          <div className="pve-facts" data-testid="pve-facts">
+            <span className="lbl">Address</span>
+            <span className="m">
+              https://{d.address}:{d.range?.proxmoxPort ?? 8006}
+            </span>
+            <span className="lbl">Its certificate</span>
+            <span>
+              {pinned ? (
+                <>
+                  <span className="m">SHA-256 …{lastEight('proxmox', pinned)}</span> <span className="okline">pinned</span>
+                </>
+              ) : halt ? (
+                'below: confirm it to pin it'
+              ) : (
+                'asked for first; nothing else is sent until you confirm it'
+              )}
+            </span>
+            <span className="lbl">Reads through</span>
+            <span>the reader beside the server</span>
+          </div>
+        ) : null}
         <div>
-          <div className="lbl">Login</div>
+          <div className="lbl">{protocol === 'proxmox' ? 'Token' : 'Login'}</div>
           {logins.map((l) => (
             <label key={l.entry.id} className={`opt${login === l.entry.id ? ' on' : ''}`}>
               <input type="radio" name="read-login" checked={login === l.entry.id} onChange={() => setLogin(l.entry.id)} />
               <span>
                 <b>{l.entry.name}</b> ·{' '}
-                {protocol === 'ssh' ? 'SSH login' : `SNMPv3, ${l.entry.snmpAuth ? SNMP_AUTH_LABELS[l.entry.snmpAuth] : ''}, AES`}{' '}
+                {protocol === 'ssh' ? 'SSH login' : protocol === 'proxmox' ? 'API token, from the vault' : `SNMPv3, ${l.entry.snmpAuth ? SNMP_AUTH_LABELS[l.entry.snmpAuth] : ''}, AES`}{' '}
                 <span className="read-ro">· read-only</span>
                 <br />
                 <span className="sub">{l.from}</span>
@@ -809,13 +934,14 @@ function ReadDialog({ d, deviceId, kind }: { d: Device; deviceId: string; kind: 
             Only read-only logins, marked on this device or set for its range, are offered.
           </div>
         </div>
+        {protocol === 'proxmox' ? <TokenSteps /> : null}
         {halt ? (
           <div>
             <div className="lbl">Is this the device you mean?</div>
             <div>
               {halt.state === 'changed'
                 ? `This address answered with a different ${what}${halt.previous ? ` than before (…${lastEight(protocol, halt.previous)})` : ''}. It may have been replaced or reset. It answered with`
-                : `It's the first time Fathom has read this address${protocol === 'ssh' ? ' over SSH' : ''}. It answered with ${what}`}
+                : `It's the first time Fathom has read this address${protocol === 'ssh' ? ' over SSH' : protocol === 'proxmox' ? ' over the Proxmox API' : ''}. It answered with ${protocol === 'proxmox' ? 'a certificate whose SHA-256 is' : what}`}
               {protocol === 'ssh' && halt.identity.keyType ? ` (${halt.identity.keyType})` : ''}
             </div>
             <div className="engine" data-testid="read-engine">
@@ -825,6 +951,10 @@ function ReadDialog({ d, deviceId, kind }: { d: Device; deviceId: string; kind: 
               <div className="small muted">
                 Check it against the device itself, for example from its console. No login was sent and nothing ran.
               </div>
+            ) : protocol === 'proxmox' ? (
+              <div className="small muted">
+                Check it on the node: its Certificates page under System shows the fingerprint. No token was sent and nothing was read.
+              </div>
             ) : null}
             <div>
               Type its last 8 characters to confirm{protocol === 'ssh' ? ', capitals as shown' : ''}:{' '}
@@ -833,7 +963,7 @@ function ReadDialog({ d, deviceId, kind }: { d: Device; deviceId: string; kind: 
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
                 aria-label="Last 8 characters"
-                maxLength={8}
+                maxLength={protocol === 'proxmox' ? 11 : 8}
                 autoCapitalize="off"
                 autoCorrect="off"
                 spellCheck={false}
@@ -851,7 +981,7 @@ function ReadDialog({ d, deviceId, kind }: { d: Device; deviceId: string; kind: 
             Cancel
           </button>
           <button type="button" className="btn-main" disabled={!login || !confirmed} onClick={read} data-testid="read-go">
-            Read
+            {protocol === 'proxmox' ? 'Read now' : 'Read'}
           </button>
         </div>
       </div>

@@ -291,3 +291,23 @@
   outline: 2px solid var(--ink);
   outline-offset: 1px;
 }
+
+/* A hypervisor's inside (ADR-0095, card d57): bonds, bridges and guests. Ink and hairline only;
+   a stopped guest is grey. The links are virtual: ink, no sheath colour. */
+.hv { display: block; flex: none; font-family: var(--sans); }
+.hv text { fill: var(--ink); font-size: var(--t-small); }
+.hv .hv__name { font-weight: 700; }
+.hv .hv__sub { fill: var(--muted); font-size: var(--t-micro); }
+.hv .hv__nic { font-family: var(--mono); font-size: var(--t-micro); }
+.hv__strip { fill: var(--page); stroke: var(--ink); stroke-width: 1; }
+.hv__jack rect { fill: var(--page); stroke: var(--hairline); stroke-width: 1; }
+.hv__jack text { font-size: var(--t-micro); }
+.hv__jack--lit rect { stroke: var(--ink); stroke-width: 2; }
+.hv__box > rect { fill: var(--page); stroke: var(--ink); stroke-width: 1; }
+.hv__switch-port { fill: var(--page); stroke: var(--ink); stroke-width: 1; }
+.hv__vnic { fill: var(--page); stroke: var(--ink); stroke-width: 1; }
+.hv__link { fill: none; stroke: var(--ink); stroke-width: 1; }
+.hv__guest--quiet > rect { stroke: var(--hairline); }
+.hv__guest--quiet text, .hv__guest--quiet .hv__name { fill: var(--muted); }
+.hv__guest--quiet .hv__vnic { stroke: var(--muted); }
+.hv__note { margin: 0; padding: 0 var(--s3) var(--s3); color: var(--muted); font-size: var(--t-small); }

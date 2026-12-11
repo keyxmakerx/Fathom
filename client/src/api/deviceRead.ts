@@ -213,8 +213,11 @@ export interface KeptReading {
   /** A configuration read over SSH: the host key it was read under, and the platform whose commands ran. */
   hostKey: string | null;
   platform: string | null;
-  /** A Proxmox reading: the certificate it was read under. */
+  /** A Proxmox reading: the certificate it was read under, how many strings the reader's gate
+   * dropped, and how many settings it never copied. */
   certificate: string | null;
+  drops?: number | null;
+  unread?: number | null;
   reading: Record<string, unknown> | null;
 }
 
@@ -277,6 +280,8 @@ function kept(item: unknown): KeptReading {
     hostKey: optStr(x, 'hostKey', READ),
     platform: optStr(x, 'platform', READ),
     certificate: optStr(x, 'certificate', READ),
+    drops: num(x.drops),
+    unread: num(x.unread),
     reading,
   };
 }
@@ -363,6 +368,11 @@ export async function approveEngines(organisation: string, protocol: ReadProtoco
  * The last 8 characters of an engine id or host key, which a person types to confirm it. An engine id is
  * hex and shown in capitals; a host key is base64, where case is part of the key, so it is shown as it is.
  */
+/** What a protocol's identity is called: an SSH host key, a Proxmox node's certificate, an SNMP engine ID. */
+export function identityWords(protocol: ReadProtocol): string {
+  return protocol === 'ssh' ? 'SSH host key' : protocol === 'proxmox' ? 'certificate' : 'engine ID';
+}
+
 export function lastEight(protocol: ReadProtocol, value: string): string {
   if (protocol === 'proxmox') return value.replace(/:/g, '').slice(-8).toUpperCase();
   const end = value.slice(-8);
