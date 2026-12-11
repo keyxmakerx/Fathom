@@ -333,7 +333,8 @@ impl Walk<'_> {
                     return Ok(());
                 }
                 Ok(None) => {}
-                Err((hop, why)) => {
+                Err(stop) => {
+                    let (hop, why) = *stop;
                     self.t.hops.push(hop);
                     return Err(why);
                 }

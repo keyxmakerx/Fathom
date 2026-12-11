@@ -145,7 +145,7 @@ impl Walk<'_> {
         src: Option<IpAddr>,
         dest: IpAddr,
         lines: &[String],
-    ) -> Result<Option<Hop>, (Hop, String)> {
+    ) -> Result<Option<Hop>, Box<(Hop, String)>> {
         let here: Vec<NodeId> = children(self.g, dev, EdgeKind::HasVirtualServer)
             .into_iter()
             .filter(|vs| self.vs_addr(*vs) == Some(dest))
@@ -173,30 +173,30 @@ impl Walk<'_> {
                 if let ([_], [one]) = (ports.as_slice(), here.as_slice()) {
                     *one
                 } else {
-                    return Err((
+                    return Err(Box::new((
                         hop,
                         format!(
                             "{dest} has virtual servers on ports {} on {name}; give a port to follow one",
                             ports.join(" and ")
                         ),
-                    ));
+                    )));
                 }
             }
             [] => {
-                return Err((
+                return Err(Box::new((
                     hop,
                     format!("{name} answers for {dest}, and none of its virtual servers there takes {flow_words}"),
-                ))
+                )))
             }
             several => {
                 let names: Vec<String> = several.iter().map(|v| self.vs_name(*v)).collect();
-                return Err((
+                return Err(Box::new((
                     hop,
                     format!(
                         "{} on {name} all take this flow to {dest}; which one does depends on the load balancer's own precedence, which Fathom does not apply",
                         names.join(", ")
                     ),
-                ));
+                )));
             }
         };
         let vs_name = self.vs_name(vs);
@@ -210,22 +210,22 @@ impl Walk<'_> {
             .copied()
             .unwrap_or(true);
         if !enabled {
-            return Err((
+            return Err(Box::new((
                 hop,
                 format!("virtual server {vs_name} on {name} is disabled in the design, so the trace does not follow it to a pool"),
-            ));
+            )));
         }
         if self.depth >= MAX_DEPTH {
-            return Err((
+            return Err(Box::new((
                 hop,
                 format!("{name} is a load balancer behind another one; the trace follows one load balancer's pool, not a chain of them"),
-            ));
+            )));
         }
         let Some(pool) = children(self.g, vs, EdgeKind::UsesPool).into_iter().next() else {
-            return Err((
+            return Err(Box::new((
                 hop,
                 format!("virtual server {vs_name} on {name} names no pool in the design; where it sends the flow is not recorded"),
-            ));
+            )));
         };
         let pool_name = self
             .g
@@ -234,10 +234,10 @@ impl Walk<'_> {
             .map_or_else(|| "unnamed".to_owned(), |n| n.0.clone());
         let members = self.members(pool);
         if members.is_empty() {
-            return Err((
+            return Err(Box::new((
                 hop,
                 format!("pool {pool_name} on {name} has no members in the design"),
-            ));
+            )));
         }
         hop.kind = "pool";
         hop.detail.push(format!(
