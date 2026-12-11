@@ -457,11 +457,12 @@ export function Home({
     }
     if (practice !== undefined) {
       sampleAfterPractice = sampleId;
-      await practice.onMake();
-      return;
+      if ((await practice.onMake()) !== 'refused') return;
+      sampleAfterPractice = HOME_SAMPLE;
     }
-    // Someone who does not run the server cannot have a Practice space yet (ADR-0069, "Not decided"). Until that is
-    // decided their sample opens where they draw, as before, but as one copy that reopens, and the card says so.
+    // Someone who does not run the server cannot have a Practice space yet (ADR-0069, "Not decided"); the server says
+    // so the first time it is asked. Until that is decided their sample opens where they draw, as before, but as one
+    // copy that reopens, and the card says so (sign-off ui-r1-p4-after).
     if (selectedOrganisation && canMakeDesigns) await openSampleIn(selectedOrganisation, sampleId);
   }
 
