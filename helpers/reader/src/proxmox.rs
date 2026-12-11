@@ -32,6 +32,9 @@ pub const MAX_ANSWER: usize = 4 * 1024 * 1024;
 /// The most nodes and guests one read covers; past them the reading says it is incomplete.
 pub const MAX_NODES: usize = 64;
 pub const MAX_GUESTS: usize = 1000;
+/// The most addresses kept for one NIC, and options read from one `netN` or `ipconfigN`.
+pub const MAX_ADDRESSES: usize = 16;
+pub const MAX_OPTIONS: usize = 64;
 /// How long the reader waits for the connection and the handshake.
 pub const CONNECT: Duration = Duration::from_secs(15);
 
@@ -91,7 +94,9 @@ impl Login {
     }
 }
 
-/// `USER@REALM!TOKENID`: a user and realm Proxmox accepts, and a token id of letters, digits and
+/// `USER@REALM!TOKENID`: a user as Proxmox accepts one (`[^\s:/]+`, pve-access-control
+/// `PVE/Auth/Plugin.pm`, read 2026-12-11), here printable ASCII without the characters that
+/// separate the parts or would end the header; a realm and a token id of letters, digits and
 /// `.`, `_`, `-` starting with a letter.
 pub fn token_ok(t: &str) -> bool {
     let Some((user_realm, id)) = t.split_once('!') else {
@@ -106,8 +111,14 @@ pub fn token_ok(t: &str) -> bool {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     };
-    word(user, 64)
+    let user_ok = !user.is_empty()
+        && user.len() <= 64
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b':' | b'/' | b'!' | b'=' | b'@' | b','));
+    user_ok
         && word(realm, 32)
+        && realm.as_bytes()[0].is_ascii_alphabetic()
         && word(id, 64)
         && id.as_bytes()[0].is_ascii_alphabetic()
         && !user.starts_with('-')
@@ -211,7 +222,44 @@ impl ServerCertVerifier for Pin {
     }
 }
 
-type Tls = rustls::StreamOwned<ClientConnection, TcpStream>;
+type Tls = rustls::StreamOwned<ClientConnection, Timed>;
+
+/// The socket, held to the read's deadline on every read and write. rustls reads as often as it
+/// needs to finish a record or a handshake, so a node that drips one byte at a time would
+/// otherwise hold the reader past the deadline (attack round, card d57).
+pub struct Timed {
+    tcp: TcpStream,
+    deadline: Instant,
+}
+
+impl Timed {
+    fn left(&self) -> std::io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .map(|d| d.min(CONNECT))
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut))
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.left()?;
+        self.tcp.set_read_timeout(Some(left))?;
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let left = self.left()?;
+        self.tcp.set_write_timeout(Some(left))?;
+        self.tcp.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
+}
 
 fn remaining(deadline: Instant) -> Result<Duration, Failure> {
     deadline
@@ -236,15 +284,18 @@ fn connect(peer: SocketAddr, pin: &Arc<Pin>, deadline: Instant) -> Result<Tls, F
             format!("the reader could not reach {peer}; check the address, the port (8006 unless the range says otherwise) and that the reader can reach it"),
         )
     })?;
-    tcp.set_read_timeout(Some(remaining(deadline)?.min(CONNECT)))
-        .and_then(|_| tcp.set_write_timeout(Some(CONNECT)))
-        .map_err(|_| fail("unreachable", "the connection to the node failed"))?;
     let name = ServerName::IpAddress(peer.ip().into());
     let conn = ClientConnection::new(Arc::new(config), name)
         .map_err(|_| fail("tls_failed", "the reader could not start TLS"))?;
-    let mut tls = rustls::StreamOwned::new(conn, tcp);
+    let mut tls = rustls::StreamOwned::new(conn, Timed { tcp, deadline });
     while tls.conn.is_handshaking() {
         if let Err(e) = tls.conn.complete_io(&mut tls.sock) {
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                return Err(fail("timeout", "the node took too long to answer"));
+            }
             let seen = pin.seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let changed = e.to_string().contains("certificate_changed");
             return Err(match (changed, seen) {
@@ -607,12 +658,36 @@ fn walk(api: &mut Api, cut: &mut Cut) -> Result<Value, Failure> {
         })
         .map(|v| json!(v))
         .unwrap_or(Value::Null);
-    Ok(json!({
+    let mut reading = json!({
         "version": version,
         "cluster": cluster,
         "nodes": out_nodes,
         "guests": guests,
-    }))
+    });
+    gate_all(&mut reading, cut);
+    Ok(reading)
+}
+
+/// The detector over every string the reading copied, whatever field it is in: one it flags
+/// becomes null, or leaves its list, and is counted. Names were checked as they were copied;
+/// this catches a bridge, port or model that only the shape checks had passed.
+fn gate_all(v: &mut Value, cut: &mut Cut) {
+    match v {
+        Value::String(t) if fathom_ingest::redact::looks_like_credential_bare(t) => {
+            cut.drops += 1;
+            *v = Value::Null;
+        }
+        Value::Array(items) => {
+            let before = items.len();
+            items.retain(|i| {
+                !matches!(i, Value::String(t) if fathom_ingest::redact::looks_like_credential_bare(t))
+            });
+            cut.drops += before - items.len();
+            items.iter_mut().for_each(|i| gate_all(i, cut));
+        }
+        Value::Object(m) => m.values_mut().for_each(|i| gate_all(i, cut)),
+        _ => {}
+    }
 }
 
 fn flag(v: Option<&Value>) -> bool {
@@ -644,7 +719,16 @@ pub fn node_name_ok(n: &str) -> bool {
 /// A name or label the gate lets through, with control characters gone; `None`, counted, when
 /// the gate stops it.
 fn clean_name(s: &str, cut: &mut Cut) -> Option<String> {
-    let s: String = s.chars().filter(|c| !c.is_control()).take(128).collect();
+    // Controls, and the marks that turn text around (U+202A-202E, U+2066-2069, U+200E/F,
+    // U+061C), which would let a name read differently on screen than it is.
+    let s: String = s
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
+        })
+        .take(128)
+        .collect();
     if s.trim().is_empty() {
         return None;
     }
@@ -838,12 +922,15 @@ pub fn nic_fields(spec: &str, ipconfig: Option<&str>, kind: &str) -> (Map<String
     let mut out = Map::new();
     let mut unread = 0;
     let mut addresses: Vec<String> = Vec::new();
+    // A NIC states a handful of addresses; a list of thousands is an attack on the reader's time.
     let take_ip = |v: &str, out: &mut Vec<String>| {
-        if cidr_ok(v) && !out.iter().any(|a| a == v) {
+        if out.len() < MAX_ADDRESSES && cidr_ok(v) && !out.iter().any(|a| a == v) {
             out.push(v.to_string());
         }
     };
-    for (n, part) in spec.split(',').enumerate() {
+    let parts = spec.split(',').count();
+    unread += parts.saturating_sub(MAX_OPTIONS);
+    for (n, part) in spec.split(',').take(MAX_OPTIONS).enumerate() {
         let Some((key, value)) = part.split_once('=') else {
             unread += 1;
             continue;
@@ -883,7 +970,7 @@ pub fn nic_fields(spec: &str, ipconfig: Option<&str>, kind: &str) -> (Map<String
         }
     }
     if kind == "qemu" {
-        for part in ipconfig.unwrap_or("").split(',') {
+        for part in ipconfig.unwrap_or("").split(',').take(MAX_OPTIONS) {
             match part.split_once('=') {
                 Some(("ip" | "ip6", v)) => take_ip(v.trim(), &mut addresses),
                 Some(_) => unread += 1,
@@ -910,6 +997,8 @@ mod tests {
     fn a_token_and_its_secret_are_only_what_pveum_makes() {
         assert!(token_ok("fathom@pve!reader"));
         assert!(token_ok("svc.read@pam!fathom-2026"));
+        // Proxmox's user rule is wider than letters and digits (attack round, card d57).
+        assert!(token_ok("ops+fathom@pve!reader"));
         for bad in [
             "fathom@pve",
             "fathom!reader",
@@ -919,6 +1008,10 @@ mod tests {
             "fathom@pve!reader\r\nX-Evil: 1",
             "fathom@pve!rea der",
             "fathom@pve!reader=x",
+            "fat:hom@pve!reader",
+            "fat/hom@pve!reader",
+            "fathom@1pve!reader",
+            "fathom@pve!reader\u{0}",
         ] {
             assert!(!token_ok(bad), "{bad:?}");
         }
@@ -1013,13 +1106,52 @@ mod tests {
         assert!(m.get("mac").is_none() && m.get("bridge").is_none() && m.get("tag").is_none());
     }
 
+    /// Rule 2: values Proxmox itself accepts. A VM name or an LXC hostname is a DNS name
+    /// (qemu-server `PVE/QemuServer.pm` `name` is `dns-name`; pve-common `JSONSchema.pm`'s
+    /// `dns-name`; pve-container `PVE/LXC/Config.pm` `hostname`; read 2026-12-11), so a secret
+    /// can only arrive there DNS-shaped: a hash or a hex key pasted as the name.
     #[test]
     fn a_name_the_gate_reads_as_a_password_is_dropped() {
         let mut cut = Cut::default();
         assert_eq!(clean_name("gitea", &mut cut).as_deref(), Some("gitea"));
-        // A Junos-style hash pasted as a guest name, as a real one would be.
-        assert_eq!(clean_name("$9$dbs4aZjHmPQ.mf5z6", &mut cut), None);
+        assert_eq!(
+            clean_name("5f4dcc3b5aa765d61d8327deb882cf99", &mut cut),
+            None
+        );
         assert_eq!(cut.drops, 1);
+        // Marks that turn text around are taken out of a name.
+        assert_eq!(
+            clean_name("gitea\u{202E}exe.", &mut cut).as_deref(),
+            Some("giteaexe.")
+        );
+    }
+
+    /// The bridge a NIC names passes only the shape check as it is copied; the last pass gates
+    /// every string, whatever its field.
+    #[test]
+    fn every_copied_string_is_gated_whatever_its_field() {
+        let mut cut = Cut::default();
+        let mut v = json!({"nics": [{"bridge": "5f4dcc3b5aa765d61d8327deb882cf99", "name": "net0"}], "ports": ["bond0", "5f4dcc3b5aa765d61d8327deb882cf99"]});
+        gate_all(&mut v, &mut cut);
+        assert_eq!(
+            v,
+            json!({"nics": [{"bridge": null, "name": "net0"}], "ports": ["bond0"]})
+        );
+        assert_eq!(cut.drops, 2);
+    }
+
+    /// A NIC with thousands of addresses costs no more than one with sixteen (attack round, card d57).
+    #[test]
+    fn a_nics_addresses_and_options_are_capped() {
+        let spec: String = (0..5000)
+            .map(|i| format!("ip=10.{}.{}.{}/24,", i / 65536, (i / 256) % 256, i % 256))
+            .collect::<String>()
+            + "bridge=vmbr0";
+        let started = std::time::Instant::now();
+        let (m, unread) = nic_fields(&spec, None, "lxc");
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert!(m["addresses"].as_array().unwrap().len() <= MAX_ADDRESSES);
+        assert!(unread >= 5000 - MAX_OPTIONS);
     }
 
     #[test]

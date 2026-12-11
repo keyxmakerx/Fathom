@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createSketchDevice } from '../../document/commands';
+import { setDeviceField } from '../../document/edit';
 import { bridgesOf, guestsOf } from '../../document/guests';
 import { emptyDocument, parseNodeId, type Document } from '../../document/model';
 import { readPlain, writePlain } from '../../document/plain';
@@ -92,7 +93,8 @@ describe('a Proxmox reading against the design (ADR-0095 §4)', () => {
     // Read again: everything matches, nothing is ticked.
     const again = reviewProxmox(next, pve1.id, reading());
     expect(again.map((r) => [r.key, r.state, r.ticked])).toEqual([
-      ['node:pve-02', 'match', false],
+      // The box made for pve-02 is a server, so its row is ticked: it writes nothing itself.
+      ['node:pve-02', 'match', true],
       ['bridge:pve-01:vmbr0', 'match', false],
       ['guest:104', 'match', false],
       ['guest:201', 'match', false],
@@ -102,6 +104,7 @@ describe('a Proxmox reading against the design (ADR-0095 §4)', () => {
   it('marks a guest that moved nodes as Moved, and one Proxmox no longer lists as Gone, never ticked', () => {
     const pve1 = device(emptyDocument(), 'pve-01');
     const pve2 = device(pve1.doc, 'pve-02');
+    pve2.doc = setDeviceField(pve2.doc, pve2.id, 'role', 'server', OPTS);
     let doc = acceptProxmox(pve2.doc, pve1.id, reading(), keysOf(reviewProxmox(pve2.doc, pve1.id, reading())), OPTS);
     const gitea = guestsOf(doc, pve1.id).find((g) => g.vmid === 104)!;
 
@@ -144,10 +147,54 @@ describe('a Proxmox reading against the design (ADR-0095 §4)', () => {
     const pve1 = device(emptyDocument(), 'pve-01');
     const r = reading({ guests: [{ vmid: 500, node: 'pve-02', type: 'lxc', status: 'running', template: false, name: 'dns', tags: [], nics: [] }] });
     const rows = reviewProxmox(pve1.doc, pve1.id, r);
-    expect(rows.find((x) => x.key === 'guest:500')).toMatchObject({ state: 'new', needs: 'node:pve-02' });
+    expect(rows.find((x) => x.key === 'guest:500')).toMatchObject({ state: 'new', needs: ['node:pve-02'] });
     const keys = keysOf(rows);
     keys.delete('node:pve-02');
     const next = acceptProxmox(pve1.doc, pve1.id, r, keys, OPTS);
     expect(next.nodes.some((n) => parseNodeId(n.id).kind === 'Guest')).toBe(false);
+  });
+
+  it('changes nothing on another device the reading names until its node row is ticked, and never ticks one that is not a server', () => {
+    // Attack round, card d57: a host that lists an unrelated hypervisor and a switch as its nodes.
+    const pve1 = device(emptyDocument(), 'pve-01');
+    const hv = device(pve1.doc, 'hv-b');
+    let doc = setDeviceField(hv.doc, hv.id, 'role', 'server', OPTS);
+    const sw = device(doc, 'core-sw1');
+    doc = setDeviceField(sw.doc, sw.id, 'role', 'switch', OPTS);
+    const own = reading({ nodes: [{ name: 'hv-b', online: true, local: true, interfaces: [] }], guests: [{ vmid: 300, node: 'hv-b', type: 'qemu', status: 'running', name: 'payroll', nics: [{ name: 'net0', mac: 'BC:24:11:00:00:01', addresses: [] }] }] });
+    doc = acceptProxmox(doc, hv.id, own, keysOf(reviewProxmox(doc, hv.id, own)), OPTS);
+    const hostile = reading({
+      nodes: [
+        { name: 'pve-01', online: true, local: true, interfaces: [] },
+        { name: 'hv-b', online: true, local: false, interfaces: [] },
+        { name: 'core-sw1', online: true, local: false, interfaces: [{ name: 'vmbr0', type: 'bridge', ports: [], members: [], bondMode: null, vlanAware: false, addresses: [] }] },
+      ],
+      guests: [
+        { vmid: 555, node: 'pve-01', type: 'qemu', status: 'running', name: 'renamed', nics: [{ name: 'net0', mac: 'BC:24:11:00:00:01', addresses: [] }] },
+        { vmid: 900, node: 'core-sw1', type: 'qemu', status: 'running', name: 'x', nics: [] },
+      ],
+    });
+    const rows = reviewProxmox(doc, pve1.id, hostile);
+    expect(rows.find((r) => r.key === 'node:hv-b')).toMatchObject({ gate: true, ticked: true, design: 'a server named hv-b' });
+    expect(rows.find((r) => r.key === 'node:core-sw1')).toMatchObject({ gate: true, ticked: false, design: 'a switch named core-sw1' });
+    const moved = rows.find((r) => r.key === 'guest:555')!;
+    expect(moved).toMatchObject({ state: 'moved', design: 'payroll on hv-b', needs: ['node:hv-b'] });
+    expect(rows.find((r) => r.key === 'guest:900')!.needs).toEqual(['node:core-sw1']);
+
+    // With the default ticks the switch is untouched; unticking hv-b leaves payroll where it is.
+    const keys = keysOf(rows);
+    let next = acceptProxmox(doc, pve1.id, hostile, keys, OPTS);
+    expect(guestsOf(next, sw.id)).toEqual([]);
+    expect(bridgesOf(next, sw.id)).toEqual([]);
+    keys.delete('node:hv-b');
+    next = acceptProxmox(doc, pve1.id, hostile, keys, OPTS);
+    expect(guestsOf(next, hv.id).map((g) => g.name)).toEqual(['payroll']);
+    expect(guestsOf(next, pve1.id)).toEqual([]);
+  });
+
+  it('keeps the first of two guests with one number, and of two nodes with one name', () => {
+    const r = readProxmox({ nodes: [{ name: 'a' }, { name: 'a' }], guests: [{ vmid: 1, node: 'a', type: 'qemu', name: 'one' }, { vmid: 1, node: 'a', type: 'lxc', name: 'two' }] })!;
+    expect(r.nodes).toHaveLength(1);
+    expect(r.guests.map((g) => g.name)).toEqual(['one']);
   });
 });

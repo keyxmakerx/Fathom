@@ -1991,11 +1991,13 @@ async fn a_proxmox_certificate_is_confirmed_on_its_own_and_only_a_read_only_api_
     .unwrap();
     assert!(ssh.is_none(), "{ssh:?}");
 
-    // The last four pairs, typed with or without colons, in either case; not the first four.
+    // The last eight pairs, typed with or without colons, in either case; not the last four
+    // alone, which a certificate maker could grind (attack round, card d57).
     for (typed, ok) in [
-        ("7B220A11", false),
-        ("AA3CD9E", false),
-        ("aa:3c:d9:e1", true),
+        ("AA3CD9E1", false),
+        ("7B220A1122334455", false),
+        ("6677889AA3CD9E1", false),
+        ("66:77:88:99:aa:3c:d9:e1", true),
     ] {
         let t1 = t.clone();
         let r = as_who(&pool, &ring, org, &alice, move |tx, auth, keys| {
@@ -2166,16 +2168,18 @@ async fn a_proxmox_reading_goes_through_the_gate_and_is_kept_as_its_own_kind() {
         "{text}"
     );
 
-    // A guest name that reads as a password is withheld before anything is stored.
+    // A guest name that reads as a password is withheld before anything is stored. Proxmox takes
+    // only a DNS name there (qemu-server `name` is `dns-name`, read 2026-12-11), so the test uses
+    // one: a hex key pasted as the name (rule 2).
     let answer = parse(&format!(
         r#"{{"outcome":"read","certificate":"{fp}","drops":2,"unread":9,"reading":{{"version":"9.0.3","cluster":{{"name":"lab"}},
             "nodes":[{{"name":"pve-01","online":true,"local":true,"interfaces":[]}}],
             "guests":[{{"vmid":104,"node":"pve-01","type":"qemu","status":"running","template":false,"name":"gitea","tags":[],"nics":[]}},
-                      {{"vmid":105,"node":"pve-01","type":"qemu","status":"running","template":false,"name":"enable secret cisco123","tags":[],"nics":[]}}]}}}}"#
+                      {{"vmid":105,"node":"pve-01","type":"qemu","status":"running","template":false,"name":"5f4dcc3b5aa765d61d8327deb882cf99","tags":[],"nics":[]}}]}}}}"#
     ));
     let body = device_reading::kept(&answer, "proxmox");
     let kept = String::from_utf8(body.to_canonical_bytes()).unwrap();
-    assert!(!kept.contains("cisco123"), "{kept}");
+    assert!(!kept.contains("5f4dcc3b5aa765d61d8327deb882cf99"), "{kept}");
     assert!(kept.contains("gitea"), "{kept}");
     assert!(
         kept.contains(r#""drops":2"#) && kept.contains(r#""unread":9"#),
@@ -2209,7 +2213,7 @@ async fn a_proxmox_reading_goes_through_the_gate_and_is_kept_as_its_own_kind() {
     let text = String::from_utf8(panel.to_canonical_bytes()).unwrap();
     assert!(text.contains(r#""proxmox":[{"#), "{text}");
     assert!(
-        text.contains("gitea") && !text.contains("cisco123"),
+        text.contains("gitea") && !text.contains("5f4dcc3b5aa765d61d8327deb882cf99"),
         "{text}"
     );
 }

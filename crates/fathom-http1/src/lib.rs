@@ -36,6 +36,12 @@ pub enum Refusal {
 /// and how many bytes of `raw` it used, so a kept-alive connection can read the next one.
 pub fn parse(raw: &[u8], max: usize, closed: bool) -> Result<Option<(Answer, usize)>, Refusal> {
     let more = |r: Refusal| if closed { Err(r) } else { Ok(None) };
+    // However it is framed, an answer whose body is at most `max` takes at most this many bytes
+    // on the wire, chunk lines, trailers and the head included. Past it, waiting for more would
+    // let a peer that never ends a chunk line or its trailers grow the buffer without end.
+    if raw.len() > max.saturating_mul(2).saturating_add(64 * 1024) {
+        return Err(Refusal::TooLarge);
+    }
     let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
         // A head longer than this is no answer either caller expects.
         if raw.len() > 64 * 1024 {
@@ -63,6 +69,10 @@ pub fn parse(raw: &[u8], max: usize, closed: bool) -> Result<Option<(Answer, usi
         let (k, v) = line.split_once(':').ok_or(Refusal::NotHttp)?;
         let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
         if k == "content-length" {
+            // Digits only: `+5` parses as a number but is no length (RFC 9110 §8.6).
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Refusal::NotHttp);
+            }
             let n: usize = v.parse().map_err(|_| Refusal::NotHttp)?;
             if length.is_some_and(|l| l != n) {
                 return Err(Refusal::NotHttp);
@@ -93,6 +103,9 @@ pub fn parse(raw: &[u8], max: usize, closed: bool) -> Result<Option<(Answer, usi
                 std::str::from_utf8(&rest[at..at + nl]).map_err(|_| Refusal::NotHttp)?;
             let size_text = size_text.split(';').next().unwrap_or("").trim();
             if size_text.is_empty() || size_text.len() > 16 {
+                return Err(Refusal::NotHttp);
+            }
+            if !size_text.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(Refusal::NotHttp);
             }
             let size = usize::from_str_radix(size_text, 16).map_err(|_| Refusal::NotHttp)?;
@@ -226,5 +239,38 @@ mod tests {
         );
         assert_eq!(whole(b"SSH-2.0-OpenSSH\r\n\r\n"), Err(Refusal::NotHttp));
         assert_eq!(whole(b"HTTP/2 200\r\n\r\n"), Err(Refusal::NotHttp));
+    }
+
+    #[test]
+    fn a_chunk_line_that_never_ends_is_refused_once_it_passes_the_cap() {
+        let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        raw.extend(std::iter::repeat_n(b'a', 70_000));
+        assert!(matches!(parse(&raw, 100, false), Err(Refusal::TooLarge)));
+        let mut trailers = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec();
+        trailers.extend(std::iter::repeat_n(b"X: y\r\n".as_slice(), 12_000).flatten());
+        assert!(matches!(
+            parse(&trailers, 100, false),
+            Err(Refusal::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_signed_length_or_chunk_size_is_no_number() {
+        assert!(matches!(
+            parse(
+                b"HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\nhi",
+                100,
+                true
+            ),
+            Err(Refusal::NotHttp)
+        ));
+        assert!(matches!(
+            parse(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nhi\r\n0\r\n\r\n",
+                100,
+                true
+            ),
+            Err(Refusal::NotHttp)
+        ));
     }
 }

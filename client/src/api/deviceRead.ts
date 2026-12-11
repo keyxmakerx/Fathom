@@ -364,17 +364,24 @@ export async function approveEngines(organisation: string, protocol: ReadProtoco
   return num((JSON.parse(new TextDecoder().decode(bytes)) as { approved?: unknown }).approved) ?? 0;
 }
 
-/**
- * The last 8 characters of an engine id or host key, which a person types to confirm it. An engine id is
- * hex and shown in capitals; a host key is base64, where case is part of the key, so it is shown as it is.
- */
 /** What a protocol's identity is called: an SSH host key, a Proxmox node's certificate, an SNMP engine ID. */
 export function identityWords(protocol: ReadProtocol): string {
   return protocol === 'ssh' ? 'SSH host key' : protocol === 'proxmox' ? 'certificate' : 'engine ID';
 }
 
+/** How many characters a person types to confirm an identity: 8, or 16 hex digits of a certificate,
+ * which an attacker who makes certificates at will could otherwise grind (the server's `confirm_length`). */
+export function confirmLength(protocol: ReadProtocol): number {
+  return protocol === 'proxmox' ? 16 : 8;
+}
+
+/**
+ * The last characters of an engine id, host key or certificate, which a person types to confirm it. An
+ * engine id is hex and shown in capitals; a host key is base64, where case is part of the key, so it is
+ * shown as it is; a certificate's last 16 hex digits.
+ */
 export function lastEight(protocol: ReadProtocol, value: string): string {
-  if (protocol === 'proxmox') return value.replace(/:/g, '').slice(-8).toUpperCase();
+  if (protocol === 'proxmox') return value.replace(/:/g, '').slice(-16).toUpperCase();
   const end = value.slice(-8);
   return protocol === 'snmp' ? end.toUpperCase() : end;
 }
@@ -392,7 +399,7 @@ export function typedEight(protocol: ReadProtocol, typed: string): string {
  */
 export function identityGroups(identity: Identity): string[] {
   if (identity.protocol === 'snmp') return identity.value.toUpperCase().match(/.{1,2}/g) ?? [];
-  // A certificate as Proxmox shows it under the node's Certificates: hex pairs; the last four are what a person types.
+  // A certificate as Proxmox shows it under the node's Certificates: hex pairs; the last eight are what a person types.
   if (identity.protocol === 'proxmox') return identity.value.split(':');
   const body = identity.value.startsWith('SHA256:') ? identity.value.slice(7) : identity.value;
   // Grouped from the end, so the last two groups are exactly the 8 characters a person types.

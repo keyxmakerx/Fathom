@@ -661,7 +661,9 @@ pub fn certificate_ok(fp: &str) -> bool {
 
 /// Whether `typed` is the last 8 characters of `value`, ignoring spaces. An engine id is hex,
 /// so its case is ignored; a host key fingerprint is base64, where case is part of the value. A
-/// certificate's are its last 8 hex digits, colons and case ignored.
+/// certificate is confirmed by its last 16 hex digits, colons and case ignored: the pin never
+/// checks who signed the certificate, so an attacker who can make certificates at will could
+/// grind 8 hex digits (32 bits) in minutes (attack round, card d57); 16 is 64 bits.
 pub fn last_eight_match(protocol: Protocol, value: &str, typed: &str) -> bool {
     let typed: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
     let (typed, value) = match protocol {
@@ -672,7 +674,16 @@ pub fn last_eight_match(protocol: Protocol, value: &str, typed: &str) -> bool {
             value.replace(':', ""),
         ),
     };
-    typed.chars().count() == 8 && value.len() >= 8 && value.ends_with(&typed)
+    let want = confirm_length(protocol);
+    typed.chars().count() == want && value.len() >= want && value.ends_with(&typed)
+}
+
+/// How many characters a person types to confirm an identity: 8, or a certificate's 16 hex digits.
+pub fn confirm_length(protocol: Protocol) -> usize {
+    match protocol {
+        Protocol::Proxmox => 16,
+        Protocol::Snmp | Protocol::Ssh => 8,
+    }
 }
 
 /// Someone with Draw confirms what answers at one device by typing the last 8 characters of it.
@@ -706,7 +717,7 @@ pub async fn approve_typed(
                 "those are not the last 8 characters of the host key the device gave; capitals count"
             }
             Protocol::Proxmox => {
-                "those are not the last 8 hex digits of the certificate the node gave"
+                "those are not the last 16 hex digits of the certificate the node gave"
             }
         }));
     }
@@ -756,7 +767,7 @@ async fn require_steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<(
 
 /// What a person who is not a Steward is told when a range's login would go to a host key no
 /// Steward confirmed.
-pub const RANGE_LOGIN_NEEDS_A_STEWARD: &str = "this device would be read with the login set for its whole range, so a Steward confirms its SSH host key first: a Steward reads it once, or confirms it under Device reading";
+pub const RANGE_LOGIN_NEEDS_A_STEWARD: &str = "this device would be read with the login set for its whole range, so a Steward confirms its SSH host key or certificate first: a Steward reads it once, or confirms it under Device reading";
 
 /// Whether this read must wait for a Steward. Over SSH the password itself is handed to
 /// whatever holds the host key (RFC 4252 §8), and over the Proxmox API the token rides in a

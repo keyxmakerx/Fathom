@@ -10,6 +10,7 @@ import {
   configOutputs,
   dismissDifference,
   identityGroups,
+  confirmLength,
   identityWords,
   lastEight,
   protocolOf,
@@ -879,7 +880,7 @@ function ReadDialog({ d, deviceId, kind }: { d: Device; deviceId: string; kind: 
   };
   const groups = halt ? identityGroups(halt.identity) : [];
   // The last 8 characters: four pairs of an engine id, two groups of four of a host key.
-  const mark = Math.max(0, groups.length - (protocol === 'ssh' ? 2 : 4));
+  const mark = Math.max(0, groups.length - (protocol === 'ssh' ? 2 : protocol === 'proxmox' ? 8 : 4));
   const what = identityWords(protocol);
   const pinned = protocol === 'proxmox' && !halt ? (d.proxmox[0]?.certificate ?? null) : null;
   return (
@@ -957,13 +958,13 @@ function ReadDialog({ d, deviceId, kind }: { d: Device; deviceId: string; kind: 
               </div>
             ) : null}
             <div>
-              Type its last 8 characters to confirm{protocol === 'ssh' ? ', capitals as shown' : ''}:{' '}
+              Type its last {confirmLength(protocol)} characters to confirm{protocol === 'ssh' ? ', capitals as shown' : ''}:{' '}
               <input
-                className="type8"
+                className={protocol === 'proxmox' ? 'type8 type8--wide' : 'type8'}
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
-                aria-label="Last 8 characters"
-                maxLength={protocol === 'proxmox' ? 11 : 8}
+                aria-label={`Last ${confirmLength(protocol)} characters`}
+                maxLength={protocol === 'proxmox' ? 23 : 8}
                 autoCapitalize="off"
                 autoCorrect="off"
                 spellCheck={false}

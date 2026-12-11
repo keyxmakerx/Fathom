@@ -65,7 +65,7 @@ export function ProxmoxReview({ doc, deviceId, hostname, latest, canDraw, onEdit
   const [flipped, setFlipped] = useState<ReadonlySet<string>>(new Set());
   const [refusal, setRefusal] = useState('');
   const isTicked = (r: ReviewRow) => r.writes && r.ticked !== flipped.has(r.key);
-  const counts = (r: ReviewRow) => isTicked(r) && (r.needs === null || rows.some((x) => x.key === r.needs && isTicked(x)));
+  const counts = (r: ReviewRow) => !r.gate && isTicked(r) && r.needs.every((k) => rows.some((x) => x.key === k && isTicked(x)));
   const ticked = rows.filter(counts);
   const flip = (key: string) => {
     const next = new Set(flipped);
@@ -114,7 +114,7 @@ export function ProxmoxReview({ doc, deviceId, hostname, latest, canDraw, onEdit
                 <tr key={r.key} className={`pve-row pve-row--${r.state}`} data-testid={`pve-row-${r.key}`}>
                   <td>
                     {r.writes ? (
-                      <input type="checkbox" checked={isTicked(r)} disabled={!canDraw} onChange={() => flip(r.key)} aria-label={`Accept ${r.thing}`} />
+                      <input type="checkbox" checked={isTicked(r)} disabled={!canDraw} onChange={() => flip(r.key)} aria-label={r.gate ? `Let this read change what is on ${r.thing}` : `Accept ${r.thing}`} />
                     ) : (
                       <span className="pve-nothing" aria-label="Nothing to change" />
                     )}
@@ -137,7 +137,8 @@ export function ProxmoxReview({ doc, deviceId, hostname, latest, canDraw, onEdit
           Matched by node name, then by MAC. Dropped in the reader before anything leaves it: cloud-init passwords and SSH keys, guest descriptions and
           every setting Fathom does not draw
           {latest.unread ? ` (${latest.unread} here)` : ''}. “Gone” is never ticked for you.
-          {rows.some((r) => r.needs !== null) ? ' A guest on a node the design does not have yet goes in with that node.' : ''}
+          {rows.some((r) => r.gate) ? ' A node the design already has is changed only when its row is ticked; one not drawn as a server is never ticked for you.' : ''}
+          {rows.some((r) => r.kind === 'node' && r.state === 'new') ? ' A guest on a node the design does not have yet goes in with that node.' : ''}
           {latest.incomplete.includes('guests') ? ' The list of guests was cut short, so nothing is marked Gone.' : ''}
         </div>
       </div>

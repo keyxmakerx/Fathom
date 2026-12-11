@@ -55,6 +55,7 @@ table.macs tr.hit td { background: var(--caution-wash); }
 .read-dialog .engine { font-family: var(--mono); font-size: var(--t-mono); letter-spacing: 0.04em; margin: 6px 0; }
 .read-dialog .engine mark { background: var(--caution-wash); color: var(--ink); padding: 0 1px; }
 .read-dialog .type8 { width: 130px; font-family: var(--mono); letter-spacing: 0.12em; text-transform: uppercase; }
+.read-dialog .type8--wide { width: 260px; }
 .read-dialog .acts { display: flex; justify-content: flex-end; gap: 8px; }
 .okline { color: var(--safe); }
 

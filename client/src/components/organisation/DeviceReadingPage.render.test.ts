@@ -73,7 +73,7 @@ describe('ranges as typed', () => {
       reader: true,
       on: true,
       usable: true,
-      ranges: [{ cidr: '10.20.0.0/24', snmpPort: 161, sshPort: 22, login: null }],
+      ranges: [{ cidr: '10.20.0.0/24', snmpPort: 161, sshPort: 22, proxmoxPort: 8006, login: null }],
       setBy: 'A',
       setAt: 5,
     });

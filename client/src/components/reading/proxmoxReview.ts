@@ -19,7 +19,7 @@ import {
   type GuestView,
   type NicFacts,
 } from '../../document/guests';
-import { parseNodeId, readDeviceFields, type Document } from '../../document/model';
+import { asString, fieldValue, parseNodeId, readDeviceFields, type Document } from '../../document/model';
 import type { Actor } from '../../document/networks';
 import { viewOf } from '../../document/view';
 import { openCanvasSpots } from '../racks/canvasSpots';
@@ -88,7 +88,7 @@ export function readProxmox(raw: unknown): ProxmoxReading | null {
   if (!isObj(raw) || !Array.isArray(raw.nodes) || !Array.isArray(raw.guests)) return null;
   const nodes: ProxmoxNode[] = [];
   for (const n of raw.nodes) {
-    if (!isObj(n) || typeof n.name !== 'string' || n.name === '') continue;
+    if (!isObj(n) || typeof n.name !== 'string' || n.name === '' || nodes.some((x) => x.name === n.name)) continue;
     const interfaces = Array.isArray(n.interfaces)
       ? n.interfaces.filter(isObj).flatMap((i): ProxmoxInterface[] =>
           typeof i.name === 'string'
@@ -102,6 +102,8 @@ export function readProxmox(raw: unknown): ProxmoxReading | null {
   for (const g of raw.guests) {
     if (!isObj(g) || typeof g.vmid !== 'number' || !Number.isInteger(g.vmid) || g.vmid < 1 || typeof g.node !== 'string') continue;
     if (g.type !== 'qemu' && g.type !== 'lxc') continue;
+    // A number is unique in a cluster; a second guest with it is not one Proxmox would list.
+    if (guests.some((x) => x.vmid === g.vmid)) continue;
     const status = (STATUS as readonly unknown[]).includes(g.status) ? (g.status as GuestState) : 'other';
     const nics = Array.isArray(g.nics) ? g.nics.map(readNic).filter((x): x is ProxmoxNic => x !== null) : null;
     guests.push({ vmid: g.vmid, node: g.node, type: g.type, status, template: g.template === true, name: strOr(g.name), nics });
@@ -126,10 +128,13 @@ export interface ReviewRow {
   design: string;
   /** Whether accepting it writes anything. A Match row writes nothing. */
   writes: boolean;
-  /** Ticked when the review opens. Never for Gone. */
+  /** A node the design has: its tick lets this read change what is on it, and writes nothing itself. */
+  gate: boolean;
+  /** Ticked when the review opens. Never for Gone, and never for another node that is not a server. */
   ticked: boolean;
-  /** The node row this one waits on: a guest on a node the design does not have yet. */
-  needs: string | null;
+  /** The node rows this one waits on: a guest on a node the design does not have yet, or anything
+   * that changes what is on another node of the cluster. */
+  needs: string[];
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -138,6 +143,11 @@ const lower = (s: string) => s.toLowerCase();
 function hostname(doc: Document, deviceId: string): string {
   const n = doc.nodes.find((x) => x.id === deviceId);
   return n ? (readDeviceFields(n).hostname ?? '') : '';
+}
+
+function roleOf(doc: Document, deviceId: string): string | null {
+  const n = doc.nodes.find((x) => x.id === deviceId);
+  return n ? (asString(fieldValue(n.fields, 'Device.role')) ?? null) : null;
 }
 
 function devicesByName(doc: Document): Map<string, string> {
@@ -278,17 +288,22 @@ export function reviewProxmox(doc: Document, deviceId: string, reading: ProxmoxR
   const rows: ReviewRow[] = [];
   const devices = nodeDevices(doc, deviceId, reading);
   const nodeKey = (name: string) => `node:${name}`;
+  // A reading names its own cluster, and the read device's answer is all that vouches for it: a
+  // device of the same name elsewhere in the design is changed only through its node row, which is
+  // ticked for you only when that device is drawn as a server (attack round, card d57).
+  const nodeOf = new Map<string, string>();
+  for (const [name, id] of devices) if (id !== null && id !== deviceId) nodeOf.set(id, nodeKey(name));
+  const via = (...ids: (string | null)[]) => [...new Set(ids.flatMap((id) => (id !== null && nodeOf.has(id) ? [nodeOf.get(id)!] : [])))];
 
   for (const n of reading.nodes) {
     const id = devices.get(n.name) ?? null;
     if (id === deviceId) continue;
     const bridges = (n.interfaces ?? []).filter((i) => i.type === 'bridge' || i.type === 'OVSBridge').length;
     const says = `node, ${n.online ? 'online' : 'off'}${bridges > 0 ? `, ${plural(bridges, 'bridge', 'bridges')}` : ''}`;
-    rows.push(
-      id !== null
-        ? { key: nodeKey(n.name), kind: 'node', state: 'match', thing: n.name, sub: 'node', says, design: `a device named ${hostname(doc, id)}`, writes: false, ticked: false, needs: null }
-        : { key: nodeKey(n.name), kind: 'node', state: 'new', thing: n.name, sub: 'node', says, design: '—', writes: true, ticked: true, needs: null },
-    );
+    if (id !== null) {
+      const role = roleOf(doc, id);
+      rows.push({ key: nodeKey(n.name), kind: 'node', state: 'match', thing: n.name, sub: 'node', says, design: `a ${role ?? 'device'} named ${hostname(doc, id)}`, writes: true, gate: true, ticked: role === 'server', needs: [] });
+    } else rows.push({ key: nodeKey(n.name), kind: 'node', state: 'new', thing: n.name, sub: 'node', says, design: '—', writes: true, gate: false, ticked: true, needs: [] });
   }
 
   for (const n of reading.nodes) {
@@ -311,8 +326,9 @@ export function reviewProxmox(doc: Document, deviceId: string, reading: ProxmoxR
         says: bridgeWords(f),
         design: oldFacts === null ? '—' : bridgeWords(oldFacts),
         writes: state !== 'match',
+        gate: false,
         ticked: state !== 'match',
-        needs: id === null ? nodeKey(n.name) : null,
+        needs: id === null || id !== deviceId ? [nodeKey(n.name)] : [],
       });
     }
   }
@@ -325,14 +341,15 @@ export function reviewProxmox(doc: Document, deviceId: string, reading: ProxmoxR
     const host = devices.get(g.node) ?? null;
     const found = match.get(g.vmid);
     const sub = `${f.template ? 'template' : typeWord(f.type)} ${g.vmid} · on ${g.node}`;
-    const needs = host === null ? nodeKey(g.node) : null;
+    const onNode = host === null ? [nodeKey(g.node)] : via(host);
     if (!found) {
-      rows.push({ key: `guest:${g.vmid}`, kind: 'guest', state: 'new', thing: f.name, sub, says: guestWords(g), design: '—', writes: true, ticked: true, needs });
+      rows.push({ key: `guest:${g.vmid}`, kind: 'guest', state: 'new', thing: f.name, sub, says: guestWords(g), design: '—', writes: true, gate: false, ticked: true, needs: onNode });
       continue;
     }
+    const needs = [...new Set([...onNode, ...via(found.host)])];
     const moved = host !== null ? found.host !== host : true;
     if (moved) {
-      rows.push({ key: `guest:${g.vmid}`, kind: 'guest', state: 'moved', thing: f.name, sub, says: `now on ${g.node}`, design: `on ${nameOfDevice(found.host)}`, writes: true, ticked: true, needs });
+      rows.push({ key: `guest:${g.vmid}`, kind: 'guest', state: 'moved', thing: f.name, sub, says: `now on ${g.node}`, design: `${found.name !== f.name ? `${found.name} ` : ''}on ${nameOfDevice(found.host)}`, writes: true, gate: false, ticked: true, needs });
       continue;
     }
     const diff = differs(found, f);
@@ -345,8 +362,9 @@ export function reviewProxmox(doc: Document, deviceId: string, reading: ProxmoxR
       says: guestWords(g),
       design: diff.length === 0 ? designWords(found, nameOfDevice(found.host)) : diff.join(', '),
       writes: diff.length > 0,
+      gate: false,
       ticked: diff.length > 0,
-      needs: null,
+      needs,
     });
   }
 
@@ -364,8 +382,9 @@ export function reviewProxmox(doc: Document, deviceId: string, reading: ProxmoxR
         says: 'not listed any more',
         design: designWords(g, nameOfDevice(g.host)),
         writes: true,
+        gate: false,
         ticked: false,
-        needs: null,
+        needs: via(g.host),
       });
     }
   }
@@ -385,7 +404,7 @@ export function acceptProxmox(
 ): Document {
   const from = doc.batches.length;
   const rows = reviewProxmox(doc, deviceId, reading, opts?.incomplete ?? []);
-  const take = (r: ReviewRow) => r.writes && keys.has(r.key) && (r.needs === null || keys.has(r.needs));
+  const take = (r: ReviewRow) => r.writes && keys.has(r.key) && r.needs.every((k) => keys.has(k));
   const devices = nodeDevices(doc, deviceId, reading);
 
   // New nodes first: a box each, named for the node, in open spots on the canvas.

@@ -355,7 +355,7 @@ describe('a Proxmox host, read over its API (ADR-0095, card d57)', () => {
     const place: ReadingPlace = { organisation: ORG, design: DESIGN, doc, canDraw: true, onEdit: () => undefined };
     const tab = render(place, createElement(ReadingsTab, { deviceId: device }));
     expect(tab).toContain('over the Proxmox API <span class="read-ro">(read-only)</span>: cluster “lab”, 2 nodes, 1 guest');
-    expect(tab).toContain('certificate <span class="m">…AA3CD9E1</span>');
+    expect(tab).toContain('certificate <span class="m">…66778899AA3CD9E1</span>');
     expect(tab).toContain('2 values that looked like a password were dropped in the reader.');
     expect(tab).toContain('Review what it found');
     // A Proxmox read counts in the head's line when nothing else was ever read.
@@ -383,7 +383,8 @@ describe('a Proxmox host, read over its API (ADR-0095, card d57)', () => {
     expect(dialog).toContain('Read access-sw3 over the Proxmox API');
     expect(dialog).toContain('https://10.20.0.14:8006');
     expect(dialog).toContain('a certificate whose SHA-256 is');
-    expect(dialog).toContain('<mark>AA 3C D9 E1</mark>');
+    expect(dialog).toContain('<mark>66 77 88 99 AA 3C D9 E1</mark>');
+    expect(dialog).toContain('Type its last 16 characters to confirm');
     expect(dialog).toContain('No token was sent and nothing was read.');
     expect(dialog).toContain('pveum user token add fathom@pve reader -privsep 1 -expire &lt;unix time&gt;');
     expect(dialog).toContain("pveum acl modify / -token &#x27;fathom@pve!reader&#x27; -role PVEAuditor");

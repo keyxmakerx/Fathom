@@ -126,7 +126,8 @@ fn node(cert: &str, refuse: bool) -> (SocketAddr, Seen) {
                             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
                             body.len()
                         );
-                        if tls.write_all(head.as_bytes()).is_err() || tls.write_all(&body).is_err() {
+                        if tls.write_all(head.as_bytes()).is_err() || tls.write_all(&body).is_err()
+                        {
                             return;
                         }
                         let _ = tls.flush();
@@ -164,7 +165,10 @@ fn a_first_contact_learns_the_certificate_and_sends_nothing() {
     let fp = learn(addr);
     assert_eq!(fp, proxmox::fingerprint(cert_der("node").as_ref()));
     std::thread::sleep(Duration::from_millis(100));
-    assert!(seen.lock().unwrap().is_empty(), "no request, so no token, went to an unconfirmed node");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no request, so no token, went to an unconfirmed node"
+    );
 }
 
 #[test]
@@ -216,7 +220,10 @@ fn a_confirmed_node_is_read_with_gets_only_and_no_guest_secret_comes_back() {
         "comments",
         SECRET,
     ] {
-        assert!(!text.contains(secret), "{secret} reached the reading: {text}");
+        assert!(
+            !text.contains(secret),
+            "{secret} reached the reading: {text}"
+        );
     }
 
     assert_eq!(reading["cluster"]["name"], "lab");
@@ -253,11 +260,19 @@ fn a_confirmed_node_is_read_with_gets_only_and_no_guest_secret_comes_back() {
     assert_eq!(pihole["nics"][0]["addresses"], json!(["10.0.30.53/24"]));
 
     let seen = seen.lock().unwrap();
-    assert!(seen.iter().all(|(line, _)| line.starts_with("GET /api2/json/")), "{seen:?}");
+    assert!(
+        seen.iter()
+            .all(|(line, _)| line.starts_with("GET /api2/json/")),
+        "{seen:?}"
+    );
     assert!(seen
         .iter()
         .all(|(_, a)| a.as_deref() == Some(&format!("PVEAPIToken={TOKEN}={SECRET}")[..])));
-    assert_eq!(seen.len(), 8, "version, status, resources, two networks, three configs");
+    assert_eq!(
+        seen.len(),
+        8,
+        "version, status, resources, two networks, three configs"
+    );
 }
 
 #[test]
@@ -269,4 +284,36 @@ fn a_refused_token_is_answered_once_and_not_retried() {
     };
     assert_eq!(f.code, "login_refused");
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// A node that drips the handshake one byte at a time is cut off at the read's deadline, not
+/// when it stops dripping (attack round, card d57).
+#[test]
+fn a_slow_handshake_ends_at_the_deadline() {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = listener.accept() {
+            // A TLS handshake record header, then the rest one byte at a time, for 20 s.
+            let _ = s.write_all(&[0x16, 0x03, 0x03, 0x40, 0x00]);
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(100));
+                if s.write_all(&[0]).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    let started = Instant::now();
+    let r = proxmox::read(addr, None, None, Instant::now() + Duration::from_secs(2));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+    match r {
+        Err(f) => assert_eq!(f.code, "timeout", "{}", f.message),
+        Ok(_) => panic!("a dripping node is not read"),
+    }
 }
