@@ -17,6 +17,8 @@ import { paletteFromCatalogue } from '../racks/palette';
 import type { InventoryPrintable } from '../../print/inventoryTable';
 import { Shell } from '../Shell';
 import type { ShellProps } from '../shell/types';
+import { usePaletteActions } from '../shell/paletteRegistry';
+import { viewActions } from '../shell/viewActions';
 import { DataTable } from './DataTable';
 import { ItemPage } from './ItemPage';
 import type { FieldFor, FieldType } from '../../api/fieldDefinitions';
@@ -53,10 +55,16 @@ import { fieldState, joinUnits, quoteValue, setField, units } from './query';
 import { useListState } from './useListState';
 import { linkTarget } from './links';
 import { listKey, loadMemory, saveMemory, type ListMemory } from './listView';
-import { placeLabel, type ListState } from './listState';
+import { parseHash, placeLabel, type ListState } from './listState';
 import { FindBox } from './FindBox';
 import { buildSearchIndex, type Hit } from './search';
 import { WhereBar } from './WhereBar';
+import { CountPage, CountsList } from '../verify/CountsPage';
+import type { VerifyApi } from '../verify/useVerify';
+import type { CountScope } from '../verify/classify';
+import { verifyScopeFromWhere } from '../verify/scope';
+import { withVerified } from './lastVerified';
+import { scanHash } from '../phone/scan';
 import { buildPlaceIndex, hasWhere, inWhere, NO_WHERE, whereOptions } from './placeIndex';
 import { FilterLine } from './FilterLine';
 import { ListHead } from './ListHead';
@@ -112,6 +120,7 @@ import { deviceMenuActions } from '../drawing/deviceMenuActions';
 import { duplicateDeviceChange, removeDeviceChange, takeOutChange } from '../drawing/editorChanges';
 import { ChecksSurface } from '../checks/ChecksPanel';
 import { totalCount } from '../checks/checksModel';
+import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
 import { useChecksController } from '../checks/useChecksController';
 import { useDesignEngine, useMirrorFor, type DesignEngine } from '../design/useDesignEngine';
@@ -157,6 +166,8 @@ export interface InventoryPlaceProps extends Omit<ShellProps, 'editor' | 'rail' 
   aiTargets?: ReadonlySet<string>;
   /** The design as its first save made it, for the Sample chip's reset. */
   loadFirstSave?: () => Promise<Document>;
+  /** Verify (ADR-0094): the counts store and the sheet's controls, held in DesignPlace. Absent in tests: no Verify. */
+  verify?: VerifyApi;
 }
 
 /** Lets the page paint before the next step of a long job. */
@@ -210,7 +221,7 @@ function writeSession(key: string, value: string | null): void {
  * beside it. Every edit goes through the same document commands the canvas editor uses.
  */
 export function InventoryPlace(props: InventoryPlaceProps) {
-  const { session, onShowOnRack, onShowIssue, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, ...shellProps } = props;
+  const { session, onShowOnRack, onShowIssue, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, handleEdit, applyDocChange, reloadDesign } = session;
 
   const { ls, go, back: stepBack, backLabel, moves } = useListState();
@@ -321,13 +332,23 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
   const { mirrorNow } = useMirrorFor(designEngine, doc);
-  const siteLinkFindings = useSiteLinkFindings(doc, organisationId, session.designId);
+  const linkFindings = useSiteLinkFindings(doc, organisationId, session.designId);
+  const planChecks = useIpPlanFindings(doc, organisationId, session.designId);
+  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
+  const planAside = useMemo(
+    () =>
+      planChecks.ignored > 0
+        ? { text: `${planChecks.ignored} IP plan ${planChecks.ignored === 1 ? 'finding' : 'findings'} ignored in this browser`, action: { label: 'Show again', run: async () => planChecks.unignore() } }
+        : null,
+    [planChecks],
+  );
   const checks = useChecksController({
     doc,
     boot: designEngine.ensureMirror,
     mirrorNow,
     loadCostMs: designEngine.loadCostMs,
-    extra: siteLinkFindings,
+    extra: extraFindings,
+    aside: planAside,
     foldedUntilChosen: true,
   });
 
@@ -335,12 +356,17 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const where = ls.where;
   const whereOn = hasWhere(where);
   const whereOpts = useMemo(() => whereOptions(placeIdx.racks.values(), where), [placeIdx, where]);
+  // Last verified (ADR-0094 decision 7) is laid over the lists, not the search index: Find reads `rowsByKind`.
+  const verifiedAt = verify?.store.verified ?? null;
   const scoped = useMemo(() => {
-    if (!whereOn) return rowsByKind;
-    const out: Record<string, InvRow[]> = {};
-    for (const k of Object.keys(rowsByKind)) out[k] = rowsByKind[k]!.filter((r) => inWhere(r.places, where));
-    return out;
-  }, [rowsByKind, where, whereOn]);
+    let rowsHere = rowsByKind;
+    if (whereOn) {
+      const out: Record<string, InvRow[]> = {};
+      for (const k of Object.keys(rowsByKind)) out[k] = rowsByKind[k]!.filter((r) => inWhere(r.places, where));
+      rowsHere = out;
+    }
+    return withVerified(rowsHere, verifiedAt);
+  }, [rowsByKind, where, whereOn, verifiedAt]);
 
   const termix = useTermix();
   const presence = useTermixPresence(termix.url, kind === 'devices');
@@ -420,6 +446,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     addresses: kind === 'addresses' ? baseRows.length : (background?.addresses ?? null),
     issues: doc ? listIssues(doc).length : 0,
     tags: doc ? listTags(doc, { includeEmpty: true }).length : 0,
+    counts: verify ? verify.store.list.filter((c) => c.state === 'finished').length : 0,
     models: modelCount,
     firmware: firmwareCount,
     passwords: vaultCount,
@@ -443,7 +470,11 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     push({ kind: h.kind, q: '', sorts: [], view: '', open: h.row.key, tab: '', find: '' });
   };
 
-  const columnsAll = useMemo(() => allColumns(kind, fieldDefs).filter((c) => c.key !== 'termix' || termix.url !== null), [kind, fieldDefs, termix.url]);
+  const verifyOn = verify !== undefined;
+  const columnsAll = useMemo(
+    () => allColumns(kind, fieldDefs).filter((c) => (c.key !== 'termix' || termix.url !== null) && (c.key !== 'verified' || verifyOn)),
+    [kind, fieldDefs, termix.url, verifyOn],
+  );
   const columns = useMemo<Column[]>(() => {
     const keys = prefs ?? loadColumnPrefs(kind) ?? defaultColumnKeys(kind, lens);
     const byKey = new Map(columnsAll.map((c) => [c.key, c]));
@@ -531,7 +562,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
 
   useEffect(() => {
     if (!onPrintableChange) return undefined;
-    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
+    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'counts' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
       onPrintableChange(null);
       return undefined;
     }
@@ -745,6 +776,22 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   };
   const cableLabels = useMemo(() => new Map(view.cables.map((cb) => [cb.id, cb.label] as const)), [view]);
 
+  // Verify (ADR-0094): start a count from the Where bar, a rack's page or a store's page; review counts here.
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
+  const verifyHere = verify && doc ? verifyScopeFromWhere(where, placeIdx) : null;
+  const startVerify = (scope: CountScope) => {
+    if (!verify) return;
+    setVerifyMsg(null);
+    void verify.begin(scope).then((refused) => setVerifyMsg(refused));
+  };
+  const openCount = (id: string) => push({ kind: 'counts', q: '', sorts: [], view: '', open: id, tab: '' });
+  const openCountedItem = (nodeId: string) => {
+    const hash = doc ? scanHash(doc, nodeId) : null;
+    const st = hash ? parseHash(hash) : null;
+    if (st) push({ kind: st.kind, q: '', sorts: [], view: '', open: st.open, tab: '' });
+    else setVerifyMsg('That thing has no page of its own to open.');
+  };
+
   const afterIpamWrite = (next: typeof doc, openNext?: string) => {
     if (!next) return;
     applyDocChange(next);
@@ -888,6 +935,8 @@ export function InventoryPlace(props: InventoryPlaceProps) {
         tab={ls.tab}
         onTab={(t) => go({ tab: t })}
         corrections={correctionsApi}
+        onVerify={verify && pageSelection.kind === 'rack' ? () => startVerify({ kind: 'rack', id: pageSelection.id }) : undefined}
+        verifyMessage={verifyMsg}
         onApply={canDraw ? applyDocChange : undefined}
         actor={ctx.actor ?? undefined}
       />
@@ -918,6 +967,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       shellProps.onPlaceChange('racks');
     },
   };
+  usePaletteActions('views', () => viewActions(mainView));
 
   // r116: the same bar as the canvas. Doing here acts on the device whose page is open and hands it to the canvas, the
   // way this place's device menu does (r58); the Sample chip is the design's, not the canvas's.
@@ -935,7 +985,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     applyDocChange(restoreTo(doc, first, 'Reset the sample', { actor: accountId, now: Date.now() }));
   };
   // Back is the tool row's, first in it, only while there is a page to go back from.
-  const framed = Boolean(adding || (openKey && (ipamPage || page || (kind === 'addresses' && openRow))));
+  const framed = Boolean(adding || (openKey && (ipamPage || page || (kind === 'addresses' && openRow) || kind === 'counts')));
   const backWord = adding || backLabel === undefined || backLabel === '' ? kindLabel : backLabel;
   // ADR-0091 as built: Checks is a tab on the edge here too, first, as on the canvas.
   const checksTab: SideTab = {
@@ -976,7 +1026,21 @@ export function InventoryPlace(props: InventoryPlaceProps) {
           />
           {sheet ? null : (
           <>
-          <WhereBar where={where} options={whereOpts} onChange={(w) => go({ where: w })} />
+          <WhereBar
+            where={where}
+            options={whereOpts}
+            onChange={(w) => go({ where: w })}
+            verify={
+              verify && verifyHere
+                ? {
+                    words: verifyHere.scope ? verifyHere.words : '',
+                    why: verifyHere.scope ? undefined : verifyHere.why,
+                    onStart: () => verifyHere.scope && startVerify(verifyHere.scope),
+                    message: verifyMsg,
+                  }
+                : undefined
+            }
+          />
           <div className="inv-find-slot" ref={setFindSlot} />
           </>
           )}
@@ -996,7 +1060,27 @@ export function InventoryPlace(props: InventoryPlaceProps) {
           />
           )}
 
-          {kind === 'networks' ? (
+          {kind === 'counts' ? (
+            <div className="inventory-place__main">
+              {!verify || !session.designId ? (
+                <p className="inventory-place__muted">Counts are kept with a saved design.</p>
+              ) : openKey ? (
+                <CountPage
+                  api={verify}
+                  doc={doc}
+                  getDoc={() => liveDoc.current}
+                  ctx={{ origin: window.location.origin, designId: session.designId }}
+                  countId={openKey}
+                  actor={ctx.actor ?? undefined}
+                  apply={(next) => session.applyAndConfirm(next)}
+                  onOpenItem={openCountedItem}
+                  onBack={stepBack}
+                />
+              ) : (
+                <CountsList api={verify} doc={doc} onOpen={openCount} />
+              )}
+            </div>
+          ) : kind === 'networks' ? (
             <div className="inventory-place__main inventory-place__main--flush">
               <NetworksPanel doc={doc} derived={networksDerived} view={view} applyDocChange={applyDocChange} canDraw={canDraw} />
             </div>
@@ -1025,7 +1109,17 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                       Print bin label
                     </button>
                   ) : null}
-                  <StoreBinPage doc={doc} storeId={openKey} canDraw={canDraw} onChange={applyDocChange} onBack={stepBack} fieldDefs={fieldDefs} />
+                  {verify ? (
+                    <button type="button" className="btn-quiet" onClick={() => startVerify({ kind: 'store', id: openKey })}>
+                      Verify this store
+                    </button>
+                  ) : null}
+                  {verifyMsg ? (
+                    <p className="inv-corr__refused" role="alert">
+                      {verifyMsg}
+                    </p>
+                  ) : null}
+                  <StoreBinPage doc={doc} storeId={openKey} canDraw={canDraw} onChange={applyDocChange} onBack={stepBack} fieldDefs={fieldDefs} verified={verifiedAt} />
                 </>
               ) : (
                 <p className="inventory-place__muted">That store is no longer in this design.</p>
@@ -1034,7 +1128,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
           ) : kind === 'parts' && onHand && doc && !openKey ? (
             <div className="inventory-place__main">
               <PartsSwitch onHand={onHand} onChange={setOnHand} />
-              <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} onOpenStore={(id) => push({ open: id, tab: '' })} />
+              <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} />
             </div>
           ) : kind === 'everywhere' ? (
             <div className="inventory-place__main">

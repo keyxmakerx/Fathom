@@ -6,11 +6,14 @@ import {
   CableSwings,
   catenaryPoints,
   hangCable,
+  plugsFace,
   SWAY_REMOUNT_MS,
   type Pt,
 } from './cablePhysics';
 import { cableShape } from './cableShape';
 import { SWAY_SETTLE_MS } from './cableRoute';
+import { surfacePortBox } from './CableEdge';
+import type { PortPoint } from './cableEnds';
 
 const length = (ps: readonly Pt[]) => ps.slice(1).reduce((n, p, i) => n + Math.hypot(p.x - ps[i]!.x, p.y - ps[i]!.y), 0);
 const lowest = (ps: readonly Pt[]) => Math.max(...ps.map((p) => p.y));
@@ -56,11 +59,22 @@ describe('a cable hangs like rope', () => {
     expect(hangCable(input).d).toBe(hangCable(input).d);
   });
 
-  it('leaves a port along its plug before it hangs', () => {
-    const up = hangCable({ a: { x: 0, y: 100, dir: -1 }, b: { x: 600, y: 100 } }).points;
-    expect(up[1]!.y).toBeLessThan(100);
-    const down = hangCable({ a: { x: 0, y: 100, dir: 1 }, b: { x: 600, y: 100 } }).points;
-    expect(down[1]!.y).toBeGreaterThan(100);
+  it('leaves a port along its plug when the cable goes that way', () => {
+    const down = hangCable({ a: { x: 0, y: 0, dir: 1 }, b: { x: 60, y: 300 } }).points;
+    expect(down[1]!.y).toBeGreaterThan(0);
+    expect(down[1]!.x).toBeCloseTo(0, 0);
+  });
+
+  // Sign-off r160 (27 November 2026): "weird topsy turvy wiggles ... when i said physics based i meant more gravity."
+  it('drops straight from a port whose cable falls away from it, with no hook up and back', () => {
+    const { points } = hangCable({ a: { x: 0, y: 100, dir: -1 }, b: { x: 600, y: 100 } });
+    expect(Math.min(...points.map((p) => p.y))).toBeGreaterThanOrEqual(100);
+  });
+
+  it('never jogs out and back when a cable heads off sideways', () => {
+    const { points } = hangCable({ a: { x: 0, y: 100, dir: 1 }, b: { x: 600, y: 100 } });
+    // x only ever grows along the cable: no S-bend at the port.
+    for (let i = 1; i < points.length; i++) expect(points[i]!.x).toBeGreaterThanOrEqual(points[i - 1]!.x - 0.01);
   });
 
   it('rests on what is under it instead of passing through', () => {
@@ -103,8 +117,8 @@ describe('the canvas draws physics cables hanging', () => {
     expect(lowest(points) - 6).toBeGreaterThan(800 * 0.1);
   });
 
-  it('power carries more slack than data, so the two never draw as one line', () => {
-    expect(shape(port(0, 0, 1), port(800, 0, 1), 'power').d).not.toBe(shape(port(0, 0, 1), port(800, 0, 1)).d);
+  it('power hangs with the same slack as data: no cable keeps a lane apart (r166)', () => {
+    expect(shape(port(0, 0, 1), port(800, 0, 1), 'power').d).toBe(shape(port(0, 0, 1), port(800, 0, 1)).d);
   });
 
   it('uses the slack a real patch cable has', () => {
@@ -163,5 +177,66 @@ describe('the swing after a device moves', () => {
     s.see('c', at(0), 0, false);
     s.see('c', at(300), 10, false);
     expect(s.swinging('c', 20)).toBe(false);
+  });
+});
+
+// r132, the wonky shelf cable: a cable from a shelf down into a bottom-row switch port sagged below
+// the port and hooked back up into it, over the switch's other ports.
+describe('a cable dropping from one port into another below it', () => {
+  // Two ports in one rack: a shelf's "+3" chip above, a switch's bottom-row port 40 px below and 30 across.
+  const chip: PortPoint = { x: 100, y: 10, w: 20, h: 12 };
+  const bottomRow: PortPoint = { x: 126, y: 58, w: 8, h: 6, row: 1 };
+  const shape = (style: 'physics' | 'square') =>
+    cableShape({ style, id: 'c1', kind: 'copper', ends: [chip, bottomRow], source: { x: 0, y: 0 }, target: { x: 0, y: 0 } });
+
+  it('leaves the chip from its bottom edge, not the middle of its name', () => {
+    const { points } = shape('physics');
+    expect(points[0]).toEqual({ x: 110, y: 22 });
+    expect(points[1]!.y).toBeGreaterThan(22);
+  });
+
+  it('comes down into the bottom-row port from above and never sags below it', () => {
+    const { points } = shape('physics');
+    const end = points[points.length - 1]!;
+    expect(end).toEqual({ x: 130, y: 58 });
+    expect(lowest(points)).toBeLessThanOrEqual(58);
+    // Falls the whole way: no hook back up anywhere along it.
+    for (let i = 1; i < points.length; i++) expect(points[i]!.y).toBeGreaterThanOrEqual(points[i - 1]!.y - 1e-9);
+  });
+
+  it('keeps the row rule in the square style, and for a run between places', () => {
+    const square = shape('square');
+    expect(square.leads?.b.dir).toBe(1);
+    const far: PortPoint = { ...bottomRow, x: 900 };
+    const hung = cableShape({ style: 'physics', id: 'c1', kind: 'copper', ends: [chip, far], source: { x: 0, y: 0 }, target: { x: 0, y: 0 } });
+    expect(hung.leads?.b.dir).toBe(1);
+  });
+
+  it('only when the plugs point at each other', () => {
+    expect(plugsFace({ x: 0, y: 0, dir: 1 }, { x: 10, y: 50, dir: -1 })).toBe(true);
+    expect(plugsFace({ x: 0, y: 0, dir: 1 }, { x: 10, y: 50, dir: 1 })).toBe(false);
+    expect(plugsFace({ x: 0, y: 50, dir: -1 }, { x: 10, y: 0, dir: 1 })).toBe(true);
+    expect(plugsFace({ x: 0, y: 0, dir: 1 }, { x: 10, y: 0, dir: -1 })).toBe(false);
+  });
+});
+
+// #360's shelfChipBox, as main's surfacePortBox: a compact shelf's handle now covers its whole chip, so the
+// handle's measured box main already reads for a shelf port is the chip.
+describe('surfacePortBox on a compact shelf chip', () => {
+  const node = (type: string, w: number, h: number) =>
+    ({
+      type,
+      internals: { positionAbsolute: { x: 200, y: 300 }, handleBounds: { source: [{ id: 'p1', x: 40, y: 4, width: w, height: h }], target: null } },
+    }) as unknown as Parameters<typeof surfacePortBox>[0];
+
+  it('reads a compact shelf chip off the handle that covers it', () => {
+    expect(surfacePortBox(node('shelf', 30, 12), 'p1')).toEqual({ x: 240, y: 304, w: 30, h: 12 });
+  });
+
+  it('is null for a rack device, a missing handle, an unmeasured handle, or no node', () => {
+    expect(surfacePortBox(node('chassis', 30, 12), 'p1')).toBeNull();
+    expect(surfacePortBox(node('shelf', 30, 12), 'p2')).toBeNull();
+    expect(surfacePortBox(node('shelf', 0, 0), 'p1')).toBeNull();
+    expect(surfacePortBox(undefined, 'p1')).toBeNull();
   });
 });

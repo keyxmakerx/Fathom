@@ -67,6 +67,8 @@ pub fn router(state: AiApiState) -> Router {
         .route("/ai/v1/server", get(server_handler))
         .route("/ai/v1/whoami", get(whoami_handler))
         .route("/ai/v1/designs", get(designs_handler))
+        .route("/ai/v1/ip-plan", get(ip_plan_handler))
+        .route("/ai/v1/ip-plan/{kind}", get(ip_plan_kind_handler))
         .route("/ai/v1/designs/{design}", get(reading_handler))
         .route(
             "/ai/v1/designs/{design}/recommendations",
@@ -222,6 +224,41 @@ async fn designs_handler(
         watch: &state.watch,
     };
     let answer = ai::ai_designs(&tx, &auth, &session, None).await?;
+    tx.commit().await?;
+    Ok(json(answer))
+}
+
+/// MOD-3: the organisation's IP plan at the addresses level (`ai_ipam`).
+async fn ip_plan_handler(
+    State(state): State<AiApiState>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    ip_plan(state, signed, None).await
+}
+
+async fn ip_plan_kind_handler(
+    State(state): State<AiApiState>,
+    Path(kind): Path<String>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    ip_plan(state, signed, Some(kind)).await
+}
+
+async fn ip_plan(
+    state: AiApiState,
+    signed: AiSigned,
+    kind: Option<String>,
+) -> Result<Response, AiError> {
+    let mut client = state.pool.get().await?;
+    let tx = client.transaction().await?;
+    let session = ai::open(&tx, &state.ring, &signed.verified).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &session.ctx,
+        tenant_key: &session.tenant_key,
+        watch: &state.watch,
+    };
+    let answer = crate::ai_ipam::ai_ip_plan(&tx, &auth, &session, kind.as_deref()).await?;
     tx.commit().await?;
     Ok(json(answer))
 }

@@ -4,7 +4,7 @@
 import { setPortSpeed } from './document/portSpeed';
 import { parseCatalogueModel, type CatalogueModel } from './api/catalogue';
 import { createPremises } from './components/racks/emptyDesign';
-import { connectPorts, type Sheath } from './document/cables';
+import { connectPorts, setCableField, type Sheath } from './document/cables';
 import {
   addSketchPort,
   createRack,
@@ -28,8 +28,9 @@ import { bulkEstate } from './components/inventory/bulkEstate';
 import { tagObject } from './document/tags';
 import { addEdge, addNode, begin, createFreeBox, finish, setNodeField } from './document/freeform';
 import { setFirmwareHold, setTarget } from './document/firmware';
+import { addStock, addStore } from './document/stock';
 import { newUlid } from './document/ulid';
-import { naturalLabelCompare, viewOf } from './document/view';
+import { naturalLabelCompare, viewOf, type PortView } from './document/view';
 
 export function catalogueFrom(cat: { models: Record<string, unknown> }): CatalogueModel[] {
   return Object.values(cat.models).map((m) =>
@@ -174,17 +175,52 @@ export function seedConnectedDevices(catalogue: CatalogueModel[], me: string): D
   return connectPorts(working, a.portId, b.portId, { sheath }, { actor: me });
 }
 
-/** `seedConnectedDevices`, plus a colleague's own batch landed after it: a
- * note added to one of the two ports the cable just connected. A port is
- * `Notable` (`document/notes.ts`), and it is one of the elements
- * `document/undo.ts`'s own `touchedElements` reads off the cable-connect
- * batch — so Ctrl+Z on "connect ports" conflicts, ADR-0053 §3: undo refuses
- * rather than overwrite a colleague's later touch on the same element. */
+/** `seedConnectedDevices`, plus a colleague's own batch landed after it: the cable's label changed. The cable is
+ * what Ctrl+Z on "connect ports" would remove, so the undo is refused (ADR-0053 §3, narrowed 2026-11-27:
+ * refused when it would take a colleague's work with it). */
 export function seedConflictingChange(catalogue: CatalogueModel[], me: string, colleague: string): Document {
+  const doc = seedConnectedDevices(catalogue, me);
+  const cable = doc.nodes.find((n) => n.id.startsWith('cable:'));
+  if (!cable) throw new Error('the connected devices scene has no cable');
+  return setCableField(doc, cable.id, 'label', 'uplink', { actor: colleague });
+}
+
+/** `seedConnectedDevices`, plus a colleague's note on one of the two ports the cable joins. The note is beside
+ * the cable and not on it, so Ctrl+Z on "connect ports" goes through and the note stays (ADR-0053 §3, narrowed
+ * 2026-11-27). Before that it was refused. */
+export function seedBesideChange(catalogue: CatalogueModel[], me: string, colleague: string): Document {
   const doc = seedConnectedDevices(catalogue, me);
   const a = frontRj45(doc, catalogue, 'core-01');
   const how: NoteHow = 'typed';
   return addNote(doc, a.portId, { text: 'checked the cabling', how, actor: colleague });
+}
+
+/** Two devices with no name, each given an address: the trail has to say which is which. */
+export function seedUnnamedDevices(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId } = oneRack(catalogue, me);
+  const model = catalogue.find((m) => m.model === 'SRX340');
+  if (!model) throw new Error('the drive catalogue fixture has no juniper/SRX340');
+  let working = doc;
+  for (const u of [40, 31]) {
+    working = placeChassis(working, rackId, model, u, 'front', { actor: me });
+    const rack = viewOf(working, catalogue).racks.find((r) => r.id === rackId)!;
+    const chassis = rack.chassis.find((c) => c.positionU === u)!;
+    working = setDeviceField(working, chassis.deviceId, 'management_address', `10.0.0.${u}`, { actor: me });
+  }
+  return working;
+}
+
+/** One device renamed sixty times, so the trail has more rows than its first page. */
+export function seedLongHistory(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId } = oneRack(catalogue, me);
+  const model = catalogue.find((m) => m.model === 'SRX340');
+  if (!model) throw new Error('the drive catalogue fixture has no juniper/SRX340');
+  let working = place(doc, catalogue, rackId, model, 42, 'hq-fw-01', me);
+  const device = working.nodes.find((n) => parseNodeId(n.id).kind === 'Device');
+  if (!device) throw new Error('no device placed');
+  // The first twenty were a week ago, so a row from another day shows its day.
+  for (let i = 0; i < 60; i += 1) working = setDeviceField(working, device.id, 'hostname', `fw-${i}`, { actor: me, now: Date.now() - (i < 20 ? 8 * 86_400_000 : 0) + i });
+  return working;
 }
 
 /** ADR-0051 §1/§2's equipment that is never rack-mounted: one rack (`sw-01`)
@@ -636,6 +672,34 @@ export function seedShelfRoomScene(catalogue: CatalogueModel[], me: string): Doc
   return working;
 }
 
+/** The wonky shelf cable: a full shelf ("+N") above a two-row switch, one cable from a thing
+ * folded into "+N" to a bottom-row port and one from a thing named on the shelf to a top-row port. */
+export function seedShelfCableScene(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId } = oneRack(catalogue, me, 12);
+  const sw = catalogue.find((c) => c.model === 'USW-24-PoE');
+  if (!sw) throw new Error('the drive catalogue fixture has no USW-24-PoE');
+  let working = place(doc, catalogue, rackId, sw, 6, 'access-sw', me);
+  const before = working;
+  working = createShelf(working, rackId, { positionU: 9, label: 'shelf', actor: me });
+  const shelfId = newestNode(before, working, 'PassiveNode');
+  working = resizeShelf(working, shelfId, { slots: 5 }, { actor: me, catalogue });
+  for (const [name, slot] of [['padparadscha', 1], ['morganite', 2], ['tanzanite', 3], ['kunzite', 4], ['spinel', 5]] as const) {
+    const t = newSketchDevice(working, name, me);
+    working = placeOnShelf(t.doc, t.chassisId, shelfId, slot, { actor: me });
+    working = addSketchPort(working, t.chassisId, { label: 'eth0', connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  }
+  const rack = viewOf(working, catalogue).racks.find((r) => r.id === rackId)!;
+  const swRj = rack.chassis
+    .find((c) => c.hostname === 'access-sw')!
+    .ports.filter((p) => p.face === 'front' && p.connector.toLowerCase() === 'rj45')
+    .sort((x, y) => naturalLabelCompare(x.label, y.label));
+  const things = rack.shelves.find((x) => x.id === shelfId)!.occupants;
+  const by = (name: string) => things.find((o) => o.label === name)!;
+  working = connectPorts(working, by('spinel').ports[0]!.id, swRj[19]!.id, { sheath: 'blue' as Sheath }, { actor: me });
+  working = connectPorts(working, by('padparadscha').ports[0]!.id, swRj[2]!.id, { sheath: 'yellow' as Sheath }, { actor: me });
+  return working;
+}
+
 /** Three catalogued devices in one rack, a bundle of three cables between the
  * two switches, an SFP+ link and one to the firewall: the canvas-looks-right scene. */
 export function seedCanvasScene(catalogue: CatalogueModel[], me: string): Document {
@@ -1053,6 +1117,38 @@ export function seedLinksScene(catalogue: CatalogueModel[], me: string): Documen
   return working;
 }
 
+/** The port strip (sign-off r109, item 4): two racks. A-04 holds edge-fw and two switches, core-sw (48 ports)
+ * and acc-sw1 (24); B-01 holds two servers and a NAS. The switches carry role switch, so the Diagram draws
+ * their strips; six cables leave them from scattered ports, to the box beside, below and across. */
+export function seedStripScene(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId, premisesId } = oneRack(catalogue, me, 20);
+  const find = (model: string) => catalogue.find((c) => c.model === model)!;
+  let working = createRack(doc, premisesId, { label: 'B-01', heightU: 20, unitNumbering: 'ascending', actor: me });
+  const rackB = viewOf(working, catalogue).racks.find((r) => r.id !== rackId)!.id;
+  working = place(working, catalogue, rackId, find('SRX300'), 1, 'edge-fw', me);
+  working = place(working, catalogue, rackId, find('EX4300-48P'), 3, 'core-sw', me);
+  working = place(working, catalogue, rackId, find('USW-24-PoE'), 5, 'acc-sw1', me);
+  working = place(working, catalogue, rackB, find('R740xd'), 8, 'srv-01', me);
+  working = place(working, catalogue, rackB, find('R740xd'), 5, 'srv-02', me);
+  working = place(working, catalogue, rackB, find('RS822+'), 2, 'nas-01', me);
+  const all = () => viewOf(working, catalogue).racks.flatMap((r) => r.chassis);
+  const ch = (host: string) => all().find((c) => c.hostname === host)!;
+  for (const host of ['core-sw', 'acc-sw1']) working = setDeviceField(working, ch(host).deviceId, 'role', 'switch', { actor: me });
+  const rj = (host: string) =>
+    ch(host).ports.filter((p) => p.connector.toLowerCase() === 'rj45').sort((x, y) => naturalLabelCompare(x.label, y.label));
+  const [fw, core, acc, s1, s2, nas] = ['edge-fw', 'core-sw', 'acc-sw1', 'srv-01', 'srv-02', 'nas-01'].map(rj) as PortView[][];
+  const link = (a: string, b: string) => {
+    working = connectPorts(working, a, b, { sheath: 'blue' }, { actor: me });
+  };
+  link(fw![1]!.id, core![0]!.id);
+  link(core![5]!.id, acc![0]!.id);
+  link(core![12]!.id, s1![0]!.id);
+  link(core![30]!.id, s2![0]!.id);
+  link(acc![7]!.id, nas![0]!.id);
+  link(acc![15]!.id, s1![1]!.id);
+  return working;
+}
+
 /** Successive versions of one design, for the History drive: two devices, a colleague's second device,
  * a cable, then a rename. Each document extends the one before it. */
 export function seedHistoryVersions(catalogue: CatalogueModel[], me: string, colleague: string): Document[] {
@@ -1259,4 +1355,79 @@ export function seedRoutingNatScene(catalogue: CatalogueModel[], me: string): Do
   rule(inbound, 0, 'web', { 'NatRule.match_destination': ['203.0.113.2/32'], 'NatRule.match_destination_port': ['443'], 'NatRule.then': { pool: 'web' } });
   rule(inbound, 1, 'keep-nas', { 'NatRule.match_destination': ['10.10.11.30/32'], 'NatRule.then': 'off' });
   return finish(b, 'NAT on edge-fw');
+}
+
+/**
+ * The Verify drive (ADR-0094): a closet of two racks. R1 holds sw-a, sw-b and a shelf; R2 holds fw-c.
+ * Every box has a serial, and a store called Spares holds an optic. Counting R1 can then land one thing in
+ * each bucket: sw-a found, fw-c somewhere else, a stranger not in Fathom, sw-a again already counted;
+ * sw-b and the shelf are left not seen.
+ */
+export function seedVerifyScene(me: string): Document {
+  const premises = createPremises(emptyDocument(), { actor: me });
+  let doc = premises.doc;
+  const rackIds: Record<string, string> = {};
+  for (const label of ['R1', 'R2']) {
+    const before = doc;
+    doc = createRack(doc, premises.premisesId, { label, heightU: 42, unitNumbering: 'ascending', actor: me });
+    rackIds[label] = newestNode(before, doc, 'Rack');
+  }
+  const box = (hostname: string, rack: string, positionU: number, serial: string) => {
+    const made = newSketchDevice(doc, hostname, me);
+    doc = movePlacement(made.doc, made.chassisId, { kind: 'rack', rackId: rackIds[rack]!, positionU, face: 'front' }, { actor: me });
+    doc = setChassisField(doc, made.chassisId, 'serial', serial, { actor: me });
+  };
+  box('sw-a', 'R1', 40, 'SN-AAA-1');
+  box('sw-b', 'R1', 38, 'SN-BBB-2');
+  box('fw-c', 'R2', 30, 'SN-CCC-3');
+  doc = createShelf(doc, rackIds.R1!, { positionU: 10, label: 'Shelf 1', actor: me });
+  const store = addStore(doc, { name: 'Spares' }, { actor: me });
+  doc = addStock(store.doc, [{ part: 'optic', name: 'SFP+ LR', serial: 'OPT-1', storeId: store.id, bin: 'bin 3' }], { actor: me }).doc;
+  return doc;
+}
+
+/** MOD-7's drive: a 12U rack with a UPS feeding a PDU and a NAS, the PDU feeding the firewall and one of the core
+ * switch's two inlets (so it is single-fed), and an NVR cabled to nothing: the Power lens and Power section scene. */
+export function seedPowerScene(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId } = oneRack(catalogue, me, 12);
+  const find = (model: string) => catalogue.find((c) => c.model === model)!;
+  let working = place(doc, catalogue, rackId, find('SRX340'), 11, 'fw-01', me);
+  working = place(working, catalogue, rackId, find('RS822+'), 6, 'nas-01', me);
+  const sketch = (hostname: string, role: string, positionU: number, ports: [string, string, 'front' | 'rear'][]) => {
+    const made = newSketchDevice(working, hostname, me);
+    working = made.doc;
+    working = movePlacement(working, made.chassisId, { kind: 'rack', rackId, positionU, face: 'front' }, { actor: me });
+    const deviceId = findDevice(working, made.chassisId);
+    working = setDeviceField(working, deviceId, 'role', role, { actor: me });
+    const ids: Record<string, string> = {};
+    for (const [label, connector, face] of ports) {
+      const before = working;
+      working = addSketchPort(working, made.chassisId, { label, connector, service: connector === 'rj45' ? 'ethernet' : 'power', face }, { actor: me });
+      ids[label] = newestNode(before, working, 'PhysicalPort');
+    }
+    return ids;
+  };
+  const ups = sketch('ups-01', 'ups', 1, [['1', 'c13', 'rear'], ['2', 'c13', 'rear'], ['3', 'c13', 'rear'], ['4', 'c13', 'rear'], ['IN', 'c14', 'rear']]);
+  const pdu = sketch('pdu-a', 'pdu', 4, [['IN', 'c14', 'rear'], ['1', 'c13', 'rear'], ['2', 'c13', 'rear'], ['3', 'c13', 'rear'], ['4', 'c13', 'rear'], ['5', 'c13', 'rear'], ['6', 'c13', 'rear']]);
+  const sw = sketch('core-sw1', 'switch', 9, [['1', 'rj45', 'front'], ['2', 'rj45', 'front'], ['3', 'rj45', 'front'], ['4', 'rj45', 'front'], ['PSU1', 'c14', 'rear'], ['PSU2', 'c14', 'rear']]);
+  const nvr = sketch('nvr-01', 'server', 8, [['eth0', 'rj45', 'front'], ['PSU', 'c14', 'rear']]);
+  void nvr;
+  const inlet = (host: string) => {
+    const chassis = firstRack(working, catalogue).chassis.find((c) => c.hostname === host)!;
+    return chassis.psuInlets[0]!.id;
+  };
+  const lead = (a: string, b: string) => {
+    working = connectPorts(working, a, b, {}, { actor: me });
+  };
+  lead(ups['1']!, pdu['IN']!);
+  lead(ups['2']!, inlet('nas-01'));
+  lead(pdu['3']!, sw['PSU1']!);
+  lead(pdu['4']!, inlet('fw-01'));
+  return working;
+}
+
+function findDevice(doc: Document, chassisId: string): string {
+  const e = doc.edges.find((x) => x.to === chassisId && x.id.startsWith('has-chassis:'));
+  if (!e) throw new Error(`no device holds ${chassisId}`);
+  return e.from;
 }

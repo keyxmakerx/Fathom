@@ -31,6 +31,13 @@ describe('queries over Inventory rows', () => {
     expect(filterRows(ROWS, schema, 'height<=24').rows.map((r) => r.key)).toEqual(['r2']);
   });
 
+  it('a custom date column compares as a date, and a blank date never matches', () => {
+    expect(filterRows(ROWS, schema, 'warranty_ends<2027-06-01').rows.map((r) => r.key)).toEqual(['r1']);
+    expect(filterRows(ROWS, schema, 'warranty_ends>2027-06-01').rows.map((r) => r.key)).toEqual([]);
+    expect(filterRows(ROWS, schema, 'warranty_ends>=2027-03-01').rows.map((r) => r.key)).toEqual(['r1']);
+    expect(filterRows(ROWS, schema, 'warranty_ends<next-year').parsed.errors).toHaveLength(1);
+  });
+
   it('tags are many values', () => {
     expect(filterRows(ROWS, schema, 'tags:lab').rows.map((r) => r.key)).toEqual(['r3']);
     expect(filterRows(ROWS, schema, 'tags:empty').rows.map((r) => r.key)).toEqual(['r2']);

@@ -299,6 +299,34 @@ async function runProof(browser, ctxA, seed) {
   await shot('r3-plan-reopened');
   check('R4. reopened, the building keeps its room and its picture', /IDF-2/.test(await floor.textContent()) && (await floor.locator('image.building-plan__picture').count()) === 1);
 
+  // ---- #378: door labels. Printed from the plan; scanning one opens the closet named as the room.
+  await planBox.getByTestId('building-plan-door-labels').click();
+  const preview = A.locator('.labels-preview');
+  await preview.waitFor({ timeout: 10000 });
+  const labelText = (await preview.locator('.labels-preview__pages').innerText()).replace(/\s+/g, ' ');
+  const doorLink = await preview.locator('svg.label__qr').first().getAttribute('data-link');
+  check('R5. Print door labels gives the room a label with its building, site and a scan code', (await preview.locator('svg.label__qr').count()) === 1 && /IDF-2/.test(labelText) && /Block A · Ground/.test(labelText) && /\/scan#[^/]+\/room:/.test(doorLink ?? ''), `${labelText} ${doorLink}`);
+  await shot('r4-door-labels');
+  await preview.getByRole('button', { name: 'Close' }).click();
+  // The label opened as a phone camera would open it: a fresh page load on its link, then sign-in.
+  await A.goto(doorLink, { waitUntil: 'domcontentloaded' });
+  const needsSignIn = await A.locator('#signin-address').waitFor({ timeout: 5000 }).then(() => true, () => false);
+  if (needsSignIn) {
+    await A.locator('#signin-address').fill(STEWARD_ADDRESS);
+    await A.locator('#signin-password').fill(STEWARD_PASSWORD);
+    await A.getByRole('button', { name: 'Sign in' }).click();
+  }
+  await A.locator('.inventory-place').first().waitFor({ timeout: 20000 });
+  const pathText = (await A.locator('.shell-bar').first().innerText()).replace(/\s+/g, ' ');
+  check('R6. scanning the door label opens the closet IDF-2 in Inventory', /IDF-2/.test(pathText), pathText);
+  await shot('r5-door-label-scanned');
+  // Back up to the building for the zoom checks that follow: the zoom pill is on the canvas.
+  await A.locator('.shell-bar__tab', { hasText: 'Canvas' }).click();
+  await A.getByTestId('shell-pill').waitFor({ timeout: 20000 });
+  await A.locator('.shell-pill__value').click();
+  await A.locator('.shell-pill__stop', { hasText: 'Building' }).click();
+  await map.waitFor({ timeout: 10000 });
+
   await map.locator('.places-map__crumb', { hasText: 'Northgate' }).click();
   await A.locator('[data-stop="site"]').waitFor({ timeout: 5000 });
   const siteText = (await map.innerText()).replace(/\s+/g, ' ');

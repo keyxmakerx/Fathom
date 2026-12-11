@@ -404,6 +404,27 @@ const TABLES: &[TableClaim] = &[
               state and the decision, none of which holds typed words.",
     },
     TableClaim {
+        name: "verify_counts",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "one run of Verify over a room, rack, store or site (migration 0082, ADR-0094): the \
+              optional note a person typed, one sealed blob. The plaintext columns are ids, the \
+              scope's node id, who started it, its state and decision and the times, none of \
+              which holds typed words.",
+    },
+    TableClaim {
+        name: "verify_scans",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "one thing read in a count (migration 0082): the text a camera or a person read off \
+              a label, one sealed blob. The plaintext columns are ids, who scanned, when, the \
+              bucket word and the matched node's id, none of which holds what was read.",
+    },
+    TableClaim {
         name: "org_content_keys",
         protection: Protection::KeyProtected {
             columns: &["wrapped_key"],
@@ -648,6 +669,20 @@ const TABLES: &[TableClaim] = &[
               treated as one always, so it is stored only as ciphertext; everything else on the \
               row -- who requested it, who seconded it, when it takes effect, which sealed \
               entry applied it -- is the audit trail of the change and is meant to be read.",
+    },
+    TableClaim {
+        name: "mail_outbox",
+        protection: Protection::KeyProtected {
+            columns: &["summary_ct", "body_ct"],
+            under: "a subkey of the site chain key (`fathom/mail/outbox/v1`), derived from the \
+                  chain master behind ADR-0043's provider interface and never in PostgreSQL. \
+                  The AAD names the row id and the part, so a summary does not open as a body.",
+        },
+        why: "ADR-0085 decision 7's outbox. The recipient's address and a few words of what the \
+              mail is are sealed in `summary_ct`; the whole message, which may hold a reset or \
+              invitation link, is sealed in `body_ct` and removed once the mail is sent or \
+              fails. In the clear: the kind (reset or invitation), the state, the tries, the \
+              times, and the mail server's own reply, which is what Steward › Mail shows.",
     },
     TableClaim {
         name: "operator_requests",

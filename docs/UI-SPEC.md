@@ -36,7 +36,7 @@ three live on the port. The retired client's six-tab strip does not come back.
 | **The bar** | One row, 44px, the 3px rule beneath, nothing else above the drawing: Fathom · Canvas · Inventory · the path (opens the tree) · the lens (five words, one lit) · search · who else is here · Undo · Redo · zoom · you. ADR-0060 decision 7 moves People and permissions and Site to the Home tabs; the menu keeps only personal things and sign out. **ADR-0091 (2026-11-12) settles what sits where:** the bar is identical on Canvas, Diagram, Inventory and Sheet and holds Undo and Redo; the lens sits in the tool row on every view; zoom is the bottom pill alone. |
 | **The drawing** | The whole width beneath the bar. ADR-0060 replaces the rail folded to a 28px strip of unlabelled marks with a labelled side panel. |
 | **The editor** | A surface that slides in on the right when something is selected and goes when you click away. The same component as the inventory page. |
-| **The quick card** | A click on a device, rack, shelf or cable also puts a small card beside it, joined by a dotted line: what it is, its name, its management address with Copy, its model, place and ports, and Details, which shows the editor even when it was folded. It follows the thing as the camera moves and goes on Esc, a click on empty canvas, a double-click or a drag. The card is the short answer (owner's note 2026-10-31; sign-off r66). **Since ADR-0091 a click gives one answer:** the card when the editor is folded, the editor alone when it is open; Details on the card opens the editor, which stays until folded. |
+| **The quick card** | A click on a device, rack, shelf or cable also puts a small card beside it, joined by a dotted line: what it is, its name, its management address with Copy, its model, place and ports, and Details, which shows the editor even when it was folded. It follows the thing as the camera moves and goes on Esc, a click on empty canvas, a double-click anywhere but on the card (there it selects a word to copy) or a drag. The card is the short answer (owner's note 2026-10-31; sign-off r66). **Since ADR-0091 a click gives one answer:** the card when the editor is folded, the editor alone when it is open; Details on the card opens the editor, which stays until folded. |
 | **Pop-overs** | One kind: a square hairline box of frosted glass on one soft shadow, fading and dropping into place (see Look), opened by a click, closed by clicking away or Esc, never more than one level. The tree, the account menu, the pickers, right-click on anything. ADR-0060 adds hover names on controls (this spec had hover show a label only after a pause). |
 
 A lens is both the cable-kind toggle and the port-colour control; the old masthead's separate toggles
@@ -210,7 +210,9 @@ Each tied to a real event. Nothing moves to look alive.
 7. A suggestion accepted goes from dashed to solid and pulses once; rejected, it fades out.
 8. The plug in a tracer preview slides into the far port, pulses once, settles.
 9. A surface slides in from the right and out again; the drawing beneath does not move.
-10. A box on a shelf opens at the faceplate stop by the same camera as everything else.
+10. A box on a shelf opens at the faceplate stop by the same camera as everything else. A press does
+    not take the camera there (sign-off r157): it selects the box and shows its card, as on a device
+    in a rack, and a double-click opens it.
 
 **Excluded on purpose:** particles flowing along links. If it moves, it must be true now.
 
@@ -234,7 +236,18 @@ Panels and buttons cast none, and the drawing stays flat (`--radius: 0`, `--shad
 
 Motion for controls is two more tokens beside Motion above: `--m-hover` (120 ms) for a change under
 the pointer and `--m-pop` (160 ms) for a pop-over fading and dropping 4px into place; side panels
-slide in by `--m-pane`. All are off when the computer asks for reduced motion.
+slide in by `--m-pane`. A dialog arrives as a pop-over does (sign-off r149): its sheet or card fades and
+drops the same 4px, and the wash behind it, or a whole page laid over the design, fades in. **A thing that closes leaves the way it came, in `--m-hover`** (sign-off r147):
+a menu, a right-click menu or the quick card is gone the instant it closes, and a still copy of it
+fades back (`shell/ghost.ts`; the copy cannot be pressed, read or found). Back opens the tool row for
+itself and the row closes up behind it, and the line under Home's tabs slides to the chosen tab as the
+bar's does. All are off when the computer asks for reduced motion.
+
+**Every control says what it is for** (sign-off r147). Resting the pointer on a control in the bar, the
+tool row, the zoom pill or the dock, or reaching it with Tab, shows a small card: its name, one plain
+sentence and its key. The sentences are kept together in `shell/hintWords.ts`, and a test holds each to
+one short sentence a person new to networks could follow. The card never takes a click and goes at the
+first press, key or scroll.
 
 **Colour is "look here".** The interface is black and white. Colour appears only where the eye should
 go, and subtly: a hairline ring around a button, a bordered wash with words, a notice in the top right
@@ -312,7 +325,8 @@ size cap.
 folders Home already has, with their permissions; a folder gains a kind and a hand-set role, a hub
 drawn with a double border. Rooms come from ADR-0051's room builder (plan image or PDF page, traced
 with snapping, suggested rooms accepted or rejected). Small sites fold behind their hub as a counted
-stack. No 2.5D view. A rack dragged by hand keeps its place.
+stack. No 2.5D view. A rack dragged by hand keeps its place; the Select tool picks a rack up, and with the
+Pan tool a drag that starts on a rack moves the view.
 
 **Built (2026-10-26).** Folders take a kind and role (`Kind and role` on a row); the zoom stops start
 Every site › Site › Building, each drawing the folders a person may read as boxes over the canvas, with
@@ -343,8 +357,8 @@ decision:* the colour picker on release defaults to the last colour used.
 All four are schema additions and do not exist until the schema says so.
 - **Undo never erases.** The trail is append-only and sealed, so an undo is a new change reversing the
   previous one, and both are recorded (*cabled at 14:02, uncabled at 14:03*). You undo your own
-  changes, never a colleague's; a colleague's change in between makes your undo a visible conflict,
-  never a silent overwrite. Who wins is parked with live editing.
+  changes, never a colleague's; your undo is refused, by name, only when it would take a colleague's
+  work with it or write over it (ADR-0053 §3), never a silent overwrite. Who wins is parked with live editing.
 - **A comment on any change,** written by the person, sealed into the same entry. Optional; who and when
   are always there.
 - **A maintenance record:** what was planned, its window, the devices, the changes it covered, and an

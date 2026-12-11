@@ -92,6 +92,7 @@ use crate::authority::Capability;
 use crate::cable_views;
 use crate::chain;
 use crate::corrections;
+use crate::counts;
 use crate::crypto;
 use crate::crypto::hex;
 use crate::crypto::unhex;
@@ -222,6 +223,7 @@ pub fn router(state: DesignApiState) -> Router {
             "/organisations/{organisation}/grants/{grant}/second",
             get(second_view_any_scope_handler).post(second_grant_any_scope_handler),
         )
+        .route("/organisations/{organisation}/mail", get(mail_page_handler))
         .route(
             "/organisations/{organisation}/invitations",
             get(list_invitations_handler).post(issue_invitation_handler),
@@ -342,6 +344,34 @@ pub fn router(state: DesignApiState) -> Router {
         .route(
             "/organisations/{organisation}/designs/{design}/corrections/{correction}/reopen",
             post(reopen_correction_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts",
+            get(list_counts_handler).post(start_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}",
+            get(get_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}/scans",
+            post(add_scan_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}/finish",
+            post(finish_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}/accept",
+            post(accept_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/counts/{count}/dismiss",
+            post(dismiss_count_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/verified",
+            get(last_verified_handler),
         )
         .route(
             "/organisations/{organisation}/designs/{design}/files",
@@ -786,6 +816,21 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
             } else {
                 format!("that correction was already {state}\n")
             },
+        )
+            .into_response(),
+        DesignError::InvalidCount(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::CountTextRefused(why) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, format!("{why}\n")).into_response()
+        }
+        DesignError::CountCap(why) => {
+            (StatusCode::TOO_MANY_REQUESTS, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchCount => (StatusCode::NOT_FOUND, "no such count\n").into_response(),
+        DesignError::CountConflict { state, version } => (
+            StatusCode::CONFLICT,
+            format!("that count is {state} (at version {version}); reload and try again\n"),
         )
             .into_response(),
         DesignError::NoSuchFile => (StatusCode::NOT_FOUND, "no such file\n").into_response(),
@@ -2074,7 +2119,8 @@ async fn revoke_share_handler(
 // caller's authority checked before any row is read.
 
 /// `POST /organisations/{organisation}/invitations`: body `LP(display_name) ‖
-/// LP(contact_email or "") ‖ LP(capability) ‖ LP(scope_id or "")`. There is no
+/// LP(contact_email or "") ‖ LP(capability) ‖ LP(scope_id or "")`, and an optional
+/// `LP("mail")` to mail the link to the contact email too (answered as `mail`). There is no
 /// account field. Answers the link once, with the sign-in name to hand over beside
 /// it.
 async fn issue_invitation_handler(
@@ -2083,7 +2129,7 @@ async fn issue_invitation_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let tenant = parse_organisation(&organisation)?;
-    let request = invitations::parse_issue_body(&signed.body)?;
+    let (request, mail) = invitations::parse_issue_body_with_mail(&signed.body)?;
 
     let mut client = state
         .sessions
@@ -2112,6 +2158,11 @@ async fn issue_invitation_handler(
         &state.invitation_limits,
     )
     .await?;
+    let mailed = if mail {
+        invitations::mail_link(&tx, &state.ring, &tenant.to_string(), &request, &issued).await?
+    } else {
+        invitations::Mailed::No
+    };
     tx.commit().await.map_err(SessionError::Db)?;
 
     let mut map = BTreeMap::new();
@@ -2123,10 +2174,98 @@ async fn issue_invitation_handler(
         Json::Str(format!("/invite#{}", issued.token)),
     );
     map.insert("token".to_string(), Json::Str(issued.token));
+    map.insert("mail".to_string(), Json::Str(mailed.as_str().to_string()));
     map.insert(
         "expires_at_unix".to_string(),
         Json::Int(issued.expires_at_unix),
     );
+    Ok(json_response(Json::Obj(map)))
+}
+
+/// `GET /organisations/{organisation}/mail`: the Steward's Mail page (ADR-0085 decision 7's
+/// Admin › Mail, for one organisation). **Requires `steward` at the organisation's root.**
+///
+/// Answers whether mail can go out (`set_up`, `links`, `from_address`, `problem`) and the
+/// newest 100 mails of this organisation: what, to whom, sent, waiting or failed, with the mail
+/// server's own reply. Never a body, and never the mail settings' password or user.
+async fn mail_page_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let tenant = parse_organisation(&organisation)?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let tx = client.transaction().await.map_err(SessionError::Db)?;
+    let (session, tx) = signed.verify_and_commit(&state, tx).await?;
+    let ctx = sessions::open_tenant_context(&tx, tenant, &session).await?;
+    let tenant_key = crate::keys::tenant_key(&tx, &state.ring, &ctx)
+        .await
+        .map_err(SessionError::Keys)?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    grants::authorise_account(&tx, &auth, None, Capability::Steward)
+        .await
+        .map_err(SessionError::Authority)?;
+    let rows = crate::mail::outbox::list_for_organisation(
+        &tx,
+        &state.ring,
+        &ctx.tenant().to_string(),
+        100,
+    )
+    .await
+    .map_err(|_| SessionError::Corrupt("mail outbox"))?;
+    tx.commit().await.map_err(SessionError::Db)?;
+
+    let status = match crate::mail::installed() {
+        Some(m) => m.status().await,
+        None => crate::mail::Status {
+            links: false,
+            from_address: None,
+            problem: Some(
+                "This server's mail is not set up. An operator sets it in the console.".to_string(),
+            ),
+        },
+    };
+    let opt_int = |v: Option<i64>| v.map(Json::Int).unwrap_or(Json::Null);
+    let opt_str = |v: Option<String>| v.map(Json::Str).unwrap_or(Json::Null);
+    let mail = rows
+        .into_iter()
+        .map(|r| {
+            let mut m = BTreeMap::new();
+            m.insert("id".to_string(), Json::Str(r.id));
+            m.insert("kind".to_string(), Json::Str(r.kind.as_str().to_string()));
+            m.insert("state".to_string(), Json::Str(r.state.to_string()));
+            m.insert("to".to_string(), Json::Str(r.to));
+            m.insert("what".to_string(), Json::Str(r.what));
+            m.insert("attempts".to_string(), Json::Int(r.attempts as i64));
+            m.insert("created_at_unix".to_string(), Json::Int(r.created_at_unix));
+            m.insert(
+                "next_attempt_at_unix".to_string(),
+                opt_int(r.next_attempt_at_unix),
+            );
+            m.insert("finished_at_unix".to_string(), opt_int(r.finished_at_unix));
+            m.insert("last_reply".to_string(), opt_str(r.last_reply));
+            Json::Obj(m)
+        })
+        .collect();
+    let mut map = BTreeMap::new();
+    map.insert(
+        "set_up".to_string(),
+        Json::Bool(status.problem.is_none() && status.links),
+    );
+    map.insert("links".to_string(), Json::Bool(status.links));
+    map.insert("from_address".to_string(), opt_str(status.from_address));
+    map.insert("problem".to_string(), opt_str(status.problem));
+    map.insert("mail".to_string(), Json::Arr(mail));
     Ok(json_response(Json::Obj(map)))
 }
 
@@ -4827,6 +4966,238 @@ async fn reopen_correction_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     decide_correction(state, path, signed, corrections::Verb::Reopen).await
+}
+
+// ---- Verify: counts ----
+
+fn parse_count_id(text: &str) -> Result<String, SessionError> {
+    fathom_id::Ulid::decode(text)
+        .map(|u| u.to_string())
+        .map_err(|_| SessionError::Malformed("count id"))
+}
+
+/// `GET /organisations/{o}/designs/{d}/counts`: a `draw` caller sees every open and finished count
+/// and the newest decided ones, a `read` caller only the counts they started. See [`counts::list`].
+async fn list_counts_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let found = counts::list(&tx, &auth, design_id).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(Json::Arr(
+        found.iter().map(counts::Count::to_json).collect(),
+    )))
+}
+
+/// `POST /organisations/{o}/designs/{d}/counts`: body `{scopeKind, scope, note?}`. Needs `read` on
+/// the design's place; see [`counts::start`].
+async fn start_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let mut m = object_body(&signed.body, &["scopeKind", "scope", "note"])?;
+    let scope_kind =
+        str_field(&mut m, "scopeKind")?.ok_or(SessionError::Malformed("request body"))?;
+    let scope = str_field(&mut m, "scope")?.ok_or(SessionError::Malformed("request body"))?;
+    let note = str_field(&mut m, "note")?.unwrap_or_default();
+
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let made = counts::start(&tx, &auth, design_id, &scope_kind, &scope, &note).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(made.to_json()))
+}
+
+/// `GET .../counts/{id}`: one count with its scans, visible as in [`counts::list`].
+async fn get_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design, count)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let id = parse_count_id(&count)?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let found = counts::get(&tx, &auth, design_id, &id).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(found.to_json()))
+}
+
+/// `POST .../counts/{id}/scans`: body `{read, bucket, node?}`. Needs `read`; the count must be
+/// open. See [`counts::add_scan`].
+async fn add_scan_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design, count)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let id = parse_count_id(&count)?;
+    let mut m = object_body(&signed.body, &["read", "bucket", "node"])?;
+    let read = str_field(&mut m, "read")?.ok_or(SessionError::Malformed("request body"))?;
+    let bucket = str_field(&mut m, "bucket")?.ok_or(SessionError::Malformed("request body"))?;
+    let node = str_field(&mut m, "node")?;
+
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let made =
+        counts::add_scan(&tx, &auth, design_id, &id, &read, &bucket, node.as_deref()).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(made.to_json()))
+}
+
+/// What a count's `finish`, `accept` and `dismiss` have in common: the path, `{ifVersion}`, and
+/// the answer, the count as it now stands.
+#[derive(Clone, Copy)]
+enum CountCall {
+    Finish,
+    Decide(counts::Verb),
+}
+
+async fn call_count(
+    state: DesignApiState,
+    path: (String, String, String),
+    signed: Signed,
+    call: CountCall,
+) -> Result<Response, RouteError> {
+    let (organisation, design, count) = path;
+    let design_id = parse_design(&design)?;
+    let id = parse_count_id(&count)?;
+    let mut m = object_body(&signed.body, &["ifVersion"])?;
+    let if_version = if_version_field(&mut m)?;
+
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let done = match call {
+        CountCall::Finish => counts::finish(&tx, &auth, design_id, &id, if_version).await?,
+        CountCall::Decide(verb) => {
+            counts::decide(&tx, &auth, design_id, &id, if_version, verb).await?
+        }
+    };
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(done.to_json()))
+}
+
+/// `POST .../counts/{id}/finish`: body `{ifVersion}`. The starter, or anyone with `draw`.
+async fn finish_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(path): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    call_count(state, path, signed, CountCall::Finish).await
+}
+
+/// `POST .../counts/{id}/accept`: body `{ifVersion}`. Needs `draw`; the count must be finished.
+async fn accept_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(path): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    call_count(state, path, signed, CountCall::Decide(counts::Verb::Accept)).await
+}
+
+/// `POST .../counts/{id}/dismiss`: body `{ifVersion}`. Needs `draw`; the count must be finished.
+/// The note and every scan's text are scrubbed.
+async fn dismiss_count_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(path): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    call_count(
+        state,
+        path,
+        signed,
+        CountCall::Decide(counts::Verb::Dismiss),
+    )
+    .await
+}
+
+/// `GET /organisations/{o}/designs/{d}/verified`: for each node, when and by whom an accepted count
+/// last found it. `read` or `draw`. See [`counts::last_verified`].
+async fn last_verified_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let found = counts::last_verified(&tx, &auth, design_id).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(Json::Arr(
+        found.iter().map(counts::Verified::to_json).collect(),
+    )))
 }
 
 // ---- Response framing ----

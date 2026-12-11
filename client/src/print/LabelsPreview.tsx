@@ -217,7 +217,7 @@ function Face({ item, heightMm, titleMaxMm = 6 }: { item: LabelItem; heightMm: n
   const qr = heightMm - PAD_MM * 2;
   return (
     <>
-      <svg className="label__qr" viewBox={`0 0 ${drawn.side} ${drawn.side}`} shapeRendering="crispEdges" style={{ width: `${qr}mm`, height: `${qr}mm` }} role="img" aria-label={`Code for ${item.title}`}>
+      <svg className="label__qr" data-link={item.link} viewBox={`0 0 ${drawn.side} ${drawn.side}`} shapeRendering="crispEdges" style={{ width: `${qr}mm`, height: `${qr}mm` }} role="img" aria-label={`Code for ${item.title}`}>
         <rect x="0" y="0" width={drawn.side} height={drawn.side} fill="#FFFFFF" />
         <path d={drawn.path} fill="#000000" />
       </svg>

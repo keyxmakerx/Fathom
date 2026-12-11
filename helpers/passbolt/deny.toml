@@ -21,6 +21,7 @@ unmaintained = "workspace"
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa 0.9.10, Marvin: private-key timing. Fathom does no RSA private-key step (r34-passbolt v2 B)." },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5: reached only through the NIST curves and cx448, which the Curve25519-only rule never uses with a private key (r34-passbolt v2 B)." },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3: wrong results only from the AVX-512 backend. Fathom builds on stable Rust 1.94.1 with no RUSTFLAGS, so that backend is never compiled (4.1.x compiles it only under cfg(nightly), set by build.rs on a nightly rustc). Accepted 2026-11-30 on sign-off rustsec-2026-0620-curve25519 (A); goes when rpgp accepts curve25519-dalek >=5.1.0. #384." },
 ]
 
 [licenses]

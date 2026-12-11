@@ -8,6 +8,8 @@ import { anchorName, clampOffset, findingKey, panelNotes, SEVERITY, sourceView, 
 import type { ChecksController } from './useChecksController';
 import { RefusalCard } from './RefusalCard';
 import { Glossed } from '../learn/Glossed';
+import { hint } from '../shell/hints';
+import { DOCK_HINT } from '../shell/hintWords';
 import { PanelHead } from '../shell/PanelHead';
 import { InSideSlot, InSlot } from '../shell/sideSlot';
 import { ThingName } from '../shell/ThingName';
@@ -22,6 +24,7 @@ export function ChecksBarChip({ controller }: { controller: ChecksController }) 
       className="shell-chip shell-chip--ink checks-chip"
       aria-pressed={controller.open}
       aria-label={n > 0 ? `Checks, ${n}` : 'Checks'}
+      {...hint('Checks', n > 0 ? `${n} ${n === 1 ? 'thing' : 'things'} to look at. ${DOCK_HINT.Checks}` : DOCK_HINT.Checks)}
       title={controller.open ? 'Fold the Checks panel' : 'Open the Checks panel'}
       onClick={() => controller.setOpen(!controller.open)}
       data-testid="checks-chip"
@@ -41,8 +44,19 @@ export function WhyCard({ finding, onClose }: { finding: CheckFinding; onClose: 
   useEffect(() => {
     const el = ref.current;
     if (el == null) return;
-    el.focus({ preventScroll: true });
-    el.scrollIntoView?.({ block: 'nearest' });
+    // From the refusal card the Checks tab is shown a render after this card mounts, and a card in a hidden tab
+    // cannot take focus: try again each frame until it is shown (a few frames at most).
+    let frames = 0;
+    let raf = 0;
+    const take = () => {
+      el.focus({ preventScroll: true });
+      if (document.activeElement !== el && frames++ < 10 && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(take);
+      else el.scrollIntoView?.({ block: 'nearest' });
+    };
+    take();
+    return () => {
+      if (raf !== 0) cancelAnimationFrame(raf);
+    };
   }, []);
   return (
     <section ref={ref} tabIndex={-1} className="checks-why" aria-label="Why" data-testid="checks-why">
@@ -81,6 +95,8 @@ function Row({ finding, controller, canShow }: { finding: CheckFinding; controll
   const name = anchorName(finding);
   const key = findingKey(finding);
   const shown = controller.showKey === key;
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
   return (
     <li className={`checks-row checks-row--${finding.severity}`} data-testid="checks-row" data-rule={finding.rule}>
       <div className="checks-row__head">
@@ -106,7 +122,39 @@ function Row({ finding, controller, canShow }: { finding: CheckFinding; controll
             </button>
           </>
         )}
+        {(finding.actions ?? []).map((a) => (
+          <span key={a.label}>
+            {' · '}
+            <button
+              type="button"
+              className="checks-link"
+              disabled={busy}
+              data-testid="checks-action"
+              onClick={() => {
+                setBusy(true);
+                setSaid(null);
+                a.run().then(
+                  (sentence) => {
+                    setBusy(false);
+                    if (typeof sentence === 'string') setSaid(sentence);
+                  },
+                  (e: unknown) => {
+                    setBusy(false);
+                    setSaid(e instanceof Error && e.message !== '' ? e.message : 'That did not work. Try again.');
+                  },
+                );
+              }}
+            >
+              {a.label}
+            </button>
+          </span>
+        ))}
       </p>
+      {said != null && (
+        <p className="checks-row__said" role="status" data-testid="checks-action-said">
+          {said}
+        </p>
+      )}
     </li>
   );
 }
@@ -215,6 +263,14 @@ export function ChecksPanel({ controller, canShow = true }: { controller: Checks
             {n}
           </p>
         ))}
+        {controller.aside != null && (
+          <p className="checks-panel__note checks-panel__ignored" data-testid="checks-aside">
+            {controller.aside.text}{' · '}
+            <button type="button" className="checks-link" onClick={() => void controller.aside?.action.run()}>
+              {controller.aside.action.label}
+            </button>
+          </p>
+        )}
         {controller.why != null && <WhyCard key={controller.whyToken} finding={controller.why} onClose={controller.closeWhy} />}
         {result != null && result.findings.length > 0 && (
           <ul className="checks-list">

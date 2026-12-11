@@ -6,11 +6,13 @@ import { createRoot } from 'react-dom/client';
 
 import './index.css';
 import App from './App';
+import { Hints } from './components/shell/Hints';
 import { concatBytes, lp, u64LE } from './crypto/bytes';
 import { generateKeyPair } from './crypto/keys';
 import { readPlain, SCHEMA_VERSION, writePlain } from './document/plain';
 import { viewOf } from './document/view';
 import { newUlid } from './document/ulid';
+import { notesOf } from './document/notes';
 import { Engine } from './engine/engine';
 import { Mirror } from './engine/mirror';
 import { setSession } from './state/sessionState';
@@ -25,10 +27,15 @@ import {
   seedCableGroupsSpeedScene,
   seedShowScene,
   seedRoutingScene,
+  seedPowerScene,
   seedLinksScene,
+  seedStripScene,
   seedRoutingVrfScene,
   seedRoutingNatScene,
+  seedBesideChange,
   seedConflictingChange,
+  seedLongHistory,
+  seedUnnamedDevices,
   seedConnectedDevices,
   seedDockerScene,
   seedEmptyDesign,
@@ -45,12 +52,14 @@ import {
   seedPrintScene,
   seedShelfScene,
   seedShelfRoomScene,
+  seedShelfCableScene,
   seedSweetchScene,
   seedSweetchCrossScene,
   seedBulkEstate,
   seedSingleDevice,
   seedTagsScene,
   seedUnplacedDevice,
+  seedVerifyScene,
 } from './drive-seed';
 
 const ORG_ID = 'org-drive';
@@ -141,6 +150,14 @@ declare global {
     __savedPositionU__: (hostname: string) => number | null;
     /** The cable ids of the scene, when it was opened with corrections=1. */
     __cableIds__: string[];
+    /** The Verify scene's node ids, by name (r1, r2, a, b, c, shelf, store, optic), and the counts this mocked backend holds. */
+    __verifyIds__?: Record<string, string>;
+    __counts__?: Array<Record<string, unknown>>;
+    /** The note texts on a device, rack or stock item as the last save holds them, and how many undo steps that save holds. */
+    __savedNotes__?: (name: string) => string[];
+    __savedBatches__?: () => number;
+    /** A drive sets this to make every count request fail the way a phone with no signal does. */
+    __noSignal__?: boolean;
     /** A drive sets this to make every save answer 503, to prove what the client does then. */
     __failSaves__?: boolean;
     /** The design's AI ideas, as the server lists them (ADR-0072); none unless a script sets some. */
@@ -190,10 +207,15 @@ async function main() {
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
+  else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
   else if (scene === 'links') doc = seedLinksScene(catalogue, ME);
+  else if (scene === 'strip') doc = seedStripScene(catalogue, ME);
   else if (scene === 'routing-vrf') doc = seedRoutingVrfScene(catalogue, ME);
   else if (scene === 'routing-nat') doc = seedRoutingNatScene(catalogue, ME);
   else if (scene === 'conflict') doc = seedConflictingChange(catalogue, ME, COLLEAGUE);
+  else if (scene === 'unnamed') doc = seedUnnamedDevices(catalogue, ME);
+  else if (scene === 'long') doc = seedLongHistory(catalogue, ME);
+  else if (scene === 'beside') doc = seedBesideChange(catalogue, ME, COLLEAGUE);
   else if (scene === 'note' || scene === 'typed') doc = seedSingleDevice(catalogue, ME);
   else if (scene === 'freestanding') doc = seedFreestanding(catalogue, ME);
   else if (scene === 'firmware') doc = seedFirmwareScene(catalogue, ME);
@@ -209,15 +231,18 @@ async function main() {
   else if (scene === 'node-identity') doc = seedManyDevicesScene(catalogue, ME);
   else if (scene === 'shelf') doc = seedShelfScene(catalogue, ME);
   else if (scene === 'shelf-room') doc = seedShelfRoomScene(catalogue, ME);
+  else if (scene === 'shelf-cable') doc = seedShelfCableScene(catalogue, ME);
   else if (scene === 'sweetch') doc = seedSweetchScene(catalogue, ME);
   else if (scene === 'sweetch-cross') doc = seedSweetchCrossScene(catalogue, ME);
   else if (scene === 'trace') doc = await seedTraceScene(catalogue);
+  else if (scene === 'verify') doc = seedVerifyScene(ME);
   else if (scene === 'estate') doc = seedBulkEstate(ME, 0.15);
   else if (scene === 'scale') doc = seedBulkEstate(ME, Number(params.get('scale') ?? '1'));
   else if (scene === 'cable-groups') doc = seedCableGroupsScene(catalogue, ME);
   else if (scene === 'cable-groups-speed') doc = seedCableGroupsSpeedScene(catalogue, ME, Number(params.get('count') ?? '2100'));
   else doc = seedEmptyDesign();
 
+  const faceplateTemplates: Array<{ id: string; name: string; role: string | null; ports: unknown[]; createdBy: string }> = [];
   // Every saved version of DESIGN_ID, for the History panel: `log[v - 1]`.
   const nowUnix = Math.floor(Date.now() / 1000);
   const log: { bytes: Uint8Array; atUnix: number; actor: string }[] = [];
@@ -276,6 +301,17 @@ async function main() {
     return saved.racks.flatMap((r) => r.chassis).find((c) => c.hostname === hostname)?.positionU ?? null;
   };
 
+  // The notes on a device (by hostname), a rack (by label) or a stock item (by name), as the last save holds them.
+  window.__savedNotes__ = (name) => {
+    const saved = readPlain(designs.get(DESIGN_ID)!.bytes);
+    const v = viewOf(saved, catalogue);
+    const deviceId = saved.nodes.find((n) => n.id.startsWith('device:') && n.fields['Device.hostname']?.value === name)?.id;
+    const rackId = v.racks.find((r) => r.label === name)?.id;
+    const owner = deviceId ?? rackId;
+    return owner ? notesOf(saved, owner).map((n) => n.text) : [];
+  };
+  window.__savedBatches__ = () => readPlain(designs.get(DESIGN_ID)!.bytes).batches.length;
+
   const fieldDefs: Array<Record<string, unknown> & { id: string; version: number; archived: boolean }> =
     scene === 'inventory' ? [{ id: COST_CENTRE.id, kind: 'device', name: 'Cost centre', type: 'text', choices: [], version: 1, createdBy: ME, archived: false }] : [];
   // Cable corrections from the floor (the server's `corrections.rs`, in miniature): a Draw reader
@@ -299,6 +335,27 @@ async function main() {
     );
     window.__cableIds__ = cableIds;
   }
+  // Verify counts (the server's `counts.rs`, in miniature): a Draw reader lists every open and finished count, a Read
+  // reader only their own; Read may start, scan and finish their own; only Draw decides; a stale version is a 409.
+  type MockScan = { id: string; countId: string; bucket: string; node: string | null; read: string; scannedBy: string; scannedByName: string; createdAt: number };
+  type MockCount = Record<string, unknown> & { id: string; startedBy: string; state: string; version: number; scans: MockScan[] };
+  const counts: MockCount[] = [];
+  window.__counts__ = counts;
+  if (scene === 'verify') {
+    const v = viewOf(doc, catalogue);
+    const ids: Record<string, string> = {};
+    for (const r of v.racks) ids[r.label.toLowerCase()] = r.id;
+    for (const r of v.racks) for (const c of r.chassis) ids[c.hostname.replace('sw-', '').replace('fw-', '')] = c.id;
+    ids.shelf = doc.nodes.find((n) => n.id.startsWith('passive-node:'))!.id;
+    ids.store = doc.nodes.find((n) => n.id.startsWith('store:'))!.id;
+    ids.optic = doc.nodes.find((n) => n.id.startsWith('stock-item:'))!.id;
+    ids.premises = v.premisesId;
+    window.__verifyIds__ = ids;
+  }
+  const countJson = (c: MockCount, withScans: boolean) => {
+    const { scans, ...rest } = c;
+    return { ...rest, startedByName: c.startedBy === ME ? 'Drive User' : 'Ann Floor', scanCount: scans.length, ...(withScans ? { scans } : {}) };
+  };
   window.__requests__ = [];
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -326,6 +383,20 @@ async function main() {
     // "Could not get ..." alerts off the page, so a drive that counts alerts counts only its own.
     if (method === 'POST' && p.startsWith(`${org}/designs/`) && p.endsWith('/work')) {
       return json({ numbers: {}, people: {} });
+    }
+    // Faceplate templates ("Your models") live on the server, one list for the organisation (migration 0076).
+    if (p === `${org}/faceplate-templates` && method === 'GET') return json(faceplateTemplates);
+    if (p === `${org}/faceplate-templates` && method === 'POST') {
+      const sent = JSON.parse(new TextDecoder().decode(requestBody)) as { name: string; role?: string; ports: unknown[]; replaces?: string };
+      for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === sent.replaces) faceplateTemplates.splice(i, 1);
+      const made = { id: `01JTEMPLATE${String(faceplateTemplates.length + 1).padStart(15, '0')}`, name: sent.name, role: sent.role ?? null, ports: sent.ports, createdBy: ME };
+      faceplateTemplates.push(made);
+      return json(made);
+    }
+    if (p.startsWith(`${org}/faceplate-templates/`) && method === 'DELETE') {
+      const id = decodeURIComponent(p.slice(`${org}/faceplate-templates/`.length));
+      for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === id) faceplateTemplates.splice(i, 1);
+      return new Response(null, { status: 204 });
     }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });
@@ -494,6 +565,48 @@ async function main() {
         return json(hit);
       }
     }
+    if (p === `${org}/designs/${DESIGN_ID}/counts` || p.startsWith(`${org}/designs/${DESIGN_ID}/counts/`) || p === `${org}/designs/${DESIGN_ID}/verified`) {
+      if (window.__noSignal__) throw new TypeError('Failed to fetch');
+      const drawer = capability !== 'read';
+      const rest = p.slice(`${org}/designs/${DESIGN_ID}/counts`.length).split('/').filter(Boolean);
+      if (p.endsWith('/verified')) return json([]);
+      const sent = requestBody.length > 0 ? JSON.parse(new TextDecoder().decode(requestBody)) : {};
+      if (method === 'GET' && rest.length === 0) return json((drawer ? counts : counts.filter((c) => c.startedBy === ME)).map((c) => countJson(c, false)));
+      if (method === 'POST' && rest.length === 0) {
+        const made: MockCount = {
+          id: `01JCOUNT00000000000000000${counts.length + 1}`, scope: sent.scope, scopeKind: sent.scopeKind, note: String(sent.note ?? ''),
+          startedBy: ME, createdAt: Date.now(), state: 'open', finishedAt: null, decidedBy: null, decidedAt: null, version: 1, scans: [],
+        };
+        counts.unshift(made);
+        return json(countJson(made, false));
+      }
+      const hit = counts.find((c) => c.id === rest[0]);
+      if (!hit || (!drawer && hit.startedBy !== ME)) return new Response('no such count\n', { status: 404 });
+      if (method === 'GET' && rest.length === 1) return json(countJson(hit, true));
+      if (method === 'POST' && rest[1] === 'scans') {
+        if (hit.state !== 'open') return new Response('that count is not open\n', { status: 409 });
+        const scan: MockScan = { id: `01JSCAN0000000000000000${String(hit.scans.length + 10)}`, countId: hit.id, bucket: sent.bucket, node: sent.node ?? null, read: sent.read, scannedBy: ME, scannedByName: 'Drive User', createdAt: Date.now() };
+        hit.scans.push(scan);
+        return json(scan);
+      }
+      if (method === 'POST' && (rest[1] === 'finish' || rest[1] === 'accept' || rest[1] === 'dismiss')) {
+        if (rest[1] !== 'finish' && !drawer) return new Response('not authorised\n', { status: 403 });
+        const want = rest[1] === 'finish' ? 'open' : 'finished';
+        if (hit.state !== want || hit.version !== sent.ifVersion) return new Response(`that count is ${hit.state}\n`, { status: 409 });
+        hit.state = rest[1] === 'finish' ? 'finished' : rest[1] === 'accept' ? 'accepted' : 'dismissed';
+        if (rest[1] === 'finish') hit.finishedAt = Date.now();
+        else {
+          hit.decidedBy = ME;
+          hit.decidedAt = Date.now();
+        }
+        if (hit.state === 'dismissed') {
+          hit.note = '';
+          hit.scans = hit.scans.map((x) => ({ ...x, read: '' }));
+        }
+        hit.version += 1;
+        return json(countJson(hit, false));
+      }
+    }
     if (method === 'GET' && p === '/catalogue/models') {
       return json(cat.list);
     }
@@ -521,9 +634,11 @@ async function main() {
   // `StrictMode` in dev a count is up to twice a production one.
   (window as unknown as { __cn: number }).__cn = 0;
 
+  // The same two the client's own entry draws (`main.tsx`): the app, and the one hint card for the page.
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <App />
+      <Hints />
     </StrictMode>,
   );
 }

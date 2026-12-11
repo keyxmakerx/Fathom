@@ -26,12 +26,20 @@ import { RACK_NODE_WIDTH, rackNodeHeight, type RackNodeData } from './RackNode';
 import { ROW_LABEL_WIDTH, type RowLabelNodeData } from './RowLabelNode';
 import { type ShelfPlateNodeData } from './ShelfPlate';
 import { type SurfaceNodeData } from './SurfaceNode';
+import { SAID_AS, deviceSays, rackSays, rowSays, shelfSays, surfaceSays, wayOutSays } from './thingSays';
 import { RACK_GAP_PX, ROW_GAP_PX, rowBandY, rowKey, type RowLayout, type SurfacesLayout } from './rows';
 import type { RowView } from './contract';
 import type { ShelfView } from '../../document/view';
 
 /** Gap between one rack's portal tray(s) and the next, on the same side. */
 const TRAY_GAP_PX = 12;
+/** Where a wall, desk, ceiling or floor stands in the stack: under every rack (0), and so under what a rack holds. */
+const SURFACE_Z = -1;
+
+/** Whether a row's label is drawn at the closet stop: when the row has a name, or there are rows to tell apart. */
+export function rowLabelShown(label: string | null, rowCount: number): boolean {
+  return label != null || rowCount > 1;
+}
 
 export interface DrawingNodeCaches {
   nodeCache: IdCache<Node>;
@@ -69,6 +77,9 @@ export interface BuildDrawingNodesInput {
   cameraStop: CameraStop;
   elevationFor: (rackId: string) => Facing;
   canDraw: boolean;
+  /** The Pan tool is on: a drag that starts on a rack moves the view, so the rack is not one to pick up
+   * (sign-off r167). Its devices still are. */
+  racksStay?: boolean;
   portSheath: ReadonlyMap<string, Sheath>;
   dragOverride: { id: string; position: { x: number; y: number } } | null;
   selectedChassisId: string | null;
@@ -82,7 +93,7 @@ export interface BuildDrawingNodesInput {
   onOpenShelf?: (shelfId: string) => void;
   /** A writer's shelf grips; absent for a reader. */
   onResizeShelf?: (shelfId: string, change: { heightU?: number; slots?: number }, preview: boolean) => { refused: string } | void;
-  onOpenShelfOccupant: (occupantId: string, centreX: number, centreY: number) => void;
+  onSelectOccupant: (occupantId: string) => void;
   onHoverInlet: (cableId: string | null) => void;
   surfacesLayout: SurfacesLayout;
   portalGroups: readonly PortalGroup[];
@@ -123,6 +134,7 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
     cameraStop,
     elevationFor,
     canDraw,
+    racksStay = false,
     portSheath,
     dragOverride,
     selectedChassisId,
@@ -134,7 +146,7 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
     onSelectShelf,
     onOpenShelf,
     onResizeShelf,
-    onOpenShelfOccupant,
+    onSelectOccupant,
     onHoverInlet,
     surfacesLayout,
     portalGroups,
@@ -145,7 +157,8 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
 
   rowLayouts.forEach((layout, rowIndex) => {
     const y = rowBandY(rowLayouts, rowIndex, rackNodeHeight, ROW_GAP_PX);
-    if (cameraStop === 'closet' && layout.racks.length > 0) {
+    // A lone row with no name would only say "row" (its flip is hidden outside the rack stop), so it gets no label.
+    if (cameraStop === 'closet' && layout.racks.length > 0 && rowLabelShown(layout.label, rowLayouts.length)) {
       const key = rowKey(rowViews[rowIndex]!, rowIndex);
       const bandHeight = Math.max(0, ...layout.racks.map((r) => rackNodeHeight(r)));
       nodes.push(
@@ -155,6 +168,10 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
           position: { x: -(ROW_LABEL_WIDTH + RACK_GAP_PX / 2), y },
           draggable: false,
           selectable: false,
+          // r159: Enter does nothing on the row label, so it takes no Tab stop. Its Flip buttons keep theirs.
+          focusable: false,
+          ariaLabel: rowSays(layout.label, layout.elevation),
+          domAttributes: SAID_AS.row,
           width: ROW_LABEL_WIDTH,
           height: bandHeight,
           style: { width: ROW_LABEL_WIDTH, height: bandHeight },
@@ -179,12 +196,14 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
         rackSnapshotEqual,
       );
       nodes.push(
-        caches.nodeCache.get(rackNodeId(rack.id), [rackSnapshot, items, elevation, pos.x, pos.y, canDraw], () => ({
+        caches.nodeCache.get(rackNodeId(rack.id), [rackSnapshot, items, elevation, pos.x, pos.y, canDraw, racksStay], () => ({
           id: rackNodeId(rack.id),
           type: 'rack',
           position: pos,
-          draggable: canDraw,
+          draggable: canDraw && !racksStay,
           selectable: true,
+          ariaLabel: rackSays(rack),
+          domAttributes: SAID_AS.rack,
           width: RACK_NODE_WIDTH,
           height: rackNodeHeight(rack),
           style: { width: RACK_NODE_WIDTH, height: rackNodeHeight(rack) },
@@ -219,6 +238,7 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
             RACK_INNER_PX,
             chassis.heightU * U_PX,
             caches.chassisNodeCaches,
+            deviceSays(chassis, rack.label),
           ),
         );
         if (chassis.id === selectedChassisId) {
@@ -238,13 +258,15 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
         nodes.push(
           caches.nodeCache.get(
             shelfNodeId(shelf.id),
-            [shelfSnapshot, elevation, portSheath, shelfPosition.x, shelfPosition.y, handleSelectPort, canDraw, onResizeShelf, onOpenShelf],
+            [shelfSnapshot, elevation, portSheath, shelfPosition.x, shelfPosition.y, handleSelectPort, canDraw, onResizeShelf, onOpenShelf, rack.label],
             () => ({
               id: shelfNodeId(shelf.id),
               type: 'shelf',
               position: shelfPosition,
               draggable: false,
               selectable: false,
+              ariaLabel: shelfSays(shelfSnapshot, rack.label),
+              domAttributes: SAID_AS.shelf,
               zIndex: 10,
               width: RACK_INNER_PX,
               height: shelf.heightU * U_PX,
@@ -256,11 +278,7 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
                 ...(canDraw && onResizeShelf ? { rackId: rack.id, onResize: (change, preview) => onResizeShelf(shelf.id, change, preview) } : {}),
                 onSelectShelf: () => onSelectShelf(shelf.id),
                 ...(onOpenShelf ? { onOpenShelf: () => onOpenShelf(shelf.id) } : {}),
-                onSelectOccupant: (occupantId: string) => {
-                  const centreX = shelfPosition.x + RACK_INNER_PX / 2;
-                  const centreY = shelfPosition.y + (shelf.heightU * U_PX) / 2;
-                  onOpenShelfOccupant(occupantId, centreX, centreY);
-                },
+                onSelectOccupant,
                 onSelectPort: handleSelectPort,
                 portSheath,
               } satisfies ShelfPlateNodeData,
@@ -283,6 +301,11 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
           position: { x: placementSnapshot.x, y: placementSnapshot.y },
           draggable: false,
           selectable: false,
+          ariaLabel: surfaceSays(placementSnapshot.surface),
+          domAttributes: SAID_AS[placementSnapshot.surface.form],
+          // Behind the racks. A rack moved by hand can stand over a wall, a desk or a ceiling. On one level with
+          // the rack's frame, the panel (made later) hid the frame and left the rack's devices in front of it.
+          zIndex: SURFACE_Z,
           width: placementSnapshot.widthPx,
           height: placementSnapshot.heightPx,
           style: { width: placementSnapshot.widthPx, height: placementSnapshot.heightPx },
@@ -332,6 +355,10 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
         position: { x: pos.x, y },
         draggable: false,
         selectable: false,
+        // r159: Enter does nothing on the cables that leave the room, so they take no Tab stop. A button inside keeps its own.
+        focusable: false,
+        ariaLabel: wayOutSays(groupSnapshot.label, portalCountLabel(groupSnapshot)),
+        domAttributes: SAID_AS.wayOut,
         width: RACK_NODE_WIDTH,
         height: PORTAL_TRAY_HEIGHT,
         style: { width: RACK_NODE_WIDTH, height: PORTAL_TRAY_HEIGHT },

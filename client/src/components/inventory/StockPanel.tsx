@@ -12,6 +12,7 @@ import { useId, useMemo, useState, type ReactNode } from 'react';
 import { readFacts } from '../../document/facts';
 import { foldFrom } from '../../document/freeform';
 import type { Document } from '../../document/model';
+import { verifiedText, type VerifiedMap } from './lastVerified';
 import {
   PART_LABEL,
   STATE_LABEL,
@@ -397,6 +398,7 @@ function ItemRows({
   apply,
   empty,
   fieldDefs,
+  verified,
 }: {
   doc: Document;
   items: StockItemView[];
@@ -404,6 +406,8 @@ function ItemRows({
   apply: (next: Document) => void;
   empty: ReactNode;
   fieldDefs: readonly FieldDefView[];
+  /** Last verified from accepted counts (ADR-0094); null or missing: the counts have not loaded, so nothing is said. */
+  verified?: VerifiedMap | null;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const stores = new Map(listStores(doc).map((s) => [s.id, s.name]));
@@ -412,7 +416,12 @@ function ItemRows({
     <ul className="stock__list" data-testid="stock-list">
       {items.map((i) => (
         <li key={i.id} className="stock__row" data-state={i.state}>
-          <button type="button" className="stock__row-head" aria-expanded={open === i.id} onClick={() => setOpen(open === i.id ? null : i.id)}>
+          <button
+            type="button"
+            className={`stock__row-head${verified ? ' stock__row-head--verified' : ''}`}
+            aria-expanded={open === i.id}
+            onClick={() => setOpen(open === i.id ? null : i.id)}
+          >
             <span className="stock__row-name">
               {itemTitle(i)}
               {i.count > 1 ? <span className="stock__count"> × {i.count}</span> : null}
@@ -423,6 +432,11 @@ function ItemRows({
             <span>
               <span className={`stock__state stock__state--${i.state}`}>{STATE_LABEL[i.state]}</span> {stateLine(doc, i)}
             </span>
+            {verified ? (
+              <span className="stock__verified" data-testid="stock-verified" title="Last verified, from accepted counts">
+                {verifiedText(verified.get(i.id))}
+              </span>
+            ) : null}
           </button>
           {open === i.id ? <ItemDetail key={i.id} doc={doc} item={i} canDraw={canDraw} apply={apply} fieldDefs={fieldDefs} /> : null}
         </li>
@@ -922,6 +936,7 @@ export function StoreBinPage({
   onChange,
   onBack,
   fieldDefs = [],
+  verified,
 }: {
   doc: Document;
   storeId: string;
@@ -930,6 +945,7 @@ export function StoreBinPage({
   onBack?: () => void;
   /** Custom fields on a spare (`part`), when the organisation's are loaded. */
   fieldDefs?: readonly FieldDefView[];
+  verified?: VerifiedMap | null;
 }) {
   const page = storeView(doc, storeId);
   const [error, setError] = useState<string | null>(null);
@@ -964,7 +980,7 @@ export function StoreBinPage({
       {page.bins.map((b) => (
         <div key={b.bin ?? ''} className="stock__bin">
           <h3 className="stock__sub">{b.bin ?? 'No bin'}</h3>
-          <ItemRows doc={doc} items={b.items} canDraw={canDraw} apply={onChange} empty={null} fieldDefs={fieldDefs} />
+          <ItemRows doc={doc} items={b.items} canDraw={canDraw} apply={onChange} empty={null} fieldDefs={fieldDefs} verified={verified} />
         </div>
       ))}
       {canDraw ? (
@@ -1022,11 +1038,14 @@ export function StockPanel({
   fieldDefs = [],
   createField,
   onOpenStore,
+  verified,
 }: {
   doc: Document;
   canDraw: boolean;
   applyDocChange: (next: Document) => void;
   redact: (text: string) => Promise<string>;
+  /** Last verified from accepted counts (ADR-0094), shown on each item; null until the counts have loaded. */
+  verified?: VerifiedMap | null;
   /** Open a store's page at its own address, the one its bin label opens (ADR-0075); without it the page opens in place. */
   onOpenStore?: (storeId: string) => void;
   fieldDefs?: readonly FieldDefView[];
@@ -1043,7 +1062,7 @@ export function StockPanel({
     return Object.fromEntries(SHOWS.map((s) => [s.key, all.filter((i) => !s.states || s.states.includes(i.state)).reduce((n, i) => n + i.count, 0)])) as Record<Show, number>;
   }, [doc]);
 
-  if (store) return <StoreBinPage doc={doc} storeId={store} canDraw={canDraw} onChange={applyDocChange} onBack={() => setStoreOpen(null)} fieldDefs={fieldDefs} />;
+  if (store) return <StoreBinPage doc={doc} storeId={store} canDraw={canDraw} onChange={applyDocChange} onBack={() => setStoreOpen(null)} fieldDefs={fieldDefs} verified={verified} />;
 
   return (
     <section className="stock" data-testid="stock-panel" aria-label="On hand">
@@ -1087,6 +1106,7 @@ export function StockPanel({
         canDraw={canDraw}
         apply={applyDocChange}
         fieldDefs={fieldDefs}
+        verified={verified}
         empty={
           <p className="stock__note">
             {show === 'on_hand' ? 'Nothing on hand yet. Add spares with the button above, or take a part out of a device into stock.' : 'Nothing here.'}

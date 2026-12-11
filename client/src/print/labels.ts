@@ -207,6 +207,18 @@ export function storeLabel(store: StoreView, origin: string, designId: string): 
   return { key: store.id, title: store.name || '(no name)', detail: store.place ?? '', link: scanLink(origin, { designId, nodeId: store.id }) };
 }
 
+/**
+ * A room's door label (#378): the room as its door says it, then building, floor and site, the site
+ * last because narrow tape cuts the end off. Scanning it opens the closet folder named as the room
+ * (`components/places/doorScan.ts`).
+ */
+export function roomLabel(room: { id: string; label: string; floor: string | null }, where: { building: string; site?: string }, origin: string, planDesignId: string): LabelItem {
+  const f = room.floor?.trim() ?? '';
+  const floor = /^-?\d+$/.test(f) ? `Floor ${f}` : f;
+  const detail = [where.building, floor, where.site ?? ''].filter((x) => x.trim() !== '').join(' · ');
+  return { key: room.id, title: room.label || '(no name)', detail, link: scanLink(origin, { designId: planDesignId, nodeId: room.id }) };
+}
+
 /** Labels laid out on sheets: one per page for a tape or roll, `cols × rows` per page on paper. */
 export function pagesOf(items: readonly LabelItem[], preset: LabelPreset): LabelItem[][] {
   const per = preset.sheet ? preset.sheet.cols * preset.sheet.rows : 1;

@@ -35,6 +35,8 @@ import { openCanvasSpots } from './canvasSpots';
 import { requestRename } from '../drawing/NameEdit';
 import type { PaletteAction } from '../shell/palette';
 import { usePaletteActions } from '../shell/paletteRegistry';
+import { viewActions } from '../shell/viewActions';
+import { canvasToolRow, zoomButtons } from '../shell/CanvasBar';
 import { shortcutText } from '../shell/shortcuts';
 import { createLabel, createLine, moveFree, removeFree, setLabel } from '../../document/freeform';
 import { FieldValueError, isDeviceRole, setDeviceField } from '../../document/edit';
@@ -99,13 +101,18 @@ import { missingLinksOf } from '../drawing/missingLinks';
 import { findDevice, findShelf } from '../drawing/lookup';
 import { mediaCandidates } from '../checks/checksModel';
 import { CheckMarksContext, ChecksContext } from '../checks/checksStore';
+import { PlannedMarksContext } from '../checks/PlannedMark';
 import { useChecksController } from '../checks/useChecksController';
 import { routingMarks, tableLit, tableNames } from '../drawing/routingLens';
 import { linksMarks } from '../drawing/linksLens';
 import { RoutingContext, type RoutingApi } from '../drawing/RoutingTab';
+import { PowerLensContext } from '../drawing/powerFade';
+import { powerLensKeys } from '../../document/powerChain';
 import { TracePanel } from '../trace/TracePanel';
 import { useTraceElsewhere } from '../trace/traceElsewhere';
 import { InSideSlot, type SideTab } from '../shell/sideSlot';
+import { SaveBanner, type SaveBannerProps } from '../history/SaveBanner';
+import { focusToAnswer } from './focusRequest';
 import { TraceContext } from '../trace/traceStore';
 import { useTraceController, type TraceEnd } from '../trace/useTraceController';
 import { recordFirstSteps, sampleOfDesign } from '../home/firstSteps';
@@ -113,7 +120,7 @@ import { sample as sampleSpec } from '../home/sampleNetwork';
 import { SampleChip } from '../home/SampleChip';
 import { restoreTo } from '../../document/restore';
 import { readyQuestions } from '../home/sampleQuestions';
-import { PracticeNote, ReadyQuestions } from '../trace/ReadyQuestions';
+import { PracticeNote, ReadyQuestions, sampleCard } from '../trace/ReadyQuestions';
 import { TieCard } from '../ties/TieCard';
 import { PlanBand } from '../plans/PlanBand';
 import { STAGE_WORD } from '../plans/plansModel';
@@ -164,8 +171,11 @@ import { useJumpBack } from './useJumpBack';
 import { levelsFor } from './jumpTree';
 import { EMPTY_HINT, autoOpenEquipment } from './emptyHints';
 import { cameraStopAt } from '../drawing/geometry';
+import { cameraForStop } from './zoomAim';
 import { siteLinkTouching } from '../../document/siteLinks';
+import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
+import { fetchOrderHolds } from '../../api/orders';
 
 // `canDrawFor`/`refusalFor` now live in `components/design/useDesignSession.ts`,
 // re-exported here unchanged, so the two
@@ -336,8 +346,8 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
    * "this rack" — `null` when the selection names nothing rack-shaped. */
   onActiveRackChange?: (rackId: string | null) => void;
   /** The History panel, shown in the editor's place, and the line over the canvas while a
-   * past save is shown. Absent unless History is open. */
-  historyView?: { panel: ReactNode; banner: string | null };
+   * past save is shown, with its own way back. Absent unless History is open. */
+  historyView?: { panel: ReactNode; banner: SaveBannerProps | null };
   /** The cable ids the Cables list shows, or `null` when it shows them all — for "as shown on screen" in print. */
   onShownCablesChange?: (ids: ReadonlySet<string> | null) => void;
   /** The Cables list's own storage key (`fathom.cables.<designId>`), one
@@ -367,6 +377,9 @@ function tidySentence(text: string): string {
 }
 
 const NO_TARGETS: ReadonlySet<string> = new Set();
+
+/** What floats over the drawing: a fit keeps the closet clear of all three. */
+const fitCovers = () => ({ tools: canvasToolRow(), zoom: zoomButtons(), card: sampleCard() });
 
 /** Other words Ctrl K finds a device's actions by. */
 const PALETTE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
@@ -518,12 +531,19 @@ export function RacksPlace(props: RacksPlaceProps) {
   // per distinct `initialFocus` value — `DesignPlace.tsx` gives every "Show
   // on rack" click a fresh object, so identity itself is the "asked again"
   // signal, the same edge-triggered shape `Drawing.tsx`'s own camera moves
-  // already use.
+  // already use. `doc` is a new object after every change, so the request
+  // answered last is kept: a change is not a request (`focusRequest.ts`).
   const [openRequest, setOpenRequest] = useState<{ id: string; view: 'config' | 'inside' } | null>(null);
+  // A device on a shelf or a wall has no config drawer to bring the camera to it; the drawing is asked to show it.
+  const [showRequest, setShowRequest] = useState<{ deviceId: string } | null>(null);
+  const answeredFocus = useRef<Selection | null>(null);
   useEffect(() => {
-    if (initialFocus == null || doc == null) return;
-    setSelection(initialFocus);
-    if (initialFocus.kind === 'chassis') setOpenRequest({ id: initialFocus.id, view: 'config' });
+    const focus = focusToAnswer(initialFocus, doc != null, answeredFocus.current);
+    if (focus == null) return;
+    answeredFocus.current = focus;
+    setSelection(focus);
+    if (focus.kind === 'chassis') setOpenRequest({ id: focus.id, view: 'config' });
+    if (focus.kind === 'chassis' || focus.kind === 'occupant' || focus.kind === 'fixture') setShowRequest({ deviceId: focus.id });
     onZoomChange(CAMERA_STOPS.faceplate);
     // Edge-triggered on the `initialFocus` object identity and `doc` becoming available;
     // `onZoomChange` is a stable setter from `App.tsx`.
@@ -541,13 +561,24 @@ export function RacksPlace(props: RacksPlaceProps) {
   const designEngine = engine ?? ownEngine;
   const { mirrorRef, engineRef, mirrorLoadedDocRef, discardTrapped, ensureMirror, loadInto, loadCostMs } = designEngine;
   const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
-  const siteLinkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
-  const checks = useChecksController({ doc, boot: ensureMirror, mirrorNow, loadCostMs, extra: siteLinkFindings });
+  const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
+  const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
+  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
+  const planAside = useMemo(
+    () =>
+      planChecks.ignored > 0
+        ? { text: `${planChecks.ignored} IP plan ${planChecks.ignored === 1 ? 'finding' : 'findings'} ignored in this browser`, action: { label: 'Show again', run: async () => planChecks.unignore() } }
+        : null,
+    [planChecks],
+  );
+  const checks = useChecksController({ doc, boot: ensureMirror, mirrorNow, loadCostMs, extra: extraFindings, aside: planAside });
   // Maintenance plans (ADR-0061 round 7): the same engine and mirror; every command goes through applyDocChange.
   const redact = useCallback(() => {
     const engine = engineRef.current;
     return engine == null ? null : (t: string) => engine.redactText(t).text;
   }, [engineRef]);
+  const holdsOrg = session.organisationId;
+  const loadOrderHolds = useMemo(() => (holdsOrg ? () => fetchOrderHolds(holdsOrg) : undefined), [holdsOrg]);
   const plans = usePlansController({
     doc,
     boot: ensureMirror,
@@ -562,6 +593,9 @@ export function RacksPlace(props: RacksPlaceProps) {
     findings: checks.result?.findings ?? null,
     onTroubleshoot: (from) => troubleRef.current?.start(from.deviceId, { stepId: from.stepId, said: from.said }),
     onOpenIssue: (id) => troubleRef.current?.openIssue(id),
+    // ADR-0084 decision 18: what open orders hold shows beside the plan's other work.
+    loadHolds: loadOrderHolds,
+    designId: session.designId,
   });
   // "It's down" (ADR-0061 troubleshooting): the draft stays in memory; Plan a fix opens the plan in the plans surface.
   const trouble = useTroubleController({
@@ -993,6 +1027,12 @@ export function RacksPlace(props: RacksPlaceProps) {
   // Path trace (ADR-0061 item 9): the same module; opened from a device's right-click.
   const trace = useTraceController({ doc, view: realView, boot: ensureMirror, mirrorNow, table: tableChoice?.current ?? null });
   // The device panel's Routing tab, while the Routing lens is lit (sign-off r101).
+  // MOD-7: the Power lens keeps a selected device's power chain lit (`powerFade.tsx`).
+  const powerKeys = useMemo(() => {
+    if (shellProps.lens !== 'power' || doc == null || selectedChassisId == null) return null;
+    const deviceId = edgesIn(doc, selectedChassisId, 'HasChassis')[0]?.from;
+    return deviceId == null ? null : powerLensKeys(doc, deviceId);
+  }, [shellProps.lens, doc, selectedChassisId]);
   const routingApi = useMemo((): RoutingApi | null => (doc == null ? null : { lit: shellProps.lens === 'routing', doc, applyDocChange: canDraw ? applyDocChange : undefined }), [doc, shellProps.lens, canDraw, applyDocChange]);
   // A traced path that crosses a link between sites offers to continue there (ADR-0079 decision 5).
   const traceContinuation = useMemo(() => {
@@ -1960,7 +2000,7 @@ export function RacksPlace(props: RacksPlaceProps) {
       id: 'rename',
       label: named('Rename', deviceName || rackName),
       keywords: ['name', 'hostname', 'label'],
-      disabled: renameTarget === null ? 'Select a device or rack first' : look === 'diagram' ? 'Switch to the Rack look to rename on the canvas' : undefined,
+      disabled: renameTarget === null ? 'Select a device or rack first' : look === 'diagram' ? 'Switch to the Canvas view to rename' : undefined,
       run: () => renameTarget !== null && requestRename(renameTarget),
     };
     if (chassisId !== null) {
@@ -2147,6 +2187,7 @@ export function RacksPlace(props: RacksPlaceProps) {
       shellProps.onPlaceChange('inventory');
     },
   };
+  usePaletteActions('views', () => viewActions(mainView));
   // The Doing ▾ menu: what you can set about from here. A job that needs a device says so until one is chosen.
   const needsDevice = selectedChassis == null ? 'select a device first' : undefined;
   const doing: NonNullable<ShellProps['doing']> = [
@@ -2154,7 +2195,9 @@ export function RacksPlace(props: RacksPlaceProps) {
     { id: 'down', label: DEVICE_WORDS.itsDown, onSelect: canDraw && selectedChassis != null ? () => trouble.start(selectedChassis) : undefined, hint: canDraw ? needsDevice : 'needs Draw' },
     { id: 'trace', label: DEVICE_WORDS.trace, onSelect: selectedChassis != null ? () => trace.openFrom(selectedChassis) : undefined, hint: needsDevice },
   ];
-  // The zoom stops the bottom pill opens upward with: the camera keeps its middle and takes the stop's zoom.
+  // The zoom stops the bottom pill opens upward with: the camera takes the stop's zoom and lands on what is
+  // selected, or on the nearest thing when the middle of the view is empty. Going in from the Closet stop, the
+  // Rack stop lands on a rack (`zoomAim.ts`).
   const zoomStops: ShellProps['zoomStops'] = {
     stops: [
       { id: 'closet', label: 'Closet' },
@@ -2165,13 +2208,12 @@ export function RacksPlace(props: RacksPlaceProps) {
     current: cameraStopAt(shellProps.zoom),
     onGo: (id) => {
       const control = cameraHub.control;
-      const box = document.querySelector('.shell__drawing .react-flow')?.getBoundingClientRect();
-      if (control == null || box == null) return;
-      const vp = control.get();
+      if (control == null) return;
       const zoom = CAMERA_STOPS[id as keyof typeof CAMERA_STOPS] / 100;
-      const cx = (box.width / 2 - vp.x) / vp.zoom;
-      const cy = (box.height / 2 - vp.y) / vp.zoom;
-      control.set({ x: box.width / 2 - cx * zoom, y: box.height / 2 - cy * zoom, zoom }, true);
+      const from = control.get();
+      const onRack = id === 'rack' && cameraStopAt(Math.round(from.zoom * 100)) === 'closet' ? { top: canvasToolRow(), foot: zoomButtons() } : null;
+      const camera = cameraForStop(document.querySelector('.shell__drawing .react-flow'), from, zoom, id === 'faceplate' || id === 'inside', onRack);
+      if (camera != null) control.set(camera, true);
     },
   };
 
@@ -2236,6 +2278,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         : shelfPath;
 
   return (
+    <PowerLensContext.Provider value={powerKeys}>
     <SelectThing.Provider value={selectThing}>
     <Shell {...shellProps} path={jotPath} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip onReset={canDraw && loadFirstSave != null ? resetSample : undefined} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
@@ -2247,11 +2290,12 @@ export function RacksPlace(props: RacksPlaceProps) {
       <ChecksContext.Provider value={checks.api}>
       <NoteAuthorsContext.Provider value={noteAuthors}>
       {historyView?.banner != null ? (
-        <div className="history-banner" role="status" data-testid="history-banner">
-          {historyView.banner}
-        </div>
+        <InSideSlot id="canvas-note">
+          <SaveBanner {...historyView.banner} />
+        </InSideSlot>
       ) : null}
       <CheckMarksContext.Provider value={layerOn(layers, 'checks')}>
+      <PlannedMarksContext.Provider value={planChecks.planned}>
       <PlansContext.Provider value={plans.store}>
       <SuggestContext.Provider value={suggestStore}>
       <TroubleContext.Provider value={trouble.store}>
@@ -2295,6 +2339,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           onEdit={canDraw ? handleEdit : undefined}
           initialViewport={resumeView.initialViewport}
           fitWholeOnOpen={isSample}
+          covers={fitCovers}
           onViewportSettled={resumeView.onViewportSettled}
           onPlace={handlePlace}
           onMove={handleMove}
@@ -2338,6 +2383,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           groupClearRequest={groupClear}
           canDraw={canDraw && jot === null && shelfOpen === null}
           openRequest={openRequest}
+          showRequest={showRequest}
           renderConfigDrawer={renderConfigDrawer}
           renderInsideStop={renderInsideStop}
           onTraceFrom={trace.openFrom}
@@ -2354,7 +2400,7 @@ export function RacksPlace(props: RacksPlaceProps) {
       )}
       {doc != null && look === 'rack' && shellProps.lens === 'links' ? (
         <div className="drawing-lens-key" data-testid="links-lens-rack-note">
-          <span>The Links lens draws in the Diagram look</span>
+          <span>The Links lens draws in the Diagram view</span>
           <button type="button" className="drawing-lens-key__go" onClick={() => changeLook('diagram')}>
             Show Diagram
           </button>
@@ -2470,8 +2516,9 @@ export function RacksPlace(props: RacksPlaceProps) {
           <TroublePanel controller={trouble} besideChecks={checks.open} besidePlans={plans.plan != null && plans.panelOpen && !plans.listMode} onTie={canDraw ? setTieFor : undefined} />
         </InSideSlot>
       ) : null}
-      {doc != null && jot == null && !trace.open ? <ReadyQuestions folded={look === 'diagram'} questions={questions} onAsk={(q) => trace.ask(q.chassisId, q.to, q.flow)} /> : null}
-      {doc != null && jot == null && !trace.open && !checks.open && planted > 0 ? <PracticeNote count={planted} onOpenChecks={() => checks.setOpen(true)} /> : null}
+      {/* Both stay mounted while an open device or a trace has the canvas, so Hide and the fold last the visit. */}
+      {doc != null ? <ReadyQuestions away={jot != null || trace.open} folded={look === 'diagram'} questions={questions} onAsk={(q) => trace.ask(q.chassisId, q.to, q.flow, look !== 'diagram')} /> : null}
+      {doc != null && planted > 0 ? <PracticeNote away={jot != null || trace.open || checks.open} count={planted} onOpenChecks={() => checks.setOpen(true)} /> : null}
       {doc != null && jot == null ? (
         <InSideSlot id="trace">
           <TracePanel controller={trace} onTie={canDraw ? setTieFor : undefined} continueIn={traceContinuation} elsewhere={traceElsewhere} />
@@ -2481,10 +2528,12 @@ export function RacksPlace(props: RacksPlaceProps) {
       </TroubleContext.Provider>
       </SuggestContext.Provider>
       </PlansContext.Provider>
+      </PlannedMarksContext.Provider>
       </CheckMarksContext.Provider>
       </NoteAuthorsContext.Provider>
       </ChecksContext.Provider>
     </Shell>
     </SelectThing.Provider>
+    </PowerLensContext.Provider>
   );
 }

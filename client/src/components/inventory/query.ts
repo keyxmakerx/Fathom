@@ -9,7 +9,23 @@ export interface FieldSpec {
   key: string;
   label: string;
   numeric?: boolean;
+  /** Holds a calendar date, `YYYY-MM-DD`. It takes `< > <= >=` against a date, and a row answers with `Probe.number` as a day number. */
+  date?: boolean;
 }
+
+/** The day number of a `YYYY-MM-DD` date (days since 1970-01-01, no time zone), or null when the text is not a real date. */
+export function isoDayNumber(text: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const t = Date.UTC(y, mo - 1, d);
+  const back = new Date(t);
+  if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return null;
+  return t / 86_400_000;
+}
+
+/** The `YYYY-MM-DD` date (UTC, as Last change and a count's notes say it) of a time in milliseconds. */
+export const isoDayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 export interface TextTerm {
   type: 'text';
@@ -157,11 +173,16 @@ function parseWord(tok: string, fields: readonly FieldSpec[], kindWord: string, 
     return undefined;
   }
   const compares = op === '>' || op === '<' || op === '>=' || op === '<=';
-  if (compares && !spec.numeric) {
+  if (compares && spec.date) {
+    if (isoDayNumber(value) === null) {
+      errors.push({ raw: tok, message: `${tok}: “${value}” is not a date, and ${op} compares dates. Write it year-month-day, like ${spec.key}${op}2026-06-01.` });
+      return undefined;
+    }
+  } else if (compares && !spec.numeric) {
     errors.push({ raw: tok, message: `${tok}: “${spec.key}” holds text, and ${op} compares numbers. Try ${spec.key}~${value} (contains) or ${spec.key}^${value} (starts with).` });
     return undefined;
   }
-  if (compares && !Number.isFinite(Number(value))) {
+  if (compares && !spec.date && !Number.isFinite(Number(value))) {
     errors.push({ raw: tok, message: `${tok}: “${value}” is not a number, and ${op} compares numbers.` });
     return undefined;
   }
@@ -271,9 +292,9 @@ export function globMatcher(pattern: string): (text: string) => boolean {
 
 export type Predicate = (p: Probe) => boolean;
 
-function compileTerm(term: Term, numeric: ReadonlySet<string>): Predicate {
+function compileTerm(term: Term, numeric: ReadonlySet<string>, dates: ReadonlySet<string>): Predicate {
   if (term.type === 'group') {
-    const alts = term.alts.map((alt) => alt.map((x) => compileTerm(x, numeric)));
+    const alts = term.alts.map((alt) => alt.map((x) => compileTerm(x, numeric, dates)));
     return (p) => {
       const hit = alts.some((alt) => alt.every((f) => f(p)));
       return term.neg ? !hit : hit;
@@ -290,7 +311,7 @@ function compileTerm(term: Term, numeric: ReadonlySet<string>): Predicate {
   const { field, op, value } = term;
   const lv = value.toLowerCase();
   const wild = value.includes('*') ? globMatcher(value) : null;
-  const n = Number(value);
+  const n = dates.has(field) && (op === '>' || op === '<' || op === '>=' || op === '<=') ? (isoDayNumber(value) ?? NaN) : Number(value);
   const isNum = numeric.has(field) && Number.isFinite(n) && value.trim() !== '';
   // `field!=x` is `-field:x`: every kind of value `:` understands (empty, any, a wildcard, a number).
   let test: Predicate;
@@ -318,7 +339,8 @@ function compileTerm(term: Term, numeric: ReadonlySet<string>): Predicate {
 
 export function compileQuery(terms: readonly Term[], fields: readonly FieldSpec[]): Predicate {
   const numeric = new Set(fields.filter((f) => f.numeric).map((f) => f.key));
-  const preds = terms.map((t) => compileTerm(t, numeric));
+  const dates = new Set(fields.filter((f) => f.date).map((f) => f.key));
+  const preds = terms.map((t) => compileTerm(t, numeric, dates));
   return (p) => preds.every((f) => f(p));
 }
 
@@ -572,6 +594,7 @@ export const OPERATOR_HELP: ReadonlyArray<{ write: string; means: string; exampl
   { write: 'field~text', means: 'contains', example: 'model~R7' },
   { write: 'field^text', means: 'starts with', example: 'name^lon1' },
   { write: 'field>n  <n  >=n  <=n', means: 'numbers', example: 'length>30' },
+  { write: 'field<date  >date', means: 'dates, year-month-day', example: 'verified<2026-06-01' },
   { write: 'field:a*b', means: 'wildcard', example: 'name:lon1-*-tor1' },
   { write: 'field:empty  field:any', means: 'blank or filled in', example: 'label:empty' },
   { write: '-term', means: 'not', example: '-role:switch' },

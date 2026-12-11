@@ -15,6 +15,7 @@ import {
 import type { CableStyle } from './cableStyle';
 import type { CableKind } from './contract';
 import { CABLE_SLACK, cableSwings, hangCable } from './cablePhysics';
+import { RACK_INNER_PX } from './geometry';
 import { prefersReducedMotion } from './motion';
 
 const ZERO: Pt = { x: 0, y: 0 };
@@ -67,18 +68,31 @@ export interface CableShapeResult {
   leads: Leads | null;
 }
 
+/** A port box without its faceplate row: in Physics the row does not decide which way a cable leaves. */
+function rowless(box: PortPoint | null): PortPoint | null {
+  if (box == null || box.row == null) return box;
+  const { row: _row, ...rest } = box;
+  return rest;
+}
+
 /** The line one cable (or band) draws in this person's style. */
 export function cableShape({ style, id, kind, ends, source, target, tied, waypoints, sway }: CableShapeInput): CableShapeResult {
-  const leads = ends != null && (ends[0] != null || ends[1] != null) ? leadsFor(ends[0], ends[1], source, target) : null;
+  const hasEnds = ends != null && (ends[0] != null || ends[1] != null);
+  const leads = hasEnds ? leadsFor(ends[0], ends[1], source, target) : null;
   if (style === 'physics') {
-    // A real cable hangs between its ports under gravity (`cablePhysics.ts`). Power carries a little
-    // more slack, so a power lead and a data lead between the same two places never draw as one line.
-    const hung = hangCable({
-      a: leads != null ? leads.a : source,
-      b: leads != null ? leads.b : target,
-      slack: kind === 'power' ? CABLE_SLACK + 0.03 : CABLE_SLACK,
-      sway,
-    });
+    // A real cable hangs between its ports under gravity (`cablePhysics.ts`), and nothing else shapes it
+    // (sign-off r166, 30 November 2026: "it doesn't need to dodge other cables"). It leaves the side of its
+    // port that faces the way it goes, whichever row the port is in: a top-row port's cable to a device below
+    // drops from the port's bottom edge across the row beneath, as a real one does, never hooking up and over.
+    // Every kind carries the same slack, so no cable keeps a lane apart from another.
+    // The port labels and far-end stubs still sit by the port's row (`leads`), where they were placed.
+    // Within one rack's width (a shelf down to a switch, one switch to the next), two plugs that point at each
+    // other draw as a stiff S instead of a hung rope, which would sag below the lower port and hook back up
+    // into it (r132, `plugToPlug`). Runs between places hang as before.
+    const hang = hasEnds ? leadsFor(rowless(ends[0]), rowless(ends[1]), source, target) : null;
+    const near = (box: PortPoint | null, fb: Pt) => (box != null ? box.x + box.w / 2 : fb.x);
+    const inOneRack = hasEnds && Math.abs(near(ends[0], source) - near(ends[1], target)) <= RACK_INNER_PX;
+    const hung = hangCable({ a: hang != null ? hang.a : source, b: hang != null ? hang.b : target, slack: CABLE_SLACK, sway, stiffDrop: inOneRack });
     return { d: hung.d, points: hung.points, leads };
   }
   const square = leads ?? leadsFor(null, null, source, target);

@@ -50,6 +50,12 @@
   font-size: max(8px, calc(9px / var(--zoom, 1)));
 }
 
+/* Under 77.5% a number kept at 9px on the screen is as tall as the row it numbers, and each ran into the next.
+   There only the even units are numbered, as a ruler thins its marks. One a drag would cover still shows. */
+.drawing[data-zoom-band='50'] .drawing-rack__u-number--odd:not(.drawing-rack__u-number--lit) {
+  visibility: hidden;
+}
+
 /* Ports fade in, a step per band, as they become big enough to hit: 0 at
    the rack stop (100%), fully opaque at the faceplate stop (200%). */
 .drawing-chassis__ports,
@@ -64,6 +70,19 @@
 }
 .drawing-chassis__ports > * {
   pointer-events: auto;
+}
+/* Too small to be drawn (opacity 0, above), a rack device's ports and cards are out of reach as well: a press, a
+   pointer, a right-click or a drag where one lies is the device's. They keep their place, so a cable still ends
+   where its port is. A wall thing's ports do the same (`.drawing-surface__port-row--undrawn`). */
+.drawing-chassis__ports--undrawn {
+  visibility: hidden;
+}
+/* There, each cable ends in a coloured square where its port is, held at its 100% size (`CableEdge.tsx`). This
+   lies over the square, unseen, so that pointing at it is pointing at the cable (`cableEndSpot.ts`). */
+.drawing-chassis__cable-end {
+  position: absolute;
+  visibility: visible;
+  transform: scale(var(--cable-k, 1));
 }
 
 /* A port glyph at about its true size: CSS `zoom` (not `transform`, which
@@ -94,6 +113,13 @@
   transition: transform var(--m-pane) var(--m-ease), opacity var(--m-pane) var(--m-ease);
 }
 
+/* While anything is dragged (`data-node-drag`, `Drawing.tsx`) nothing else slides either. A rack carries its
+   devices and shelves as nodes of their own, and each slide left them a step behind the rack: about 50px at the
+   pane's edge, where the view pans by itself, with their cables already where the rack was going. */
+.drawing[data-node-drag] .react-flow__node {
+  transition: opacity var(--m-pane) var(--m-ease);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .drawing .react-flow__node {
     transition: none;
@@ -106,6 +132,15 @@
   font-family: var(--sans);
   color: var(--ink);
   user-select: none;
+}
+
+/* With the Pan tool a drag that starts on a rack moves the view (sign-off r167), so the pointer on the rack is
+   the one bare canvas shows. */
+.drawing[data-canvas-tool='pan'] .react-flow__node-rack:not(.draggable) {
+  cursor: grab;
+}
+.drawing[data-canvas-tool='pan']:has(.react-flow__pane.dragging) .react-flow__node-rack:not(.draggable) {
+  cursor: grabbing;
 }
 
 .drawing-rack__label {
@@ -366,8 +401,21 @@
   pointer-events: none;
 }
 
+/* A thing on a wall, selected: the same ticks, on the box that places it, so the thing's own box is not touched. */
+.drawing-surface__fixture-anchor:has(> .drawing-surface__fixture--selected)::after,
+.drawing-surface__floor-anchor:has(> .drawing-surface__fixture--selected)::after {
+  --tick-len: 8px;
+  content: '';
+  position: absolute;
+  inset: -5px;
+  z-index: 2;
+  pointer-events: none;
+}
+
 /* Selection is four corner ticks (UI-SPEC "Look", Blueprint). */
 .react-flow__node:has(.drawing-chassis--selected)::after,
+.drawing-surface__fixture-anchor:has(> .drawing-surface__fixture--selected)::after,
+.drawing-surface__floor-anchor:has(> .drawing-surface__fixture--selected)::after,
 .drawing-rack--selected .drawing-rack__frame::after,
 .drawing-diagram-box--selected::after {
   background:
@@ -948,6 +996,12 @@
   transition: none;
 }
 
+/* On a wall the cables are drawn over the things fixed there. While the pointer is on a port or a device there
+   the cables give way (`cableYield.ts`), so the hover, the press and the drag are that thing's. */
+.drawing[data-cables-yield] :is(.drawing-cable__hit, .drawing-cable__drawn, .drawing-cable__drawn *, .drawing-stub__run, .drawing-bundle, .drawing-bundle *) {
+  pointer-events: none;
+}
+
 /* Every cable draws once more above the devices (`CableTopLayer`, Key Maker, 31 October); a cable pointed
    at or selected comes last, and every piece of equipment not on its path dims. */
 .drawing-cable-top {
@@ -1010,11 +1064,12 @@
   opacity: 0.4;
 }
 
-/* Where cables cross under the pointer: how many, which one is lit, and the key that moves on. */
+/* Where cables cross under the pointer: how many, which one is lit, and the key that moves on. Above the zoom
+   pill, as the empty design's note is (`.drawing-empty-hint`): the pill lay over its middle (sign-off r167). */
 .drawing-cable-crossing {
   position: absolute;
   left: 50%;
-  bottom: var(--s2);
+  bottom: calc(var(--s3) + var(--control-h, 28px) + var(--s4));
   z-index: 6;
   transform: translateX(-50%);
   padding: 2px var(--s2);
@@ -1395,6 +1450,12 @@
   margin-left: auto;
 }
 
+/* Too small to be drawn (opacity 0, above), a wall thing's ports are out of reach as well: no Tab stop, no press,
+   nothing read out. They keep their place, so a cable still ends where its port is. */
+.drawing-surface__port-row--undrawn {
+  visibility: hidden;
+}
+
 /* In a narrow fixture box the two groups stack and each fills the width, so
    ports wrap into rows rather than one tall column. */
 .drawing-surface__fixture .drawing-surface__port-row {
@@ -1409,6 +1470,13 @@
 /* Ports in a fixture never outgrow their true size, so the box stays its size when zoomed out. */
 .drawing-surface__fixture {
   --budget-cap: 1;
+}
+
+/* r159: a thing on a wall takes a Tab stop (`ownStop.ts`), and shows the keyboard's ring as a device in a rack does. */
+.drawing-surface__fixture:focus-visible,
+.drawing-surface__board-header:focus-visible {
+  outline: var(--focus-width) solid var(--focus-colour);
+  outline-offset: var(--focus-offset-outset, 1px);
 }
 
 .drawing-surface__port {
@@ -1539,6 +1607,27 @@
 .drawing-port--ringed {
   outline: var(--rule-hair) solid var(--ink);
   outline-offset: 2px;
+}
+
+/* r159: a pressed port stands on a square of ink, as a selected thing on a
+   shelf is drawn in ink (`shelf.css`), with a hairline of the page's colour
+   round it so it stays apart from the sockets beside it (`PortPick.tsx`).
+   Ports sit almost touching, so a ring or corner ticks round one fell on its
+   neighbours and could not be read; a plain 2px ring would also read as the
+   keyboard's own. Ink, never a risk colour, and no motion. The port is lifted
+   into a layer of its own so the square goes behind its socket, not over it. */
+:is(.drawing-chassis__port, .drawing-surface__port, .drawing-shelf__port):has(> .drawing-port-pick) {
+  isolation: isolate;
+  z-index: 3;
+}
+
+.drawing-port-pick {
+  position: absolute;
+  inset: -2px;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--ink);
+  box-shadow: 0 0 0 var(--rule-hair) var(--page);
 }
 
 /* UI-SPEC "Motion" #2 — "Wrong drop: target
@@ -1842,6 +1931,33 @@
 
 /* A port's speed where its line meets the box (r109): small mono ink, haloed by the page so a line under it
    stays readable. Never a box, never a colour. */
+/* A switch's port strip (sign-off r109): its data ports along the bottom of its box, a cabled one filled
+   ink. Its lines leave the box under their port. Ink only: a coloured box means a warning. */
+.drawing-diagram-box--strip {
+  position: relative;
+  padding-bottom: 20px;
+}
+.drawing-port-strip {
+  position: absolute;
+  inset: -2px;
+  pointer-events: none;
+}
+.drawing-port-strip__port {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--ink);
+  background: var(--page);
+  font-family: var(--mono);
+  font-size: 6px;
+  line-height: 5px;
+  text-align: center;
+  color: var(--ink);
+  overflow: hidden;
+}
+.drawing-port-strip__port--cabled {
+  background: var(--ink);
+  color: var(--page);
+}
 .drawing-speed-tag {
   font-family: var(--mono);
   font-size: 9px;
@@ -2923,4 +3039,35 @@
 /* A line's words fade with the line when a trace does not cross it. */
 .trace-faded-label {
   opacity: var(--phantom);
+}
+
+/* MOD-7: the device panel's Power section — what a device is powered by, and what a UPS or PDU feeds. */
+.power-section__summary {
+  margin: var(--s1) 0;
+  font-weight: 600;
+}
+.power-section__summary--caution {
+  color: var(--caution);
+}
+.power-section__none {
+  color: var(--muted);
+}
+.power-section__feeds {
+  margin-top: var(--s2);
+}
+.power-section__list {
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.power-section__list li {
+  padding: 2px 0;
+}
+.power-section__via {
+  color: var(--muted);
+}
+.power-section__hint {
+  margin: var(--s1) 0 0;
+  font-size: var(--t-micro);
+  color: var(--muted);
 }

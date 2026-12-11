@@ -1,19 +1,23 @@
-import { useMemo, type MouseEvent } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 
 import { PORT_GLYPHS } from '../ports';
 import { CheckBadge } from '../checks/CheckBadge';
+import { PlannedAddressMark } from '../checks/PlannedMark';
+import { cableEndIsDrawn } from './cableEndSpot';
 import { ABSENT, UNNAMED_HOSTNAME, type ChassisView, type InletView, type PortView, type Sheath } from './contract';
 import type { Facing } from './elevation';
-import { cardFrames, connectorName, faceplateLayoutFor, plateItems, portWhere, type PortBox } from './faceplate';
+import { cardFrames, faceplateLayoutFor, plateItems, portSays, portWhere, type PortBox } from './faceplate';
 import { onOpticDragOver, onOpticDrop } from './Parts';
 import { RAIL_PX, U_PX } from './geometry';
 import { useLive, useLiveStore } from './liveStore';
+import { PortPick } from './PortPick';
 import { LitPathMark } from './CableOverlayEdge';
 import { EditableName } from './NameEdit';
 import { isPanel } from './paths';
 import { pduUsage, pduUsageLabel } from './power';
 import { isLoosePort, portHandleFlags } from './missingLinks';
+import { ownPress } from './ownPress';
 import { SHEATH_VAR } from './sheath';
 
 /** Counts renders into `window.__cn` when a test harness has set it to a
@@ -92,8 +96,39 @@ export type ChassisNodeType = Node<ChassisNodeData, 'chassis'>;
 /** The live drag's fixed end and every port still a valid target. */
 export type LiveDrag = { fromPortId: string; livePortIds: ReadonlySet<string> } | null;
 
+/** While the ports are not drawn, the unseen spot over a cable's coloured end (`cableEndSpot.ts`): pointing at it
+ * lights the cable, as pointing at the cable does, and the hover card is the cable's (`PortPeek.tsx`). It is no
+ * part of a port, so a press there is the device's. */
+function CableEndSpot({ cableId, portId, box }: { cableId: string; portId: string; box: PortBox }) {
+  const store = useLiveStore();
+  // Whether it lit the cable. It goes when the ports are drawn, and hears no leave then.
+  const lit = useRef(false);
+  const unlight = useCallback(() => {
+    if (!lit.current) return;
+    lit.current = false;
+    if (store.getState().hoveredCableId === cableId) store.setState({ hoveredCableId: null });
+  }, [store, cableId]);
+  useEffect(() => unlight, [unlight]);
+  return (
+    <span
+      className="drawing-chassis__cable-end"
+      data-cable-end={cableId}
+      data-cable-end-port={portId}
+      style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+      onPointerEnter={(event) => {
+        // A finger has no hover, and nothing is lit while something is dragged across it.
+        if (event.pointerType === 'touch' || event.buttons !== 0 || !cableEndIsDrawn(event.currentTarget, portId)) return;
+        lit.current = true;
+        store.setState({ hoveredCableId: cableId, hoverStack: [] });
+      }}
+      onPointerLeave={unlight}
+    />
+  );
+}
+
 /** One port on the plate, drawn where the unit has it. Zoomed out it is only
- * its handle, so a cable still has somewhere to end and no glyph is drawn. */
+ * its handle, so a cable still has somewhere to end and no glyph is drawn; it
+ * is out of reach there (`drawing-chassis__ports--undrawn`). */
 function PlatePort({
   box,
   port,
@@ -154,7 +189,7 @@ function PlatePort({
   );
   if (!glyphs) {
     return (
-      <div data-port-id={port.id} className="drawing-chassis__port drawing-chassis__port--bare" style={style} {...reveal}>
+      <div data-port-id={port.id} className="drawing-chassis__port drawing-chassis__port--bare" style={style}>
         {handle}
       </div>
     );
@@ -175,7 +210,8 @@ function PlatePort({
       onDragOver={(e) => onOpticDragOver(port, e)}
       onDrop={(e) => onOpticDrop(port, e)}
       onClick={(event: MouseEvent) => {
-        event.stopPropagation();
+        // The port's own press: it is not the device's, and the port's card still comes (`ownPress.ts`).
+        ownPress(event);
         onSelectPort(port.id);
       }}
     >
@@ -186,18 +222,9 @@ function PlatePort({
         className={unfitted ? 'drawing-chassis__inlet--unfitted' : undefined}
       />
       {handle}
+      <PortPick portId={port.id} />
     </button>
   );
-}
-
-function portTip(port: PortView, layout: ReturnType<typeof faceplateLayoutFor>, inlet: InletView | null): string {
-  const where = portWhere(layout, port.id);
-  const state = port.cable != null ? 'cabled' : 'free';
-  const label = inlet != null ? inlet.slot || inlet.label : port.label ? `Port ${port.label}` : 'Port';
-  const optic = port.optic ? `optic ${port.optic.type ?? port.optic.part ?? 'fitted'}` : port.optic === null ? 'empty cage' : '';
-  return [label, connectorName(port.connector), where, optic, inlet != null && !inlet.fitted ? 'not fitted' : state]
-    .filter(Boolean)
-    .join(' · ');
 }
 
 /** The device plate: its ports drawn where the unit has them (`faceplate.ts`),
@@ -277,6 +304,7 @@ export function ChassisNode({ data }: NodeProps<ChassisNodeType>) {
     <div className="drawing-chassis-wrap" style={{ height }}>
       <LitPathMark cableIds={myCableIds} />
       <CheckBadge id={chassis.deviceId} />
+      <PlannedAddressMark deviceId={chassis.deviceId} />
       <div className={className} style={{ height }}>
         {plainPlate ? (
           <div className="drawing-chassis__header">
@@ -295,7 +323,9 @@ export function ChassisNode({ data }: NodeProps<ChassisNodeType>) {
                 {marks}
               </div>
             )}
-            <div className="drawing-chassis__ports">
+            {/* Until the ports are drawn they keep their place, so a cable still ends where its port is, and are
+                out of reach (`drawing.css`): a press, a pointer or a drag where one lies is the device's. */}
+            <div className={glyphs ? 'drawing-chassis__ports' : 'drawing-chassis__ports drawing-chassis__ports--undrawn'}>
               {cardFrames(layout, items).map((f) => {
                 const card = cardById.get(f.cardId);
                 return (
@@ -314,20 +344,23 @@ export function ChassisNode({ data }: NodeProps<ChassisNodeType>) {
                 const port = itemById.get(box.id)!;
                 const inlet = inletIds.get(port.id) ?? null;
                 return (
-                  <PlatePort
-                    key={port.id}
-                    box={box}
-                    port={port}
-                    inlet={inlet}
-                    glyphs={glyphs}
-                    scale={layout.scale}
-                    liveDrag={liveDrag}
-                    portSheath={portSheath}
-                    litCableId={litCableId}
-                    tip={glyphs ? portTip(port, layout, inlet) : ''}
-                    onSelectPort={onSelectPort}
-                    faded={data.checksFaded === true}
-                  />
+                  <Fragment key={port.id}>
+                    <PlatePort
+                      box={box}
+                      port={port}
+                      inlet={inlet}
+                      glyphs={glyphs}
+                      scale={layout.scale}
+                      liveDrag={liveDrag}
+                      portSheath={portSheath}
+                      litCableId={litCableId}
+                      tip={glyphs ? portSays(port, portWhere(layout, port.id), inlet) : ''}
+                      onSelectPort={onSelectPort}
+                      faded={data.checksFaded === true}
+                    />
+                    {/* Beside the port, never in it: a press there is the device's. */}
+                    {!glyphs && port.cable != null && <CableEndSpot cableId={port.cable.cableId} portId={port.id} box={box} />}
+                  </Fragment>
                 );
               })}
             </div>

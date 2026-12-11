@@ -14,22 +14,24 @@ import '../../styles/canvas-aids.css';
 
 import { copyText } from '../firmware/parts';
 import type { Document } from '../../document/model';
-import { clickAnswer, nextEscape, useDetailsOpen } from '../shell/clickAnswer';
+import { clickAnswer, nextEscape, openAbove, useDetailsOpen } from '../shell/clickAnswer';
+import { useGhostRef } from '../shell/ghost';
 import { SHOW_DETAILS_EVENT } from '../shell/useRightTab';
 import type { ClosetView } from './contract';
+import { OWN_PRESS_EVENT, type OwnPress, type PressedThing } from './ownPress';
 import { thingOf } from './PortPeek';
-import { quickCard, quickPortCard, type QuickCardFacts } from './quickCard';
+import { OPENS_HINT, quickCard, quickPortCard, type QuickCardFacts } from './quickCard';
+import { cardAnchor, placeCard, type Placed, type Row } from './quickCardPlace';
 import type { PeekTarget } from './thingPeek';
 
 /** What a card can speak for: the peek's things, and a port. */
 type CardTarget = PeekTarget | { kind: 'port'; id: string };
 
 const CANVAS_SELECTOR = '.shell__drawing';
+/** The Diagram look's drawing (`DiagramDrawing.tsx`). */
+const DIAGRAM_SELECTOR = '[data-look="diagram"]';
 /** A press that moves further than this is a drag or a pan, not a click. */
 const CLICK_SLOP_PX = 4;
-/** The dotted line between the thing and the card. */
-const LEADER_PX = 28;
-const EDGE = 8;
 
 interface Pinned {
   target: CardTarget;
@@ -39,22 +41,12 @@ interface Pinned {
   fy: number;
 }
 
-interface Placed {
-  /** The leader's two ends and the card's corner, in window pixels. */
-  ax: number;
-  ay: number;
-  bx: number;
-  left: number;
-  top: number;
-  hidden: boolean;
-}
-
 /** The element for a target, found again when the canvas has redrawn the one that was clicked. */
 function refind(target: CardTarget): HTMLElement | null {
   const id = CSS.escape(target.id);
   const selectors =
     target.kind === 'device'
-      ? [`[data-device-chassis="${id}"]`, `.react-flow__node[data-id="chassis:${id}"]`, `.react-flow__node[data-id="free:${id}"]`]
+      ? [`[data-device-chassis="${id}"]`, `.react-flow__node[data-id="chassis:${id}"]`, `.react-flow__node[data-id="free:${id}"]`, `.react-flow__node-diagramBox[data-id="${id}"]`]
       : target.kind === 'cable'
         ? [`[data-cable-id="${id}"]`]
         : target.kind === 'port'
@@ -67,15 +59,24 @@ function refind(target: CardTarget): HTMLElement | null {
   return null;
 }
 
-/** A device, shelf or rack hangs the card off its right edge (a rack at the height it was clicked, being
- * tall); a cable, which has no edge to speak of, from where it was clicked. */
-function anchorOf(p: Pinned, r: DOMRect): { x: number; y: number; left: number; right: number } {
-  if (p.target.kind === 'cable') {
-    const x = r.left + p.fx * r.width;
-    return { x, y: r.top + p.fy * r.height, left: x, right: x };
-  }
-  const y = p.target.kind === 'rack' ? r.top + p.fy * r.height : r.top + r.height / 2;
-  return { x: r.right, y, left: r.left, right: r.right };
+/** The shelf a thing sits on, as the row its card hangs off the end of (`quickCardPlace.ts`). At the faceplate
+ * stop the selected thing is opened beside the shelf, and the row reaches as far as that box. */
+function shelfRowOf(el: HTMLElement): Row | null {
+  const shelf = el.closest<HTMLElement>('.react-flow__node-shelf');
+  if (shelf == null || shelf === el) return null;
+  const s = shelf.getBoundingClientRect();
+  const opened = shelf.querySelector('.drawing-shelf__inset')?.getBoundingClientRect();
+  return { left: s.left, right: Math.max(s.right, opened?.right ?? s.right) };
+}
+
+/** The row a card hangs off the end of: its shelf for a thing on one; for a port, the device it is on. */
+function rowOf(kind: CardTarget['kind'], el: HTMLElement): Row | null {
+  if (kind === 'device') return shelfRowOf(el);
+  if (kind !== 'port') return null;
+  const shelf = shelfRowOf(el);
+  if (shelf != null) return shelf;
+  const device = el.closest<HTMLElement>('.react-flow__node-chassis, .drawing-surface__fixture')?.getBoundingClientRect();
+  return device != null ? { left: device.left, right: device.right } : null;
 }
 
 export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Document | null }) {
@@ -92,6 +93,8 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
     if (detailsOpen) setPinned(null);
   }, [detailsOpen]);
   const cardRef = useRef<HTMLDivElement>(null);
+  // Put away, the card leaves a still copy that fades out (`ghost.ts`).
+  const cardGhostRef = useGhostRef(cardRef);
   const [placed, setPlaced] = useState<Placed | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
 
@@ -109,7 +112,7 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
     const onDown = (e: PointerEvent) => {
       down = { x: e.clientX, y: e.clientY };
     };
-    const onClick = (e: MouseEvent) => {
+    const onClick = (e: MouseEvent, named?: PressedThing) => {
       const at = down;
       down = null;
       if (!(e.target instanceof Element)) return;
@@ -122,7 +125,10 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
       // A port has its own card; any other click on a device's plate is the device's.
       const portEl = e.target.closest<HTMLElement>('[data-port-id]');
       const portId = portEl?.dataset.portId;
-      const t = portEl != null && portId != null && portEl.closest(CANVAS_SELECTOR) != null ? { el: portEl, kind: 'port' as const, id: portId } : thingOf(e.target);
+      const landed = portEl != null && portId != null && portEl.closest(CANVAS_SELECTOR) != null ? { el: portEl, kind: 'port' as const, id: portId } : thingOf(e.target);
+      // Where cables cross, the press is for the one the pointer picked, which need not be the one it landed on.
+      const picked = named != null ? refind(named) : null;
+      const t = named == null ? landed : picked != null ? { el: picked, kind: named.kind, id: named.id } : null;
       if (t == null) return close();
       const r = t.el.getBoundingClientRect();
       const fx = r.width > 0 ? (e.clientX - r.left) / r.width : 0.5;
@@ -133,21 +139,35 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       // The card is the top thing after a peek: Escape puts it away and nothing else, so a second Esc is the one
-      // that leaves an opened device (sign-off r60, r116).
-      if (nextEscape({ peek: document.querySelector('.port-peek') != null, card: pinnedRef.current != null }) !== 'card') return;
+      // that leaves an opened device (sign-off r60, r116). Search, a sheet or a menu opened over it goes first.
+      if (nextEscape({ above: openAbove(), peek: document.querySelector('.port-peek') != null, card: pinnedRef.current != null }) !== 'card') return;
       e.preventDefault();
       e.stopPropagation();
       close();
     };
+    // A double-click anywhere but on the card itself, where it selects a word to copy.
+    const onDouble = (e: MouseEvent) => {
+      if (e.target instanceof Node && cardRef.current?.contains(e.target)) return;
+      close();
+    };
+    // A thing that stops its own click sends it on by name (`ownPress.ts`).
+    const onOwnPress = (e: Event) => {
+      const press = (e as CustomEvent<OwnPress | null>).detail;
+      if (press?.click != null) onClick(press.click, press.thing);
+    };
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('click', onClick);
-    document.addEventListener('dblclick', close);
+    window.addEventListener(OWN_PRESS_EVENT, onOwnPress);
+    // Heard on the way down: a name keeps its double-click to itself (`NameEdit.tsx`), and the card still goes, so
+    // that the first Escape after it is the name box's.
+    document.addEventListener('dblclick', onDouble, true);
     document.addEventListener('contextmenu', close, true);
     window.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('click', onClick);
-      document.removeEventListener('dblclick', close);
+      window.removeEventListener(OWN_PRESS_EVENT, onOwnPress);
+      document.removeEventListener('dblclick', onDouble, true);
       document.removeEventListener('contextmenu', close, true);
       window.removeEventListener('keydown', onKey, true);
     };
@@ -181,15 +201,8 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
       const card = cardRef.current;
       if (canvas == null || card == null) return;
       const r = el.getBoundingClientRect();
-      const a = anchorOf(pinned, r);
-      const w = card.offsetWidth;
-      const h = card.offsetHeight;
-      // Right of the thing, or left of it when the canvas has no room on the right.
-      const right = a.right + LEADER_PX + w <= canvas.right - EDGE;
-      const left = right ? a.right + LEADER_PX : Math.max(canvas.left + EDGE, a.left - LEADER_PX - w);
-      const top = Math.max(canvas.top + EDGE, Math.min(a.y - h / 2, canvas.bottom - h - EDGE));
-      const off = busy || a.y < canvas.top || a.y > canvas.bottom || a.x < canvas.left || a.x > canvas.right;
-      const next: Placed = { ax: right ? a.right : a.left, ay: a.y, bx: right ? left : left + w, left, top, hidden: off };
+      const a = cardAnchor(pinned.target.kind, pinned, r, rowOf(pinned.target.kind, el));
+      const next = placeCard(a, { w: card.offsetWidth, h: card.offsetHeight }, canvas, busy);
       const key = `${next.ax}|${next.ay}|${next.bx}|${next.left}|${next.top}|${next.hidden}`;
       if (key !== last) {
         last = key;
@@ -213,6 +226,8 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
     window.setTimeout(() => setCopied(null), 2000);
   };
   const hidden = placed == null || placed.hidden;
+  // In the Diagram look a double-click opens nothing, so the card does not say it does.
+  const opens = pinned.el.closest(DIAGRAM_SELECTOR) != null ? null : facts.opens;
   return createPortal(
     <>
       {!hidden && (
@@ -222,9 +237,11 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
         </svg>
       )}
       <div
-        ref={cardRef}
+        ref={cardGhostRef}
         className="quick-card"
         role="dialog"
+        // The selection's own card: with it open, the arrow keys and Delete are still the selection's (`shell/keyOwner.ts`).
+        data-selection-card=""
         aria-label={`${facts.title}, in short`}
         data-testid="quick-card"
         data-print-omit=""
@@ -265,7 +282,7 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
           <button type="button" className="quick-card__details" onClick={showDetails}>
             Details
           </button>
-          {facts.opens && <span className="quick-card__hint">Double-click to open inside</span>}
+          {opens != null && <span className="quick-card__hint">{OPENS_HINT[opens]}</span>}
         </div>
       </div>
     </>,
