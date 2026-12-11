@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.drive-lib.tsbuildinfo",
+    // The drive harnesses import the app as if they sat in src/ (drive-lib/run.mjs copies them there to run).
+    "rootDirs": ["./src", "../scripts/drive-lib", "./drive-lib-types"],
+    // scripts/ has no node_modules of its own.
+    "paths": { "*": ["./node_modules/@types/*", "./node_modules/*"] }
+  },
+  "include": ["../scripts/drive-lib/seed.ts", "../scripts/drive-lib/harness.tsx", "./drive-lib-types", "./src/engine/node-shims.d.ts"]
+}

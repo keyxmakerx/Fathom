@@ -662,7 +662,10 @@ export function seedShelfRoomScene(catalogue: CatalogueModel[], me: string): Doc
   // 75 x 75 mm), so the shelf draws it solid beside the guessed, dashed ones.
   const edge = newSketchDevice(working, 'bnuuy-edge', me);
   working = placeOnShelf(edge.doc, edge.chassisId, shelfId, 4, { actor: me });
-  working = setChassisField(working, edge.chassisId, 'model', 'R2', { actor: me });
+  // The editor sets only a chassis's serial (`setChassisField`); a model is the catalogue's word, set as a capture does.
+  const withModel = begin(working, { actor: me });
+  setNodeField(withModel, edge.chassisId, 'Chassis.model', identifier('R2'));
+  working = finish(withModel, 'seed: catalogue model');
   const view = viewOf(working, catalogue);
   const rack = view.racks.find((r) => r.id === rackId)!;
   const swPorts = rack.chassis.find((c) => c.hostname === 'core-sw')!.ports;
