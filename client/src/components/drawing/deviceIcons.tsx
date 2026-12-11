@@ -8,7 +8,7 @@ export const ICON_W = 56;
 export const ICON_H = 40;
 export const ICON_STROKE = 1.6;
 
-export const ICON_KINDS = ['router', 'switch', 'firewall', 'server', 'access_point', 'internet', 'pc', 'printer', 'patch_panel'] as const;
+export const ICON_KINDS = ['router', 'switch', 'firewall', 'server', 'access_point', 'internet', 'pc', 'printer', 'patch_panel', 'load_balancer'] as const;
 
 export type IconKind = (typeof ICON_KINDS)[number];
 
@@ -70,15 +70,24 @@ const GLYPHS: Record<IconKind, ReactNode> = {
       ))}
     </>
   ),
+  // F5-2 (#389): one way in fanning out to three, the pool behind a virtual address.
+  load_balancer: (
+    <>
+      <rect x="3" y="6" width="50" height="28" />
+      <path d="M9 20 H22 M22 20 L31 13 H45 M22 20 H45 M22 20 L31 27 H45 M41 10 L45 13 L41 16 M41 17 L45 20 L41 23 M41 24 L45 27 L41 30" fill="none" />
+      <circle cx="22" cy="20" r="2.2" fill="currentColor" />
+    </>
+  ),
 };
 
-/** `Device.role` → icon. A role with no icon (`load_balancer`, `other`, unset) draws a box. */
+/** `Device.role` → icon. A role with no icon (`other`, unset) draws a box. */
 const BY_ROLE: Record<string, IconKind> = {
   router: 'router',
   switch: 'switch',
   firewall: 'firewall',
   server: 'server',
   access_point: 'access_point',
+  load_balancer: 'load_balancer',
 };
 
 export function iconForRole(role: string | null | undefined): IconKind | null {
