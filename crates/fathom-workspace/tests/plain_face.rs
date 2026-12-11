@@ -1312,6 +1312,7 @@ fn since_keys_match_the_old_hand_written_tables() {
         (30, &[N::Store, N::StockItem, N::StockLevel]),
         (39, &[N::NatPool]),
         (41, &[N::DhcpServer]),
+        (43, &[N::VirtualServer, N::LbPool, N::LbPoolMember]),
     ];
     let edges: &[(u32, &[E])] = &[
         (
@@ -1349,6 +1350,16 @@ fn since_keys_match_the_old_hand_written_tables() {
         ),
         (39, &[E::HasNatPool]),
         (41, &[E::HasDhcpServer, E::ServesDhcpOn]),
+        (
+            43,
+            &[
+                E::HasVirtualServer,
+                E::HasLbPool,
+                E::HasPoolMember,
+                E::UsesPool,
+                E::SnatFrom,
+            ],
+        ),
     ];
     for k in N::ALL.iter().filter(|k| k.layer() != Layer::Plan) {
         let want = nodes.iter().find(|(_, ks)| ks.contains(k)).map(|(m, _)| *m);
