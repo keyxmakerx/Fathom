@@ -37,9 +37,11 @@ export interface Hit {
   /** Drawn hops from the start; null where the relation has no hops. */
   hops: number | null;
   how: string;
-  /** Devices (row keys) and cables between this one and the start, for Show on canvas. */
+  /** Devices (row keys) and cables on this one's last step towards the start, for Show on canvas. */
   via: readonly string[];
   cables: readonly string[];
+  /** A drawn path's hit for the device one step nearer the start, whose route carries on from there. */
+  up?: Hit;
 }
 
 export interface RelateGraph {
@@ -209,10 +211,18 @@ function resolveAnchor(g: RelateGraph, a: Exclude<Anchor, { kind: 'those' }>): R
 
 type Hits = Map<string, Hit>;
 
+/** What a drawn route needs for its words, built from its parent's: the nearest three names, the start's, the count. */
+interface Trail {
+  near: readonly string[];
+  origin: string;
+  n: number;
+}
+
 function pathTo(g: RelateGraph, from: ReadonlySet<string>): Hits {
   const out: Hits = new Map();
-  // Breadth first from every start at once; each device keeps the hop that first reached it.
-  const prev = new Map<string, { at: string; link: Link }>();
+  // Breadth first from every start at once; each device keeps the hop that first reached it, and builds its route
+  // from the device it was reached from, so a long chain costs one step per device.
+  const trails = new Map<string, Trail>();
   const seen = new Set(from);
   let frontier = [...from];
   let hops = 0;
@@ -220,27 +230,17 @@ function pathTo(g: RelateGraph, from: ReadonlySet<string>): Hits {
     hops += 1;
     const next: string[] = [];
     for (const at of frontier) {
+      const parent = trails.get(at);
+      const here = g.name(at);
+      const trail: Trail = parent ? { near: [here, ...parent.near].slice(0, 3), origin: parent.origin, n: parent.n + 1 } : { near: [here], origin: here, n: 1 };
       for (const link of g.links(at, true)) {
         if (seen.has(link.to)) continue;
         seen.add(link.to);
-        prev.set(link.to, { at, link });
+        trails.set(link.to, trail);
         next.push(link.to);
-        // Walk back to the start: the device's own port first, then the names on the way.
-        const names: string[] = [];
-        const via: string[] = [];
-        const cables: string[] = [];
-        let cur = link.to;
-        let firstPort = '';
-        for (let step = prev.get(cur); step; step = prev.get(cur)) {
-          if (cur === link.to) firstPort = step.link.farPort;
-          names.push(g.name(step.at));
-          via.push(step.at);
-          cables.push(...step.link.cables);
-          cur = step.at;
-        }
-        const chain = names.length > 3 ? [names[0]!, '…', names[names.length - 1]!] : names;
-        const start = firstPort || (link.cables.length === 0 ? 'drawn line' : '');
-        out.set(link.to, { hops, how: [start, ...chain].filter((x) => x !== '').join(' → '), via, cables });
+        const chain = trail.n > 3 ? [trail.near[0]!, '…', trail.origin] : trail.near;
+        const start = link.farPort || (link.cables.length === 0 ? 'drawn line' : '');
+        out.set(link.to, { hops, how: [start, ...chain].filter((x) => x !== '').join(' → '), via: [at], cables: link.cables, up: out.get(at) });
       }
     }
     frontier = next;
@@ -543,11 +543,15 @@ export function canvasKeys(g: RelateGraph, run: RelateRun): Set<string> {
     const id = g.rows.get(k)?.deviceNodeId;
     if (id) out.add(id);
   };
+  // A drawn route is walked up to the start once: two results sharing a stretch stop where they meet.
+  const walked = new Set<Hit>();
   for (const k of run.keys) {
     device(k);
-    const h = run.hits.get(k);
-    h?.via.forEach(device);
-    h?.cables.forEach((c) => out.add(c));
+    for (let h = run.hits.get(k); h && !walked.has(h); h = h.up) {
+      walked.add(h);
+      h.via.forEach(device);
+      h.cables.forEach((c) => out.add(c));
+    }
   }
   if (run.keys.length > 0) run.starts.forEach(device);
   return out;

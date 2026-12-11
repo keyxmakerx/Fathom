@@ -34,10 +34,19 @@ export function useSharedViews(organisationId: string, designId?: string | null)
   useEffect(() => {
     if (!organisationId) return undefined;
     let live = true;
-    // A design's list that cannot be read (no read on it, an older server) leaves the organisation's standing.
-    Promise.all([fetchSharedViews(organisationId), designId ? fetchDesignSharedViews(organisationId, designId).catch(() => []) : Promise.resolve([])])
-      .then(([list, ofDesign]) => {
-        if (live) setViews(fromServer([...list, ...ofDesign]));
+    // A design's list that cannot be read leaves the organisation's standing, and says so.
+    let designFailed = false;
+    const ofDesign = designId
+      ? fetchDesignSharedViews(organisationId, designId).catch(() => {
+          designFailed = true;
+          return [];
+        })
+      : Promise.resolve([]);
+    Promise.all([fetchSharedViews(organisationId), ofDesign])
+      .then(([list, mine]) => {
+        if (!live) return;
+        setViews(fromServer([...list, ...mine]));
+        setError(designFailed ? 'Views shared with this design could not be loaded. Reopen Inventory to try again.' : null);
       })
       .catch(() => {
         if (live) setError('Shared views could not be loaded. Reopen Inventory to try again.');
@@ -49,8 +58,13 @@ export function useSharedViews(organisationId: string, designId?: string | null)
 
   const share = useCallback(
     async (v: { kind: string; name: string; q: string; sorts: readonly SortKey[] }, toDesign = false) => {
+      // Sharing with a design that is not open must not fall through to the whole organisation.
+      if (toDesign && !designId) {
+        setError('Open a design to share a view with it.');
+        return null;
+      }
       try {
-        const made = fromServer([await createSharedView(organisationId, { ...v, name: v.name.trim() || 'Shared view' }, toDesign && designId ? designId : undefined)])[0]!;
+        const made = fromServer([await createSharedView(organisationId, { ...v, name: v.name.trim() || 'Shared view' }, toDesign ? (designId ?? undefined) : undefined)])[0]!;
         setViews((all) => [...all, made]);
         setError(null);
         return made;

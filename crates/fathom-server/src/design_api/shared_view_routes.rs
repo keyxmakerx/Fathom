@@ -64,6 +64,25 @@ async fn list_handler(
     PathExtractor(organisation): PathExtractor<String>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
+    list(state, organisation, None, signed).await
+}
+
+async fn list_design_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    list(state, organisation, Some(design), signed).await
+}
+
+/// One body for both lists: the organisation's, or one design's.
+async fn list(
+    state: DesignApiState,
+    organisation: String,
+    design: Option<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = design.as_deref().map(parse_design).transpose()?;
     let mut client = state
         .sessions
         .pool()
@@ -77,7 +96,7 @@ async fn list_handler(
         tenant_key: &tenant_key,
         watch: &state.watch,
     };
-    let found = shared_views::list(&tx, &auth).await?;
+    let found = shared_views::list(&tx, &auth, design_id).await?;
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(Json::Arr(
         found.iter().map(SharedView::to_json).collect(),
@@ -98,32 +117,6 @@ async fn create_design_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     create(state, organisation, Some(design), signed).await
-}
-
-async fn list_design_handler(
-    State(state): State<DesignApiState>,
-    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
-    signed: Signed,
-) -> Result<Response, RouteError> {
-    let design_id = parse_design(&design)?;
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(SessionError::Pool)?;
-    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
-    let auth = Authority {
-        ring: &state.ring,
-        ctx: &ctx,
-        tenant_key: &tenant_key,
-        watch: &state.watch,
-    };
-    let found = shared_views::list_for_design(&tx, &auth, design_id).await?;
-    tx.commit().await.map_err(SessionError::Db)?;
-    Ok(json_response(Json::Arr(
-        found.iter().map(SharedView::to_json).collect(),
-    )))
 }
 
 /// One body for both lists: the organisation's, or one design's.

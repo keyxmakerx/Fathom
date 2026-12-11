@@ -31,7 +31,7 @@ use crate::corrections;
 use crate::crypto;
 use crate::designs::DesignError;
 use crate::field_defs::{is_unsafe_char, may_change_shared, require_draw, tidy_text};
-use crate::grants::{self, Authority, AuthorityError};
+use crate::grants::{self, Authority};
 use crate::keys;
 use crate::repo::DesignId;
 
@@ -293,41 +293,37 @@ async fn open_row(
 const SELECT_ROW: &str =
     "SELECT id, created_by, key_epoch, ciphertext, nonce, design_id FROM shared_views";
 
-/// Every view shared with the organisation, oldest first. Any member may read; the caller has
-/// already opened a tenant context.
+/// The views shared with the organisation (`design` None), or with one design, oldest first. A
+/// design's list needs `read` on it; a design that is not there is refused as one the caller may
+/// not read.
 pub async fn list(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
+    design: Option<DesignId>,
 ) -> Result<Vec<SharedView>, DesignError> {
     let tenant = auth.ctx.tenant().to_string();
-    let rows = tx
-        .query(
-            &format!(
-                "{SELECT_ROW} WHERE organisation_id = $1 AND design_id IS NULL ORDER BY created_at, id"
-            ),
-            &[&tenant],
-        )
-        .await?;
-    open_list(tx, auth, &rows).await
-}
-
-/// Every view shared with one design, oldest first. Needs `read` on the design; a design that is
-/// not there is refused as one the caller may not read.
-pub async fn list_for_design(
-    tx: &Transaction<'_>,
-    auth: &Authority<'_>,
-    design: DesignId,
-) -> Result<Vec<SharedView>, DesignError> {
-    corrections::authorise(tx, auth, design, Capability::Read).await?;
-    corrections::require_design(tx, auth, design).await?;
-    let rows = tx
-        .query(
-            &format!(
-                "{SELECT_ROW} WHERE organisation_id = $1 AND design_id = $2 ORDER BY created_at, id"
-            ),
-            &[&auth.ctx.tenant().to_string(), &design.to_string()],
-        )
-        .await?;
+    let rows = match design {
+        None => {
+            tx.query(
+                &format!(
+                    "{SELECT_ROW} WHERE organisation_id = $1 AND design_id IS NULL ORDER BY created_at, id"
+                ),
+                &[&tenant],
+            )
+            .await?
+        }
+        Some(design) => {
+            corrections::authorise(tx, auth, design, Capability::Read).await?;
+            corrections::require_design(tx, auth, design).await?;
+            tx.query(
+                &format!(
+                    "{SELECT_ROW} WHERE organisation_id = $1 AND design_id = $2 ORDER BY created_at, id"
+                ),
+                &[&tenant, &design.to_string()],
+            )
+            .await?
+        }
+    };
     open_list(tx, auth, &rows).await
 }
 
@@ -387,23 +383,13 @@ async fn row_to_change(
         )
         .await?;
     let maker = row.as_ref().map(|r| r.get::<_, String>(1));
-    let design = row.as_ref().and_then(|r| r.get::<_, Option<String>>(5));
-    if let Some(design) = design {
-        let steward = grants::is_steward(tx, auth)
-            .await
-            .map_err(DesignError::Authority)?;
-        if !steward {
-            if maker.as_deref() != Some(auth.ctx.actor().to_string().as_str()) {
-                return Err(DesignError::Authority(AuthorityError::NotAuthorised));
-            }
-            let design: DesignId = design
-                .parse()
-                .map_err(|_| DesignError::Corrupt("shared view design id"))?;
-            corrections::authorise(tx, auth, design, Capability::Draw).await?;
-        }
-        return row.ok_or(DesignError::NoSuchSharedView);
-    }
-    if may_change_shared(tx, auth, maker.as_deref()).await? {
+    let design = row
+        .as_ref()
+        .and_then(|r| r.get::<_, Option<String>>(5))
+        .map(|d| d.parse::<DesignId>())
+        .transpose()
+        .map_err(|_| DesignError::Corrupt("shared view design id"))?;
+    if may_change_shared(tx, auth, maker.as_deref(), design).await? {
         row.ok_or(DesignError::NoSuchSharedView)
     } else {
         Err(DesignError::NoSuchSharedView)

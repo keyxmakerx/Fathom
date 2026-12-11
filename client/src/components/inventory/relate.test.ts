@@ -132,3 +132,41 @@ describe('the words both ways', () => {
     ]);
   });
 });
+
+describe('a long drawn chain', () => {
+  // d0 - d1 - ... - d(N-1), each cabled to the next: routes are built from their parent's, one step per device.
+  const N = 3000;
+  const key = (i: number) => `d${i}`;
+  const rows = new Map(Array.from({ length: N }, (_, i) => [key(i), { key: key(i), title: key(i), cells: {}, tags: [], ids: {} } as unknown as InvRow]));
+  const g = {
+    rows,
+    name: (k: string) => k,
+    keyOfHost: new Map<string, string>(),
+    keyOfDevice: new Map<string, string>(),
+    links: (k: string) => {
+      const i = Number(k.slice(1));
+      const out = [];
+      if (i > 0) out.push({ to: key(i - 1), port: 'a', farPort: 'b', cables: [`c${i - 1}`] });
+      if (i < N - 1) out.push({ to: key(i + 1), port: 'b', farPort: 'a', cables: [`c${i}`] });
+      return out;
+    },
+    runEnds: () => [],
+    vendorOf: () => '',
+    networks: () => {
+      throw new Error('not used');
+    },
+  } as Parameters<typeof runRelations>[0];
+  const idx = setUp(buildSample(sample('home-lab'), new Map()).doc).idx; // not read by path-to
+  const run = () => runRelations(g, idx, parseQuery('path-to:device:d0', [], 'devices').terms, null);
+
+  it('names the nearest step, then … then the start, and lights the whole route once', () => {
+    const r = run();
+    expect(r.errors).toEqual([]);
+    expect(r.keys.length).toBe(N - 1);
+    expect(r.hits.get(key(2))!.how).toBe('a → d1 → d0');
+    expect(r.hits.get(key(N - 1))!.hops).toBe(N - 1);
+    expect(r.hits.get(key(N - 1))!.how).toBe(`a → d${N - 2} → … → d0`);
+    const lit = canvasKeys(g, { ...r, keys: [key(N - 1)] });
+    expect(lit.size).toBe(N - 1); // every cable from d(N-1) back to d0; these rows carry no canvas ids
+  });
+});
