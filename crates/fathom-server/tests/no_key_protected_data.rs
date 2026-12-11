@@ -435,6 +435,28 @@ const TABLES: &[TableClaim] = &[
               bucket word and the matched node's id, none of which holds what was read.",
     },
     TableClaim {
+        name: "unsorted_entries",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "one thing taken in that the design does not hold yet (migration 0120, ADR-0094): \
+              what was read off its label and the note a person typed, one sealed blob. The \
+              plaintext columns are ids, where it was as a node id, the count and scan it came \
+              from, who, its state and decision, the node it became, a photo count and times, \
+              none of which holds typed or read words.",
+    },
+    TableClaim {
+        name: "unsorted_photos",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "up to two photos of an Unsorted entry (migration 0120): the picture, sealed and \
+              bound to its entry and slot, since a box label can show serials. The plaintext \
+              columns are ids, the slot, who, when and the picture's size in bytes.",
+    },
+    TableClaim {
         name: "org_content_keys",
         protection: Protection::KeyProtected {
             columns: &["wrapped_key"],

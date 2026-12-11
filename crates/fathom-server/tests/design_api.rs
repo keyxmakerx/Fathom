@@ -539,7 +539,7 @@ fn a_plain_face_payload(seed: u128) -> Vec<u8> {
 /// of writing, whose minor component this is. Kept as its own named constant
 /// rather than a bare `14` at each call site so a future schema bump has one
 /// place to change.
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 43;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 44;
 
 fn save_body(schema_version: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = schema_version.to_le_bytes().to_vec();
@@ -11024,4 +11024,824 @@ async fn with_two_stewards_an_appointment_waits_for_the_second_and_gives_nothing
     )
     .await;
     assert_eq!(status, "403", "an unseconded appointment gives nothing");
+}
+
+// ---------------------------------------------------------------------------
+// Receive and Unsorted (ADR-0094 decision 10; migration 0120; VER-5)
+// ---------------------------------------------------------------------------
+
+/// A JPEG-shaped photo as a phone camera writes one: Exif with a GPS position before the picture.
+/// The server knows a picture by its segments only, so the scan data is just the tag.
+fn a_jpeg(tag: &str) -> Vec<u8> {
+    let exif = b"Exif\0\0MM\0*GPSLatitude 51.5007N";
+    let mut b = vec![0xff, 0xd8, 0xff, 0xe1];
+    b.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+    b.extend_from_slice(exif);
+    b.extend_from_slice(&a_clean_jpeg(tag)[2..]);
+    b
+}
+
+/// What the server keeps of [`a_jpeg`]: the picture, no metadata.
+fn a_clean_jpeg(tag: &str) -> Vec<u8> {
+    let mut b = vec![0xff, 0xd8, 0xff, 0xdb, 0, 3, 0, 0xff, 0xda, 0, 3, 1];
+    b.extend_from_slice(tag.as_bytes());
+    b.extend_from_slice(&[0xff, 0xd9]);
+    b
+}
+
+fn unsorted_path(estate: &Estate, design: impl std::fmt::Display) -> String {
+    format!(
+        "/organisations/{}/designs/{}/unsorted",
+        estate.organisation, design
+    )
+}
+
+fn receive_body(read: &str, note: Option<&str>, place: Option<&str>) -> Vec<u8> {
+    let mut fields = vec![("read", jstr(read))];
+    if let Some(n) = note {
+        fields.push(("note", jstr(n)));
+    }
+    if let Some(p) = place {
+        fields.push(("place", jstr(p)));
+    }
+    canon(fields)
+}
+
+/// `{entries: [{id, ifVersion, became?}]}`.
+fn entries_body(items: &[(&str, i64, Option<&str>)]) -> Vec<u8> {
+    let list = items
+        .iter()
+        .map(|(id, v, became)| {
+            let mut m = std::collections::BTreeMap::new();
+            m.insert("id".to_string(), jstr(id));
+            m.insert("ifVersion".to_string(), fathom_canon::Json::Int(*v));
+            if let Some(b) = became {
+                m.insert("became".to_string(), jstr(b));
+            }
+            fathom_canon::Json::Obj(m)
+        })
+        .collect();
+    canon(vec![("entries", fathom_canon::Json::Arr(list))])
+}
+
+async fn receive(addr: SocketAddr, who: &Person, path: &str, read: &str) -> Obj {
+    expect_ok(
+        call(
+            addr,
+            who,
+            "POST",
+            path,
+            &receive_body(read, None, Some(A_RACK)),
+        )
+        .await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn unsorted_refuses_a_caller_without_read_the_same_for_a_real_design_and_an_invented_one() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ungranted = a_member_as(&pool, &ring, &estate, "ungranted", repo::Role::Member).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    let real = unsorted_path(&estate, design);
+    let fake = unsorted_path(&estate, a_design_id_nothing_was_ever_created_under());
+    let id = fathom_server::ids::new_ulid().to_string();
+    let calls: Vec<(&str, String, Vec<u8>)> = vec![
+        (
+            "POST",
+            String::new(),
+            receive_body("FOC2145X0AB", None, None),
+        ),
+        ("GET", String::new(), Vec::new()),
+        ("POST", format!("/{id}/photos"), a_jpeg("x")),
+        ("GET", format!("/{id}/photos/1"), Vec::new()),
+        (
+            "POST",
+            "/sort".to_string(),
+            entries_body(&[(&id, 1, Some(&a_node(1)))]),
+        ),
+        (
+            "POST",
+            "/discard".to_string(),
+            entries_body(&[(&id, 1, None)]),
+        ),
+    ];
+    for (method, tail, body) in calls {
+        let (rs, rb) = call(addr, &ungranted, method, &format!("{real}{tail}"), &body).await;
+        let (fs, fb) = call(addr, &ungranted, method, &format!("{fake}{tail}"), &body).await;
+        assert_eq!(
+            rs,
+            "403",
+            "{method} {tail}: {}",
+            String::from_utf8_lossy(&rb)
+        );
+        assert_eq!(
+            (rs, rb),
+            (fs, fb),
+            "{method} {tail}: real and invented read the same"
+        );
+    }
+    let client = support::superuser_client_on_test_database().await;
+    let n: i64 = client
+        .query_one(
+            "SELECT count(*) FROM unsorted_entries WHERE organisation_id = $1",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(n, 0, "the refused add stored nothing");
+}
+
+/// The plan's "done when": three boxes received on a phone become one device to place and two
+/// spares at a desk, in one call, with their serials and photos.
+#[tokio::test]
+async fn unsorted_three_boxes_received_become_one_device_and_two_spares() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let bob = a_member_with(&pool, &ring, &estate, "bob", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+
+    // Ann receives three boxes on her phone; the first with a note.
+    let first = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &path,
+            &receive_body("FOC2145X0AB", Some(" dented\n box "), Some(A_RACK)),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(text_of(&first, "read"), "FOC2145X0AB");
+    assert_eq!(text_of(&first, "note"), "dented box");
+    assert_eq!(text_of(&first, "place"), A_RACK);
+    assert_eq!(text_of(&first, "state"), "waiting");
+    assert_eq!(text_of(&first, "addedByName"), "ann");
+    assert_eq!(int_of(&first, "photos"), 0);
+    let e1 = text_of(&first, "id");
+    let e2 = text_of(&receive(addr, &ann, &path, "FOC2145X0AC").await, "id");
+    let e3 = text_of(&receive(addr, &ann, &path, "FOC2145X0AD").await, "id");
+
+    // A box with no label is kept by its photo alone.
+    let bare = expect_ok(call(addr, &ann, "POST", &path, &canon(vec![])).await).await;
+    assert_eq!(text_of(&bare, "read"), "");
+
+    // A note typed after the scan, by the one who added it only.
+    let noted = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{e2}/note"),
+            &canon(vec![("note", jstr("two in one box"))]),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(text_of(&noted, "note"), "two in one box");
+    assert_eq!(
+        text_of(&noted, "read"),
+        "FOC2145X0AC",
+        "what was read stays"
+    );
+    let (status, _) = call(
+        addr,
+        &bob,
+        "POST",
+        &format!("{path}/{e2}/note"),
+        &canon(vec![("note", jstr("x"))]),
+    )
+    .await;
+    assert_eq!(status, "404");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{e2}/note"),
+        &canon(vec![("note", jstr("enable secret cisco123"))]),
+    )
+    .await;
+    assert_eq!(status, "422", "a note is checked as a count's is");
+
+    // Photos: two at most, pictures only, and only by the one who added the entry.
+    for (n, e) in [(1, &e1), (2, &e2), (3, &e3)] {
+        let r = expect_ok(
+            call(
+                addr,
+                &ann,
+                "POST",
+                &format!("{path}/{e}/photos"),
+                &a_jpeg(&format!("box{n}")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(int_of(&r, "photos"), 1);
+    }
+    expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{e1}/photos"),
+            &a_jpeg("label"),
+        )
+        .await,
+    )
+    .await;
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{e1}/photos"),
+        &a_jpeg("3rd"),
+    )
+    .await;
+    assert_eq!(status, "429", "a third photo");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{e2}/photos"),
+        b"not a picture",
+    )
+    .await;
+    assert_eq!(status, "400", "not a picture");
+    let (status, _) = call(
+        addr,
+        &bob,
+        "POST",
+        &format!("{path}/{e2}/photos"),
+        &a_jpeg("b"),
+    )
+    .await;
+    assert_eq!(status, "404", "someone else's entry is not there");
+
+    // Each reader sees only their own; a drawer sees all four, and the photos.
+    let (_, body) = call(addr, &ann, "GET", &path, b"").await;
+    assert_eq!(list_of(&body).len(), 4);
+    let (_, body) = call(addr, &bob, "GET", &path, b"").await;
+    assert_eq!(list_of(&body).len(), 0);
+    let (status, _) = call(addr, &bob, "GET", &format!("{path}/{e1}/photos/1"), b"").await;
+    assert_eq!(status, "404");
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    let all = list_of(&body);
+    assert_eq!(all.len(), 4);
+    let versions: std::collections::BTreeMap<String, i64> = all
+        .iter()
+        .map(|e| (text_of(e, "id"), int_of(e, "version")))
+        .collect();
+    let (status, photo) = call(addr, &drawer, "GET", &format!("{path}/{e1}/photos/2"), b"").await;
+    assert_eq!(status, "200");
+    assert_eq!(photo, a_clean_jpeg("label"), "kept without its Exif");
+    let (status, photo) = call(addr, &ann, "GET", &format!("{path}/{e1}/photos/1"), b"").await;
+    assert_eq!(status, "200", "the one who added it reads it back");
+    assert_eq!(photo, a_clean_jpeg("box1"));
+
+    // A reader sorts nothing.
+    let sorting = [
+        (
+            e1.as_str(),
+            versions[&e1],
+            Some(format!("device:{}", fathom_server::ids::new_ulid())),
+        ),
+        (
+            e2.as_str(),
+            versions[&e2],
+            Some(format!("stock-item:{}", fathom_server::ids::new_ulid())),
+        ),
+        (
+            e3.as_str(),
+            versions[&e3],
+            Some(format!("stock-item:{}", fathom_server::ids::new_ulid())),
+        ),
+    ];
+    let sort_body = entries_body(
+        &sorting
+            .iter()
+            .map(|(id, v, b)| (*id, *v, b.as_deref()))
+            .collect::<Vec<_>>(),
+    );
+    let (status, _) = call(addr, &ann, "POST", &format!("{path}/sort"), &sort_body).await;
+    assert_eq!(status, "403");
+
+    // All or none: one stale version refuses the lot.
+    let stale = entries_body(&[
+        (&e1, versions[&e1], Some(&a_node(1))),
+        (&e2, 1, Some(&a_node(2))),
+    ]);
+    let (status, _) = call(addr, &drawer, "POST", &format!("{path}/sort"), &stale).await;
+    assert_eq!(status, "409");
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    assert!(list_of(&body)
+        .iter()
+        .all(|e| text_of(e, "state") == "waiting"));
+
+    // The drawer sorts the three in one call.
+    let (status, body) = call(addr, &drawer, "POST", &format!("{path}/sort"), &sort_body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let done = list_of(&body);
+    assert_eq!(done.len(), 3);
+    for (e, (_, _, became)) in done.iter().zip(sorting.iter()) {
+        assert_eq!(text_of(e, "state"), "sorted");
+        assert_eq!(&text_of(e, "became"), became.as_ref().unwrap());
+        assert_eq!(text_of(e, "decidedBy"), drawer.account.to_string());
+        assert_eq!(int_of(e, "photos"), 0, "the photos were emptied");
+    }
+    assert_eq!(
+        text_of(&done[0], "read"),
+        "FOC2145X0AB",
+        "the record keeps what was read"
+    );
+    let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{e1}/photos/1"), b"").await;
+    assert_eq!(status, "404", "an emptied photo is not there");
+    let (status, _) = call(addr, &drawer, "POST", &format!("{path}/sort"), &sort_body).await;
+    assert_eq!(status, "409", "sorted once");
+
+    let client = support::superuser_client_on_test_database().await;
+    let left: i64 = client
+        .query_one(
+            "SELECT COALESCE(sum(bytes), 0)::bigint FROM unsorted_photos WHERE entry_id = ANY($1)",
+            &[&vec![e1.clone(), e2.clone(), e3.clone()]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(left, 0);
+
+    // Discarding re-seals what was read as empty.
+    let bare_id = text_of(&bare, "id");
+    let bare_v = int_of(&bare, "version");
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/discard"),
+        &entries_body(&[(&bare_id, bare_v, None)]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (_, body) = call(addr, &ann, "GET", &path, b"").await;
+    let mine = list_of(&body);
+    let b = mine.iter().find(|e| text_of(e, "id") == bare_id).unwrap();
+    assert_eq!(text_of(b, "state"), "discarded");
+}
+
+#[tokio::test]
+async fn unsorted_discarding_empties_what_was_read_and_the_photos() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+
+    let e = receive(addr, &ann, &path, "QWV-9931-DISCARD-ME").await;
+    let id = text_of(&e, "id");
+    let e = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{id}/photos"),
+            &a_jpeg("p"),
+        )
+        .await,
+    )
+    .await;
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/discard"),
+        &entries_body(&[(&id, int_of(&e, "version"), None)]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    let all = list_of(&body);
+    let d = all.iter().find(|x| text_of(x, "id") == id).unwrap();
+    assert_eq!(text_of(d, "state"), "discarded");
+    assert_eq!(text_of(d, "read"), "");
+    assert_eq!(int_of(d, "photos"), 0);
+    let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{id}/photos/1"), b"").await;
+    assert_eq!(status, "404");
+    let client = support::superuser_client_on_test_database().await;
+    let bytes: i32 = client
+        .query_one(
+            "SELECT bytes FROM unsorted_photos WHERE entry_id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(bytes, 0);
+}
+
+#[tokio::test]
+async fn unsorted_a_photo_is_refused_once_decided_under_another_design_and_over_the_limit() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (_other_scope, other) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let other_path = unsorted_path(&estate, other);
+    let photo = |id: &str, on: &str| format!("{on}/{id}/photos");
+
+    // Under another design's path an entry is not there, though Ann may use that design.
+    let e = receive(addr, &ann, &path, "LATE-PHOTO-0001").await;
+    let id = text_of(&e, "id");
+    let (status, _) = call(addr, &ann, "GET", &other_path, b"").await;
+    assert_eq!(status, "200", "Ann can read the other design");
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &other_path), &a_jpeg("x")).await;
+    assert_eq!(status, "404", "an entry under another design's path");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "GET",
+        &format!("{other_path}/{id}/photos/1"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "404");
+
+    // Over the limit, and pictures the phone never sends.
+    let mut big = a_jpeg("big");
+    big.splice(
+        big.len() - 2..big.len() - 2,
+        std::iter::repeat_n(7u8, 1_000_001),
+    );
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &path), &big).await;
+    assert_eq!(status, "400", "a photo over 1 MB");
+    let png = [
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+        b"tEXtGPS",
+    ]
+    .concat();
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &path), &png).await;
+    assert_eq!(
+        status, "400",
+        "a PNG: only a JPEG, which the server can clean"
+    );
+    let mut cut = a_jpeg("cut");
+    cut.truncate(cut.len() - 2);
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &path), &cut).await;
+    assert_eq!(status, "400", "a JPEG with no end");
+
+    // Once sorted or discarded, an entry takes no more photos.
+    let d = receive(addr, &ann, &path, "LATE-PHOTO-0002").await;
+    let did = text_of(&d, "id");
+    let became = format!("stock-item:{}", fathom_server::ids::new_ulid());
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/sort"),
+        &entries_body(&[(&id, int_of(&e, "version"), Some(&became))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/discard"),
+        &entries_body(&[(&did, int_of(&d, "version"), None)]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    for gone in [&id, &did] {
+        let (status, _) = call(addr, &ann, "POST", &photo(gone, &path), &a_jpeg("late")).await;
+        assert_eq!(status, "409", "a photo after the entry was decided");
+    }
+    let client = support::superuser_client_on_test_database().await;
+    let photos: i64 = client
+        .query_one(
+            "SELECT count(*) FROM unsorted_photos WHERE entry_id = ANY($1)",
+            &[&vec![id.clone(), did.clone()]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(photos, 0, "nothing was stored by any refused photo");
+}
+
+#[tokio::test]
+async fn unsorted_an_entry_and_a_photo_are_sealed_at_rest_and_bound_to_their_rows() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+
+    let read = "ZQX-5512-UNIQUE-BOX";
+    let a = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &path,
+            &receive_body(read, Some("Hartwell crate"), None),
+        )
+        .await,
+    )
+    .await;
+    let b = receive(addr, &ann, &path, "ZQX-5513-OTHER-BOX").await;
+    let (a, b) = (text_of(&a, "id"), text_of(&b, "id"));
+    let picture = a_jpeg("PICTURE-OF-A-LABEL-FOC2145X0AB");
+    expect_ok(call(addr, &ann, "POST", &format!("{path}/{a}/photos"), &picture).await).await;
+    expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{b}/photos"),
+            &a_jpeg("other"),
+        )
+        .await,
+    )
+    .await;
+
+    let client = support::superuser_client_on_test_database().await;
+    let row = client
+        .query_one(
+            "SELECT t::text, ciphertext, nonce FROM unsorted_entries t WHERE id = $1",
+            &[&a],
+        )
+        .await
+        .unwrap();
+    let (rendered, ciphertext, nonce): (String, Vec<u8>, Vec<u8>) =
+        (row.get(0), row.get(1), row.get(2));
+    for needle in [read, "UNIQUE", "Hartwell"] {
+        assert!(!rendered.contains(needle), "{needle} in {rendered}");
+        assert!(
+            !ciphertext
+                .windows(needle.len())
+                .any(|w| w == needle.as_bytes()),
+            "{needle} in the ciphertext"
+        );
+    }
+    let photo = client
+        .query_one(
+            "SELECT ciphertext, nonce FROM unsorted_photos WHERE entry_id = $1 AND slot = 1",
+            &[&a],
+        )
+        .await
+        .unwrap();
+    let (photo_ct, photo_nonce): (Vec<u8>, Vec<u8>) = (photo.get(0), photo.get(1));
+    let needle = b"PICTURE-OF-A-LABEL";
+    assert!(!photo_ct.windows(needle.len()).any(|w| w == needle));
+
+    // Moved onto another entry, either sealed body fails to open.
+    client
+        .execute(
+            "UPDATE unsorted_entries SET ciphertext = $1, nonce = $2 WHERE id = $3",
+            &[&ciphertext, &nonce, &b],
+        )
+        .await
+        .unwrap();
+    let (status, _) = call(addr, &drawer, "GET", &path, b"").await;
+    assert_eq!(status, "500");
+    client
+        .execute(
+            "UPDATE unsorted_photos SET ciphertext = $1, nonce = $2 WHERE entry_id = $3",
+            &[&photo_ct, &photo_nonce, &b],
+        )
+        .await
+        .unwrap();
+    let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{b}/photos/1"), b"").await;
+    assert_eq!(status, "500", "a photo is bound to its entry");
+    // The entry's place is bound into its body.
+    client
+        .execute(
+            "UPDATE unsorted_entries SET place = 'rack:01JABCDEFGHJKMNPQRSTVWXYZ9' WHERE id = $1",
+            &[&a],
+        )
+        .await
+        .unwrap();
+    let (status, photo) = call(addr, &drawer, "GET", &format!("{path}/{a}/photos/1"), b"").await;
+    assert_eq!(status, "200", "the photo itself still opens");
+    assert_eq!(photo, a_clean_jpeg("PICTURE-OF-A-LABEL-FOC2145X0AB"));
+}
+
+#[tokio::test]
+async fn unsorted_the_app_role_cannot_delete_or_rewrite_and_the_database_binds_who() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let bob = a_member_with(&pool, &ring, &estate, "bob", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let id = text_of(&receive(addr, &ann, &path, "FOC2145X0AB").await, "id");
+    expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{id}/photos"),
+            &a_jpeg("p"),
+        )
+        .await,
+    )
+    .await;
+    let org = estate.organisation.to_string();
+    let (a, b) = (ann.account.to_string(), bob.account.to_string());
+
+    for sql in [
+        "DELETE FROM unsorted_entries WHERE id = $1",
+        "DELETE FROM unsorted_photos WHERE entry_id = $1",
+        "UPDATE unsorted_entries SET place = NULL WHERE id = $1",
+        "UPDATE unsorted_entries SET added_by = added_by WHERE id = $1",
+        "UPDATE unsorted_photos SET added_by = added_by WHERE entry_id = $1",
+    ] {
+        let r = run_as_app(&pool, &org, &a, &[(sql, &[&id])]).await;
+        assert!(r.is_err(), "{sql} must be refused");
+    }
+    // Deciding in someone else's name is refused by the database itself.
+    let r = run_as_app(
+        &pool,
+        &org,
+        &a,
+        &[(
+            "UPDATE unsorted_entries SET state = 'discarded', decided_by = $2, decided_at = now() \
+             WHERE id = $1",
+            &[&id, &b],
+        )],
+    )
+    .await;
+    assert!(r.is_err(), "decided_by must be the session's account");
+    // Adding in someone else's name is refused too.
+    let other = fathom_server::ids::new_ulid().to_string();
+    let r = run_as_app(
+        &pool,
+        &org,
+        &a,
+        &[(
+            "INSERT INTO unsorted_entries (organisation_id, id, design_id, added_by, ciphertext, \
+             nonce, key_epoch) VALUES ($1, $2, $3, $4, '\\x00', '\\x000000000000000000000000', 1)",
+            &[&org, &other, &design.to_string(), &b],
+        )],
+    )
+    .await;
+    assert!(r.is_err(), "added_by must be the session's account");
+}
+
+#[tokio::test]
+async fn unsorted_entries_do_not_cross_organisations_and_are_capped() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let id = text_of(&receive(addr, &ann, &path, "FOC2145X0AB").await, "id");
+    let other = bootstrap(&pool, &ring).await;
+
+    let count_as = |org: String| {
+        let pool = pool.clone();
+        let account = ann.account.to_string();
+        async move {
+            let mut conn = pool.get().await.unwrap();
+            let tx = conn.transaction().await.unwrap();
+            tx.execute(
+                "SELECT set_config('app.tenant_id', $1, true), \
+                        set_config('app.account_id', $2, true)",
+                &[&org, &account],
+            )
+            .await
+            .unwrap();
+            let n: i64 = tx
+                .query_one("SELECT count(*) FROM unsorted_entries", &[])
+                .await
+                .unwrap()
+                .get(0);
+            let p: i64 = tx
+                .query_one("SELECT count(*) FROM unsorted_photos", &[])
+                .await
+                .unwrap()
+                .get(0);
+            (n, p)
+        }
+    };
+    expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{id}/photos"),
+            &a_jpeg("p"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(count_as(estate.organisation.to_string()).await, (1, 1));
+    assert_eq!(count_as(other.organisation.to_string()).await, (0, 0));
+
+    // The design's ceiling: fill it as the superuser, then one more is refused.
+    let client = support::superuser_client_on_test_database().await;
+    client
+        .execute(
+            "INSERT INTO unsorted_entries (organisation_id, id, design_id, added_by, ciphertext, \
+             nonce, key_epoch) \
+             SELECT $1, substr(md5(g::text), 1, 26), $2, $3, '\\x00', \
+                    '\\x000000000000000000000000', 1 \
+             FROM generate_series(1, 499) g",
+            &[
+                &estate.organisation.to_string(),
+                &design.to_string(),
+                &estate.steward.account.to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    let (status, body) = call(addr, &ann, "POST", &path, &receive_body("X1", None, None)).await;
+    assert_eq!(status, "429", "{}", String::from_utf8_lossy(&body));
+}
+
+#[tokio::test]
+async fn accepting_a_count_moves_not_in_fathom_to_unsorted_and_empties_the_scan() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let counts = counts_path(&estate, design);
+    let path = unsorted_path(&estate, design);
+
+    let id = start_count(addr, &ann, &counts, None).await;
+    scan_found(addr, &ann, &counts, &id, "FOC2145X0AB", 1).await;
+    for read in ["00:1A:2B:3C:4D:5E", "SN-NOT-IN-FATHOM"] {
+        expect_ok(
+            call(
+                addr,
+                &ann,
+                "POST",
+                &format!("{counts}/{id}/scans"),
+                &scan_body(read, "unknown", None),
+            )
+            .await,
+        )
+        .await;
+    }
+    expect_ok(count_verb(addr, &ann, &counts, &id, "finish", 1).await).await;
+    expect_ok(count_verb(addr, &drawer, &counts, &id, "accept", 2).await).await;
+
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    let all = list_of(&body);
+    assert_eq!(all.len(), 2);
+    let reads: Vec<String> = all.iter().map(|e| text_of(e, "read")).collect();
+    assert_eq!(reads, ["00:1A:2B:3C:4D:5E", "SN-NOT-IN-FATHOM"]);
+    for e in &all {
+        assert_eq!(text_of(e, "countId"), id);
+        assert_eq!(text_of(e, "place"), A_RACK, "where the count was");
+        assert_eq!(text_of(e, "scannedByName"), "ann");
+        assert_eq!(text_of(e, "addedBy"), drawer.account.to_string());
+    }
+    // The count keeps the found scan's text and holds Not in Fathom's only in Unsorted.
+    let one = expect_ok(call(addr, &drawer, "GET", &format!("{counts}/{id}"), b"").await).await;
+    let scans = match &one["scans"] {
+        fathom_canon::Json::Arr(items) => items.clone(),
+        other => panic!("scans: {other:?}"),
+    };
+    let reads: Vec<String> = scans
+        .iter()
+        .map(|s| match s {
+            fathom_canon::Json::Obj(m) => text_of(m, "read"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(reads, ["FOC2145X0AB", "", ""]);
 }

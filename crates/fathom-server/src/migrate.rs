@@ -532,6 +532,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0105_shared_views.sql",
         sql: include_str!("../migrations/0105_shared_views.sql"),
     },
+    // Receive and Unsorted: things taken in that the design does not hold yet, and up to two
+    // photos each, sealed (ADR-0094 decision 10; VER-5). 0120 to 0124 were given to Verify so
+    // parallel branches do not collide.
+    Migration {
+        version: 120,
+        name: "0120_unsorted.sql",
+        sql: include_str!("../migrations/0120_unsorted.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

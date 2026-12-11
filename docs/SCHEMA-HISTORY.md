@@ -161,3 +161,7 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.43
 
 0.43 is load balancers (ADR-0093, sign-off r163, 2026-11-30; built 2026-12-11): three new kinds, VirtualServer (an address a load balancer answers on, its port and protocol, enabled, and source translation none, automap or a SNAT pool), LbPool and LbPoolMember (address and port); three containment edges (HasVirtualServer, HasLbPool, HasPoolMember) and two references (UsesPool, SnatFrom, the latter to 0.39's NatPool). Nine field keys (649-657). 62 §16.2: new node kinds and edge kinds are minor, and every field is on a new declarer. Whole change = MINOR. The reader still opens 0.10 to 0.42.
+
+## 0.44
+
+0.44 is a spare that holds docs (VER-5, ADR-0094 decision 10, Verify plan approved 2026-11-30): StockItem joins the Docable class, so a DocOn edge may point at a spare. Turning an Unsorted entry into a spare keeps the photo of its box on the spare's own "Photo" doc, as a device's photo is kept. Nothing removed, retyped or reordered; no field key. 62 §16.2: widening a reference edge's target class is minor. Whole change = MINOR. The reader still opens 0.10 to 0.43. (Built at 0.43 and renumbered to 0.44 in combined PR 3, after load balancers took 0.43.)

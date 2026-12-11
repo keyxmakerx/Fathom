@@ -207,32 +207,6 @@ fn type_json(t: &OrderType, with_source: bool) -> Json {
     obj(entries)
 }
 
-/// Opens the organisation's transaction and runs `f` in it, committing only on success.
-macro_rules! in_org {
-    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr) => {{
-        let mut client = $state
-            .sessions
-            .pool()
-            .get()
-            .await
-            .map_err(SessionError::Pool)?;
-        let ($tx, ctx, tenant_key) =
-            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
-        let $auth = Authority {
-            ring: &$state.ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &$state.watch,
-        };
-        let out = match $body {
-            Ok(v) => v,
-            Err(e) => return Ok(order_error_response(e)),
-        };
-        $tx.commit().await.map_err(SessionError::Db)?;
-        out
-    }};
-}
-
 async fn types_handler(
     State(state): State<DesignApiState>,
     PathExtractor(organisation): PathExtractor<String>,
@@ -242,7 +216,7 @@ async fn types_handler(
         let steward = grants::is_steward(&tx, &auth).await?;
         Ok::<_, OrderError>((steward, orders::list_types(&tx, &auth).await?))
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(obj(vec![
         ("steward", Json::Bool(steward)),
         (
@@ -287,7 +261,7 @@ async fn save_type_handler(
     let saved = in_org!(state, signed, organisation, |tx, auth| orders::save_type(
         &tx, &auth, req
     )
-    .await);
+    .await, or order_error_response);
     Ok(json_response(type_json(&saved, true)))
 }
 
@@ -301,7 +275,7 @@ async fn type_handler(
         let teams = orders::live_teams(&tx, &auth).await?;
         Ok::<_, OrderError>((ty, teams))
     }
-    .await);
+    .await, or order_error_response);
     let Json::Obj(mut m) = type_json(&ty, true) else {
         unreachable!("an order type is an object")
     };
@@ -326,7 +300,7 @@ async fn check_type_handler(
         &source,
         &field_sets
     )
-    .await);
+    .await, or order_error_response);
     Ok(json_response(answer))
 }
 
@@ -341,7 +315,7 @@ async fn list(
         let names = orders::opener_names(&tx, &auth, &lines).await?;
         Ok::<_, OrderError>((lines, names))
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(obj(vec![
         (
             "people",
@@ -394,7 +368,7 @@ async fn holds_handler(
     let held = in_org!(state, signed, organisation, |tx, auth| orders::held(
         &tx, &auth
     )
-    .await);
+    .await, or order_error_response);
     let opt = |v: Option<String>| v.map_or(Json::Null, Json::Str);
     Ok(json_response(obj(vec![(
         "holds",
@@ -438,7 +412,7 @@ async fn open_order_handler(
         let view = orders::open_order(&tx, &auth, &type_id, answers).await?;
         orders::describe(&tx, &auth, &view).await
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(view))
 }
 
@@ -451,7 +425,7 @@ async fn order_handler(
         let view = orders::get_order(&tx, &auth, &id).await?;
         orders::describe(&tx, &auth, &view).await
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(view))
 }
 
@@ -473,6 +447,6 @@ async fn act_handler(
         let view = orders::act(&tx, &auth, &id, &word, m).await?;
         orders::describe(&tx, &auth, &view).await
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(view))
 }

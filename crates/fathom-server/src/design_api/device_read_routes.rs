@@ -74,29 +74,6 @@ fn s(v: &str) -> Json {
     Json::Str(v.to_string())
 }
 
-macro_rules! in_org {
-    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident, $keys:ident| $body:expr) => {{
-        let mut client = $state
-            .sessions
-            .pool()
-            .get()
-            .await
-            .map_err(SessionError::Pool)?;
-        let ($tx, ctx, tenant_key) =
-            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
-        let $auth = Authority {
-            ring: &$state.ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &$state.watch,
-        };
-        let $keys = ReadingKeys::derive(&tenant_key, &ctx.tenant().to_string());
-        let out = $body;
-        $tx.commit().await.map_err(SessionError::Db)?;
-        out
-    }};
-}
-
 /// What the first transaction decided.
 enum Next {
     /// Ask what answers at the address who it is; nothing else is sent.

@@ -237,7 +237,8 @@ fn schema_version_is_the_trees() {
     // 0.40 -> 0.41: plaintext management services. Two optional fields on SystemSettings.
     // 0.41 -> 0.42: `ups` and `pdu` on `Device.role` (MOD-7); no field key; MINOR.
     // 0.42 -> 0.43: load balancers (ADR-0093). Three kinds, five edges, keys 649-657; MINOR.
-    assert_eq!(SCHEMA_VERSION, "0.43");
+    // 0.43 -> 0.44: StockItem joins the Docable class (VER-5); no field key; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.44");
 }
 
 #[test]
