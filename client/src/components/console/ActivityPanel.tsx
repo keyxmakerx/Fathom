@@ -74,6 +74,14 @@ const WORDS: Record<string, string> = {
 /** Why, in words, for the reasons the server records. */
 const REASONS: Record<string, string> = {
   bootstrap: 'first set-up',
+  setup: 'first set-up',
+  account_shell: 'for a new account',
+  reissued: 'a new one for an account',
+  org_shell: 'for a new organisation',
+  operator_created: 'for a new server admin',
+  operator_recovered_from_host: 'after a restore on the server machine',
+  adoption: 'for an account becoming a server admin',
+  steward_invitation: 'from a Steward',
   operator_custody: 'as server admin',
   presented_after_expiry: 'after it ran out',
   password_refused: 'wrong password',

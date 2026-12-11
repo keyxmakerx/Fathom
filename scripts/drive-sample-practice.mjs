@@ -351,6 +351,10 @@ async function runDrive(tab) {
   const options = await picker.locator('option').allInnerTexts();
   check('7. the picker lists this account by name and address', options.some((o) => o.includes(ADDRESS)), options.join(' | '));
   await shot(tab, 'p4-admin-accounts');
+  await tab.locator('.console__who').screenshot({ path: `${SHOTS}p4-admin-who.png` });
+  await tab.locator('.console-banner').screenshot({ path: `${SHOTS}p4-admin-notices.png` }).catch(() => {});
+  await picker.selectOption({ index: 1 });
+  await tab.locator('form.console__form:has(#console-reissue-id)').screenshot({ path: `${SHOTS}p4-admin-picker.png` });
 
   await tab.click('[data-testid="console-tab-activity"]');
   await tab.locator('[data-testid="activity-table"]').waitFor({ timeout: 15000 });
@@ -373,14 +377,18 @@ async function runDrive(tab) {
   });
   check('7. a date sits on one line', dateLines <= 1, `${dateLines} lines`);
   await shot(tab, 'p4-admin-activity');
+  await tab.locator('.console__activity').screenshot({ path: `${SHOTS}p4-admin-activity-table.png` });
 
   // 8. The same in dark.
   await tab.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
   await tab.waitForTimeout(400);
   await shot(tab, 'p4-admin-activity-dark');
+  await tab.locator('.console__activity').screenshot({ path: `${SHOTS}p4-admin-activity-table-dark.png` });
   await tab.click('[data-testid="console-tab-accounts"]');
   await tab.waitForTimeout(400);
   await shot(tab, 'p4-admin-accounts-dark');
+  await tab.locator('form.console__form:has(#console-reissue-id)').screenshot({ path: `${SHOTS}p4-admin-picker-dark.png` });
+  await tab.locator('.console-banner').screenshot({ path: `${SHOTS}p4-admin-notices-dark.png` }).catch(() => {});
   await tab.click('[data-testid="home-designs"]');
   await tab.waitForTimeout(1200);
   const darkCard = await tab.locator('.home-sample').boundingBox();
