@@ -53,7 +53,14 @@ Hypervisor and Firewall boards. ADR-0060 decision 10 governs how a device is ope
 never single lines, labelled with carrier and circuit IDs; a link to another organisation goes through
 a portal, as a cable between closets does. The tree in the path's pop-over is how you move and how
 permission is held. A saved list is a saved filter across everything. A map image may sit behind the
-estate, placed by hand, never required.
+estate, placed by hand, never required. **Built (ADR-0095, card d44):** a steward's placement is kept on the
+folder, anyone else's lasts the visit; customer sites fold behind the hub that serves them as a counted stack;
+a hollow diamond marks each connection point where a bundle meets a site; **Connection points** lists them
+across the organisation. The map image is not built.
+
+**The Diagram's two arrangements (ADR-0095, card d42).** By cable (boxes and their cables) and By network
+(boxes hung from a band per network, one ink line per interface, a dot where it joins). The switch sits in
+the tool row; it is not a view, and the view bar keeps its views.
 
 **Lenses.** Cables · Links · Routing · Power · Owner, one at a time. A lens changes marks and colours
 on the same boxes; it never moves or hides one. In Inventory it picks the columns. Routing is a lens,
