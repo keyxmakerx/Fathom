@@ -1,7 +1,7 @@
 // Share › View link (#50, Sign-offs pick A): a read-only snapshot of this design that someone
 // with no account opens. Off until a Steward of the whole organisation allows view links; then
 // a Steward of this design's folder makes one at the levels ticked, for 1, 7 or 30 days, sees
-// who opened each how often, and can end any of them.
+// how often each was opened, and can end any of them.
 
 import { useCallback, useEffect, useState } from 'react';
 
@@ -96,7 +96,7 @@ export function ViewLinkSection({
         <>
           <p className="share-panel__note">
             Anyone with a view link sees this design as it was when the link was made, without signing in. Later changes don&rsquo;t reach
-            it, and passwords and the vault never do.
+            it, and the vault and saved passwords never do.
           </p>
           {live.length > 0 && (
             <ul className="share-panel__links" data-testid="share-view-links">
@@ -145,7 +145,11 @@ export function ViewLinkSection({
               <input type="checkbox" checked={notes} onChange={(e) => setNotes(e.target.checked)} />
               <span>
                 <strong>Notes</strong>
-                <span className="org-field__hint"> Shared notes and labels.</span>
+                <span className="org-field__hint">
+                  {' '}
+                  Shared notes, and the labels on cables and lines. Fathom leaves out passwords it recognises, but it can&rsquo;t spot every
+                  one typed into a note, so read them first.
+                </span>
               </span>
             </label>
           </fieldset>
@@ -161,8 +165,8 @@ export function ViewLinkSection({
             ))}
           </fieldset>
           <p className="org-note">
-            Passwords, the vault, serial numbers, history and who changed what are never in it. Every time it is opened goes on the
-            organisation&rsquo;s history, and you can end it any time.
+            The vault, saved passwords, serial numbers, history and who changed what are never in it. Every time it is opened goes on
+            the organisation&rsquo;s history, and you can end it any time.
           </p>
           <div className="org-actions">
             <button type="submit" className="org-btn btn-main" disabled={busy}>

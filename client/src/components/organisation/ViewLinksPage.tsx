@@ -35,8 +35,8 @@ export function ViewLinksView({
       <div className="org-page__title">View links</div>
       <p className="org-field__hint">
         A view link lets someone without an account see one design, as it was when the link was made. Stewards make them from a
-        design&rsquo;s Share panel. They show layout, and addresses or notes only when ticked; never passwords, the vault, serial
-        numbers or history. Each lasts 7 days unless its maker chooses 1 or 30, and every open goes on the organisation&rsquo;s
+        design&rsquo;s Share panel. They show layout, and addresses or notes only when ticked; never the vault, saved passwords, serial
+        numbers or history, and a password typed into a note is left out when Fathom recognises it. Each lasts 7 days unless its maker chooses 1 or 30, and every open goes on the organisation&rsquo;s
         history.
       </p>
       <label className="org-radio" data-testid="view-links-switch">

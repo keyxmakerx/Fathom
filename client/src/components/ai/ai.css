@@ -947,7 +947,9 @@
   max-width: none;
 }
 
+/* Long command lines wrap on screen rather than hide past the box; Copy takes the lines whole. */
 .ai-script .ai-copy--block pre {
   min-width: 0;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

@@ -282,7 +282,7 @@ async fn open_handler(
         .await
         .map_err(SessionError::Pool)?;
     let tx = client.transaction().await.map_err(SessionError::Db)?;
-    let opened = match view_links::open(&tx, &state.ring, &token).await {
+    let opened = match view_links::open(&tx, &state.ring, &state.watch, &token).await {
         Ok(o) => o,
         Err(e) => return Ok(view_link_response(e)),
     };

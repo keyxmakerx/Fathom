@@ -4528,7 +4528,7 @@ async fn query_sessions_in_organisation(
 /// an operator bound to the account is the operator plane's, disabled there.
 ///
 /// `by` is whoever disabled it, carried into each `account_signed_out` entry. The account's AI
-/// app connections end too: a token is a session an app holds.
+/// app connections end too: a token is a session an app holds; so do the view links it made.
 pub async fn end_every_session_of_disabled_account(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -4549,6 +4549,8 @@ pub async fn end_every_session_of_disabled_account(
     .await?;
     // And its AI app connections, by the same act (`ai::end_connections_of_disabled_account`).
     crate::ai::end_connections_of_disabled_account(tx, account).await?;
+    // And the view links it made (`view_links::end_links_of_disabled_account`).
+    crate::view_links::end_links_of_disabled_account(tx, account).await?;
     Ok(())
 }
 

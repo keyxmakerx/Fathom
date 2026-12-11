@@ -23,9 +23,9 @@
 // copied request cannot be replayed and a key file's contents never travel.
 
 import { createECDH, createPrivateKey, createHash, randomBytes, sign as edsign } from 'node:crypto';
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const VERSION = '1.1.0';
@@ -436,12 +436,21 @@ async function main(args) {
   }
   if (cmd === 'get' || cmd === 'post') {
     const [path, from] = rest;
-    if (!path || !path.startsWith('/ai/v1/')) {
+    // Only a plain path under /ai/v1/: no dot segments, escapes or backslashes that a server or
+    // proxy could read as somewhere else, and it must be the path a URL parser keeps.
+    const plain = typeof path === 'string' && /^\/ai\/v1\/[A-Za-z0-9_~\-/.]*$/.test(path)
+      && !path.split('/').some((seg) => seg === '.' || seg === '..')
+      && new URL(path, 'http://fathom.invalid').pathname === path;
+    if (!plain) {
       throw new Error(`give a path under /ai/v1/, for example: node fathom-ai.mjs ${cmd} /ai/v1/designs`);
     }
     let body;
     if (cmd === 'post') {
       if (!from) throw new Error('give the JSON to send: a file name, or - to read it from stdin');
+      // Never this helper's own key, whatever name reaches it.
+      if (from !== '-' && existsSync(from) && realpathSync(from).startsWith(realpathSync(KEY_DIR) + sep)) {
+        throw new Error(`${from} is where this helper keeps its key; it is never sent`);
+      }
       body = JSON.parse(readFileSync(from === '-' ? 0 : from, 'utf8'));
     }
     const key = loadKey();

@@ -140,7 +140,7 @@ export function HowToConnect({
 /** #50, Sign-offs pick A: Fathom's API is the helper's own signed requests, from a script. */
 function Script({ origin, onUseKey }: { origin: string; onUseKey: () => void }) {
   return (
-    <div data-testid="ai-script">
+    <div className="ai-script" data-testid="ai-script">
       <p className="ai-muted">
         A script reaches Fathom with the same kind of key an AI app uses: the private half stays on the computer the script runs on,
         every request is signed, and Fathom checks it against what the key and the person who made it may do. So a script reads

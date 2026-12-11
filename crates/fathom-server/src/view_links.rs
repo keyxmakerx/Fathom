@@ -3,7 +3,10 @@
 //! Someone with no account opens a design from a link. They see a snapshot taken when the link
 //! was made, narrowed by the allowlist AI keys read through (`ai_reading::public_snapshot`, which
 //! shares `ai_reading::shown` with an AI key's reading): layout always, addresses and notes only
-//! when ticked; never passwords, the vault, history, who made what, or serial numbers.
+//! when ticked; never the vault, saved passwords, history, who made what, or serial numbers.
+//! Every string is screened as an AI key's is, which recognises a password only in the forms it
+//! knows, so a layout-only link also leaves out the layout fields that are sentences a person
+//! typed (`ai_reading::WRITTEN_TEXT`: a cable's label, a plan's words); those come with Notes.
 //!
 //! The rules, each enforced here and most again in `0091`:
 //!
@@ -19,7 +22,10 @@
 //!   server keeps only its SHA-256. W3C TAG, "Good Practices for Capability URLs" (Finding,
 //!   30 October 2014; read 11 December 2026): 120 bits or more, expire, revocable, the fragment
 //!   avoids `Referer` leakage, and rate-limit the URL space.
-//! * A link stops when its maker's account is disabled or leaves the organisation.
+//! * A link acts as its maker at every open: it stops when they are no longer a member, are
+//!   disabled, or no longer hold Steward on the design's folder. Disabling the maker ends their
+//!   links outright ([`end_links_of_disabled_account`]), so enabling them again revives none.
+//! * Live links are listed first, so every live one is on the list.
 //! * Every open is filed on the organisation's sealed history (`view_link_opened`, as the
 //!   system account), and one link opens at most [`OPENS_PER_HOUR`] times an hour, so a
 //!   stranger holding a link cannot grow the sealed history at their own pace.
@@ -37,10 +43,10 @@ use crate::chain::EntryType;
 use crate::chains::{self, ChainStoreError};
 use crate::crypto::{self, CryptoError};
 use crate::designs::{self, DesignError, NameOpener};
-use crate::grants::{self, Authority, AuthorityError};
+use crate::grants::{self, Authority, AuthorityError, EpochWatch};
 use crate::heads::HeadStore;
 use crate::keys::{self, KeyRing, KeyStoreError};
-use crate::repo::DesignId;
+use crate::repo::{self, AccountId, DesignId, OrganisationId, RepoError};
 
 /// How long a link lasts when its maker does not say.
 pub const DEFAULT_DAYS: i64 = 7;
@@ -51,6 +57,7 @@ pub const OPENS_PER_HOUR: i32 = 60;
 /// Live links one organisation may hold at once.
 pub const LIVE_PER_ORGANISATION: i64 = 100;
 /// The rows a list answers, newest first.
+/// Live links first, so every live one is listed: at most [`LIVE_PER_ORGANISATION`] can be.
 const LIST_MAX: i64 = 200;
 
 const TOKEN_PREFIX: &str = "vl_";
@@ -578,7 +585,8 @@ async fn list_rows(
          LEFT JOIN accounts m ON m.id = l.made_by \
          LEFT JOIN accounts e ON e.id = l.ended_by \
          WHERE l.organisation_id = $1 AND ($3::text IS NULL OR l.design_id = $3) \
-         ORDER BY l.made_at DESC, l.id DESC LIMIT {LIST_MAX}"
+         ORDER BY (l.ended_at IS NULL AND l.expires_at > now() AND l.generation = $2) DESC, \
+                  l.made_at DESC, l.id DESC LIMIT {LIST_MAX}"
     );
     let rows = tx
         .query(&sql, &[&organisation, &live_generation, &design])
@@ -699,13 +707,77 @@ pub async fn end(
     Ok(())
 }
 
-/// **Open a link, with no account.** See the module doc and `keys::tenant_key_for`'s third
-/// caller: the organisation is the one the row found by the token's hash names, and the
-/// transaction does only this. A token not shaped like one, or one that names no link, is
-/// [`ViewLinkError::NotFound`]; a link that no longer opens is [`ViewLinkError::Gone`].
+/// #50 attack round, 2026-12-11: disabling an account ends every live view link it made, in
+/// every organisation, as it ends the account's browsers and AI app connections
+/// (`sessions::end_every_session_of_disabled_account` calls this in the same transaction).
+/// [`open`] already refuses them while the account is disabled; ending them means enabling the
+/// account again does not bring them back. Each is ended in the maker's own name (`ended_by`
+/// names an account, and an operator who disables one is not an account): the link stopped
+/// because its maker did. Restores the custody, tenant and account it set. Returns how many
+/// links ended.
+pub async fn end_links_of_disabled_account(
+    tx: &Transaction<'_>,
+    account: &str,
+) -> Result<u64, tokio_postgres::Error> {
+    let prior = tx
+        .query_one(
+            "SELECT coalesce(current_setting('app.tenant_id', true), ''), \
+                    coalesce(current_setting('app.account_id', true), ''), \
+                    coalesce(current_setting('app.view_link_custody', true), '')",
+            &[],
+        )
+        .await?;
+    let (prior_tenant, prior_account, prior_custody): (String, String, String) =
+        (prior.get(0), prior.get(1), prior.get(2));
+    tx.execute(
+        "SELECT set_config('app.view_link_custody', 'yes', true)",
+        &[],
+    )
+    .await?;
+    let organisations = tx
+        .query(
+            "SELECT DISTINCT organisation_id FROM view_links \
+              WHERE made_by = $1 AND ended_at IS NULL",
+            &[&account],
+        )
+        .await?;
+    tx.execute("SELECT set_config('app.view_link_custody', '', true)", &[])
+        .await?;
+    let mut ended = 0;
+    for row in &organisations {
+        let organisation: String = row.get(0);
+        tx.execute(
+            "SELECT set_config('app.tenant_id', $1, true), set_config('app.account_id', $2, true)",
+            &[&organisation, &account],
+        )
+        .await?;
+        ended += tx
+            .execute(
+                "UPDATE view_links SET ended_at = now(), ended_by = $2 \
+                  WHERE organisation_id = $1 AND made_by = $2 AND ended_at IS NULL",
+                &[&organisation, &account],
+            )
+            .await?;
+    }
+    tx.execute(
+        "SELECT set_config('app.tenant_id', $1, true), set_config('app.account_id', $2, true), \
+                set_config('app.view_link_custody', $3, true)",
+        &[&prior_tenant, &prior_account, &prior_custody],
+    )
+    .await?;
+    Ok(ended)
+}
+
+/// **Open a link, with no account.** See the module doc. The organisation is the one the row
+/// found by the token's hash names; from there the link acts as its maker, as an AI key acts
+/// as its owner (`ai::open`): the maker's own tenant context, and a Steward of the design's
+/// folder by the same walk every request runs, asked now and not when the link was made. A
+/// token not shaped like one, or one that names no link, is [`ViewLinkError::NotFound`]; a
+/// link that no longer opens is [`ViewLinkError::Gone`].
 pub async fn open(
     tx: &Transaction<'_>,
     ring: &KeyRing,
+    watch: &EpochWatch,
     token: &str,
 ) -> Result<Opened, ViewLinkError> {
     let hash = token_hash(token).ok_or(ViewLinkError::NotFound)?;
@@ -765,19 +837,40 @@ pub async fn open(
             "The organisation that made this link has turned view links off.",
         ));
     }
-    let maker_here = tx
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM accounts a JOIN memberships m \
-                 ON m.account_id = a.id AND m.organisation_id = $1 \
-             WHERE a.id = $2 AND a.disabled_at IS NULL)",
-            &[&organisation, &made_by],
+    // The maker, now: still a member, not disabled, and still a Steward of the design's folder.
+    let stopped = || {
+        ViewLinkError::Gone(
+            "Whoever made this link can no longer share this design, so it has stopped.",
         )
-        .await?
-        .get::<_, bool>(0);
-    if !maker_here {
-        return Err(ViewLinkError::Gone(
-            "Whoever made this link is no longer in the organisation, so it has stopped.",
-        ));
+    };
+    let tenant: OrganisationId = organisation
+        .parse()
+        .map_err(|_| ViewLinkError::Corrupt("view link organisation"))?;
+    let maker: AccountId = made_by
+        .parse()
+        .map_err(|_| ViewLinkError::Corrupt("view link maker"))?;
+    let ctx = match repo::open_tenant_context(tx, tenant, maker).await {
+        Ok(ctx) => ctx,
+        Err(RepoError::NotAMember) => return Err(stopped()),
+        Err(e) => return Err(AuthorityError::from(e).into()),
+    };
+    if repo::account_disabled(tx, &made_by).await? != Some(false) {
+        return Err(stopped());
+    }
+    let tenant_key = keys::tenant_key(tx, ring, &ctx).await?;
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch,
+    };
+    let design_id: DesignId = design
+        .parse()
+        .map_err(|_| ViewLinkError::Corrupt("view link design"))?;
+    match stewarded_design(tx, &auth, design_id).await {
+        Ok(_) => {}
+        Err(ViewLinkError::Refused(_) | ViewLinkError::NotFound) => return Err(stopped()),
+        Err(e) => return Err(e),
     }
     let new_hour: bool = row.get(9);
     let hour_opens: i32 = if new_hour { 0 } else { row.get(10) };
@@ -795,8 +888,7 @@ pub async fn open(
         .map_err(|_| ViewLinkError::Corrupt("view link nonce"))?;
     let epoch: i32 = row.get(15);
 
-    let tenant_key = keys::tenant_key_for(tx, ring, &organisation).await?;
-    let content = keys::org_content_key_at_epoch_for(tx, &organisation, &tenant_key, epoch).await?;
+    let content = keys::org_content_key_at_epoch(tx, &ctx, &tenant_key, epoch).await?;
     let plain = crypto::open(
         &content,
         &nonce,

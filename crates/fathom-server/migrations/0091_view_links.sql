@@ -26,7 +26,9 @@
 -- was given before it knows which organisation that is. `app.view_link_custody` opens SELECT on
 -- this table and nothing else (no other table's policy names it); the server sets it, reads one
 -- row by `token_hash`, clears it and pins `app.tenant_id` to that row's organisation for the
--- rest of the transaction (`view_links::open`). No SECURITY DEFINER anywhere.
+-- rest of the transaction (`view_links::open`). The one other reader is disabling an account
+-- (`view_links::end_links_of_disabled_account`), which finds the organisations its links are in
+-- and ends them under each one's own tenant. No SECURITY DEFINER anywhere.
 
 CREATE TABLE IF NOT EXISTS view_link_settings (
     organisation_id text        PRIMARY KEY REFERENCES organisations(id) ON DELETE CASCADE,
@@ -121,6 +123,35 @@ $$;
 DROP TRIGGER IF EXISTS view_links_stay_ended ON view_links;
 CREATE TRIGGER view_links_stay_ended BEFORE UPDATE ON view_links
     FOR EACH ROW EXECUTE FUNCTION view_links_stay_ended();
+
+-- A link is made now, by the database's clock, so the 30-day CHECK above bounds it from the
+-- moment it was really made (an insert naming its own `made_at` cannot stretch it).
+CREATE OR REPLACE FUNCTION view_links_made_now() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.made_at := now();
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS view_links_made_now ON view_links;
+CREATE TRIGGER view_links_made_now BEFORE INSERT ON view_links
+    FOR EACH ROW EXECUTE FUNCTION view_links_made_now();
+
+-- The switch's generation only climbs: a link of an earlier generation never comes back.
+CREATE OR REPLACE FUNCTION view_link_settings_generation_climbs() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.generation <= OLD.generation THEN
+        RAISE EXCEPTION 'a view link switch''s generation only climbs';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS view_link_settings_generation_climbs ON view_link_settings;
+CREATE TRIGGER view_link_settings_generation_climbs BEFORE UPDATE ON view_link_settings
+    FOR EACH ROW EXECUTE FUNCTION view_link_settings_generation_climbs();
 
 -- ---------------------------------------------------------------------------
 -- ENTRY TYPES. 0075's list plus this file's four; mirrored by `EntryType::kinds()` in

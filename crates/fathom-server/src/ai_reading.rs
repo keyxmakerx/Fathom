@@ -1199,6 +1199,28 @@ pub struct PublicSnapshot {
     pub models: BTreeSet<String>,
 }
 
+/// Layout fields that are sentences a person typed rather than the name of a thing: a cable's
+/// or a run's printed label, a drawn line's caption, a plan's or an issue's own words. An AI key
+/// reads them at layout, but a view link is read by someone with no account, and the screening
+/// below recognises a password only in the forms it knows (the attack round of 2026-12-11 got
+/// `pw Winter2026!` through as a cable label). So a view link carries them only when its maker
+/// ticks Notes, which the Share form names as "notes and labels" and warns about.
+const WRITTEN_TEXT: &[(NodeKind, FieldKey)] = &[
+    (NodeKind::Cable, CableField::Label.key()),
+    (NodeKind::CableRun, CableRunField::Label.key()),
+    (NodeKind::Line, LineField::Label.key()),
+    (NodeKind::MaintenancePlan, MaintenancePlanField::Title.key()),
+    (NodeKind::PlanStep, PlanStepField::Change.key()),
+    (NodeKind::PlanStep, PlanStepField::IfWhen.key()),
+    (NodeKind::PlanStep, PlanStepField::IfTaken.key()),
+    (NodeKind::Issue, IssueField::Title.key()),
+    (NodeKind::IssueStep, IssueStepField::Topic.key()),
+    (NodeKind::IssueStep, IssueStepField::Question.key()),
+    (NodeKind::IssueStep, IssueStepField::Answer.key()),
+    (NodeKind::StockItem, StockItemField::Name.key()),
+    (NodeKind::StockItem, StockItemField::CameFrom.key()),
+];
+
 /// Build a view link's snapshot of `graph` at `tiers` (`layout` always), stamped `at_ms`.
 pub fn public_snapshot(
     graph: &Graph,
@@ -1225,9 +1247,13 @@ pub fn public_snapshot(
     };
     let mut withheld = 0usize;
     let mut models = BTreeSet::new();
-    let mut keep = |fields: Vec<ShownField<'_>>, withheld: &mut usize| {
+    let with_notes = tiers.contains(&Tier::Notes);
+    let mut keep = |kind: NodeKind, fields: Vec<ShownField<'_>>, withheld: &mut usize| {
         let mut out = Vec::new();
         for f in fields {
+            if !with_notes && WRITTEN_TEXT.contains(&(kind, f.snap.key)) {
+                continue;
+            }
             if f.withheld > 0 {
                 *withheld += 1;
                 continue;
@@ -1252,18 +1278,19 @@ pub fn public_snapshot(
             id: node.id,
             existence: prov.id,
             absent_since: None,
-            fields: keep(fields, &mut withheld),
+            fields: keep(node.id.kind, fields, &mut withheld),
         });
     }
     let mut edges = Vec::new();
     for (edge, fields) in selection.edges {
+        // No edge field is written text; the node kind only selects from WRITTEN_TEXT.
         edges.push(EdgeSnap {
             id: edge.id,
             from: edge.from,
             to: edge.to,
             prov: prov.id,
             absent_since: None,
-            fields: keep(fields, &mut withheld),
+            fields: keep(edge.from.kind, fields, &mut withheld),
         });
     }
     let out = Snapshot {
@@ -1552,6 +1579,58 @@ mod tests {
             assert!(text.contains(word), "{word} missing: {text}");
         }
         assert!(!text.contains("FOC2231X0QZ"), "{text}");
+    }
+
+    /// #50 attack round, 2026-12-11: the screening missed these real-device lines typed as a
+    /// cable's label, and a layout-only view link carried them to someone with no account. A
+    /// view link now carries a cable's label only when its maker ticks Notes.
+    #[test]
+    fn a_layout_only_view_link_carries_no_cable_label_whatever_it_says() {
+        use fathom_graph::BatchId;
+        use fathom_ir::scalar;
+        let lines = [
+            "pw Winter2026!",
+            "vrrp 1 authentication text vrrpPW",
+            "standby 1 authentication hsrpPW",
+            "C-0142",
+        ];
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(90)), "view link cable fixture")
+            .expect("open batch");
+        for (n, line) in lines.iter().enumerate() {
+            let cable = g
+                .insert_node(NodeKind::Cable, fathom_id::Ulid(91 + n as u128), prov(9))
+                .expect("cable");
+            g.set_field(
+                cable.into(),
+                CableField::Label.key(),
+                scalar::Text((*line).into()),
+                prov(9),
+            )
+            .expect("label");
+        }
+        g.end_batch().expect("close batch");
+
+        let canon = |out: &PublicSnapshot| {
+            String::from_utf8(fathom_workspace::write_plain(&out.graph).expect("plain")).unwrap()
+        };
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let out = public_snapshot(&g, &layout, 1).expect("a snapshot");
+        let text = canon(&out);
+        for line in lines {
+            assert!(!text.contains(line), "{line} left at layout: {text}");
+        }
+        assert_eq!(out.graph.to_snapshot().unwrap().nodes.len(), lines.len());
+
+        // Ticked, the label that is only a label leaves; what the screening knows stays out.
+        let notes: BTreeSet<Tier> = [Tier::Layout, Tier::Notes].into_iter().collect();
+        let text = canon(&public_snapshot(&g, &notes, 1).expect("a snapshot"));
+        assert!(text.contains("C-0142"), "{text}");
+
+        // An AI key's reading is unchanged by this: it still reads a cable's label at layout.
+        let read = reading(&g, &layout).expect("a reading");
+        let read = String::from_utf8(read.document.to_canonical_bytes()).unwrap();
+        assert!(read.contains("C-0142"), "{read}");
     }
 
     /// ADR-0076: a spare reaches an AI by sort, model and state, never by serial; its price

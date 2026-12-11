@@ -4449,9 +4449,15 @@ async fn grant_bytes_for(tx: &deadpool_postgres::Transaction<'_>, grant_id: &str
 }
 
 async fn revoke(pool: &Pool, ring: &KeyRing, estate: &Estate, grant_id: &str) {
+    revoke_as(pool, ring, estate, &estate.steward, grant_id).await;
+}
+
+/// [`revoke`], signed by `by`: a steward revoking their own steward grant takes effect at once
+/// (another's waits a day, §3.5 as amended).
+async fn revoke_as(pool: &Pool, ring: &KeyRing, estate: &Estate, by: &Person, grant_id: &str) {
     let mut client = pool.get().await.expect("connection");
     let tx = client.transaction().await.expect("begin");
-    let ctx = repo::open_tenant_context(&tx, estate.organisation, estate.steward.account)
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, by.account)
         .await
         .expect("ctx");
     let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
@@ -4464,7 +4470,7 @@ async fn revoke(pool: &Pool, ring: &KeyRing, estate: &Estate, grant_id: &str) {
     };
     let at = now_unix();
     let grant_bytes = grant_bytes_for(&tx, grant_id).await;
-    let signature = estate.steward.key.sign(&authority::revoke_bytes(
+    let signature = by.key.sign(&authority::revoke_bytes(
         &estate.organisation.to_string(),
         grant_id,
         &grant_bytes,
@@ -11071,8 +11077,8 @@ async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_
     let opened = parsed(&body);
     assert_eq!(
         int_of(&opened, "withheld"),
-        1,
-        "the credential-looking label"
+        0,
+        "a cable's label is not in a layout-only link at all"
     );
     let fathom_canon::Json::Str(plain) = &opened["design"] else {
         panic!("design")
@@ -11112,6 +11118,11 @@ async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_
         assert!(text.contains(shown), "{shown}: {text}");
     }
     assert!(!text.contains("s3cr3tR0"), "{text}");
+    assert_eq!(
+        int_of(&parsed(&body), "withheld"),
+        1,
+        "ticked, the credential-looking label is withheld and counted"
+    );
 
     // The list: both links, the opens counted, every open on the sealed history.
     let (status, body) = call(addr, &estate.steward, "GET", &links, b"").await;
@@ -11145,37 +11156,82 @@ async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_
     let (status, body) = d50_open(addr, &layout_token).await;
     assert_eq!(status, "410", "{}", String::from_utf8_lossy(&body));
 
-    // Its maker leaving stops a link.
-    support::superuser_client()
-        .await
-        .execute(
-            "UPDATE accounts SET disabled_at = now() WHERE id = $1",
-            &[&second.account.to_string()],
-        )
+    // Disabling its maker ends a link, and enabling them again brings it back no more.
+    let sessions = store(&pool, Arc::clone(&ring)).await;
+    sessions
+        .set_account_disabled(&second.account.to_string(), true)
         .await
         .expect("disable");
     let (status, _) = d50_open(addr, &full_token).await;
     assert_eq!(status, "410", "a disabled maker's link stops");
-    support::superuser_client()
-        .await
-        .execute(
-            "UPDATE accounts SET disabled_at = NULL WHERE id = $1",
-            &[&second.account.to_string()],
-        )
+    sessions
+        .set_account_disabled(&second.account.to_string(), false)
         .await
         .expect("enable");
     let (status, _) = d50_open(addr, &full_token).await;
+    assert_eq!(status, "410", "enabling the maker again revives none");
+    let ended_by: Option<String> = support::superuser_client()
+        .await
+        .query_one(
+            "SELECT ended_by FROM view_links WHERE made_by = $1 AND notes",
+            &[&second.account.to_string()],
+        )
+        .await
+        .expect("row")
+        .get(0);
+    assert_eq!(ended_by, Some(second.account.to_string()));
+
+    // A maker who is no longer a Steward of the design's folder: their link stops at once.
+    // (Here they give up their own steward grant, which takes effect now.)
+    let (status, body) = call(addr, second, "POST", &links, &make(7, false, false)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let seconds_token = text_of(&parsed(&body), "token");
+    let (status, _) = d50_open(addr, &seconds_token).await;
     assert_eq!(status, "200");
+    let grant: String = support::superuser_client()
+        .await
+        .query_one(
+            "SELECT id FROM scope_grants WHERE subject_id = $1 AND capability = 'steward'",
+            &[&second.account.to_string()],
+        )
+        .await
+        .expect("second's grant")
+        .get(0);
+    revoke_as(&pool, &ring, &estate, second, &grant).await;
+    let (status, body) = d50_open(addr, &seconds_token).await;
+    assert_eq!(status, "410", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("can no longer share this design"));
 
     // Off stops every link; on again revives none.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &links,
+        &make(7, false, false),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let last_token = text_of(&parsed(&body), "token");
+    let (status, _) = d50_open(addr, &last_token).await;
+    assert_eq!(status, "200");
     let (status, _) = call(addr, &estate.steward, "POST", &settings, &allow(false)).await;
     assert_eq!(status, "200");
-    let (status, _) = d50_open(addr, &full_token).await;
+    let (status, _) = d50_open(addr, &last_token).await;
     assert_eq!(status, "410");
     let (status, _) = call(addr, &estate.steward, "POST", &settings, &allow(true)).await;
     assert_eq!(status, "200");
-    let (status, _) = d50_open(addr, &full_token).await;
+    let (status, _) = d50_open(addr, &last_token).await;
     assert_eq!(status, "410", "turning links on again revives none");
+    // And the switch's generation only climbs, whoever writes it.
+    let lowered = support::superuser_client()
+        .await
+        .execute(
+            "UPDATE view_link_settings SET generation = 1 WHERE organisation_id = $1",
+            &[&org.to_string()],
+        )
+        .await;
+    assert!(lowered.is_err(), "a generation never falls");
 
     // Anything not a live token's shape reads as no link at all.
     for bad in [
@@ -11190,7 +11246,7 @@ async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_
     assert_eq!(status, "404");
     assert_eq!(
         d50_opened_entries(org).await,
-        4,
+        5,
         "only real opens are filed"
     );
 }
