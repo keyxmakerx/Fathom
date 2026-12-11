@@ -325,7 +325,8 @@ size cap.
 folders Home already has, with their permissions; a folder gains a kind and a hand-set role, a hub
 drawn with a double border. Rooms come from ADR-0051's room builder (plan image or PDF page, traced
 with snapping, suggested rooms accepted or rejected). Small sites fold behind their hub as a counted
-stack. No 2.5D view. A rack dragged by hand keeps its place.
+stack. No 2.5D view. A rack dragged by hand keeps its place; the Select tool picks a rack up, and with the
+Pan tool a drag that starts on a rack moves the view.
 
 **Built (2026-10-26).** Folders take a kind and role (`Kind and role` on a row); the zoom stops start
 Every site › Site › Building, each drawing the folders a person may read as boxes over the canvas, with

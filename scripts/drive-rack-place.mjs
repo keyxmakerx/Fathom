@@ -111,7 +111,9 @@ try {
   const before = await where();
   const savesBefore = await page.evaluate(() => window.__saveCount__);
   const box = await r2.boundingBox();
-  // Drag by the rack's header strip, clear of any device.
+  // Drag by the rack's header strip, clear of any device. With the Select tool: under the Pan tool, which the
+  // canvas opens with, a drag that starts on a rack moves the view (sign-off r167).
+  await page.keyboard.press('v');
   await page.mouse.move(box.x + 30, box.y + 6);
   await page.mouse.down();
   await page.mouse.move(box.x + 180, box.y + 6, { steps: 12 });

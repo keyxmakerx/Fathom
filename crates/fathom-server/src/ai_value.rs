@@ -42,6 +42,39 @@ pub fn normalise(key: FieldKey, value: &Json) -> Json {
             return Json::Str(bare_version(s).unwrap_or(s).to_owned());
         }
     }
+    // MOD-5 (sign-off r-model-gaps, 2026-12-09): a port is stored as text, "8080", as every
+    // scalar is, but an app writes the number, 8080, or copies `docker ps`, "80/tcp". Both were
+    // refused with no word on what the field takes, which an app reported as "published ports
+    // refuse tcp". The protocol is its own field, so a /tcp, /udp or /sctp after a port is
+    // left out only when it names one of those three.
+    if tid == TypeId::of::<scalar::L4Port>() {
+        return match value {
+            Json::Int(n) => Json::Str(n.to_string()),
+            Json::Str(s) => {
+                let s = s.trim();
+                let bare = s
+                    .rsplit_once('/')
+                    .filter(|(_, proto)| {
+                        PROTOCOLS.iter().any(|(p, _)| proto.eq_ignore_ascii_case(p))
+                    })
+                    .map_or(s, |(port, _)| port.trim());
+                Json::Str(bare.to_owned())
+            }
+            other => other.clone(),
+        };
+    }
+    // The other whole-number scalars: a JSON number is read as the text it stands for.
+    let numbers = [
+        TypeId::of::<scalar::VlanId>(),
+        TypeId::of::<scalar::Asn>(),
+        TypeId::of::<scalar::Seconds>(),
+        TypeId::of::<scalar::Kilobytes>(),
+    ];
+    if numbers.contains(&tid) {
+        if let Json::Int(n) = value {
+            return Json::Str(n.to_string());
+        }
+    }
     value.clone()
 }
 
@@ -61,6 +94,15 @@ pub fn takes(key: FieldKey) -> Option<&'static str> {
     let (tid, _) = slot_type(key)?;
     if tid == TypeId::of::<scalar::IpProtocol>() {
         return Some("tcp, udp or sctp in any case, or the protocol's number from 0 to 255");
+    }
+    if tid == TypeId::of::<scalar::L4Port>() {
+        return Some(
+            "a port number from 0 to 65535, as a number or text; a /tcp, /udp or /sctp after it \
+             is left out, since the protocol is its own field",
+        );
+    }
+    if tid == TypeId::of::<scalar::VlanId>() {
+        return Some("a VLAN ID from 1 to 4094, as a number or text");
     }
     if tid == TypeId::of::<scalar::OsVersion>() {
         return Some(
@@ -94,6 +136,38 @@ mod tests {
         }
         assert_eq!(normalise(key, &Json::Int(17)), s("17"));
         assert_eq!(normalise(key, &s("icmpish")), s("icmpish"), "not guessed");
+    }
+
+    /// MOD-5: what an app copies from `docker ps` or writes as a number reaches the stored
+    /// spelling, and the whole published port then checks as a real value.
+    #[test]
+    fn a_port_is_read_as_a_number_or_with_its_protocol_after_it() {
+        use fathom_ir::generated::accessors::slot_from_canon;
+        let key = PublishedPortField::ContainerPort.key();
+        for (sent, kept) in [
+            (Json::Int(80), "80"),
+            (s("80"), "80"),
+            (s("80/tcp"), "80"),
+            (s(" 8443/TCP "), "8443"),
+            (s("53/udp"), "53"),
+        ] {
+            let got = normalise(key, &sent);
+            assert_eq!(got, s(kept), "{sent:?}");
+            assert!(slot_from_canon(key, &got).is_ok(), "{sent:?}");
+        }
+        assert_eq!(normalise(key, &s("80/http")), s("80/http"), "not guessed");
+        assert!(slot_from_canon(key, &normalise(key, &s("80/http"))).is_err());
+        assert!(takes(key).unwrap().contains("65535"));
+        let protocol = PublishedPortField::Protocol.key();
+        assert!(slot_from_canon(protocol, &normalise(protocol, &s("tcp"))).is_ok());
+    }
+
+    #[test]
+    fn a_vlan_id_is_read_as_a_number() {
+        use fathom_ir::generated::ir_types::VlanField;
+        let key = VlanField::VlanId.key();
+        assert_eq!(normalise(key, &Json::Int(50)), s("50"));
+        assert!(takes(key).unwrap().contains("4094"));
     }
 
     #[test]

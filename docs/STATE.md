@@ -141,8 +141,8 @@ makes it irrelevant.
   of approve plans on the plan's team (any team with access when it names none); never its maker,
   assignee or whoever asked. A holder of emergency start may start it with a reason; it stays flagged
   until approved after. A change, or a whole-version save, that moves a plan to doing or recorded is
-  refused without one. Reasons and notes are sealed under the organisation content key. No email yet
-  (waits on ADR-0085); orders' stage approvals wait on ADR-0084.
+  refused without one. Reasons and notes are sealed under the organisation content key. No email about
+  plans yet (ADR-0085's work notices); orders' stage approvals wait on ADR-0084.
 - **0013: sessions** (`sessions.rs`, `api.rs`; admin §4). A signed message on every request that
   reaches design payload or vault ciphertext, single-use nonces, a browser-held session key, a MAC
   under a site-scoped row key.
@@ -274,8 +274,10 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   there at the top. The engine decides all of it: `fathom_inventory::work` (`plan_clashes`, `running_on`), asked
   through `OP_WORK_CLASHES` (faces 39 to 42), so the server's part 2 reads the same answer;
   `components/plans/clashes.ts` only words it. Not built: across designs, one person on two things, work you can't
-  open (part 2, the server's work index), and orders (with ADR-0084 piece 2; r105 v2 picked orders B, so an
-  order type may name, as an optional key, the devices or ports a job holds while open). For part 2: `work.rs` compares
+  open (part 2, the server's work index). What open orders hold (ADR-0084 decision 18) is in: the plan panel asks
+  `GET /organisations/{o}/orders/holds` when a plan opens and passes this design's holds to `OP_WORK_CLASHES` mode 2,
+  which answers an `order` row for each on the plan's devices (no window: like an open issue it meets any); the
+  line names the order and job and offers no note, since an order is not in the design. For part 2: `work.rs` compares
   windows as wall time, so across sites compare them in each site's time zone; and an HA pair drawn as two devices is
   missed by device-level matching. Later, per-folder opt-ins: a Steward's hard stop on a clash, and a change freeze.
 - **Order types, read and checked (ADR-0084 piece 1 and decisions 14 to 17, sign-offs r103,
@@ -305,7 +307,50 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   engine on every read. Who may act is the engine's answer from the caller's membership, roles and
   powers on the order's teams (`teams::order_people`). Every text in a type, answer or reason goes
   through the redaction gate's bare check. Routes under `/organisations/{o}/order-types` and
-  `/organisations/{o}/orders`. Not yet: the overdue clock, the screens, and `holds` in the clash check.
+  `/organisations/{o}/orders`. The overdue clock (migration 0080, the `overdue` action) runs when an
+  order is read or acted on, and on a timer every minute (ADR-0092, migration 0081). Each order
+  keeps its next rule's due time in the clear (`orders.next_overdue_at`); the timer reads only that
+  through its own read-only door (`app.order_clock_custody`), then opens each due order under its
+  own organisation as the system account (`repo::open_clock_context`, the one `TenantContext` not
+  built from a membership, with the design capability refused). Either way each rule is carried out
+  once, in order, recorded by the engine at the time it fell due; the order's row lock makes the two
+  take turns.
+- **Orders on screen (ADR-0084 pieces 4 and 5 in part; 2026-11-14, draft).** Steward › Order types
+  (`components/orders/OrderTypesPage.tsx`) lists the types, starts one from a starter in
+  `corpus/orders/`, a blank one or a brought-in `.yaml`, and shows it three ways from the same file:
+  the board (lanes as rows, stages as columns, job cards with team, steps, due, sign-off, waits-for
+  and send-back), the File tab (line numbers; the server checks it as it is typed through
+  `POST /organisations/{o}/order-types/check` and marks each problem's line) and Asks for. Each
+  slug is matched to a standing team before Save; saving makes a new version; Download file gives
+  the `.yaml`. The board is dragged too (r142, `boardEdit.ts`): a job to another stage or place, a
+  stage along its lane, + Job and + Stage, or Alt and the arrow keys; each move rewrites only the
+  lines that move, keeping comments and how each item is written, and the board redraws from the
+  check. A move the text can't make alone (an item on a one-line stage, the last job of a stage) is
+  refused with words saying why. `needs` and `send_back` show on the cards and are changed in the
+  file, as are names and steps. The Work tab lists
+  open orders above the rest of the work, each with where it is per lane and the job that is yours,
+  opens a new one from its type's questions (a `device` or `port` field picked from the estate
+  index), and opens an order's page: the track per lane, a sign-off box offered only to someone the
+  engine would let sign, each job with its steps, its questions, Pick it up, Done (said why not
+  before it is pressed), send back with a reason, cancel, a `makes: plan` job's plan linked from the
+  plans the person can see, the answers (changed with a reason once their stage is done), what the
+  order holds, its history, and cancelling the order. The order's JSON now carries its definition,
+  the caller's standing on its teams (`you`) and the names of its people and teams, so the page
+  offers only what the engine would take; the engine still decides each act. A `makes: plan` job is
+  finished by the engine, as a sealed event, once the estate index shows its plan recorded, when the
+  order is next read or acted on. A job past its `due` is marked Overdue with its type's rules, each
+  ticked "done by Fathom" once the clock has carried it out: shown to the lead, handed back to the
+  team's queue, handed to another team, or (an optional job) moved on. `scripts/drive-orders.mjs` walks it against the real server.
+- **The alpha network-model items, MOD-1 to MOD-7 (sign-off r-model-gaps, schema 0.42, 2026-12-09).**
+  The connector's `whoami` lists each access level, whether the key has it and what it opens, and
+  `keptFromAI` names the kinds no level opens; a reading's `hidden` counts what it left out by kind and
+  why (`keptFromAI`, `needsLevel`, `notOfferedYet`), and a refused add says which. `read_ip_plan` (and
+  `GET /ai/v1/ip-plan`) reads the IP plan store at the addresses level (`ai_ipam.rs`); overlay networks
+  read at addresses; addresses-level fields may be proposed. A port sent as a number or as `80/tcp`
+  is read as the stored spelling. Device.role gains `ups` and `pdu`; the device panel's Power section
+  follows power cables to the UPS and lists what a UPS or PDU feeds, and the Power lens on the canvas
+  greys what a selected UPS does not feed (`document/powerChain.ts`, `drive-power-lens.mjs`). Not yet:
+  an AI adding to the IP plan (the card asks).
 - **The IP plan store, server half (ADR-0083 decisions 1, 3, 4 and 5; schema 0.36, field keys
   562-636; migration 0065; 2026-11-02).** A fourth schema layer, `plan`, declares eleven kinds
   (`IpamVrf`, `IpamRouteTarget`, `IpamAggregate`, `IpamPrefix`, `IpamRange`, `IpamAddress`,
@@ -322,15 +367,47 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   hash of VRF and network, unique per organisation, refuses a duplicate in a VRF that enforces unique
   space and anything handed out twice. A reservation is held by a person or a piece of work, ends
   after 30 days unless told otherwise, and reads `lapsed` after its end. Routes: `…/ipam/list`,
-  `…/create`, `…/update` (with the version read), `…/delete`, `…/next`. **No screens yet**, no
-  difference checks and no NetBox files (ADR-0083 order steps 3, 4 and 6).
+  `…/create`, `…/update` (with the version read), `…/delete`, `…/next`. **The screen is Steward ›
+  IP plan** (alpha, 2026-11-14; `IpPlanPage.tsx`, `ipPlanModel.ts`, `api/ipPlan.ts`): the address
+  tree per VRF, nested by containment in both families, each block's use and its first free
+  stretches as prefixes; VLAN groups, ASN ranges, VRFs and route targets; add, change, delete or
+  release each, with the store's refusal shown as it is; next free and Reserve under a key; and
+  **NetBox files out**, one CSV per import page in NetBox 4.7.5's columns. Proved against the real
+  server by `scripts/drive-ip-plan.mjs`. **The difference checks** (decision 2, order step 4;
+  `checks/ipPlanChecks.ts`): Checks on the canvas, Inventory and Sheet reads the plan and adds
+  *configured differently* (length, or VRF), *configured but not planned* (one per drawn network,
+  naming the block it would go under), *planned but not configured* (an active planned address whose
+  Meant for names a device in this design), a VRF the plan does not have, and a BGP AS number in a
+  planned range the plan does not hold. A reservation holding an address is In use, not a difference;
+  an organisation with no plan gets none. *In use twice*: an address the plan holds in the global
+  table (not one planned with a shared role such as VRRP) that the estate index finds on a device in
+  another design the person may read (`api/estate.ts` search, at most 64 addresses, asked again while
+  a design is still being indexed; the index keeps no VRF, so the finding says so). **Adopt** makes
+  the plan record from what is drawn (a prefix under the block it would go in, a VRF, an AS number)
+  through the store's own create; **Ignore** hides a finding in this browser only, with "Show again"
+  in the panel. **The canvas mark** (decision 7, `checks/PlannedMark.tsx`): a planned-but-not-drawn
+  address is a dashed plan-colour tag on its device, off with the Checks layer. **NetBox files in**
+  (decision 6, step 6; `import/ipPlanImport.ts`): Steward › IP plan › Read NetBox files takes CSVs
+  of aggregates, prefixes, IP ranges, IP addresses, VRFs, VLAN groups, VLANs, ASN ranges and ASNs,
+  passes every value through the redaction gate, previews each row as New, Match, Differs or Not
+  read, and adds them through the store in dependency order (Differs only when asked). Not yet:
+  reservations tied to finished work, route targets in, and NetBox JSON.
 - **Who did what on the console, from where (sign-offs r52, 2026-10-27).** Every console and sign-in
   request writes an `access` line with the client's address and the proxy it came through
   (`access_log.rs`), also sent to `FATHOM_ACCESS_SYSLOG` when set, best effort (`access_ship.rs`).
   Every site entry written during a request seals the same two addresses (`chains::append_site`).
   Admin › Activity lists those entries newest first, each checked before it is shown
   (`GET /admin/activity`, `ActivityPanel.tsx`).
-- **Not built:** sending mail (so no reset or notices by mail); a passkey as the phishing-resistant
+- **Mail, part one (ADR-0085, migration 0079, 2026-11-14).** `src/mail/`: a sealed outbox written in the
+  same transaction as what causes a mail, a worker every 20 seconds with retries (1, 5, 30 minutes, 2
+  and 12 hours, then failed), and `lettre` for SMTP over the approved rustls (`mail/smtp.rs`, picked on Sign-offs card r141;
+  STARTTLS never falls back to plain, `none` only to loopback). Two mails: the password reset, to an
+  account whose sign-in is an email address, and an invitation link a Steward ticks to mail (link only,
+  never the sign-in name). Links come from `FATHOM_PUBLIC_URL` only. The console's test send is real.
+  Steward › Mail (`GET /organisations/{o}/mail`, `MailPage.tsx`) lists the organisation's mail with the
+  relay's reply. Not built: the other security mails, work and order notices, the digest, each person's
+  choices.
+- **Not built:** a passkey as the phishing-resistant
   second factor NIST asks for; the console UI for a second operator's own signature on a request that
   needs one; a way for the console to hand a requested colleague their setup token (it is minted and
   discarded; finish from the host with `recover-operator` once their account exists).
@@ -572,7 +649,8 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   flight, the latest queued, a refusal shown and never rolled back. A rack's height is 42U, 24U, 12U or
   typed, refused below what is mounted.
 - **Rear elevation** (ADR-0050): every rack has front and rear; supplies are parts in slots with their own
-  serials; *single-fed* and *one fitted* are derived. Racks have a row and bay. A rack dragged by hand keeps its
+  serials; *single-fed* and *one fitted* are derived. Racks have a row and bay. A rack dragged by hand (with the
+  Select tool, r167) keeps its
   place (its `LayoutPin`, saved as seen from the front, mirrored when the row shows the rear; undo returns it
   to its bay slot; ADR-0074 decision 5, `scripts/drive-rack-place.mjs`). A read-only viewer's drag lasts the session.
   A dragged rack carries its devices, shelves and cables at every frame, at the pane's edge too, where the
@@ -758,6 +836,30 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   the port. The card is hidden only while the end its line starts from is out of view. A thing whose right end
   lay past the edge of the canvas once had its card placed on its left and then hidden. `drive-sample.mjs` drives
   the ports far out and close in, the shelf, both double-clicks and where the card hangs.
+- **A press at the edges of things** (sign-off r167; `drawing/ownDoubleClick.ts`, `drawing/cableMeant.ts`,
+  `drawing/dragLost.ts`, `buildDrawingNodes.ts` `racksStay`). Five things a double-click or a drag got wrong where
+  one thing meets another. The line that says how many cables cross (`.drawing-cable-crossing`) sat at the height
+  of the zoom pill, which lay over its middle; it sits above the pill now, as the empty design's note does. At a
+  crossing a press showed the card of the cable the pointer picked and a double-click opened Details on the one
+  on top; both now mean the one picked (`cableMeant`). The hover card there described the cable on top while
+  another was lit; it is the picked cable's as well (`PortPeek.tsx` `cableShown`, read from the crossing line's
+  `data-picked` and `data-among`). A double-click on a thing never zooms: React Flow zooms on
+  a double-click wherever a drag would move the view, which is every thing that cannot be dragged (a Diagram box,
+  a rack under the Pan tool, a device in a save from History), so the thing is marked `nopan` for that
+  one event and no longer, and a drag that starts on it still moves the view. A wall's bare part is ground and
+  still zooms, as bare canvas does. With the Pan tool, which the canvas opens with, a drag that starts on a rack
+  moves the view and the rack stays; the pointer there is the hand bare canvas shows. A device in the rack is
+  picked up under either tool, and the Select tool (V) moves the rack as before; its hint says so
+  (`shell/hintWords.ts`). A dragged rack or rack device
+  follows from where it was pressed: React Flow begins a drag at the first move past its threshold and measures
+  from there, so the thing trailed the pointer by that first step, and far out, where the step is more than half
+  a rack unit, a device brought back to where it was pressed landed one unit off (`dragLost` adds the step back).
+  Not done: a drag that starts on a shelf or on a device on a wall moves neither the view nor the thing, and with
+  Space held a drag that starts on a rack or a device moves the thing. The hover card follows the pick only where
+  the cable under the pointer is one of those the crossing counts, so at the outer edge of a cable's unseen stroke,
+  where `cablesUnder` no longer reaches that cable, the card is still the one under the pointer. The unit tests
+  beside each file hold the rules; `drive-sample.mjs` drives all five and the hover card, and
+  `drive-rack-place.mjs` picks the Select tool before its drag.
 - **The arrow keys go through an open menu's rows** (`shell/menuKeys.ts`, wired in `shell/Popover.tsx`, so in every
   menu the bar opens: the design's, Sample, Doing, the account's, the lens's, Layers, Look, Views and the zoom
   stops; and in the ⋯ of the It's down panel, the one panel head that has rows). Down and Right step on, Up and
@@ -923,8 +1025,14 @@ a scope. The server refuses credential-looking capture, note or doc text, re-che
 acting transaction, and caps a body at 1 MiB until the signature is checked.
 
 **Checks** (ADR-0061 §5-6, #97, #103). The Rust engine runs in the browser (wasm) and checks the open
-design against twelve written rules (`corpus/rules/`: addresses on a link, VLAN access and trunk,
-cable media, link speed, one cable per port, single-fed power, single-cabled switches).
+design against the written rules in `corpus/rules/` (addresses on a link, VLAN access and trunk,
+cable media, link speed, one cable per port, single-fed power, single-cabled switches, and since
+schema 0.41 telnet or plain-HTTP management, `sec.mgmt.plaintext`, read from Junos SRX and EX
+`system services` and from EOS `management telnet`; EOS plain-HTTP eAPI is not read yet; and two
+devices serving DHCP on one VLAN number, `ip.dhcp.two-servers-one-vlan`, read from Junos EX
+`dhcp-local-server` with `vlans … l3-interface` and from EOS `dhcp server ipv4` under `interface VlanN`).
+A rule binding may start from every node of a kind and walk on (`all:` with `via:`), which is how
+that check sees every VLAN any server answers.
 - A bar chip counts findings and opens a docked, draggable panel; severity is a word and a glyph, never a
   colour. Each finding has a **Why?** card: the plain reason, the fix, when it is acceptable, and a source
   note. A wrong drop is refused with a card naming the rule. Badges show for refuse and warn only.
@@ -1095,6 +1203,11 @@ typed as `10G`, `2.5G`, `100M` or bits per second, stored as `Interface.speed` o
 it creates, named after the port, when a hand-drawn port has none. The Diagram look tags each set speed in
 small mono where the line meets the box, in every lens; a second line meeting the box at the same spot puts
 its tag on the other side.
+A device whose role is switch shows its **port strip** in the Diagram look (r109 item 4;
+`components/drawing/portStrip.ts`): its data ports along the bottom of its box in faceplate order, two staggered
+rows past 16, a cabled one filled ink. Each of its lines leaves the box under its own port and drops below the
+box before it turns; a line from the box straight above meets the top edge over the port. Drawn as an icon, a
+switch has no strip. `scripts/drive-port-strip.mjs` drives it.
 
 **Routing lens on the canvas** (sign-off r101, option A; no schema change). With the Routing lens lit, the
 Diagram look writes on the same boxes: a device that routes says `ROUTES · n TABLES`, a VLAN gateway says
