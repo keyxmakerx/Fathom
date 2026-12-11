@@ -237,6 +237,63 @@ async fn act(
     Ok((proposal.team, id))
 }
 
+/// A member who holds `steward` at one network only: proposed by the first root steward and
+/// seconded by the second (so `org` needs two root stewards).
+async fn a_network_steward(
+    pool: &Pool,
+    ring: &KeyRing,
+    org: &Org,
+    scope: ScopeId,
+    name: &str,
+) -> Person {
+    let person = a_member(pool, ring, org, name).await;
+    let mut client = pool.get().await.unwrap();
+    let (tx, ctx, tenant_key) = acting(&mut client, ring, org.id, org.stewards[0].account).await;
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let proposal = grants::propose_grant(
+        &tx,
+        &auth,
+        &GrantRequest {
+            scope: Some(scope),
+            subject: person.account,
+            capability: Capability::Steward,
+            expires_at_unix: now_unix() + 3600,
+        },
+    )
+    .await
+    .unwrap();
+    let signature = org.stewards[0].key.sign(&proposal.bytes);
+    let grant_id = grants::sign_grant(&tx, &auth, &proposal, &signature)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let (tx, ctx, tenant_key) = acting(&mut client, ring, org.id, org.stewards[1].account).await;
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let second = org.stewards[1]
+        .key
+        .sign(&fathom_server::authority::second_bytes(
+            &proposal.bytes,
+            &proposal.granter_key_fpr,
+        ));
+    grants::second_grant(&tx, &auth, &grant_id, &second)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    person
+}
+
 async fn may(
     pool: &Pool,
     ring: &KeyRing,
@@ -740,55 +797,7 @@ async fn a_steward_of_one_network_cannot_staff_a_team_or_grant_it_elsewhere() {
     let org = an_org(&pool, &ring, 2).await;
     let leeds = a_network(&pool, &org, "leeds").await;
     let york = a_network(&pool, &org, "york").await;
-    let site = a_member(&pool, &ring, &org, "site-steward").await;
-    {
-        let mut client = pool.get().await.unwrap();
-        let (tx, ctx, tenant_key) =
-            acting(&mut client, &ring, org.id, org.stewards[0].account).await;
-        let watch = EpochWatch::new();
-        let auth = Authority {
-            ring: &ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &watch,
-        };
-        let proposal = grants::propose_grant(
-            &tx,
-            &auth,
-            &GrantRequest {
-                scope: Some(leeds),
-                subject: site.account,
-                capability: Capability::Steward,
-                expires_at_unix: now_unix() + 3600,
-            },
-        )
-        .await
-        .unwrap();
-        let signature = org.stewards[0].key.sign(&proposal.bytes);
-        let grant_id = grants::sign_grant(&tx, &auth, &proposal, &signature)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-
-        let (tx, ctx, tenant_key) =
-            acting(&mut client, &ring, org.id, org.stewards[1].account).await;
-        let auth = Authority {
-            ring: &ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &watch,
-        };
-        let second = org.stewards[1]
-            .key
-            .sign(&fathom_server::authority::second_bytes(
-                &proposal.bytes,
-                &proposal.granter_key_fpr,
-            ));
-        grants::second_grant(&tx, &auth, &grant_id, &second)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
+    let site = a_network_steward(&pool, &ring, &org, leeds, "site-steward").await;
     assert!(may(
         &pool,
         &ring,
@@ -865,6 +874,200 @@ async fn a_steward_of_one_network_cannot_staff_a_team_or_grant_it_elsewhere() {
         matches!(refused, Err(AuthorityError::NotAuthorised)),
         "{refused:?}"
     );
+}
+
+/// What a Steward sets for the whole organisation needs `steward` at the organisation's root.
+/// A Steward of one network is refused each of them; before the code structure review (H1)
+/// any steward grant anywhere passed these checks.
+#[tokio::test]
+async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisation() {
+    use fathom_server::ai::{self, AiError, PolicyInput};
+    use fathom_server::device_reading::{self, Protocol, ReadingKeys};
+    use fathom_server::invitations::InviteError;
+    use fathom_server::orders::{self, OrderError, TypeRequest};
+    use fathom_server::vault::VaultError;
+    use fathom_server::{device_read, invitations, teaching, termix};
+
+    // The Steward list's organisation-only pages (`stewardRail.ts`), each with the server check
+    // this test proves refuses a Steward of one folder. A page marked there and not proved here,
+    // or proved here and not marked there, fails: the rail hides exactly what the server refuses.
+    const ORGANISATION_ONLY: [&str; 6] = [
+        "browsers",
+        "firmware",
+        "device-reading",
+        "order-types",
+        "mail",
+        "ai-rules",
+    ];
+    let rail = include_str!("../../../client/src/components/organisation/stewardRail.ts");
+    let marked: Vec<&str> = rail
+        .lines()
+        .filter(|l| l.contains("organisationOnly: true"))
+        .filter_map(|l| l.split("page: '").nth(1)?.split('\'').next())
+        .collect();
+    assert_eq!(
+        marked, ORGANISATION_ONLY,
+        "the rail's organisation-only pages"
+    );
+    // The IP plan asks for Steward or Draw on the record's own folder (`ipam::Kind::to_change`),
+    // so a Steward of one folder uses it: listed, not organisation-only.
+    assert!(rail
+        .contains("{ page: 'ip-plan', label: 'IP plan', built: true, owner: 'ADR-0083 IP plan' }"));
+
+    let pool = support::migrated_pool().await;
+    let ring = keyring(230);
+    let org = an_org(&pool, &ring, 2).await;
+    let leeds = a_network(&pool, &org, "leeds").await;
+    let site = a_network_steward(&pool, &ring, &org, leeds, "site-steward").await;
+    let other = a_member(&pool, &ring, &org, "someone").await;
+    assert!(may(
+        &pool,
+        &ring,
+        &org,
+        site.account,
+        Some(leeds),
+        Capability::Steward
+    )
+    .await
+    .unwrap());
+
+    let mut client = pool.get().await.unwrap();
+    let (tx, ctx, tenant_key) = acting(&mut client, &ring, org.id, site.account).await;
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring: &ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let keys = ReadingKeys::derive(&tenant_key, &org.id.to_string());
+    fn not_allowed<T>(r: &Result<T, VaultError>) -> bool {
+        matches!(r, Err(VaultError::NotAllowed(_)))
+    }
+    fn not_authorised<T>(r: &Result<T, InviteError>) -> bool {
+        matches!(
+            r,
+            Err(InviteError::Authority(AuthorityError::NotAuthorised))
+        )
+    }
+
+    let waiting = device_reading::waiting(&tx, &auth, &keys).await;
+    assert!(
+        not_allowed(&waiting),
+        "the waiting agents and host keys: {:?}",
+        waiting.err()
+    );
+    let address: std::net::IpAddr = "10.20.0.7".parse().unwrap();
+    let approved =
+        device_reading::approve_batch(&tx, &auth, &keys, Protocol::Ssh, &[address]).await;
+    assert!(
+        not_allowed(&approved),
+        "approving host keys: {:?}",
+        approved.err()
+    );
+    assert!(!device_reading::is_steward(&tx, &auth).await.unwrap());
+    // Signed-in browsers (#50): every organisation sessions route asks `grants::is_steward`,
+    // which is `holds(None, Steward)` (`api::require_organisation_steward`), the same question
+    // `device_reading::is_steward` answers just above; `tests/sessions.rs` drives the route.
+
+    let fetch = termix::set_fetch(&tx, &auth, true).await;
+    assert!(
+        not_authorised(&fetch),
+        "Fetch from Termix: {:?}",
+        fetch.err()
+    );
+    let everyone = termix::set(&tx, &auth, None, true).await;
+    assert!(
+        not_authorised(&everyone),
+        "Termix for everyone: {:?}",
+        everyone.err()
+    );
+    let teach = teaching::set(&tx, &auth, &other.account.to_string(), true).await;
+    assert!(
+        not_authorised(&teach),
+        "type it yourself for someone else: {:?}",
+        teach.err()
+    );
+    let reading = device_read::set(&tx, &auth, false, None, true).await;
+    assert!(
+        not_authorised(&reading),
+        "device reading: {:?}",
+        reading.err()
+    );
+
+    // Firmware settings, Mail and AI rules: each handler asks `authorise_account(None, Steward)`.
+    let whole = grants::authorise_account(&tx, &auth, None, Capability::Steward).await;
+    assert!(
+        matches!(whole, Err(AuthorityError::NotAuthorised)),
+        "firmware settings and mail: {:?}",
+        whole.err()
+    );
+    let rules = ai::set_policy(&tx, &auth, PolicyInput::default(), 0).await;
+    assert!(
+        matches!(
+            rules,
+            Err(AiError::Authority(AuthorityError::NotAuthorised))
+        ),
+        "AI rules: {:?}",
+        rules.err()
+    );
+    let order_type = orders::save_type(
+        &tx,
+        &auth,
+        TypeRequest {
+            id: None,
+            source: String::new(),
+            field_sets: Vec::new(),
+            teams: Default::default(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            order_type,
+            Err(OrderError::Authority(AuthorityError::NotAuthorised))
+        ),
+        "order types: {:?}",
+        order_type.err()
+    );
+    // People tells the client which they are, so it hides the pages above.
+    let people = invitations::people(&tx, &ring, &auth)
+        .await
+        .expect("a folder's Steward sees People");
+    assert!(organisation_steward_flag(&people) == Some(false));
+    tx.rollback().await.unwrap();
+
+    // The organisation's Steward still may.
+    let (tx, ctx, tenant_key) = acting(&mut client, &ring, org.id, org.stewards[0].account).await;
+    let auth = Authority {
+        ring: &ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let keys = ReadingKeys::derive(&tenant_key, &org.id.to_string());
+    device_reading::waiting(&tx, &auth, &keys)
+        .await
+        .expect("the organisation's Steward sees the waiting list");
+    termix::set_fetch(&tx, &auth, true)
+        .await
+        .expect("the organisation's Steward turns Fetch from Termix on");
+    grants::authorise_account(&tx, &auth, None, Capability::Steward)
+        .await
+        .expect("the organisation's Steward sets firmware, mail and AI rules");
+    let people = invitations::people(&tx, &ring, &auth).await.unwrap();
+    assert!(organisation_steward_flag(&people) == Some(true));
+    tx.rollback().await.unwrap();
+
+    fn organisation_steward_flag(people: &fathom_canon::Json) -> Option<bool> {
+        match people {
+            fathom_canon::Json::Obj(m) => match m.get("organisation_steward") {
+                Some(fathom_canon::Json::Bool(b)) => Some(*b),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 #[tokio::test]

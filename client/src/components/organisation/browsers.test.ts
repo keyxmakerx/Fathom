@@ -7,7 +7,7 @@ import { parseOrganisationSessions, type OrganisationSession } from '../../api/s
 import { InviteForm } from './InvitePanel';
 import { BrowsersPage, BROWSERS_PAGE_SIZE, endingWords, filterBrowsers, nameOf } from './BrowsersPage';
 import { access, folder, person } from './fixtures';
-import { isSoleSteward, youStewardTheOrganisation, whyNotRemovable } from './model';
+import { soleStewardAt, whyNotRemovable } from './model';
 import { PersonPage, giveNote } from './PeoplePanel';
 
 // #50: a Steward's Signed-in browsers, making an existing member a Steward, removing
@@ -138,20 +138,36 @@ describe('making an existing member a Steward', () => {
     expect(out).not.toContain('not built yet');
   });
 
+  it('offers Whole organisation only to the organisation’s Steward', () => {
+    const page = (wholeOrganisation: boolean) => {
+      const props = { person: person(), folders: [folder('S1', 'LON1')], busy: false, error: null, notice: null, onBack: noop, onRemove: noop, onGive: noop, onWithdraw: noop, onOpenWaiting: noop, givingFirst: true, givingAs: 'steward' as const, organisationName: 'Northwind', wholeOrganisation };
+      return html(createElement(PersonPage, props));
+    };
+    expect(page(true)).toContain('Whole organisation (Northwind)');
+    expect(page(false)).not.toContain('Whole organisation (Northwind)');
+  });
+
   it('says a sole Steward’s appointment waits a day, and otherwise needs a second Steward', () => {
     expect(giveNote('steward', 'Priya', true)).toContain('24 hours after you sign');
     expect(giveNote('steward', 'Priya', false)).toContain('Another Steward must approve it in Waiting for you');
     expect(giveNote('draw', 'Priya', true)).toContain('at once');
   });
 
-  it('counts live Stewards of the whole organisation', () => {
-    expect(isSoleSteward(people)).toBe(true);
+  it('counts the Stewards who could second it, as the server does', () => {
+    expect(soleStewardAt(people, null)).toBe(true);
     const two = [...people, person({ account: 'P3', access: [access({ capability: 'steward', scopeId: null })] })];
-    expect(isSoleSteward(two)).toBe(false);
-    const pending = [...people, person({ account: 'P3', access: [access({ capability: 'steward', scopeId: null, awaitingSecond: true })] })];
-    expect(isSoleSteward(pending)).toBe(true);
-    expect(youStewardTheOrganisation(people)).toBe(true);
-    expect(youStewardTheOrganisation(people.slice(1))).toBe(false);
+    expect(soleStewardAt(two, null)).toBe(false);
+    // Awaiting a second or suspended still counts: either could second it (grants::steward_count).
+    const unseconded = [...people, person({ account: 'P3', access: [access({ capability: 'steward', scopeId: null, awaitingSecond: true })] })];
+    expect(soleStewardAt(unseconded, null)).toBe(false);
+    // A Steward of one folder cannot second a whole-organisation appointment, but can one there.
+    const folderSteward = [...people, person({ account: 'P3', access: [access({ capability: 'steward', scopeId: 'S1' })] })];
+    expect(soleStewardAt(folderSteward, null)).toBe(true);
+    expect(soleStewardAt(folderSteward, 'S1')).toBe(false);
+    expect(soleStewardAt(folderSteward, 'S2')).toBe(true);
+    // Not started yet does not count.
+    const later = [...people, person({ account: 'P3', access: [access({ capability: 'steward', scopeId: null, effectiveFromUnix: 4_000_000_000 })] })];
+    expect(soleStewardAt(later, null)).toBe(true);
   });
 });
 

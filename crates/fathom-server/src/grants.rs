@@ -2850,9 +2850,12 @@ pub(crate) async fn propose_grants_for_keys(
 
     let mut out = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
-        let covering =
-            covering_scopes(tx, &organisation, item.scope.map(|s| s.to_string()).as_deref())
-                .await?;
+        let covering = covering_scopes(
+            tx,
+            &organisation,
+            item.scope.map(|s| s.to_string()).as_deref(),
+        )
+        .await?;
         let choices = server_choices(&verified.state, item.capability, &covering, now)?;
         let proposal = GrantProposal {
             organisation: organisation.clone(),
@@ -4806,6 +4809,65 @@ mod tests {
             choices.effective_from_unix,
             1_000 + SOLE_STEWARD_DELAY_SECONDS,
             "the flag and the delay are one decision"
+        );
+    }
+
+    #[test]
+    fn only_a_steward_who_could_second_it_counts_against_the_sole_path() {
+        // #50 attack round: a sole Steward of the organisation and a Steward of folder S.
+        let steward = |id: &str, subject: &str, scope: Option<&str>| Grant {
+            id: id.to_string(),
+            organisation_id: "O".to_string(),
+            scope_id: scope.map(str::to_string),
+            subject_id: subject.to_string(),
+            subject_key_fpr: [0; 32],
+            capability: Capability::Steward,
+            granted_by: None,
+            granter_key_fpr: [0; 32],
+            granter_sig: Vec::new(),
+            is_genesis: false,
+            is_recovery: false,
+            sole_steward_appointment: false,
+            auth_epoch: 1,
+            effective_from_unix: 0,
+            expires_at_unix: 10_000,
+            chain_seq: 1,
+            row_version: 1,
+            row_seal: Vec::new(),
+        };
+        let state = AuthorityState {
+            organisation: "O".to_string(),
+            grants: vec![steward("G1", "A", None), steward("G2", "F", Some("S"))],
+            secondings: Vec::new(),
+            suspensions: Vec::new(),
+            revocations: Vec::new(),
+            team_acts: Vec::new(),
+            role_defs: Vec::new(),
+            plan_rules: Vec::new(),
+        };
+        let root: BTreeSet<Option<String>> = [None].into_iter().collect();
+        let folder: BTreeSet<Option<String>> = [None, Some("S".to_string())].into_iter().collect();
+        let other: BTreeSet<Option<String>> = [None, Some("T".to_string())].into_iter().collect();
+        assert_eq!(
+            state.steward_count(1_000, &root),
+            1,
+            "F cannot second a whole-organisation grant"
+        );
+        assert!(
+            server_choices(&state, Capability::Steward, &root, 1_000)
+                .unwrap()
+                .sole_steward_appointment
+        );
+        assert_eq!(state.steward_count(1_000, &folder), 2, "at S, F can");
+        assert!(
+            !server_choices(&state, Capability::Steward, &folder, 1_000)
+                .unwrap()
+                .sole_steward_appointment
+        );
+        assert_eq!(
+            state.steward_count(1_000, &other),
+            1,
+            "at another folder, F cannot"
         );
     }
 

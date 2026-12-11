@@ -1267,6 +1267,7 @@ pub async fn people(
     let typing = crate::teaching::on_in_organisation(tx, &organisation).await?;
     let termix_off = crate::termix::off_in_organisation(tx, &organisation).await?;
     let termix_off_everyone = crate::termix::off_for_everyone(tx, &organisation).await?;
+    let organisation_steward = grants::is_steward(tx, auth).await?;
     let termix_fetch = crate::termix::fetch_on(tx, &organisation).await?;
     let added: BTreeSet<&str> = views
         .iter()
@@ -1349,6 +1350,10 @@ pub async fn people(
         ("waiting_count", Json::Int(waiting_count)),
         ("termix_off", Json::Bool(termix_off_everyone)),
         ("termix_fetch", Json::Bool(termix_fetch)),
+        // Whether the caller is the organisation's Steward (`grants::is_steward`), so the client
+        // offers the organisation-wide switches (Termix, type it yourself, device reading) only to
+        // someone the server will let use them. A Steward of one folder sees People, not those.
+        ("organisation_steward", Json::Bool(organisation_steward)),
     ]))
 }
 
@@ -2073,7 +2078,7 @@ pub async fn confirm(
             now,
         )
         .await
-            .map_err(|e| batch_error_from(index, e))?;
+        .map_err(|e| batch_error_from(index, e))?;
         let proposal = grants::GrantProposal {
             organisation: organisation.clone(),
             scope: item.scope.map(|s| s.to_string()),

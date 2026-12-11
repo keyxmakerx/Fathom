@@ -269,24 +269,6 @@ export function expiryFromDays(days: number, nowUnix: number): number | null {
   return nowUnix + days * DAY_SECONDS;
 }
 
-/** A live Steward grant for the whole organisation on this row. */
-function liveRootSteward(a: AccessRow, nowMs: number): boolean {
-  return (
-    a.capability === 'steward' &&
-    a.scopeId === null &&
-    !a.awaitingSecond &&
-    !a.suspended &&
-    a.effectiveFromUnix * 1000 <= nowMs &&
-    (a.expiresAtUnix === null || a.expiresAtUnix * 1000 > nowMs)
-  );
-}
-
-/** Whether the person looking is a Steward of the whole organisation (what the organisation's
- * Signed-in browsers need, #50). The server decides; this only hides what it would refuse. */
-export function youStewardTheOrganisation(people: readonly Person[], nowMs: number = Date.now()): boolean {
-  return people.some((p) => p.you && p.access.some((a) => liveRootSteward(a, nowMs)));
-}
-
 /** Whether a Steward appointment at `scopeId` (null: the whole organisation) would be the
  * sole-steward path: the server's test (`grants::steward_count`) as far as this list shows it.
  * Like the server it counts a Steward grant at that place or the whole organisation that has
@@ -302,7 +284,3 @@ export function soleStewardAt(people: readonly Person[], scopeId: string | null,
   return people.filter((p) => p.access.some(counts)).length <= 1;
 }
 
-/** [`soleStewardAt`] for the whole organisation. */
-export function isSoleSteward(people: readonly Person[], nowMs: number = Date.now()): boolean {
-  return soleStewardAt(people, null, nowMs);
-}

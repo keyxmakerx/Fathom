@@ -127,12 +127,17 @@ export interface PersonPageProps {
   notice: string | null;
   onBack: () => void;
   onRemove: (row: AccessRow) => void;
-  /** Give more access: a folder (`scopeId`), or for a Steward the whole organisation (`null`). */
-  onGive: (capability: Asked, scopeId: string | null) => void;
+  /** Give more access: a folder (`scopeId`), or for a Steward the whole organisation (`null`).
+   * `sole` is what the page said a Steward appointment would be: a day's wait or a second
+   * Steward, which `makeSteward` holds the server's proposal to. */
+  onGive: (capability: Asked, scopeId: string | null, sole: boolean) => void;
   /** The organisation's name, for the "Whole organisation" choice when making a Steward. */
   organisationName?: string;
-  /** Whether this browser's person is the only Steward: a new Steward then waits a day. */
-  soleSteward?: boolean;
+  /** Whether a Steward made at this place would be the only one able to second it, so waits a
+   * day (`model.soleStewardAt`). */
+  soleStewardAt?: (scopeId: string | null) => boolean;
+  /** Offer Whole organisation when making a Steward: the organisation's Steward only (#50). */
+  wholeOrganisation?: boolean;
   onWithdraw: () => void;
   onOpenWaiting: () => void;
   /** Switch "type it yourself" on or off for them. */
@@ -147,6 +152,8 @@ export interface PersonPageProps {
   throughTeams?: ReactNode;
   /** Draw the page with Give more access open (a test seam, like `withdrawing`). */
   givingFirst?: boolean;
+  /** What Give more access starts on (a test seam). */
+  givingAs?: Asked;
   /** Their signed-in browsers here (#50), when the asker stewards the organisation. */
   browsers?: ReactNode;
 }
@@ -165,14 +172,15 @@ export function giveNote(capability: Asked, name: string, soleSteward: boolean):
 }
 
 /** One person: exactly what they can do, in the folders you steward. */
-export function PersonPage({ person, folders, busy, error, notice, onBack, onRemove, onGive, onWithdraw, onOpenWaiting, onSetTyping, onSetTermix, termixOffForEveryone = false, withdrawing: withdrawingFirst = false, throughTeams, organisationName = 'this organisation', soleSteward = false, givingFirst = false, browsers }: PersonPageProps) {
+export function PersonPage({ person, folders, busy, error, notice, onBack, onRemove, onGive, onWithdraw, onOpenWaiting, onSetTyping, onSetTermix, termixOffForEveryone = false, withdrawing: withdrawingFirst = false, throughTeams, organisationName = 'this organisation', soleStewardAt = () => false, wholeOrganisation = false, givingFirst = false, givingAs = 'draw', browsers }: PersonPageProps) {
   const [removing, setRemoving] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState(withdrawingFirst);
   const [giving, setGiving] = useState(givingFirst);
-  const [capability, setCapability] = useState<Asked>('draw');
+  const [capability, setCapability] = useState<Asked>(givingAs);
   // `WHOLE` is the organisation itself, offered only for a Steward (#50).
   const [scope, setScope] = useState(folders[0]?.scopeId ?? '');
   const whole = capability === 'steward' && scope === WHOLE;
+  const sole = soleStewardAt(whole ? null : scope);
   const active = person.state === 'active';
 
   return (
@@ -294,7 +302,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
               onSubmit={(e) => {
                 e.preventDefault();
                 setGiving(false);
-                onGive(capability, whole ? null : scope);
+                onGive(capability, whole ? null : scope, sole);
               }}
             >
               <div className="org-form__title">Give {person.name} more access</div>
@@ -318,7 +326,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
               <label className="org-field">
                 <span className="org-field__label">Where</span>
                 <select className="org-input" value={scope} onChange={(e) => setScope(e.target.value)}>
-                  {capability === 'steward' && <option value={WHOLE}>Whole organisation ({organisationName})</option>}
+                  {capability === 'steward' && wholeOrganisation && <option value={WHOLE}>Whole organisation ({organisationName})</option>}
                   {folders.map((f) => (
                     <option key={f.scopeId} value={f.scopeId}>
                       {f.displayName}
@@ -326,7 +334,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                   ))}
                 </select>
               </label>
-              <p className="org-note">{giveNote(capability, person.name, soleSteward)}</p>
+              <p className="org-note">{giveNote(capability, person.name, sole)}</p>
               <div className="org-actions">
                 <button type="submit" className="org-btn btn-main" disabled={busy || scope === ''}>
                   {capability === 'steward' ? `Sign and make ${person.name} a Steward` : 'Sign and give access'}

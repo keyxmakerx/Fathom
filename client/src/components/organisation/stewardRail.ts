@@ -38,6 +38,9 @@ export interface StewardEntry {
   owner: string;
   /** True while the page only says it is not finished (alpha). Drawn with the "Not finished" mark. */
   notFinished?: boolean;
+  /** Only for the organisation's Steward: what the page sets is organisation-wide, and the server
+   * refuses a Steward of one folder. Hidden from them rather than offered and refused. */
+  organisationOnly?: boolean;
 }
 
 export interface StewardGroup {
@@ -52,23 +55,23 @@ export const STEWARD_RAIL: readonly StewardGroup[] = [
       { page: 'people', label: 'People', built: true, owner: 'built' },
       { page: 'teams', label: 'Teams', built: true, owner: 'ADR-0081 teams' },
       { page: 'waiting', label: 'Waiting for you', built: true, owner: 'built' },
-      { page: 'browsers', label: 'Signed-in browsers', built: true, owner: '#50 people and permissions' },
+      { page: 'browsers', label: 'Signed-in browsers', built: true, owner: '#50 people and permissions', organisationOnly: true },
     ],
   },
   {
     heading: 'Sites and devices',
     entries: [
       { page: 'folders', label: 'Folders', built: true, owner: 'built' },
-      { page: 'firmware', label: 'Firmware', built: true, owner: 'built' },
-      { page: 'device-reading', label: 'Device reading', built: true, owner: 'ADR-0082 device reading' },
+      { page: 'firmware', label: 'Firmware', built: true, owner: 'built', organisationOnly: true },
+      { page: 'device-reading', label: 'Device reading', built: true, owner: 'ADR-0082 device reading', organisationOnly: true },
     ],
   },
   {
     heading: 'Work',
     entries: [
-      { page: 'order-types', label: 'Order types', built: true, owner: 'ADR-0084 orders' },
+      { page: 'order-types', label: 'Order types', built: true, owner: 'ADR-0084 orders', organisationOnly: true },
       { page: 'ip-plan', label: 'IP plan', built: true, owner: 'ADR-0083 IP plan' },
-      { page: 'mail', label: 'Mail', built: true, owner: 'built' },
+      { page: 'mail', label: 'Mail', built: true, owner: 'built', organisationOnly: true },
     ],
   },
   {
@@ -76,23 +79,29 @@ export const STEWARD_RAIL: readonly StewardGroup[] = [
     entries: [
       { page: 'passwords', label: 'Passwords', built: true, owner: 'built' },
       { page: 'ai', label: 'AI', built: true, owner: 'built' },
-      { page: 'ai-rules', label: 'AI rules', built: true, owner: 'built' },
+      { page: 'ai-rules', label: 'AI rules', built: true, owner: 'built', organisationOnly: true },
     ],
   },
 ];
 
 /** Pure: the groups to draw, each with only its built entries; `waiting` only once its count has
- * loaded; `browsers` only for a Steward of the whole organisation, the one the server answers (#50). */
+ * loaded; an `organisationOnly` entry only for the organisation's Steward. */
 export function shownRail(
-  { waitingReady, rootSteward = false }: { waitingReady: boolean; rootSteward?: boolean },
+  { waitingReady, organisationSteward = false }: { waitingReady: boolean; organisationSteward?: boolean },
   rail: readonly StewardGroup[] = STEWARD_RAIL,
 ): StewardGroup[] {
   return rail
     .map((group) => ({
       heading: group.heading,
       entries: group.entries.filter(
-        (entry) => entry.built && (entry.page !== 'waiting' || waitingReady) && (entry.page !== 'browsers' || rootSteward),
+        (entry) =>
+          entry.built && (entry.page !== 'waiting' || waitingReady) && (!entry.organisationOnly || organisationSteward),
       ),
     }))
     .filter((group) => group.entries.length > 0);
+}
+
+/** Pure: whether `page` is one only the organisation's Steward sees (its rail entry says so). */
+export function isOrganisationOnly(page: string, rail: readonly StewardGroup[] = STEWARD_RAIL): boolean {
+  return rail.some((group) => group.entries.some((entry) => entry.page === page && entry.organisationOnly === true));
 }

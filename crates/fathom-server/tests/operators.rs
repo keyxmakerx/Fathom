@@ -401,13 +401,13 @@ async fn an_account_session(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &key.sign(&digest),
@@ -923,7 +923,7 @@ async fn mint_and_cache(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     // A code for a step not already spent: the confirming code just used
@@ -931,7 +931,7 @@ async fn mint_and_cache(
     let code = fresh_totp_code(&secret, last_step).await;
     let signed_in = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             // No key evidence: a signature present would win A1 over A0T,
@@ -982,13 +982,13 @@ async fn an_account_key_sign_in(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("an account challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &key.sign(&digest),
@@ -1261,7 +1261,7 @@ async fn an_endorsement_by_a_signed_out_session_is_refused() {
             &tx,
             &ring,
             operators.deployment(),
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &account,
             "not-a-real-session-id",
             None,
@@ -1625,13 +1625,13 @@ async fn an_invitation_becomes_a_person_who_can_sign_in() {
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &person_key.sign(&digest),
@@ -5007,13 +5007,13 @@ async fn an_organisation_claim_is_pinned_to_an_address_the_operator_cannot_rewri
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &founder_key.sign(&digest),
@@ -6518,13 +6518,13 @@ async fn a_signed_in_steward(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &account_key.sign(&digest),
@@ -8944,4 +8944,106 @@ async fn an_admin_sets_firmware_limits_and_locks_an_organisation() {
         .set_firmware_settings(&acting().await, Saved::default(), version(&page))
         .await
         .expect("back to the file");
+}
+
+/// #50, ASVS 5.0.0 7.4.2 ("terminates all active sessions when a user account is disabled or
+/// deleted"; OWASP ASVS v5.0.0, 0x16-V7-Session-Management.md, read 2026-12-11), through the
+/// path an operator actually takes (`POST /admin/accounts/{account}/disabled`): every session
+/// of the account ends with its sign-out recorded, and turning the account back on brings none
+/// of them back.
+#[tokio::test]
+async fn an_operator_disabling_an_account_ends_its_sessions_and_re_enabling_revives_none() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions_store = sessions(&pool, Arc::clone(&ring)).await;
+    let operators_store = store(&pool, Arc::clone(&ring), Duration::from_secs(1)).await;
+    let operator = a_bootstrapped_operator(&operators_store, &sessions_store).await;
+
+    let address = unique("disabled-browsers@example.org");
+    let invitation = operators_store
+        .create_account_shell(&operator.session, &address, "Two browsers")
+        .await
+        .expect("shell");
+    let key = SoftwareKey::random().expect("a keypair");
+    operators_store
+        .redeem_account_enrolment(&invitation.token, &address, &key.public_key())
+        .await
+        .expect("redeem");
+    let account_id: String = superuser()
+        .await
+        .query_one("SELECT id FROM accounts WHERE email = $1", &[&address])
+        .await
+        .expect("the account")
+        .get(0);
+
+    let first = an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+    let second = an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+    for browser in [&first, &second] {
+        try_verify(
+            &sessions_store,
+            &browser.signed_in,
+            &browser.session_key,
+            "GET",
+            "/x",
+            b"",
+        )
+        .await
+        .expect("live before");
+    }
+
+    let acting = operator
+        .session_for(&sessions_store, "POST", "/admin/accounts/x/disabled", b"")
+        .await;
+    operators_store
+        .set_account_disabled(&acting, &account_id, true)
+        .await
+        .expect("disable");
+
+    let client = superuser().await;
+    let live: i64 = client
+        .query_one(
+            "SELECT count(*) FROM sessions WHERE principal_id = $1",
+            &[&account_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(live, 0, "every session of the disabled account is gone");
+    let revoked: i64 = client
+        .query_one(
+            "SELECT count(*) FROM session_revocations WHERE session_id = ANY($1)",
+            &[&vec![
+                first.signed_in.session_id.clone(),
+                second.signed_in.session_id.clone(),
+            ]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(revoked, 2, "both sign-outs are recorded");
+
+    let acting = operator
+        .session_for(&sessions_store, "POST", "/admin/accounts/x/disabled", b"")
+        .await;
+    operators_store
+        .set_account_disabled(&acting, &account_id, false)
+        .await
+        .expect("enable again");
+    for browser in [&first, &second] {
+        assert!(
+            try_verify(
+                &sessions_store,
+                &browser.signed_in,
+                &browser.session_key,
+                "GET",
+                "/x",
+                b""
+            )
+            .await
+            .is_err(),
+            "re-enabling the account revives no old browser"
+        );
+    }
+    an_account_key_sign_in(&sessions_store, &account_id, &key).await;
 }

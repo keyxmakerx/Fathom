@@ -21,15 +21,31 @@
 -- `sessions`. The row goes when the session does (`ON DELETE CASCADE`: sign-out, an administrator's
 -- end, expiry sweeps), so it never outlives what it describes.
 
+-- The pair a row's (session, account) must match: a row names a session together with that
+-- session's own principal, so the account the policy binds is the session's, not a claim.
+CREATE UNIQUE INDEX IF NOT EXISTS sessions_id_principal_key ON sessions (id, principal_id);
+
 CREATE TABLE IF NOT EXISTS session_organisations (
-    session_id      text        NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    session_id      text        NOT NULL,
     organisation_id text        NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
-    -- The session's steward-plane principal, kept here so the RLS policy can bind it to the
-    -- request's own account without reading `sessions` (which needs session custody).
+    -- The session's principal, kept here so the RLS policy can bind it to the request's own
+    -- account without reading `sessions` (which needs session custody). The foreign key below
+    -- makes it the session's own: a row for another account's session is refused (attack round).
     account_id      text        NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     first_used_at   timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (session_id, organisation_id)
+    PRIMARY KEY (session_id, organisation_id),
+    FOREIGN KEY (session_id, account_id) REFERENCES sessions (id, principal_id) ON DELETE CASCADE
 );
+
+-- Sessions live when this migration runs have no row yet, so each is counted as having opened
+-- every organisation its account belongs to. Seen and ended by more Stewards than it strictly
+-- should be, once, rather than invisible to all of them; written before the policies below.
+INSERT INTO session_organisations (session_id, organisation_id, account_id, first_used_at)
+SELECT s.id, m.organisation_id, s.principal_id, s.issued_at
+  FROM sessions s
+  JOIN memberships m ON m.account_id = s.principal_id
+ WHERE s.principal_kind = 'steward'
+ON CONFLICT DO NOTHING;
 
 CREATE INDEX IF NOT EXISTS session_organisations_org_idx
     ON session_organisations (organisation_id, account_id);
@@ -45,3 +61,30 @@ CREATE POLICY session_organisations_readable ON session_organisations
 CREATE POLICY session_organisations_insertable ON session_organisations
     FOR INSERT WITH CHECK (organisation_id = current_setting('app.tenant_id', true)
                        AND account_id = current_setting('app.account_id', true));
+
+-- Signing someone out of an organisation also refuses, in that organisation, every session of
+-- theirs issued before it (attack round, #50). Ending only the sessions that had opened the
+-- organisation left a browser that had not yet opened it signed in, able to open it afterwards:
+-- "sign everyone out" did not reach a stolen session that kept quiet. One row per person and
+-- organisation, the latest time; `sessions::open_tenant_context` refuses a session issued before
+-- it. A person signs in again and carries on.
+CREATE TABLE IF NOT EXISTS organisation_sign_outs (
+    organisation_id     text   NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    account_id          text   NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    signed_out_at_unix  bigint NOT NULL CHECK (signed_out_at_unix > 0),
+    PRIMARY KEY (organisation_id, account_id)
+);
+
+ALTER TABLE organisation_sign_outs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE organisation_sign_outs FORCE ROW LEVEL SECURITY;
+
+-- Written and moved forward only; a row goes with its organisation or account.
+REVOKE DELETE ON organisation_sign_outs FROM fathom_app;
+
+CREATE POLICY organisation_sign_outs_readable ON organisation_sign_outs
+    FOR SELECT USING (organisation_id = current_setting('app.tenant_id', true));
+CREATE POLICY organisation_sign_outs_insertable ON organisation_sign_outs
+    FOR INSERT WITH CHECK (organisation_id = current_setting('app.tenant_id', true));
+CREATE POLICY organisation_sign_outs_movable ON organisation_sign_outs
+    FOR UPDATE USING (organisation_id = current_setting('app.tenant_id', true))
+               WITH CHECK (organisation_id = current_setting('app.tenant_id', true));
