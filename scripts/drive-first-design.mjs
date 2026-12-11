@@ -57,8 +57,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
 import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
-import { check, fails, lieOver } from './drive-lib/kit.mjs';
+import { check, fails, lieOver, waitForHttp } from './drive-lib/kit.mjs';
 import { openTheTrail } from './drive-lib/trail.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -78,8 +79,8 @@ mkdirSync(SHOTS, { recursive: true });
 
 const TAG = `s7fd${process.pid}`;
 const DB_NAME = `fathom_test_${TAG}`;
-const SERVER_PORT = 18173;
-const CLIENT_PORT = 18174;
+const SERVER_PORT = await freePort();
+const CLIENT_PORT = await freePort();
 const SERVER_URL = `http://127.0.0.1:${SERVER_PORT}`;
 const CLIENT_URL = `http://127.0.0.1:${CLIENT_PORT}`;
 
@@ -104,21 +105,6 @@ const DRAWER_PASSWORD = 'session-seven-drawer-passphrase-kept-for-this-proof-onl
 
 function sh(cmd, args, opts = {}) {
   return execFileSync(cmd, args, { encoding: 'utf8', ...opts });
-}
-
-async function waitForHttp(url, { timeoutMs = 30000, intervalMs = 300 } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url);
-      return res;
-    } catch (error) {
-      lastError = error;
-      await new Promise((r) => setTimeout(r, intervalMs));
-    }
-  }
-  throw new Error(`timed out waiting for ${url}: ${lastError}`);
 }
 
 // ---------------------------------------------------------------------------
