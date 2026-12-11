@@ -1,0 +1,270 @@
+/* The full-screen relational filter (sign-off d48): steps on the left, results on the right, over Inventory. */
+
+.ff {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--page);
+  color: var(--ink);
+}
+
+.ff-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.ff-head__note {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.ff-grow {
+  flex: 1;
+}
+
+.ff-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s2) var(--s3);
+  border-bottom: var(--rule-hair) solid var(--hairline);
+  font-size: var(--t-small);
+}
+.ff-save input[type='text'],
+.ff-save input:not([type]) {
+  min-width: 16em;
+}
+.ff-save__note {
+  color: var(--muted);
+}
+
+.ff-body {
+  display: grid;
+  grid-template-columns: minmax(300px, 380px) 1fr;
+  flex: 1;
+  min-height: 0;
+}
+
+.ff-steps {
+  padding: var(--s3);
+  border-right: var(--rule-hair) solid var(--hairline);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.ff-label {
+  margin-top: var(--s2);
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ff-stepbox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.ff-step {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+.ff-n {
+  width: 1.2em;
+  color: var(--muted);
+  font-size: var(--t-small);
+  font-variant-numeric: var(--num-tabular);
+}
+.ff-where {
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.ff-step select,
+.ff-value,
+.ff-words {
+  font: inherit;
+  font-size: var(--t-small);
+}
+.ff-value {
+  width: 9em;
+}
+.ff-value--wide {
+  flex: 1;
+  min-width: 10em;
+  font-family: var(--mono);
+}
+.ff-x {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 2px 6px;
+}
+.ff-x:hover {
+  color: var(--ink);
+  border-color: var(--control-line);
+}
+
+.ff-note {
+  margin: 0 0 0 calc(1.2em + var(--s2));
+  font-size: var(--t-micro);
+  color: var(--muted);
+  line-height: 1.4;
+}
+.ff-steps > .ff-note {
+  margin-left: 0;
+}
+
+.ff-add {
+  display: flex;
+  gap: var(--s2);
+}
+
+.ff-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+.ff-group {
+  font-size: var(--t-micro);
+  padding: 2px var(--s2);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.ff-group[aria-pressed='true'] {
+  border-color: var(--ink);
+  background: var(--control-on);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+.ff-words {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--s2);
+  font-family: var(--mono);
+  font-size: var(--t-mono);
+  border: var(--rule-hair) solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.ff-errors {
+  font-size: var(--t-small);
+  color: var(--danger);
+  background: var(--danger-wash);
+  padding: var(--s2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.ff-results {
+  padding: var(--s3);
+  overflow: auto;
+  min-width: 0;
+}
+.ff-results__head {
+  margin-bottom: var(--s2);
+  color: var(--muted);
+}
+.ff-results__head b {
+  color: var(--ink);
+}
+.ff-empty {
+  color: var(--muted);
+}
+
+.ff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-small);
+}
+.ff-table thead th {
+  text-align: left;
+  font-weight: normal;
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: var(--s1) var(--s2);
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.ff-table td {
+  padding: var(--s1) var(--s2);
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.ff-group-row th {
+  text-align: left;
+  font-weight: normal;
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: var(--s3) var(--s2) var(--s1);
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.ff-num {
+  text-align: right;
+  font-variant-numeric: var(--num-tabular);
+}
+.ff-name {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.ff-name:hover {
+  text-decoration: underline;
+}
+
+/* A phone: the steps above the results. */
+@media (max-width: 760px) {
+  .ff-body {
+    grid-template-columns: 1fr;
+  }
+  .ff-steps {
+    border-right: 0;
+    border-bottom: var(--rule-hair) solid var(--hairline);
+  }
+  .ff-head__note {
+    display: none;
+  }
+}
+
+/* The filter's chip on the canvas tool row. */
+.filter-chip {
+  max-width: 420px;
+}
+.filter-chip__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+.filter-chip__x {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+}
+
+/* Filter ⤢ in the list's tool strip: the line, or the whole screen. */
+.inv-filter-pair {
+  display: inline-flex;
+  align-items: stretch;
+}
+.inv-filter-pair__full {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+}

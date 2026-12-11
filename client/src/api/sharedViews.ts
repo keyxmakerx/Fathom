@@ -1,4 +1,4 @@
-// Inventory views shared with the organisation (INV-1, migration 0105). One list per organisation,
+// Inventory views shared with the organisation (INV-1, migration 0105), or with one design (d48, 0200). One list per organisation,
 // each view sealed under the organisation content key. Bodies are canonical JSON, as every
 // organisation route takes (`fieldDefinitions.ts`'s `body`).
 
@@ -15,9 +15,13 @@ export interface ServerView {
   createdBy: string;
   /** The caller may rename or remove it (its maker, or a Steward). The server decides again on acting. */
   mayChange: boolean;
+  /** The design it is shared with; absent for the organisation's list. */
+  design?: string;
 }
 
 const base = (organisationId: string): string => `/organisations/${encodeURIComponent(organisationId)}/shared-views`;
+const designBase = (organisationId: string, designId: string): string =>
+  `/organisations/${encodeURIComponent(organisationId)}/designs/${encodeURIComponent(designId)}/shared-views`;
 
 function parse(bytes: Uint8Array): unknown {
   try {
@@ -48,6 +52,7 @@ export function parseView(raw: unknown): ServerView {
     sorts: parseSorts(o.sorts),
     createdBy: typeof o.createdBy === 'string' ? o.createdBy : '',
     mayChange: o.mayChange === true,
+    ...(typeof o.design === 'string' ? { design: o.design } : {}),
   };
 }
 
@@ -57,8 +62,17 @@ export async function fetchSharedViews(organisationId: string): Promise<ServerVi
   return list.map(parseView);
 }
 
-export async function createSharedView(organisationId: string, v: { name: string; kind: string; q: string; sorts: readonly SortKey[] }): Promise<ServerView> {
-  return parseView(parse(await signedFetch('POST', base(organisationId), body({ name: v.name, kind: v.kind, q: v.q, sorts: v.sorts.map((s) => ({ key: s.key, dir: s.dir })) }))));
+/** The views shared with one design: anyone who may read the design sees them. */
+export async function fetchDesignSharedViews(organisationId: string, designId: string): Promise<ServerView[]> {
+  const list = parse(await signedFetch('GET', designBase(organisationId, designId)));
+  if (!Array.isArray(list)) throw new Error('malformed shared-view list');
+  return list.map(parseView);
+}
+
+/** Shared with the organisation, or with `designId` only (that needs Draw on the design). Rename and remove are the same either way. */
+export async function createSharedView(organisationId: string, v: { name: string; kind: string; q: string; sorts: readonly SortKey[] }, designId?: string): Promise<ServerView> {
+  const path = designId ? designBase(organisationId, designId) : base(organisationId);
+  return parseView(parse(await signedFetch('POST', path, body({ name: v.name, kind: v.kind, q: v.q, sorts: v.sorts.map((s) => ({ key: s.key, dir: s.dir })) }))));
 }
 
 /** A rename answers the view under a new id. */
