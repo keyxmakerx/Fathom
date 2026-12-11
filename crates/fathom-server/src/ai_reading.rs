@@ -149,7 +149,8 @@ const NODES: &[NodeRow] = &[
         kind: NodeKind::Card,
         fields: fields!(CardField: Slot, Name, Model),
     },
-    // Spares on hand (ADR-0076). Never the serial, the RMA number or who it is lent to.
+    // Spares on hand (ADR-0076). Never the serial, the RMA number or who it is lent to; never a
+    // shipment's carrier or tracking number (ADR-0095).
     NodeRow {
         tier: Tier::Layout,
         kind: NodeKind::Store,
@@ -1243,6 +1244,9 @@ mod tests {
             StockItemField::Serial.key(),
             StockItemField::Rma.key(),
             StockItemField::LentTo.key(),
+            // ADR-0095: a shipment's tracking number is an RMA number's kin; the carrier is not needed.
+            StockItemField::Tracking.key(),
+            StockItemField::Carrier.key(),
             MaintenancePlanField::Author.key(),
             IssueField::Author.key(),
             PlanStepField::Edit.key(),
@@ -1546,6 +1550,78 @@ mod tests {
         assert!(notes.contains("41.50"), "{notes}");
         assert!(!notes.contains("AVP19230XYZ"), "{notes}");
         assert!(!notes.contains("cost-centre-77"), "{notes}");
+    }
+
+    /// ADR-0095: a spare in transit reaches an AI by its state and when it is due, at every tier,
+    /// and its tracking number and carrier never do.
+    #[test]
+    fn a_shipment_shows_its_state_and_due_but_never_its_tracking_number() {
+        use fathom_graph::BatchId;
+        use fathom_ir::generated::ir_types::{StockItemPart, StockItemState};
+        use fathom_ir::scalar;
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(90)), "ai_reading shipment")
+            .expect("open batch");
+        let item = g
+            .insert_node(NodeKind::StockItem, fathom_id::Ulid(91), prov(9))
+            .expect("item");
+        g.set_field(
+            item.into(),
+            StockItemField::Part.key(),
+            StockItemPart::from_token("optic"),
+            prov(9),
+        )
+        .expect("part");
+        g.set_field(
+            item.into(),
+            StockItemField::State.key(),
+            StockItemState::from_token("in_transit"),
+            prov(9),
+        )
+        .expect("state");
+        g.set_field(
+            item.into(),
+            StockItemField::Model.key(),
+            scalar::Identifier("SFP-10G-LR".into()),
+            prov(9),
+        )
+        .expect("model");
+        g.set_field(
+            item.into(),
+            StockItemField::Due.key(),
+            scalar::Text("2026-12-18".into()),
+            prov(9),
+        )
+        .expect("due");
+        g.set_field(
+            item.into(),
+            StockItemField::Carrier.key(),
+            scalar::Text("Speedy Couriers".into()),
+            prov(9),
+        )
+        .expect("carrier");
+        g.set_field(
+            item.into(),
+            StockItemField::Tracking.key(),
+            scalar::Text("1Z999AA10123456784".into()),
+            prov(9),
+        )
+        .expect("tracking");
+        g.end_batch().expect("close batch");
+        let tiers: BTreeSet<Tier> = Tier::ALL.into_iter().collect();
+        let all = String::from_utf8(
+            reading(&g, &tiers)
+                .expect("a reading")
+                .document
+                .to_canonical_bytes(),
+        )
+        .unwrap();
+        assert!(
+            all.contains("in_transit") && all.contains("2026-12-18"),
+            "{all}"
+        );
+        assert!(!all.contains("1Z999AA10123456784"), "{all}");
+        assert!(!all.contains("Speedy Couriers"), "{all}");
     }
 
     /// A plan and its steps are read at `layout`; what a step says before and after only at

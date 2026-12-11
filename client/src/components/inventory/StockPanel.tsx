@@ -52,6 +52,7 @@ import { buildCanon } from '../checks/checksModel';
 import { devicesOf, partsOfDevice } from '../plans/plansModel';
 import { getSession } from '../../state/sessionState';
 import { ScanButton } from '../phone/ScanButton';
+import { ShipmentMoves, shipmentWords } from './ShipmentMoves';
 import './stock.css';
 
 function actorOpts(): { actor: string } | undefined {
@@ -71,10 +72,11 @@ function attempt(apply: () => void, setError: (e: string | null) => void): boole
   }
 }
 
-type Show = 'on_hand' | 'on_order' | 'in_repair' | 'lent' | 'retired' | 'all';
+type Show = 'on_hand' | 'on_order' | 'in_transit' | 'in_repair' | 'lent' | 'retired' | 'all';
 const SHOWS: readonly { key: Show; label: string; states: readonly StockState[] | undefined }[] = [
   { key: 'on_hand', label: 'On hand', states: ['spare', 'reserved'] },
   { key: 'on_order', label: 'On order', states: ['on_order'] },
+  { key: 'in_transit', label: 'In transit', states: ['in_transit'] },
   { key: 'in_repair', label: 'Away for repair', states: ['in_repair'] },
   { key: 'lent', label: 'Lent out', states: ['lent'] },
   { key: 'retired', label: 'Retired', states: ['retired'] },
@@ -95,6 +97,8 @@ function stateLine(doc: Document, i: StockItemView): string {
   const bits: string[] = [];
   if (i.state === 'lent' && i.lentTo) bits.push(i.lentTo);
   if (i.state === 'in_repair' && i.rma) bits.push(i.rma);
+  const shipment = shipmentWords(i);
+  if (shipment) bits.push(shipment);
   if (i.due) bits.push(`due ${i.due}`);
   if (i.state === 'reserved' && i.reservedFor) {
     const step = doc.nodes.find((n) => n.id === i.reservedFor);
@@ -104,12 +108,17 @@ function stateLine(doc: Document, i: StockItemView): string {
   return bits.join(' · ');
 }
 
+/** A level in words: "SFP-10G-LR 1 of 4, 1 on order, 1 in transit" (ADR-0095 decision 6). */
+function levelWords(l: { model: string; have: number; atLeast: number; onOrder: number; inTransit: number }): string {
+  return [`${l.model} ${l.have} of ${l.atLeast}`, l.onOrder > 0 ? `${l.onOrder} on order` : '', l.inTransit > 0 ? `${l.inTransit} in transit` : ''].filter(Boolean).join(', ');
+}
+
 // ---------------------------------------------------------------------------
 // One item, opened
 
-/** On order, away for repair or lent: the Work tab lists it. */
+/** On order, in transit, away for repair or lent: the Work tab lists it. */
 function isOut(state: string): boolean {
-  return state === 'on_order' || state === 'in_repair' || state === 'lent';
+  return state === 'on_order' || state === 'in_transit' || state === 'in_repair' || state === 'lent';
 }
 
 function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; item: StockItemView; canDraw: boolean; apply: (next: Document) => void; fieldDefs: readonly FieldDefView[] }) {
@@ -246,10 +255,12 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
 
       {item.cameFrom ? <p className="stock__note">Came from {item.cameFrom}.</p> : null}
 
+      {/* ADR-0095: an order's trip has its own moves, each one undo step. */}
+      <ShipmentMoves doc={doc} item={item} run={run} actor={actorOpts()} />
       <div className="stock__verbs" role="group" aria-label="Move it on">
-        {item.state !== 'spare' ? (
+        {item.state !== 'spare' && item.state !== 'on_order' && item.state !== 'in_transit' ? (
           <button type="button" onClick={() => run(() => backToSpare(doc, item.id, actorOpts()))}>
-            {item.state === 'on_order' ? 'It arrived' : item.state === 'in_repair' ? 'Back from repair' : item.state === 'lent' ? 'Given back' : 'Back in stock'}
+            {item.state === 'in_repair' ? 'Back from repair' : item.state === 'lent' ? 'Given back' : 'Back in stock'}
           </button>
         ) : null}
         {item.state === 'spare' || item.state === 'reserved' ? (
@@ -262,7 +273,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
             </button>
           </>
         ) : null}
-        {item.state !== 'in_repair' && item.state !== 'on_order' ? (
+        {item.state !== 'in_repair' && item.state !== 'on_order' && item.state !== 'in_transit' ? (
           <button type="button" aria-expanded={verb === 'repair'} onClick={() => setVerb(verb === 'repair' ? '' : 'repair')}>
             Send for repair
           </button>
@@ -603,7 +614,7 @@ function AddStock({
             if (one.part === 'optic') {
               row.optic = { ...(one.type ? { type: one.type } : {}), ...(one.wavelength ? { wavelengthNm: Number(one.wavelength) } : {}) };
             }
-            if (state === 'on_order' && one.due) row.due = one.due;
+            if ((state === 'on_order' || state === 'in_transit') && one.due) row.due = one.due;
             if (addRows([row])) setOne({ ...one, serial: '', count: '1' });
           }}
         >
@@ -641,7 +652,7 @@ function AddStock({
               </Field>
             </>
           ) : null}
-          {state === 'on_order' ? (
+          {state === 'on_order' || state === 'in_transit' ? (
             <Field label="Due">
               <input className="stock__input" type="date" value={one.due} onChange={(e) => setOne({ ...one, due: e.target.value })} />
             </Field>
@@ -878,8 +889,7 @@ function LevelsSection({ doc, canDraw, apply }: { doc: Document; canDraw: boolea
             <tr key={l.id} data-short={l.have < l.atLeast ? 'yes' : undefined}>
               <td className="stock__mono">{l.model}</td>
               <td>
-                {l.have} of {l.atLeast}
-                {l.onOrder > 0 ? `, ${l.onOrder} on order` : ''}
+                {levelWords(l).slice(l.model.length + 1)}
               </td>
               <td>
                 {canDraw ? (
@@ -1071,7 +1081,7 @@ export function StockPanel({
       </p>
       {short.length > 0 ? (
         <p className="stock__short" data-testid="stock-short">
-          Below the level you keep: {short.map((l) => `${l.model} ${l.have} of ${l.atLeast}`).join(', ')}.
+          Below the level you keep: {short.map(levelWords).join('; ')}.
         </p>
       ) : null}
       <div className="stock__toolbar">

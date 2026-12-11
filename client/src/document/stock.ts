@@ -14,7 +14,8 @@
 // batch per call, `Origin::Hand`.
 
 import { encodeOptic, opticOf, removeCard, setCardField, setOptic, chassisOfCard, slotPath, type Optic } from './cards';
-import { addEdge, addNode, begin, finish, foldFrom, setNodeField, tombstone, type Build } from './freeform';
+import { addEdge, addNode, begin, createFreeBox, finish, foldFrom, setNodeField, tombstone, type Build } from './freeform';
+import { hasUnsafe, oneLine } from '../import/text';
 import {
   archiveField,
   assertHand,
@@ -65,13 +66,14 @@ export const PART_LABEL: Record<StockPart, string> = {
   other: 'Other',
 };
 
-export const STOCK_STATES = ['spare', 'reserved', 'on_order', 'in_repair', 'lent', 'retired'] as const;
+export const STOCK_STATES = ['spare', 'reserved', 'on_order', 'in_transit', 'in_repair', 'lent', 'retired'] as const;
 export type StockState = (typeof STOCK_STATES)[number];
 
 export const STATE_LABEL: Record<StockState, string> = {
   spare: 'Spare',
   reserved: 'Reserved',
   on_order: 'On order',
+  in_transit: 'In transit',
   in_repair: 'Away for repair',
   lent: 'Lent out',
   retired: 'Retired',
@@ -122,6 +124,9 @@ export interface StockItemView {
   lentTo: string | null;
   cameFrom: string | null;
   note: string | null;
+  /** Who is bringing it and their tracking number, while it is in transit (ADR-0095). Typed only. */
+  carrier: string | null;
+  tracking: string | null;
   /** The plan step it is kept for, while reserved. */
   reservedFor: string | null;
   /** The issue it went away for, while in repair. */
@@ -136,6 +141,8 @@ export interface StockLevelView {
   have: number;
   /** How many of them are on order. */
   onOrder: number;
+  /** How many of them are shipped and on their way (ADR-0095). */
+  inTransit: number;
 }
 
 function readStore(n: GraphNode): StoreView {
@@ -165,6 +172,8 @@ function readItem(doc: Document, n: GraphNode): StockItemView {
     lentTo: s('lent_to'),
     cameFrom: s('came_from'),
     note: s('note'),
+    carrier: s('carrier'),
+    tracking: s('tracking'),
     reservedFor: target(doc, n.id, 'ReservedFor'),
     forIssue: target(doc, n.id, 'ForIssue'),
   };
@@ -253,9 +262,10 @@ export function storeView(doc: Document, storeId: string): StorePage | null {
 export function stockLevels(doc: Document): StockLevelView[] {
   const spare = new Map<string, number>();
   const ordered = new Map<string, number>();
-  for (const i of listStock(doc, { states: ['spare', 'on_order'] })) {
+  const shipped = new Map<string, number>();
+  for (const i of listStock(doc, { states: ['spare', 'on_order', 'in_transit'] })) {
     if (i.model === null) continue;
-    const m = i.state === 'spare' ? spare : ordered;
+    const m = i.state === 'spare' ? spare : i.state === 'on_order' ? ordered : shipped;
     m.set(i.model, (m.get(i.model) ?? 0) + i.count);
   }
   return doc.nodes
@@ -268,6 +278,7 @@ export function stockLevels(doc: Document): StockLevelView[] {
         atLeast: asNumber(fieldValue(n.fields, 'StockLevel.at_least')) ?? 0,
         have: spare.get(model) ?? 0,
         onOrder: ordered.get(model) ?? 0,
+        inTransit: shipped.get(model) ?? 0,
       };
     })
     .sort((a, b) => byText(a.model, b.model) || (a.id < b.id ? -1 : 1));
@@ -342,6 +353,14 @@ function words(raw: string | null | undefined, what: string, max = MAX_WORDS): s
   const v = (raw ?? '').trim().replace(/\s+/g, ' ');
   if (v === '') return undefined;
   if (v.length > max) throw new StockRefusal(`${what} is at most ${max} characters.`);
+  return v;
+}
+
+/** Words a person typed about a shipment (ADR-0095): as `words`, and refused when they hold a character the
+ * server refuses (import/text.ts's list, the server's `is_unsafe_char`), since nothing pasted is cleaned here. */
+function shipWords(raw: string | null | undefined, what: string): string | undefined {
+  const v = words(raw, what);
+  if (v !== undefined && hasUnsafe(v)) throw new StockRefusal(`${what} has a hidden or control character in it. Type it again.`);
   return v;
 }
 
@@ -483,6 +502,8 @@ export interface NewStock {
   lentTo?: string;
   cameFrom?: string;
   note?: string;
+  carrier?: string;
+  tracking?: string;
 }
 
 export type StockPatch = { [K in Exclude<keyof NewStock, 'part' | 'state'>]?: NewStock[K] | null } & { part?: StockPart };
@@ -509,6 +530,15 @@ function writeItem(b: Build, id: string, patch: StockPatch): void {
     const raw = patch[key];
     if (raw === undefined) continue;
     const v = words(raw, what, max);
+    f(field, v === undefined ? undefined : text(v));
+  }
+  for (const [key, field, what] of [
+    ['carrier', 'carrier', 'A carrier'],
+    ['tracking', 'tracking', 'A tracking number'],
+  ] as const) {
+    const raw = patch[key];
+    if (raw === undefined) continue;
+    const v = shipWords(raw, what);
     f(field, v === undefined ? undefined : text(v));
   }
   if (patch.count !== undefined) {
@@ -575,6 +605,11 @@ function moveTo(b: Build, item: StockItemView, state: StockState): void {
     putEdge(b, item.id, 'ForIssue', null);
   }
   if (state === 'spare' || state === 'retired' || state === 'reserved') putField(b, item.id, 'StockItem.due', undefined);
+  // ADR-0095: carrier and tracking are for the trip; the design's history keeps them once it is over.
+  if (state !== 'in_transit') {
+    putField(b, item.id, 'StockItem.carrier', undefined);
+    putField(b, item.id, 'StockItem.tracking', undefined);
+  }
 }
 
 /** Splits `n` off a counted item when only some of it moves; the rest stays where it was. Returns the id that moves. */
@@ -645,6 +680,47 @@ export function markOnOrder(doc: Document, id: string, input: { due?: string } =
     moveTo(b, item, 'on_order');
     writeItem(b, item.id, { due: input.due });
   });
+}
+
+const ORDERED: readonly StockState[] = ['on_order', 'in_transit'];
+
+function requireOrdered(item: StockItemView, what: string): void {
+  if (!ORDERED.includes(item.state)) throw new StockRefusal(`Only something on order or in transit ${what}; this one is ${STATE_LABEL[item.state].toLowerCase()}.`);
+}
+
+/** ADR-0095: it has been shipped. Who is bringing it, their tracking number and when it is expected, all optional and
+ * typed (nothing is looked up). One undo step. */
+export function shipStock(doc: Document, id: string, input: { carrier?: string; tracking?: string; due?: string } = {}, opts?: Actor): Document {
+  return verb(doc, id, 'shipped', opts, (b, item) => {
+    if (item.state !== 'on_order') throw new StockRefusal(`Only something on order can be shipped; this one is ${STATE_LABEL[item.state].toLowerCase()}.`);
+    moveTo(b, item, 'in_transit');
+    writeItem(b, item.id, { carrier: input.carrier, tracking: input.tracking, due: input.due });
+  });
+}
+
+/** ADR-0095: it arrived, into a store and bin: a spare. Carrier and tracking go with the trip. One undo step. */
+export function receiveStock(doc: Document, id: string, input: { storeId?: string | null; bin?: string | null } = {}, opts?: Actor): Document {
+  return verb(doc, id, 'arrived', opts, (b, item) => {
+    requireOrdered(item, 'can arrive');
+    moveTo(b, item, 'spare');
+    writeItem(b, item.id, { storeId: input.storeId, bin: input.bin });
+  });
+}
+
+/** ADR-0095 decision 5: an ordered device arrives as a device to place: a sketch device pinned at `spot` on the canvas
+ * with the item's model and serial. The item ends, or its count drops by one. One undo step. */
+export function arriveAsDevice(doc: Document, id: string, spot: { x: number; y: number }, opts?: Actor): { doc: Document; deviceId: string; chassisId: string } {
+  const item = requireItem(doc, id);
+  if (item.part !== 'device') throw new StockRefusal('Only a device can arrive as a device to place.');
+  requireOrdered(item, 'can arrive');
+  const from = doc.batches.length;
+  const box = createFreeBox(doc, { x: spot.x, y: spot.y, actor: opts?.actor, now: opts?.now });
+  const b = begin(box.doc, opts);
+  if (item.model !== null) putField(b, box.chassisId, 'Chassis.model', identifier(item.model));
+  if (item.serial !== null) putField(b, box.chassisId, 'Chassis.serial', identifier(item.serial));
+  if (item.count > 1) putField(b, item.id, 'StockItem.count', item.count - 1 === 1 ? undefined : uint(item.count - 1, 32));
+  else removeItem(b, item.id);
+  return { doc: foldFrom(finish(b, 'arrived as a device'), from, 'arrived as a device'), deviceId: box.deviceId, chassisId: box.chassisId };
 }
 
 /** Retires an item: dead, scrapped, or gone back for good. It stays listed under Retired so its serial still reads. */
@@ -885,6 +961,14 @@ const HEADER_WORDS: Record<string, keyof NewStock> = {
   shelf: 'bin',
   location: 'bin',
   due: 'due',
+  // ADR-0095: a shipment's carrier and tracking number, as typed.
+  carrier: 'carrier',
+  courier: 'carrier',
+  shipper: 'carrier',
+  tracking: 'tracking',
+  'tracking number': 'tracking',
+  'tracking no': 'tracking',
+  awb: 'tracking',
   rma: 'rma',
   note: 'note',
   notes: 'note',
@@ -918,6 +1002,9 @@ const STATE_WORDS: Record<string, StockState> = {
   'on order': 'on_order',
   on_order: 'on_order',
   ordered: 'on_order',
+  'in transit': 'in_transit',
+  in_transit: 'in_transit',
+  shipped: 'in_transit',
   repair: 'in_repair',
   'in repair': 'in_repair',
   in_repair: 'in_repair',
@@ -1006,6 +1093,10 @@ export function readStockRows(raw: string, defaults: Pick<NewStock, 'storeId' | 
         } else if (col === 'count') {
           const c = Number(v);
           if (Number.isInteger(c) && c >= 1) row.count = c;
+        } else if (col === 'carrier' || col === 'tracking') {
+          // A file's hidden characters go here, not in a refusal of the whole list (ADR-0095).
+          const clean = oneLine(v);
+          if (clean !== '') row[col] = clean;
         } else (row as unknown as Record<string, string>)[col] = v;
       });
     } else {

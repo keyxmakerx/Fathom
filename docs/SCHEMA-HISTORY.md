@@ -157,3 +157,7 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.42
 
 0.42 is UPS and PDU as roles (MOD-7, sign-off r-model-gaps, approved 2026-12-09): two enum variants, `ups` and `pdu`, on Device.role, declared before `other` as `server` and `access_point` were. It reopens the schema's own note that they would stay `other` "until someone wants power in the elevation": the owner now does. The device panel's Power section and the Power lens follow power cables from a device to the UPS it is on. Nothing removed, retyped or reordered on the wire; no field key. 62 §16.2: a new variant on a closed enum is minor. Whole change = MINOR. The reader still opens 0.10 to 0.41. (Built as 0.41 on its own branch, #421; renumbered 0.42 when it was combined after plaintext management and DHCP servers took 0.41.)
+
+## 0.43
+
+0.43 is shipments on spares (INV-3, #376; ADR-0095, proposed 2026-12-11): one enum variant, `in_transit`, on StockItem.state, declared after `on_order`; and two optional Text fields, StockItem.carrier and StockItem.tracking (field keys 770 and 771, from the range given to this work so two threads' keys do not collide). `due` keeps meaning the expected date. Both fields are typed only: Fathom never looks a tracking number up, and the AI reading never lists it. Nothing removed, retyped or reordered on the wire. 62 §16.2: a new variant on a closed enum and a new optional field are each minor. Whole change = MINOR. The reader still opens 0.10 to 0.42.
