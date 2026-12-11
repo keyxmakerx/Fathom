@@ -1188,7 +1188,7 @@ async fn list_passkeys_handler(
     signed: Signed,
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
-    require_steward(&session)?;
+    require_account(&session)?;
     let _ = read_fields(&signed.body, 0)?;
     let mut out = Vec::new();
     let Some(store) = state.passkeys.as_ref() else {
@@ -1230,7 +1230,7 @@ async fn begin_passkey_handler(
     signed: Signed,
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
-    require_steward(&session)?;
+    require_account(&session)?;
     let fields = read_fields(&signed.body, 2)?;
     let password = text(&fields[0], "current password")?;
     let code = text(&fields[1], "verification code")?;
@@ -1279,7 +1279,7 @@ async fn finish_passkey_handler(
     signed: Signed,
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
-    require_steward(&session)?;
+    require_account(&session)?;
     let fields = read_fields(&signed.body, 4)?;
     let name = text(&fields[3], "passkey name")?;
     let store = match passkey_store(&state) {
@@ -1308,7 +1308,7 @@ async fn remove_passkey_handler(
     signed: Signed,
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
-    require_steward(&session)?;
+    require_account(&session)?;
     let fields = read_fields(&signed.body, 2)?;
     let id = text(&fields[0], "passkey id")?;
     let code = text(&fields[1], "verification code")?;

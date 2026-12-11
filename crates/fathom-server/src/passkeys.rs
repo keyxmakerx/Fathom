@@ -341,7 +341,7 @@ impl PasskeyStore {
     }
 
     fn acting_account(session: &VerifiedSession) -> Result<String, PasskeyError> {
-        if session.kind() != PrincipalKind::Steward {
+        if session.kind() != PrincipalKind::Account {
             return Err(PasskeyError::NotAnAccountSession);
         }
         Ok(session.principal_id())

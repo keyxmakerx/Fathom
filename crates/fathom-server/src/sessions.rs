@@ -1531,7 +1531,7 @@ impl SessionStore {
         passkey: &[u8],
     ) -> Result<SignedIn, SessionError> {
         if !passkey.is_empty()
-            && (attempt.kind != PrincipalKind::Steward || !attempt.totp_code.is_empty())
+            && (attempt.kind != PrincipalKind::Account || !attempt.totp_code.is_empty())
         {
             return Err(SessionError::Malformed("passkey"));
         }

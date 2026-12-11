@@ -2504,11 +2504,11 @@ async fn passkey_sign_in(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &person.address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &person.address, &pubkey, &source)
         .await
         .expect("a challenge");
     let attempt = SignInAttempt {
-        kind: PrincipalKind::Steward,
+        kind: PrincipalKind::Account,
         session_pubkey: &pubkey,
         nonce: &challenge.nonce,
         evidence_sig: b"",
@@ -2634,7 +2634,7 @@ async fn a_passkey_assertion_is_bound_to_its_own_sign_in_and_account() {
     let blob = assertion_blob(&cdj, &auth, &sig, b"bob-key");
     let challenge = sessions
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &bob.person.address,
             &pubkey,
             &source,
@@ -2642,7 +2642,7 @@ async fn a_passkey_assertion_is_bound_to_its_own_sign_in_and_account() {
         .await
         .unwrap();
     let attempt = SignInAttempt {
-        kind: PrincipalKind::Steward,
+        kind: PrincipalKind::Account,
         session_pubkey: &pubkey,
         nonce: &challenge.nonce,
         evidence_sig: b"",
@@ -2665,7 +2665,7 @@ async fn a_passkey_assertion_is_bound_to_its_own_sign_in_and_account() {
     let pubkey = session_key.public_key();
     let challenge = sessions
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &alice.person.address,
             &pubkey,
             &source,
@@ -2977,7 +2977,7 @@ async fn the_sign_in_route_offers_passkeys_and_takes_an_assertion() {
     let pubkey = session_key.public_key();
     let challenge = sessions
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &enrolled.person.address,
             &pubkey,
             "127.0.0.1",
