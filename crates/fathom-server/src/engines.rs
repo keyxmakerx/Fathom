@@ -1586,12 +1586,12 @@ impl IntoResponse for EngineError {
         match &self {
             Self::Refused(_) => {
                 tracing::info!(reason = %self, "engine act refused");
-                (StatusCode::BAD_REQUEST, format!("{self}\n")).into_response()
+                (StatusCode::BAD_REQUEST, sentence(&self)).into_response()
             }
-            Self::Conflict => (StatusCode::CONFLICT, format!("{self}\n")).into_response(),
+            Self::Conflict => (StatusCode::CONFLICT, sentence(&self)).into_response(),
             // 400, not 404: on a console route 404 is what the exposure gate answers, and the
             // console reads it as "this host does not serve the console".
-            Self::NotFound => (StatusCode::BAD_REQUEST, format!("{self}\n")).into_response(),
+            Self::NotFound => (StatusCode::BAD_REQUEST, sentence(&self)).into_response(),
             Self::Unverifiable(what) => {
                 tracing::error!(reason = %self, "integrity check failed");
                 Refusal::from(SessionError::Unverifiable(what)).into_response()
@@ -1609,9 +1609,34 @@ impl IntoResponse for EngineError {
     }
 }
 
+/// An error as the page shows it: a capital first letter and a full stop. `Display` keeps the
+/// lower-case form the log and the command line use.
+fn sentence(e: &EngineError) -> String {
+    let text = e.to_string();
+    let mut chars = text.chars();
+    let mut out: String = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    };
+    if !out.ends_with(['.', '?', '!']) {
+        out.push('.');
+    }
+    out.push('\n');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_reads_a_sentence() {
+        assert_eq!(sentence(&EngineError::NotFound), "No such engine or key.\n");
+        assert_eq!(
+            sentence(&refused("this is juniper version 1, older. Tick Downgrade")),
+            "This is juniper version 1, older. Tick Downgrade.\n"
+        );
+    }
 
     #[test]
     fn the_seal_covers_every_field_but_the_bundle_itself() {
