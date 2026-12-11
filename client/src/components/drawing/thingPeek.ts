@@ -2,6 +2,7 @@
 // does for a port. It replaces the callout a click on a device's name used to draw: a click now always
 // opens the panel, and a pause over anything says what it is first. Pure; the card is `PortPeek.tsx`.
 
+import { vendorName } from '../../document/vendorName';
 import { deviceNameIndex } from './cableGroups';
 import { UNNAMED_HOSTNAME, type ClosetView } from './contract';
 import { findChassis, findFixture, findOccupant, findShelf, findUnplacedChassis, locatePort } from './lookup';
@@ -47,7 +48,7 @@ function devicePeek(view: ClosetView, id: string): ThingPeekCard | null {
     return {
       title: chassis.hostname || UNNAMED_HOSTNAME,
       rows: [
-        row('Model', [chassis.vendor, chassis.model].filter(Boolean).join(' '), NO_MODEL),
+        row('Model', [chassis.vendor === '' ? '' : vendorName(chassis.vendor), chassis.model].filter(Boolean).join(' '), NO_MODEL),
         row('Where', racked ? `${racked.rack.label} · ${units(chassis.positionU, chassis.heightU)}` : null, 'Not placed'),
         row('Address', chassis.managementAddress, 'No address'),
         row('Ports', chassis.ports.length > 0 ? `${cabled} of ${chassis.ports.length} cabled` : null, 'No ports'),
@@ -75,7 +76,7 @@ function devicePeek(view: ClosetView, id: string): ThingPeekCard | null {
     return {
       title: fix.fixture.label || UNNAMED_HOSTNAME,
       rows: [
-        row('Model', device != null ? [device.vendor, device.model].filter(Boolean).join(' ') : fix.fixture.model, NO_MODEL),
+        row('Model', device != null ? [device.vendor === '' ? '' : vendorName(device.vendor), device.model].filter(Boolean).join(' ') : fix.fixture.model, NO_MODEL),
         row('Where', fix.surface.label, 'Not placed'),
         ...(device != null ? [row('Address', device.managementAddress, 'No address')] : []),
         row('Ports', ports.length > 0 ? `${cabled} of ${ports.length} cabled` : null, 'No ports'),

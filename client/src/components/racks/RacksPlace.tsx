@@ -375,7 +375,7 @@ function tidySentence(text: string): string {
 const NO_TARGETS: ReadonlySet<string> = new Set();
 
 /** What floats over the drawing: a fit keeps the closet clear of all three. */
-const fitCovers = () => ({ tools: canvasToolRow(), zoom: zoomButtons(), card: sampleCard() });
+const fitCovers = () => ({ tools: canvasToolRow(), zoom: zoomButtons(), card: sampleCard(), hint: document.querySelector('.drawing-empty-hint') });
 
 /** Other words Ctrl K finds a device's actions by. */
 const PALETTE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {

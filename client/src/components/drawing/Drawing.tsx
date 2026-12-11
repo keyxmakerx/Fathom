@@ -386,7 +386,7 @@ export interface DrawingProps extends DrawingActions {
   fitWholeOnOpen?: boolean;
   /** What floats over the pane now: the tool row, the zoom buttons, and on a sample its question card. The opening
    * fit and Fit to view keep what they frame clear of all three. */
-  covers?: () => { tools: Element | null; zoom: Element | null; card: Element | null };
+  covers?: () => { tools: Element | null; zoom: Element | null; card: Element | null; hint?: Element | null };
   /** Called with the camera when a pan or zoom ends. */
   onViewportSettled?: (vp: Viewport) => void;
   /** The place's handle on the camera, for the Views menu. */
@@ -955,11 +955,14 @@ function DrawingInner({
     const tools = boxOf(over.tools);
     const zoomButtons = boxOf(over.zoom);
     const card = boxOf(over.card);
+    // An empty design's note sits above the zoom buttons: a fit keeps the rack's foot clear of it too (UI review polish).
+    const hintBox = boxOf(over.hint ?? null);
+    const footTop = Math.min(zoomButtons?.top ?? Infinity, hintBox?.top ?? Infinity);
     return {
       pane: { width: pane.clientWidth, height: pane.clientHeight },
       reach: {
         top: tools != null ? tools.bottom - paneBox.top : 0,
-        bottom: zoomButtons != null ? paneBox.bottom - zoomButtons.top : 0,
+        bottom: Number.isFinite(footTop) ? paneBox.bottom - footTop : 0,
         corner: card != null && card.right > paneBox.left && card.bottom > paneBox.top ? { width: card.right - paneBox.left, height: card.bottom - paneBox.top } : null,
       },
     };

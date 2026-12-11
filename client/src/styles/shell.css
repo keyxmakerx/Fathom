@@ -798,6 +798,12 @@ button.shell-admin-pill {
   box-shadow: none;
 }
 
+.shell-popover__rule {
+  height: 0;
+  margin: var(--s1) 0;
+  border-top: var(--rule-hair) solid var(--hairline);
+}
+
 .shell-popover__row--current {
   font-weight: 700;
 }
