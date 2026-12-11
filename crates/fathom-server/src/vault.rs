@@ -588,10 +588,7 @@ impl MetaOpener<'_> {
 // Who the caller is
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn is_steward(
-    tx: &Transaction<'_>,
-    auth: &Authority<'_>,
-) -> Result<bool, VaultError> {
+pub async fn is_steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<bool, VaultError> {
     Ok(grants::is_steward(tx, auth).await?)
 }
 

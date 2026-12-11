@@ -31,7 +31,7 @@ import { initialPageLink, showPageLink } from '../home/pageLink';
 import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
 import { MailPage } from './MailPage';
-import { shownRail } from './stewardRail';
+import { isOrganisationOnly, shownRail } from './stewardRail';
 import { NotFinishedMark } from '../ui/NotFinished';
 import { IpPlanPage } from './IpPlanPage';
 import { OrderTypesPage } from '../orders/OrderTypesPage';
@@ -138,6 +138,9 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
 
   const folders = scopes.status === 'ready' ? scopes.value.filter((s) => canStewardFor(s.capability)) : [];
   const waitingReady = waiting.status === 'ready';
+  // The organisation's Steward, as People says: only they see the organisation-wide pages and
+  // switches, which the server refuses a Steward of one folder. No until People has loaded.
+  const organisationSteward = people.status === 'ready' && people.value.organisationSteward === true;
   const needs = waitingReady ? waiting.value.waitingCount + waiting.value.seconding.length : 0;
 
   async function act(work: () => Promise<void>) {
@@ -192,23 +195,40 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
         onInvite={() => go({ kind: 'invite' })}
         onOpenWaiting={() => go({ kind: 'waiting' })}
         busy={busy}
-        onSetTermixEveryone={(off) =>
-          void act(async () => {
-            await setTermixOff(org, null, off);
-            reload();
-          })
+        onSetTermixEveryone={
+          organisationSteward
+            ? (off) =>
+                void act(async () => {
+                  await setTermixOff(org, null, off);
+                  reload();
+                })
+            : undefined
         }
-        onSetTermixFetch={(on) =>
-          void act(async () => {
-            await setTermixFetch(org, on);
-            reload();
-          })
+        onSetTermixFetch={
+          organisationSteward
+            ? (on) =>
+                void act(async () => {
+                  await setTermixFetch(org, on);
+                  reload();
+                })
+            : undefined
         }
       />
     );
   };
 
   function content() {
+    // Reached by its own address (`#steward/firmware`) by a Steward of one folder: say so rather
+    // than open a page whose every answer would be a refusal.
+    if (people.status === 'ready' && !organisationSteward && isOrganisationOnly(page.kind)) {
+      return (
+        <section className="org-page">
+          <p className="home__muted" data-testid="organisation-only">
+            Only the organisation’s Steward sets this. It applies to the whole organisation, and you are a Steward of some folders.
+          </p>
+        </section>
+      );
+    }
     if (page.kind === 'firmware') return <FirmwareSettingsPage organisationId={org} />;
     if (page.kind === 'device-reading') return <DeviceReadingPage organisationId={org} />;
     if (page.kind === 'order-types') return <OrderTypesPage organisationId={org} />;
@@ -236,7 +256,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
           organisationId={org}
           organisationName={organisation.displayName}
           folders={scopes.status === 'ready' ? scopes.value : []}
-          onOpenRules={aiOnly ? undefined : () => go({ kind: 'ai-rules' })}
+          onOpenRules={aiOnly || !organisationSteward ? undefined : () => go({ kind: 'ai-rules' })}
           onOpenConnections={() => go({ kind: 'ai' })}
         />
       );
@@ -351,20 +371,23 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
               reload();
             })
           }
-          onSetTyping={(on) =>
-            void act(async () => {
-              await setTypeItYourself(org, person.account, on);
-              setNotice(
-                on
-                  ? `On. Commands are shown to ${person.name} to be typed. It is in the organisation’s history.`
-                  : `Off. ${person.name} gets copy buttons on commands again. It is in the organisation’s history.`,
-              );
-              reload();
-            })
+          onSetTyping={
+            organisationSteward
+              ? (on) =>
+                void act(async () => {
+                  await setTypeItYourself(org, person.account, on);
+                  setNotice(
+                    on
+                      ? `On. Commands are shown to ${person.name} to be typed. It is in the organisation’s history.`
+                      : `Off. ${person.name} gets copy buttons on commands again. It is in the organisation’s history.`,
+                  );
+                  reload();
+                })
+              : undefined
           }
           termixOffForEveryone={people.value.termixOff}
           onSetTermix={
-            people.value.termix
+            organisationSteward && people.value.termix
               ? (off) =>
                   void act(async () => {
                     await setTermixOff(org, person.account, off);
@@ -406,7 +429,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
   return (
     <div className="org">
       <nav className="org-rail" aria-label="Steward">
-        {shownRail({ waitingReady }).map((group) => (
+        {shownRail({ waitingReady, organisationSteward }).map((group) => (
           <div className="org-rail__group" key={group.heading} role="group" aria-label={group.heading}>
             <div className="org-rail__heading">{group.heading}</div>
             {group.entries.map((entry) => (

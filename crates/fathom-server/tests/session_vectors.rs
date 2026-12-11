@@ -303,7 +303,7 @@ fn the_session_row_mac_matches_the_document() {
         &SessionFacts {
             id: SESSION_ID,
             principal_id: PRINCIPAL_ID,
-            principal_kind: PrincipalKind::Steward,
+            principal_kind: PrincipalKind::Account,
             token_hash: &token_hash,
             session_pubkey: &pubkey,
             bound_nonce: &SERVER_NONCE,
@@ -349,7 +349,7 @@ fn the_row_mac_with_no_totp_verified_at_matches_the_document() {
         &SessionFacts {
             id: SESSION_ID,
             principal_id: PRINCIPAL_ID,
-            principal_kind: PrincipalKind::Steward,
+            principal_kind: PrincipalKind::Account,
             token_hash: &token_hash,
             session_pubkey: &pubkey,
             bound_nonce: &SERVER_NONCE,
@@ -389,7 +389,7 @@ fn the_row_mac_with_grace_token_and_address_class_matches_the_document() {
         &SessionFacts {
             id: SESSION_ID,
             principal_id: PRINCIPAL_ID,
-            principal_kind: PrincipalKind::Steward,
+            principal_kind: PrincipalKind::Account,
             token_hash: &token_hash,
             session_pubkey: &pubkey,
             bound_nonce: &SERVER_NONCE,
@@ -429,7 +429,7 @@ fn the_row_mac_with_the_browser_label_matches_the_document() {
         &SessionFacts {
             id: SESSION_ID,
             principal_id: PRINCIPAL_ID,
-            principal_kind: PrincipalKind::Steward,
+            principal_kind: PrincipalKind::Account,
             token_hash: &token_hash,
             session_pubkey: &pubkey,
             bound_nonce: &SERVER_NONCE,
@@ -462,7 +462,7 @@ fn every_field_of_the_row_state_is_inside_the_mac() {
     let facts = || SessionFacts {
         id: SESSION_ID,
         principal_id: PRINCIPAL_ID,
-        principal_kind: PrincipalKind::Steward,
+        principal_kind: PrincipalKind::Account,
         token_hash: &token_hash,
         session_pubkey: &pubkey,
         bound_nonce: &SERVER_NONCE,
@@ -577,7 +577,7 @@ fn a_session_row_mac_is_not_an_authority_row_seal() {
         &SessionFacts {
             id: SESSION_ID,
             principal_id: PRINCIPAL_ID,
-            principal_kind: PrincipalKind::Steward,
+            principal_kind: PrincipalKind::Account,
             token_hash: &token_hash,
             session_pubkey: &pubkey,
             bound_nonce: &SERVER_NONCE,
