@@ -36,11 +36,21 @@ describe('the Found panel', () => {
     expect(waitingCount(doc, { status: 'ready', value })).toBe(1);
   });
 
-  it('lets someone who only reads see the list, and change nothing', () => {
+  it('shows the list but changes nothing while drawing is off (an older save open)', () => {
     const html = render(false);
     expect(html).toContain('web-01');
     expect(html).not.toContain('Add 1 device');
     expect(html).not.toContain('type="checkbox"');
     expect(html).not.toContain('Read now');
+  });
+
+  it('tells anyone but the organisation\'s Steward that the list is not theirs, and counts nothing', () => {
+    const refused = { status: 'refused' } as const;
+    const html = renderToStaticMarkup(
+      createElement(FoundPanel, { organisation: 'O', designId: 'D', doc, load: refused, reload: () => {}, canDraw: true, onApply: () => {}, now: NOW }),
+    );
+    expect(html).toContain('for the organisation&#x27;s Steward');
+    expect(html).not.toContain('web-01');
+    expect(waitingCount(doc, refused)).toBe(0);
   });
 });

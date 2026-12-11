@@ -10408,13 +10408,24 @@ async fn post(addr: SocketAddr, person: &Person, path: &str, body: &[u8]) -> (St
 }
 
 #[tokio::test]
-async fn sources_and_sweeps_are_a_stewards_and_stay_inside_listed_ranges() {
+async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside_listed_ranges() {
     let _site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
     let ring = ring();
     let estate = bootstrap(&pool, &ring).await;
-    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
     let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    // A Steward of the design's own folder: not the organisation's Steward, so refused every
+    // organisation-wide part of discovery (the director's review of 2026-12-11).
+    let folder_steward = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "folder-steward",
+        scope,
+        Capability::Steward,
+    )
+    .await;
     let addr = serve(
         app_with_reader(
             &pool,
@@ -10442,8 +10453,10 @@ async fn sources_and_sweeps_are_a_stewards_and_stay_inside_listed_ranges() {
     let sources = format!("/organisations/{org}/device-read/sources");
     let login = fathom_server::ids::new_ulid().to_string();
     let inside = format!(r#"{{"address":"10.20.1.5","login":"{login}","name":"Zabbix"}}"#);
-    let (status, _) = post(addr, &drawer, &sources, inside.as_bytes()).await;
-    assert_ne!(status, "200");
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &sources, inside.as_bytes()).await;
+        assert_eq!(status, "403");
+    }
     let outside = format!(r#"{{"address":"192.168.9.5","login":"{login}","name":"Zabbix"}}"#);
     let (status, body) = post(addr, steward, &sources, outside.as_bytes()).await;
     assert_ne!(status, "200");
@@ -10455,13 +10468,19 @@ async fn sources_and_sweeps_are_a_stewards_and_stay_inside_listed_ranges() {
         added.contains("\"path\":\"/zabbix/api_jsonrpc.php\""),
         "{added}"
     );
-    let (status, body) = call(addr, &drawer, "GET", &sources, b"").await;
+    let (status, body) = call(addr, steward, "GET", &sources, b"").await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&body).contains("10.20.1.5"));
+    for who in [&drawer, &folder_steward] {
+        let (status, body) = call(addr, who, "GET", &sources, b"").await;
+        assert_eq!(status, "403");
+        assert!(!String::from_utf8_lossy(&body).contains("10.20.1.5"));
+    }
     assert_eq!(org_entries_of(org, "device_read_source_set").await, 1);
 
-    // The design's Found list: a member who can draw picks the source and hides a find; what
-    // the list is worked out from comes back, and nothing is read without a source.
+    // The design's Found list: the organisation's Steward picks the source and hides a find;
+    // what the list is worked out from comes back. Nobody else touches it, not even a Steward
+    // of the design's own folder, and a refusal does not say whether the source exists.
     let source_id = added
         .split("\"id\":\"")
         .nth(1)
@@ -10470,31 +10489,32 @@ async fn sources_and_sweeps_are_a_stewards_and_stay_inside_listed_ranges() {
         .to_string();
     let found = format!("/organisations/{org}/designs/{design}/found");
     let choices = format!("{found}/choices");
-    let (status, body) = post(
-        addr,
-        &drawer,
-        &choices,
-        format!(r#"{{"groups":["Branch 12"],"source":"{source_id}"}}"#).as_bytes(),
-    )
-    .await;
+    let pick = format!(r#"{{"groups":["Branch 12"],"source":"{source_id}"}}"#);
+    let hide = br#"{"decision":"hidden","key":"ip:10.20.5.9"}"#;
+    for who in [&drawer, &folder_steward] {
+        for body in [pick.as_bytes(), hide, br#"{"source":"nope"}"#] {
+            let (status, answer) = post(addr, who, &choices, body).await;
+            assert_eq!(status, "403", "{}", String::from_utf8_lossy(body));
+            assert!(!String::from_utf8_lossy(&answer).contains("no such source"));
+        }
+        let (status, _) = call(addr, who, "GET", &found, b"").await;
+        assert_eq!(status, "403");
+        let (status, _) = post(addr, who, &format!("{found}/read"), b"{}").await;
+        assert_eq!(status, "403");
+    }
+    let (status, body) = post(addr, steward, &choices, pick.as_bytes()).await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
-    let (status, _) = post(
-        addr,
-        &drawer,
-        &choices,
-        br#"{"decision":"hidden","key":"ip:10.20.5.9"}"#,
-    )
-    .await;
+    let (status, _) = post(addr, steward, &choices, hide).await;
     assert_eq!(status, "200");
     let (status, _) = post(
         addr,
-        &drawer,
+        steward,
         &choices,
         br#"{"decision":"gone","key":"ip:10.20.5.9"}"#,
     )
     .await;
     assert_eq!(status, "400");
-    let (status, body) = call(addr, &drawer, "GET", &found, b"").await;
+    let (status, body) = call(addr, steward, "GET", &found, b"").await;
     assert_eq!(status, "200");
     let text = String::from_utf8_lossy(&body).to_string();
     assert!(text.contains("\"ip:10.20.5.9\":\"hidden\""), "{text}");
@@ -10513,8 +10533,10 @@ async fn sources_and_sweeps_are_a_stewards_and_stay_inside_listed_ranges() {
 
     // A sweep: only a Steward, only inside a listed range, at most a /24.
     let sweep = format!("/organisations/{org}/device-read/sweep");
-    let (status, _) = post(addr, &drawer, &sweep, br#"{"cidr":"10.20.5.0/24"}"#).await;
-    assert_ne!(status, "200");
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &sweep, br#"{"cidr":"10.20.5.0/24"}"#).await;
+        assert_eq!(status, "403");
+    }
     for bad in [r#"{"cidr":"10.21.0.0/24"}"#, r#"{"cidr":"10.20.0.0/22"}"#] {
         let (status, _) = post(addr, steward, &sweep, bad.as_bytes()).await;
         assert_ne!(status, "200", "{bad}");
@@ -10539,8 +10561,11 @@ async fn sources_and_sweeps_are_a_stewards_and_stay_inside_listed_ranges() {
         text.contains("10.20.5.7") && !text.contains("10.99.0.1"),
         "{text}"
     );
-    let (_, body) = call(addr, &drawer, "GET", &found, b"").await;
+    let (_, body) = call(addr, steward, "GET", &found, b"").await;
     assert!(String::from_utf8_lossy(&body).contains("80000009030000aabbcc"));
+    let (status, body) = call(addr, &folder_steward, "GET", &found, b"").await;
+    assert_eq!(status, "403");
+    assert!(!String::from_utf8_lossy(&body).contains("80000009030000aabbcc"));
     // The same sweep again finds nothing new.
     let (_, body) = post(addr, steward, &sweep, br#"{"cidr":"10.20.5.0/24"}"#).await;
     assert_eq!(body, b"{\"answered\":1,\"asked\":254,\"fresh\":0}\n");

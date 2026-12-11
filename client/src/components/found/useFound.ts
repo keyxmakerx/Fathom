@@ -4,10 +4,17 @@
 
 import { createContext, useCallback, useEffect, useRef, useState } from 'react';
 
+import { ApiRefusal } from '../../api/errors';
 import { fetchFound, fetchStatus, type Found, type StatusAnswer } from '../../api/discovery';
 import { POLL_MS, type Dot } from './status';
 
-export type FoundLoad = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; value: Found };
+/** `refused`: the server answered 403, so this person is not the organisation's Steward and the
+ * Found list is not theirs to work (the up or down dots still are, for anyone who can read). */
+export type FoundLoad =
+  | { status: 'loading' }
+  | { status: 'refused' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; value: Found };
 
 /** Each drawn chassis's dot, for the canvas; null when no source is read for this design. */
 export const StatusDotsContext = createContext<ReadonlyMap<string, Dot> | null>(null);
@@ -28,7 +35,7 @@ export function useFound(organisation: string, designId: string, enabled: boolea
     setLoad((l) => (l?.status === 'ready' ? l : { status: 'loading' }));
     fetchFound(organisation, designId).then(
       (value) => live && setLoad({ status: 'ready', value }),
-      (e: unknown) => live && setLoad({ status: 'error', message: words(e) }),
+      (e: unknown) => live && setLoad(e instanceof ApiRefusal && e.status === 403 ? { status: 'refused' } : { status: 'error', message: words(e) }),
     );
     return () => {
       live = false;

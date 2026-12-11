@@ -12,7 +12,9 @@
 //!   browser against the drawing: neighbours, MACs and ARP entries in the readings Fathom already
 //!   keeps; hosts in the source's host groups; and SNMPv3 agents a Steward's sweep found. Each
 //!   find is approved (an ordinary, undoable edit), hidden or ignored; the choices are kept here,
-//!   sealed, per design.
+//!   sealed, per design. The list, its choices and its reads are the organisation's Steward's
+//!   alone (`grants::is_steward`, at the organisation's root): its finds come from
+//!   organisation-wide sweeps and an organisation-wide token.
 //! - **The sweep.** First contact across part of a listed range, at most 256 addresses: the
 //!   discovery message only, no login, paced by the reader. Each run is its own entry on the
 //!   organisation's history (`device_read_swept`), and the agents that answered wait in the
@@ -84,6 +86,9 @@ pub async fn steward(
 
 /// What a person who is not a Steward is told about sources.
 pub const SOURCES_NEED_A_STEWARD: &str = "only a Steward adds or removes a monitoring system";
+/// What a person who is not the organisation's Steward is told about a design's Found list.
+pub const FOUND_NEEDS_A_STEWARD: &str =
+    "only a Steward of the organisation works the Found list and chooses its monitoring source";
 /// What a person who is not a Steward is told about a sweep.
 pub const SWEEP_NEEDS_A_STEWARD: &str =
     "only a Steward sweeps a range, since it contacts addresses that are not devices yet";
@@ -480,7 +485,7 @@ pub async fn choices(
     choices_for_update(tx, keys, &auth.ctx.tenant().to_string(), design, false).await
 }
 
-/// Changes a design's choices: someone who can draw on it.
+/// Changes a design's choices: the organisation's Steward, who can draw on it.
 pub async fn change_choices(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -488,6 +493,9 @@ pub async fn change_choices(
     design: &str,
     change: impl FnOnce(&mut Choices) -> Result<(), VaultError>,
 ) -> Result<Choices, VaultError> {
+    // The Found list is worked from organisation-wide sweeps and an organisation-wide token: the
+    // organisation's Steward's, never a folder's (the director's review, 2026-12-11).
+    steward(tx, auth, FOUND_NEEDS_A_STEWARD).await?;
     reading::require(tx, auth, design, Capability::Draw).await?;
     let organisation = auth.ctx.tenant().to_string();
     let mut c = choices_for_update(tx, keys, &organisation, design, true).await?;
@@ -526,13 +534,14 @@ pub async fn change_choices(
 
 /// Everything the browser needs to work out a design's finds: the latest device and MAC-and-ARP
 /// reading of the most recently read devices, the source's latest host list, the agents a sweep
-/// found, the sources to choose from, and the design's choices. Anyone who can read the design.
+/// found, the sources to choose from, and the design's choices. The organisation's Steward only.
 pub async fn found(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     keys: &ReadingKeys,
     design: &str,
 ) -> Result<Json, VaultError> {
+    steward(tx, auth, FOUND_NEEDS_A_STEWARD).await?;
     let c = choices(tx, auth, keys, design).await?;
     let organisation = auth.ctx.tenant().to_string();
     let rows = tx
@@ -602,8 +611,8 @@ pub async fn found(
         }
     }
 
-    let agents: Vec<Json> = reading::swept(tx, keys, &organisation)
-        .await?
+    let swept = reading::swept(tx, keys, &organisation).await?;
+    let agents: Vec<Json> = swept
         .iter()
         .map(|i| {
             Json::Obj(BTreeMap::from([
@@ -635,7 +644,8 @@ pub async fn found(
 }
 
 /// Before a source is read for a design: the person may draw on it, reading is on, the source
-/// exists and its address is inside a listed range now. Answers the source, the range, the
+/// exists and its address is inside a listed range now. A read for anything but `status` fills
+/// the Found list, so it is the organisation's Steward's alone. Answers the source, the range, the
 /// design's groups, and the token, opened from the vault (filed as `vault_read`).
 pub async fn prepare_source_read(
     tx: &Transaction<'_>,
@@ -644,7 +654,11 @@ pub async fn prepare_source_read(
     fk: &crate::vault_fathom::FathomKey,
     reader_present: bool,
     design: &str,
+    purpose: &str,
 ) -> Result<(Source, Range, Vec<String>, crate::vault_fathom::UsedLogin), VaultError> {
+    if purpose != "status" {
+        steward(tx, auth, FOUND_NEEDS_A_STEWARD).await?;
+    }
     let organisation = auth.ctx.tenant().to_string();
     let settings = crate::device_read::load(tx, &organisation).await?;
     if !reader_present {

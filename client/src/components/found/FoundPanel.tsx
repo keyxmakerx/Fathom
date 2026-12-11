@@ -206,6 +206,7 @@ export function FoundPanel({ organisation, designId, doc, load, reload, canDraw,
   const list = useMemo(() => (load?.status === 'ready' ? finds(doc, load.value) : []), [doc, load]);
 
   if (load === null || load.status === 'loading') return <p className="ai-muted">Loading what the reads found…</p>;
+  if (load.status === 'refused') return <p className="ai-muted">The Found list is for the organisation's Steward.</p>;
   if (load.status === 'error') {
     return (
       <p className="ai-error" role="alert">

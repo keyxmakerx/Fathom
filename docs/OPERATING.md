@@ -398,8 +398,11 @@ FATHOM_DEVICE_READ=on docker compose --profile reader up -d
 
 ### Monitoring sources and sweeps (sign-off research-discovery-status)
 
-A Steward may list a **monitoring source** (Zabbix 7.0 or later) under Steward › Device reading, and
-**sweep** a range for SNMPv3 agents. Both need device reading on, and both stay inside the listed ranges.
+The organisation's Steward (a Steward at the organisation's root, not of one folder) may list a
+**monitoring source** (Zabbix 7.0 or later) under Steward › Device reading, and **sweep** a range for
+SNMPv3 agents. Both need device reading on, and both stay inside the listed ranges. Each design's Found
+list, the source it reads and its Read now are that Steward's too; anyone who can read a design sees its
+up or down dots.
 
 - **Only the reader talks to Zabbix.** The server never opens a connection to an address a Steward typed:
   the reader does, over HTTPS (rustls, with the Mozilla roots from `webpki-roots`, or a private

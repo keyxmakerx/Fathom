@@ -86,6 +86,8 @@ async fn sources_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let list = in_org!(state, signed, organisation, |tx, auth, _keys| {
+        // Addresses and token ids of organisation-wide sources: the organisation's Steward only.
+        discovery::steward(&tx, &auth, discovery::SOURCES_NEED_A_STEWARD).await?;
         discovery::sources(&tx, &auth.ctx.tenant().to_string()).await?
     });
     Ok(json_response(Json::Obj(BTreeMap::from([(
@@ -221,6 +223,8 @@ async fn choices_handler(
         }
     }
     let choices = in_org!(state, signed, organisation, |tx, auth, keys| {
+        // Before anything else, so a refusal says nothing about which sources exist.
+        discovery::steward(&tx, &auth, discovery::FOUND_NEEDS_A_STEWARD).await?;
         let organisation = auth.ctx.tenant().to_string();
         if let Some(Some(id)) = &source {
             if !discovery::sources(&tx, &organisation)
@@ -274,7 +278,7 @@ async fn ask_source(
     let (src, range, request) = in_org!(state, signed, organisation, |tx, auth, keys| {
         let fk = fk.as_ref().ok_or(VaultError::NoServerKey)?;
         let (src, range, groups, token) =
-            discovery::prepare_source_read(&tx, &auth, &keys, fk, present, design).await?;
+            discovery::prepare_source_read(&tx, &auth, &keys, fk, present, design, purpose).await?;
         let request = discovery::source_request(src.job(purpose, &range, &groups), &token);
         drop(token);
         (src, range, request)

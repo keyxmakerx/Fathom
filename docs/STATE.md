@@ -1356,7 +1356,9 @@ the device is never handed a secret.
 
 **Found and the monitor's up or down** (sign-off research-discovery-status, Discovery A and Status A; #56,
 #58; migration 0180; `crates/fathom-http1`, `helpers/reader/src/source.rs`, `src/discovery.rs`,
-`design_api/discovery_routes.rs`, `components/found/`; draft). A Steward lists a Zabbix 7.0+ source (address
+`design_api/discovery_routes.rs`, `components/found/`; draft). Sources, the sweep and the Found tab
+are the organisation's Steward's alone (`grants::is_steward`, root grant; a folder's Steward is refused,
+proved in `tests/design_api.rs` and `tests/teams.rs`). The organisation's Steward lists a Zabbix 7.0+ source (address
 inside a listed range, read-only API token from the vault) and can sweep a /24 of a listed range with
 SNMPv3 first contact; the reader alone reaches either, and swept agents join the approval list. Each
 design's Found tab lists what the reads already taken saw that the design lacks: LLDP neighbours, MAC
