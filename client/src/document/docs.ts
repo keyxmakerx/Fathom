@@ -78,6 +78,23 @@ export class DocRefusalError extends Error {
 
 export type DocHow = 'typed' | 'pasted';
 
+/** `Doc.kind` (#59, schema 0.43). Absent reads as a note. */
+export type DocKind = 'device_page' | 'runbook' | 'incident' | 'overview' | 'note';
+export const DOC_KINDS: readonly DocKind[] = ['device_page', 'runbook', 'incident', 'overview', 'note'];
+const KIND_WORDS: Readonly<Record<DocKind, string>> = {
+  device_page: 'Device page',
+  runbook: 'Runbook',
+  incident: 'Incident',
+  overview: 'Overview',
+  note: 'Note',
+};
+export function docKindWord(kind: DocKind): string {
+  return KIND_WORDS[kind];
+}
+function readKind(v: unknown): DocKind {
+  return typeof v === 'string' && (DOC_KINDS as readonly string[]).includes(v) ? (v as DocKind) : 'note';
+}
+
 export type DocTarget = { kind: 'thing'; id: string } | { kind: 'model'; model: string } | { kind: 'design' };
 
 export interface DocLinkView {
@@ -105,6 +122,7 @@ export interface DocView {
   title: string;
   body: string;
   how: DocHow;
+  kind: DocKind;
   /** The catalogue model it is about, in `modelKey` form. */
   model: string | null;
   /** The thing it is about; null for a model doc or a design-wide doc. */
@@ -184,7 +202,7 @@ function newField(doc: Document, now: number, actor: string, node: string, key: 
 export function addDoc(
   doc: Document,
   target: DocTarget,
-  input: { title: string; body: string; how: DocHow },
+  input: { title: string; body: string; how: DocHow; kind?: DocKind },
   opts?: Actor,
 ): { doc: Document; id: string } {
   const title = cleanTitle(input.title, 'A doc');
@@ -209,6 +227,8 @@ export function addDoc(
     ['Doc.how', token(input.how)],
   ];
   if (target.kind === 'model') values.push(['Doc.model', identifier(modelKey(target.model))]);
+  // A note is the default and is left unsaid, so a doc written before 0.43 and one written as a note read alike.
+  if (input.kind !== undefined && input.kind !== 'note') values.push(['Doc.kind', token(input.kind)]);
   const fieldOps: Op[] = [];
   for (const [key, value] of values) {
     const f = newField(working, now, actor, id, key, value);
@@ -244,8 +264,8 @@ export function addDoc(
 export function editDoc(
   doc: Document,
   docId: string,
-  patch: { title?: string; body?: string; how?: DocHow },
-  opts?: Actor,
+  patch: { title?: string; body?: string; how?: DocHow; kind?: DocKind },
+  opts?: Actor & { label?: string },
 ): Document {
   const node = liveDocNode(doc, docId);
   const next: [string, CanonValue][] = [];
@@ -257,6 +277,8 @@ export function editDoc(
     const b = cleanBody(patch.body);
     if (b !== str(fieldValue(node.fields, 'Doc.body'))) next.push(['Doc.body', text(b)]);
   }
+  if (patch.kind !== undefined && patch.kind !== readKind(fieldValue(node.fields, 'Doc.kind')))
+    next.push(['Doc.kind', token(patch.kind)]);
   // A body that has had a paste in it stays pasted.
   if (patch.how === 'pasted' && fieldValue(node.fields, 'Doc.how') !== 'pasted')
     next.push(['Doc.how', token('pasted')]);
@@ -285,7 +307,7 @@ export function editDoc(
       prov: prov.id,
     });
   }
-  return withBatch(working, { id: newUlid(now), label: 'edit doc', ops });
+  return withBatch(working, { id: newUlid(now), label: opts?.label ?? 'edit doc', ops });
 }
 
 /** Tombstones the doc, its links and its edges together. */
@@ -500,6 +522,7 @@ function readDoc(doc: Document, id: string): DocView | undefined {
     title: str(fieldValue(node.fields, 'Doc.title')),
     body: str(fieldValue(node.fields, 'Doc.body')),
     how: fieldValue(node.fields, 'Doc.how') === 'pasted' ? 'pasted' : 'typed',
+    kind: readKind(fieldValue(node.fields, 'Doc.kind')),
     model: model === '' ? null : model,
     ownerId: on ? on.to : null,
     ownerGone: on !== undefined && (!owner || owner.absentSince !== undefined),
@@ -570,6 +593,15 @@ export function docAbout(d: Pick<DocView, 'model' | 'ownerId' | 'ownerGone'>, la
 /** Every doc in the design, for the Docs list. */
 export function allDocs(doc: Document): DocView[] {
   return allDocViews(doc);
+}
+
+/** A device's own page (#59): the newest doc of kind Device page on it, or null. */
+export function devicePageOf(doc: Document, deviceId: string): DocView | null {
+  return (
+    docsOf(doc, deviceId)
+      .filter((d) => d.kind === 'device_page')
+      .sort((a, b) => b.when - a.when)[0] ?? null
+  );
 }
 
 /** Round 15, device photo: what a thing's photo doc is called when Fathom makes one. */

@@ -5639,6 +5639,54 @@ mod tests {
         assert_eq!(fathom_workspace::find_credential(&g), Some(("Note", 1)));
     }
 
+    /// A doc body naming things by id (#59): `[[device:<ulid>]]` links and `[[facts ...]]`
+    /// blocks pass the door, and a password typed beside them is still refused. The passwords
+    /// are ones a real device takes: an 8-character local password and a Cisco type 5 secret.
+    #[test]
+    fn doc_links_and_fact_blocks_pass_and_a_password_beside_them_does_not() {
+        use fathom_graph::{
+            Actor, BatchId, Confidence, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
+        };
+        use fathom_id::Ulid;
+        let prov = |n: u128| ProvenanceRecord {
+            id: ProvenanceId(Ulid(n)),
+            origin: Origin::Hand,
+            asserted_at: Timestamp(0),
+            asserted_by: Actor::User(UserId(Ulid(9_999))),
+            confidence: Confidence::Asserted,
+            supersedes: None,
+        };
+        let body = |extra: &str| {
+            format!(
+                "[[facts device:01JEXRZ8M3Q4V7T2KDN5WBYHGA]]\n\n## What it does\n\
+                 The trunk to [[device:01JEXRZ8M3Q4V7T2KDN5WBYHGB]] is Et49; see \
+                 [[doc:01JEXRZ8M3Q4V7T2KDN5WBYHGC]] and [[vlan:01JEXRZ8M3Q4V7T2KDN5WBYHGD]].\n\n\
+                 [[facts:ports device:01JEXRZ8M3Q4V7T2KDN5WBYHGA]]\n{extra}"
+            )
+        };
+        let graph_with = |text: String| {
+            let mut g = Graph::new();
+            g.begin_batch(BatchId(Ulid(1)), "fixture").unwrap();
+            let n = g.insert_node(NodeKind::Doc, Ulid(2), prov(3)).unwrap();
+            let key = fathom_ir::generated::ir_types::DocField::Body.key();
+            g.set_field(n.into(), key, fathom_ir::scalar::Text(text), prov(4))
+                .unwrap();
+            g.end_batch().unwrap();
+            g
+        };
+        assert_eq!(fathom_workspace::find_credential(&graph_with(body(""))), None);
+        assert_eq!(
+            fathom_workspace::find_credential(&graph_with(body("admin password: Hunter2!"))),
+            Some(("Doc", 7))
+        );
+        assert_eq!(
+            fathom_workspace::find_credential(&graph_with(body(
+                "enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0"
+            ))),
+            Some(("Doc", 7))
+        );
+    }
+
     /// The "Why?" comment on a batch is stored with the change: a credential typed there is
     /// refused like one in a note.
     #[test]

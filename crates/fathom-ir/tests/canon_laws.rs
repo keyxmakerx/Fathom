@@ -236,7 +236,7 @@ fn schema_version_is_the_trees() {
     // field key 644; MINOR.
     // 0.40 -> 0.41: plaintext management services. Two optional fields on SystemSettings.
     // 0.41 -> 0.42: `ups` and `pdu` on `Device.role` (MOD-7); no field key; MINOR.
-    assert_eq!(SCHEMA_VERSION, "0.42");
+    assert_eq!(SCHEMA_VERSION, "0.43");
 }
 
 #[test]

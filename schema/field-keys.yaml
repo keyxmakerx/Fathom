@@ -698,3 +698,5 @@ fields:
   SystemSettings.http_enabled: 647
   # 0.41: DHCP servers (sign-off r145)
   DhcpServer.group_name: 648
+  # 0.43: a doc's kind (#59); keys 780-789 were set aside for this build
+  Doc.kind: 780

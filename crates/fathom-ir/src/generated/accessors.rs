@@ -1898,6 +1898,11 @@ mod body {
         pub fn model<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(354))
         }
+        /// `Doc.kind` — `enum { device_page, runbook, incident, overview, note }`, card `0..1`, emit `—`.
+        /// What sort of doc it is (#59, 0.43): a device's own page, a runbook, an incident, an overview or a note. Absent reads as a note. The body may name things by id as [[<node id>]] and hold live fact blocks as [[facts <node id>]] or [[facts:ports <node id>]]; both are drawn from the graph when the doc opens.
+        pub fn kind<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::DocKind, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(780))
+        }
     }
     /// Typed reads for `DocLink` fields.
     pub mod doc_link {
@@ -3558,6 +3563,7 @@ mod body {
             646 => Some((core::any::TypeId::of::<bool>(), "bool")),
             647 => Some((core::any::TypeId::of::<bool>(), "bool")),
             648 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            780 => Some((core::any::TypeId::of::<crate::generated::ir_types::DocKind>(), "crate::generated::ir_types::DocKind")),
             _ => None,
         }
     }
@@ -4149,6 +4155,7 @@ mod body {
             646 => crate::canon::slot_to::<bool>(646, "bool", value),
             647 => crate::canon::slot_to::<bool>(647, "bool", value),
             648 => crate::canon::slot_to::<crate::scalar::Identifier>(648, "crate::scalar::Identifier", value),
+            780 => crate::canon::slot_to::<crate::generated::ir_types::DocKind>(780, "crate::generated::ir_types::DocKind", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4738,6 +4745,7 @@ mod body {
             646 => crate::canon::slot_from::<bool>(j),
             647 => crate::canon::slot_from::<bool>(j),
             648 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            780 => crate::canon::slot_from::<crate::generated::ir_types::DocKind>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

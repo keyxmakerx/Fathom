@@ -387,17 +387,27 @@ export function nameItHad(doc: Document, id: string): string | null {
 /** Where a device with no name stands, so two of them can be told apart: "in R1 U12" in a rack, "on Shelf 2" on a
  * shelf. `null` when it stands nowhere that is drawn, or is taken away. */
 function whereItStands(doc: Document, deviceId: string): string | null {
+  const at = standsAt(doc, deviceId);
+  if (at === null) return null;
+  if (at.kind === 'shelf') return `on ${at.shelf ?? 'a shelf'}`;
+  return `in ${at.rack ?? 'a rack'}${at.u !== null ? ` U${at.u}` : ''}`;
+}
+
+/** Where a device's chassis stands, by name: the rack (with its id) and unit, or the shelf. `null` when it stands
+ * nowhere that is drawn. Device pages (#59) say it with the site and row; a sentence says it shorter. */
+export function standsAt(
+  doc: Document,
+  deviceId: string,
+): { kind: 'rack'; rackId: string; rack: string | null; u: number | null } | { kind: 'shelf'; shelf: string | null } | null {
   const chassis = edgesOut(doc, deviceId, 'HasChassis')[0]?.to;
   if (chassis === undefined) return null;
   const mounted = edgesOut(doc, chassis, 'MountedIn')[0];
   if (mounted !== undefined) {
-    const rack = ownName(doc, mounted.to, false);
     const u = mounted.fields['MountedIn.position_u'];
-    const at = u?.presence === 'set' && typeof u.value === 'number' ? ` U${u.value}` : '';
-    return `in ${rack ?? 'a rack'}${at}`;
+    return { kind: 'rack', rackId: mounted.to, rack: ownName(doc, mounted.to, false), u: u?.presence === 'set' && typeof u.value === 'number' ? u.value : null };
   }
   const shelf = edgesOut(doc, chassis, 'SitsOn')[0];
-  if (shelf !== undefined) return `on ${ownName(doc, shelf.to, false) ?? 'a shelf'}`;
+  if (shelf !== undefined) return { kind: 'shelf', shelf: ownName(doc, shelf.to, false) };
   return null;
 }
 
