@@ -196,7 +196,8 @@ export function namedWords(doc: Document, batch: Batch): string {
   }
 }
 
-const REVERSAL = /^(undo|redo) of /;
+const REVERSAL = /^(undo|redo|put back) of /;
+const REVERSAL_WORD = { undo: 'Undone', redo: 'Redone', 'put back': 'Put back' } as const;
 
 /** The change an undo or redo goes back to, behind however many undos and redos of it. `null` when the document
  * no longer holds it. */
@@ -298,7 +299,7 @@ export function historyPartsOf(doc: Document): (batch: Batch) => HistoryWords {
       byId ??= new Map(doc.batches.map((b) => [b.id, b]));
       const change = changeBehind(batch, byId);
       const behind = change === null ? null : plain(change);
-      parts = behind === null ? { said: toastWords(batch.label), to: null } : { said: `${reversal[1] === 'undo' ? 'Undone' : 'Redone'}: ${lowerFirst(behind.said)}`, to: behind.to };
+      parts = behind === null ? { said: toastWords(batch.label), to: null } : { said: `${REVERSAL_WORD[reversal[1] as keyof typeof REVERSAL_WORD]}: ${lowerFirst(behind.said)}`, to: behind.to };
     }
     words.set(batch.id, parts);
     return parts;

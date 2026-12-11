@@ -116,6 +116,12 @@ pub struct Config {
     /// people may connect outside vaults at these hosts only. Unset means any host over HTTPS
     /// whose every address is a public one; a vault on a private network must be listed.
     pub outside_vault_hosts: Option<Vec<String>>,
+    /// Sign-off d49. `FATHOM_LOG_SHIPPING_HOSTS`: comma-separated entries, `host` or
+    /// `ORGANISATION_ID=host` (a name or IPv4 address, never an IPv6 literal), a Steward may
+    /// ship the organisation's trail to; unset offers none.
+    /// `FATHOM_LOG_SHIPPING_MAX_AGE_DAYS` (default 7) and `FATHOM_LOG_SHIPPING_MAX_ENTRIES`
+    /// (default 100 000 per organisation) bound what waits while a log server is down.
+    pub log_ship: crate::log_ship::LogShipConfig,
     /// `FATHOM_PASSBOLT_HELPER`: the Unix socket of the Passbolt helper (`helpers/passbolt/`),
     /// when the operator runs one (the compose `passbolt` profile). Unset means Passbolt is not
     /// offered.
@@ -402,6 +408,70 @@ pub enum ConfigError {
     UnreadableMigrateDbPasswordFile,
 }
 
+/// A comma-separated list of host names (or `[v6]` literals), lower-cased; `None` when unset.
+/// Each must read back as the host of `https://<host>`, so no scheme, path, port or user name.
+fn host_list<F>(get: &F, variable: &'static str) -> Result<Option<Vec<String>>, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let Some(v) = get(variable).filter(|v| !v.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let hosts: Vec<String> = v
+        .split(',')
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    if hosts.iter().any(|h| {
+        crate::vault_outside::OutsideUrl::parse(&format!("https://{h}")).map_or(true, |u| {
+            &u.host != h || u.port != 443 || !u.prefix.is_empty()
+        })
+    }) {
+        return Err(ConfigError::Unparseable { variable });
+    }
+    Ok(Some(hosts))
+}
+
+/// `FATHOM_LOG_SHIPPING_HOSTS` (sign-off d49): entries `host` or `ORGANISATION_ID=host`, the
+/// host bare (no scheme, port or path) and a name or IPv4 address; an IPv6 literal is refused
+/// here rather than accepted and never reached. An organisation id is 26 Crockford characters.
+fn ship_host_list<F>(get: &F) -> Result<Vec<String>, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    const VARIABLE: &str = "FATHOM_LOG_SHIPPING_HOSTS";
+    let Some(v) = get(VARIABLE).filter(|v| !v.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for entry in v.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let (org, host) = match entry.split_once('=') {
+            None => (None, entry.to_ascii_lowercase()),
+            Some((org, host)) => (
+                Some(org.trim().to_ascii_uppercase()),
+                host.trim().to_ascii_lowercase(),
+            ),
+        };
+        let org_ok = org.as_ref().is_none_or(|o| {
+            o.len() == 26
+                && o.bytes().all(|b| {
+                    b.is_ascii_digit() || (b.is_ascii_uppercase() && !b"ILOU".contains(&b))
+                })
+        });
+        let host_ok = !host.starts_with('[')
+            && crate::vault_outside::OutsideUrl::parse(&format!("https://{host}"))
+                .is_ok_and(|u| u.host == host && u.port == 443 && u.prefix.is_empty());
+        if !org_ok || !host_ok {
+            return Err(ConfigError::Unparseable { variable: VARIABLE });
+        }
+        out.push(match org {
+            None => host,
+            Some(o) => format!("{o}={host}"),
+        });
+    }
+    Ok(out)
+}
+
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -540,26 +610,32 @@ impl Config {
         let outside_vault_ca = get("FATHOM_OUTSIDE_VAULT_CA")
             .filter(|v| !v.trim().is_empty())
             .map(|v| std::path::PathBuf::from(v.trim()));
-        let outside_vault_hosts =
-            match get("FATHOM_OUTSIDE_VAULT_HOSTS").filter(|v| !v.trim().is_empty()) {
-                None => None,
-                Some(v) => {
-                    let hosts: Vec<String> = v
-                        .split(',')
-                        .map(|h| h.trim().to_ascii_lowercase())
-                        .filter(|h| !h.is_empty())
-                        .collect();
-                    if hosts.iter().any(|h| {
-                        crate::vault_outside::OutsideUrl::parse(&format!("https://{h}"))
-                            .map_or(true, |u| &u.host != h)
-                    }) {
-                        return Err(ConfigError::Unparseable {
-                            variable: "FATHOM_OUTSIDE_VAULT_HOSTS",
-                        });
-                    }
-                    Some(hosts)
+        let outside_vault_hosts = host_list(&get, "FATHOM_OUTSIDE_VAULT_HOSTS")?;
+
+        // Sign-off d49: the hosts a Steward may ship the trail to. None listed, none offered.
+        let log_ship = {
+            let defaults = crate::log_ship::LogShipConfig::default();
+            let positive = |variable: &'static str| -> Result<Option<i64>, ConfigError> {
+                match get(variable).filter(|v| !v.trim().is_empty()) {
+                    None => Ok(None),
+                    Some(v) => v
+                        .trim()
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .map(Some)
+                        .ok_or(ConfigError::Unparseable { variable }),
                 }
             };
+            crate::log_ship::LogShipConfig {
+                hosts: ship_host_list(&get)?,
+                max_age: positive("FATHOM_LOG_SHIPPING_MAX_AGE_DAYS")?
+                    .map(|d| std::time::Duration::from_secs(d.min(3650) as u64 * 86_400))
+                    .unwrap_or(defaults.max_age),
+                max_entries: positive("FATHOM_LOG_SHIPPING_MAX_ENTRIES")?
+                    .unwrap_or(defaults.max_entries),
+            }
+        };
 
         let passbolt_helper = get("FATHOM_PASSBOLT_HELPER")
             .filter(|v| !v.trim().is_empty())
@@ -823,6 +899,7 @@ impl Config {
             vault_key,
             outside_vault_ca,
             outside_vault_hosts,
+            log_ship,
             passbolt_helper,
             audit_syslog,
             access_syslog,
@@ -891,6 +968,47 @@ mod tests {
                 .find(|(k, _)| *k == key)
                 .map(|(_, v)| (*v).to_string())
         }
+    }
+
+    /// Sign-off d49: no log server unless the operator lists one; a scheme, port or path in the
+    /// list is refused rather than read as part of a host.
+    #[test]
+    fn log_shipping_hosts_are_the_operators_and_bare() {
+        let db = ("DATABASE_URL", "postgres://fathom_app:x@db:5432/fathom");
+        let none = Config::from_lookup(env(&[db])).unwrap();
+        assert!(none.log_ship.hosts.is_empty());
+        assert_eq!(none.log_ship.max_entries, 100_000);
+        let listed = Config::from_lookup(env(&[
+            db,
+            (
+                "FATHOM_LOG_SHIPPING_HOSTS",
+                " Logs.Example.org, 01jabc0000000000000000000a=Ours.example.org ",
+            ),
+            ("FATHOM_LOG_SHIPPING_MAX_AGE_DAYS", "2"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            listed.log_ship.hosts,
+            [
+                "logs.example.org",
+                "01JABC0000000000000000000A=ours.example.org"
+            ]
+        );
+        assert_eq!(listed.log_ship.max_age.as_secs(), 2 * 86_400);
+        for bad in [
+            "tls://logs.example.org",
+            "logs.example.org:6514",
+            "logs.example.org/x",
+            "a@b",
+            "[2001:db8::5]",
+            "not-an-org=logs.example.org",
+        ] {
+            assert!(
+                Config::from_lookup(env(&[db, ("FATHOM_LOG_SHIPPING_HOSTS", bad)])).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(Config::from_lookup(env(&[db, ("FATHOM_LOG_SHIPPING_MAX_ENTRIES", "0")])).is_err());
     }
 
     #[test]

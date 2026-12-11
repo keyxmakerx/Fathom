@@ -2150,6 +2150,17 @@ async fn write_change_as(
 
     let parsed = fathom_workspace::read_change(doc)
         .map_err(|e| DesignError::ChangeRefused(e.to_string()))?;
+    // Sign-off d49: a Steward of the design's folder may put back a colleague's change. Anyone
+    // else reverses only their own, which the head checks.
+    let reversal = if parsed.batch.reverses.is_some() {
+        match grants::authorise_account(tx, auth, scope, Capability::Steward).await {
+            Ok(_) => fathom_workspace::Reversal::AnyAuthor,
+            Err(AuthorityError::NotAuthorised) => fathom_workspace::Reversal::OwnOnly,
+            Err(e) => return Err(DesignError::Authority(e)),
+        }
+    } else {
+        fathom_workspace::Reversal::OwnOnly
+    };
     // Only the server makes a change as the system account (`0074`). The head would
     // refuse one naming another account anyway; this says why, before any lookup.
     if !crate::system_account::is_system(&ctx.actor().to_string()) && names_system(&parsed) {
@@ -2211,6 +2222,7 @@ async fn write_change_as(
                 doc.to_vec(),
                 ctx.actor().0,
                 want_checkpoint,
+                reversal,
             )
             .await
         {
@@ -2267,6 +2279,26 @@ async fn write_change_as(
             return Err(e);
         }
     };
+    // Sign-off d49: the organisation's own log server, when it ships; in this transaction.
+    if let Err(e) = crate::log_ship::spool_change(
+        tx,
+        auth,
+        &ctx.actor().to_string(),
+        &design_text,
+        version,
+        &applied.facts,
+    )
+    .await
+    {
+        store.abort(&design_text, applied.ticket);
+        return Err(match e {
+            crate::invitations::InviteError::Db(d) => DesignError::Db(d),
+            other => {
+                tracing::error!(error = ?other, "a trail entry could not be spooled for log shipping");
+                DesignError::Corrupt("log shipping spool")
+            }
+        });
+    }
     if let Some(plain) = &applied.plain {
         if let Err(e) = insert_checkpoint(tx, auth.ring, ctx, design, version, plain).await {
             store.abort(&design_text, applied.ticket);

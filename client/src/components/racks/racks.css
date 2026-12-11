@@ -293,3 +293,114 @@
   color: var(--muted);
   font-size: var(--t-micro);
 }
+
+/* Sign-off d49: the Trail's filters, its count and Show on canvas, the plan view, Put this back. */
+.racks-trail__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  padding: var(--s2) var(--s4) 0;
+}
+
+.racks-trail__chip {
+  font: inherit;
+  font-size: var(--t-micro);
+  height: 24px;
+  padding: 0 var(--s2);
+  border: var(--rule-hair) solid var(--control-line);
+  background: var(--page);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.racks-trail__chip--on {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.racks-trail__count {
+  padding: var(--s2) var(--s4) 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.racks-trail__show {
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-thickness: var(--rule-hair);
+  text-underline-offset: 3px;
+}
+
+.racks-trail__show[aria-pressed='true'] {
+  text-decoration-thickness: 2px;
+}
+
+.racks-trail__plan {
+  flex: 1;
+  overflow: auto;
+  padding: var(--s2) 0;
+}
+
+.racks-trail__plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: 0 var(--s4) var(--s2);
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.racks-trail__outcome {
+  border: var(--rule-hair) solid var(--ink);
+  color: var(--ink);
+  padding: 0 var(--s1);
+  font-size: var(--t-micro);
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+}
+
+.racks-trail__plan-step {
+  padding: var(--s2) var(--s4) var(--s1);
+  font-size: var(--t-small);
+  border-top: var(--rule-hair) solid var(--rule);
+}
+
+.racks-trail__plan-outside {
+  color: var(--muted);
+}
+
+.racks-trail__plan-none {
+  margin: 0;
+  padding: 0 var(--s4) var(--s2);
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.racks-trail__putback {
+  padding: var(--s2) var(--s4) var(--s3);
+  font-size: var(--t-small);
+}
+
+.racks-trail__putback-head {
+  font-size: var(--t-micro);
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: var(--s1);
+}
+
+.racks-trail__putback-note {
+  color: var(--muted);
+}
+
+.racks-trail__putback-actions {
+  display: inline-flex;
+  gap: var(--s1);
+}

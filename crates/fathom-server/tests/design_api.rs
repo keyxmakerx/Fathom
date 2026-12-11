@@ -465,6 +465,7 @@ async fn app(
             fathom_server::termix::Termix::parse("https://termix.example.lan").expect("an origin"),
         ),
         device_reader: None,
+        log_ship: Default::default(),
     };
     fathom_server::api::router(api_state).merge(design_api::router(design_state))
 }
@@ -5855,6 +5856,132 @@ mod live {
         let body = undo_rack(&mut local, newest.account, 2, total);
         let (status, answer) = w.post_change(newest, &body, total as i64 + 1).await;
         assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+    }
+
+    /// Sign-off d49: a Steward puts back a colleague's change as a new change naming whose it
+    /// reverses; a drawer cannot, and the design still replays and verifies afterwards.
+    #[tokio::test]
+    async fn a_steward_puts_back_a_colleagues_change_and_a_drawer_cannot() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let alice =
+            a_member_with(&w.pool, &w.ring, &w.estate, "alice", Some(Capability::Draw)).await;
+        let bob = a_member_with(&w.pool, &w.ring, &w.estate, "bob", Some(Capability::Draw)).await;
+        let mut local = w.base.clone();
+        let body = add_one_of_many(&mut local, alice.account, 1);
+        let (status, answer) = w.post_change(&alice, &body, 1).await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+
+        // Bob holds Draw but is no Steward: putting back Alice's change is refused by name.
+        let body = undo_rack(&mut local.clone(), bob.account, 1, 1);
+        let (status, answer) = w.post_change(&bob, &body, 2).await;
+        assert_ne!(status, "200");
+        assert!(
+            String::from_utf8_lossy(&answer).contains("another person made"),
+            "{}",
+            String::from_utf8_lossy(&answer)
+        );
+
+        // The Steward can, and the change names the batch it reverses.
+        let steward = &w.estate.steward;
+        let body = undo_rack(&mut local, steward.account, 2, 1);
+        let (status, answer) = w.post_change(steward, &body, 2).await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        let (status, face) = call(w.addr, steward, "GET", &w.root(), b"").await;
+        assert_eq!(status, "200");
+        let open = fathom_workspace::read_plain(&face).expect("reads");
+        assert_eq!(
+            open.log().last().and_then(|b| b.reverses),
+            Some(BatchId(u(30_000_001)))
+        );
+        assert_eq!(
+            open.nodes_of_kind(NodeKind::Rack)
+                .filter(|r| r.absent_since.is_none())
+                .count(),
+            local
+                .nodes_of_kind(NodeKind::Rack)
+                .filter(|r| r.absent_since.is_none())
+                .count(),
+            "the rack is gone again"
+        );
+        let (status, report) = call(w.addr, steward, "GET", &w.path("verify?deep=true"), b"").await;
+        assert_eq!(status, "200");
+        let report = String::from_utf8_lossy(&report);
+        assert!(report.contains("\"outcome\":\"verified\""), "{report}");
+    }
+
+    /// Sign-off d49: a folder's Steward hides the trail from view-only readers; a drawer still
+    /// sees it, and only a Steward may set the rule.
+    #[tokio::test]
+    async fn a_folder_can_hide_the_trail_from_view_only_readers() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let viewer = a_member_with(
+            &w.pool,
+            &w.ring,
+            &w.estate,
+            "viewer",
+            Some(Capability::Read),
+        )
+        .await;
+        let drawer = a_member_with(
+            &w.pool,
+            &w.ring,
+            &w.estate,
+            "drawer",
+            Some(Capability::Draw),
+        )
+        .await;
+        let rule = format!(
+            "/organisations/{}/scopes/{}/trail-reading",
+            w.estate.organisation, w.scope
+        );
+        let hidden = |headers: &str| {
+            headers
+                .to_ascii_lowercase()
+                .contains("fathom-trail: hidden")
+        };
+
+        let (_, headers, _) = call_full(w.addr, &viewer, "GET", &w.root(), b"").await;
+        assert!(!hidden(&headers), "shown by default");
+
+        let (status, _) = call(w.addr, &drawer, "POST", &rule, b"{\"drawAndUp\":true}\n").await;
+        assert_eq!(status, "403");
+        let (status, body) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &rule,
+            b"{\"drawAndUp\":true}\n",
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        assert!(String::from_utf8_lossy(&body).contains("\"changed\":true"));
+
+        let (status, headers, _) = call_full(w.addr, &viewer, "GET", &w.root(), b"").await;
+        assert_eq!(status, "200");
+        assert!(hidden(&headers), "{headers}");
+        let (_, headers, _) = call_full(w.addr, &drawer, "GET", &w.root(), b"").await;
+        assert!(!hidden(&headers));
+
+        let (status, body) = call(w.addr, &w.estate.steward, "GET", &rule, b"").await;
+        assert_eq!(status, "200");
+        assert!(String::from_utf8_lossy(&body).contains("\"drawAndUp\":true"));
+        let all = format!("/organisations/{}/trail-reading", w.estate.organisation);
+        let (status, body) = call(w.addr, &viewer, "GET", &all, b"").await;
+        assert_eq!(status, "200");
+        assert!(String::from_utf8_lossy(&body).contains(&w.scope.to_string()));
+        let (status, _) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &rule,
+            b"{\"drawAndUp\":false}\n",
+        )
+        .await;
+        assert_eq!(status, "200");
+        let (_, headers, _) = call_full(w.addr, &viewer, "GET", &w.root(), b"").await;
+        assert!(!hidden(&headers));
     }
 
     /// Open a stream on a session the test keeps hold of.

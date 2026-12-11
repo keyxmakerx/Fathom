@@ -720,6 +720,8 @@ three chain levels are the admin design's §7.1; the migration is `0009_chains_a
 | `fathom/site/operator/request/v1` | the bytes an operator signs to request a new operator (admin §5.5) | 0015 |
 | `fathom/grant/challenge/v1`, `fathom/grant/second/challenge/v1` | **Reserved. Nothing writes them.** WebAuthn challenges, admin §15.4 | — |
 | `fathom/scope/move/v1`, `fathom/device/reparent/v1` | **Reserved. Nothing writes them.** Admin §3.6 | — |
+| `fathom/log-ship/v1` | HKDF `info` from the site chain key, `LP(label) ‖ LP(organisation_id)` → that organisation's key for log-shipping entries waiting to be sent and its log server's token (sign-off d49) | 0150, `log_ship/mod.rs` |
+| `fathom/log-ship/aad/v1` | associated data of that seal: `LP(tag) ‖ LP(organisation_id) ‖ LP(part) ‖ u64(seq)`, part `entry`, or for the token `token` with the login, its epoch, host, port and pinned fingerprint | 0150 |
 
 `authority::LABELS` in `src/authority.rs` is the machine-readable copy of this table and a unit test
 asserts the two agree.

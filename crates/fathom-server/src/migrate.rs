@@ -512,6 +512,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
+    // d49). Numbered 0150: the director gave this build 0150 to 0159.
+    Migration {
+        version: 150,
+        name: "0150_log_shipping.sql",
+        sql: include_str!("../migrations/0150_log_shipping.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

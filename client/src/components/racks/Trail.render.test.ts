@@ -91,3 +91,31 @@ describe('TrailRecord', () => {
     expect(out).toContain('<dd>&lt;b&gt;rename&lt;/b&gt; &amp; more</dd>');
   });
 });
+
+describe('Trail — filters and a folder that hides it (sign-off d49)', () => {
+  const props = (extra: Record<string, unknown>) => ({
+    doc: threeChanges(),
+    accountId: ME,
+    accountAddress: 'ana@example.net',
+    designId: 'd1',
+    sealedBatchIds: new Set<string>(),
+    undoRefusal: null,
+    pendingComment: '',
+    onPendingCommentChange: () => {},
+    ...extra,
+  });
+
+  it('offers who, when, what and on as small menus above the rows', () => {
+    const out = renderToStaticMarkup(createElement(Trail, props({})));
+    for (const id of ['trail-filter-who', 'trail-filter-when', 'trail-filter-what', 'trail-filter-on']) expect(out).toContain(`data-testid="${id}"`);
+    // No plan has a window yet, so there is no plan filter to offer.
+    expect(out).not.toContain('trail-filter-plan');
+    expect(out).not.toContain('trail-count');
+  });
+
+  it('says the trail is kept to people who can draw, and draws no rows, when a folder hides it', () => {
+    const out = renderToStaticMarkup(createElement(Trail, props({ hidden: true })));
+    expect(out).toContain('The trail is kept to people who can draw here.');
+    expect(rowsOf(out)).toHaveLength(0);
+  });
+});

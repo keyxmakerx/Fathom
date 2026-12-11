@@ -297,7 +297,11 @@ pub(crate) async fn append_org_as(
         .await?;
     }
 
-    append_locked(tx, ring, chain, entry_type, metadata, &metadata_key).await
+    let appended = append_locked(tx, ring, chain, entry_type, metadata, &metadata_key).await?;
+    // Sign-off d49: the organisation's own log server gets the entry's type and who, in this
+    // transaction, when the organisation ships.
+    crate::log_ship::spool_org_entry(tx, ring, organisation, entry_type, actor).await?;
+    Ok(appended)
 }
 
 fn genesis_metadata(organisation: &str, actor: &str) -> Vec<u8> {

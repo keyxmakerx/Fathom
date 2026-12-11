@@ -372,6 +372,32 @@ with a management address gets "Open in Termix", and that one origin is added to
   hides Termix in Fathom and stops the server giving out its address; it does not stop someone who
   knows the address opening Termix themselves. To take Termix from a person, revoke their key in Termix.
 
+### Shipping the trail to a log server (sign-off d49)
+
+A Steward can have every entry of their organisation's trail sent to their own log server, over
+syslog on TLS (RFC 5425, port 6514) or as JSON over HTTPS. The server makes the connection, so
+it is off until you list where it may go.
+
+- **`FATHOM_LOG_SHIPPING_HOSTS`**: comma-separated entries, each `host` or
+  `ORGANISATION_ID=host` (a name or IPv4 address, no port or path; an IPv6 literal is refused,
+  use a name). **A bare `host` is offered to every organisation on this server**, so on a
+  server several customers share, bind each log server to its organisation. Unset, no
+  organisation can turn shipping on and nothing is sent. A listed host is reached wherever it
+  resolves, your own network included; a host taken off the list is not reached again, even by
+  an organisation that already ships to it.
+- **`FATHOM_LOG_SHIPPING_MAX_AGE_DAYS`** (default 7) and **`FATHOM_LOG_SHIPPING_MAX_ENTRIES`**
+  (default 100000 per organisation): while a log server is down, entries wait, sealed, and are
+  sent in order when it answers. Past either bound the oldest are dropped and counted on the
+  Steward's page.
+- The log server's certificate is **pinned**, not checked against a CA: the Steward fetches it,
+  compares the fingerprint with the server's own, and accepts it. A renewed certificate stops
+  shipping until a Steward accepts the new one; entries wait meanwhile. Fathom presents no client
+  certificate, so a receiver that requires one (RFC 5425 §5.3 lets it) will refuse it.
+- HTTPS takes a bearer token from a vault login of the kind API that the Steward holds
+  themselves; it is sealed for the sender, bound to the host, port and certificate, and stops
+  working when the login changes or shipping is pointed elsewhere.
+- Only one server sends at a time (an advisory lock), like the access log shipper.
+
 ### Device reading (ADR-0082)
 
 **`FATHOM_DEVICE_READ`** is `off` unless set to `on`; anything else is refused at startup (exit
