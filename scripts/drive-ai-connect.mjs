@@ -286,7 +286,8 @@ async function runProof(browser, ctxA, seed) {
   const init = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'drive', version: '1' } });
   check('M2. initialize answers the version and the tools capability', init.status === 200 && init.body.result.protocolVersion === '2025-11-25' && init.body.result.capabilities.tools != null);
   const listed = await rpc('tools/list', {});
-  check('M3. six tools, propose_change among them, since both ticks are on', listed.body.result.tools.length === 6 && listed.body.result.tools.some((t) => t.name === 'propose_change'), listed.body.result.tools.map((t) => t.name).join(','));
+  // Seven since the IP plan (#339, MOD-3): read_ip_plan comes with the addresses level.
+  check('M3. seven tools, propose_change and read_ip_plan among them, since both ticks are on', listed.body.result.tools.length === 7 && ['propose_change', 'read_ip_plan'].every((n) => listed.body.result.tools.some((t) => t.name === n)), listed.body.result.tools.map((t) => t.name).join(','));
   const who = await rpc('tools/call', { name: 'whoami', arguments: {} });
   check('M4. whoami says it reads layout and addresses, may propose changes, and is read-only', JSON.stringify(who.body.result.structuredContent.sees) === '["layout","addresses"]' && who.body.result.structuredContent.mayChange === true && who.body.result.structuredContent.readOnly === true);
   const designs = await rpc('tools/call', { name: 'list_designs', arguments: {} });
@@ -379,7 +380,13 @@ async function runProof(browser, ctxA, seed) {
   check('D4. after Accept and apply the new device is in the open design', (await A.getByText('lab-core-real').count()) > 0);
   await shot('d4-ai-idea-applied');
   // A proposal on something already there is drawn on the canvas, in the plan colour, before anyone accepts it.
-  const reread = await rpc('tools/call', { name: 'read_design', arguments: { design: designId } });
+  // Accept and apply makes the change as the person's own edit, so it reaches the server with the client's next save.
+  // Read again until that save has landed: a reading taken before it names a version the save then moves past.
+  let reread = await rpc('tools/call', { name: 'read_design', arguments: { design: designId } });
+  for (let i = 0; i < 40 && !JSON.stringify(reread.body.result?.structuredContent?.nodes ?? []).includes('lab-core-real'); i += 1) {
+    await A.waitForTimeout(250);
+    reread = await rpc('tools/call', { name: 'read_design', arguments: { design: designId } });
+  }
   const core = (reread.body.result.structuredContent.nodes ?? []).find((n) => n.kind === 'Device' && JSON.stringify(n).includes('switch-1'));
   const rename = await rpc('tools/call', {
     name: 'propose_change',
