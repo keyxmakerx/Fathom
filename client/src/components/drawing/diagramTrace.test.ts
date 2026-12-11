@@ -24,6 +24,7 @@ const walk = (stopped = ''): TraceResult => ({
   from: 'device:A',
   to: '10.0.0.9',
   flow: '',
+  members: [],
   stopped,
   hops: [
     hop(1, 'start', ['device:A']),

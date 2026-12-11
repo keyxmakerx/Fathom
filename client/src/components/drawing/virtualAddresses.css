@@ -1,0 +1,70 @@
+/* The device panel's Virtual addresses section (ADR-0093). Ink only; the form reuses vpns.css. */
+.lb-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.lb-row {
+  padding: var(--s2) 0;
+  border-top: var(--rule-hair) solid var(--hairline);
+}
+
+.lb-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s2);
+}
+
+.lb-row__name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.lb-row__off {
+  padding: 0 var(--s1);
+  border: var(--rule-hair) solid var(--ink);
+  border-radius: var(--radius);
+  font-size: var(--t-small);
+}
+
+.lb-row__line {
+  margin-top: var(--s1);
+  overflow-wrap: anywhere;
+}
+
+.lb-row__muted {
+  color: var(--muted);
+}
+
+.lb-row__actions {
+  display: flex;
+  gap: var(--s2);
+  margin-top: var(--s1);
+}
+
+.lb-section__note {
+  margin: var(--s2) 0 0;
+}
+
+.lb-form__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.lb-form__grow {
+  flex: 1 1 10em;
+}
+
+.lb-form__port {
+  flex: 0 1 6em;
+}
+
+.lb-form__check {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  margin: var(--s1) 0;
+}

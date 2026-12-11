@@ -42,6 +42,7 @@ const result = (): TraceResult => ({
   to: '10.8.0.5',
   flow: 'TCP 445',
   stopped: '',
+  members: [],
   hops: [
     hop({ n: 1, kind: 'start', title: 'laptop-12', detail: ['from 10.1.0.10'], scope: '', nodes: ['device:L'] }),
     hop({
