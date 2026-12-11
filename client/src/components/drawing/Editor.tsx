@@ -30,6 +30,7 @@ import { DocsSection } from '../docs/DocsSection';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { FirmwareChip, FirmwareSection } from '../firmware/FirmwareSection';
 import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, ReadingsTabLabel, useReadingShown } from '../reading/Reading';
+import { StatusLine } from '../found/StatusLine';
 import { AboutSection } from '../learn/AboutSection';
 import { TermixActions } from '../termix/TermixActions';
 import { ConnectLines } from '../termix/ConnectLines';
@@ -2438,6 +2439,7 @@ function panelFor(
             {chassisSketch ? <span className="dev-tag">No catalogue model</span> : null}
           </div>
           <ReadLine deviceId={chassis.deviceId} />
+          <StatusLine chassisId={chassis.id} />
           <ReadDialogHost deviceId={chassis.deviceId} />
           {/* r30-device: said once for the whole panel, not under every field. */}
           <TypedNote shown={[chassis.hostname, chassis.role, chassis.serial, chassis.managementAddress].some((v) => (v ?? '').length > 0)} why />

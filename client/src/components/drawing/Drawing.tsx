@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import {
   Background,
@@ -29,6 +29,8 @@ import './plans-canvas.css';
 import { compatible } from '../../document/compat';
 import { ChecksCanvasBridge, useChecksFade } from '../checks/fade';
 import { usePowerFade } from './powerFade';
+import { applyStatus } from './statusMarks';
+import { StatusDotsContext } from '../found/useFound';
 import { CollabLayer } from '../collab/CollabLayer';
 import { TraceBadges, TraceCanvasBridge, useTraceFade } from '../trace/fade';
 import type { PathRoom } from '../trace/pathFrame';
@@ -2307,7 +2309,11 @@ function DrawingInner({
   // The Power lens with a device selected: its power chain stays lit (MOD-7).
   const powered = usePowerFade(troubled.nodes, troubled.edges);
   const faded = useChecksFade(powered.nodes, powered.edges);
-  const shown = useTraceFade(faded.nodes, faded.edges);
+  const traced = useTraceFade(faded.nodes, faded.edges);
+  // The monitor's up or down, a dot on each box it knows; nothing when the design reads no source.
+  const dots = useContext(StatusDotsContext);
+  const dotted = useMemo(() => applyStatus(traced.nodes, dots), [traced.nodes, dots]);
+  const shown = useMemo(() => (dotted === traced.nodes ? traced : { nodes: dotted, edges: traced.edges }), [dotted, traced]);
   // Last, so it sees each node as React Flow will: one that has only moved keeps its measured size, and its
   // cables stay on the page while it moves (`movedNodes.ts`).
   const shownNodes = useMovedNodes(shown.nodes);

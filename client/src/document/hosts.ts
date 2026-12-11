@@ -258,12 +258,12 @@ function deviceOfPort(doc: Document, portId: string): string | null {
 }
 
 /** Every live port this design gives `mac`. */
-function portsWithMac(doc: Document, mac: string): string[] {
+export function portsWithMac(doc: Document, mac: string): string[] {
   return doc.nodes.filter((n) => n.absentSince === undefined && parseNodeId(n.id).kind === 'PhysicalPort' && readPhysicalPortFields(n).mac === mac).map((n) => n.id);
 }
 
 /** Devices whose management address is `ip`. */
-function devicesAt(doc: Document, ip: string): string[] {
+export function devicesAt(doc: Document, ip: string): string[] {
   return doc.nodes
     .filter((n) => n.absentSince === undefined && parseNodeId(n.id).kind === 'Device' && asString(fieldValue(n.fields, 'Device.management_address')) === ip)
     .map((n) => n.id);
@@ -388,6 +388,33 @@ export function suggestHosts(doc: Document, id: string, table: MacTable, arp: re
 }
 
 const LABEL = 'devices from MAC table';
+
+/** A device nobody has drawn yet, as a sketch box pinned at `x`, `y`: its name, its management address when known, and
+ * one port when there is a MAC to give it or a drawn port to cable it to. The cable takes the far port's plug when the
+ * schema knows it, RJ45 otherwise. Shared by the MAC-table card and the Found list, so both make the same device. */
+export function addSketchHost(
+  doc: Document,
+  host: { name: string; ip: string | null; mac: string | null; cableTo?: string | null; x: number; y: number },
+  opts?: { actor?: string; now?: number },
+): { doc: Document; deviceId: string; portId: string | null } {
+  const box = createFreeBox(doc, { hostname: host.name, x: host.x, y: host.y, ...opts });
+  let working = box.doc;
+  const { deviceId, chassisId } = box;
+  let portId: string | null = null;
+  const far = host.cableTo != null ? live(working, host.cableTo) : undefined;
+  if (host.mac !== null || far !== undefined) {
+    const theirs = far !== undefined ? (readPhysicalPortFields(far).connector ?? 'rj45') : 'rj45';
+    const connector = (PORT_CONNECTOR_VALUES as readonly string[]).includes(theirs) ? theirs : 'rj45';
+    const before = new Set(working.nodes.map((n) => n.id));
+    working = addSketchPort(working, chassisId, { label: 'LAN', connector, face: 'front' }, opts);
+    portId = working.nodes.find((n) => !before.has(n.id) && parseNodeId(n.id).kind === 'PhysicalPort')!.id;
+    if (host.mac !== null) working = setPortMac(working, portId, host.mac, opts);
+  }
+  if (host.ip !== null) working = setDeviceField(working, deviceId, 'management_address', host.ip, opts);
+  if (far !== undefined && portId !== null) working = connectPorts(working, far.id, portId, {}, opts);
+  return { doc: working, deviceId, portId };
+}
+
 const GAP = 32;
 
 /** The ticked suggestions written as one undo step: cables to drawn ports, and for each new device a sketch box
@@ -411,18 +438,8 @@ export function acceptHosts(
       working = connectPorts(working, s.localPortId!, s.remotePortId!, {}, opts);
       continue;
     }
-    const box = createFreeBox(working, { hostname: s.name, x: origin.x + placed * ((opts?.boxWidth ?? BOX_W) + GAP), y: origin.y, ...opts });
-    working = box.doc;
-    const { deviceId, chassisId } = box;
+    working = addSketchHost(working, { name: s.name, ip: s.ip, mac: s.macs[0]!, cableTo: s.localPortId, x: origin.x + placed * ((opts?.boxWidth ?? BOX_W) + GAP), y: origin.y }, opts).doc;
     placed += 1;
-    const theirs = readPhysicalPortFields(live(working, s.localPortId!)!).connector ?? 'rj45';
-    const connector = (PORT_CONNECTOR_VALUES as readonly string[]).includes(theirs) ? theirs : 'rj45';
-    const before = new Set(working.nodes.map((n) => n.id));
-    working = addSketchPort(working, chassisId, { label: 'LAN', connector, face: 'front' }, opts);
-    const portId = working.nodes.find((n) => !before.has(n.id) && parseNodeId(n.id).kind === 'PhysicalPort')!.id;
-    working = setPortMac(working, portId, s.macs[0]!, opts);
-    if (s.ip !== null) working = setDeviceField(working, deviceId, 'management_address', s.ip, opts);
-    working = connectPorts(working, s.localPortId!, portId, {}, opts);
   }
   return foldIntoOneBatch(working, from, LABEL);
 }

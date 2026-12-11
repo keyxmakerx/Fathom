@@ -18,6 +18,9 @@ import { Engine } from '../../engine/engine';
 import { refusalSentence } from '../../engine/mirror';
 import { buildCsv } from '../../print/csv';
 import { AiIdeasPanel, aiIdeasTab, useAiIdeas } from '../ai/AiIdeas';
+import { FoundPanel, foundTab, waitingCount } from '../found/FoundPanel';
+import { dotsByChassis } from '../found/status';
+import { StatusDotsContext, useFound, useStatus } from '../found/useFound';
 import { AiPreviewContext, createAiPreviewStore, drawnPreview } from '../ai/aiPreview';
 import { decideIdea, fetchIdeaChange, type AiIdea } from '../../api/ai';
 import { readChange, type Change } from '../../document/change';
@@ -84,7 +87,7 @@ import { createDesign, renameDesign } from '../../api/designs';
 import { writePlain } from '../../document/plain';
 import type { SideTab } from '../shell/sideSlot';
 import { VaultPlaceContext, type VaultPlace } from '../vault/useVault';
-import { ReadingContext, type ReadingPlace } from '../reading/store';
+import { ReadingContext, useReadSettings, type ReadingPlace } from '../reading/store';
 import { usePhone } from '../phone/usePhone';
 import { PhoneTabs } from '../phone/PhoneTabs';
 import { ScanSheet } from '../phone/ScanSheet';
@@ -860,6 +863,15 @@ export function DesignPlace(props: DesignPlaceProps) {
         : null,
     [organisationId, designId, session.doc, session.canDraw, session.handleEdit],
   );
+  // Found and the monitor's up or down (sign-off research-discovery-status): only on a saved design in an
+  // organisation that reads devices. Status is asked while the design is open and has a source; never stored.
+  const readSettings = useReadSettings(designId ? organisationId : null);
+  const readingOn = readSettings?.status === 'ready' && readSettings.value.server && readSettings.value.on && doc != null && !!designId;
+  const [foundOpen, setFoundOpen] = useState(false);
+  const found = useFound(organisationId, designId, readingOn);
+  const statusOn = readingOn && found.load?.status === 'ready' && found.load.value.choices.source !== null;
+  const status = useStatus(organisationId, designId, statusOn);
+  const statusDots = useMemo(() => (statusOn && doc != null ? dotsByChassis(doc, status.answer, status.now) : null), [statusOn, doc, status.answer, status.now]);
   const firmwareApi = useFirmwareApi({
     organisationId,
     scopeId,
@@ -1233,7 +1245,24 @@ export function DesignPlace(props: DesignPlaceProps) {
     ) : null;
   // On a phone the ideas are a bottom tab and a full-screen sheet instead (ADR-0075).
   const aiTab = phone ? null : aiIdeasTab(aiIdeas, aiIdeasOpen, setAiIdeasOpen, aiIdeasContent);
-  const designSideTabs = [...(docsTab != null ? [docsTab] : []), ...(aiTab != null ? [aiTab] : [])];
+  const foundContent =
+    foundOpen && doc != null ? (
+      <FoundPanel
+        organisation={organisationId}
+        designId={designId}
+        doc={doc}
+        load={found.load}
+        reload={found.reload}
+        canDraw={session.canDraw && pickedSave == null}
+        actor={accountId ?? undefined}
+        onApply={(next) => {
+          if (next !== doc) session.applyDocChange(next);
+        }}
+      />
+    ) : null;
+  const foundCount = useMemo(() => (doc != null ? waitingCount(doc, found.load) : 0), [doc, found.load]);
+  const foundSide = phone || !readingOn ? null : foundTab(foundCount, foundOpen, setFoundOpen, foundContent);
+  const designSideTabs = [...(docsTab != null ? [docsTab] : []), ...(aiTab != null ? [aiTab] : []), ...(foundSide != null ? [foundSide] : [])];
 
   const place =
     props.place === 'racks' ? (
@@ -1316,7 +1345,9 @@ export function DesignPlace(props: DesignPlaceProps) {
             <DocsContext.Provider value={docs.api}>
               <LearnContext.Provider value={learn.api}>
                 <CollabContext.Provider value={collab}>
-                  <WorkPlaceContext.Provider value={workPlace}>{place}</WorkPlaceContext.Provider>
+                  <WorkPlaceContext.Provider value={workPlace}>
+                    <StatusDotsContext.Provider value={statusDots}>{place}</StatusDotsContext.Provider>
+                  </WorkPlaceContext.Provider>
                 </CollabContext.Provider>
               </LearnContext.Provider>
             </DocsContext.Provider>
