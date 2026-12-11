@@ -559,6 +559,14 @@ export function thingLabel(doc: Document, id: string): string {
   return parseNodeId(id).kind;
 }
 
+/** What a doc is about, in words: "Model X", the thing's name, or "The design". The Docs panel and the
+ * Inventory list (#375) both say it this way. */
+export function docAbout(d: Pick<DocView, 'model' | 'ownerId' | 'ownerGone'>, label: (id: string) => string): string {
+  if (d.model) return `Model ${d.model}`;
+  if (d.ownerId) return d.ownerGone ? 'A removed item' : label(d.ownerId);
+  return 'The design';
+}
+
 /** Every doc in the design, for the Docs list. */
 export function allDocs(doc: Document): DocView[] {
   return allDocViews(doc);

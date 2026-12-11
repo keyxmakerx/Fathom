@@ -103,6 +103,11 @@ const STATE_WORD: Record<string, string> = {
   lent: 'Lent',
 };
 
+/** A piece of work's state in words ("Planned", "Called off"); the state as stored when it has none. */
+export function stateWord(state: string): string {
+  return STATE_WORD[state] ?? state;
+}
+
 /** "Tue 11 Nov 22:00" for a date and time, "Fri 7 Nov" for a date; as typed when it is neither. */
 export function whenWord(when: string): string {
   const t = when.trim();
@@ -118,7 +123,7 @@ export function whenWord(when: string): string {
 
 /** The row's status in the kind's own words: "Doing · step 4 of 6", "On order · due Fri 7 Nov". */
 export function stateLine(r: WorkRow): string {
-  const word = STATE_WORD[r.state] ?? r.state;
+  const word = stateWord(r.state);
   const when = whenWord(r.when);
   if (r.kind === 'plan') {
     if (r.state === 'doing' && r.steps > 0) {
