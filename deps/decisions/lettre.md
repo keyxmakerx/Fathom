@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Job** | The SMTP client: talks to the operator's relay for every mail Fathom sends (ADR-0085 decision 9) |
-| **Version** | `0.11.23`, `default-features = false`, features `smtp-transport`, `tokio1-rustls`, `ring`, `webpki-roots` |
+| **Version** | `0.11.26` (raised from 0.11.23 on 2026-12-11 for RUSTSEC-2026-0560 to -0565 and -0665 to -0669), `default-features = false`, features `smtp-transport`, `tokio1-rustls`, `ring`, `webpki-roots` |
 | **Publisher** | the lettre project, by repository URL (`https://github.com/lettre/lettre`); the publisher caveat applies |
 | **Licence** | `MIT` |
 | **Ships or tooling** | **Ships.** Linked into `fathom-server` only; not reachable from `fathom-wasm` |
@@ -54,6 +54,16 @@ needs your approval under the dependency rule"), and pressed Approve on the card
 - **RUSTSEC-2021-0069**: SMTP command injection through the body's dot-escaping, patched in
   0.10.0-rc.3.
 - **RUSTSEC-2020-0069**: argument injection in the sendmail transport, which is off here.
+
+**Rechecked 2026-12-11**, read from the RustSec advisory database: eleven more, all reaching 0.11.23.
+RUSTSEC-2026-0560 to -0565 (STARTTLS reply injection, missing dot-stuffing after a bare CR or LF,
+panics on a blank `EHLO` line or a CR/LF in a display name, quoted local parts sent elsewhere,
+unbounded reply buffering) are patched in 0.11.24; RUSTSEC-2026-0665 to -0669 (`FileTransport`
+path traversal, quadratic line-ending conversion, predictable wasm MIME boundaries, header-name
+injection, SMTP command injection through line breaks in arguments) only in 0.11.26. Raised to
+0.11.26, admitted before the seven-day window by a row in `00-COOLDOWN-EXCEPTIONS.md`. Its
+CHANGELOG deprecates the `ring` feature this build names (rustls is deprecating that provider);
+it still works, and moving the provider is a separate change.
 
 `scripts/osv-gate.sh` could not reach api.osv.dev from the build session (proxy 403); CI runs it
 and `cargo deny`. A result, not a clean bill of health, and it goes stale immediately.

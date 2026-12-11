@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Job** | ECDSA itself: the `Signature`, `SigningKey` and `VerifyingKey` types `src/authority.rs` calls, and `Signature::normalize_s`, which is how `docs/PHASE-2-ADMIN-AND-AUDIT-DESIGN.md` §3's malleability correction is enforced. `p256` supplies the curve; this crate supplies the algorithm |
-| **Version** | `0.17.0`, `default-features = false`, `features = ["algorithm", "digest"]` |
+| **Version** | `0.17.1` (raised from 0.17.0 on 2026-12-11: 0.17.0 was yanked for the P-521 prehash fix behind RUSTSEC-2026-0662, which this P-256-only use never reaches), `default-features = false`, `features = ["algorithm", "digest"]` |
 | **Publisher** | RustCrypto — by repository URL (`https://github.com/RustCrypto/signatures`); the publisher caveat in `deps/decisions/00-CLOSURE-SERVER.md` applies |
 | **Licence** | Apache-2.0 OR MIT — compatible with ADR-0004 |
 | **Ships or tooling** | **Ships.** Linked into `fathom-server` |

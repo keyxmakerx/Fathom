@@ -29,10 +29,12 @@ months.
 
 | crate | version | expires | why the young release is the safer one |
 |---|---|---|---|
+| `lettre` | `0.11.26` | 2026-12-17 | Eleven advisories reach 0.11.23 (read from the RustSec advisory database 2026-12-11). 0.11.24 fixes six (RUSTSEC-2026-0560 to -0565); RUSTSEC-2026-0665 to -0669 (dated 2026-12-09) are patched only in 0.11.26, so there is no older version that clears them. Two reach how Fathom uses it (`crates/fathom-server/src/mail/smtp.rs`): Fathom relies on lettre's dot-stuffing for the bytes it hands over (-0561, a bare CR or LF skipped it), and RUSTSEC-2026-0669 is SMTP command injection through a line break in a command argument, where the recipient address a person types reaches `RCPT TO`. The header-name fixes do not apply, because Fathom writes the message itself. Waiting means a week of known injection paths on every mail sent. Published Wed, 09 Dec 2026 14:09:51 GMT; clears the window on its own 2026-12-16. |
+| `ecdsa` | `0.17.1` | 2026-12-17 | 0.17.0 was yanked on 2026-12-09 with the fix for RUSTSEC-2026-0662 (P-521 prehash conversion); 0.17.0 is the only non-pre-release 0.17, so there is nothing older to pin back to, and the yank fails `cargo-deny` on every PR. Fathom signs ES256 with P-256 only, which the bug never reaches: the case for admitting it early is that the alternative is red gates, not a hazard here. 0.17.1's CHANGELOG adds only that fix, an MSRV of 1.87 (below this toolchain's 1.94.1), and two small error fixes. Published Wed, 09 Dec 2026 20:37:04 GMT; clears the window on its own 2026-12-16. |
 
 <!-- cooldown:end -->
 
-**Retired rows** (the table is empty on purpose; this is the record the prose below refers to):
+**Retired rows** (rows that have done their job; this is the record the prose below refers to):
 `hyper` 1.11.1, admitted 2026-09-03 for four HTTP/1 parser fixes, cleared the seven-day window on
 its own on 2026-09-04 and the gate reported the row stale that day. Removed the same day, as rule
 3 requires. The row's full reasoning is in this file's history at `3ca19b9`.

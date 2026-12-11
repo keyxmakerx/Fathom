@@ -89,7 +89,7 @@ over this lock in `scripts/gate-reader.sh` and CI's `reader` job.
 | `der` | `0.8.3` | Apache-2.0 OR MIT | transitive | no | no | Sun, 25 Oct 2026 22:03:45 GMT | https://github.com/RustCrypto/formats |
 | `des` | `0.9.0` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:30:26 GMT | https://github.com/RustCrypto/block-ciphers |
 | `digest` | `0.11.3` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:57:12 GMT | https://github.com/RustCrypto/traits |
-| `ecdsa` | `0.17.0` | Apache-2.0 OR MIT | transitive | no | no | Thu, 02 Jul 2026 14:36:11 GMT | https://github.com/RustCrypto/signatures |
+| `ecdsa` | `0.17.1` | Apache-2.0 OR MIT | transitive | no | no | Wed, 09 Dec 2026 20:37:04 GMT | https://github.com/RustCrypto/signatures |
 | `ed25519` | `3.0.0` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 18:07:23 GMT | https://github.com/RustCrypto/signatures |
 | `ed25519-dalek` | `3.0.0` | BSD-3-Clause | transitive | no | no | Mon, 06 Jul 2026 16:23:11 GMT | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek |
 | `elliptic-curve` | `0.14.3` | Apache-2.0 OR MIT | transitive | no | no | Sun, 25 Oct 2026 15:50:55 GMT | https://github.com/RustCrypto/traits |
@@ -137,7 +137,7 @@ over this lock in `scripts/gate-reader.sh` and CI's `reader` job.
 | `once_cell` | `1.21.4` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 15:34:01 GMT | https://github.com/matklad/once_cell |
 | `p256` | `0.14.0` | Apache-2.0 OR MIT | transitive | no | no | Fri, 03 Jul 2026 17:56:53 GMT | https://github.com/RustCrypto/elliptic-curves |
 | `p384` | `0.14.0` | Apache-2.0 OR MIT | transitive | no | no | Mon, 06 Jul 2026 16:39:17 GMT | https://github.com/RustCrypto/elliptic-curves |
-| `p521` | `0.14.0` | Apache-2.0 OR MIT | transitive | no | no | Wed, 08 Jul 2026 21:10:15 GMT | https://github.com/RustCrypto/elliptic-curves |
+| `p521` | `0.14.1` | Apache-2.0 OR MIT | transitive | no | no | Thu, 10 Dec 2026 00:52:04 GMT | https://github.com/RustCrypto/elliptic-curves |
 | `pageant` | `0.2.5` | Apache-2.0 | transitive | no | no | Sun, 25 Oct 2026 16:41:15 GMT | https://github.com/warp-tech/russh |
 | `password-hash` | `0.6.1` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 18:01:07 GMT | https://github.com/RustCrypto/traits |
 | `pbkdf2` | `0.13.0` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:46:46 GMT | https://github.com/RustCrypto/password-hashes |
