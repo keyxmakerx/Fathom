@@ -1,4 +1,4 @@
-// Test harness for the drawing drives, copied into client/src/ as drive.tsx
+// Test harness for the drawing drives, copied into client/src/ under this run's name (`run.mjs`)
 // only while a drive runs. Mounts the real App signed in, with fetch answered
 // here; the redaction gate is the real wasm, never reimplemented.
 import { StrictMode } from 'react';
