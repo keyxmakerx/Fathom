@@ -1416,10 +1416,10 @@ mod body {
                 NodeKind::IpamAsnRange => &[crate::bag::FieldKey(625), crate::bag::FieldKey(626), crate::bag::FieldKey(627), crate::bag::FieldKey(628), crate::bag::FieldKey(629), crate::bag::FieldKey(630)],
                 NodeKind::IpamAsn => &[crate::bag::FieldKey(631), crate::bag::FieldKey(632), crate::bag::FieldKey(633), crate::bag::FieldKey(634), crate::bag::FieldKey(635), crate::bag::FieldKey(636)],
                 NodeKind::DhcpServer => &[crate::bag::FieldKey(648)],
-                NodeKind::WifiNetwork => &[crate::bag::FieldKey(649), crate::bag::FieldKey(650), crate::bag::FieldKey(651), crate::bag::FieldKey(652), crate::bag::FieldKey(653), crate::bag::FieldKey(654)],
-                NodeKind::Hostname => &[crate::bag::FieldKey(655), crate::bag::FieldKey(656), crate::bag::FieldKey(657)],
-                NodeKind::DnsServer => &[crate::bag::FieldKey(659), crate::bag::FieldKey(660), crate::bag::FieldKey(661), crate::bag::FieldKey(662)],
-                NodeKind::DnsZone => &[crate::bag::FieldKey(663), crate::bag::FieldKey(664)],
+                NodeKind::WifiNetwork => &[crate::bag::FieldKey(680), crate::bag::FieldKey(681), crate::bag::FieldKey(682), crate::bag::FieldKey(683), crate::bag::FieldKey(684), crate::bag::FieldKey(685)],
+                NodeKind::Hostname => &[crate::bag::FieldKey(686), crate::bag::FieldKey(687), crate::bag::FieldKey(688)],
+                NodeKind::DnsServer => &[crate::bag::FieldKey(690), crate::bag::FieldKey(691), crate::bag::FieldKey(692), crate::bag::FieldKey(693)],
+                NodeKind::DnsZone => &[crate::bag::FieldKey(694), crate::bag::FieldKey(695)],
             }
         }
     }
@@ -3874,11 +3874,11 @@ mod body {
                 EdgeKind::Broadcasts => &[],
                 EdgeKind::HasHostname => &[],
                 EdgeKind::ServedBy => &[],
-                EdgeKind::RoutedVia => &[crate::bag::FieldKey(658)],
+                EdgeKind::RoutedVia => &[crate::bag::FieldKey(689)],
                 EdgeKind::HasDnsServer => &[],
                 EdgeKind::HasDnsZone => &[],
                 EdgeKind::Serves => &[],
-                EdgeKind::Forwards => &[crate::bag::FieldKey(665)],
+                EdgeKind::Forwards => &[crate::bag::FieldKey(696)],
             }
         }
     }
@@ -12986,12 +12986,12 @@ mod body {
         /// The stable wire key (`schema/field-keys.yaml`).
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
-                WifiNetworkField::Ssid => crate::bag::FieldKey(649),
-                WifiNetworkField::Bands => crate::bag::FieldKey(650),
-                WifiNetworkField::VlanId => crate::bag::FieldKey(651),
-                WifiNetworkField::Security => crate::bag::FieldKey(652),
-                WifiNetworkField::Hidden => crate::bag::FieldKey(653),
-                WifiNetworkField::Note => crate::bag::FieldKey(654),
+                WifiNetworkField::Ssid => crate::bag::FieldKey(680),
+                WifiNetworkField::Bands => crate::bag::FieldKey(681),
+                WifiNetworkField::VlanId => crate::bag::FieldKey(682),
+                WifiNetworkField::Security => crate::bag::FieldKey(683),
+                WifiNetworkField::Hidden => crate::bag::FieldKey(684),
+                WifiNetworkField::Note => crate::bag::FieldKey(685),
             }
         }
     }
@@ -13025,9 +13025,9 @@ mod body {
         /// The stable wire key (`schema/field-keys.yaml`).
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
-                HostnameField::Name => crate::bag::FieldKey(655),
-                HostnameField::Public => crate::bag::FieldKey(656),
-                HostnameField::Note => crate::bag::FieldKey(657),
+                HostnameField::Name => crate::bag::FieldKey(686),
+                HostnameField::Public => crate::bag::FieldKey(687),
+                HostnameField::Note => crate::bag::FieldKey(688),
             }
         }
     }
@@ -13064,10 +13064,10 @@ mod body {
         /// The stable wire key (`schema/field-keys.yaml`).
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
-                DnsServerField::Software => crate::bag::FieldKey(659),
-                DnsServerField::Role => crate::bag::FieldKey(660),
-                DnsServerField::Forwarders => crate::bag::FieldKey(661),
-                DnsServerField::Note => crate::bag::FieldKey(662),
+                DnsServerField::Software => crate::bag::FieldKey(690),
+                DnsServerField::Role => crate::bag::FieldKey(691),
+                DnsServerField::Forwarders => crate::bag::FieldKey(692),
+                DnsServerField::Note => crate::bag::FieldKey(693),
             }
         }
     }
@@ -13098,8 +13098,8 @@ mod body {
         /// The stable wire key (`schema/field-keys.yaml`).
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
-                DnsZoneField::Name => crate::bag::FieldKey(663),
-                DnsZoneField::Note => crate::bag::FieldKey(664),
+                DnsZoneField::Name => crate::bag::FieldKey(694),
+                DnsZoneField::Note => crate::bag::FieldKey(695),
             }
         }
     }
@@ -13627,7 +13627,7 @@ mod body {
         /// The stable wire key (`schema/field-keys.yaml`).
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
-                RoutedViaField::Tls => crate::bag::FieldKey(658),
+                RoutedViaField::Tls => crate::bag::FieldKey(689),
             }
         }
     }
@@ -13655,7 +13655,7 @@ mod body {
         /// The stable wire key (`schema/field-keys.yaml`).
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
-                ForwardsField::Domain => crate::bag::FieldKey(665),
+                ForwardsField::Domain => crate::bag::FieldKey(696),
             }
         }
     }
@@ -14307,35 +14307,35 @@ mod body {
         ("SystemSettings.telnet_enabled", 646),
         ("SystemSettings.http_enabled", 647),
         ("DhcpServer.group_name", 648),
-        ("WifiNetwork.ssid", 649),
-        ("WifiNetwork.bands", 650),
-        ("WifiNetwork.vlan_id", 651),
-        ("WifiNetwork.security", 652),
-        ("WifiNetwork.hidden", 653),
-        ("WifiNetwork.note", 654),
-        ("Hostname.name", 655),
-        ("Hostname.public", 656),
-        ("Hostname.note", 657),
-        ("RoutedVia.tls", 658),
-        ("DnsServer.software", 659),
-        ("DnsServer.role", 660),
-        ("DnsServer.forwarders", 661),
-        ("DnsServer.note", 662),
-        ("DnsZone.name", 663),
-        ("DnsZone.note", 664),
-        ("Forwards.domain", 665),
+        ("WifiNetwork.ssid", 680),
+        ("WifiNetwork.bands", 681),
+        ("WifiNetwork.vlan_id", 682),
+        ("WifiNetwork.security", 683),
+        ("WifiNetwork.hidden", 684),
+        ("WifiNetwork.note", 685),
+        ("Hostname.name", 686),
+        ("Hostname.public", 687),
+        ("Hostname.note", 688),
+        ("RoutedVia.tls", 689),
+        ("DnsServer.software", 690),
+        ("DnsServer.role", 691),
+        ("DnsServer.forwarders", 692),
+        ("DnsServer.note", 693),
+        ("DnsZone.name", 694),
+        ("DnsZone.note", 695),
+        ("Forwards.domain", 696),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 84] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 88] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01, 0x82, 0x98, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x41, 0x4c, 0x00,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

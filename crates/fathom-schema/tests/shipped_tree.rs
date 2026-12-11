@@ -100,7 +100,7 @@ fn shipped_tree_declaration_counts_hold() {
     // Wi-Fi, hostnames and DNS (schema 0.44, MOD-10 to MOD-12): +4 kinds (`WifiNetwork`,
     // `Hostname`, `DnsServer`, `DnsZone`), +9 edges (`HasWifiNetwork`, `Broadcasts`,
     // `HasHostname`, `ServedBy`, `RoutedVia`, `HasDnsServer`, `HasDnsZone`, `Serves`,
-    // `Forwards`), +1 class (`DnsHost`), +17 keys (649-665).
+    // `Forwards`), +1 class (`DnsHost`), +17 keys (680-696).
     assert_eq!(tree.kinds.len(), 99, "kind count");
     assert_eq!(tree.edges.len(), 151, "edge count (108 + 8 derived)");
     // Custom-field values (2026-10-02, schema 0.16): +1 kind (`FieldValue`), +1 edge
@@ -131,7 +131,7 @@ fn shipped_tree_declaration_counts_hold() {
     // 578 -> 579: where a thing sits along a shelf (`SitsOn.x_mm`, 644, schema 0.40).
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
-    // 583 -> 600: Wi-Fi, hostnames and DNS (649-665, schema 0.44).
+    // 583 -> 600: Wi-Fi, hostnames and DNS (680-696, schema 0.44).
     assert_eq!(fk.entries.len(), 600, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a

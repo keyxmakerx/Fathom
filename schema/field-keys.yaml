@@ -699,22 +699,22 @@ fields:
   # 0.41: DHCP servers (sign-off r145)
   DhcpServer.group_name: 648
   # 0.44: Wi-Fi networks (MOD-10)
-  WifiNetwork.ssid: 649
-  WifiNetwork.bands: 650
-  WifiNetwork.vlan_id: 651
-  WifiNetwork.security: 652
-  WifiNetwork.hidden: 653
-  WifiNetwork.note: 654
+  WifiNetwork.ssid: 680
+  WifiNetwork.bands: 681
+  WifiNetwork.vlan_id: 682
+  WifiNetwork.security: 683
+  WifiNetwork.hidden: 684
+  WifiNetwork.note: 685
   # 0.44: public hostnames (MOD-11)
-  Hostname.name: 655
-  Hostname.public: 656
-  Hostname.note: 657
-  RoutedVia.tls: 658
+  Hostname.name: 686
+  Hostname.public: 687
+  Hostname.note: 688
+  RoutedVia.tls: 689
   # 0.44: DNS (MOD-12)
-  DnsServer.software: 659
-  DnsServer.role: 660
-  DnsServer.forwarders: 661
-  DnsServer.note: 662
-  DnsZone.name: 663
-  DnsZone.note: 664
-  Forwards.domain: 665
+  DnsServer.software: 690
+  DnsServer.role: 691
+  DnsServer.forwarders: 692
+  DnsServer.note: 693
+  DnsZone.name: 694
+  DnsZone.note: 695
+  Forwards.domain: 696
