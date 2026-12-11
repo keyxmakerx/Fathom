@@ -1138,6 +1138,8 @@ button.shell-admin-pill {
 .sample-chip p {
   margin: 0;
   line-height: 1.4;
+  /* In the design's menu the rows do not wrap; a sentence here must. */
+  white-space: normal;
 }
 .sample-chip__confirm {
   display: flex;

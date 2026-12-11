@@ -7,7 +7,7 @@ import { useWindowWidth } from './Dock';
 import { hint } from './hints';
 import { BAR_HINT, EDITS_OFF, VIEW_HINT, VIEW_LABEL, VIEWS, WORK_HINT } from './hintWords';
 import { nextFoldLevel } from './layout';
-import { Popover, PopoverRow } from './Popover';
+import { Popover, PopoverRow, usePopoverClose } from './Popover';
 import { pathToItems } from './path';
 import type { PathItem, PathPart } from './path';
 import { SearchBox } from './SearchBox';
@@ -474,9 +474,10 @@ function PathCrumb({ item, tree, onPrint }: { item: PathItem; tree: ReactNode; o
               Print or export…
             </PopoverRow>
           )}
+          {item.startAgain != null && <StartAgainRow onStartAgain={item.startAgain} />}
           {/* UI review polish: the places to switch to sat between Rename and Print. The design's own actions come
               first, then a rule, then where else to go. */}
-          {tree != null && (rename != null || onPrint != null) && <div className="shell-popover__rule" role="separator" />}
+          {tree != null && (rename != null || onPrint != null || item.startAgain != null) && <div className="shell-popover__rule" role="separator" />}
           {tree}
         </Popover>
         {rename != null && (
@@ -504,6 +505,53 @@ function PathCrumb({ item, tree, onPrint }: { item: PathItem; tree: ReactNode; o
     );
   }
   return <span className={className + ' shell-bar__path-label--plain'}>{item.label}</span>;
+}
+
+/** Sign-off ui-r1-sample A: "Start again…" in a sample copy's menu. Pressed, it asks once, in place, then puts the
+ * copy back as the sample came; the old state stays in History, so nothing is lost by it. */
+function StartAgainRow({ onStartAgain }: { onStartAgain: () => Promise<void> }) {
+  const close = usePopoverClose();
+  const [state, setState] = useState<'idle' | 'confirm' | 'busy' | { error: string }>('idle');
+  if (state === 'idle') {
+    return (
+      <button type="button" role="menuitem" className="shell-popover__row" data-testid="shell-start-again" onClick={() => setState('confirm')}>
+        Start again…
+      </button>
+    );
+  }
+  return (
+    <div className="sample-chip sample-chip__confirm" role="alertdialog" aria-label="Start again">
+      <p>Start again from a fresh copy of the sample? What you changed stays in History.</p>
+      <span className="btn-group">
+        <button
+          type="button"
+          className="btn-main"
+          data-testid="shell-start-again-confirm"
+          disabled={state === 'busy'}
+          onClick={() => {
+            setState('busy');
+            onStartAgain().then(
+              () => {
+                setState('idle');
+                close();
+              },
+              (error: unknown) => setState({ error: error instanceof Error ? error.message : String(error) }),
+            );
+          }}
+        >
+          {state === 'busy' ? 'Starting again…' : 'Start again'}
+        </button>
+        <button type="button" disabled={state === 'busy'} onClick={() => setState('idle')}>
+          Cancel
+        </button>
+      </span>
+      {typeof state === 'object' ? (
+        <p className="sample-chip__error" role="alert">
+          {state.error}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 /** The design's name as a field, in the crumb's own place: Enter or leaving

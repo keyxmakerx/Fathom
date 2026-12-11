@@ -41,7 +41,7 @@ import { buildPrintJob, type PrintJob, type PrintOptions, type PrintSection } fr
 import { captureViewPng, downloadDataUrl } from '../../print/viewImage';
 import { buildXlsx } from '../../print/xlsx';
 import { getSession } from '../../state/sessionState';
-import { rememberSelfMark } from '../../selfMark';
+import { rememberOwnName } from '../../ownName';
 import type { Selection } from '../drawing';
 import { DocsOverlay } from '../docs/DocsOverlay';
 import { DocsContext, useDocsApi } from '../docs/useDocsApi';
@@ -1035,12 +1035,12 @@ export function DesignPlace(props: DesignPlaceProps) {
     session.live.mode === 'live' && session.live.self != null
       ? { ...shellProps.account, initials: session.live.self.initials }
       : shellProps.account;
-  const liveMark = session.live.mode === 'live' ? (session.live.self?.initials ?? null) : null;
+  const liveName = session.live.mode === 'live' ? (session.live.self?.name ?? null) : null;
   const selfAddress = shellProps.account.address;
   useEffect(() => {
-    // Home has no live session: it shows what the canvas heard, so one person wears one mark.
-    if (liveMark != null) rememberSelfMark(selfAddress, liveMark);
-  }, [selfAddress, liveMark]);
+    // The live session says the name the server holds now: every other screen's letters follow it (one source, H7).
+    if (liveName != null) rememberOwnName(selfAddress, liveName);
+  }, [selfAddress, liveName]);
 
   const sharedShellProps = {
     ...shellProps,
@@ -1117,7 +1117,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   useEffect(() => {
     if (phone && historyOpen) setHistoryOpen(false);
   }, [phone, historyOpen]);
-  // The sample as it was made: its first save (r30-small's Reset sample).
+  // The sample as it was made: its first save (r30-small; Start again in the design's menu, ui-r1-sample A).
   const loadFirstSave = async () => {
     const saves = await fetchHistory(organisationId, designId);
     if (saves.length === 0) throw new Error('This design has no saves to go back to.');

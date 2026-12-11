@@ -43,6 +43,7 @@ import { newDesignTarget } from './newDesign';
 import { RecentRow } from './RecentRow';
 import { whenLabel } from '../history/HistoryPanel';
 import { freshSteps, homeStartsWith, loadFirstSteps, markStepsSeen, rememberSample, setFirstStepsHidden, type FirstStepsState } from './firstSteps';
+import { findSampleCopy, sampleHome } from './sampleCopy';
 import { GettingStarted, SampleCard } from './GettingStarted';
 import { HOME_SAMPLE, modelsFor } from './sampleModels';
 import { buildSample, sample, sampleModels, type SamplePaste, type SampleSpec } from './sampleNetwork';
@@ -128,6 +129,9 @@ const NEW_SITE_PENDING = 'new-site-pending';
 
 /** The same network with mistakes planted for Checks (card nu-why A); `corpus/samples/practice-lab.json`. */
 const PRACTICE_SAMPLE = 'practice-lab';
+/** Which sample to open once a Practice space being made for it arrives. Module state, not a ref: making the space
+ * signs in to Admin, and this Home may be drawn afresh before the space is in its list. */
+let sampleAfterPractice: string = HOME_SAMPLE;
 
 export function Home({
   address,
@@ -263,8 +267,10 @@ export function Home({
     }
     if (scopes.status !== 'ready') return;
     practice?.onOpened();
-    void openSample(org);
-    // `openSample` and `practice` are read, not watched: the list, the selection and the folders decide when.
+    const wanted = sampleAfterPractice;
+    sampleAfterPractice = HOME_SAMPLE;
+    void openSampleIn(org, wanted);
+    // `openSampleIn` and `practice` are read, not watched: the list, the selection and the folders decide when.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [justMade, organisations, selectedOrgId, scopes, refetchedFor]);
 
@@ -294,6 +300,10 @@ export function Home({
   // ADR-0069: the practice space is listed apart, as practice, never as an organisation to run.
   const realOrganisations = organisations.status === 'ready' ? organisations.value.filter((o) => !o.practice) : [];
   const practiceOrganisations = organisations.status === 'ready' ? organisations.value.filter((o) => o.practice) : [];
+  // Sign-off ui-r1-sample A: the sample opens in a Practice space, where there is one or where one can be made (the
+  // person runs the server, ADR-0069).
+  const sampleHomeOrg = organisations.status === 'ready' ? sampleHome(organisations.value) : null;
+  const sampleInPractice = sampleHomeOrg != null || practice !== undefined;
   useEffect(() => {
     if (organisationCount !== null && organisationCount > 0) clearJoinedFromInvitation(address);
   }, [organisationCount, address]);
@@ -343,6 +353,8 @@ export function Home({
     (scopes.status === 'ready' && scopes.value.some((scope) => canDrawFor(scope.capability))) ||
     (organisations.status === 'ready' && organisations.value.some((org) => org.organisationId === selectedOrgId && (org.role === 'admin' || org.practice)));
   const inOrganisation = organisations.status === 'ready' && organisations.value.some((org) => org.organisationId === selectedOrgId);
+  // Anyone else may still open it where they draw (see `openSample`); the card names where it goes.
+  const sampleOffered = sampleInPractice || canMakeDesigns;
   // The first step names the button that is really here: the welcome's Start drawing, Home's New design, or neither.
   const startsWith = homeStartsWith(
     organisationCount === 0 && practice !== undefined && !waitingInvitee,
@@ -433,16 +445,37 @@ export function Home({
   }
 
   /**
-   * r15-start: a fresh copy of the sample, made as a design of the person's own in the same place New design puts
-   * one, named after the sample, then opened. Nothing else is touched; wrecking it costs nothing.
+   * Sign-off ui-r1-sample, pick A: the sample always opens in the Practice space, never in an organisation of real
+   * work, whichever organisation Home has selected. It reopens the copy already there; "Start again" in the design's
+   * name menu puts a copy back as it came. With no Practice space yet, one is made first (ADR-0069), as on first run.
    */
-  async function openSample(organisation: Organisation, sampleId: string = HOME_SAMPLE) {
-    if (scopes.status !== 'ready') return;
+  async function openSample(sampleId: string = HOME_SAMPLE) {
+    const home = organisations.status === 'ready' ? sampleHome(organisations.value) : null;
+    if (home != null) {
+      await openSampleIn(home, sampleId);
+      return;
+    }
+    if (practice !== undefined) {
+      sampleAfterPractice = sampleId;
+      await practice.onMake();
+      return;
+    }
+    // Someone who does not run the server cannot have a Practice space yet (ADR-0069, "Not decided"). Until that is
+    // decided their sample opens where they draw, as before, but as one copy that reopens, and the card says so.
+    if (selectedOrganisation && canMakeDesigns) await openSampleIn(selectedOrganisation, sampleId);
+  }
+
+  /** Open `sampleId` in `organisation` (the Practice space): its existing copy, or a fresh one made there. */
+  async function openSampleIn(organisation: Organisation, sampleId: string) {
     setSampleError(null);
     setSampleBusy(true);
     try {
       const spec = sample(sampleId);
-      const named = await copySample(organisation, spec, spec.name);
+      // Asked afresh, never read from Home's state: the selection may have just moved to the Practice space, and
+      // what Home holds can still be the last organisation's list and folders.
+      const list = await fetchDesigns(organisation.organisationId);
+      const existing = findSampleCopy(list, loadFirstSteps(accountId), sampleId, spec.name, HOME_SAMPLE);
+      const named = existing ?? (await copySample(organisation, spec, spec.name, await fetchScopes(organisation.organisationId)));
       rememberSample(accountId, named.designId, sampleId);
       onOpenRacks(organisation, named);
     } catch (error: unknown) {
@@ -452,15 +485,16 @@ export function Home({
   }
 
   /** A fresh copy of a sample as a design of the person's own, in the place New design puts one, named `name`. */
-  async function copySample(organisation: Organisation, spec: SampleSpec, name: string): Promise<DesignSummary> {
-    if (scopes.status !== 'ready') throw new Error('The folders have not loaded yet.');
-    const target = newDesignTarget(scopes.value);
+  async function copySample(organisation: Organisation, spec: SampleSpec, name: string, folders: Scope[]): Promise<DesignSummary> {
+    const target = newDesignTarget(folders);
     let scope: Scope;
     if (target.kind === 'scope') {
       scope = target.scope;
     } else {
       scope = await createScope(organisation.organisationId, null, organisation.displayName);
-      setScopes((current) => (current.status === 'ready' ? { status: 'ready', value: [...current.value, scope] } : current));
+      if (organisation.organisationId === selectedOrgId) {
+        setScopes((current) => (current.status === 'ready' ? { status: 'ready', value: [...current.value, scope] } : current));
+      }
     }
     const actor = accountId != null ? { actor: accountId } : undefined;
     // A sample with a pasted config goes through the redaction gate in the engine, the way a person's paste does.
@@ -486,7 +520,8 @@ export function Home({
     setLessonError(null);
     setLessonBusy(lesson.id);
     try {
-      const named = await copySample(organisation, sample(lesson.sample), `Practice: ${lesson.title}`);
+      if (scopes.status !== 'ready') throw new Error('The folders have not loaded yet.');
+      const named = await copySample(organisation, sample(lesson.sample), `Practice: ${lesson.title}`, scopes.value);
       setLessonRuns(saveRun(accountId, { lessonId: lesson.id, designId: named.designId, step: 0 }));
       onOpenRacks(organisation, named);
     } catch (error: unknown) {
@@ -793,14 +828,15 @@ export function Home({
 
         {shownTab === 'admin' && admin && <section className="home__section">{admin.panel}</section>}
 
-        {shownTab === 'designs' && !waitingInvitee && !firstSteps.hidden && selectedOrganisation && canMakeDesigns && (
+        {shownTab === 'designs' && !waitingInvitee && !firstSteps.hidden && selectedOrganisation && sampleOffered && (
           <SampleCard
             summary={sample(HOME_SAMPLE).summary}
-            busy={sampleBusy}
-            disabled={scopes.status !== 'ready'}
-            error={sampleError}
-            onOpen={() => void openSample(selectedOrganisation)}
-            practice={{ summary: sample(PRACTICE_SAMPLE).summary, onOpen: () => void openSample(selectedOrganisation, PRACTICE_SAMPLE) }}
+            busy={sampleBusy || (practice?.busy ?? false)}
+            disabled={organisations.status !== 'ready'}
+            error={sampleError ?? (sampleHomeOrg == null ? (practice?.error ?? null) : null)}
+            onOpen={() => void openSample()}
+            opensIn={sampleInPractice ? null : selectedOrganisation.displayName}
+            practice={{ summary: sample(PRACTICE_SAMPLE).summary, onOpen: () => void openSample(PRACTICE_SAMPLE) }}
           />
         )}
 
@@ -907,22 +943,22 @@ export function Home({
             Getting started
           </button>
         )}
-        {firstSteps.hidden && selectedOrganisation && !waitingInvitee && (
+        {firstSteps.hidden && sampleOffered && !waitingInvitee && (
           <button
             type="button"
             className="about-link"
-            disabled={sampleBusy || scopes.status !== 'ready'}
-            onClick={() => void openSample(selectedOrganisation)}
+            disabled={sampleBusy || (practice?.busy ?? false)}
+            onClick={() => void openSample()}
           >
             {sampleBusy ? 'Opening the sample…' : 'Open the sample home lab'}
           </button>
         )}
-        {firstSteps.hidden && selectedOrganisation && !waitingInvitee && (
+        {firstSteps.hidden && sampleOffered && !waitingInvitee && (
           <button
             type="button"
             className="about-link"
-            disabled={sampleBusy || scopes.status !== 'ready'}
-            onClick={() => void openSample(selectedOrganisation, PRACTICE_SAMPLE)}
+            disabled={sampleBusy || (practice?.busy ?? false)}
+            onClick={() => void openSample(PRACTICE_SAMPLE)}
           >
             Open the practice home lab
           </button>
