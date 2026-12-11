@@ -439,7 +439,13 @@ export function LoginsTabLabel({ deviceId }: { deviceId: string }) {
       : 0;
   return (
     <>
-      Logins{n > 0 ? <span className="vault-count"> {n}</span> : null}
+      Logins
+      {n > 0 ? (
+        <>
+          {' '}
+          <span className="vault-count drawing-tabs__count">{n}</span>
+        </>
+      ) : null}
     </>
   );
 }
@@ -468,7 +474,13 @@ function LoginsTabBody({ place, deviceId, organisationName }: { place: VaultPlac
         />
       ))}
       <div className="vault-actions">
-        <button type="button" className="btn" onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))} data-testid="vault-add">
+        {/* UI review r1 (polish): until the vault is set up the strip above carries the main action, so this one is quiet. */}
+        <button
+          type="button"
+          className={vaultReady(overview) ? 'btn' : 'btn btn-quiet'}
+          onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))}
+          data-testid="vault-add"
+        >
           + Add a login
         </button>
       </div>

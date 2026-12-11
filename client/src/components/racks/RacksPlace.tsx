@@ -2323,6 +2323,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           routing={routing}
           table={tableChoice}
           links={links}
+          sheaths={shellProps.lens === 'cables'}
         />
       ) : (
         <Drawing
