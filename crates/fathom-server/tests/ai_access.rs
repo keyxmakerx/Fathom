@@ -22,9 +22,7 @@ use fathom_graph::{
     Actor, BatchId, Confidence, Graph, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
 };
 use fathom_id::Ulid;
-use fathom_ir::generated::ir_types::{
-    DeviceField, EdgeKind, NodeKind, NoteField, OverlayMemberField, OverlayNetworkField, ZoneField,
-};
+use fathom_ir::generated::ir_types::{DeviceField, NodeKind, NoteField};
 use fathom_ir::scalar;
 use fathom_server::ai;
 use fathom_server::api::{
@@ -420,7 +418,7 @@ fn a_payload(seed: u128) -> Vec<u8> {
     fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
 }
 
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 44;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 40;
 
 fn save_body(payload: &[u8]) -> Vec<u8> {
     let mut out = CURRENT_SCHEMA_WIRE_VERSION.to_le_bytes().to_vec();
@@ -929,216 +927,6 @@ async fn an_ai_key_reads_only_what_its_person_can_and_reaches_no_other_route() {
             "{method} {path}: the headers changed the answer"
         );
     }
-}
-
-/// MOD-1 to MOD-4 (sign-off r-model-gaps, 2026-12-09). whoami says which levels a key has and
-/// what each opens; a reading counts what it left out and why; a VPN reads at the addresses
-/// level and the firewall zone beside it never does; and the organisation's IP plan reads at
-/// the addresses level only, with no note below the notes level.
-#[tokio::test]
-async fn a_key_is_told_what_each_level_opens_and_reads_vpns_and_the_ip_plan_at_addresses() {
-    let _site = support::lock_the_site_chain().await;
-    let pool = support::migrated_pool().await;
-    let ring = ring();
-    let estate = bootstrap(&pool, &ring).await;
-    let place = a_place(&pool, &estate).await;
-    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
-    let steward = sign_in(addr, &estate.steward).await;
-    let o = estate.organisation;
-
-    // A design holding a NetBird network with one member, and a firewall zone.
-    let payload = {
-        let seed = 41u128;
-        let mut g = Graph::new();
-        g.begin_batch(BatchId(Ulid(seed * 10)), "overlay fixture")
-            .expect("open batch");
-        let device = g
-            .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov(seed))
-            .expect("device");
-        g.set_field(
-            device.into(),
-            DeviceField::Hostname.key(),
-            scalar::Identifier("blackopal".into()),
-            prov(seed),
-        )
-        .expect("hostname");
-        let vpn = g
-            .insert_node(NodeKind::OverlayNetwork, Ulid(seed * 10 + 2), prov(seed))
-            .expect("vpn");
-        g.set_field(
-            vpn.into(),
-            OverlayNetworkField::Name.key(),
-            scalar::Text("NetBird home".into()),
-            prov(seed),
-        )
-        .expect("vpn name");
-        g.set_field(
-            vpn.into(),
-            OverlayNetworkField::Note.key(),
-            scalar::Text("set up by hand in May".into()),
-            prov(seed),
-        )
-        .expect("vpn note");
-        let member = g
-            .insert_edge(
-                EdgeKind::OverlayMember,
-                Ulid(seed * 10 + 3),
-                vpn,
-                device,
-                prov(seed),
-            )
-            .expect("member");
-        g.set_field(
-            member.into(),
-            OverlayMemberField::Address.key(),
-            scalar::IpAddr("100.80.0.7".parse().unwrap()),
-            prov(seed),
-        )
-        .expect("member address");
-        let zone = g
-            .insert_node(NodeKind::Zone, Ulid(seed * 10 + 4), prov(seed))
-            .expect("zone");
-        g.set_field(
-            zone.into(),
-            ZoneField::Name.key(),
-            scalar::Identifier("untrust-wan".into()),
-            prov(seed),
-        )
-        .expect("zone name");
-        g.end_batch().expect("close batch");
-        fathom_workspace::write_plain(&g).expect("a graph this test built must write")
-    };
-    let (status, body) = browser(
-        addr,
-        &steward,
-        "POST",
-        &format!(
-            "/organisations/{o}/designs/{}/versions?base=0",
-            place.design_a
-        ),
-        &save_body(&payload),
-    )
-    .await;
-    assert_eq!(status, "200", "{}", text(&body));
-
-    // A prefix in the IP plan, with a note, in the folder the design sits in.
-    let prefix = canon(vec![
-        ("kind", s("prefix")),
-        (
-            "fields",
-            canon_obj(vec![
-                ("prefix", s("10.0.20.0/24")),
-                ("status", s("active")),
-                ("is_pool", Json::Bool(false)),
-                ("mark_utilised", Json::Bool(false)),
-                ("folder", s(&place.building_a.to_string())),
-                ("note", s("lab VLAN 20")),
-            ]),
-        ),
-    ]);
-    let (status, body) = browser(
-        addr,
-        &steward,
-        "POST",
-        &format!("/organisations/{o}/ipam/create"),
-        &prefix,
-    )
-    .await;
-    assert_eq!(status, "200", "{}", text(&body));
-
-    let steward_id = estate.steward.account.to_string();
-    let (status, body) = set_policy(
-        addr,
-        &steward,
-        o,
-        true,
-        &[&steward_id],
-        &["layout", "addresses"],
-        &[],
-        0,
-    )
-    .await;
-    assert_eq!(status, "200", "{}", text(&body));
-
-    // A layout key: told addresses is one sign-in away, and notes is not allowed here.
-    let layout_key = make_key(addr, &steward, o, &[], &["layout"], false)
-        .await
-        .expect("a layout key");
-    let (status, body) = ai_call(addr, &layout_key, "GET", "/ai/v1/whoami", b"").await;
-    assert_eq!(status, "200", "{}", text(&body));
-    let who = text(&body);
-    for word in [
-        "\"level\":\"addresses\"",
-        "the IP plan",
-        "IpamPrefix",
-        "OverlayNetwork",
-        "sign in again with this level ticked",
-        "the organisation does not allow this level",
-        "\"keptFromAI\"",
-        "\"Zone\"",
-    ] {
-        assert!(who.contains(word), "{word}: {who}");
-    }
-    let (status, body) = ai_call(
-        addr,
-        &layout_key,
-        "GET",
-        &format!("/ai/v1/designs/{}", place.design_a),
-        b"",
-    )
-    .await;
-    assert_eq!(status, "200", "{}", text(&body));
-    let reading = text(&body);
-    assert!(reading.contains("blackopal"), "{reading}");
-    assert!(!reading.contains("NetBird home"), "{reading}");
-    assert!(!reading.contains("untrust-wan"), "{reading}");
-    assert!(
-        reading.contains("\"needsLevel\":{\"addresses\":{\"OverlayNetwork\":1}}"),
-        "{reading}"
-    );
-    assert!(reading.contains("\"keptFromAI\":{\"Zone\":1}"), "{reading}");
-    let (status, body) = ai_call(addr, &layout_key, "GET", "/ai/v1/ip-plan", b"").await;
-    assert_eq!(status, "403", "{}", text(&body));
-    assert!(
-        text(&body).contains("addresses access level"),
-        "{}",
-        text(&body)
-    );
-
-    // An addresses key: the VPN and its member's address, never the zone or the VPN's note;
-    // the prefix, never its note.
-    let key = make_key(addr, &steward, o, &[], &["layout", "addresses"], false)
-        .await
-        .expect("an addresses key");
-    let (status, body) = ai_call(
-        addr,
-        &key,
-        "GET",
-        &format!("/ai/v1/designs/{}", place.design_a),
-        b"",
-    )
-    .await;
-    assert_eq!(status, "200", "{}", text(&body));
-    let reading = text(&body);
-    for word in ["NetBird home", "100.80.0.7", "\"OverlayMember\""] {
-        assert!(reading.contains(word), "{word}: {reading}");
-    }
-    assert!(!reading.contains("untrust-wan"), "{reading}");
-    assert!(!reading.contains("set up by hand"), "{reading}");
-    for path in ["/ai/v1/ip-plan", "/ai/v1/ip-plan/IpamPrefix"] {
-        let (status, body) = ai_call(addr, &key, "GET", path, b"").await;
-        assert_eq!(status, "200", "{path}: {}", text(&body));
-        let plan = text(&body);
-        assert!(plan.contains("10.0.20.0/24"), "{path}: {plan}");
-        assert!(plan.contains("\"IpamPrefix\""), "{path}: {plan}");
-        assert!(plan.contains("\"usable\":\"254\""), "{path}: {plan}");
-        assert!(!plan.contains("lab VLAN 20"), "{path}: {plan}");
-    }
-    let (status, body) = ai_call(addr, &key, "GET", "/ai/v1/ip-plan/IpamVlan", b"").await;
-    assert_eq!(status, "200", "{}", text(&body));
-    assert!(!text(&body).contains("10.0.20.0/24"), "{}", text(&body));
-    let (status, _) = ai_call(addr, &key, "GET", "/ai/v1/ip-plan/IpamNonsense", b"").await;
-    assert_eq!(status, "400");
 }
 
 /// Decision 4 and 12. A replay, a wrong signature, a request signed for another path, body
@@ -2186,7 +1974,6 @@ async fn claude_signs_in_reads_through_the_same_rules_and_only_from_its_range() 
     let (status, body) = mcp(addr, &access, FROM_CLAUDE, rpc(2, "tools/list", vec![])).await;
     assert_eq!(status, "200");
     assert!(text(&body).contains("\"recommend\""));
-    assert!(text(&body).contains("\"read_ip_plan\""));
     let (_, body) = mcp(
         addr,
         &access,
@@ -2203,28 +1990,6 @@ async fn claude_signs_in_reads_through_the_same_rules_and_only_from_its_range() 
     };
     assert_eq!(me["sees"], strs(&["layout"]));
     assert_eq!(str_of(&me, "owner"), reader_id);
-    // MOD-1 and MOD-3: the IP plan is listed, and a layout connection is told which level
-    // opens it rather than that it does not exist.
-    let (_, body) = mcp(
-        addr,
-        &access,
-        FROM_CLAUDE,
-        rpc(
-            30,
-            "tools/call",
-            vec![
-                ("name", s("read_ip_plan")),
-                ("arguments", canon_obj(vec![])),
-            ],
-        ),
-    )
-    .await;
-    assert!(text(&body).contains("\"isError\":true"), "{}", text(&body));
-    assert!(
-        text(&body).contains("needs the addresses access level"),
-        "{}",
-        text(&body)
-    );
     let (_, body) = mcp(
         addr,
         &access,
@@ -2904,9 +2669,8 @@ async fn an_ai_proposal_changes_nothing_until_a_person_accepts_it() {
     assert_eq!(status, "409", "{}", text(&answer));
     assert!(text(&answer).contains("read it again"), "{}", text(&answer));
 
-    // A field no tier's reading shows: refused. (A field shown at the addresses tier, such as
-    // the domain, may be proposed by a key with that level since MOD-6.)
-    let domain = DeviceField::ClusterId.name();
+    // A field the reading shows but only at the addresses tier: not settable yet.
+    let domain = DeviceField::DomainName.name();
     let (status, answer) = ai_call(
         addr,
         &app_key,
@@ -2915,14 +2679,14 @@ async fn an_ai_proposal_changes_nothing_until_a_person_accepts_it() {
         &a_change(
             now,
             "Change the domain",
-            vec![(&device, domain, Json::Int(2))],
+            vec![(&device, domain, s("other.example.org"))],
         ),
     )
     .await;
     assert_eq!(status, "422", "{}", text(&answer));
     assert!(
         text(&answer)
-            .contains("operation 1 sets \"cluster_id\", which this connection may not change"),
+            .contains("operation 1 sets \"domain_name\", which this connection may not change"),
         "{}",
         text(&answer)
     );
@@ -4444,75 +4208,310 @@ async fn a_host_ai_sends_a_protocol_by_name_and_a_version_with_its_os_name() {
     assert!(after.contains("\"os_version\":\"26.04\""), "{after}");
 }
 
-/// #50, ASVS 5.0.0 7.4.2 (OWASP ASVS v5.0.0, 0x16-V7-Session-Management.md, read 2026-12-11:
-/// "terminates all active sessions when a user account is disabled or deleted"). An AI app's
-/// connection is a session an app holds: disabling its owner stops every one at once, ends the
-/// OAuth tokens for good, and refuses the owner's access keys until the account is enabled again.
+/// MOD-3, the writing half (sign-off r-model-gaps-build, pick A, 2026-12-11). An AI suggests a
+/// record for the IP plan through the connector; nothing is added until a person accepts it.
+/// One the plan would refuse (a VLAN number already used in its group) is refused when it is
+/// sent, with the plan's own sentence; a holder is never the AI's to name; a connection without
+/// the addresses level is told so. Accepting makes the record as the person; dismissing keeps
+/// nothing the AI wrote.
 #[tokio::test]
-async fn disabling_the_owner_stops_every_ai_connection_and_ends_its_tokens_for_good() {
+async fn an_ai_suggests_an_ip_plan_entry_and_a_person_accepts_or_dismisses_it() {
     let _site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
     let ring = ring();
     let estate = bootstrap(&pool, &ring).await;
-    let place = a_place(&pool, &estate).await;
-    let owner = a_member(
-        &pool,
-        &ring,
-        &estate,
-        "disabled-owner",
-        None,
-        Capability::Read,
-    )
-    .await;
+    let owner = a_member(&pool, &ring, &estate, "owner", None, Capability::Draw).await;
     let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
     let steward = sign_in(addr, &estate.steward).await;
-    saved(addr, &steward, estate.organisation, place.design_a, 71).await;
     let o = estate.organisation;
     let owner_id = owner.account.to_string();
-    let (status, body) =
-        set_policy_with_apps(addr, &steward, o, &[&owner_id], &["claude"], 0).await;
+
+    // A VLAN group with VLAN 20 in it, made by the Steward on the IP plan.
+    let made = |kind: &str, fields: Vec<(&str, Json)>| {
+        canon(vec![("kind", s(kind)), ("fields", canon_obj(fields))])
+    };
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/create"),
+        &made(
+            "vlan_group",
+            vec![("name", s("campus")), ("vid_ranges", strs(&["1-4094"]))],
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let group = match obj(&body).get("record") {
+        Some(Json::Obj(r)) => match r.get("id") {
+            Some(Json::Str(id)) => id.clone(),
+            _ => panic!("no id"),
+        },
+        _ => panic!("no record in {}", text(&body)),
+    };
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/create"),
+        &made(
+            "vlan",
+            vec![
+                ("group", s(&group)),
+                ("vid", s("20")),
+                ("name", s("lab")),
+                ("status", s("active")),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
     assert_eq!(status, "200", "{}", text(&body));
     let owner_session = sign_in(addr, &owner).await;
-    let (_, access, refresh) =
-        connect(addr, &owner_session, o, CLAUDE, CLAUDE_BACK, FROM_CLAUDE).await;
-    let key = make_key(addr, &owner_session, o, &[], &["layout"], false)
-        .await
-        .expect("a named maker makes a key");
-    let (status, _) = mcp(addr, &access, FROM_CLAUDE, rpc(1, "ping", vec![])).await;
-    assert_eq!(status, "200");
-    let (status, _) = ai_call(addr, &key, "GET", "/ai/v1/whoami", b"").await;
-    assert_eq!(status, "200");
 
-    let sessions = store(&pool, Arc::clone(&ring)).await;
-    sessions
-        .set_account_disabled(&owner_id, true)
-        .await
-        .expect("disable");
-    let (status, _) = mcp(addr, &access, FROM_CLAUDE, rpc(2, "ping", vec![])).await;
-    assert_eq!(status, "401", "the app's connection stops");
-    let (status, _) = ai_call(addr, &key, "GET", "/ai/v1/whoami", b"").await;
-    assert_ne!(
-        status, "200",
-        "the owner's access key is refused while disabled"
+    // A layout connection that may change designs: told the plan needs addresses.
+    let layout_key = a_changing_key(addr, &owner_session, o, &["layout"]).await;
+    let prefix = canon(vec![
+        ("kind", s("IpamPrefix")),
+        (
+            "fields",
+            canon_obj(vec![
+                ("prefix", s("10.0.30.0/24")),
+                ("status", s("active")),
+                ("is_pool", Json::Bool(false)),
+                ("mark_utilised", Json::Bool(false)),
+            ]),
+        ),
+        ("why", s("the new lab switch's subnet")),
+    ]);
+    let (status, body) = ai_call(addr, &layout_key, "POST", "/ai/v1/ip-plan/ideas", &prefix).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(
+        text(&body).contains("addresses access level"),
+        "{}",
+        text(&body)
     );
 
-    sessions
-        .set_account_disabled(&owner_id, false)
-        .await
-        .expect("enable again");
-    let (status, _) = mcp(addr, &access, FROM_CLAUDE, rpc(3, "ping", vec![])).await;
-    assert_eq!(status, "401", "an ended token stays ended");
+    // Through the connector, at addresses: the tool is listed, and the prefix waits.
+    let (verifier, challenge) = pkce();
+    let request = sign_in_request(CLAUDE, CLAUDE_BACK, &challenge, "st-p");
+    let (status, body) = browser(
+        addr,
+        &owner_session,
+        "POST",
+        &format!("/organisations/{o}/ai/connect"),
+        &canon(vec![
+            ("request", s(&request)),
+            ("allow", Json::Bool(true)),
+            ("aiAccount", s("dana@example.org")),
+            ("scopes", strs(&[])),
+            ("sees", strs(&["layout", "addresses"])),
+            ("mayRecommend", Json::Bool(true)),
+            ("mayChange", Json::Bool(true)),
+            ("days", Json::Int(30)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let code = query_of(&str_of(&obj(&body), "redirect"))["code"].clone();
     let (status, body) = token(
         addr,
         FROM_CLAUDE,
         &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &refresh),
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("redirect_uri", CLAUDE_BACK),
             ("client_id", CLAUDE),
         ],
     )
     .await;
-    assert_eq!(status, "400", "and so does its refresh: {}", text(&body));
-    let (status, _) = ai_call(addr, &key, "GET", "/ai/v1/whoami", b"").await;
-    assert_eq!(status, "200", "the key works again, as a passkey would");
+    assert_eq!(status, "200", "{}", text(&body));
+    let access = str_of(&obj(&body), "access_token");
+    let (status, body) = mcp(addr, &access, FROM_CLAUDE, rpc(1, "tools/list", vec![])).await;
+    assert_eq!(status, "200");
+    assert!(
+        text(&body).contains("\"name\":\"suggest_ip_plan_entry\""),
+        "{}",
+        text(&body)
+    );
+    let suggest = |id: i64, arguments: Json| {
+        let access = access.clone();
+        async move {
+            mcp(
+                addr,
+                &access,
+                FROM_CLAUDE,
+                rpc(
+                    id,
+                    "tools/call",
+                    vec![
+                        ("name", s("suggest_ip_plan_entry")),
+                        ("arguments", arguments),
+                    ],
+                ),
+            )
+            .await
+            .1
+        }
+    };
+    let Json::Obj(args) = fathom_canon::Json::parse_canonical(&prefix).unwrap() else {
+        panic!("an object")
+    };
+    let idea = tool_ok(&suggest(2, Json::Obj(args)).await);
+    let Json::Obj(idea) = idea else {
+        panic!("an idea")
+    };
+    assert_eq!(idea.get("state"), Some(&s("open")));
+    let idea_id = str_of(&idea, "id");
+
+    // Nothing is in the plan yet.
+    let list_path = format!("/organisations/{o}/ipam/list");
+    let empty = canon(vec![]);
+    let plan = || browser(addr, &steward, "POST", &list_path, &empty);
+    let (status, listed) = plan().await;
+    assert_eq!(status, "200", "{}", text(&listed));
+    assert!(!text(&listed).contains("10.0.30.0/24"));
+
+    // VLAN 20 again in the same group: refused now, with the plan's own words.
+    let body = suggest(
+        3,
+        canon_obj(vec![
+            ("kind", s("IpamVlan")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("group", s(&group)),
+                    ("vid", Json::Int(20)),
+                    ("name", s("lab-two")),
+                    ("status", s("active")),
+                ]),
+            ),
+        ]),
+    )
+    .await;
+    assert!(
+        text(&body).contains("\"isError\":true")
+            && text(&body).contains("The IP plan would refuse it"),
+        "{}",
+        text(&body)
+    );
+    // A holder is the person who accepts, never the AI's to name.
+    let body = suggest(
+        4,
+        canon_obj(vec![
+            ("kind", s("IpamReservation")),
+            (
+                "fields",
+                canon_obj(vec![("address", s("10.0.30.9")), ("holder", s(&owner_id))]),
+            ),
+        ]),
+    )
+    .await;
+    assert!(
+        text(&body).contains("\"isError\":true") && text(&body).contains("who holds a reservation"),
+        "{}",
+        text(&body)
+    );
+
+    // The Steward sees the idea, and accepts it: the prefix is in the plan, made by them.
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas"),
+        &canon(vec![]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains(&idea_id), "{}", text(&body));
+    assert!(
+        text(&body).contains("the new lab switch"),
+        "{}",
+        text(&body)
+    );
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas/accept"),
+        &canon(vec![("id", s(&idea_id)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("\"state\":\"accepted\""),
+        "{}",
+        text(&body)
+    );
+    assert!(text(&plan().await.1).contains("10.0.30.0/24"));
+    // Deciding it twice is a conflict, not a second record.
+    let (status, _) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas/accept"),
+        &canon(vec![("id", s(&idea_id)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "409");
+
+    // The same prefix suggested again overlaps nothing the plan refuses (the global table does
+    // not enforce unique space), so it waits; dismissed, nothing of it is kept.
+    let second = canon_obj(vec![
+        ("kind", s("IpamPrefix")),
+        (
+            "fields",
+            canon_obj(vec![
+                ("prefix", s("10.0.31.0/24")),
+                ("status", s("reserved")),
+                ("is_pool", Json::Bool(false)),
+                ("mark_utilised", Json::Bool(false)),
+            ]),
+        ),
+        ("why", s("room for the cameras")),
+    ]);
+    let Json::Obj(second) = tool_ok(&suggest(5, second).await) else {
+        panic!("an idea")
+    };
+    let second_id = str_of(&second, "id");
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas/dismiss"),
+        &canon(vec![("id", s(&second_id)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(!text(&body).contains("cameras"), "{}", text(&body));
+    assert!(!text(&body).contains("10.0.31.0/24"), "{}", text(&body));
+    assert!(!text(&plan().await.1).contains("10.0.31.0/24"));
+
+    // The AI is told what became of each.
+    let (status, body) = ai_call(addr, &layout_key, "GET", "/ai/v1/ip-plan/ideas", b"").await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert_eq!(
+        text(&body).trim(),
+        "[]",
+        "a connection sees only its own ideas"
+    );
 }

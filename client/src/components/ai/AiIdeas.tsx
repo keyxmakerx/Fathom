@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { decideIdea, fetchIdeas, type AiIdea, type IdeaPreview } from '../../api/ai';
+import { decidePlanIdea, fetchPlanIdeas, planIdeaDetails, planIdeaHeadline, type PlanIdea } from '../../api/aiPlanIdeas';
 import { useAiPreview } from './aiPreview';
 import type { SideTab } from '../shell/sideSlot';
 import { ago } from '../../time';
@@ -23,14 +24,19 @@ export interface AiIdeasState {
   open: AiIdea[];
   /** Ids a step of an open idea names, for the marks beside rows and devices. */
   targets: ReadonlySet<string>;
+  /** Ideas for the organisation's IP plan (MOD-3): the same under every design, waiting ones first. */
+  plan: PlanIdea[];
+  planOpen: PlanIdea[];
   reload: () => void;
 }
 
 /** The design's AI ideas, asked for when it opens and every two minutes after. */
 export function useAiIdeas(organisationId: string, designId: string): AiIdeasState {
   const [ideas, setIdeas] = useState<AiIdea[]>([]);
+  const [plan, setPlan] = useState<PlanIdea[]>([]);
   const reload = useCallback(() => {
     fetchIdeas(organisationId, designId).then(setIdeas, () => setIdeas([]));
+    fetchPlanIdeas(organisationId).then(setPlan, () => setPlan([]));
   }, [organisationId, designId]);
   useEffect(() => {
     reload();
@@ -39,7 +45,8 @@ export function useAiIdeas(organisationId: string, designId: string): AiIdeasSta
   }, [reload]);
   const open = ideas.filter((i) => i.state === 'open');
   const targets = new Set(open.flatMap((i) => i.steps.map((s) => s.target).filter((t): t is string => t !== null)));
-  return { ideas, open, targets, reload };
+  const planOpen = plan.filter((i) => i.state === 'open');
+  return { ideas, open, targets, plan, planOpen, reload };
 }
 
 /** The side tab, present while there is an idea to decide or the panel is open. */
@@ -49,11 +56,12 @@ export function aiIdeasTab(
   setPanelOpen: (open: boolean) => void,
   content: React.ReactNode,
 ): SideTab | null {
-  if (state.open.length === 0 && !panelOpen) return null;
+  const waiting = state.open.length + state.planOpen.length;
+  if (waiting === 0 && !panelOpen) return null;
   return {
     id: 'ai-ideas',
     label: 'AI ideas',
-    count: state.open.length,
+    count: waiting,
     open: panelOpen,
     onOpen: () => setPanelOpen(true),
     onClose: () => setPanelOpen(false),
@@ -138,7 +146,7 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
           {error}
         </p>
       )}
-      {state.open.length === 0 && (
+      {state.open.length === 0 && state.planOpen.length === 0 && (
         <p className="ai-muted" data-testid="ai-ideas-empty">
           Nothing waiting. Ideas come from an AI app someone has connected, under Steward › AI. Ask it to draft a plan or a change
           for this design, and it lands here for a person to accept.
@@ -229,6 +237,7 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
           )}
         </article>
       ))}
+      <PlanIdeas organisationId={organisationId} state={state} canDraw={canDraw} />
       {decided.length > 0 && (
         <button type="button" className="btn btn-small" onClick={() => setShowDecided(!showDecided)}>
           {showDecided ? 'Hide decided' : `Decided (${decided.length})`}
@@ -241,5 +250,81 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
           </p>
         ))}
     </div>
+  );
+}
+
+/** The IP plan's waiting AI ideas (MOD-3, sign-off r-model-gaps-build): one record each, which
+ * Accept adds to the organisation's IP plan as the person accepting, with every plan check run
+ * again, and Dismiss throws away. */
+export function PlanIdeas({ organisationId, state, canDraw }: { organisationId: string; state: AiIdeasState; canDraw: boolean }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  if (state.planOpen.length === 0 && done === null) return null;
+
+  async function decide(idea: PlanIdea, verb: 'accept' | 'dismiss') {
+    setBusy(idea.id);
+    setError(null);
+    setDone(null);
+    try {
+      await decidePlanIdea(organisationId, idea, verb);
+      setDone(verb === 'accept' ? `${planIdeaHeadline(idea).replace(/^Add /, 'Added ').replace(/^Reserve /, 'Reserved ')} to the IP plan.` : 'Dismissed. Nothing of it was kept.');
+      state.reload();
+    } catch (e) {
+      setError(aiError(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section className="ai-plan-ideas" data-testid="ai-plan-ideas">
+      <h3 className="ai-plan-ideas__h">
+        For the IP plan{' '}
+        <Info label="What an IP plan idea is">
+          The IP plan is the organisation&apos;s list of prefixes, ranges, addresses, reservations, VLANs and ASNs, kept beside
+          the designs. An AI app with the addresses level can suggest one record for it. Fathom checked it as the plan would when
+          it was sent, so an overlap the plan refuses never gets here. Accept adds it as your own entry, checking again against the
+          plan as it is now; a reservation is then held by you. Dismiss throws it away. These show under every design, since the
+          plan belongs to the whole organisation.
+        </Info>
+      </h3>
+      {error && (
+        <p className="ai-error" role="alert">
+          {error}
+        </p>
+      )}
+      {done && (
+        <p className="ai-muted" role="status" data-testid="ai-plan-idea-done">
+          {done}
+        </p>
+      )}
+      {state.planOpen.map((idea) => {
+        const details = planIdeaDetails(idea);
+        return (
+          <article key={idea.id} className="ai-idea ai-idea--plan" data-testid="ai-plan-idea">
+            <div className="ai-idea__by">
+              <span>AI idea · from {idea.ownerName}’s connection</span>
+              <span className="ai-idea__when">{ago(idea.createdAt)}</span>
+            </div>
+            <div className="ai-idea__title">{planIdeaHeadline(idea)}</div>
+            {details.length > 0 && <p className="ai-muted ai-plan-ideas__details">{details.join(' · ')}</p>}
+            {idea.why && <p className="ai-body">{idea.why}</p>}
+            {canDraw ? (
+              <div className="ai-actions">
+                <button type="button" className="ai-btn btn-main" disabled={busy !== null} onClick={() => void decide(idea, 'accept')}>
+                  Add to IP plan
+                </button>
+                <button type="button" className="ai-btn" disabled={busy !== null} onClick={() => void decide(idea, 'dismiss')}>
+                  Dismiss
+                </button>
+              </div>
+            ) : (
+              <p className="ai-muted">Someone who can plan addresses here accepts or dismisses it.</p>
+            )}
+          </article>
+        );
+      })}
+    </section>
   );
 }

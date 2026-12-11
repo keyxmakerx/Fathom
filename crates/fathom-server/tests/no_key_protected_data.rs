@@ -1115,6 +1115,19 @@ const TABLES: &[TableClaim] = &[
               beside its design and element ids. Ids and a number (sign-off r74).",
     },
     TableClaim {
+        name: "ai_ipam_ideas",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation's content key, under the tenant key; the idea id, key, owner \
+                    and kind are bound in the AEAD associated data",
+        },
+        why: "an AI's idea for the organisation's IP plan (migration 0133, MOD-3): the record's \
+              fields and the reason are sealed whole after every string has passed the \
+              credential check. Dismissing one seals an empty body in its place. The kind, \
+              folder id, state, who decided and the record an accepted one made are ids and \
+              tokens.",
+    },
+    TableClaim {
         name: "ipam_records",
         protection: Protection::KeyProtected {
             columns: &["sealed"],

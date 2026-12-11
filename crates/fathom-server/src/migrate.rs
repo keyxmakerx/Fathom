@@ -548,6 +548,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0180_discovery_status.sql",
         sql: include_str!("../migrations/0180_discovery_status.sql"),
     },
+    // An AI's ideas for the IP plan (MOD-3; sign-off r-model-gaps-build, r-ipam-ideas). 0133 to
+    // 0135 were given to the IP plan thread.
+    Migration {
+        version: 133,
+        name: "0133_ai_ipam_ideas.sql",
+        sql: include_str!("../migrations/0133_ai_ipam_ideas.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

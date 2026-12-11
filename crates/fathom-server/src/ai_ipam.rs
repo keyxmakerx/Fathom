@@ -19,9 +19,8 @@
 //! Every string that leaves passes the redaction gate's bare check, as a design's reading does;
 //! a flagged one becomes `null` and is counted in `withheld`.
 //!
-//! An AI cannot add to the plan yet. It recommends on a design, or a person adds what it read
-//! on the IP plan page, where the store's own refusals (overlaps, a prefix outside its parent)
-//! apply.
+//! An AI adds to the plan only as an idea a person accepts: `suggest_ip_plan_entry`, in
+//! `ai_ipam_ideas`, where the store's own refusals apply when it is sent and again on accept.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,6 +71,52 @@ fn ipam_error(e: IpamError) -> AiError {
     }
 }
 
+/// Whether `field` of a `kind` record names another record or a folder by its id. Those ids
+/// are ULIDs, which the redaction gate's bare check would read as a key; one in such a field is
+/// an id when it is exactly a canonical ULID, and only then.
+fn names_by_id(kind: Kind, field: &str) -> bool {
+    match field {
+        "vrf" | "folder" | "nat_outside" => true,
+        "vlan" => kind == Kind::Prefix,
+        "group" => kind == Kind::Vlan,
+        "range" => kind == Kind::Asn,
+        "parent" => kind == Kind::Reservation,
+        "import_targets" | "export_targets" => kind == Kind::Vrf,
+        _ => false,
+    }
+}
+
+/// Whether a value that leaves, or that an AI sends, in `field` of a `kind` record reads as a
+/// password or key. An id where an id belongs is not one.
+pub fn field_looks_secret(kind: Kind, field: &str, value: &Json) -> bool {
+    match value {
+        Json::Str(s) if names_by_id(kind, field) && crate::ai::canonical_ulid(s).is_some() => false,
+        Json::Str(s) => fathom_ingest::redact::looks_like_credential_bare(s),
+        Json::Arr(items) => items.iter().any(|v| field_looks_secret(kind, field, v)),
+        Json::Obj(m) => m.iter().any(|(k, v)| {
+            fathom_ingest::redact::looks_like_credential_bare(k) || field_looks_secret(kind, "", v)
+        }),
+        _ => false,
+    }
+}
+
+fn screened_field(kind: Kind, field: &str, value: &Json, withheld: &mut usize) -> Json {
+    match value {
+        Json::Arr(items) => Json::Arr(
+            items
+                .iter()
+                .map(|v| screened_field(kind, field, v, withheld))
+                .collect(),
+        ),
+        Json::Str(_) if field_looks_secret(kind, field, value) => {
+            *withheld += 1;
+            Json::Null
+        }
+        Json::Str(_) => value.clone(),
+        other => screened(other, withheld),
+    }
+}
+
 fn screened(value: &Json, withheld: &mut usize) -> Json {
     match value {
         Json::Str(s) if fathom_ingest::redact::looks_like_credential_bare(s) => {
@@ -103,7 +148,12 @@ pub fn record_out(
         .fields
         .iter()
         .filter(|(name, _)| field_leaves(name, tiers))
-        .map(|(name, value)| (name.clone(), screened(value, withheld)))
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                screened_field(record.kind, name, value, withheld),
+            )
+        })
         .collect();
     m.insert("fields".into(), Json::Obj(fields));
     m.insert(
@@ -193,9 +243,9 @@ pub async fn ai_ip_plan(
             "The organisation's IP plan, kept beside the designs: a record names another by \
              its id here (a prefix its vrf and vlan, a VLAN its group), and meets a design \
              by value (an address in a design's Address.value). dns_name is text Fathom never \
-             resolves. You cannot add to the plan through this connection yet: recommend on a \
-             design, or tell the person what to add on the IP plan page, which refuses an \
-             overlap or a block outside its parent."
+             resolves. To add to the plan, suggest_ip_plan_entry (POST /ai/v1/ip-plan/ideas) sends \
+             one record as an idea a person accepts or dismisses; it is refused now if the \
+             plan would refuse it, as an overlap where duplicates are refused would be."
                 .into(),
         ),
     );
@@ -241,6 +291,10 @@ mod tests {
             Json::Str("snmp-server community s3cr3tR0 RO".into()),
         );
         fields.insert("note".to_string(), Json::Str("lab VLAN 20".into()));
+        fields.insert(
+            "vrf".to_string(),
+            Json::Str("01JVRF000000000000000000AA".into()),
+        );
         let record = Record {
             id: "01JPREFIX0000000000000000AA".into(),
             kind: Kind::Prefix,
@@ -256,6 +310,23 @@ mod tests {
         assert!(text.contains("\"usable\""), "{text}");
         assert!(!text.contains("s3cr3tR0"), "{text}");
         assert!(!text.contains("lab VLAN 20"), "{text}");
+        // The VRF's id is an id, not a key; the same text in a free-text field is withheld.
+        assert!(text.contains("01JVRF000000000000000000AA"), "{text}");
         assert_eq!(withheld, 1);
+        assert!(!field_looks_secret(
+            Kind::Prefix,
+            "vrf",
+            &Json::Str("01JVRF000000000000000000AA".into())
+        ));
+        assert!(field_looks_secret(
+            Kind::Prefix,
+            "role",
+            &Json::Str("snmp-server community s3cr3tR0 RO".into())
+        ));
+        assert!(field_looks_secret(
+            Kind::Prefix,
+            "vrf",
+            &Json::Str("snmp-server community s3cr3tR0 RO".into())
+        ));
     }
 }
