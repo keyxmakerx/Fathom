@@ -753,10 +753,7 @@ async fn a_session_for_a_disabled_account_stops_at_the_next_request() {
         .await
         .expect("the session works before the account is disabled");
 
-    store
-        .set_account_disabled(&estate.steward.account.to_string(), true)
-        .await
-        .expect("disable the account");
+    disable_column_only(&estate.steward.account).await;
 
     let call = a_call(&store, &signed_in, &session_key, "GET", "/x", b"").await;
     let refused = store
@@ -2571,10 +2568,7 @@ async fn an_account_disabled_before_the_request_arrives_is_refused_by_the_route(
         .await
         .expect("a nonce");
 
-    store
-        .set_account_disabled(&estate.steward.account.to_string(), true)
-        .await
-        .expect("disable the account");
+    disable_column_only(&estate.steward.account).await;
 
     let unix_ms = now_ms();
     let counter = next_counter(&signed_in.session_id).await;
@@ -4735,6 +4729,22 @@ async fn opened_count(session_id: &str) -> i64 {
         .get(0)
 }
 
+/// Disables `account` the way a write that did not go through `set_account_disabled` would:
+/// the column only, every session row left in place. Since #50 the store's own disable ends
+/// the sessions too, so the per-request disabled check these tests are about is reached only
+/// by a disable that lands while a request is in flight, or by a restored row; this is the
+/// cheapest honest stand-in for both.
+async fn disable_column_only(account: &AccountId) {
+    support::superuser_client_on_test_database()
+        .await
+        .execute(
+            "UPDATE accounts SET disabled_at = now() WHERE id = $1",
+            &[&account.to_string()],
+        )
+        .await
+        .expect("disable the account column");
+}
+
 async fn address_changed_at_is_set(session_id: &str) -> bool {
     support::superuser_client_on_test_database()
         .await
@@ -6333,40 +6343,52 @@ async fn disabling_an_account_ends_every_one_of_its_sessions() {
 
     let (s1, k1) = sign_in(&store, &estate.steward).await;
     let (s2, k2) = sign_in(&store, &estate.steward).await;
-
-    let call = a_call(&store, &s1, &k1, "GET", "/x", b"").await;
-    store
-        .verify_request(&as_request(&call, "GET", "/x", b""))
-        .await
-        .expect("session 1 works before the account is disabled");
-    let call = a_call(&store, &s2, &k2, "GET", "/x", b"").await;
-    store
-        .verify_request(&as_request(&call, "GET", "/x", b""))
-        .await
-        .expect("session 2 works before the account is disabled");
+    for (s, k) in [(&s1, &k1), (&s2, &k2)] {
+        let call = a_call(&store, s, k, "GET", "/x", b"").await;
+        store
+            .verify_request(&as_request(&call, "GET", "/x", b""))
+            .await
+            .expect("each session works before the account is disabled");
+    }
 
     store
         .set_account_disabled(&estate.steward.account.to_string(), true)
         .await
         .expect("disable the account");
 
-    let call = a_call(&store, &s1, &k1, "GET", "/x", b"").await;
-    let r1 = store
-        .verify_request(&as_request(&call, "GET", "/x", b""))
-        .await;
-    assert!(
-        matches!(r1, Err(SessionError::AccountDisabled)),
-        "session 1 must stop once the account is disabled, got {r1:?}"
-    );
+    // ASVS 5.0.0 7.4.2 (#50): ENDED, not only refused at the next request. Both rows are gone
+    // and each ending is a recorded sign-out.
+    for s in [&s1, &s2] {
+        assert!(
+            !session_row_exists(&s.session_id).await,
+            "every session of a disabled account is ended"
+        );
+    }
+    let revoked: i64 = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT count(*) FROM session_revocations WHERE session_id = ANY($1)",
+            &[&vec![s1.session_id.clone(), s2.session_id.clone()]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(revoked, 2, "each ending is recorded as a sign-out");
 
-    let call = a_call(&store, &s2, &k2, "GET", "/x", b"").await;
-    let r2 = store
-        .verify_request(&as_request(&call, "GET", "/x", b""))
-        .await;
-    assert!(
-        matches!(r2, Err(SessionError::AccountDisabled)),
-        "session 2 must ALSO stop once the account is disabled, got {r2:?}"
-    );
+    // So re-enabling the account later brings no old browser back.
+    store
+        .set_account_disabled(&estate.steward.account.to_string(), false)
+        .await
+        .expect("re-enable the account");
+    for s in [&s1, &s2] {
+        assert!(
+            store
+                .issue_request_nonce(&s.session_id, &s.token)
+                .await
+                .is_err(),
+            "re-enabling the account does not revive an ended session"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
