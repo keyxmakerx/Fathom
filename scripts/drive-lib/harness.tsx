@@ -1,4 +1,4 @@
-// Test harness for the drawing drives, copied into client/src/ as drive.tsx
+// Test harness for the drawing drives, copied into client/src/ under this run's name (`run.mjs`)
 // only while a drive runs. Mounts the real App signed in, with fetch answered
 // here; the redaction gate is the real wasm, never reimplemented.
 import { StrictMode } from 'react';
@@ -23,6 +23,7 @@ import {
   seedHostsScene,
   seedFolderScene,
   seedLookScene,
+  seedShipmentsScene,
   seedCableGroupsScene,
   seedCableGroupsSpeedScene,
   seedShowScene,
@@ -205,6 +206,7 @@ async function main() {
   else if (scene === 'hosts') doc = seedHostsScene(ME);
   else if (scene === 'folder') doc = seedFolderScene(ME);
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
+  else if (scene === 'shipments') doc = seedShipmentsScene(catalogue, ME);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);

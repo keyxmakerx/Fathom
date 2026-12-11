@@ -6,6 +6,11 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 // eslint-disable-next-line no-control-regex, no-misleading-character-class -- refusing these characters is the point.
 const UNSAFE = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u0600-\u0605\u115F\u1160\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uE000-\uF8FF\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}\u{F0000}-\u{10FFFF}]/gu;
 
+/** True when the text holds one of the server's invisible or control characters (a newline aside). */
+export function hasUnsafe(s: string): boolean {
+  return new RegExp(UNSAFE.source, 'u').test(s);
+}
+
 /** The server's invisible and control characters out; CR and U+2028/9 become newlines; tabs a space. */
 export function stripUnsafe(s: string): string {
   return s
