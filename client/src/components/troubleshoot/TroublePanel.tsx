@@ -70,7 +70,7 @@ function AnswerButtons({ step, index, controller }: { step: DraftStepState; inde
         <button
           key={a}
           type="button"
-          className={`trouble-btn${a === 'cant_tell' ? ' btn-quiet' : ''}`}
+          className={`btn${a === 'cant_tell' ? ' btn-quiet' : ''}`}
           aria-pressed={step.answer === a}
           aria-keyshortcuts={KEY_OF[a]}
           disabled={locked}
@@ -253,11 +253,11 @@ function Footer({ draft, controller }: { draft: Draft; controller: TroubleContro
   return (
     <>
       <div className="trouble-footer">
-        <button type="button" className="trouble-btn btn-main" aria-disabled={!plan.ok} aria-describedby={plan.ok ? undefined : reasonId} onClick={() => void controller.planAFix()} data-testid="trouble-plan">
+        <button type="button" className="btn btn-main" aria-disabled={!plan.ok} aria-describedby={plan.ok ? undefined : reasonId} onClick={() => void controller.planAFix()} data-testid="trouble-plan">
           Plan a fix
         </button>
         {draft.savedId === null && (
-          <button type="button" className="trouble-btn" onClick={() => void controller.save()} data-testid="trouble-save">
+          <button type="button" className="btn" onClick={() => void controller.save()} data-testid="trouble-save">
             Save as an issue
           </button>
         )}
@@ -374,10 +374,10 @@ function SavedBody({ issue, controller }: { issue: Issue; controller: TroubleCon
       )}
       {issue.stage === 'open' && controller.canEdit && (
         <p className="trouble-footer">
-          <button type="button" className="trouble-btn btn-main" onClick={() => controller.continueIssue(issue.id)} data-testid="trouble-continue">
+          <button type="button" className="btn btn-main" onClick={() => controller.continueIssue(issue.id)} data-testid="trouble-continue">
             {issue.steps.some((s) => s.answer === 'unanswered') ? 'Pick up where it stopped' : 'Change an answer'}
           </button>
-          <button type="button" className="trouble-btn" onClick={() => void controller.markClosed()} data-testid="trouble-close-issue">
+          <button type="button" className="btn" onClick={() => void controller.markClosed()} data-testid="trouble-close-issue">
             Mark closed
           </button>
         </p>
@@ -446,10 +446,10 @@ export function TroublePanel({
   if (!controller.panelOpen) {
     return (
       <div className={`trouble-folded${besideChecks ? ' trouble-folded--beside-checks' : ''}${besidePlans ? ' trouble-folded--beside-plans' : ''}`} data-testid="trouble-folded">
-        <button ref={openBtn} type="button" className="trouble-btn btn-main" onClick={() => controller.setPanelOpen(true)}>
+        <button ref={openBtn} type="button" className="btn btn-main" onClick={() => controller.setPanelOpen(true)}>
           Open "{title}"
         </button>
-        <button type="button" className="trouble-btn" onClick={() => controller.close()}>
+        <button type="button" className="btn" onClick={() => controller.close()}>
           Stop
         </button>
       </div>

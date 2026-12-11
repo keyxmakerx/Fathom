@@ -248,7 +248,7 @@ function AddSurfaceControl({ onAdd }: { onAdd: (label: string, form: string) => 
   if (!open) {
     return (
       <button type="button" className="canvas-add" onClick={() => setOpen(true)}>
-        + Wall, floor or desk
+        + Add a surface…
       </button>
     );
   }
@@ -265,20 +265,21 @@ function AddSurfaceControl({ onAdd }: { onAdd: (label: string, form: string) => 
   }
 
   return (
-    <div>
-      <input placeholder="label" value={label} onChange={(e) => setLabel(e.target.value)} />
-      <select value={form} onChange={(e) => setForm(e.target.value)}>
+    // Sign-off ui-r1-rules: a surface, of kind Wall, Floor, Desk or Ceiling; Cancel sits beside the form's own action.
+    <div className="canvas-add-form">
+      <input placeholder="Name" aria-label="Surface name" value={label} onChange={(e) => setLabel(e.target.value)} />
+      <select value={form} aria-label="Kind of surface" onChange={(e) => setForm(e.target.value)}>
         {SURFACE_FORMS.map((f) => (
           <option key={f} value={f}>
-            {f}
+            {f.charAt(0).toUpperCase() + f.slice(1)}
           </option>
         ))}
       </select>
-      <button type="button" onClick={commit}>
-        add
+      <button type="button" className="btn btn-main" onClick={commit}>
+        Add
       </button>
-      <button type="button" onClick={() => setOpen(false)}>
-        cancel
+      <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>
+        Cancel
       </button>
       {refusal != null ? <div className="racks-place__refusal">{refusal}</div> : null}
     </div>
@@ -379,7 +380,7 @@ function tidySentence(text: string): string {
 const NO_TARGETS: ReadonlySet<string> = new Set();
 
 /** What floats over the drawing: a fit keeps the closet clear of all three. */
-const fitCovers = () => ({ tools: canvasToolRow(), zoom: zoomButtons(), card: sampleCard() });
+const fitCovers = () => ({ tools: canvasToolRow(), zoom: zoomButtons(), card: sampleCard(), hint: document.querySelector('.drawing-empty-hint') });
 
 /** Other words Ctrl K finds a device's actions by. */
 const PALETTE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
@@ -2029,7 +2030,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     const holder = selection != null ? holderOf(realView, selection.id) : null;
     out.push(rename, {
       id: 'delete',
-      label: selection?.kind === 'cable' ? 'Delete cable' : holder != null ? named(`Remove ${holder.noun}`, rackName) : 'Delete',
+      // Sign-off ui-r1-rules: taking a thing out is Remove everywhere, as the right-click menu says.
+      label: selection?.kind === 'cable' ? 'Remove cable' : holder != null ? named(`Remove ${holder.noun}`, rackName) : 'Remove',
       hint: shortcutText('delete'),
       keywords: ['remove'],
       disabled: selection?.kind === 'cable' ? undefined : holder != null ? (holder.onIt === '' ? undefined : `Empty it first: ${holder.onIt}`) : 'Select a device, cable or rack first',

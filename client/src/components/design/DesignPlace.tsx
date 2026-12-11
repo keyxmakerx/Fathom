@@ -92,6 +92,7 @@ import { VerifyOffer } from '../verify/VerifyOffer';
 import { VerifySheet } from '../verify/VerifySheet';
 import { offerFor, offerForCloset, useVerify } from '../verify/useVerify';
 import { canvasSelectionOf, parseScannedText, scanHash, type ScanTarget } from '../phone/scan';
+import { CloseButton } from '../ui/NavButtons';
 
 /** A download with no server round trip. The object URL is revoked a few
  * seconds later, not straight away — read too soon, a browser saves an empty file. */
@@ -1400,9 +1401,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         <div className="phone-scan" role="dialog" aria-modal="true" aria-label="AI ideas" ref={ideasSheetRef}>
           <div className="phone-scan__head">
             <span className="phone-scan__title">AI ideas</span>
-            <button type="button" className="phone-scan__close" onClick={() => setAiIdeasOpen(false)}>
-              Close
-            </button>
+            <CloseButton className="phone-scan__close" what="AI ideas" onClick={() => setAiIdeasOpen(false)} />
           </div>
           {aiIdeasContent}
         </div>

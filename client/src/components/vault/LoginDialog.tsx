@@ -256,12 +256,12 @@ export function LoginDialog({ organisation, overview, place, entry, secret, used
                 data-bwignore=""
                 data-testid="vault-password"
               />
-              <button type="button" className="vault-btn btn-quiet" onClick={() => setShown(!shown)}>
+              <button type="button" className="btn btn-quiet" onClick={() => setShown(!shown)}>
                 {shown ? 'Hide' : 'Show'}
               </button>
               <button
                 type="button"
-                className="vault-btn"
+                className="btn"
                 onClick={() => {
                   setPassword(generatePassword());
                   setShown(true);
@@ -292,7 +292,7 @@ export function LoginDialog({ organisation, overview, place, entry, secret, used
               <code className="vault-input vault-input--mono vault-public-key">{parsedKey.publicLine}</code>
               <button
                 type="button"
-                className="vault-btn"
+                className="btn"
                 onClick={() =>
                   void navigator.clipboard?.writeText(parsedKey.publicLine).then(() => {
                     setCopiedPublic(true);
@@ -442,10 +442,10 @@ export function LoginDialog({ organisation, overview, place, entry, secret, used
           </p>
         )}
         <div className="vault-actions">
-          <button type="submit" className="vault-btn btn-main" disabled={!valid || busy || (entry != null && !secretChanged && !holdersChanged && !detailsChanged)} data-testid="vault-save">
+          <button type="submit" className="btn btn-main" disabled={!valid || busy || (entry != null && !secretChanged && !holdersChanged && !detailsChanged)} data-testid="vault-save">
             {busy ? 'Locking and saving…' : 'Save'}
           </button>
-          <button type="button" className="vault-btn" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>
             Cancel
           </button>
         </div>
@@ -493,10 +493,10 @@ function SshKeyField({
           <span className="vault-input vault-input--mono vault-mask vault-key-held" data-testid="vault-key-held">
             ••••••••••••••
           </span>
-          <button type="button" className="vault-btn btn-quiet" onClick={onShow}>
+          <button type="button" className="btn btn-quiet" onClick={onShow}>
             Show
           </button>
-          <button type="button" className="vault-btn btn-quiet" onClick={() => onChange('')}>
+          <button type="button" className="btn btn-quiet" onClick={() => onChange('')}>
             Clear
           </button>
         </span>
@@ -515,11 +515,11 @@ function SshKeyField({
           />
           <span className="vault-inline">
             {has ? (
-              <button type="button" className="vault-btn btn-quiet" onClick={onShow}>
+              <button type="button" className="btn btn-quiet" onClick={onShow}>
                 Hide
               </button>
             ) : null}
-            <button type="button" className="vault-btn" onClick={onMake} disabled={busy} data-testid="vault-make-key">
+            <button type="button" className="btn" onClick={onMake} disabled={busy} data-testid="vault-make-key">
               {busy ? 'Making…' : has ? 'Make a new key instead' : 'Make a new key'}
             </button>
           </span>

@@ -467,13 +467,16 @@ function PathCrumb({ item, tree, onPrint }: { item: PathItem; tree: ReactNode; o
               Rename…
             </PopoverRow>
           )}
-          {tree}
           {/* r31-bar A: Print is the design's own business, so it sits in the design's menu. */}
           {onPrint && (
             <PopoverRow onSelect={onPrint} testId="shell-print">
               Print or export…
             </PopoverRow>
           )}
+          {/* UI review polish: the places to switch to sat between Rename and Print. The design's own actions come
+              first, then a rule, then where else to go. */}
+          {tree != null && (rename != null || onPrint != null) && <div className="shell-popover__rule" role="separator" />}
+          {tree}
         </Popover>
         {rename != null && (
           <button

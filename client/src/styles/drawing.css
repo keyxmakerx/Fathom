@@ -878,6 +878,17 @@
   gap: var(--s2);
 }
 
+/* The one sentence a group says about all its rows, under its heading. */
+.drawing-palette__group-note {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--t-micro);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--muted);
+}
+
 .drawing-palette__vendor {
   font-size: var(--t-micro);
   color: var(--muted);

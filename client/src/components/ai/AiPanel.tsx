@@ -6,6 +6,7 @@
 // see, how long one lasts, and who accepts its ideas. The server decides all of it again on
 // every request; these pages only show and ask.
 
+import { PageHeader } from '../ui/PageHeader';
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -144,7 +145,7 @@ export function AiPanel({
   if (overview.status === "error") {
     return (
       <section className="org-page">
-        <div className="org-page__title">AI</div>
+        <PageHeader title="AI" />
         <p className="ai-error" role="alert">
           {overview.message}
         </p>
@@ -158,8 +159,7 @@ export function AiPanel({
     return (
       <div className="ai-org-frame">
         <section className="ai-org__main ai-rules-page" data-testid="ai-rules">
-          <div className="ai-kicker">{organisationName} · Stewards only</div>
-          <h2 className="ai-title">AI rules in {organisationName}</h2>
+          <PageHeader title="AI rules" lede={`For ${organisationName}. Stewards only.`} />
           {!o.server.allowed && (
             <p className="ai-warn" role="alert">
               Whoever runs this Fathom has turned AI access off for the whole
@@ -209,8 +209,7 @@ export function AiPanel({
     <div className="ai-org-frame">
       <div className="ai-org" data-testid="ai-panel">
         <section className="ai-org__main">
-          <div className="ai-kicker">{organisationName}</div>
-          <h2 className="ai-title">AI in {organisationName}</h2>
+          <PageHeader title="AI" lede={`For ${organisationName}.`} />
           {!o.server.allowed && (
             <p className="ai-warn" role="alert">
               Whoever runs this Fathom has turned AI access off for the whole
@@ -223,7 +222,7 @@ export function AiPanel({
             {o.steward && onOpenRules && (
               <button
                 type="button"
-                className="ai-btn btn-small"
+                className="btn btn-small"
                 data-testid="ai-open-rules"
                 onClick={onOpenRules}
               >
@@ -593,7 +592,7 @@ function PolicyForm({
       <div className="ai-actions ai-rules__save">
         <button
           type="button"
-          className="ai-btn btn-main"
+          className="btn btn-main"
           disabled={!changed || busy || badOnly.length > 0}
           onClick={() => void save()}
         >
@@ -602,7 +601,7 @@ function PolicyForm({
         {changed && (
           <button
             type="button"
-            className="ai-btn"
+            className="btn"
             disabled={busy}
             onClick={() => {
               setDraft(policy);
@@ -834,7 +833,7 @@ function KeyPage({
         <div className="ai-kicker">{keyAppName(aiKey)}</div>
         <button
           type="button"
-          className="ai-btn btn-small"
+          className="btn btn-small"
           onClick={onClose}
         >
           Close
@@ -947,7 +946,7 @@ function KeyPage({
         <div className="ai-actions">
           <button
             type="button"
-            className="ai-btn btn-main"
+            className="btn btn-main"
             disabled={!changed || busy}
             onClick={() =>
               void act(() =>
@@ -966,7 +965,7 @@ function KeyPage({
           </button>
           <button
             type="button"
-            className="ai-btn btn-danger"
+            className="btn btn-danger"
             disabled={busy}
             onClick={() => setStopping(true)}
           >
@@ -1001,7 +1000,7 @@ function KeyPage({
           <div className="ai-actions">
             <button
               type="button"
-              className="ai-btn btn-danger"
+              className="btn btn-danger"
               disabled={busy || (narrowOnly && reason.trim() === "")}
               onClick={() =>
                 void act(() =>
@@ -1018,7 +1017,7 @@ function KeyPage({
             </button>
             <button
               type="button"
-              className="ai-btn"
+              className="btn"
               disabled={busy}
               onClick={() => setStopping(false)}
             >
@@ -1031,7 +1030,7 @@ function KeyPage({
         <div className="ai-actions">
           <button
             type="button"
-            className="ai-btn"
+            className="btn"
             disabled={busy}
             onClick={() =>
               void act(() => stopKey(organisationId, aiKey, "delete"))

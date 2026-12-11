@@ -23,11 +23,13 @@
   padding: var(--s5) 0;
 }
 
+/* Each Admin page's title is the one page header of Steward and Admin (ui-r1-rules; base.css .page-head__title). */
 .console__h2 {
-  font-size: var(--t-body);
-  letter-spacing: var(--track-label);
-  text-transform: uppercase;
-  margin: 0 0 var(--s3) 0;
+  font-size: var(--t-mast);
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+  margin: 0 0 var(--s4) 0;
 }
 
 .console__note,
@@ -117,7 +119,7 @@
   gap: var(--s2);
 }
 
-.console__btn {
+.console .btn {
   align-self: flex-start;
 }
 

@@ -128,12 +128,12 @@ function ServerForm({ s, busy, onSave }: { s: On; busy: boolean; onSave: (v: Sav
       </table>
       <p className="console__note">Sizes are in GB. An empty box uses the server file’s value; Reset empties them all.</p>
       <div className="console__row">
-        <button type="button" className="console__btn" data-testid="admin-firmware-save" disabled={busy || anyBad} onClick={() => onSave(values)}>
+        <button type="button" className="btn" data-testid="admin-firmware-save" disabled={busy || anyBad} onClick={() => onSave(values)}>
           Save
         </button>
         <button
           type="button"
-          className="console__btn"
+          className="btn"
           data-testid="admin-firmware-reset"
           disabled={busy}
           onClick={() => {
@@ -212,7 +212,7 @@ function OrganisationLine({
       <td>
         <button
           type="button"
-          className="console__btn"
+          className="btn"
           disabled={busy || Number.isNaN(typed) || needsReason}
           data-testid={`admin-firmware-org-save-${id}`}
           onClick={() => onSave(typed, locked, locked ? reason.trim() : '', row?.version ?? 0)}

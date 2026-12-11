@@ -73,8 +73,9 @@
 .stock__chip[aria-pressed='true'],
 .stock__way[aria-selected='true'],
 .parts-switch__btn[aria-pressed='true'] {
-  background: var(--ink);
-  color: var(--page);
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 .stock__chip[aria-pressed='true'] .stock__count {
