@@ -37,8 +37,9 @@ describe('planSort', () => {
     expect(readDeviceFields(findNode(made.doc, deviceId)!).hostname).toBe('edge-sw');
     const chassis = edgesOut(made.doc, deviceId, 'HasChassis')[0]!.to;
     expect(readChassisFields(findNode(made.doc, chassis)!).serial).toBe('FOC2145X0AB');
-    expect(photoOf(made.doc, deviceId)?.fileId).toBe(photo(2).fileId);
-    expect(docsOf(made.doc, deviceId)[0]!.files).toHaveLength(2);
+    // Both photos are kept; they land in the same instant, so either may lead.
+    expect([photo(1).fileId, photo(2).fileId]).toContain(photoOf(made.doc, deviceId)?.fileId);
+    expect(docsOf(made.doc, deviceId)[0]!.files.map((f) => f.fileId).sort()).toEqual([photo(1).fileId, photo(2).fileId].sort());
     expect(notesOf(made.doc, deviceId).map((n) => n.text)).toEqual(['dented box']);
 
     const items = ['e2', 'e3'].map((e) => listStock(made.doc).find((i) => i.id === made.became.get(e))!);

@@ -36,7 +36,8 @@ export function ReceiveSheet({ store, place, onClose }: ReceiveSheetProps) {
   const pickingFor = useRef<string | null>(null);
   const sending = useRef(new Set<string>());
 
-  const put = (e: EntryView) => setRows((r) => [e, ...r.filter((x) => x.id !== e.id)]);
+  // A new read goes on top; a photo or note changes its row where it is.
+  const put = (e: EntryView) => setRows((r) => (r.some((x) => x.id === e.id) ? r.map((x) => (x.id === e.id ? e : x)) : [e, ...r]));
 
   const take = async (read: string): Promise<EntryView | null> => {
     setMessage(null);
