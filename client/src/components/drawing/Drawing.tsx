@@ -50,6 +50,7 @@ import { leadsFor, placeLabels, type LabelItem, type PortPoint } from './cableEn
 import { faceplateLayoutFor, plateItems } from './faceplate';
 import { UNNAMED_HOSTNAME, type CableKind, type CableView, type ChassisView, type ClosetView, type DrawingActions, type RackView, type Selection, type Sheath } from './contract';
 import { EmptyHint } from './EmptyHint';
+import { clearOfNote } from './emptyFit';
 import { PORT_CLICK_DRAG_THRESHOLD_PX } from './connectThreshold';
 import { decodePaletteDrag, getDraggedUnits, PALETTE_DRAG_MIME } from './dnd';
 import {
@@ -1037,7 +1038,11 @@ function DrawingInner({
         const fit = getViewportForBounds(bounds, pane.clientWidth, pane.clientHeight, wholeOptions.minZoom, wholeOptions.maxZoom, wholeOptions.padding);
         useWhole = openingFit(fit.zoom) === 'whole';
       }
-      void rf.fitView(useWhole ? wholeOptions : clearOfCovers(rackFitViewOptions(view.racks, alsoFramed())));
+      // An empty design's note sits low on the pane: fit the stand-in rack into the room above it, as well as
+      // clear of the tool row and the zoom buttons (whichever reaches higher wins).
+      const note = pane?.querySelector<HTMLElement>('.drawing-empty-hint')?.getBoundingClientRect() ?? null;
+      const racksOptions = clearOfCovers(rackFitViewOptions(view.racks, alsoFramed()));
+      void rf.fitView(useWhole ? wholeOptions : { ...racksOptions, padding: clearOfNote(racksOptions.padding, pane?.getBoundingClientRect() ?? null, note) });
     });
     return () => cancelAnimationFrame(raf);
     // `view.racks` itself is deliberately not a dependency: `rackIdsKey` is
