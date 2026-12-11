@@ -228,6 +228,7 @@ impl Shard {
         self.head_at(key, rebuild)?;
         let head = &self.heads[&key.design];
         let doc = read_change(change).map_err(|e| HeadError::Refused(e.to_string()))?;
+        crate::change_guards::refuse(&head.graph, &doc).map_err(HeadError::Refused)?;
         let mut next = head.graph.clone();
         apply_change_in_place(&mut next, &doc, Actor::User(UserId(actor)))
             .map_err(|e| HeadError::Refused(e.to_string()))?;

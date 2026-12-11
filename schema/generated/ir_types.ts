@@ -3,7 +3,7 @@
 
 /** `schema.yaml`'s declared `schema.version`, verbatim (62 §16.1). Mirrors
  * `fathom_ir::generated::SCHEMA_VERSION` — same source, both emitters. */
-export const SCHEMA_VERSION = "0.43";
+export const SCHEMA_VERSION = "0.45";
 
 /** Node kinds, declaration order (62 §2.3). */
 export type NodeKind =
@@ -102,6 +102,10 @@ export type NodeKind =
   | "IpamAsnRange"
   | "IpamAsn"
   | "DhcpServer"
+  | "WifiNetwork"
+  | "Hostname"
+  | "DnsServer"
+  | "DnsZone"
   | "Guest"
   | "GuestNic";
 export const NODE_KINDS: readonly NodeKind[] = [
@@ -200,6 +204,10 @@ export const NODE_KINDS: readonly NodeKind[] = [
   "IpamAsnRange",
   "IpamAsn",
   "DhcpServer",
+  "WifiNetwork",
+  "Hostname",
+  "DnsServer",
+  "DnsZone",
   "Guest",
   "GuestNic",
 ];
@@ -340,6 +348,15 @@ export type EdgeKind =
   | "ForIssue"
   | "HasDhcpServer"
   | "ServesDhcpOn"
+  | "HasWifiNetwork"
+  | "Broadcasts"
+  | "HasHostname"
+  | "ServedBy"
+  | "RoutedVia"
+  | "HasDnsServer"
+  | "HasDnsZone"
+  | "Serves"
+  | "Forwards"
   | "HasGuest"
   | "HasGuestNic"
   | "VNicOn"
@@ -479,6 +496,15 @@ export const EDGE_KINDS: readonly EdgeKind[] = [
   "ForIssue",
   "HasDhcpServer",
   "ServesDhcpOn",
+  "HasWifiNetwork",
+  "Broadcasts",
+  "HasHostname",
+  "ServedBy",
+  "RoutedVia",
+  "HasDnsServer",
+  "HasDnsZone",
+  "Serves",
+  "Forwards",
   "HasGuest",
   "HasGuestNic",
   "VNicOn",
@@ -509,7 +535,7 @@ export const DERIVED_EDGE_KINDS: readonly DerivedEdgeKind[] = [
 /** `schema.oldest_readable`. Mirrors `fathom_ir::generated::OLDEST_READABLE_SCHEMA_VERSION`. */
 export const OLDEST_READABLE_SCHEMA_VERSION = "0.10";
 /** The older headers a reader accepts. Mirrors `fathom_ir::generated::ACCEPTED_OLDER_SCHEMA_VERSIONS`. */
-export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42"];
+export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44"];
 /** The minor that first declared a node kind (`since:`); absent when as old as the oldest readable. */
 export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   NatPool: 39,
@@ -552,8 +578,12 @@ export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   IpamAsnRange: 36,
   IpamAsn: 36,
   DhcpServer: 41,
-  Guest: 43,
-  GuestNic: 43,
+  WifiNetwork: 44,
+  Hostname: 44,
+  DnsServer: 44,
+  DnsZone: 44,
+  Guest: 45,
+  GuestNic: 45,
 };
 /** As `NODE_KIND_SINCE`, for asserted edge kinds. */
 export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
@@ -598,10 +628,19 @@ export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
   ForIssue: 30,
   HasDhcpServer: 41,
   ServesDhcpOn: 41,
-  HasGuest: 43,
-  HasGuestNic: 43,
-  VNicOn: 43,
-  BridgePort: 43,
+  HasWifiNetwork: 44,
+  Broadcasts: 44,
+  HasHostname: 44,
+  ServedBy: 44,
+  RoutedVia: 44,
+  HasDnsServer: 44,
+  HasDnsZone: 44,
+  Serves: 44,
+  Forwards: 44,
+  HasGuest: 45,
+  HasGuestNic: 45,
+  VNicOn: 45,
+  BridgePort: 45,
 };
 /** Edge kinds marked `retired: true`: read where history names them, never added by a new change. */
 export const RETIRED_EDGE_KINDS: readonly EdgeKind[] = [
@@ -777,6 +816,10 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   IpamAsnRange: ["name", "first", "last", "rir", "folder", "note"],
   IpamAsn: ["asn", "range", "meant_for", "allocation_key", "folder", "note"],
   DhcpServer: ["group_name"],
+  WifiNetwork: ["ssid", "bands", "vlan_id", "security", "hidden", "note"],
+  Hostname: ["name", "public", "note"],
+  DnsServer: ["software", "role", "forwarders", "note"],
+  DnsZone: ["name", "note"],
   Guest: ["name", "vmid", "guest_type", "state", "template"],
   GuestNic: ["name", "mac", "vlan_tag", "address"],
 };
@@ -1376,4 +1419,21 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "GuestNic.mac": 667,
   "GuestNic.vlan_tag": 668,
   "GuestNic.address": 669,
+  "WifiNetwork.ssid": 680,
+  "WifiNetwork.bands": 681,
+  "WifiNetwork.vlan_id": 682,
+  "WifiNetwork.security": 683,
+  "WifiNetwork.hidden": 684,
+  "WifiNetwork.note": 685,
+  "Hostname.name": 686,
+  "Hostname.public": 687,
+  "Hostname.note": 688,
+  "RoutedVia.tls": 689,
+  "DnsServer.software": 690,
+  "DnsServer.role": 691,
+  "DnsServer.forwarders": 692,
+  "DnsServer.note": 693,
+  "DnsZone.name": 694,
+  "DnsZone.note": 695,
+  "Forwards.domain": 696,
 };

@@ -966,6 +966,13 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   open a card: which server, one tick per container with networks and ports, then Add in one undo step. The Rust
   reader `fathom-ingest/src/docker.rs` (`OP_DOCKER_READ`) keeps names, ports and networks and destroys the rest
   unread, counted; a second paste only adds. A host's panel lists its containers read-only. `scripts/drive-docker-paste.mjs`.
+- **Guards** (code-structure review M9). A guard refuses one write; one table in `fathom-workspace/src/guards.rs`
+  (a row and a function each), run by the server where a change is applied (`heads.rs`, via `change_guards.rs`) and
+  on an AI idea's change when it is built, and by the browser through `OP_GUARD_CHECK` (40, face 48) and
+  `document/guards.ts`. First three: a Wi-Fi ssid is 1 to 32 octets and not blank, a DNS server may not forward
+  to itself, a hostname needs its domain. Only what a change writes is judged, so a design saved before a guard
+  existed still opens and saves. A whole-design save (`versions?base=`) is not guarded. No editor UI yet;
+  `docker.ts`'s and `networks.ts`'s rules are the next to move.
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps
@@ -1358,14 +1365,14 @@ browser or an unencrypted Ed25519 or ECDSA key pasted (RSA and keys with a passp
 the login's sealed secret, with its public key shown to put on the device. The reader signs with it, so
 the device is never handed a secret.
 
-**Proxmox over its API** (ADR-0095, card d57; schema 0.43, field keys 660-669; migration 0220; draft).
+**Proxmox over its API** (ADR-0095, card d57; schema 0.45, field keys 660-669; migration 0220; draft).
 A third way to read: a Proxmox VE node's HTTPS API, with an API token kept in the vault as an `api` login
 ticked read-only. The reader (`helpers/reader/src/proxmox.rs`, rustls in the reader's own lockfile) learns
 the node's certificate first and sends nothing; a person confirms it by its last 16 hex digits, and from
 then on the reader refuses any other certificate before the token is sent. It sends only a fixed list of
 GETs, copies named fields only (cloud-init passwords, SSH keys, descriptions and the rest are never
 copied), gates every copied string, and holds every socket read to the deadline. One HTTP/1.1 parser
-(`crates/fathom-http1`) serves the reader and the vault's outside client. Schema 0.43 adds `Guest` and
+(`crates/fathom-http1`) serves the reader and the vault's outside client. Schema 0.45 adds `Guest` and
 `GuestNic` owned by their node, the `bridge` interface form with `vlan_aware`, and `HasGuest`,
 `HasGuestNic`, `VNicOn` and `BridgePort`. The Readings tab's Proxmox part opens the review
 (`components/reading/proxmoxReview.ts`, `Proxmox.tsx`): New, Match, Differs, Moved and Gone, never ticked

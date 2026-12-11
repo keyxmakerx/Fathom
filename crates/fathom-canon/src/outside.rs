@@ -213,8 +213,12 @@ impl Parser<'_> {
 
     fn hex4(&mut self) -> Result<u32, &'static str> {
         let digits = self.b.get(self.at..self.at + 4).ok_or("short \\u escape")?;
-        let text = std::str::from_utf8(digits).map_err(|_| "bad \\u escape")?;
-        let v = u32::from_str_radix(text, 16).map_err(|_| "bad \\u escape")?;
+        // Each of the four bytes must be a hex digit. `from_str_radix` alone would take
+        // "+041", a sign a strict JSON reader refuses: two readers of one body must agree.
+        let mut v = 0u32;
+        for &d in digits {
+            v = v * 16 + (d as char).to_digit(16).ok_or("bad \\u escape")?;
+        }
         self.at += 4;
         Ok(v)
     }
@@ -305,6 +309,8 @@ mod tests {
             b"1e3",
             b"\"\\ud800\"",
             b"\"\\udc00x\"",
+            b"\"\\u+041\"",
+            b"\"\\u-041\"",
             b"\"a\x01\"",
             b"01",
             b"[1,]",

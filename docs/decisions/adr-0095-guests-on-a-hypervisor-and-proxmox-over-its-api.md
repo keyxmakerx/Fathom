@@ -23,7 +23,7 @@ edges and lifecycle. A guest fails that test the other way, so it earns a kind:
 | Distinct edges | Owned by the node that runs it (`HasGuest`); its NICs plug into a bridge inside that node (`VNicOn`), never into a cable. |
 | Distinct lifecycle | It moves between nodes and keeps its number. A box in a rack does not. |
 
-Schema 0.43 (`docs/SCHEMA-HISTORY.md`): `Guest` and `GuestNic`, `HasGuest`, `HasGuestNic`,
+Schema 0.45 (`docs/SCHEMA-HISTORY.md`): `Guest` and `GuestNic`, `HasGuest`, `HasGuestNic`,
 `VNicOn`, `BridgePort`, `bridge` on `Interface.form` and `Interface.vlan_aware`. A node's NICs are
 `Interface`s, its bonds `AggregateInterface`s with `MemberOfAggregate`, as they already were for
 every other platform. A guest has no description, cloud-init or start-up field: those are where a

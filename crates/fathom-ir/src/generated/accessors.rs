@@ -255,7 +255,7 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(32))
         }
         /// `Interface.form` — `enum { ethernet, serial, loopback, management, irb, bridge }`, card `1`, emit `—`.
-        /// Discriminant, not a kind (11 §6.1). `bridge` (0.43, ADR-0095) is a Linux bridge on a hypervisor, such as Proxmox's vmbr0: the switch inside the box its guests' virtual NICs plug into.
+        /// Discriminant, not a kind (11 §6.1). `bridge` (0.45, ADR-0095) is a Linux bridge on a hypervisor, such as Proxmox's vmbr0: the switch inside the box its guests' virtual NICs plug into.
         pub fn form<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::InterfaceForm, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(33))
         }
@@ -292,7 +292,7 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(40))
         }
         /// `Interface.vlan_aware` — `bool`, card `0..1`, emit `—`.
-        /// A bridge's bridge-vlan-aware (0.43, ADR-0095): true when the bridge passes tagged frames and each guest NIC's tag picks its VLAN, so it draws as a small switch. Absent on anything that is not a bridge, and on a bridge whose reading did not say.
+        /// A bridge's bridge-vlan-aware (0.45, ADR-0095): true when the bridge passes tagged frames and each guest NIC's tag picks its VLAN, so it draws as a small switch. Absent on anything that is not a bridge, and on a bridge whose reading did not say.
         pub fn vlan_aware<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(660))
         }
@@ -2974,6 +2974,93 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(648))
         }
     }
+    /// Typed reads for `WifiNetwork` fields.
+    pub mod wifi_network {
+        /// `WifiNetwork.ssid` — `Text`, card `1`, emit `—`.
+        /// The network name, 1 to 32 octets: IEEE 802.11-2016 section 9.4.2.2 as cited by Fuchsia's fuchsia.wlan.ieee80211 MAX_SSID_BYTE_LEN and Microsoft's DOT11_SSID, both read 2026-12-11. The schema type is Text; the command that writes it refuses a name outside that length.
+        pub fn ssid<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(680))
+        }
+        /// `WifiNetwork.bands` — `enum { ghz24, ghz5, ghz6 }`, card `0..n`, emit `—`.
+        /// The bands it is offered on: ghz24 (2.4 GHz), ghz5 (5 GHz), ghz6 (6 GHz). The tokens carry no underscore inside the number because the schema grammar's enum segments must start a-z (schemagen: `ghz_2_4` is refused). Absent means not stated, not every band.
+        pub fn bands<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&Vec<crate::generated::ir_types::WifiNetworkBands>, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(681))
+        }
+        /// `WifiNetwork.vlan_id` — `VlanId`, card `0..1`, emit `—`.
+        /// The VLAN its clients land on, where the access points tag it.
+        pub fn vlan_id<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::VlanId, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(682))
+        }
+        /// `WifiNetwork.security` — `enum { open, owe, wpa2_personal, wpa3_personal, wpa2_wpa3_personal, wpa2_enterprise, wpa3_enterprise }`, card `0..1`, emit `—`.
+        /// How a client authenticates. The mode only: never the passphrase, never a password.
+        pub fn security<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::WifiNetworkSecurity, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(683))
+        }
+        /// `WifiNetwork.hidden` — `bool`, card `0..1`, emit `—`.
+        /// True when the SSID is not announced in beacons.
+        pub fn hidden<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(684))
+        }
+        /// `WifiNetwork.note` — `Text`, card `0..1`, emit `—`.
+        /// Words for it.
+        pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(685))
+        }
+    }
+    /// Typed reads for `Hostname` fields.
+    pub mod hostname {
+        /// `Hostname.name` — `Fqdn`, card `1`, emit `—`.
+        /// The name, stored as text and never resolved (invariant 2).
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Fqdn, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(686))
+        }
+        /// `Hostname.public` — `bool`, card `0..1`, emit `—`.
+        /// True when it is reachable from the internet; false when only inside. Absent means not stated.
+        pub fn public<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(687))
+        }
+        /// `Hostname.note` — `Text`, card `0..1`, emit `—`.
+        /// Words for it.
+        pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(688))
+        }
+    }
+    /// Typed reads for `DnsServer` fields.
+    pub mod dns_server {
+        /// `DnsServer.software` — `enum { unbound, dnsmasq, bind, pihole, adguard_home, coredns, powerdns, technitium, windows, other }`, card `1`, emit `—`.
+        /// What runs it.
+        pub fn software<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::DnsServerSoftware, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(690))
+        }
+        /// `DnsServer.role` — `enum { resolver, authoritative, both }`, card `1`, emit `—`.
+        /// A resolver answers for clients by asking others; an authoritative server holds zones; both does both.
+        pub fn role<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::DnsServerRole, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(691))
+        }
+        /// `DnsServer.forwarders` — `IpAddr`, card `0..n`, emit `—`.
+        /// Forwarders outside the design (1.1.1.1), for every name. A forward to a server that is in the design is a Forwards edge, and a forward for one domain only is a Forwards edge's domain.
+        pub fn forwarders<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&Vec<crate::scalar::IpAddr>, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(692))
+        }
+        /// `DnsServer.note` — `Text`, card `0..1`, emit `—`.
+        /// Words for it.
+        pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(693))
+        }
+    }
+    /// Typed reads for `DnsZone` fields.
+    pub mod dns_zone {
+        /// `DnsZone.name` — `Fqdn`, card `1`, emit `—`.
+        /// The zone's name, stored as text and never resolved (invariant 2).
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Fqdn, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(694))
+        }
+        /// `DnsZone.note` — `Text`, card `0..1`, emit `—`.
+        /// Words for it.
+        pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(695))
+        }
+    }
     /// Typed reads for `Guest` fields.
     pub mod guest {
         /// `Guest.name` — `Text`, card `1`, emit `—`.
@@ -3623,6 +3710,23 @@ mod body {
             667 => Some((core::any::TypeId::of::<crate::scalar::MacAddress>(), "crate::scalar::MacAddress")),
             668 => Some((core::any::TypeId::of::<crate::scalar::VlanId>(), "crate::scalar::VlanId")),
             669 => Some((core::any::TypeId::of::<Vec<crate::scalar::InterfaceAddress>>(), "Vec<crate::scalar::InterfaceAddress>")),
+            680 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            681 => Some((core::any::TypeId::of::<Vec<crate::generated::ir_types::WifiNetworkBands>>(), "Vec<crate::generated::ir_types::WifiNetworkBands>")),
+            682 => Some((core::any::TypeId::of::<crate::scalar::VlanId>(), "crate::scalar::VlanId")),
+            683 => Some((core::any::TypeId::of::<crate::generated::ir_types::WifiNetworkSecurity>(), "crate::generated::ir_types::WifiNetworkSecurity")),
+            684 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            685 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            686 => Some((core::any::TypeId::of::<crate::scalar::Fqdn>(), "crate::scalar::Fqdn")),
+            687 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            688 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            689 => Some((core::any::TypeId::of::<crate::generated::ir_types::RoutedViaTls>(), "crate::generated::ir_types::RoutedViaTls")),
+            690 => Some((core::any::TypeId::of::<crate::generated::ir_types::DnsServerSoftware>(), "crate::generated::ir_types::DnsServerSoftware")),
+            691 => Some((core::any::TypeId::of::<crate::generated::ir_types::DnsServerRole>(), "crate::generated::ir_types::DnsServerRole")),
+            692 => Some((core::any::TypeId::of::<Vec<crate::scalar::IpAddr>>(), "Vec<crate::scalar::IpAddr>")),
+            693 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            694 => Some((core::any::TypeId::of::<crate::scalar::Fqdn>(), "crate::scalar::Fqdn")),
+            695 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            696 => Some((core::any::TypeId::of::<crate::scalar::Fqdn>(), "crate::scalar::Fqdn")),
             _ => None,
         }
     }
@@ -4224,6 +4328,23 @@ mod body {
             667 => crate::canon::slot_to::<crate::scalar::MacAddress>(667, "crate::scalar::MacAddress", value),
             668 => crate::canon::slot_to::<crate::scalar::VlanId>(668, "crate::scalar::VlanId", value),
             669 => crate::canon::slot_to::<Vec<crate::scalar::InterfaceAddress>>(669, "Vec<crate::scalar::InterfaceAddress>", value),
+            680 => crate::canon::slot_to::<crate::scalar::Text>(680, "crate::scalar::Text", value),
+            681 => crate::canon::slot_to::<Vec<crate::generated::ir_types::WifiNetworkBands>>(681, "Vec<crate::generated::ir_types::WifiNetworkBands>", value),
+            682 => crate::canon::slot_to::<crate::scalar::VlanId>(682, "crate::scalar::VlanId", value),
+            683 => crate::canon::slot_to::<crate::generated::ir_types::WifiNetworkSecurity>(683, "crate::generated::ir_types::WifiNetworkSecurity", value),
+            684 => crate::canon::slot_to::<bool>(684, "bool", value),
+            685 => crate::canon::slot_to::<crate::scalar::Text>(685, "crate::scalar::Text", value),
+            686 => crate::canon::slot_to::<crate::scalar::Fqdn>(686, "crate::scalar::Fqdn", value),
+            687 => crate::canon::slot_to::<bool>(687, "bool", value),
+            688 => crate::canon::slot_to::<crate::scalar::Text>(688, "crate::scalar::Text", value),
+            689 => crate::canon::slot_to::<crate::generated::ir_types::RoutedViaTls>(689, "crate::generated::ir_types::RoutedViaTls", value),
+            690 => crate::canon::slot_to::<crate::generated::ir_types::DnsServerSoftware>(690, "crate::generated::ir_types::DnsServerSoftware", value),
+            691 => crate::canon::slot_to::<crate::generated::ir_types::DnsServerRole>(691, "crate::generated::ir_types::DnsServerRole", value),
+            692 => crate::canon::slot_to::<Vec<crate::scalar::IpAddr>>(692, "Vec<crate::scalar::IpAddr>", value),
+            693 => crate::canon::slot_to::<crate::scalar::Text>(693, "crate::scalar::Text", value),
+            694 => crate::canon::slot_to::<crate::scalar::Fqdn>(694, "crate::scalar::Fqdn", value),
+            695 => crate::canon::slot_to::<crate::scalar::Text>(695, "crate::scalar::Text", value),
+            696 => crate::canon::slot_to::<crate::scalar::Fqdn>(696, "crate::scalar::Fqdn", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4823,6 +4944,23 @@ mod body {
             667 => crate::canon::slot_from::<crate::scalar::MacAddress>(j),
             668 => crate::canon::slot_from::<crate::scalar::VlanId>(j),
             669 => crate::canon::slot_from::<Vec<crate::scalar::InterfaceAddress>>(j),
+            680 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            681 => crate::canon::slot_from::<Vec<crate::generated::ir_types::WifiNetworkBands>>(j),
+            682 => crate::canon::slot_from::<crate::scalar::VlanId>(j),
+            683 => crate::canon::slot_from::<crate::generated::ir_types::WifiNetworkSecurity>(j),
+            684 => crate::canon::slot_from::<bool>(j),
+            685 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            686 => crate::canon::slot_from::<crate::scalar::Fqdn>(j),
+            687 => crate::canon::slot_from::<bool>(j),
+            688 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            689 => crate::canon::slot_from::<crate::generated::ir_types::RoutedViaTls>(j),
+            690 => crate::canon::slot_from::<crate::generated::ir_types::DnsServerSoftware>(j),
+            691 => crate::canon::slot_from::<crate::generated::ir_types::DnsServerRole>(j),
+            692 => crate::canon::slot_from::<Vec<crate::scalar::IpAddr>>(j),
+            693 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            694 => crate::canon::slot_from::<crate::scalar::Fqdn>(j),
+            695 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            696 => crate::canon::slot_from::<crate::scalar::Fqdn>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
