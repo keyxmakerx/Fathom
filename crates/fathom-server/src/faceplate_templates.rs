@@ -314,7 +314,7 @@ async fn lock_for_removal(
         )
         .await?;
     let maker = row.as_ref().map(|r| r.get::<_, String>(0));
-    if may_change_shared(tx, auth, maker.as_deref()).await? {
+    if may_change_shared(tx, auth, maker.as_deref(), None).await? {
         Ok(())
     } else {
         Err(DesignError::NoSuchTemplate)

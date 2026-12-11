@@ -50,7 +50,11 @@ import { useWindowWidth } from '../shell/Dock';
 import { ListFoot } from './ListFoot';
 import { PROGRESS_FROM, applyPlan, applyPlanChunked, bulkStillUndoable, dryRun, keepSelected, type BulkPlan } from './bulk';
 import { undo as undoBatch } from '../../document/undo';
-import { schemaFor, filterRows, type QuerySchema } from './rowQuery';
+import { schemaFor, type QuerySchema } from './rowQuery';
+import { RELATED_KINDS, buildRelateGraph, filterRelated, type RelateGraph } from './relate';
+import { FullFilter } from './FullFilter';
+import type { FilterLit } from './FilterOnCanvas';
+import { readFilter, writeFilter } from './relateWords';
 import { fieldState, joinUnits, quoteValue, setField, units } from './query';
 import { useListState } from './useListState';
 import { linkTarget } from './links';
@@ -150,6 +154,8 @@ export interface InventoryPlaceProps extends Omit<ShellProps, 'editor' | 'rail' 
   onSelectedChange?: (id: string | null) => void;
   /** An Inventory issue page's "Show on canvas": the Canvas place with that issue open. */
   onShowIssue?: (issueId: string) => void;
+  /** The full filter's "Show on canvas" (d48): the Canvas place with the results lit and the rest faded. */
+  onShowFilter?: (lit: FilterLit) => void;
   /** The table as shown (columns, filtered and sorted rows), for the print pack; `null` when no table is shown. */
   onPrintableChange?: (printable: InventoryPrintable | null) => void;
   notesActions: NotesActions;
@@ -223,7 +229,7 @@ function writeSession(key: string, value: string | null): void {
  * beside it. Every edit goes through the same document commands the canvas editor uses.
  */
 export function InventoryPlace(props: InventoryPlaceProps) {
-  const { session, onShowOnRack, onShowIssue, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
+  const { session, onShowOnRack, onShowIssue, onShowFilter, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, handleEdit, applyDocChange, reloadDesign } = session;
 
   const { ls, go, back: stepBack, backLabel, moves } = useListState();
@@ -260,6 +266,8 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const [notice, setNotice] = useState<string | null>(null);
   // The filter line stays folded until Filter is pressed or a filter is set (r30-small).
   const [filterShown, setFilterShown] = useState(false);
+  // Filter ⤢ (d48): the full-screen relational filter over the list, opened on this line; null when closed.
+  const [fullFilter, setFullFilter] = useState<string | null>(null);
   const [labels, setLabels] = useState<{ items: LabelItem[]; note?: string; cables?: boolean; brotherRows?: string[][] } | null>(null);
   const [pasteText, setPasteText] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -274,7 +282,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const [mine, setMine] = useState<SavedView[]>(loadMine);
 
   const corrections = useCorrections(organisationId, session.designId);
-  const shared = useSharedViews(organisationId);
+  const shared = useSharedViews(organisationId, session.designId);
   // A refused share, rename or remove is said where the list's other notices are.
   useEffect(() => {
     if (shared.error) setNotice(shared.error);
@@ -495,7 +503,12 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const shownColumns = useMemo(() => (phone ? fitColumns(columns, windowWidth) : columns), [phone, columns, windowWidth]);
 
   const schema = useMemo(() => schemaFor(kindWord(kind), columnsAll, FACETS[kind] ?? []), [kind, columnsAll]);
-  const filtered = useMemo(() => filterRows(baseRows, schema, q), [baseRows, schema, q]);
+  // The relational words (d48) need the design's devices and drawn cables; built once per design, and only when asked.
+  const relateGraph = useMemo(() => {
+    let g: RelateGraph | null = null;
+    return () => (g ??= doc ? buildRelateGraph({ view, idx: placeIdx, devices: rowsByKind.devices ?? [], networks: () => deriveNetworks(doc) }) : null);
+  }, [doc, view, placeIdx, rowsByKind]);
+  const filtered = useMemo(() => filterRelated(baseRows, schema, q, kind, relateGraph, placeIdx), [baseRows, schema, q, kind, relateGraph, placeIdx]);
   const rows = useMemo(() => sortRows(filtered.rows, sorts), [filtered, sorts]);
 
   // r14 A1: the device list narrows by role in one click; the pick is a `role:` term in the line.
@@ -534,10 +547,10 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       const k = v.kind as Kind;
       const rs = k === kind ? baseRows : scoped[k];
       const sc = k === kind ? schema : kindSchemas[k];
-      if (rs && sc) m.set(v.id, filterRows(rs, sc, v.q).rows.length);
+      if (rs && sc) m.set(v.id, filterRelated(rs, sc, v.q, k, relateGraph, placeIdx).rows.length);
     }
     return m;
-  }, [allViews, kind, baseRows, schema, scoped, kindSchemas]);
+  }, [allViews, kind, baseRows, schema, scoped, kindSchemas, relateGraph, placeIdx]);
 
   const onView = (v: SavedView) => {
     push({ kind: v.kind, q: v.q, sorts: v.sorts, view: v.id, open: '', tab: '' });
@@ -545,23 +558,25 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     setNotice(null);
     setAdding(null);
   };
-  const onSaveAs = (name: string, everyone: boolean) => {
+  const onSaveAs = (name: string, everyone: boolean) => saveView(name, everyone ? 'organisation' : 'mine', kind, q, sorts, go);
+  /** Keeps a view: in this browser, with the organisation, or with this design (d48); `land` opens it. */
+  const saveView = (name: string, who: 'mine' | 'organisation' | 'design', viewKind: Kind, line: string, viewSorts: typeof sorts, land: (patch: Partial<ListState>) => void) => {
     const clean = name.trim() || 'My view';
-    if (everyone) {
-      void shared.share({ kind, name: clean, q, sorts }).then((made) => {
+    if (who !== 'mine') {
+      void shared.share({ kind: viewKind, name: clean, q: line, sorts: viewSorts }, who === 'design').then((made) => {
         if (!made) return;
-        go({ view: made.id });
-        setNotice(`Shared “${made.name}” with everyone in the organisation, under ${kindLabelOf(kind)}.`);
+        land({ kind: viewKind, q: line, sorts: viewSorts, view: made.id });
+        setNotice(who === 'design' ? `Shared “${made.name}” with everyone who can read this design, under ${kindLabelOf(viewKind)}.` : `Shared “${made.name}” with everyone in the organisation, under ${kindLabelOf(viewKind)}.`);
       });
       return;
     }
     const id = `m${Date.now().toString(36)}`;
-    const next = addMine(mine, kind, name, q, sorts, id);
+    const next = addMine(mine, viewKind, name, line, viewSorts, id);
     setMine(next);
     saveMine(next);
     const made = next.find((v) => v.id === id) ?? next.find((v) => v.name === clean);
-    go({ view: made?.id ?? id });
-    setNotice(`Saved “${clean}” under ${kindLabelOf(kind)}.`);
+    land({ kind: viewKind, q: line, sorts: viewSorts, view: made?.id ?? id });
+    setNotice(`Saved “${clean}” under ${kindLabelOf(viewKind)}.`);
   };
   const onUpdateView = () => {
     if (!currentView) return;
@@ -1214,6 +1229,31 @@ export function InventoryPlace(props: InventoryPlaceProps) {
               ) : null}
               <div className="inv-pageframe__body">{kind === 'addresses' ? <AddressNote row={openRow} onOpenDevice={() => switchKind('devices')} /> : (ipamPage ?? page)}</div>
             </div>
+          ) : fullFilter != null && doc ? (
+            <div className="inventory-place__main inv-full">
+              <FullFilter
+                initial={fullFilter}
+                graph={relateGraph()}
+                idx={placeIdx}
+                schema={kindSchemas.devices!}
+                allowed={new Set((scoped.devices ?? []).map((r) => r.key))}
+                canShareDesign={canDraw && !!session.designId}
+                onClose={(line) => {
+                  setFullFilter(null);
+                  if (kind === 'devices') go({ q: line });
+                  else push({ kind: 'devices', q: line, sorts: [], view: '', open: '', tab: '' });
+                }}
+                onOpen={(key) => {
+                  setFullFilter(null);
+                  push({ kind: 'devices', q: '', sorts: [], view: '', open: key, tab: '' });
+                }}
+                onShowOnCanvas={(lit) => onShowFilter?.(lit)}
+                onSave={(name, toDesign, line) => {
+                  setFullFilter(null);
+                  saveView(name, toDesign ? 'design' : 'mine', 'devices', line, [], (patch) => push({ ...patch, open: '', tab: '' }));
+                }}
+              />
+            </div>
           ) : (
             <div className="inv-list">
               {refusal}
@@ -1258,7 +1298,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                 notice={notice}
                 progress={bulkProgress}
                 undo={bulkUndo && bulkUndo.notice === notice && bulkStillUndoable(doc, bulkUndo.id) ? { run: runBulkUndo } : null}
-                filter={{ shown: filterShown || q !== '', onToggle: () => setFilterShown(!filterShown) }}
+                filter={{ shown: filterShown || q !== '', onToggle: () => setFilterShown(!filterShown), onFullScreen: RELATED_KINDS.has(kind) ? () => setFullFilter(kind === 'devices' ? q : relationOnly(q)) : undefined }}
                 onPrintLabels={
                   isLabelListKind(kind) && session.designId
                     ? () =>
@@ -1488,4 +1528,10 @@ function roleWord(role: string): string {
   const words = role.replace(/_/g, ' ');
   const plural = /(s|sh|ch|x)$/.test(words) ? `${words}es` : `${words}s`;
   return plural.charAt(0).toUpperCase() + plural.slice(1);
+}
+
+/** A line from another list carried into the full filter: its relations and grouping, without that list's own terms. */
+function relationOnly(q: string): string {
+  const f = readFilter(q);
+  return writeFilter({ ...f, steps: f.steps.filter((s) => s.type === 'relation') });
 }

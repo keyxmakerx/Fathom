@@ -10271,6 +10271,133 @@ async fn a_shared_view_with_a_bad_line_or_kind_is_refused_and_nothing_is_stored(
     assert!(list_of(&body).is_empty());
 }
 
+#[tokio::test]
+async fn a_view_shared_with_a_design_reaches_its_readers_only_and_is_bound_to_it() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (other_scope, other_design) = a_scope_and_design(&pool, &estate).await;
+    let drawer =
+        a_member_with_scope(&pool, &ring, &estate, "drawer", scope, Capability::Draw).await;
+    let reader =
+        a_member_with_scope(&pool, &ring, &estate, "reader", scope, Capability::Read).await;
+    let elsewhere = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "elsewhere",
+        other_scope,
+        Capability::Draw,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let org_list = format!("/organisations/{}/shared-views", estate.organisation);
+    let here = format!(
+        "/organisations/{}/designs/{design}/shared-views",
+        estate.organisation
+    );
+    let there = format!(
+        "/organisations/{}/designs/{other_design}/shared-views",
+        estate.organisation
+    );
+
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &here,
+        &shared_view_body("Switches on cam path", "path-to:10.0.20.15 role:switch"),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let made = parsed(&body);
+    let id = text_of(&made, "id");
+    assert_eq!(text_of(&made, "design"), design.to_string());
+
+    // A reader of the design sees it; the organisation's list and the other design's do not.
+    let (status, body) = call(addr, &reader, "GET", &here, b"").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let all = list_of(&body);
+    assert_eq!(all.len(), 1);
+    assert_eq!(text_of(&all[0], "q"), "path-to:10.0.20.15 role:switch");
+    assert!(!flag_of(&all[0], "mayChange"));
+    let (_, body) = call(addr, &estate.steward, "GET", &org_list, b"").await;
+    assert!(list_of(&body).is_empty());
+    let (_, body) = call(addr, &estate.steward, "GET", &there, b"").await;
+    assert!(list_of(&body).is_empty());
+
+    // A reader cannot share with the design; a drawer elsewhere can neither share nor read, and is
+    // refused as for a design that does not exist.
+    let (status, _) = call(addr, &reader, "POST", &here, &shared_view_body("V", "")).await;
+    assert_eq!(status, "403");
+    let (status, _) = call(addr, &elsewhere, "POST", &here, &shared_view_body("V", "")).await;
+    assert_eq!(status, "403");
+    let fake = format!(
+        "/organisations/{}/designs/{}/shared-views",
+        estate.organisation,
+        a_design_id_nothing_was_ever_created_under()
+    );
+    let real_refused = call(addr, &elsewhere, "GET", &here, b"").await;
+    let fake_refused = call(addr, &elsewhere, "GET", &fake, b"").await;
+    assert_eq!(real_refused.0, "403");
+    assert_eq!(real_refused, fake_refused);
+    let (status, _) = call(addr, &elsewhere, "DELETE", &format!("{org_list}/{id}"), b"").await;
+    assert_eq!(status, "403");
+
+    // The row is bound to its design: moved to the organisation's list or to another design, it
+    // does not open.
+    let client = support::superuser_client_on_test_database().await;
+    for moved in [None, Some(other_design.to_string())] {
+        client
+            .execute(
+                "UPDATE shared_views SET design_id = $2 WHERE id = $1",
+                &[&id, &moved],
+            )
+            .await
+            .unwrap();
+        let path = if moved.is_some() { &there } else { &org_list };
+        let (status, _) = call(addr, &estate.steward, "GET", path, b"").await;
+        assert_ne!(status, "200", "a moved view opened under {moved:?}");
+    }
+    client
+        .execute(
+            "UPDATE shared_views SET design_id = $2 WHERE id = $1",
+            &[&id, &design.to_string()],
+        )
+        .await
+        .unwrap();
+    drop(client);
+
+    // Its maker renames it and it stays with the design; a Steward removes it.
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{org_list}/{id}/rename"),
+        &canon(vec![("name", jstr("Cam path switches"))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let renamed = parsed(&body);
+    assert_eq!(text_of(&renamed, "design"), design.to_string());
+    let newer = text_of(&renamed, "id");
+    let (_, body) = call(addr, &reader, "GET", &here, b"").await;
+    assert_eq!(text_of(&list_of(&body)[0], "name"), "Cam path switches");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "DELETE",
+        &format!("{org_list}/{newer}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "204");
+    let (_, body) = call(addr, &reader, "GET", &here, b"").await;
+    assert!(list_of(&body).is_empty());
+}
+
 fn cable_view_body(hidden: &[&str]) -> Vec<u8> {
     let view = fathom_canon::Json::parse_canonical(
         format!(

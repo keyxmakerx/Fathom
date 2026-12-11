@@ -19,7 +19,7 @@ use crate::crypto;
 use crate::designs::DesignError;
 use crate::grants::{self, Authority, AuthorityError};
 use crate::keys;
-use crate::repo::ScopeId;
+use crate::repo::{DesignId, ScopeId};
 
 const AAD_FIELD_DEF: &[u8] = b"fathom/field-definition/v1";
 
@@ -268,11 +268,13 @@ pub async fn list(
 /// templates, shared views)? Its maker while they still hold `draw`, or a Steward. `maker` is
 /// the row's `created_by`, `None` when no such row: refused the same way as someone else's
 /// row, so a non-Steward cannot tell which ids are real. `Ok(true)` when it may and the row
-/// exists, `Ok(false)` when a Steward asked about a row that does not exist.
+/// exists, `Ok(false)` when a Steward asked about a row that does not exist. `on_design`: the
+/// row is shared with one design (d48), so its maker needs `draw` on that design, not anywhere.
 pub(crate) async fn may_change_shared(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     maker: Option<&str>,
+    on_design: Option<DesignId>,
 ) -> Result<bool, DesignError> {
     let steward = grants::is_steward(tx, auth)
         .await
@@ -282,7 +284,12 @@ pub(crate) async fn may_change_shared(
         return Err(DesignError::Authority(AuthorityError::NotAuthorised));
     }
     if !steward {
-        require_draw(tx, auth).await?;
+        match on_design {
+            Some(design) => {
+                crate::corrections::authorise(tx, auth, design, Capability::Draw).await?
+            }
+            None => require_draw(tx, auth).await?,
+        }
     }
     Ok(maker.is_some())
 }

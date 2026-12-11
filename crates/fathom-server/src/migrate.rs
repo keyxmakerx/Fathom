@@ -519,6 +519,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0105_shared_views.sql",
         sql: include_str!("../migrations/0105_shared_views.sql"),
     },
+    // A view shared with one design (d48): an index for its list. 0200 to 0209 are this build's.
+    Migration {
+        version: 200,
+        name: "0200_design_shared_views.sql",
+        sql: include_str!("../migrations/0200_design_shared_views.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

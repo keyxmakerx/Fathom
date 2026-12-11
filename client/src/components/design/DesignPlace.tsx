@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
+import type { FilterLit } from '../inventory/FilterOnCanvas';
 import type { DesignCapability } from '../../api/designs';
 import { addNote, notesOf as notesOfDoc, removeNote, type NoteHow } from '../../document/notes';
 import { fieldForOwner, fieldsOf as fieldsOfDoc, setFieldValue, type FieldType } from '../../document/fields';
@@ -173,6 +174,8 @@ export function DesignPlace(props: DesignPlaceProps) {
   // Selecting a thing from outside the drawing (stepping through what changed) without opening it.
   const [selectRequest, setSelectRequest] = useState<{ selection: Selection } | null>(null);
   const [issueRequest, setIssueRequest] = useState<{ id: string } | null>(null);
+  // A relational filter Inventory sent to the canvas (d48); kept until its chip's ✕ clears it.
+  const [filterLit, setFilterLit] = useState<FilterLit | null>(null);
   // Firmware asks that the canvas must carry out (it holds the plans): a fresh object per ask.
   const [upgradeRequest, setUpgradeRequest] = useState<{ template: UpgradeTemplate } | null>(null);
   const [planRequest, setPlanRequest] = useState<{ id: string } | null>(null);
@@ -1251,6 +1254,8 @@ export function DesignPlace(props: DesignPlaceProps) {
         onOpenAiIdeas={phone ? undefined : () => setAiIdeasOpen(true)}
         selectRequest={selectRequest}
         initialIssue={issueRequest}
+        filterLit={filterLit}
+        onClearFilterLit={() => setFilterLit(null)}
         initialUpgrade={upgradeRequest}
         initialPlan={planRequest}
         initialIdeaPlan={ideaPlanRequest}
@@ -1283,6 +1288,10 @@ export function DesignPlace(props: DesignPlaceProps) {
         session={session}
         onShowOnRack={showOnRack}
         onShowIssue={showIssue}
+        onShowFilter={(lit: FilterLit) => {
+          setFilterLit(lit);
+          onPlaceChange('racks');
+        }}
         onSelectedChange={setSelectedId}
         onPrintableChange={setInventoryPrintable}
         notesActions={notesActions}
