@@ -553,6 +553,16 @@ describe('paddingClearOf (a fit keeps clear of the tool row, the zoom buttons an
     expect(framed(rack, padding!)).toEqual(framed(rack, FIT_PADDING));
   });
 
+  it('keeps an empty design’s stand-in rack above its note, which reaches higher than the zoom buttons (#364)', () => {
+    // The 42U stand-in rack, and "An empty design" taking the pane's lower 150 px.
+    const rack = { width: 300, height: 42 * U_PX + RACK_HEADER_PX };
+    const NOTE = 150;
+    const padding = paddingClearOf({ top: TOOLS, bottom: NOTE, corner: null }, rack, PANE, MAX);
+    expect(padding?.bottom).toBe(`${NOTE + GAP}px`);
+    expect(framed(rack, padding!).bottom).toBeLessThan(PANE.height - NOTE - GAP + 1);
+    expect(framed(rack, FIT_PADDING).bottom).toBeGreaterThan(PANE.height - NOTE);
+  });
+
   it('leaves the plain fit alone where nothing is in the way, or where there is no room to clear it', () => {
     expect(paddingClearOf({ top: 0, bottom: 0, corner: null }, HOME_LAB, PANE, MAX)).toBeNull();
     expect(paddingClearOf({ top: 20, bottom: 20, corner: null }, HOME_LAB, PANE, MAX)).toBeNull();
