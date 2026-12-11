@@ -84,7 +84,7 @@
   top: 100%;
   left: 0;
   margin-top: var(--s1);
-  min-width: 180px;
+  min-width: 240px;
   border: 1px solid var(--ink);
   background: var(--page);
 }
@@ -115,6 +115,26 @@
 .tag-chips__suggestion-count {
   color: var(--muted);
   font-size: var(--t-micro);
+}
+
+/* Sign-off d86: whose tags follow, the organisation's or this design's. Plain ink, no colour. */
+.tag-chips__group {
+  padding: 4px var(--s2) 2px;
+  color: var(--muted);
+  font-size: var(--t-micro);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.tag-chips__suggestion-meaning {
+  color: var(--muted);
+  font-size: var(--t-micro);
+  font-weight: 400;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tag-chips__refusal {

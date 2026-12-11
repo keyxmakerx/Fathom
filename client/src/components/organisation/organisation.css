@@ -806,3 +806,69 @@
     font-size: 0.875em;
   }
 }
+
+/* Steward › Tags (sign-off d86). Tags are plain ink everywhere (ADR-0059 decision 3). */
+.org-tags__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.org-tags__new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s2);
+}
+
+.org-tags__grow {
+  flex: 1 1 240px;
+}
+
+.org-tags__num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.org-tags__chip {
+  display: inline-block;
+  border: var(--rule-hair) solid var(--ink);
+  padding: 0 var(--s1);
+  font-size: var(--t-small);
+  line-height: 1.5;
+}
+
+.org-tags__meaning {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.org-tags__meaning:disabled {
+  cursor: default;
+}
+
+.org-tags__none,
+.org-tags__near,
+.org-tags__where {
+  color: var(--muted);
+}
+
+.org-tags__input {
+  width: 100%;
+}
+
+.org-tags__ask {
+  font-size: var(--t-small);
+  align-self: center;
+}
+
+.org-tags__loose-head {
+  margin-top: var(--s3);
+}

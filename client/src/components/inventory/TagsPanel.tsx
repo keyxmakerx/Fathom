@@ -2,12 +2,15 @@
 // it, and the two design-wide tag actions ADR-0059 decision 8 names, rename and remove. Removing asks
 // once, saying how many things lose the tag, and is one undoable change (`removeTag`). Tags nothing
 // carries are listed last, marked "Not used", because this is the one place they can still be seen
-// and deleted (`listTags`' own doc). Read sees the list; Draw renames and deletes.
+// and deleted (`listTags`' own doc). Read sees the list; Draw renames and deletes. A tag on the
+// organisation's list (sign-off d86) is marked so, and renamed only in Steward › Tags, where the
+// rename reaches every design.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { Document } from '../../document/model';
-import { TagRefusalError, listTags, removeTag, renameTag, type TagSummary } from '../../document/tags';
+import { organisationTags } from '../../api/orgTags';
+import { TagRefusalError, listTags, removeTag, renameTag, tagKey, type TagSummary } from '../../document/tags';
 import { getSession } from '../../state/sessionState';
 import './tagsPanel.css';
 
@@ -31,9 +34,22 @@ export interface TagsPanelProps {
   doc: Document | null;
   canDraw: boolean;
   applyDocChange: (next: Document) => void;
+  /** Marks the tags on this organisation's list (sign-off d86). */
+  organisationId?: string;
 }
 
-export function TagsPanel({ doc, canDraw, applyDocChange }: TagsPanelProps) {
+export function TagsPanel({ doc, canDraw, applyDocChange, organisationId }: TagsPanelProps) {
+  const [listed, setListed] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (organisationId === undefined) return undefined;
+    let live = true;
+    void organisationTags(organisationId).then((list) => {
+      if (live) setListed(new Set(list.map((t) => tagKey(t.name))));
+    });
+    return () => {
+      live = false;
+    };
+  }, [organisationId]);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; draft: string } | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -81,6 +97,7 @@ export function TagsPanel({ doc, canDraw, applyDocChange }: TagsPanelProps) {
         <p className="tags-panel__lede">
           Every tag in this design. Add a tag from any device, port, cable, rack or network.
           {canDraw ? ' Deleting a tag takes it off everything that carries it; Undo puts it back.' : ''}
+          {listed.size > 0 ? ' A tag marked the organisation’s is renamed by a Steward, in every design at once.' : ''}
         </p>
       </div>
       {refusal ? (
@@ -124,7 +141,10 @@ export function TagsPanel({ doc, canDraw, applyDocChange }: TagsPanelProps) {
                       onBlur={commitRename}
                     />
                   ) : (
-                    <span className="tags-panel__chip">{t.name}</span>
+                    <>
+                      <span className="tags-panel__chip">{t.name}</span>
+                      {listed.has(tagKey(t.name)) ? <span className="tags-panel__org">The organisation’s</span> : null}
+                    </>
                   )}
                 </td>
                 <td className="tags-panel__num">
@@ -155,9 +175,11 @@ export function TagsPanel({ doc, canDraw, applyDocChange }: TagsPanelProps) {
                       </span>
                     ) : (
                       <>
-                        <button type="button" className="btn-quiet btn-small" onClick={() => setRenaming({ id: t.id, draft: t.name })} aria-label={`Rename tag ${t.name}`}>
-                          Rename
-                        </button>
+                        {listed.has(tagKey(t.name)) ? null : (
+                          <button type="button" className="btn-quiet btn-small" onClick={() => setRenaming({ id: t.id, draft: t.name })} aria-label={`Rename tag ${t.name}`}>
+                            Rename
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn-danger btn-small"

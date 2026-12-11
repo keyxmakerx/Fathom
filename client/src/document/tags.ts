@@ -391,6 +391,35 @@ export interface TagSummary {
   id: string;
   name: string;
   count: number;
+  /** Set when the organisation's list holds this tag (sign-off d86), with its meaning. */
+  organisation?: { meaning: string | null };
+}
+
+/** The server's key for a tag (`fathom_workspace::tags::tag_key`): inner whitespace collapsed,
+ * upper- then lower-cased. An organisation tag is the same tag as every design tag with this key;
+ * `foldTagName` folds further, so it decides only what one design treats as one tag. */
+export function tagKey(name: string): string {
+  return name.trim().split(/\s+/).join(' ').toUpperCase().toLowerCase();
+}
+
+/** One tag on the organisation's list, as Add tag offers it. */
+export interface OrganisationTagOffer {
+  name: string;
+  meaning: string | null;
+}
+
+/** Add tag's suggestions (sign-off d86): the organisation's tags first, each with its meaning and
+ * as this design spells it when it holds it, then this design's own, each list by name. */
+export function withOrganisationTags(own: readonly TagSummary[], organisation: readonly OrganisationTagOffer[]): TagSummary[] {
+  const listed = new Map(organisation.map((t) => [tagKey(t.name), t]));
+  const held = new Map(own.map((t) => [tagKey(t.name), t]));
+  const first: TagSummary[] = [...listed].map(([key, t]) => {
+    const here = held.get(key);
+    return here ? { ...here, organisation: { meaning: t.meaning } } : { id: '', name: t.name, count: 0, organisation: { meaning: t.meaning } };
+  });
+  const rest = own.filter((t) => !listed.has(tagKey(t.name)));
+  const byName = (a: TagSummary, b: TagSummary) => a.name.localeCompare(b.name);
+  return [...first.sort(byName), ...rest];
 }
 
 /** Every live tag in the design, its own name and how many DISTINCT objects

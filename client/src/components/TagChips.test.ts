@@ -54,3 +54,16 @@ describe('matchSuggestions', () => {
     expect(showNewRow).toBe(false);
   });
 });
+
+describe('the organisation’s tags in Add tag (sign-off d86)', () => {
+  it('keeps the organisation’s tags first, as offered, then this design’s own', () => {
+    const offered = [
+      { name: 'pci', count: 0, organisation: { meaning: 'In scope for card payments' } },
+      { name: 'printers', count: 4 },
+    ];
+    const { filtered, showNewRow } = matchSuggestions('p', offered, new Set());
+    expect(filtered.map((s) => s.name)).toEqual(['pci', 'printers']);
+    expect(filtered[0]?.organisation?.meaning).toBe('In scope for card payments');
+    expect(showNewRow).toBe(true);
+  });
+});
