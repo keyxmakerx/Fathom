@@ -58,30 +58,30 @@ function rig(opts: { apply?: { refused: string }; sort?: Refused; photo?: Refuse
   return { deps, calls, doc: () => live };
 }
 
-const spare = { kind: 'spare' as const, model: 'EX2300', storeId: null, bin: '' };
+const targets = { device: { name: 'edge' }, spare: { model: 'EX2300' }, part: { part: 'optic' as const, model: '' }, storeId: null, bin: '' };
 
 describe('sortInto', () => {
   it('copies the photos into the design, saves one edit, then marks the entries sorted', async () => {
     const r = rig();
-    const out = await sortInto(r.deps, spare, [
-      { entry: entry('e1', 'SN-1', 2), serial: 'SN-1' },
-      { entry: entry('e2', 'SN-2', 0), serial: 'SN-2b' },
+    const out = await sortInto(r.deps, targets, [
+      { entry: entry('e1', 'SN-1', 2), kind: 'device', serial: 'SN-1' },
+      { entry: entry('e2', 'SN-2', 0), kind: 'spare', serial: 'SN-2b' },
     ]);
     expect(out.ok).toBe(true);
-    expect(r.calls).toEqual(['photo:e1:1', 'store:11', 'photo:e1:2', 'store:11', 'apply', 'sort:e1@2>stock-item,e2@2>stock-item']);
+    expect(r.calls).toEqual(['photo:e1:1', 'store:11', 'photo:e1:2', 'store:11', 'apply', 'sort:e1@2>device,e2@2>stock-item']);
     expect(listStock(r.doc()).map((i) => i.serial)).toContain('SN-2b');
   });
 
   it('marks nothing when the save fails, and says so', async () => {
     const r = rig({ apply: { refused: 'Offline.' } });
-    const out = await sortInto(r.deps, spare, [{ entry: entry('e1', 'SN-1', 0), serial: 'SN-1' }]);
+    const out = await sortInto(r.deps, targets, [{ entry: entry('e1', 'SN-1', 0), kind: 'spare' as const, serial: 'SN-1' }]);
     expect(out).toEqual({ ok: false, message: 'The edit could not be saved, so nothing was sorted. Offline.' });
     expect(r.calls).toEqual(['apply']);
   });
 
   it('changes nothing when a photo cannot be read', async () => {
     const r = rig({ photo: { refused: 'Gone.' } });
-    const out = await sortInto(r.deps, spare, [{ entry: entry('e1', 'SN-1', 1), serial: 'SN-1' }]);
+    const out = await sortInto(r.deps, targets, [{ entry: entry('e1', 'SN-1', 1), kind: 'spare' as const, serial: 'SN-1' }]);
     expect(out.ok).toBe(false);
     expect(r.calls).toEqual(['photo:e1:1']);
     expect(r.doc()).toBe(c.doc);
@@ -89,7 +89,7 @@ describe('sortInto', () => {
 
   it('a refused marking leaves the edit and says to undo it or sort again', async () => {
     const r = rig({ sort: { refused: 'Someone else sorted or discarded one of these first.', conflict: true } });
-    const out = await sortInto(r.deps, spare, [{ entry: entry('e1', 'SN-1', 0), serial: 'SN-1' }]);
+    const out = await sortInto(r.deps, targets, [{ entry: entry('e1', 'SN-1', 0), kind: 'spare' as const, serial: 'SN-1' }]);
     expect(out.ok).toBe(false);
     expect(!out.ok && out.message).toMatch(/Undo the edit, or sort them again/);
     expect(r.doc()).not.toBe(c.doc);

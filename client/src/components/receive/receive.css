@@ -210,6 +210,14 @@
   align-items: center;
   padding: var(--s1) 0;
 }
+.unsorted-sort__row {
+  display: flex;
+  gap: var(--s2);
+  min-width: 0;
+}
+.unsorted-sort__row select {
+  flex: 0 1 11rem;
+}
 .unsorted-sort__actions {
   display: flex;
   flex-wrap: wrap;

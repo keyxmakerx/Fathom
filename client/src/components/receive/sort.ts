@@ -9,7 +9,7 @@ import type { EntryView } from '../../api/unsorted';
 import type { Document } from '../../document/model';
 import { imageMime } from '../docs/sniff';
 import { isRefused } from '../verify/useCounts';
-import { planSort, type SortRow, type SortTarget, type StoredPhoto } from './sortPlan';
+import { planSort, type SortKind, type SortRow, type SortTargets, type StoredPhoto } from './sortPlan';
 import type { UnsortedStore } from './useUnsorted';
 
 export interface SortDeps {
@@ -28,14 +28,14 @@ export type SortResult = { ok: true; sorted: EntryView[] } | { ok: false; messag
 
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 
-/** `entries` with the serial each is to carry (what was read, unless the person changed it). */
+/** `entries` with what each becomes and the serial it is to carry (what was read, unless changed). */
 export async function sortInto(
   deps: SortDeps,
-  target: SortTarget,
-  entries: ReadonlyArray<{ entry: EntryView; serial: string }>,
+  targets: SortTargets,
+  entries: ReadonlyArray<{ entry: EntryView; kind: SortKind; serial: string }>,
 ): Promise<SortResult> {
   const rows: SortRow[] = [];
-  for (const { entry, serial } of entries) {
+  for (const { entry, kind, serial } of entries) {
     const photos: StoredPhoto[] = [];
     for (let slot = 1; slot <= entry.photos; slot++) {
       const bytes = await deps.store.photo(entry, slot as 1 | 2);
@@ -50,14 +50,14 @@ export async function sortInto(
       const ext = EXT[imageMime(bytes) ?? ''] ?? 'jpg';
       photos.push({ name: `received-${slot}.${ext}`, size: bytes.length, fileId: stored.fileId, sha256: stored.sha256 });
     }
-    rows.push({ entryId: entry.id, serial, note: entry.note, photos });
+    rows.push({ entryId: entry.id, kind, serial, note: entry.note, photos });
   }
 
   const doc = deps.getDoc();
   if (doc === null) return { ok: false, message: 'No design is open.' };
   let planned: ReturnType<typeof planSort>;
   try {
-    planned = planSort(doc, target, rows, deps.premisesId, deps.actor ? { actor: deps.actor } : undefined);
+    planned = planSort(doc, targets, rows, deps.premisesId, deps.actor ? { actor: deps.actor } : undefined);
   } catch (e) {
     return { ok: false, message: `${e instanceof Error && e.message ? e.message : 'That could not be made'} Nothing was sorted.` };
   }

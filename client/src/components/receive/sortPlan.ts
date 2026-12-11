@@ -26,10 +26,15 @@ import { pinOnCanvas } from '../racks/canvasSpots';
 
 export type SortKind = 'device' | 'spare' | 'part';
 
-export type SortTarget =
-  | { kind: 'device'; name: string }
-  | { kind: 'spare'; model: string; storeId: string | null; bin: string }
-  | { kind: 'part'; part: Exclude<StockPart, 'device'>; model: string; storeId: string | null; bin: string };
+/** What each kind is made with. A sort may mix kinds: three boxes can become one device and two spares
+ * in one step. Store and bin are shared by the spares and parts. */
+export interface SortTargets {
+  device: { name: string };
+  spare: { model: string };
+  part: { part: Exclude<StockPart, 'device'>; model: string };
+  storeId: string | null;
+  bin: string;
+}
 
 /** A photo already stored in the design's sealed files. */
 export interface StoredPhoto {
@@ -41,6 +46,7 @@ export interface StoredPhoto {
 
 export interface SortRow {
   entryId: string;
+  kind: SortKind;
   serial: string;
   note: string;
   photos: readonly StoredPhoto[];
@@ -70,12 +76,13 @@ function addPhotos(doc: Document, ownerId: string, photos: readonly StoredPhoto[
 }
 
 /**
- * Makes one thing per row, as one undo step. Returns the design and, for each entry, the node it became
- * (a `device:` for a device to place, a `stock-item:` for a spare or part). Throws a refusal in words.
+ * Makes one thing per row, each of its row's kind, as one undo step. Returns the design and, for each
+ * entry, the node it became (a `device:` for a device to place, a `stock-item:` for a spare or part).
+ * Throws a refusal in words.
  */
 export function planSort(
   doc: Document,
-  target: SortTarget,
+  targets: SortTargets,
   rows: readonly SortRow[],
   premisesId: string | null,
   opts?: { actor?: string },
@@ -86,11 +93,12 @@ export function planSort(
   const became = new Map<string, string>();
   let next = doc;
 
-  if (target.kind === 'device') {
-    if (target.name.trim() === '') throw new SortRefusal('Give the device a name.');
+  const devices = rows.filter((r) => r.kind === 'device');
+  if (devices.length > 0) {
+    if (targets.device.name.trim() === '') throw new SortRefusal('Give the device a name.');
     const chassis: string[] = [];
-    rows.forEach((row, i) => {
-      const made = addThing(next, 'devices', nthName(target.name, i, rows.length), premisesId, { catalogue: [], defs: [], ...actor });
+    devices.forEach((row, i) => {
+      const made = addThing(next, 'devices', nthName(targets.device.name, i, devices.length), premisesId, { catalogue: [], defs: [], ...actor });
       next = made.doc;
       const { deviceId, chassisId } = made.row.ids;
       if (!deviceId || !chassisId) throw new SortRefusal('The device could not be made.');
@@ -102,23 +110,28 @@ export function planSort(
     });
     // addThing already stood each on the canvas; this is a no-op for those, kept for any it could not.
     next = pinOnCanvas(next, chassis, actor);
-  } else {
-    const part: StockPart = target.kind === 'spare' ? 'device' : target.part;
+  }
+
+  const stock = rows.filter((r) => r.kind !== 'device');
+  if (stock.length > 0) {
     const made = addStock(
       next,
-      rows.map((row) => ({
-        part,
-        state: 'spare' as const,
-        ...(target.model.trim() ? { model: target.model.trim() } : {}),
-        ...(row.serial.trim() ? { serial: row.serial.trim() } : {}),
-        ...(row.note.trim() ? { note: row.note.trim() } : {}),
-        storeId: target.storeId,
-        ...(target.bin.trim() ? { bin: target.bin.trim() } : {}),
-      })),
+      stock.map((row) => {
+        const model = (row.kind === 'spare' ? targets.spare.model : targets.part.model).trim();
+        return {
+          part: row.kind === 'spare' ? ('device' as const) : targets.part.part,
+          state: 'spare' as const,
+          ...(model ? { model } : {}),
+          ...(row.serial.trim() ? { serial: row.serial.trim() } : {}),
+          ...(row.note.trim() ? { note: row.note.trim() } : {}),
+          storeId: targets.storeId,
+          ...(targets.bin.trim() ? { bin: targets.bin.trim() } : {}),
+        };
+      }),
       actor,
     );
     next = made.doc;
-    rows.forEach((row, i) => {
+    stock.forEach((row, i) => {
       const id = made.ids[i]!;
       next = addPhotos(next, id, row.photos, actor);
       became.set(row.entryId, id);

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { EntryView } from '../../api/unsorted';
 import { KIND_GROUPS } from '../inventory/kinds';
 import { closet } from '../verify/fixture';
-import { SortPanel } from './SortPanel';
+import { SortPanel, sortWords } from './SortPanel';
 import { becameLabel, placeLabel, UnsortedPage } from './UnsortedPage';
 import type { UnsortedStore } from './useUnsorted';
 
@@ -92,13 +92,16 @@ describe('Unsorted in Inventory', () => {
 
   it('the Sort panel offers the three kinds, a spare first, and fills serials from what was read', () => {
     const html = renderToStaticMarkup(createElement(SortPanel, { doc: c.doc, entries: [entry(), entry({ id: 'e2', read: 'FOC2145X0AC' })], busy: false, onSort: () => {}, onCancel: () => {} }));
-    expect(html).toContain('These 2 become');
+    expect(html).toContain('All 2 become');
     for (const w of ['Device to place', 'Spare', 'Part']) expect(html).toContain(w);
     expect(html).toMatch(/<input[^>]*(checked[^>]*value="spare"|value="spare"[^>]*checked)/);
     expect(html).toContain('value="FOC2145X0AB"');
     expect(html).toContain('value="FOC2145X0AC"');
     expect(html).toContain('Add 2 spares');
     expect(html).toContain('Spares');
+    expect(html).toContain('What FOC2145X0AB becomes');
+    expect(sortWords(['device', 'spare', 'spare'])).toBe('Make 1 device and add 2 spares');
+    expect(sortWords(['part'])).toBe('Add 1 part');
   });
 
   it('names places and what an entry became', () => {

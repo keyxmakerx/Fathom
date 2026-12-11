@@ -13,9 +13,8 @@ import { listStock } from '../../document/stock';
 import { imageDataUrl } from '../docs/sniff';
 import { scopeLabel, type CountScope } from '../verify/classify';
 import { isRefused } from '../verify/useCounts';
-import { SortPanel } from './SortPanel';
+import { SortPanel, sortWords, type SortChoice } from './SortPanel';
 import { sortInto } from './sort';
-import type { SortTarget } from './sortPlan';
 import type { UnsortedStore } from './useUnsorted';
 import './receive.css';
 
@@ -113,9 +112,10 @@ export function UnsortedPage(props: UnsortedPageProps) {
     setSaid({ text: `${plural(done.length, 'entry', 'entries')} discarded. What was read and the photos were removed.`, bad: false });
   };
 
-  const sort = async (target: SortTarget, serials: ReadonlyMap<string, string>) => {
+  const sort = async (choice: SortChoice) => {
     setBusy(true);
     setSaid(null);
+    const rows = chosen.map((entry) => ({ entry, kind: choice.kinds.get(entry.id) ?? ('spare' as const), serial: choice.serials.get(entry.id) ?? entry.read }));
     const out = await sortInto(
       {
         store,
@@ -125,8 +125,8 @@ export function UnsortedPage(props: UnsortedPageProps) {
         storeFile: (bytes) => storeFile(props.organisationId, props.designId, bytes),
         apply: props.apply,
       },
-      target,
-      chosen.map((entry) => ({ entry, serial: serials.get(entry.id) ?? entry.read })),
+      choice.targets,
+      rows,
     );
     setBusy(false);
     if (!out.ok) {
@@ -135,8 +135,8 @@ export function UnsortedPage(props: UnsortedPageProps) {
     }
     setSorting(false);
     setTicked(new Set());
-    const what = target.kind === 'device' ? plural(out.sorted.length, 'device') + ' to place' : plural(out.sorted.length, target.kind === 'spare' ? 'spare' : 'part');
-    setSaid({ text: `Added ${what}, with serials and photos. One Undo takes them all back.`, bad: false });
+    const did = sortWords(rows.map((r) => r.kind)).replace(/^Make/, 'Made').replace(/^Add/, 'Added').replace(/ and add /, ' and added ');
+    setSaid({ text: `${did}, with serials and photos. One Undo takes them all back.`, bad: false });
   };
 
   const meta = (e: EntryView): string => {
@@ -201,7 +201,7 @@ export function UnsortedPage(props: UnsortedPageProps) {
         </p>
       ) : null}
       {sorting && chosen.length > 0 ? (
-        <SortPanel doc={doc} entries={chosen} busy={busy} onSort={(t, s) => void sort(t, s)} onCancel={() => setSorting(false)} />
+        <SortPanel doc={doc} entries={chosen} busy={busy} onSort={(c) => void sort(c)} onCancel={() => setSorting(false)} />
       ) : null}
       {waiting.length === 0 ? <p className="inv-page__muted">Nothing is waiting.{onReceive ? ' Receive boxes on a phone, and sort them here later.' : ''}</p> : null}
       <ul className="unsorted-list" data-testid="unsorted-list">
