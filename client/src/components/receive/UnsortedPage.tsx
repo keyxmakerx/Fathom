@@ -13,6 +13,7 @@ import { listStock } from '../../document/stock';
 import { imageDataUrl } from '../docs/sniff';
 import { scopeLabel, type CountScope } from '../verify/classify';
 import { isRefused } from '../verify/useCounts';
+import { orderLabel } from './receiveOrder';
 import { SortPanel, sortWords, type SortChoice } from './SortPanel';
 import { sortInto } from './sort';
 import type { UnsortedStore } from './useUnsorted';
@@ -143,8 +144,10 @@ export function UnsortedPage(props: UnsortedPageProps) {
     const where = placeLabel(doc, e.place);
     const who = e.addedBy === accountId ? 'you' : e.addedByName;
     const from = e.countId !== null ? `Not in Fathom in a count, read by ${e.scannedByName ?? 'someone'}` : `Received by ${who}`;
+    const order = orderLabel(doc, e.order);
     return [
       `${from} · ${when(e.createdAt)}`,
+      order ? `for the order of ${order}` : null,
       where ? `in ${where}` : null,
       e.photos > 0 ? plural(e.photos, 'photo') : null,
       e.note ? `“${e.note}”` : null,

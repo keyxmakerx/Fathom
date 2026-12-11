@@ -10875,6 +10875,59 @@ async fn unsorted_a_photo_is_refused_once_decided_under_another_design_and_over_
 }
 
 #[tokio::test]
+async fn unsorted_an_entry_keeps_the_order_it_came_in_against_sealed() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let order = format!("stock-item:{}", fathom_server::ids::new_ulid());
+
+    let with = |o: &str| canon(vec![("read", jstr("ORD-BOX-0001")), ("order", jstr(o))]);
+    let e = expect_ok(call(addr, &ann, "POST", &path, &with(&order)).await).await;
+    assert_eq!(text_of(&e, "order"), order);
+    for bad in [
+        "chassis:01JABCDEFGHJKMNPQRSTVWXYZ9",
+        "stock-item:nope",
+        "EX2300 x3",
+    ] {
+        let (status, _) = call(addr, &ann, "POST", &path, &with(bad)).await;
+        assert_eq!(status, "400", "{bad} is not an order");
+    }
+    // Changing the note keeps the order; an entry with none says null.
+    let id = text_of(&e, "id");
+    let noted = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{id}/note"),
+            &canon(vec![("note", jstr("two boxes taped"))]),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(text_of(&noted, "order"), order);
+    let plain = receive(addr, &ann, &path, "NO-ORDER-0002").await;
+    assert!(matches!(plain.get("order"), Some(fathom_canon::Json::Null)));
+    // The order is inside the sealed body, not beside it.
+    let client = support::superuser_client_on_test_database().await;
+    let clear: i64 = client
+        .query_one(
+            "SELECT count(*) FROM unsorted_entries \
+             WHERE position(convert_to($1, 'UTF8') in ciphertext) > 0",
+            &[&order],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(clear, 0);
+}
+
+#[tokio::test]
 async fn unsorted_an_entry_and_a_photo_are_sealed_at_rest_and_bound_to_their_rows() {
     let _site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;

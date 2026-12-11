@@ -11,6 +11,7 @@ import type { EntryView } from '../../api/unsorted';
 import { MAX_PHOTOS } from '../../api/unsorted';
 import { ScanSheet } from '../phone/ScanSheet';
 import { isRefused } from '../verify/useCounts';
+import type { ReceivingOrder } from './receiveOrder';
 import type { UnsortedStore } from './useUnsorted';
 import '../verify/verify.css';
 import './receive.css';
@@ -19,12 +20,14 @@ export interface ReceiveSheetProps {
   store: UnsortedStore;
   /** Where the things are, if the person started from a place: its node id and what it is called. */
   place: { id: string; label: string } | null;
+  /** VER-6: the order these boxes came in against, from Shipments' "Scan serials as they come off". */
+  order?: ReceivingOrder | null;
   onClose(): void;
 }
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
-export function ReceiveSheet({ store, place, onClose }: ReceiveSheetProps) {
+export function ReceiveSheet({ store, place, order = null, onClose }: ReceiveSheetProps) {
   const [rows, setRows] = useState<EntryView[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [photoOk, setPhotoOk] = useState(false);
@@ -41,7 +44,7 @@ export function ReceiveSheet({ store, place, onClose }: ReceiveSheetProps) {
 
   const take = async (read: string): Promise<EntryView | null> => {
     setMessage(null);
-    const made = await store.add({ read, ...(place ? { place: place.id } : {}) });
+    const made = await store.add({ read, ...(place ? { place: place.id } : {}), ...(order ? { order: order.id } : {}) });
     if (isRefused(made)) {
       setMessage(made.refused);
       return null;
@@ -102,11 +105,11 @@ export function ReceiveSheet({ store, place, onClose }: ReceiveSheetProps) {
   };
 
   return (
-    <ScanSheet title={place ? `Receiving into ${place.label}` : 'Receiving'} message={message} onResult={(t) => void onRead(t)} onClose={onClose}>
+    <ScanSheet title={order ? `Receiving ${order.label}` : place ? `Receiving into ${place.label}` : 'Receiving'} message={message} onResult={(t) => void onRead(t)} onClose={onClose}>
       <div className="verify-sheet receive-sheet">
         <p className="verify-sheet__tally" role="status" data-testid="receive-tally">
-          <b>{plural(rows.length, 'thing')} received</b>
-          {rows.length > 0 ? ' · each waits in Unsorted until someone sorts it' : ''}
+          <b>{order ? `${rows.length} of ${order.count} scanned` : `${plural(rows.length, 'thing')} received`}</b>
+          {rows.length > 0 ? (order ? ' · each waits in Unsorted, to sort into the order' : ' · each waits in Unsorted until someone sorts it') : ''}
         </p>
         <input
           ref={picker}
@@ -187,7 +190,7 @@ export function ReceiveSheet({ store, place, onClose }: ReceiveSheetProps) {
           </ul>
         ) : (
           <p className="verify-sheet__muted">
-            Scan the serial or label on each box{place ? ` going into ${place.label}` : ''}. Each one is kept as you scan it, to sort later at a desk.
+            {order ? `Scan the serial on each box of ${order.label} as it comes off. Each one is kept as you scan it, to sort into the order at a desk.` : `Scan the serial or label on each box${place ? ` going into ${place.label}` : ''}. Each one is kept as you scan it, to sort later at a desk.`}
           </p>
         )}
         <button type="button" className="receive-sheet__nolabel" onClick={() => void noLabel()}>

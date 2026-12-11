@@ -8,6 +8,7 @@ import { useId, useState } from 'react';
 import type { EntryView } from '../../api/unsorted';
 import type { Document } from '../../document/model';
 import { listStores, PART_LABEL } from '../../document/stock';
+import { orderLabel, orderStoreId } from './receiveOrder';
 import type { SortKind, SortTargets } from './sortPlan';
 
 const PARTS = ['card', 'optic', 'power_supply', 'cable', 'other'] as const;
@@ -57,12 +58,15 @@ export function SortPanel({ doc, entries, busy, onSort, onCancel }: SortPanelPro
   const [partModel, setPartModel] = useState('');
   const [part, setPart] = useState<PartKind>('optic');
   const stores = listStores(doc);
-  const [storeId, setStoreId] = useState<string>(stores[0]?.id ?? '');
+  // Boxes from an order start in the order's store.
+  const [storeId, setStoreId] = useState<string>(() => orderStoreId(doc, entries.map((e) => e.order)) ?? stores[0]?.id ?? '');
   const [bin, setBin] = useState('');
   const [serials, setSerials] = useState<ReadonlyMap<string, string>>(() => new Map(entries.map((e) => [e.id, e.read])));
   const n = entries.length;
   const used = new Set(entries.map((e) => kinds.get(e.id) ?? 'spare'));
   const devices = entries.filter((e) => kinds.get(e.id) === 'device').length;
+  // A box from an order takes the order's model and part, so those fields show only for boxes without one.
+  const typed = (k: SortKind) => entries.some((e) => (kinds.get(e.id) ?? 'spare') === k && orderLabel(doc, e.order) === null);
 
   const setEvery = (k: SortKind) => {
     setAll(k);
@@ -108,13 +112,13 @@ export function SortPanel({ doc, entries, busy, onSort, onCancel }: SortPanelPro
             <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={63} placeholder="edge-sw" />
           </label>
         ) : null}
-        {used.has('spare') ? (
+        {typed('spare') ? (
           <label className="unsorted-sort__field">
             Spare's model
             <input value={spareModel} onChange={(e) => setSpareModel(e.target.value)} maxLength={120} placeholder="EX2300-24P" />
           </label>
         ) : null}
-        {used.has('part') ? (
+        {typed('part') ? (
           <>
             <label className="unsorted-sort__field">
               What part
@@ -160,6 +164,7 @@ export function SortPanel({ doc, entries, busy, onSort, onCancel }: SortPanelPro
               <span className="inv-page__muted">
                 {e.read || 'No label'}
                 {e.photos > 0 ? ` · ${plural(e.photos, 'photo')}` : ''}
+                {orderLabel(doc, e.order) ? ` · arrives off the order of ${orderLabel(doc, e.order)}` : ''}
               </span>
               <span className="unsorted-sort__row">
                 <input

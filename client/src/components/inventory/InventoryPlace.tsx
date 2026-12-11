@@ -63,6 +63,8 @@ import { CountPage, CountsList } from '../verify/CountsPage';
 import { ReceiveSheet } from '../receive/ReceiveSheet';
 import { UnsortedPage } from '../receive/UnsortedPage';
 import { useUnsorted } from '../receive/useUnsorted';
+import { ReceiveOrder } from '../receive/receiveOrder';
+import { useReceiving } from '../receive/useReceiving';
 import type { VerifyApi } from '../verify/useVerify';
 import type { CountScope } from '../verify/classify';
 import { verifyScopeFromWhere } from '../verify/scope';
@@ -791,8 +793,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   };
   const openCount = (id: string) => push({ kind: 'counts', q: '', sorts: [], view: '', open: id, tab: '' });
   // Receive and Unsorted (ADR-0094 decision 10): kept beside Verify, and absent where Verify is.
-  const [receiving, setReceiving] = useState(false);
-  const receivePlace = verifyHere?.scope ? { id: verifyHere.scope.id, label: verifyHere.words } : null;
+  const receiving = useReceiving(doc, verifyHere?.scope ? { id: verifyHere.scope.id, label: verifyHere.words } : null);
   const openCountedItem = (nodeId: string) => {
     const hash = doc ? scanHash(doc, nodeId) : null;
     const st = hash ? parseHash(hash) : null;
@@ -1020,7 +1021,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       doing={doc != null ? doing : undefined}
     >
       {labels ? <LabelsPreview items={labels.items} note={labels.note} cables={labels.cables} brotherRows={labels.brotherRows} onClose={() => setLabels(null)} /> : null}
-      {receiving && verify ? <ReceiveSheet store={unsorted} place={receivePlace} onClose={() => setReceiving(false)} /> : null}
+      {receiving.open && verify ? <ReceiveSheet store={unsorted} place={receiving.place} order={receiving.order} onClose={receiving.close} /> : null}
       {doc == null ? (
         <div className="inventory-place__loading">{loadError ?? <SkeletonRows label="Opening the design…" rows={9} />}</div>
       ) : (
@@ -1105,8 +1106,8 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                   designId={session.designId}
                   premisesId={addTo}
                   apply={(next) => session.applyAndConfirm(next)}
-                  onReceive={() => setReceiving(true)}
-                  receiveInto={receivePlace?.label ?? null}
+                  onReceive={receiving.start}
+                  receiveInto={receiving.place?.label ?? null}
                 />
               )}
             </div>
@@ -1158,7 +1159,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
           ) : kind === 'parts' && onHand && doc && !openKey ? (
             <div className="inventory-place__main">
               <PartsSwitch onHand={onHand} onChange={setOnHand} />
-              <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} />
+              <ReceiveOrder.Provider value={verify ? receiving.startOrder : null}>
+                <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} />
+              </ReceiveOrder.Provider>
             </div>
           ) : kind === 'everywhere' ? (
             <div className="inventory-place__main">

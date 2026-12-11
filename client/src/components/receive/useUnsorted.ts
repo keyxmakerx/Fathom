@@ -22,7 +22,7 @@ export interface UnsortedStore {
   list: readonly EntryView[];
   loaded: boolean;
   refresh(): Promise<void>;
-  add(entry: { read: string; note?: string; place?: string }): Promise<Refused | EntryView>;
+  add(entry: { read: string; note?: string; place?: string; order?: string }): Promise<Refused | EntryView>;
   setNote(entry: Pick<EntryView, 'id'>, note: string): Promise<Refused | EntryView>;
   /** Makes the photo smaller (and drops what the camera wrote beside the pixels), then sends it. */
   addPhoto(entry: Pick<EntryView, 'id'>, file: Blob): Promise<Refused | EntryView>;
