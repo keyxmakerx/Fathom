@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { SHEATH_VAR, needsHairlineOutline } from './sheath';
 import {
   Background,
   ConnectionMode,
@@ -116,6 +117,8 @@ interface LineData extends Record<string, unknown> {
   dimmed: boolean;
   /** The Links lens, while it is lit: this line's VLAN colour, trunk and speed. */
   links?: LinksLine | null;
+  /** The Cables lens is lit: the line draws in its sheath colour. */
+  sheaths: boolean;
   /** Each end's port speed, a end first (sign-off r109): a small tag where the line meets the box. */
   speeds: [number | null, number | null];
   /** Which side of the line each tag sits: -1 when another line's tag already took the usual side. */
@@ -133,10 +136,13 @@ const WIDTH_VAR: Record<CableView['kind'], string> = { copper: 'var(--cable-copp
 
 function DiagramLineEdge({ data }: EdgeProps<Edge<LineData, 'diagramLine'>>) {
   if (!data) return null;
-  const { cable, route, stub, lit, dashed, onPath, dimmed, links, speeds, speedSides, onSelect, onHover, onPanTo } = data;
-  // Round 10: cables are plain ink on the canvas; sheath colours live in the Rack look only.
+  const { cable, route, stub, lit, dashed, onPath, dimmed, links, sheaths, speeds, speedSides, onSelect, onHover, onPanTo } = data;
+  // UI-SPEC "Colour": under the Cables lens a cable draws in its true sheath colour; under every other lens, ink.
+  // (Round 10 had the canvas in ink whatever the lens; UI review r1 brought it back to the spec.)
   // The Links lens (r109): an access line in its VLAN's colour, a trunk hollow, weight by speed.
-  const colour = links?.slot != null ? `var(--vlan-${links.slot})` : 'var(--ink)';
+  const sheath = sheaths && cable.sheath != null ? cable.sheath : null;
+  const colour = links?.slot != null ? `var(--vlan-${links.slot})` : sheath != null ? SHEATH_VAR[sheath] : 'var(--ink)';
+  const outlined = sheath != null && needsHairlineOutline(sheath);
   const linksW = links === undefined ? null : links === null ? speedWidth(null) : links.trunk ? Math.max(speedWidth(links.speedBps), TRUNK_MIN_W) : speedWidth(links.speedBps);
   const width = onPath ? '4px' : linksW != null ? `${linksW}px` : WIDTH_VAR[cable.kind];
   const hollow = links?.trunk === true && !onPath;
@@ -165,7 +171,8 @@ function DiagramLineEdge({ data }: EdgeProps<Edge<LineData, 'diagramLine'>>) {
       onMouseEnter={() => onHover(cable.id)}
       onMouseLeave={() => onHover(null)}
     >
-      <path d={route.d} fill="none" stroke={colour} strokeWidth={width} strokeLinejoin="miter" strokeLinecap="butt" strokeDasharray={dashed ? 'var(--cable-dash)' : undefined} />
+      {outlined && <path d={route.d} fill="none" stroke="var(--hairline)" style={{ strokeWidth: `calc(${width} + 2px)` }} strokeLinejoin="miter" strokeLinecap="butt" strokeDasharray={dashed ? 'var(--cable-dash)' : undefined} />}
+      <path d={route.d} fill="none" stroke={colour} strokeWidth={width} data-sheath={sheath ?? undefined} strokeLinejoin="miter" strokeLinecap="butt" strokeDasharray={dashed ? 'var(--cable-dash)' : undefined} />
       {hollow && <path d={route.d} fill="none" stroke="var(--page)" strokeWidth={`${linksW! * 0.4}px`} strokeLinejoin="miter" strokeLinecap="butt" strokeDasharray={dashed ? 'var(--cable-dash)' : undefined} data-testid="links-trunk-core" />}
       <path d={route.d} fill="none" stroke="transparent" strokeWidth={14} pointerEvents="stroke" />
       <CableCheckBadge id={cable.id} x={route.mid.x} y={route.mid.y} />
@@ -232,9 +239,11 @@ export interface DiagramDrawingProps {
   table?: TableChoice;
   /** The Links lens, while it is lit: VLAN colours, hollow trunks, weight by speed, and the Networks key. */
   links?: LinksMarks;
+  /** The Cables lens is lit: each line in its sheath colour (UI-SPEC "Colour"). */
+  sheaths?: boolean;
 }
 
-function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest, drawnCableIds, dashedCableIds: dashedIn, words: wordsIn, style = 'boxes', cameraHub, minimap, notes, overlays, routing, table, links }: DiagramDrawingProps) {
+function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest, drawnCableIds, dashedCableIds: dashedIn, words: wordsIn, style = 'boxes', cameraHub, minimap, notes, overlays, routing, table, links, sheaths = false }: DiagramDrawingProps) {
   const rf = useReactFlow();
   const learn = useLearn();
   // The Routing lens adds to what the Show menu writes: its word takes a line's middle, and a switched line is dashed.
@@ -349,10 +358,10 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
         domAttributes: SAID_AS.cable,
         selectable: false,
         className: [line.cable.id === selectedCableId && 'drawing-diagram-line--selected', ((trace != null && !trace.cables.has(line.cable.id)) || (table != null && !table.lit.cables.has(line.cable.id))) && 'trace-faded'].filter(Boolean).join(' ') || undefined,
-        data: { cable: line.cable, route, stub, lit, dashed: dashedCableIds?.has(line.cable.id) ?? false, onPath: trace?.cables.has(line.cable.id) ?? false, dimmed: litId != null && !lit, links: links == null ? undefined : (links.cables.get(line.cable.id) ?? null), speeds: endSpeeds(line.cable, portSpeeds), speedSides: [sideAt(route.a), sideAt(route.b)], onHover: setHoverId, onSelect: (id: string) => onSelect({ kind: 'cable', id }), onPanTo: panTo } satisfies LineData,
+        data: { cable: line.cable, route, stub, lit, dashed: dashedCableIds?.has(line.cable.id) ?? false, onPath: trace?.cables.has(line.cable.id) ?? false, dimmed: litId != null && !lit, links: links == null ? undefined : (links.cables.get(line.cable.id) ?? null), sheaths, speeds: endSpeeds(line.cable, portSpeeds), speedSides: [sideAt(route.a), sideAt(route.b)], onHover: setHoverId, onSelect: (id: string) => onSelect({ kind: 'cable', id }), onPanTo: panTo } satisfies LineData,
       } satisfies Edge<LineData, 'diagramLine'>;
     });
-  }, [view, boxes, lines, routes, drawnCableIds, dashedCableIds, litId, selectedCableId, settled.rect, settled.zoom, onSelect, panTo, trace, table, links, portSpeeds]);
+  }, [view, boxes, lines, routes, drawnCableIds, dashedCableIds, litId, selectedCableId, settled.rect, settled.zoom, onSelect, panTo, trace, table, links, sheaths, portSpeeds]);
 
   // The trace's numbers: on a box's top-left corner, or a line's middle; and the stop's caution box.
   const traceMarks = useMemo(() => {

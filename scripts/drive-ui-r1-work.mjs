@@ -374,6 +374,32 @@ async function main() {
   check('the five tabs fit on one line in the panel at its default width', tabsFit === 'ok', tabsFit);
   await shot(tab, 'canvas-panel-light');
 
+  // ---- 6b. polish rows handed over from the shared-rules thread -----------------------
+  const sub = (await tab.locator('.dev-panel__sub').first().innerText().catch(() => '')).trim();
+  check('the vendor is written as a name, not a catalogue id', sub === '' || !/^[a-z]/.test(sub), sub);
+  check('"Stored as typed" no longer heads the device', (await tab.locator('.dev-panel__head', { hasText: 'Stored as typed' }).count()) === 0);
+  await tab.locator('.drawing-editor__panel--device [role="tab"]', { hasText: 'Notes' }).click();
+  await tab.waitForTimeout(400);
+  const notesPanel = tab.locator('.drawing-editor__panel--device .drawing-tabs__panel:not([hidden])');
+  check('Notes says "Add note" and "Add, with credentials removed"', (await notesPanel.getByRole('button', { name: 'Add note', exact: true }).count()) === 1 && (await notesPanel.getByRole('button', { name: 'Add, with credentials removed' }).count()) === 1);
+  const tagsCase = await notesPanel.locator('.drawing-editor__field--tags > .drawing-editor__field-label').evaluate((e) => getComputedStyle(e).textTransform).catch(() => 'none');
+  check('the Tags label is small capitals like the other headings', tagsCase === 'uppercase', tagsCase);
+  await shot(tab, 'canvas-panel-notes-light');
+  await tab.click('[data-testid="view-diagram"]');
+  await tab.waitForTimeout(2500);
+  const lit = await tab.locator('[data-testid="lens-cables"]').getAttribute('aria-pressed');
+  if (lit !== 'true') await tab.locator('[data-testid="lens-cables"]').click();
+  await tab.waitForTimeout(800);
+  const sheathed = await tab.locator('.drawing-cable path[data-sheath]').count();
+  check('under the Cables lens the Diagram draws cables in their sheath colour', sheathed > 0, `${sheathed} sheathed`);
+  await shot(tab, 'diagram-cables-sheath-light');
+  await tab.locator('[data-testid="lens-routing"]').click();
+  await tab.waitForTimeout(800);
+  check('under another lens they go back to ink', (await tab.locator('.drawing-cable path[data-sheath]').count()) === 0);
+  await tab.locator('[data-testid="lens-cables"]').click();
+  await tab.click('[data-testid="view-canvas"]');
+  await tab.waitForTimeout(1500);
+
   // ---- 7. the Sheet ----------------------------------------------------------------
   await tab.click('[data-testid="view-sheet"]');
   await tab.waitForSelector('.inventory-place--sheet', { timeout: 15000 });

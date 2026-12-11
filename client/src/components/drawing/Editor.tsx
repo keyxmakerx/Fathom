@@ -1,3 +1,4 @@
+import { vendorName } from '../../document/vendorName';
 import { cloneElement, createContext, isValidElement, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 
 import { speedText } from './linksLens';
@@ -590,12 +591,22 @@ function PortCableSection({ view, port, actions }: { view: ClosetView; port: Por
 /** 'each' marks every field (the canvas panel); 'once' leaves it to the page, which says it once (Inventory). */
 export const TypedNoteMode = createContext<'each' | 'once'>('each');
 
-/** `why` adds the reason. The first mark a panel shows gives it, so the two words are never met unexplained. */
-function TypedNote({ shown, why = false }: { shown: boolean; why?: boolean }) {
+/** The mode outside a device panel's tabs, which set 'once' for their own fields. The panel's single note reads this. */
+const PanelTypedMode = createContext<'each' | 'once'>('each');
+
+function KeepTypedMode({ children }: { children: ReactNode }) {
   const mode = useContext(TypedNoteMode);
-  if (!shown || mode === 'once') return null;
+  return <PanelTypedMode.Provider value={mode}>{children}</PanelTypedMode.Provider>;
+}
+
+/** `why` adds the reason. The first mark a panel shows gives it, so the two words are never met unexplained.
+ *  `panel` is the device panel's one note for all its fields: muted, at the foot of Details. */
+function TypedNote({ shown, why = false, panel = false }: { shown: boolean; why?: boolean; panel?: boolean }) {
+  const fieldMode = useContext(TypedNoteMode);
+  const panelMode = useContext(PanelTypedMode);
+  if (!shown || (panel ? panelMode : fieldMode) === 'once') return null;
   return (
-    <div style={TYPED_NOTE_STYLE}>
+    <div style={TYPED_NOTE_STYLE} className={panel ? 'drawing-editor__typed-foot' : undefined}>
       <strong style={{ color: 'var(--ink)', fontWeight: 700 }}>Stored as typed.</strong>
       {why ? ` ${TYPED_WHY}` : ''}
     </div>
@@ -966,7 +977,7 @@ function PlacedOnControl({ itemId, placement, view, actions }: PlacedOnControlPr
       ) : null}
       {/* r116: "Take it out" left the device menu and sits beside the placement it undoes. */}
       {placement.kind !== 'none' ? (
-        <button type="button" className="btn-quiet" onClick={() => commit(takeOutChange(itemId))}>
+        <button type="button" className="btn-quiet drawing-editor__side-action" onClick={() => commit(takeOutChange(itemId))}>
           {DEVICE_WORDS.takeOut}
         </button>
       ) : null}
@@ -1605,7 +1616,7 @@ function SwapModelControl({ chassisId, current, catalogue, actions }: { chassisI
             </button>
           </div>
         ) : null}
-        <button type="button" className="btn-quiet" onClick={() => setIsOpen(true)}>
+        <button type="button" className="btn-quiet drawing-editor__side-action" onClick={() => setIsOpen(true)}>
           {current ? DEVICE_WORDS.swapModel : DEVICE_WORDS.giveModel}
         </button>
       </>
@@ -1856,7 +1867,7 @@ export function TagsSection({ ownerId, actions }: { ownerId: string; actions: Ed
   const suggestions = actions.allTags ? actions.allTags() : [];
 
   return (
-    <div className="drawing-editor__field">
+    <div className="drawing-editor__field drawing-editor__field--tags">
       <div className="drawing-editor__field-label">Tags</div>
       <TagChips
         key={ownerId}
@@ -1988,7 +1999,7 @@ export function FieldsSection({ ownerId, actions }: { ownerId: string; actions: 
           </div>
         ) : rows.length > 0 ? (
           // With no fields yet, the empty state above carries the button.
-          <button type="button" onClick={() => setAdding(true)}>
+          <button type="button" className="btn-quiet drawing-editor__side-action" onClick={() => setAdding(true)}>
             + Add a field
           </button>
         ) : null
@@ -2039,20 +2050,22 @@ function AddNoteForm({
         onPaste={() => setHadPaste(true)}
         onDrop={() => setHadPaste(true)}
         data-gate="self"
-        placeholder="add a note"
+        placeholder="Add a note"
         rows={2}
         disabled={busy}
       />
-      <div style={{ display: 'flex', gap: 'var(--s2)' }}>
-        <button type="button" disabled={busy} onClick={() => void commit('typed')}>
-          add typed
+      <div className="drawing-editor__note-actions">
+        {/* UI review r1 (polish): plain words for the two doors. Which door a draft takes is unchanged: a real paste
+            into the box (`hadPaste`) still sends it through the gate whichever button is pressed. */}
+        <button type="button" className="btn" disabled={busy} onClick={() => void commit('typed')}>
+          Add note
         </button>
         {/* ADR-0053 §6 — "pasted note text goes through the gate": this
             button confirms a paste that a real `onPaste` on the textarea
             above has already marked (`hadPaste`) — the button alone no
             longer decides which door the text goes through. */}
-        <button type="button" disabled={busy} onClick={() => void commit('pasted')}>
-          add pasted
+        <button type="button" className="btn-quiet" disabled={busy} onClick={() => void commit('pasted')}>
+          Add, with credentials removed
         </button>
       </div>
       {refusal != null ? <div style={CAUTION_STYLE}>{refusal}</div> : null}
@@ -2426,7 +2439,7 @@ function panelFor(
     // derives locally for its own `sketch` for the identical reason.
     const chassisSketch = chassis.model === '';
     const kindLine = [chassis.role, rack ? `${rack.label}, ${uRange}` : (where ?? 'not placed')].filter(Boolean).join(' · ');
-    const sub = [[chassis.vendor, chassis.model].filter(Boolean).join(' '), connectorCounts(chassis.ports)].filter(Boolean).join(' · ');
+    const sub = [[vendorName(chassis.vendor), chassis.model].filter(Boolean).join(' '), connectorCounts(chassis.ports)].filter(Boolean).join(' · ');
     return (
       <div className="drawing-editor__panel drawing-editor__panel--tabbed drawing-editor__panel--device">
         {/* r31 pictures: what and where in one small line, the name, what it is, then its state as chips. */}
@@ -2479,12 +2492,11 @@ function panelFor(
           </div>
           <ReadLine deviceId={chassis.deviceId} />
           <ReadDialogHost deviceId={chassis.deviceId} />
-          {/* r30-device: said once for the whole panel, not under every field. */}
-          <TypedNote shown={[chassis.hostname, chassis.role, chassis.serial, chassis.managementAddress].some((v) => (v ?? '').length > 0)} why />
         </div>
         <PanelFaceplate chassis={chassis} view={view} />
 
         {/* A new sketch has nothing to show but its ports, so it opens there. */}
+        <KeepTypedMode>
         <TypedNoteMode.Provider value="once">
         <PanelTabs
           key={chassis.id}
@@ -2565,6 +2577,13 @@ function panelFor(
                       photo: <DevicePhoto ownerId={chassis.deviceId} name={chassis.hostname || UNNAMED_HOSTNAME} folded />,
                     }}
                   />
+                  {/* r30-device: said once for the whole panel. UI review r1 (polish): at the foot of Details, muted,
+                      rather than heading every device. */}
+                  <TypedNote
+                    panel
+                    shown={[chassis.hostname, chassis.role, chassis.serial, chassis.managementAddress].some((v) => (v ?? '').length > 0)}
+                    why
+                  />
 
                 </>
               ),
@@ -2575,7 +2594,6 @@ function panelFor(
               body: (
                 <>
                   <PortsTop />
-                  <Field label="Ports" value={chassis.ports.length > 0 ? `${chassis.ports.filter((p) => p.cable != null).length} of ${chassis.ports.length} cabled` : 'None yet'} />
                   {/* Sign-off r60: an empty tab says what to do next. */}
                   {chassis.ports.length === 0 ? (
                     <p className="drawing-editor__empty-next" data-testid="ports-empty">
@@ -2685,6 +2703,7 @@ function panelFor(
           ]}
         />
         </TypedNoteMode.Provider>
+        </KeepTypedMode>
 
         {tail}
         {links ? <div className="drawing-editor__footer dev-panel__foot">{links}</div> : null}

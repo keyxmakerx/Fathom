@@ -473,7 +473,13 @@ function LoginsTabBody({ place, deviceId, organisationName }: { place: VaultPlac
         />
       ))}
       <div className="vault-actions">
-        <button type="button" className="vault-btn" onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))} data-testid="vault-add">
+        {/* UI review r1 (polish): until the vault is set up the strip above carries the main action, so this one is quiet. */}
+        <button
+          type="button"
+          className={vaultReady(overview) ? 'vault-btn' : 'vault-btn btn-quiet'}
+          onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))}
+          data-testid="vault-add"
+        >
           + Add a login
         </button>
       </div>

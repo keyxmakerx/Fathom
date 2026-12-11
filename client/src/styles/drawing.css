@@ -3060,3 +3060,36 @@
 .trace-faded-label {
   opacity: var(--phantom);
 }
+
+/* UI review r1 (polish): a quiet action beside the thing it changes sits at the left, its own width, not
+   stretched and centred across the panel. */
+.drawing-editor__panel .drawing-editor__side-action {
+  align-self: flex-start;
+  text-align: left;
+}
+/* The device panel's one "Stored as typed" line, at the foot of Details. */
+.drawing-editor__typed-foot {
+  margin-top: var(--s3);
+}
+/* Tags hold a label and one chip row, which the two-column rule above would catch: keep it a column with the
+   small capitals label every other group heading has. */
+.drawing-editor__panel--device .drawing-tabs__panel > .drawing-editor__field--tags:has(> .drawing-editor__field-label + :last-child) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.drawing-editor__panel--device .drawing-tabs__panel > .drawing-editor__field--tags:has(> .drawing-editor__field-label + :last-child) > .drawing-editor__field-label {
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+}
+/* A note's two buttons: each on one line; the quiet one goes under the main one when the panel is narrow. */
+.drawing-editor__note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+}
+.drawing-editor__note-actions > button {
+  white-space: nowrap;
+}
