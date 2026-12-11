@@ -74,7 +74,16 @@
   display: flex;
   align-items: center;
   gap: var(--s2);
-  flex-wrap: wrap;
+}
+/* The fields give way so a step's remove button stays on its own line's end. */
+.ff-step > select,
+.ff-step > input {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.ff-step > button:last-child {
+  margin-left: auto;
+  flex: none;
 }
 .ff-n {
   width: 1.2em;
@@ -100,17 +109,6 @@
   min-width: 10em;
   font-family: var(--mono);
 }
-.ff-x {
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-  padding: 2px 6px;
-}
-.ff-x:hover {
-  color: var(--ink);
-  border-color: var(--control-line);
-}
-
 .ff-note {
   margin: 0 0 0 calc(1.2em + var(--s2));
   font-size: var(--t-micro);
@@ -131,16 +129,10 @@
   flex-wrap: wrap;
   gap: var(--s1);
 }
-.ff-group {
-  font-size: var(--t-micro);
-  padding: 2px var(--s2);
-  text-transform: none;
-  letter-spacing: 0;
-}
-.ff-group[aria-pressed='true'] {
-  border-color: var(--ink);
+.ff-groups > button[aria-pressed='true'] {
   background: var(--control-on);
-  box-shadow: inset 0 0 0 1px var(--ink);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 .ff-words {

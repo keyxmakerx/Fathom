@@ -108,12 +108,13 @@ export function FullFilter(props: FullFilterProps) {
   return (
     <div className="ff" role="region" aria-label="Filter, full screen">
       <div className="ff-head">
+        {/* Sign-off ui-r1-rules "Nav": a boxed Back at the top left of what it leaves. */}
+        <button type="button" className="btn" title="Back to the list (Esc)" onClick={() => onClose(line)}>
+          <span aria-hidden="true">←</span> Back
+        </button>
         <b className="ff-head__title">Filter</b>
         <span className="ff-head__note">· full screen · Esc goes back to the list</span>
         <span className="ff-grow" />
-        <button type="button" className="btn-quiet" onClick={() => onClose(line)}>
-          Back to the list
-        </button>
         <button type="button" disabled={keys.length === 0} onClick={showOnCanvas}>
           Show on canvas
         </button>
@@ -139,7 +140,7 @@ export function FullFilter(props: FullFilterProps) {
         >
           <input aria-label="Name this filter" placeholder="Name this filter" value={name} maxLength={100} autoFocus onChange={(e) => setName(e.currentTarget.value)} />
           <label>
-            <input type="radio" name="ff-who" checked={!toDesign} onChange={() => setToDesign(false)} /> Yours, in this browser
+            <input type="radio" name="ff-who" checked={!toDesign} onChange={() => setToDesign(false)} /> Yours. Kept in this browser, not in the design.
           </label>
           <label title={canShareDesign ? undefined : 'Sharing with the design needs Draw on it.'}>
             <input type="radio" name="ff-who" checked={toDesign} disabled={!canShareDesign} onChange={() => setToDesign(true)} /> Share with this design
@@ -224,7 +225,7 @@ export function FullFilter(props: FullFilterProps) {
           <div className="ff-label">Group by</div>
           <div className="ff-groups" role="group" aria-label="Group by">
             {GROUPS.map((g) => (
-              <button key={g.key} type="button" className="ff-group" aria-pressed={filter.group === g.key} onClick={() => write({ ...filter, group: filter.group === g.key ? null : g.key })}>
+              <button key={g.key} type="button" className="btn-small" aria-pressed={filter.group === g.key} onClick={() => write({ ...filter, group: filter.group === g.key ? null : g.key })}>
                 {g.label}
               </button>
             ))}
@@ -298,7 +299,7 @@ export function FullFilter(props: FullFilterProps) {
 
 function RemoveStep({ n, onRemove }: { n: number; onRemove: () => void }) {
   return (
-    <button type="button" className="ff-x" aria-label={`Remove step ${n}`} onClick={onRemove}>
+    <button type="button" className="btn-quiet btn-small" aria-label={`Remove step ${n}`} onClick={onRemove}>
       <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
         <path d="M1 1 9 9M9 1 1 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
       </svg>
