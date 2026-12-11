@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -18,17 +19,16 @@ const CHROME = process.env.PW_CHROMIUM
   || '/opt/pw-browsers/chromium';
 const CLIENT = ROOT + '/client';
 const DRIVE_LIB = ROOT + '/scripts/drive-lib';
-// Not shared with any other `scripts/drive-*.mjs` — `grep -h "PORT = "
-// scripts/drive-*.mjs` before picking a new one.
-const PORT = 18470;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 
-const PREVIEW_HTML = CLIENT + '/drive.html';
-const PREVIEW_TSX = CLIENT + '/src/drive.tsx';
-const PREVIEW_SEED = CLIENT + '/src/drive-seed.ts';
-const PREVIEW_CATALOGUE = CLIENT + '/public/drive-catalogue.json';
+const HARNESS = harnessFiles(CLIENT);
+const PREVIEW_HTML = HARNESS.html;
+const PREVIEW_TSX = HARNESS.tsx;
+const PREVIEW_SEED = HARNESS.seed;
+const PREVIEW_CATALOGUE = HARNESS.catalogue;
 
 // Step 0: the wasm artefact.
 const WASM_ARTIFACT = CLIENT + '/public/engine/fathom_wasm.wasm';
@@ -56,13 +56,13 @@ writeFileSync(
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/drive.tsx"></script>
+    <script type="module" src="${HARNESS.script}"></script>
   </body>
 </html>
 `,
 );
 mkdirSync(CLIENT + '/public', { recursive: true });
-copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
+copyHarness(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX, HARNESS);
 copyFileSync(DRIVE_LIB + '/seed.ts', PREVIEW_SEED);
 copyFileSync(DRIVE_LIB + '/catalogue.json', PREVIEW_CATALOGUE);
 check('drive.html written', existsSync(PREVIEW_HTML));
@@ -82,7 +82,7 @@ try {
   let viteLog = '';
   viteProc.stdout.on('data', (d) => { viteLog += d.toString(); });
   viteProc.stderr.on('data', (d) => { viteLog += d.toString(); });
-  const up = await waitForServer(`${BASE}/drive.html`, 30_000);
+  const up = await waitForServer(`${BASE}/${HARNESS.page}`, 30_000);
   check('client dev server answers /drive.html', up, up ? '' : viteLog.slice(-2000));
   if (!up) throw new Error('dev server did not come up');
 
@@ -97,7 +97,7 @@ try {
   const shown = (sel) => page.evaluate((q) => [...document.querySelectorAll(q)].some((e) => e.getClientRects().length > 0 && getComputedStyle(e).display !== 'none'), sel);
 
   // ---- A design opens on Find, with the three tabs ----
-  await page.goto(`${BASE}/drive.html?scene=estate&scale=0.15&corrections=1&capability=steward`);
+  await page.goto(`${BASE}/${HARNESS.page}?scene=estate&scale=0.15&corrections=1&capability=steward`);
   await page.waitForSelector('.phone-tabs', { timeout: 240_000 });
   await page.waitForSelector('.inv-table__row', { timeout: 60_000 });
   const tabs = await page.locator('.phone-tabs button').allInnerTexts();
@@ -181,7 +181,7 @@ try {
     await p3.addInitScript(() => {
       window.__aiIdeas__ = [{ id: 'idea-1', key: 'key-1', owner: 'o', ownerName: 'Drive User', title: 'Label both ends of the uplink', why: 'One end has no label.', steps: [{ action: 'note', target: null, text: 'Print two labels.' }], createdAt: 1, state: 'open', decidedBy: null, decidedAt: null, version: 1 }];
     });
-    await p3.goto(`${BASE}/drive.html?scene=estate&scale=0.15&capability=steward`);
+    await p3.goto(`${BASE}/${HARNESS.page}?scene=estate&scale=0.15&capability=steward`);
     await p3.waitForSelector('.phone-tabs', { timeout: 240_000 });
     const ideasTab = p3.locator('.phone-tabs button', { hasText: /ideas 1/i });
     await ideasTab.waitFor({ timeout: 20_000 }).catch(() => {});
@@ -206,7 +206,7 @@ try {
     const p4 = await ctx.newPage();
     p4.on('pageerror', (e) => pageErrors.push(e.message));
     const click = (sel, text) => p4.evaluate(([q, t]) => { const el = [...document.querySelectorAll(q)].find((e) => !t || new RegExp(t, 'i').test(e.textContent)); el?.click(); return el != null; }, [sel, text]);
-    await p4.goto(`${BASE}/drive.html?scene=canvas&capability=steward`);
+    await p4.goto(`${BASE}/${HARNESS.page}?scene=canvas&capability=steward`);
     await p4.waitForSelector('.drawing', { timeout: 240_000 });
     // At 1280 wide the bar has folded Doing into More (UI-SPEC "The bar"); a wide bar still has its own Doing.
     await click((await p4.locator('[data-testid=shell-doing]').count()) > 0 ? '[data-testid=shell-doing]' : '[data-testid=shell-more]');
@@ -255,7 +255,7 @@ try {
     const ctx = await browser.newContext(PHONE);
     const ph = await ctx.newPage();
     ph.on('pageerror', (e) => pageErrors.push(e.message));
-    await ph.goto(`${BASE}/drive.html?scene=home&capability=steward`);
+    await ph.goto(`${BASE}/${HARNESS.page}?scene=home&capability=steward`);
     await ph.waitForSelector('.shell-bar', { timeout: 240_000 });
     await ph.waitForTimeout(800);
     let f = await fitsBar(ph);
@@ -268,7 +268,7 @@ try {
       const c2 = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2 });
       const tp = await c2.newPage();
       tp.on('pageerror', (e) => pageErrors.push(e.message));
-      await tp.goto(`${BASE}/drive.html?scene=estate&scale=0.15&capability=steward`);
+      await tp.goto(`${BASE}/${HARNESS.page}?scene=estate&scale=0.15&capability=steward`);
       await tp.waitForSelector('.drawing', { timeout: 240_000 });
       await tp.waitForTimeout(800);
       f = await fitsBar(tp);
@@ -290,7 +290,7 @@ try {
     const c3 = await browser.newContext(PHONE);
     const fp = await c3.newPage();
     fp.on('pageerror', (e) => pageErrors.push(e.message));
-    await fp.goto(`${BASE}/drive.html?scene=estate&scale=0.15&capability=steward`);
+    await fp.goto(`${BASE}/${HARNESS.page}?scene=estate&scale=0.15&capability=steward`);
     await fp.waitForSelector('.inv-table__row', { timeout: 240_000 });
     const t = await fp.evaluate(() => {
       const s = document.querySelector('.inv-table__scroll');
@@ -308,7 +308,7 @@ try {
     const vp = await vctx.newPage();
     vp.on('pageerror', (e) => pageErrors.push(e.message));
     const vshot = async (name) => { await vp.screenshot({ path: SHOTS + name }); console.log('    wrote ' + SHOTS + name); };
-    await vp.goto(`${BASE}/drive.html?scene=verify&capability=steward`);
+    await vp.goto(`${BASE}/${HARNESS.page}?scene=verify&capability=steward`);
     await vp.waitForSelector('.phone-tabs', { timeout: 240_000 });
     await vp.waitForSelector('.inv-table__row', { timeout: 60_000 });
     const ids = await vp.evaluate(() => window.__verifyIds__);
@@ -429,7 +429,7 @@ try {
     const rctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const rp = await rctx.newPage();
     rp.on('pageerror', (e) => pageErrors.push(e.message));
-    await rp.goto(`${BASE}/drive.html?scene=verify&capability=read`);
+    await rp.goto(`${BASE}/${HARNESS.page}?scene=verify&capability=read`);
     await rp.waitForSelector('.drawing', { timeout: 240_000 });
     await rp.locator('.shell-bar__tab', { hasText: /^Inventory$/i }).first().click();
     await rp.waitForSelector('.inv-table__row', { timeout: 60_000 });
@@ -448,7 +448,7 @@ try {
     const desk = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const p2 = await desk.newPage();
     p2.on('pageerror', (e) => pageErrors.push(e.message));
-    await p2.goto(`${BASE}/drive.html?scene=estate&scale=0.15&capability=steward`);
+    await p2.goto(`${BASE}/${HARNESS.page}?scene=estate&scale=0.15&capability=steward`);
     await p2.waitForSelector('.drawing', { timeout: 240_000 });
     check('desk: a design still opens on the canvas', (await p2.locator('.drawing').count()) > 0);
     check('desk: no phone tabs', (await p2.locator('.phone-tabs').count()) === 0);
