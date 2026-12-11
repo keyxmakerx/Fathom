@@ -96,6 +96,78 @@ runs them, so "Unbound forwards to Ruby" is an edge, not a note.
 **MOD-13 · Storage (M, parked by the owner on 2026-12-09, #417).** Disks and arrays on a server: bay, size, which array, the array's
 kind (SnapRAID, mergerfs, ZFS, RAID). A disk is also a stock item, so spares stay countable.
 
+## After the alpha: how each piece is built (written 2026-12-11)
+
+Checked against `main` (ed7adde6) and #421's branch. Two corrections to the table above first:
+
+- **An OPNsense reader exists.** `crates/fathom-ingest/src/xml.rs` has read a `config.xml` whose
+  root is `<opnsense>` since 2026-10-25 (`corpus/dict/opnsense/config-xml.yaml`). It binds the
+  hostname, interface assignments and VLANs. So MOD-9 extends a dictionary; it is not a new parser.
+  Size M, not L.
+- **Containers already have kinds.** `Container`, `ContainerNetwork` and `PublishedPort` are in
+  schema 0.11 (ADR-0058), the editor commands are in `client/src/document/docker.ts`, and the
+  connector reads them at the layout level. Nothing parses Docker output yet. So MOD-8 needs no
+  schema bump and does not wait on #421.
+
+**Order (the owner's, from the card):** MOD-8, MOD-10, MOD-11, MOD-9, MOD-12. **One schema bump,
+0.42, declares the MOD-10, MOD-11 and MOD-12 kinds together** (ADR-0058's one-bump precedent), on
+top of #421's 0.41, so parallel branches never fight over the version. Server migrations, if any,
+use 0125 to 0129. The new kinds are read by AI apps at the **addresses** level, beside `Vlan`.
+
+**MOD-8 · Containers from a paste (no schema change).** A new front end,
+`crates/fathom-ingest/src/docker.rs`, reached through the wasm shell like the others. It reads
+`docker ps --format json` (one object per line; `Names`, `Ports`, `Networks`) and a compose file
+(`services.*.container_name|ports|networks|network_mode`, top-level `networks.*.driver|name|ipam`).
+It is an allowlist like the XML reader: only names, ports and networks are read, as typed values;
+**environment, labels, commands, volumes and every other key are destroyed unread and only
+counted** ("12 environment values removed"). Nothing from `environment` arrives, not even the
+variable names: `Container` has no field for them (ADR-0058 decision 5). A surviving name that
+`looks_like_credential` is dropped and counted. Docker's own facts the reader leans on, read
+2026-12-11: `docker ps` groups port ranges and prints unpublished ports bare
+(`docker/cli` `cli/command/formatter/container.go`, `DisplayablePorts`); a service without
+`networks` joins the project's `default` network (`compose-spec` `container_spec.md`,
+"implicit default network"). The JSON and the compose reader are hand-written, depth-capped and
+first-party (no new crate). The Paste card notices Docker output, asks which host (the selected
+server first), and shows one tick per container with its networks and ports. Applying is one batch
+and one undo through `docker.ts`. A second paste onto the same host adds what is new and never
+removes; containers the paste no longer lists are shown unticked. Tests: real `docker ps` and
+compose shapes, including a compose `environment` holding a password at a length a real image
+takes (rule 2); a connector test that the added containers read back.
+
+**MOD-10 · Wi-Fi networks (0.42).** `WifiNetwork`, owned by the `Site` (`HasWifiNetwork`): `ssid`
+(1 to 32 octets: IEEE 802.11-2016 §9.4.2.2 as cited by Fuchsia's `MAX_SSID_BYTE_LEN`, and
+Microsoft's `DOT11_SSID`, both read 2026-12-11), `bands` (2.4, 5, 6 GHz), `vlan_id`, `security`
+(open, OWE, WPA2/WPA3 personal or enterprise), `hidden`, `note`. `Broadcasts`: an access point (any
+Device) to the network. **No passphrase field, ever** (vault, ADR-0042); the schema doc says so.
+It lives in the design, because an SSID is configured on access points (ADR-0083 decision 2: the
+drawing holds what is configured). The IP plan page's Wi-Fi tab lists every design's networks
+through the estate index, grouped by VLAN; the AP's panel lists and adds them. The tab needs the
+IP plan screens (#365) on `main` first.
+
+**MOD-11 · Public hostnames (0.42).** `Hostname`, owned by the `Site`: `name` (`Fqdn`, never
+resolved), `public` (on the internet or inside only), `note`. `ServedBy`: to the `Container`,
+`PublishedPort` or `Device` that answers it. `RoutedVia`: to the proxy `Container` or `Device`
+(HAProxy, Caddy, Traefik), with `tls` (terminates or passes through). Shown under each container
+in a new Containers section on the host's panel, which MOD-8 adds.
+
+**MOD-9 · OPNsense, the rest of `config.xml` (no schema change).** Extend
+`corpus/dict/opnsense/config-xml.yaml` with interface addresses (`ipaddr` and `subnet` joined into
+one `Address`), static routes (`//staticroutes`, gateways from `//OPNsense/Gateways`), port
+forwards and outbound NAT, and filter rules (both the legacy `<filter>` and the MVC
+`//OPNsense/Firewall/Filter`; mounts read from `opnsense/core` master on 2026-12-11). Unbound and
+dnsmasq forwarders wait for MOD-12. Firewall rules and NAT stay kept from AI apps (MOD-4).
+`secrets-xml.yaml` gains the OpenVPN static keys, API keys, certificate private keys and the
+WireGuard keys, each looked up in the model files with a date before it is written, and tested at
+the lengths OPNsense really stores (rule 2).
+
+**MOD-12 · DNS (0.42).** `DnsServer`, owned by the `Device` or `Container` that runs it
+(`software`: Unbound, dnsmasq, BIND, Pi-hole, AdGuard Home, CoreDNS, other; `role`: resolver,
+authoritative or both). `DnsZone` (`name`: `Fqdn`), owned by the `Site`; `Serves`: server to zone.
+`Forwards`: server to server, with an optional `domain` for a per-domain forward and
+`addresses` for a forwarder outside the design (1.1.1.1). "Unbound forwards to Ruby" becomes one
+`Forwards` edge. Shown as a DNS section on the device or container. The OPNsense dictionary then
+binds Unbound's forwarders (`//OPNsense/unboundplus`, `dots`) and dnsmasq's.
+
 ## Why this order
 
 MOD-7 sits before the alpha because the owner asked for it. MOD-1 and MOD-2 cost little and stop an AI misreporting the product. MOD-3 and MOD-4 put kinds Fathom
