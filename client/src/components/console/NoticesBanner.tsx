@@ -52,13 +52,15 @@ export function NoticesBanner({
   pendingSecondsLeft,
   host,
 }: NoticesBannerProps) {
-  const lines: { key: string; text: string; loud: boolean }[] = [];
+  // UI review r1: a warning is caution, a bordered wash; red is kept for the one notice that may be an
+  // intrusion (a server admin restored from the server machine).
+  const lines: { key: string; text: string; tone: 'plain' | 'caution' | 'danger' }[] = [];
 
   if (pendingConfirmByUnix !== null) {
     lines.push({
       key: 'placement',
       text: `The new address for Admin is not confirmed yet. ${countdownSentence(host, pendingSecondsLeft ?? 0)}`,
-      loud: true,
+      tone: 'caution',
     });
   }
 
@@ -71,7 +73,7 @@ export function NoticesBanner({
           `the way back in is the command fathom-server recover-operator, run on the machine that holds the key volume. ` +
           `This server was set up ${notice.weeks === 0 ? 'less than a week' : notice.weeks === 1 ? 'a week' : `${notice.weeks} weeks`} ago. ` +
           `Add a colleague below; with one server admin, the request waits out its delay on its own.`,
-        loud: notice.weeks >= 1,
+        tone: notice.weeks >= 1 ? 'caution' : 'plain',
       });
     } else if (notice.kind === 'recovered_from_host') {
       lines.push({
@@ -80,12 +82,12 @@ export function NoticesBanner({
           `A server admin was restored from the server machine on ${new Date(notice.atUnix * 1000).toLocaleString()}. ` +
           `Anyone with access to the key volume can do this: Fathom records it but cannot stop it. ` +
           `This notice stays until ${new Date(notice.untilUnix * 1000).toLocaleString()}. If it was not you, treat it as a security problem.`,
-        loud: true,
+        tone: 'danger',
       });
     } else if (notice.kind === 'backup') {
-      lines.push({ key: `backup-${notice.line}`, text: notice.line, loud: true });
+      lines.push({ key: `backup-${notice.line}`, text: notice.line, tone: 'caution' });
     } else {
-      lines.push({ key: `raw-${notice.line}`, text: notice.line, loud: false });
+      lines.push({ key: `raw-${notice.line}`, text: notice.line, tone: 'plain' });
     }
   }
 
@@ -95,7 +97,9 @@ export function NoticesBanner({
 
   return (
     <section
-      className={`console-banner${lines.some((l) => l.loud) ? ' console-banner--loud' : ''}`}
+      className={`console-banner${
+        lines.some((l) => l.tone === 'danger') ? ' console-banner--danger' : lines.some((l) => l.tone === 'caution') ? ' console-banner--caution' : ''
+      }`}
       aria-label="Notices"
     >
       <h2 className="console-banner__title">Notices</h2>

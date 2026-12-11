@@ -23,7 +23,9 @@ export function SampleCard({ summary, busy, disabled, error, onOpen, practice }:
         <h2 id="home-sample-title" className="home-sample__title">
           Open the sample home lab
         </h2>
-        <p className="home-sample__body">{summary} Poke anything; your own designs aren't touched.</p>
+        <p className="home-sample__body">
+          {summary} It opens in your Practice space, where only you see it, and the same copy opens next time.
+        </p>
         <button type="button" className="home__btn home-sample__open" onClick={onOpen} disabled={busy || disabled}>
           {busy ? 'Opening…' : 'Open sample'}
         </button>

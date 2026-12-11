@@ -13,6 +13,7 @@ import {
 import { ApiRefusal } from '../api/errors';
 import { fetchOrganisations, setTypeItYourself, type Organisation } from '../api/organisations';
 import { endOtherSessions, endSession, listSessions, type SessionSummary } from '../api/sessions';
+import { rememberOwnName } from '../ownName';
 import { getSession } from '../state/sessionState';
 import { formatLastChange } from './inventory/rows';
 import { QrCode } from '../qr';
@@ -112,7 +113,7 @@ export function Account({ address, purpose = 'settings', onDone, onClose, focus,
         </p>
 
         <div className={settings ? 'account__grid' : undefined}>
-          {settings && <NameForm />}
+          {settings && <NameForm address={address} />}
 
           {settings && <Appearance />}
 
@@ -251,7 +252,7 @@ export function TypeItYourselfSettings({ onTurnedOn }: { onTurnedOn?: (organisat
 /** The name other people see beside this person's work: the people list,
  * history, the dots of who else is here. Set from the address when the account
  * was made; changed here. */
-function NameForm() {
+function NameForm({ address }: { address: string }) {
   const [name, setName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -261,7 +262,10 @@ function NameForm() {
     let cancelled = false;
     fetchOwnName()
       .then((current) => {
-        if (!cancelled) setName(current);
+        if (!cancelled) {
+          setName(current);
+          rememberOwnName(address, current);
+        }
       })
       .catch((error) => {
         console.error(error);
@@ -270,7 +274,7 @@ function NameForm() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [address]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -279,7 +283,10 @@ function NameForm() {
     setDone(false);
     setBusy(true);
     try {
-      setName(await setOwnName(name));
+      const saved = await setOwnName(name);
+      setName(saved);
+      // The bar's letters follow the new name at once (UI review r1, H7).
+      rememberOwnName(address, saved);
       setDone(true);
     } catch (error) {
       console.error(error);

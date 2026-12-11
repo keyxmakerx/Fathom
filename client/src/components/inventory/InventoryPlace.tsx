@@ -30,6 +30,7 @@ import { listIssues } from '../../document/issues';
 import { isNodeOfKind, type Document } from '../../document/model';
 import { restoreTo } from '../../document/restore';
 import { SampleChip } from '../home/SampleChip';
+import { withStartAgain } from '../shell/path';
 import { sampleOfDesign } from '../home/firstSteps';
 import { ToolRow } from './ToolRow';
 import { EverywherePanel } from './EverywherePanel';
@@ -971,7 +972,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const resetSample = async () => {
     if (loadFirstSave == null || accountId == null || doc == null) return;
     const first = await loadFirstSave();
-    applyDocChange(restoreTo(doc, first, 'Reset the sample', { actor: accountId, now: Date.now() }));
+    applyDocChange(restoreTo(doc, first, 'Started the sample again', { actor: accountId, now: Date.now() }));
   };
   // Back is the tool row's, first in it, only while there is a page to go back from.
   const framed = Boolean(adding || (openKey && (ipamPage || page || (kind === 'addresses' && openRow) || kind === 'counts')));
@@ -992,12 +993,13 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     <SelectThingHint.Provider value="Open its page">
     <Shell
       {...shellProps}
+      path={withStartAgain(shellProps.path, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)}
       sideTabs={sideTabs}
       lens={lens}
       editor={null}
       viewOnly={!canDraw}
       mainView={mainView}
-      designExtra={doc != null && isSample ? <SampleChip onReset={canDraw && loadFirstSave != null ? resetSample : undefined} /> : undefined}
+      designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined}
       doing={doc != null ? doing : undefined}
     >
       {labels ? <LabelsPreview items={labels.items} note={labels.note} cables={labels.cables} brotherRows={labels.brotherRows} onClose={() => setLabels(null)} /> : null}

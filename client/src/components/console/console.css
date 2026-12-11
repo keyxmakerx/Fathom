@@ -73,6 +73,22 @@
   text-transform: uppercase;
 }
 
+/* UI review r1: Activity takes the page's width, so a date is one line and the columns are not squeezed. */
+.console__activity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0 0 var(--s5) 0;
+}
+
+.console__table--wide {
+  width: 100%;
+}
+
+.console__when {
+  white-space: nowrap;
+}
+
 .console__row--disabled {
   color: var(--muted);
 }

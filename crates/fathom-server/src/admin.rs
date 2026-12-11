@@ -87,7 +87,10 @@ impl FromRequest<AdminState> for Signed {
 pub fn router(state: AdminState) -> Router {
     Router::new()
         // §1.1's verbs.
-        .route("/admin/accounts", post(create_account_shell))
+        .route(
+            "/admin/accounts",
+            get(list_accounts).post(create_account_shell),
+        )
         .route(
             "/admin/accounts/{account}/enrolment",
             post(issue_account_enrolment),
@@ -642,6 +645,42 @@ async fn list_organisations(
         .into_response())
 }
 
+/// `GET /admin/accounts` — every account on the server, so Admin offers a
+/// picker instead of a typed id (UI review r1, 2026-12-11). One line per
+/// account, tab-separated: `id`, `address`, `disabled` (`1` or `0`),
+/// `display_name`. Tabs and line breaks in a name are read as spaces; the
+/// name is last so a parser keeps whatever else it holds.
+async fn list_accounts(
+    State(state): State<AdminState>,
+    signed: Signed,
+) -> Result<Response, Refusal> {
+    let session = verify(&state, &signed).await?;
+    let rows = state
+        .operators
+        .list_accounts(&session)
+        .await
+        .map_err(AdminRefusal)?;
+    let mut out = String::new();
+    for row in &rows {
+        let line = [
+            row.id.clone(),
+            row.address.clone(),
+            if row.disabled { "1" } else { "0" }.to_string(),
+            row.display_name.clone(),
+        ]
+        .map(|f| f.replace(['\t', '\n', '\r'], " "))
+        .join("\t");
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok((
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        out,
+    )
+        .into_response())
+}
+
 /// `POST /admin/operators` — §5.5's request half.
 ///
 /// Body: `LP(display_name) ‖ LP(address) ‖ LP(assertion)`, where the assertion
@@ -835,7 +874,9 @@ async fn activity_before(
 /// `seq`, `at` (unix seconds), `entry_type`, `ok` (`1` when the entry's seal,
 /// link and metadata binding verified, else `0` and every field after is
 /// empty), `account`, `name` (the account's display name, or empty), `client`,
-/// `via`, `reason`.
+/// `via`, `reason`, `as` (`admin` when the entry is an act on the console,
+/// made with the operator custody; then `account` is the account that holds
+/// it, or the operator's own id where none is bound, and `name` its name).
 ///
 /// **Chosen fields, not the metadata.** An entry also carries session ids, key
 /// fingerprints and the keyed hash of a claimed address; the page needs none of
@@ -863,37 +904,72 @@ async fn activity(
     let entries = crate::chains::recent_site_entries(&tx, &state.ring, before, ACTIVITY_PAGE)
         .await
         .map_err(|e| AdminRefusal(OperatorError::from(e)))?;
-    let mut names = std::collections::BTreeMap::<String, String>::new();
+    tx.commit()
+        .await
+        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
+    let field = |metadata: &Option<Vec<u8>>, name: &str| -> String {
+        match metadata
+            .as_deref()
+            .and_then(|m| fathom_canon::Json::parse_canonical(m).ok())
+        {
+            Some(fathom_canon::Json::Obj(map)) => match map.get(name) {
+                Some(fathom_canon::Json::Str(s)) => s.clone(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
+    };
+    // UI review r1: the Who column shows a name, and an act on the console
+    // (an entry naming an `operator`) shows the person who holds that custody,
+    // marked as a server admin, rather than a raw id.
+    let mut accounts = Vec::new();
+    let mut operators = Vec::new();
+    for entry in &entries {
+        let account = field(&entry.metadata, "account");
+        if !account.is_empty() {
+            accounts.push(account);
+        } else {
+            let operator = field(&entry.metadata, "operator");
+            if !operator.is_empty() {
+                operators.push(operator);
+            }
+        }
+    }
+    accounts.sort();
+    accounts.dedup();
+    operators.sort();
+    operators.dedup();
+    let names = state
+        .operators
+        .activity_names(&accounts, &operators)
+        .await
+        .map_err(AdminRefusal)?;
     let mut out = Vec::with_capacity(entries.len() * 96);
     for entry in &entries {
-        let fields = entry
-            .metadata
-            .as_deref()
-            .and_then(|m| fathom_canon::Json::parse_canonical(m).ok());
-        let field = |name: &str| -> String {
-            match &fields {
-                Some(fathom_canon::Json::Obj(map)) => match map.get(name) {
-                    Some(fathom_canon::Json::Str(s)) => s.clone(),
-                    _ => String::new(),
-                },
-                _ => String::new(),
+        let mut account = field(&entry.metadata, "account");
+        let mut role = "";
+        let mut name = String::new();
+        if !account.is_empty() {
+            if let Some((_, n)) = names.get(&account) {
+                name = n.clone();
             }
-        };
-        let account = field("account");
-        if !account.is_empty() && !names.contains_key(&account) {
-            let row = tx
-                .query_opt(
-                    "SELECT display_name FROM accounts WHERE id = $1",
-                    &[&account],
-                )
-                .await
-                .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-            names.insert(
-                account.clone(),
-                row.map(|r| r.get::<_, String>(0)).unwrap_or_default(),
-            );
+        } else {
+            let operator = field(&entry.metadata, "operator");
+            if !operator.is_empty() {
+                role = "admin";
+                match names.get(&operator) {
+                    Some((bound, n)) => {
+                        account = if bound.is_empty() {
+                            operator.clone()
+                        } else {
+                            bound.clone()
+                        };
+                        name = n.clone();
+                    }
+                    None => account = operator,
+                }
+            }
         }
-        let name = names.get(&account).cloned().unwrap_or_default();
         let ok = entry.metadata.is_some();
         let line = [
             entry.seq.to_string(),
@@ -902,17 +978,15 @@ async fn activity(
             if ok { "1" } else { "0" }.to_string(),
             account,
             name,
-            field("client"),
-            field("via"),
-            field("reason"),
+            field(&entry.metadata, "client"),
+            field(&entry.metadata, "via"),
+            field(&entry.metadata, "reason"),
+            role.to_string(),
         ]
         .map(|f| f.replace(['\t', '\n', '\r'], " "))
         .join("\t");
         crypto::lp(&mut out, line.as_bytes());
     }
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
     Ok(bytes_response(out))
 }
 

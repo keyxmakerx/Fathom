@@ -653,6 +653,15 @@ pub struct Operator {
     pub address: Option<String>,
 }
 
+/// One account as Admin › Accounts lists it (`OperatorStore::list_accounts`).
+#[derive(Clone, Debug)]
+pub struct AccountListRow {
+    pub id: String,
+    pub address: String,
+    pub display_name: String,
+    pub disabled: bool,
+}
+
 impl Operator {
     /// §5.5's sentence for the console: *"created by X, never independently
     /// signed in"*, beside every operator until that stops being true.
@@ -3272,6 +3281,110 @@ impl OperatorStore {
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+    }
+
+    /// Every account on the server, by id, sign-in address, display name and
+    /// whether it is turned off: what Admin › Accounts needs to offer a picker
+    /// instead of a typed id (UI review r1, 2026-12-11). Recorded as an operator
+    /// read, as every register page is.
+    ///
+    /// **Nothing here an operator could not already reach.** Admin makes these
+    /// accounts at an address and a name, turns them off by id, and the register
+    /// (`list_operators`) and the AI page (ADR-0072 decision 24) already show a
+    /// name and an address read the same way: the account custody beside the
+    /// operator one, dropped again before commit. Only these four columns are
+    /// read; credentials stay where they are. The system account (`0074`) is
+    /// left out: it signs in nowhere and cannot be invited or turned off.
+    pub async fn list_accounts(
+        &self,
+        operator: &VerifiedSession,
+    ) -> Result<Vec<AccountListRow>, OperatorError> {
+        self.record_read(operator, "accounts").await?;
+        let acting = self.acting_operator(operator)?;
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_operator_custody(&tx).await?;
+        self.check_operator_live(&tx, &acting).await?;
+        tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
+            .await?;
+        let rows = tx
+            .query(
+                "SELECT id, email, display_name, disabled_at IS NOT NULL \
+                   FROM accounts WHERE id <> $1 ORDER BY created_at, id",
+                &[&crate::system_account::SYSTEM_ACCOUNT_ID],
+            )
+            .await?;
+        tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
+            .await?;
+        leave_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(rows
+            .iter()
+            .map(|row| AccountListRow {
+                id: row.get(0),
+                address: row.get(1),
+                display_name: row.get(2),
+                disabled: row.get(3),
+            })
+            .collect())
+    }
+
+    /// The names Admin › Activity shows in its Who column (UI review r1). An
+    /// entry names an `account`, or an `operator` for an act on the console;
+    /// an operator is shown as the account that holds the custody
+    /// (`operator_account_bindings`, ADR-0055 decision 1), so one person reads
+    /// as one name whichever hat they wore. An operator with no binding (made
+    /// before decision 1) keeps its own register name.
+    ///
+    /// Answers `id -> (account id, display name)`, for every id asked about
+    /// that resolves. Read as `list_operators` reads: operator and account
+    /// custody, dropped again before commit.
+    pub async fn activity_names(
+        &self,
+        accounts: &[String],
+        operators: &[String],
+    ) -> Result<BTreeMap<String, (String, String)>, OperatorError> {
+        let mut out = BTreeMap::new();
+        if accounts.is_empty() && operators.is_empty() {
+            return Ok(out);
+        }
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_operator_custody(&tx).await?;
+        tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
+            .await?;
+        if !accounts.is_empty() {
+            for row in tx
+                .query(
+                    "SELECT id, display_name FROM accounts WHERE id = ANY($1)",
+                    &[&accounts],
+                )
+                .await?
+            {
+                let id: String = row.get(0);
+                out.insert(id.clone(), (id, row.get(1)));
+            }
+        }
+        if !operators.is_empty() {
+            for row in tx
+                .query(
+                    "SELECT o.id, COALESCE(a.id, ''), COALESCE(a.display_name, o.display_name) \
+                       FROM operators o \
+                       LEFT JOIN operator_account_bindings b ON b.operator_id = o.id \
+                       LEFT JOIN accounts a ON a.id = b.account_id \
+                      WHERE o.id = ANY($1)",
+                    &[&operators],
+                )
+                .await?
+            {
+                out.insert(row.get(0), (row.get(1), row.get(2)));
+            }
+        }
+        tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
+            .await?;
+        leave_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(out)
     }
 
     // -----------------------------------------------------------------------

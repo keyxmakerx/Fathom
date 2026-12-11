@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 
 import { beginSignIn, completeSignIn, isSecondFactorNeeded, signOut, type SignInChallenge } from './api/auth';
 import { identityOfSlot, PRINCIPAL_KIND_OPERATOR } from './api/constants';
-import { appCodeEnrolmentRequired } from './api/credentials';
+import { appCodeEnrolmentRequired, fetchOwnName } from './api/credentials';
 import { ApiRefusal } from './api/errors';
 import { makePracticeSpace } from './components/home/practiceSpace';
 import { FIRST_SAMPLE_WORDS } from './components/home/PracticeWelcome';
@@ -53,8 +53,7 @@ import { PopoverRow, usePopoverClose } from './components/shell/Popover';
 import type { PathPart } from './components/shell/types';
 import { SignIn } from './components/SignIn';
 import { generateKeyPair, listKeySlots } from './crypto/keys';
-import { initialsFromAddress } from './initials';
-import { selfMark } from './selfMark';
+import { ownInitials, useOwnInitials } from './ownName';
 import { installExpiryTimers } from './state/expiryTimers';
 import { takeSignedOutNotice } from './state/signedOutNotice';
 import {
@@ -185,6 +184,10 @@ function AdminCodePromptForm({
 
 export default function App() {
   const session = useSyncExternalStore(subscribe, getSession);
+  // UI review r1, H7: the bar's letters come from the account's own name (the server's rule, `initials.ts`), asked
+  // of the server once per address and remembered, so Home, Admin and the canvas show one mark.
+  const ownAddress = (getSessionOn(ACCOUNT_PLANE) ?? (session?.kind === 'operator' ? null : session))?.address ?? '';
+  useOwnInitials(ownAddress, ownAddress !== '' ? fetchOwnName : undefined);
 
   // ADR-0057 decision 4: restores the account session before first render,
   // so the sign-in door never flashes. Decision 6 excludes Site, which
@@ -996,7 +999,7 @@ export default function App() {
   const account =
     session.kind === 'operator' && accountSession === null
       ? { initials: 'OP', address: session.address }
-      : { initials: selfMark((accountSession ?? session).address) ?? initialsFromAddress((accountSession ?? session).address), address: (accountSession ?? session).address };
+      : { initials: ownInitials((accountSession ?? session).address), address: (accountSession ?? session).address };
   const backToHome = (tab: HomeTab = 'designs') => {
     setHomeTab(tab);
     setView({ kind: 'home' });
