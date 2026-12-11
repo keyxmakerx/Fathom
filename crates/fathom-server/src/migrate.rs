@@ -513,6 +513,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // Which organisations a session has opened, so a Steward sees and ends only those (#50, #86).
+    // Numbered 0090: the feature-complete threads were given 0090 to 0099.
+    Migration {
+        version: 90,
+        name: "0090_session_organisations.sql",
+        sql: include_str!("../migrations/0090_session_organisations.sql"),
+    },
     Migration {
         version: 100,
         name: "0100_passkeys.sql",

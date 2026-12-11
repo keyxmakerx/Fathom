@@ -9036,3 +9036,105 @@ async fn recover_operator_retires_the_accounts_passkeys() {
     );
     assert_eq!(version, 2);
 }
+
+/// #50, ASVS 5.0.0 7.4.2 ("terminates all active sessions when a user account is disabled or
+/// deleted"; OWASP ASVS v5.0.0, 0x16-V7-Session-Management.md, read 2026-12-11), through the
+/// path an operator actually takes (`POST /admin/accounts/{account}/disabled`): every session
+/// of the account ends with its sign-out recorded, and turning the account back on brings none
+/// of them back.
+#[tokio::test]
+async fn an_operator_disabling_an_account_ends_its_sessions_and_re_enabling_revives_none() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions_store = sessions(&pool, Arc::clone(&ring)).await;
+    let operators_store = store(&pool, Arc::clone(&ring), Duration::from_secs(1)).await;
+    let operator = a_bootstrapped_operator(&operators_store, &sessions_store).await;
+
+    let address = unique("disabled-browsers@example.org");
+    let invitation = operators_store
+        .create_account_shell(&operator.session, &address, "Two browsers")
+        .await
+        .expect("shell");
+    let key = SoftwareKey::random().expect("a keypair");
+    operators_store
+        .redeem_account_enrolment(&invitation.token, &address, &key.public_key())
+        .await
+        .expect("redeem");
+    let account_id: String = superuser()
+        .await
+        .query_one("SELECT id FROM accounts WHERE email = $1", &[&address])
+        .await
+        .expect("the account")
+        .get(0);
+
+    let first = an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+    let second = an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+    for browser in [&first, &second] {
+        try_verify(
+            &sessions_store,
+            &browser.signed_in,
+            &browser.session_key,
+            "GET",
+            "/x",
+            b"",
+        )
+        .await
+        .expect("live before");
+    }
+
+    let acting = operator
+        .session_for(&sessions_store, "POST", "/admin/accounts/x/disabled", b"")
+        .await;
+    operators_store
+        .set_account_disabled(&acting, &account_id, true)
+        .await
+        .expect("disable");
+
+    let client = superuser().await;
+    let live: i64 = client
+        .query_one(
+            "SELECT count(*) FROM sessions WHERE principal_id = $1",
+            &[&account_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(live, 0, "every session of the disabled account is gone");
+    let revoked: i64 = client
+        .query_one(
+            "SELECT count(*) FROM session_revocations WHERE session_id = ANY($1)",
+            &[&vec![
+                first.signed_in.session_id.clone(),
+                second.signed_in.session_id.clone(),
+            ]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(revoked, 2, "both sign-outs are recorded");
+
+    let acting = operator
+        .session_for(&sessions_store, "POST", "/admin/accounts/x/disabled", b"")
+        .await;
+    operators_store
+        .set_account_disabled(&acting, &account_id, false)
+        .await
+        .expect("enable again");
+    for browser in [&first, &second] {
+        assert!(
+            try_verify(
+                &sessions_store,
+                &browser.signed_in,
+                &browser.session_key,
+                "GET",
+                "/x",
+                b""
+            )
+            .await
+            .is_err(),
+            "re-enabling the account revives no old browser"
+        );
+    }
+    an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+}

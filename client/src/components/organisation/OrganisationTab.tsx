@@ -16,12 +16,13 @@ import type { Organisation } from '../../api/organisations';
 import { fetchPeople, removeAccess, secondSteward, type AccessRow, type People } from '../../api/people';
 import { fetchRules, setRule, type PlanRules } from '../../api/planApprovals';
 import type { Place, Scope } from '../../api/scopes';
-import { shareWith } from '../../api/share';
+import { makeSteward, shareWith } from '../../api/share';
 import { AiPanel } from '../ai/AiPanel';
 import { canStewardFor } from '../home/capabilities';
 import { FoldersPanel, type FoldersPanelProps, type Loadable } from './FoldersPanel';
 import { InviteForm, LinkCard } from './InvitePanel';
-import { accessWords, dateTimeLabel } from './model';
+import { BrowsersPage } from './BrowsersPage';
+import { accessWords, dateTimeLabel, soleStewardAt } from './model';
 import { setTypeItYourself } from '../../api/organisations';
 import { setTermixFetch, setTermixOff } from '../../api/termix';
 import { PeopleList, PersonPage } from './PeoplePanel';
@@ -45,6 +46,8 @@ type Page =
   | { kind: 'invite' }
   | { kind: 'link'; issued: IssuedInvitation; name: string; access: string; added: boolean; notAddedBecause: string | null }
   | { kind: 'waiting' }
+  // #50: every browser that opened the organisation, or one person's (`account`).
+  | { kind: 'browsers'; account?: string }
   | { kind: 'folders' }
   | { kind: 'passwords' }
   | { kind: 'ai' }
@@ -321,6 +324,18 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
         />
       );
     }
+    if (page.kind === 'browsers') {
+      const list = people.status === 'ready' ? people.value.people : [];
+      return (
+        <BrowsersPage
+          key={page.account ?? 'all'}
+          organisation={org}
+          people={list}
+          account={page.account ?? null}
+          onBack={page.account ? () => go({ kind: 'person', account: page.account as string }) : undefined}
+        />
+      );
+    }
     if (page.kind === 'waiting') {
       if (waiting.status === 'loading') return <p className="home__muted">Loading…</p>;
       if (waiting.status === 'error') {
@@ -361,6 +376,19 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
           onBack={() => go({ kind: 'people' })}
           onOpenWaiting={() => go({ kind: 'waiting' })}
           throughTeams={person.state === 'active' ? <ThroughTeams organisation={org} account={person.account} scopes={scopes.status === 'ready' ? scopes.value : []} /> : undefined}
+          browsers={
+            person.state === 'active' && organisationSteward && !person.you ? (
+              <div className="org-box" data-testid="person-browsers">
+                <div className="home__label">Signed-in browsers</div>
+                <p className="org-note">The browsers {person.name} has used here, and signing them out of one or all.</p>
+                <div className="org-actions">
+                  <button type="button" className="org-btn" onClick={() => go({ kind: 'browsers', account: person.account })}>
+                    See their browsers
+                  </button>
+                </div>
+              </div>
+            ) : undefined
+          }
           onRemove={(row: AccessRow) =>
             void act(async () => {
               const result = await removeAccess(org, row);
@@ -397,10 +425,22 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
                   })
               : undefined
           }
-          onGive={(capability, scopeId) =>
+          organisationName={organisation.displayName}
+          soleStewardAt={(scopeId) => soleStewardAt(people.value.people, scopeId)}
+          wholeOrganisation={organisationSteward}
+          onGive={(capability, scopeId, sole) =>
             void act(async () => {
-              await shareWith(org, scopeId, person.account, capability);
-              setNotice('Signed. They have that access now.');
+              if (capability === 'steward') {
+                const made = await makeSteward(org, scopeId, person.account, sole);
+                setNotice(
+                  made.needsSecond
+                    ? `Signed. ${person.name} becomes a Steward once another Steward approves it in Waiting for you.`
+                    : `Signed. ${person.name} becomes a Steward on ${dateTimeLabel(made.effectiveFromUnix)}, 24 hours from now.`,
+                );
+              } else if (scopeId !== null) {
+                await shareWith(org, scopeId, person.account, capability);
+                setNotice('Signed. They have that access now.');
+              }
               reload();
             })
           }
@@ -418,6 +458,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
   }
 
   const current = page.kind === 'person' || page.kind === 'invite' || page.kind === 'link' ? 'people' : page.kind;
+
 
   if (aiOnly) {
     return (

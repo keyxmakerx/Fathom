@@ -455,6 +455,23 @@ impl TenantContext {
 ///
 /// Today it means organisation membership and nothing finer. When scope grants
 /// exist, the narrower check goes here and every `design_payload` query inherits it.
+/// **Is this account disabled?** `Some(true)` disabled, `Some(false)` in good standing, `None`
+/// no such account visible. The one question both a browser session (`sessions::verify_*`) and
+/// an AI app's connection (`ai::open`) ask on every request, so a disabled account stops both at
+/// once (#50, ASVS 5.0.0 7.4.2). Needs `app.account_id` set to `account` (`accounts_readable`).
+pub async fn account_disabled(
+    tx: &Transaction<'_>,
+    account: &str,
+) -> Result<Option<bool>, tokio_postgres::Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT disabled_at IS NOT NULL FROM accounts WHERE id = $1",
+            &[&account],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
 pub async fn open_tenant_context(
     tx: &Transaction<'_>,
     tenant: OrganisationId,

@@ -538,8 +538,13 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   key and a key-check code to read out, and the steward confirms everyone waiting with one signature action
   (up to 500, full list shown first, proposal checked against the rows before signing); steward requests one
   at a time, second-steward approval in the same screen, per-person page with Remove and Give more access.
-  Not built: removing access given to the whole organisation (the server's revoke route needs a folder),
-  making an existing member a Steward, the contact email after confirmation.
+  #50: Remove works on access given to the whole organisation, and Give more access makes an existing
+  member a Steward (a day's wait for a sole Steward, otherwise a second Steward). Steward › Signed-in
+  browsers (the organisation's Steward only) lists every browser that has opened the organisation, 50
+  at a time with a search, and signs out one, one person's or everyone else's (ADR-0057 amendment
+  2026-12-11, migration 0090). Disabling an account ends its sessions and AI app connections. Share ›
+  Invite someone new adds a person to that design's folder only. Not built: the contact email after
+  confirmation, public view links and the API page (picks made on the Sign-offs card, not built yet).
 - **About Fathom** (You panel) lists every shipped library and licence; `scripts/licences-npm.mjs` fails
   CI when a package's licence is off `deny.toml`'s list or the list and lockfile disagree (`--write` fixes).
 - **What a pasted Junos SRX config now records for the path trace** (ADR-0061 item 9, schema 0.17).

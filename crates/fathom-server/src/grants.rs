@@ -53,6 +53,32 @@ use crate::sealed_list;
 /// need a surface that does not exist yet (named as unbuilt in `0011`).
 pub const SOLE_STEWARD_DELAY_SECONDS: i64 = 24 * 60 * 60;
 
+/// How long a steward grant lasts. `0011` refuses a steward grant with no expiry, and this is
+/// the number the owner chose. One rule for every way a Steward is made: an invitation and
+/// making an existing member a Steward (#50).
+pub const STEWARD_GRANT_LIFETIME_SECONDS: i64 = 365 * 24 * 60 * 60;
+
+/// The expiry a grant request implies: none for read, draw and firmware, and for a steward
+/// grant the one named or [`STEWARD_GRANT_LIFETIME_SECONDS`] from `now`. An expiry past that
+/// lifetime, or not past the sole-steward delay, is refused.
+pub fn grant_expiry(
+    capability: Capability,
+    asked: Option<i64>,
+    now: i64,
+) -> Result<i64, AuthorityError> {
+    if capability != Capability::Steward {
+        return Ok(0);
+    }
+    let latest = now + STEWARD_GRANT_LIFETIME_SECONDS;
+    match asked {
+        None => Ok(latest),
+        Some(at) if at > now + SOLE_STEWARD_DELAY_SECONDS && at <= latest => Ok(at),
+        Some(_) => Err(AuthorityError::Stale(
+            "the steward grant's expiry is out of range",
+        )),
+    }
+}
+
 /// How far into the past a proposal's `effective_from` may have drifted when the
 /// signed grant comes back (§3.3).
 ///
@@ -1480,10 +1506,11 @@ async fn propose_grant_inner(
 
     let now = now_unix();
     let state = read_authority_state(tx, &organisation).await?;
-    let choices = server_choices(&state, request.capability, now)?;
+    let scope_text = request.scope.map(|s| s.to_string());
+    let covering = covering_scopes(tx, &organisation, scope_text.as_deref()).await?;
+    let choices = server_choices(&state, request.capability, &covering, now)?;
 
     let epoch = next_epoch(tx, &organisation).await?;
-    let scope_text = request.scope.map(|s| s.to_string());
 
     let proposal = GrantProposal {
         organisation,
@@ -1521,9 +1548,10 @@ struct ServerChoices {
 fn server_choices(
     state: &AuthorityState,
     capability: Capability,
+    covering: &BTreeSet<Option<String>>,
     now: i64,
 ) -> Result<ServerChoices, AuthorityError> {
-    let sole = capability == Capability::Steward && state.steward_count(now) <= 1;
+    let sole = capability == Capability::Steward && state.steward_count(now, covering) <= 1;
     if sole && state.a_weakening_act_is_pending(now) {
         return Err(AuthorityError::SoleStewardPathBlocked);
     }
@@ -1642,7 +1670,8 @@ pub(crate) async fn sign_grant_at(
     // determination is checked BEFORE the epoch, so an overtaken proposal says
     // which fact moved.
     let state = read_authority_state(tx, &organisation).await?;
-    let choices = server_choices(&state, proposal.capability, now)?;
+    let covering = covering_scopes(tx, &organisation, proposal.scope.as_deref()).await?;
+    let choices = server_choices(&state, proposal.capability, &covering, now)?;
     if choices.sole_steward_appointment != proposal.sole_steward_appointment {
         return Err(AuthorityError::Stale(
             "the sole-steward determination has changed",
@@ -2390,13 +2419,14 @@ pub struct RevokeView {
     pub steward: bool,
 }
 
-/// The message to sign to revoke one grant made exactly at `scope`: `read`,
-/// `draw`, or `steward`. Never a genesis or recovery grant, which are
-/// root-signed and have their own controls.
+/// The message to sign to revoke one grant made exactly at `scope` (`None`: the
+/// organisation itself, #50): `read`, `draw`, `firmware` or `steward`. Never a genesis or
+/// recovery grant, which are root-signed and have their own controls, and never the
+/// caller's own.
 pub async fn revoke_bytes_for_share(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    scope: ScopeId,
+    scope: Option<ScopeId>,
     grant_id: &str,
     at_unix: i64,
 ) -> Result<RevokeView, AuthorityError> {
@@ -2413,12 +2443,12 @@ pub async fn revoke_bytes_for_share(
     })
 }
 
-/// [`revoke_grant`], limited to a non-genesis grant made exactly at `scope`.
-/// Answers when it takes effect.
+/// [`revoke_grant`], limited to a non-genesis grant of someone else made exactly at `scope`
+/// (`None`: the organisation itself). Answers when it takes effect.
 pub async fn revoke_shared_grant(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    scope: ScopeId,
+    scope: Option<ScopeId>,
     grant_id: &str,
     signature: &[u8],
     at_unix: i64,
@@ -2427,20 +2457,27 @@ pub async fn revoke_shared_grant(
     revoke_grant(tx, auth, grant_id, signature, at_unix).await
 }
 
+/// The one gate in front of both revoke routes, scoped or organisation-wide: the caller
+/// stewards `scope` (the organisation root for `None`), and the grant is a live, non-genesis,
+/// non-recovery grant made exactly there, **to someone other than the caller** (#50: removing
+/// your own access, at the root above all, could leave nobody to steward it; a person leaves
+/// by another Steward's hand).
 async fn revocable_grant_at(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    scope: ScopeId,
+    scope: Option<ScopeId>,
     grant_id: &str,
 ) -> Result<Grant, AuthorityError> {
-    authorise_account(tx, auth, Some(scope), Capability::Steward).await?;
+    authorise_account(tx, auth, scope, Capability::Steward).await?;
     let grant = read_grant(tx, grant_id)
         .await?
         .ok_or(AuthorityError::NotAuthorised)?;
+    let scope_text = scope.map(|s| s.to_string());
     if grant.organisation_id != auth.organisation()
-        || grant.scope_id.as_deref() != Some(scope.to_string().as_str())
+        || grant.scope_id != scope_text
         || grant.is_genesis
         || grant.is_recovery
+        || grant.subject_id == auth.actor()
     {
         return Err(AuthorityError::NotAuthorised);
     }
@@ -2623,7 +2660,8 @@ pub(crate) async fn access_lines(
         let direct = check
             .holds(tx, auth, verified, g.scope_id.as_deref())
             .await?;
-        let revocable = direct && !g.is_genesis && !g.is_recovery;
+        // The revoke gate's own rule (`revocable_grant_at`): never the caller's own grant.
+        let revocable = direct && !g.is_genesis && !g.is_recovery && g.subject_id != caller;
         let line = |scope: Option<String>, inherited: bool| AccessLine {
             scope,
             capability: g.capability,
@@ -2813,7 +2851,13 @@ pub(crate) async fn propose_grants_for_keys(
 
     let mut out = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
-        let choices = server_choices(&verified.state, item.capability, now)?;
+        let covering = covering_scopes(
+            tx,
+            &organisation,
+            item.scope.map(|s| s.to_string()).as_deref(),
+        )
+        .await?;
+        let choices = server_choices(&verified.state, item.capability, &covering, now)?;
         let proposal = GrantProposal {
             organisation: organisation.clone(),
             scope: item.scope.map(|s| s.to_string()),
@@ -2842,6 +2886,7 @@ pub(crate) async fn propose_grants_for_keys(
 pub(crate) async fn is_sole_steward_appointment(
     tx: &Transaction<'_>,
     organisation: &str,
+    scope: Option<&str>,
     capability: Capability,
     now: i64,
 ) -> Result<bool, AuthorityError> {
@@ -2849,7 +2894,8 @@ pub(crate) async fn is_sole_steward_appointment(
         return Ok(false);
     }
     let state = read_authority_state(tx, organisation).await?;
-    Ok(server_choices(&state, capability, now)?.sole_steward_appointment)
+    let covering = covering_scopes(tx, organisation, scope).await?;
+    Ok(server_choices(&state, capability, &covering, now)?.sole_steward_appointment)
 }
 
 /// The authority head's epoch today (0 when the organisation has none).
@@ -3405,10 +3451,20 @@ impl AuthorityState {
     /// steward manufactured from one signature. Suspension stops a steward acting;
     /// it does not remove them from the count that decides whether a second
     /// signature is required.
-    fn steward_count(&self, at_unix: i64) -> usize {
+    ///
+    /// **Only Stewards who could second it count** (#50): a Steward grant at the
+    /// appointment's place or above it, `covering` being that place and its
+    /// ancestors ([`covering_scopes`]). [`second_grant`] takes a seconding only
+    /// from a Steward of the grant's own place, so counting a Steward of another
+    /// folder asked for a second signature nobody could give: a sole Steward of
+    /// the organisation with one folder Steward could never appoint another.
+    fn steward_count(&self, at_unix: i64, covering: &BTreeSet<Option<String>>) -> usize {
         let mut subjects = BTreeSet::new();
         for grant in &self.grants {
             if grant.capability != Capability::Steward {
+                continue;
+            }
+            if !covering.contains(&grant.scope_id) {
                 continue;
             }
             if self.revoked_by(&grant.id, at_unix) {
@@ -4717,21 +4773,82 @@ mod tests {
             plan_rules: Vec::new(),
         };
         // No live steward at all, which is the most permissive input there is.
-        assert_eq!(state.steward_count(1_000), 0);
+        let root: BTreeSet<Option<String>> = [None].into_iter().collect();
+        assert_eq!(state.steward_count(1_000, &root), 0);
         for capability in [Capability::Read, Capability::Draw] {
-            let choices = server_choices(&state, capability, 1_000).expect("not blocked");
+            let choices = server_choices(&state, capability, &root, 1_000).expect("not blocked");
             assert!(
                 !choices.sole_steward_appointment,
                 "{capability:?} never takes §3.5's sole-steward path"
             );
             assert_eq!(choices.effective_from_unix, 1_000, "and it is live at once");
         }
-        let choices = server_choices(&state, Capability::Steward, 1_000).expect("not blocked");
+        let choices =
+            server_choices(&state, Capability::Steward, &root, 1_000).expect("not blocked");
         assert!(choices.sole_steward_appointment);
         assert_eq!(
             choices.effective_from_unix,
             1_000 + SOLE_STEWARD_DELAY_SECONDS,
             "the flag and the delay are one decision"
+        );
+    }
+
+    #[test]
+    fn only_a_steward_who_could_second_it_counts_against_the_sole_path() {
+        // #50 attack round: a sole Steward of the organisation and a Steward of folder S.
+        let steward = |id: &str, subject: &str, scope: Option<&str>| Grant {
+            id: id.to_string(),
+            organisation_id: "O".to_string(),
+            scope_id: scope.map(str::to_string),
+            subject_id: subject.to_string(),
+            subject_key_fpr: [0; 32],
+            capability: Capability::Steward,
+            granted_by: None,
+            granter_key_fpr: [0; 32],
+            granter_sig: Vec::new(),
+            is_genesis: false,
+            is_recovery: false,
+            sole_steward_appointment: false,
+            auth_epoch: 1,
+            effective_from_unix: 0,
+            expires_at_unix: 10_000,
+            chain_seq: 1,
+            row_version: 1,
+            row_seal: Vec::new(),
+        };
+        let state = AuthorityState {
+            organisation: "O".to_string(),
+            grants: vec![steward("G1", "A", None), steward("G2", "F", Some("S"))],
+            secondings: Vec::new(),
+            suspensions: Vec::new(),
+            revocations: Vec::new(),
+            team_acts: Vec::new(),
+            role_defs: Vec::new(),
+            plan_rules: Vec::new(),
+        };
+        let root: BTreeSet<Option<String>> = [None].into_iter().collect();
+        let folder: BTreeSet<Option<String>> = [None, Some("S".to_string())].into_iter().collect();
+        let other: BTreeSet<Option<String>> = [None, Some("T".to_string())].into_iter().collect();
+        assert_eq!(
+            state.steward_count(1_000, &root),
+            1,
+            "F cannot second a whole-organisation grant"
+        );
+        assert!(
+            server_choices(&state, Capability::Steward, &root, 1_000)
+                .unwrap()
+                .sole_steward_appointment
+        );
+        assert_eq!(state.steward_count(1_000, &folder), 2, "at S, F can");
+        assert!(
+            !server_choices(&state, Capability::Steward, &folder, 1_000)
+                .unwrap()
+                .sole_steward_appointment
+        );
+        assert_eq!(
+            state.steward_count(1_000, &other),
+            1,
+            "at another folder, F cannot"
         );
     }
 

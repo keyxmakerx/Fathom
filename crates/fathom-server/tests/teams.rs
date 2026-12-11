@@ -891,7 +891,8 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
     // The Steward list's organisation-only pages (`stewardRail.ts`), each with the server check
     // this test proves refuses a Steward of one folder. A page marked there and not proved here,
     // or proved here and not marked there, fails: the rail hides exactly what the server refuses.
-    const ORGANISATION_ONLY: [&str; 5] = [
+    const ORGANISATION_ONLY: [&str; 6] = [
+        "browsers",
         "firmware",
         "device-reading",
         "order-types",
@@ -965,6 +966,9 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
         approved.err()
     );
     assert!(!device_reading::is_steward(&tx, &auth).await.unwrap());
+    // Signed-in browsers (#50): every organisation sessions route asks `grants::is_steward`,
+    // which is `holds(None, Steward)` (`api::require_organisation_steward`), the same question
+    // `device_reading::is_steward` answers just above; `tests/sessions.rs` drives the route.
 
     let fetch = termix::set_fetch(&tx, &auth, true).await;
     assert!(

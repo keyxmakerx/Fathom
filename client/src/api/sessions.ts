@@ -1,6 +1,7 @@
 // ADR-0057 decision 8: "Signed-in browsers" (OWASP ASVS 5.0.0 7.5.2). Lists
-// and ends this account's sessions; the admin surface (7.4.5) is not yet
-// built in this client, so only these self-service routes are bound here.
+// and ends this account's sessions, and (#50, 7.4.5) a Steward's list of every
+// browser that has opened the organisation, with one, a person's or everyone's
+// sign-out. A Steward never sees an address (#86).
 
 import { concatBytes, lp, readLp, readU32LE, readU64LE, utf8 } from '../crypto/bytes';
 import { signedFetch } from './signedFetch';
@@ -36,7 +37,7 @@ function textOrNull(bytes: Uint8Array): string | null {
 }
 
 /** One [`SessionSummary`] record, and the rest of the message after it. */
-function parseOne(bytes: Uint8Array): { value: SessionSummary; rest: Uint8Array } {
+export function parseOne(bytes: Uint8Array): { value: SessionSummary; rest: Uint8Array } {
   const { value: sessionIdBytes, rest: r1 } = readLp(bytes);
   const { value: browserLabelBytes, rest: r2 } = readLp(r1);
   const { value: addressClassBytes, rest: r3 } = readLp(r2);
@@ -104,4 +105,54 @@ export async function endSession(sessionId: string, code: string): Promise<void>
  * 7.5.2). Needs a current authenticator code; this session is left alone. */
 export async function endOtherSessions(code: string): Promise<void> {
   await signedFetch('POST', '/sessions/end-others', buildCodeBody(code));
+}
+
+// ---- #50: a Steward's Signed-in browsers (ASVS 5.0.0 7.4.5) ----
+
+/** One row of the organisation's list: whose browser it is, and the browser. */
+export interface OrganisationSession {
+  account: string;
+  session: SessionSummary;
+}
+
+/** `u32(count) ‖ u8(more)` then per row `LP(account) ‖` one [`parseOne`] record. */
+export function parseOrganisationSessions(bytes: Uint8Array): { rows: OrganisationSession[]; more: boolean } {
+  const count = readU32LE(bytes);
+  const { value: more, rest: afterMore } = readU8(bytes.slice(4));
+  let rest: Uint8Array = afterMore;
+  const rows: OrganisationSession[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const { value: account, rest: r1 } = readLp(rest);
+    const read = parseOne(r1);
+    rows.push({ account: decoder.decode(account), session: read.value });
+    rest = read.rest;
+  }
+  if (rest.length !== 0) {
+    throw new Error('malformed response: trailing bytes after the organisation\'s browsers');
+  }
+  return { rows, more: more !== 0 };
+}
+
+const orgPath = (organisation: string) => `/organisations/${encodeURIComponent(organisation)}`;
+const memberPath = (organisation: string, account: string) => `${orgPath(organisation)}/members/${encodeURIComponent(account)}/sessions`;
+
+/** `GET /organisations/{o}/sessions`: every browser that has opened this organisation, most
+ * recently active first. A Steward of the whole organisation only. */
+export async function listOrganisationSessions(organisation: string): Promise<{ rows: OrganisationSession[]; more: boolean }> {
+  return parseOrganisationSessions(await signedFetch('GET', `${orgPath(organisation)}/sessions`));
+}
+
+/** Sign out one of `account`'s browsers, with the Steward's own current code. */
+export async function endMemberSession(organisation: string, account: string, sessionId: string, code: string): Promise<void> {
+  await signedFetch('POST', `${memberPath(organisation, account)}/end`, buildEndSessionBody(sessionId, code));
+}
+
+/** Sign out every browser of `account` that has opened this organisation. */
+export async function endMemberSessions(organisation: string, account: string, code: string): Promise<void> {
+  await signedFetch('POST', `${memberPath(organisation, account)}/end-all`, buildCodeBody(code));
+}
+
+/** Sign out everyone in the organisation but the Steward asking (all their own browsers stay). */
+export async function endOrganisationSessions(organisation: string, code: string): Promise<void> {
+  await signedFetch('POST', `${orgPath(organisation)}/sessions/end-all`, buildCodeBody(code));
 }

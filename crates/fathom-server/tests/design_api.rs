@@ -115,36 +115,51 @@ async fn an_account(pool: &Pool, name: &str) -> Person {
 }
 
 async fn bootstrap(pool: &Pool, ring: &KeyRing) -> Estate {
+    bootstrap_stewards(pool, ring, 1).await.0
+}
+
+/// An organisation whose genesis names `n` Stewards of the whole organisation: the estate (the
+/// first of them) and the others, each enrolled.
+async fn bootstrap_stewards(pool: &Pool, ring: &KeyRing, n: usize) -> (Estate, Vec<Person>) {
     let root = SoftwareKey::random().expect("a root keypair");
     let salt = [0x5au8; 16];
     let organisation_id = authority::derive_organisation_id(&root.public_key(), &salt);
     let root_fpr = authority::key_fingerprint(&root.public_key());
 
-    let steward = an_account(pool, "steward").await;
+    let mut stewards = Vec::new();
+    for _ in 0..n {
+        stewards.push(an_account(pool, "steward").await);
+    }
     let now = now_unix();
-    let subject_key_fpr = authority::key_fingerprint(&steward.key.public_key());
-    let facts = GrantFacts {
-        organisation: &organisation_id,
-        root_pubkey_fpr: &root_fpr,
-        scope: "",
-        subject: &steward.account.to_string(),
-        subject_key_fpr: &subject_key_fpr,
-        capability: Capability::Steward,
-        granter: None,
-        granter_key_fpr: &root_fpr,
-        effective_from_unix: now,
-        expires_at_unix: now + 365 * 24 * 3600,
-        sole_steward_appointment: false,
-        auth_epoch: 1,
-    };
-    let request = GenesisGrant {
-        subject: steward.account,
-        subject_key_fpr,
-        capability: Capability::Steward,
-        effective_from_unix: now,
-        expires_at_unix: now + 365 * 24 * 3600,
-        signature: root.sign(&authority::grant_bytes(&facts)),
-    };
+    let requests: Vec<GenesisGrant> = stewards
+        .iter()
+        .map(|steward| {
+            let subject_key_fpr = authority::key_fingerprint(&steward.key.public_key());
+            let facts = GrantFacts {
+                organisation: &organisation_id,
+                root_pubkey_fpr: &root_fpr,
+                scope: "",
+                subject: &steward.account.to_string(),
+                subject_key_fpr: &subject_key_fpr,
+                capability: Capability::Steward,
+                granter: None,
+                granter_key_fpr: &root_fpr,
+                effective_from_unix: now,
+                expires_at_unix: now + 365 * 24 * 3600,
+                sole_steward_appointment: false,
+                auth_epoch: 1,
+            };
+            GenesisGrant {
+                subject: steward.account,
+                subject_key_fpr,
+                capability: Capability::Steward,
+                effective_from_unix: now,
+                expires_at_unix: now + 365 * 24 * 3600,
+                signature: root.sign(&authority::grant_bytes(&facts)),
+            }
+        })
+        .collect();
+    let steward = stewards.remove(0);
 
     let mut client = pool.get().await.expect("connection");
     let tx = client.transaction().await.expect("begin");
@@ -155,18 +170,33 @@ async fn bootstrap(pool: &Pool, ring: &KeyRing) -> Estate {
         &unique("Org"),
         &root.public_key(),
         &salt,
-        &[request],
+        &requests,
     )
     .await
     .expect("genesis");
     tx.commit().await.expect("commit");
 
     enrol(pool, ring, genesis.organisation, &steward).await;
-
-    Estate {
-        organisation: genesis.organisation,
-        steward,
+    for other in &stewards {
+        repo::add_member(
+            pool,
+            genesis.organisation,
+            steward.account,
+            other.account,
+            repo::Role::Member,
+        )
+        .await
+        .expect("membership");
+        enrol(pool, ring, genesis.organisation, other).await;
     }
+
+    (
+        Estate {
+            organisation: genesis.organisation,
+            steward,
+        },
+        stewards,
+    )
 }
 
 async fn enrol(pool: &Pool, ring: &KeyRing, organisation: OrganisationId, person: &Person) {
@@ -10358,4 +10388,471 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         "version 2's rows replaced"
     );
     tx.rollback().await.expect("rollback");
+}
+
+// ---------------------------------------------------------------------------
+// #50: removing access given to the whole organisation, and making an existing member a Steward
+// ---------------------------------------------------------------------------
+
+/// The hex `bytes` of a proposal or revoke-bytes answer, decoded.
+fn d50_bytes(answer: &[u8]) -> Vec<u8> {
+    let text = json_field(answer, "bytes");
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// GET the revoke bytes at `path` as `by`, sign them, POST them back. Answers the POST.
+async fn d50_revoke(addr: SocketAddr, by: &Person, path: &str) -> (String, Vec<u8>) {
+    let (status, prep) = call(addr, by, "GET", path, b"").await;
+    if status != "200" {
+        return (status, prep);
+    }
+    let mut body = Vec::new();
+    lp(&mut body, json_field(&prep, "at").as_bytes());
+    lp(&mut body, hex(by.key.sign(&d50_bytes(&prep))).as_bytes());
+    call(addr, by, "POST", path, &body).await
+}
+
+#[tokio::test]
+async fn a_root_steward_removes_access_given_to_the_whole_organisation() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    designs::write_version(
+        &pool,
+        &ring,
+        estate.organisation,
+        estate.steward.account,
+        design,
+        b"on file",
+        1,
+    )
+    .await
+    .expect("seed");
+    let (reader, grant) =
+        a_member_with_revocable_grant(&pool, &ring, &estate, "d50-root-reader", Capability::Read)
+            .await;
+    let scoped_steward = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "d50-scoped",
+        scope,
+        Capability::Steward,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let open = format!("/organisations/{}/designs/{}", estate.organisation, design);
+    let root_path = format!(
+        "/organisations/{}/grants/{grant}/revoke",
+        estate.organisation
+    );
+
+    let (status, _) = call(addr, &reader, "GET", &open, b"").await;
+    assert_eq!(status, "200", "the organisation-wide Read works first");
+
+    // A folder's Steward does not steward the organisation, and the folder route does not
+    // reach a grant made above the folder.
+    let (status, _) = call(addr, &scoped_steward, "GET", &root_path, b"").await;
+    assert_eq!(
+        status, "403",
+        "a folder Steward cannot remove organisation-wide access"
+    );
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &share_path(&estate, scope, &format!("grants/{grant}/revoke")),
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status, "403",
+        "the folder route does not reach a root grant"
+    );
+    // Nor the reader themselves.
+    let (status, _) = call(addr, &reader, "GET", &root_path, b"").await;
+    assert_eq!(status, "403");
+
+    let (status, answer) = d50_revoke(addr, &estate.steward, &root_path).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+    let (status, _) = call(addr, &reader, "GET", &open, b"").await;
+    assert_eq!(status, "403", "removed: the next request is refused");
+
+    // Once revoked, it cannot be revoked again.
+    let (status, _) = call(addr, &estate.steward, "GET", &root_path, b"").await;
+    assert_eq!(status, "403");
+}
+
+#[tokio::test]
+async fn a_steward_cannot_remove_their_own_access_or_a_genesis_grant() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let genesis: String = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT id FROM scope_grants WHERE organisation_id = $1 AND is_genesis",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &format!(
+            "/organisations/{}/grants/{genesis}/revoke",
+            estate.organisation
+        ),
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status, "403",
+        "a genesis grant, the caller's own, is not removable here"
+    );
+}
+
+/// The body of `POST .../stewards/propose`.
+fn d50_steward_propose(by: &Person, person: &Person, scope: Option<ScopeId>) -> Vec<u8> {
+    let mut body = Vec::new();
+    lp(&mut body, hex(by.key.fingerprint()).as_bytes());
+    lp(&mut body, person.account.to_string().as_bytes());
+    lp(
+        &mut body,
+        scope.map(|s| s.to_string()).unwrap_or_default().as_bytes(),
+    );
+    body
+}
+
+/// The body of `POST .../stewards/sign` for a proposal, with the expiry and sole flag
+/// overridable so a test can forge them.
+fn d50_steward_sign(
+    proposal: &[u8],
+    signer: &Person,
+    scope: Option<ScopeId>,
+    expires: Option<i64>,
+    sole: Option<&str>,
+) -> Vec<u8> {
+    let signature = signer.key.sign(&d50_bytes(proposal));
+    let mut body = Vec::new();
+    lp(&mut body, json_field(proposal, "subject").as_bytes());
+    lp(
+        &mut body,
+        scope.map(|s| s.to_string()).unwrap_or_default().as_bytes(),
+    );
+    for key in [
+        "effective_from_unix",
+        "auth_epoch",
+        "granter_key_fpr",
+        "subject_key_fpr",
+        "root_pubkey_fpr",
+    ] {
+        lp(&mut body, json_field(proposal, key).as_bytes());
+    }
+    let expires_at = expires
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| json_field(proposal, "expires_at_unix"));
+    lp(&mut body, expires_at.as_bytes());
+    let sole_flag = sole.map(str::to_string).unwrap_or_else(|| {
+        if json_field(proposal, "sole_steward_appointment") == "true" {
+            "1".into()
+        } else {
+            "0".into()
+        }
+    });
+    lp(&mut body, sole_flag.as_bytes());
+    lp(&mut body, hex(signature).as_bytes());
+    body
+}
+
+#[tokio::test]
+async fn a_sole_steward_makes_an_existing_member_a_steward_and_it_waits_a_day() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let member = a_member_with(&pool, &ring, &estate, "d50-to-steward", None).await;
+    let bystander = a_member_with(&pool, &ring, &estate, "d50-bystander", None).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let propose = format!("/organisations/{}/stewards/propose", estate.organisation);
+    let sign = format!("/organisations/{}/stewards/sign", estate.organisation);
+
+    // A plain member cannot propose anyone, themselves included.
+    let (status, _) = call(
+        addr,
+        &bystander,
+        "POST",
+        &propose,
+        &d50_steward_propose(&bystander, &member, None),
+    )
+    .await;
+    assert_eq!(status, "403");
+    // The caller cannot appoint themselves.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &estate.steward, None),
+    )
+    .await;
+    assert_ne!(status, "200", "a Steward cannot propose themselves");
+
+    let (status, proposal) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &member, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&proposal));
+    assert_eq!(json_field(&proposal, "capability"), "steward");
+    assert_eq!(
+        json_field(&proposal, "sole_steward_appointment"),
+        "true",
+        "the genesis Steward is alone, so this is the sole-steward path"
+    );
+    let expires: i64 = json_field(&proposal, "expires_at_unix").parse().unwrap();
+    assert!(expires > now_unix() + 364 * 24 * 3600 && expires <= now_unix() + 365 * 24 * 3600);
+    let effective: i64 = json_field(&proposal, "effective_from_unix")
+        .parse()
+        .unwrap();
+    assert!(
+        effective >= now_unix() + 23 * 3600,
+        "a sole appointment waits a day (§3.5)"
+    );
+
+    // Forged expiry past a year, and a forged sole flag, are refused and write nothing.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(
+            &proposal,
+            &estate.steward,
+            None,
+            Some(now_unix() + 400 * 24 * 3600),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, "400", "an expiry past a year is refused");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(&proposal, &estate.steward, None, None, Some("0")),
+    )
+    .await;
+    assert_ne!(
+        status, "200",
+        "a sole flag the state does not say is refused"
+    );
+
+    // Signed by someone else's key: refused.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(&proposal, &member, None, None, None),
+    )
+    .await;
+    assert_ne!(status, "200", "a signature by another key is refused");
+
+    let (status, signed) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(&proposal, &estate.steward, None, None, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&signed));
+    assert_eq!(json_field(&signed, "needs_second"), "false");
+    let grant = json_field(&signed, "grant");
+    let row = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT capability, scope_id IS NULL, sole_steward_appointment, subject_id \
+               FROM scope_grants WHERE id = $1",
+            &[&grant],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "steward");
+    assert!(row.get::<_, bool>(1), "a Steward of the whole organisation");
+    assert!(row.get::<_, bool>(2));
+    assert_eq!(row.get::<_, String>(3), member.account.to_string());
+
+    // Not yet: the day has not passed, so the new Steward cannot list the organisation's
+    // browsers' folder access either. Their own Steward check refuses today.
+    let (status, _) = call(
+        addr,
+        &member,
+        "POST",
+        &propose,
+        &d50_steward_propose(&member, &bystander, None),
+    )
+    .await;
+    assert_eq!(
+        status, "403",
+        "a sole appointment is not in force for a day"
+    );
+}
+
+#[tokio::test]
+async fn a_steward_appointment_on_a_folder_needs_a_steward_there_and_a_member() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, _design) = a_scope_and_design(&pool, &estate).await;
+    let drawer =
+        a_member_with_scope(&pool, &ring, &estate, "d50-drawer", scope, Capability::Draw).await;
+    let member = a_member_with(&pool, &ring, &estate, "d50-folder-member", None).await;
+    let outsider = bootstrap(&pool, &ring).await.steward;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let propose = format!("/organisations/{}/stewards/propose", estate.organisation);
+
+    // Draw on the folder is not Steward there.
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &propose,
+        &d50_steward_propose(&drawer, &member, Some(scope)),
+    )
+    .await;
+    assert_eq!(status, "403");
+    // Someone from another organisation is not a member here.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &outsider, Some(scope)),
+    )
+    .await;
+    assert_ne!(
+        status, "200",
+        "only a member of this organisation can be made a Steward"
+    );
+
+    let (status, proposal) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &member, Some(scope)),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&proposal));
+    // The scope is in the signed bytes: the same signature sent for the whole organisation
+    // is refused.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{}/stewards/sign", estate.organisation),
+        &d50_steward_sign(&proposal, &estate.steward, None, None, None),
+    )
+    .await;
+    assert_ne!(
+        status, "200",
+        "a folder appointment cannot be replayed at the root"
+    );
+    let (status, signed) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{}/stewards/sign", estate.organisation),
+        &d50_steward_sign(&proposal, &estate.steward, Some(scope), None, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&signed));
+}
+
+/// With a second Steward of the whole organisation, an appointment is not the sole path: it
+/// starts now, needs that Steward's second, and gives nothing until then. An expiry of a day
+/// or less is refused like one past a year.
+#[tokio::test]
+async fn with_two_stewards_an_appointment_waits_for_the_second_and_gives_nothing_before() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (estate, others) = bootstrap_stewards(&pool, &ring, 2).await;
+    let member = a_member_with(&pool, &ring, &estate, "d50-seconded", None).await;
+    let third = a_member_with(&pool, &ring, &estate, "d50-third", None).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let propose = format!("/organisations/{}/stewards/propose", estate.organisation);
+    let sign = format!("/organisations/{}/stewards/sign", estate.organisation);
+    assert_eq!(others.len(), 1);
+
+    let (status, proposal) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &member, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&proposal));
+    assert_eq!(json_field(&proposal, "sole_steward_appointment"), "false");
+    let effective: i64 = json_field(&proposal, "effective_from_unix")
+        .parse()
+        .unwrap();
+    assert!(
+        (effective - now_unix()).abs() <= 60,
+        "it starts now, not in a day"
+    );
+
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(
+            &proposal,
+            &estate.steward,
+            None,
+            Some(now_unix() + 3600),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, "400", "an expiry within a day is refused");
+
+    let (status, signed) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(&proposal, &estate.steward, None, None, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&signed));
+    assert_eq!(json_field(&signed, "needs_second"), "true");
+
+    // Unseconded, the member is no Steward: they may not appoint anyone.
+    let (status, _) = call(
+        addr,
+        &member,
+        "POST",
+        &propose,
+        &d50_steward_propose(&member, &third, None),
+    )
+    .await;
+    assert_eq!(status, "403", "an unseconded appointment gives nothing");
 }

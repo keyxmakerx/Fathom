@@ -18,6 +18,7 @@ export type StewardPage =
   | 'people'
   | 'teams'
   | 'waiting'
+  | 'browsers'
   | 'folders'
   | 'firmware'
   | 'device-reading'
@@ -54,6 +55,7 @@ export const STEWARD_RAIL: readonly StewardGroup[] = [
       { page: 'people', label: 'People', built: true, owner: 'built' },
       { page: 'teams', label: 'Teams', built: true, owner: 'ADR-0081 teams' },
       { page: 'waiting', label: 'Waiting for you', built: true, owner: 'built' },
+      { page: 'browsers', label: 'Signed-in browsers', built: true, owner: '#50 people and permissions', organisationOnly: true },
     ],
   },
   {
