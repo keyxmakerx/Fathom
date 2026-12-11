@@ -6,6 +6,7 @@
 // see, how long one lasts, and who accepts its ideas. The server decides all of it again on
 // every request; these pages only show and ask.
 
+import { PageHeader } from '../ui/PageHeader';
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -144,7 +145,7 @@ export function AiPanel({
   if (overview.status === "error") {
     return (
       <section className="org-page">
-        <div className="org-page__title">AI</div>
+        <PageHeader title="AI" />
         <p className="ai-error" role="alert">
           {overview.message}
         </p>
@@ -158,8 +159,7 @@ export function AiPanel({
     return (
       <div className="ai-org-frame">
         <section className="ai-org__main ai-rules-page" data-testid="ai-rules">
-          <div className="ai-kicker">{organisationName} · Stewards only</div>
-          <h2 className="ai-title">AI rules in {organisationName}</h2>
+          <PageHeader title="AI rules" lede={`For ${organisationName}. Stewards only.`} />
           {!o.server.allowed && (
             <p className="ai-warn" role="alert">
               Whoever runs this Fathom has turned AI access off for the whole
@@ -209,8 +209,7 @@ export function AiPanel({
     <div className="ai-org-frame">
       <div className="ai-org" data-testid="ai-panel">
         <section className="ai-org__main">
-          <div className="ai-kicker">{organisationName}</div>
-          <h2 className="ai-title">AI in {organisationName}</h2>
+          <PageHeader title="AI" lede={`For ${organisationName}.`} />
           {!o.server.allowed && (
             <p className="ai-warn" role="alert">
               Whoever runs this Fathom has turned AI access off for the whole

@@ -1,3 +1,4 @@
+import { PageHeader } from '../ui/PageHeader';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -518,7 +519,7 @@ export function WaitingPanel(props: WaitingPanelProps) {
 
   return (
     <section className="org-page">
-      <div className="org-page__title">Waiting for you</div>
+      <PageHeader title="Waiting for you" />
       <p className="home__muted">
         These people joined from your invitations. Ask each to read you the code on their screen: if it is not the one
         here, someone else may have used their link. Refuse that row.

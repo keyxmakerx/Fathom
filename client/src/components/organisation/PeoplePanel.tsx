@@ -4,6 +4,7 @@ import type { Asked } from '../../api/invitations';
 import type { AccessRow, People, Person } from '../../api/people';
 import type { Scope } from '../../api/scopes';
 import { accessDetail, accessWords, canDoWords, CAPABILITY_WORD, contactLine, removalWords, stateMark, stateWords, whyNotRemovable } from './model';
+import { PageHeader } from '../ui/PageHeader';
 
 export interface PeopleListProps {
   people: People;
@@ -24,12 +25,14 @@ export function PeopleList({ people, needsYou, onOpenPerson, onInvite, onOpenWai
   const waitingLines = needsYou.joined.length + needsYou.seconding.length;
   return (
     <section className="org-page">
-      <div className="home__section-head">
-        <div className="org-page__title">People</div>
-        <button type="button" className="btn btn-main" onClick={onInvite}>
-          Add someone
-        </button>
-      </div>
+      <PageHeader
+        title="People"
+        actions={
+          <button type="button" className="btn btn-main" onClick={onInvite}>
+            Add someone
+          </button>
+        }
+      />
 
       {waitingLines > 0 && (
         <div className="org-box" data-testid="people-waiting-box">

@@ -1,3 +1,4 @@
+import { BackButton } from './ui/NavButtons';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 
 import {
@@ -96,20 +97,18 @@ export function Account({ address, purpose = 'settings', onDone, onClose, focus,
   // its top, and Back is at the top where it is seen first.
   const settings = purpose === 'settings';
   return (
-    <div className={settings ? 'signin signin--account' : 'signin'}>
-      <div className={settings ? 'signin__card account__card' : 'signin__card'}>
+    // Sign-off ui-r1-rules: the settings are a page inside the app, under the bar, with the one Back at its top
+    // left. Only the app-code demand, which nothing else may be reached around, keeps the sign-in card.
+    <div className={settings ? 'account-page' : 'signin'}>
+      <div className={settings ? 'account__card' : 'signin__card'}>
+        {settings && onClose && <BackButton className="account__back" onClick={onClose} />}
         <div className="account__head">
-          <h1 className="signin__title">{settings ? 'Your account' : 'Fathom'}</h1>
-          {settings && onClose && (
-            <button type="button" className="account__back" onClick={onClose}>
-              Back
-            </button>
-          )}
+          <h1 className={settings ? 'page-head__title' : 'signin__title'}>{settings ? 'Your account' : 'Fathom'}</h1>
         </div>
         <p className="signin__subtitle">
           {purpose === 'app-code'
             ? 'This account is a server admin, so it needs an authenticator app before anything else.'
-            : `Your credentials, ${address}.`}
+            : `Signed in as ${address}.`}
         </p>
 
         <div className={settings ? 'account__grid' : undefined}>
@@ -496,6 +495,13 @@ export function SignedInBrowsers() {
   }
 
   const others = sessions?.filter((s) => !s.isCurrent) ?? [];
+  // Polish (ui-r1-rules): one browser reopened all afternoon left a wall of identical rows. This one first, then the
+  // five most recently active; the rest wait behind "Show all", and "Sign out all other browsers" still reaches them.
+  const [showAll, setShowAll] = useState(false);
+  const SHOWN = 5;
+  const ordered = sessions == null ? null : [...sessions].sort((x, y) => Number(y.isCurrent) - Number(x.isCurrent) || y.lastActiveUnix - x.lastActiveUnix);
+  const listed = ordered == null ? null : showAll ? ordered : ordered.slice(0, SHOWN + 1);
+  const hidden = ordered == null || listed == null ? 0 : ordered.length - listed.length;
 
   return (
     <div className="signin__section">
@@ -507,9 +513,9 @@ export function SignedInBrowsers() {
           {loadError}
         </div>
       )}
-      {sessions && (
+      {listed && (
         <ul className="account__sessions">
-          {sessions.map((session) => (
+          {listed.map((session) => (
             <li key={session.sessionId} className="account__session">
               <span className="account__session-info">
                 <span className="account__session-browser">{session.browserLabel ?? 'Unknown browser'}</span>
@@ -533,6 +539,11 @@ export function SignedInBrowsers() {
             </li>
           ))}
         </ul>
+      )}
+      {hidden > 0 && (
+        <button type="button" className="signin__switch" onClick={() => setShowAll(true)} data-testid="account-sessions-more">
+          Show all {hidden + (listed?.length ?? 0)}
+        </button>
       )}
       {others.length > 0 && (
         <button type="button" className="signin__switch" onClick={() => start({ kind: 'others' })}>

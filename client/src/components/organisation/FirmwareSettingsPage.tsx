@@ -16,6 +16,7 @@ import {
   type StewardFirmwareSettings,
 } from '../../api/firmwareSettings';
 import { dateTimeLabel } from './model';
+import { PageHeader } from '../ui/PageHeader';
 
 type Load = { status: 'loading' } | { status: 'off' } | { status: 'error'; message: string } | { status: 'ready'; value: StewardFirmwareSettings };
 
@@ -45,7 +46,7 @@ export function FirmwareSettingsView({
 
   return (
     <section className="org-page" data-testid="steward-firmware">
-      <div className="org-page__title">Firmware</div>
+      <PageHeader title="Firmware" />
       <p className="org-field__hint">
         How much firmware this organisation may keep on the server, and where its devices download it from. The server admin sets the
         most it may have. Every change is recorded with who made it.
@@ -153,7 +154,7 @@ export function FirmwareSettingsPage({ organisationId }: { organisationId: strin
   if (load.status === 'off') {
     return (
       <section className="org-page">
-        <div className="org-page__title">Firmware</div>
+        <PageHeader title="Firmware" />
         <p className="org-field__hint">Firmware is off on this server. The server admin turns it on.</p>
       </section>
     );
@@ -161,7 +162,7 @@ export function FirmwareSettingsPage({ organisationId }: { organisationId: strin
   if (load.status === 'error') {
     return (
       <section className="org-page">
-        <div className="org-page__title">Firmware</div>
+        <PageHeader title="Firmware" />
         <p className="home__error" role="alert">
           {load.message}
         </p>

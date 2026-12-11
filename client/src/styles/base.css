@@ -56,7 +56,7 @@
   [class*='__value'], .gloss, .jot-port, .inv-port, .learn-note, .free-square, .places-box,
   .inv-table__open, .shell-search, .shell-chip, .shell-account, .shell-person, .panel-head__dots,
   .inv-fht__field, .shell-bar__brand, .first-steps__hide, .inventory-place__kind,
-  .inventory-place__view) {
+  .inventory-place__view, .signin__switch) {
   letter-spacing: normal;
   text-transform: none;
 }
@@ -111,6 +111,38 @@
 :where(button.close-x:not(:disabled):hover) {
   color: var(--ink);
   border-color: var(--control-line);
+}
+
+/* The one page header (components/ui/PageHeader.tsx) of every Steward and Admin page. */
+:where(.page-head) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0 0 var(--s4);
+}
+:where(.page-head__row) {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+:where(.page-head__title) {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: var(--t-mast);
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+}
+:where(.page-head__actions) {
+  display: flex;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+:where(.page-head__lede) {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-small);
 }
 
 /* Saving a secret shown once (components/ui/KeySave.tsx): Copy, Download, Print in a row; the tick and Continue

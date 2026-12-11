@@ -37,6 +37,7 @@ import {
 import { getSession } from '../../state/sessionState';
 import { dateTimeLabel } from '../organisation/model';
 import '../organisation/organisation.css';
+import { PageHeader } from '../ui/PageHeader';
 
 export type TeamsWhere = 'steward' | 'home';
 
@@ -158,7 +159,7 @@ export function TeamsView(props: TeamsViewProps) {
   const tabs = mayMake && (
     <div className="org-tabs" role="tablist" aria-label="Teams and roles">
       <button type="button" role="tab" className="org-tab" aria-selected={tab === 'teams'} onClick={() => setTab('teams')}>
-        Teams
+        All teams
       </button>
       <button type="button" role="tab" className="org-tab" aria-selected={tab === 'roles'} onClick={() => setTab('roles')}>
         Roles
@@ -168,7 +169,7 @@ export function TeamsView(props: TeamsViewProps) {
   if (mayMake && tab === 'roles') {
     return (
       <section className="org-page" data-testid="teams-roles">
-        <div className="org-page__title">Teams</div>
+        <PageHeader title="Teams" />
         {tabs}
         {notes}
         <RolesView teams={teams} busy={busy} onDefine={props.onDefineRole} />
@@ -178,7 +179,7 @@ export function TeamsView(props: TeamsViewProps) {
   const mine = (t: Team) => rolesOf(teams).filter((d) => holders(t, d.role).some((s) => s.account === me));
   return (
     <section className="org-page" data-testid={`teams-${where}`}>
-      <div className="org-page__title">Teams</div>
+      <PageHeader title="Teams" />
       {tabs}
       <p className="org-field__hint">
         {where === 'steward'
@@ -864,7 +865,7 @@ export function TeamsPage({ organisation, where, scopes, grantable = [] }: { org
   if (teams.status === 'error') {
     return (
       <section className="org-page">
-        <div className="org-page__title">Teams</div>
+        <PageHeader title="Teams" />
         <p className="home__error" role="alert">
           {teams.message}
         </p>

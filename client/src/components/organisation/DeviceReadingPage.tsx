@@ -24,6 +24,7 @@ import { inRange } from '../reading/ranges';
 import { useVault } from '../vault/useVault';
 import { dateTimeLabel } from './model';
 import '../reading/reading.css';
+import { PageHeader } from '../ui/PageHeader';
 
 type Load = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; value: DeviceReading };
 
@@ -110,7 +111,7 @@ export function DeviceReadingView({
 
   return (
     <section className="org-page" data-testid="steward-device-reading">
-      <div className="org-page__title">Device reading</div>
+      <PageHeader title="Device reading" />
       <p className="org-field__hint">
         Fathom can read a device with a read-only login you chose, over SNMPv3 or SSH. It never changes one, and everything it reads is a
         suggestion someone accepts. A read goes only to a device’s management address inside a range listed here. Every change is recorded
@@ -403,7 +404,7 @@ export function DeviceReadingPage({ organisationId }: { organisationId: string }
   if (load.status === 'error') {
     return (
       <section className="org-page">
-        <div className="org-page__title">Device reading</div>
+        <PageHeader title="Device reading" />
         <p className="home__error" role="alert">
           {load.message}
         </p>

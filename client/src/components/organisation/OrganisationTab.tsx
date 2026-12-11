@@ -33,6 +33,7 @@ import { DeviceReadingPage } from './DeviceReadingPage';
 import { shownRail } from './stewardRail';
 import { TeamsPage, ThroughTeams } from '../teams/TeamsPage';
 import './organisation.css';
+import { PageHeader } from '../ui/PageHeader';
 
 type Page =
   | { kind: 'people' }
@@ -150,7 +151,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
     if (people.status === 'error') {
       return (
         <section className="org-page">
-          <div className="org-page__title">People</div>
+          <PageHeader title="People" />
           <p className="home__error" role="alert" data-testid="people-refused">
             {people.message}
           </p>
@@ -276,7 +277,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
       if (waiting.status === 'error') {
         return (
           <section className="org-page">
-            <div className="org-page__title">Waiting for you</div>
+            <PageHeader title="Waiting for you" />
             <p className="home__error" role="alert" data-testid="waiting-refused">
               {waiting.message}
             </p>

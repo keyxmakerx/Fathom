@@ -21,6 +21,7 @@ import { useVault, VaultPlaceContext, type Vault, type VaultPlace } from './useV
 import { isSshKey, parseOpenSshKey } from '../../vault/sshKey';
 
 import './vault.css';
+import { PageHeader } from '../ui/PageHeader';
 
 type Dialog =
   | { kind: 'setup' }
@@ -516,17 +517,22 @@ export function PasswordsPage({ organisation, organisationName, mode: asked }: {
 
   return (
     <div className="vault-page" data-testid={mode === 'admin' ? 'vault-admin' : 'vault-passwords'}>
-      <div className="vault-page__head">
-        <h2 className="vault-page__title">{mode === 'admin' ? 'Every login in the organisation' : 'Passwords'}</h2>
-        {mode === 'mine' && (
-          <button type="button" className="btn" onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))} data-testid="vault-add">
-            + Add a login
-          </button>
-        )}
-      </div>
-      {mode === 'admin' && (
-        <p className="vault-muted">You see that each one exists, who holds it and how old it is. You read only the ones shared with you, the same as anyone.</p>
-      )}
+      <PageHeader
+        title="Passwords"
+        actions={
+          mode === 'mine' ? (
+            // Quiet while the vault is not set up, so the strip's Set up your vault is the one call to action.
+            <button type="button" className={vaultReady(overview) && vault.unlocked ? 'btn btn-main' : 'btn'} onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))} data-testid="vault-add">
+              + Add a login
+            </button>
+          ) : undefined
+        }
+        lede={
+          mode === 'admin'
+            ? 'Every login in the organisation. You see that each one exists, who holds it and how old it is; you read only the ones shared with you, the same as anyone.'
+            : undefined
+        }
+      />
       <VaultStrip vault={vault} overview={overview} onSetup={() => acts.setDialog({ kind: 'setup' })} onUnlock={() => acts.setDialog({ kind: 'unlock' })} />
       {acts.notice && <p className="vault-note">{acts.notice}</p>}
       {error && (

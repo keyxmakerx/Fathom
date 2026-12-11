@@ -692,7 +692,8 @@ export function Home({
             {notice}
           </p>
         )}
-        <div className="home__title">{selectedOrganisation?.displayName ?? 'Home'}</div>
+        {/* Sign-off ui-r1-rules: Admin is the whole server's, so it is titled Admin, not the folder chosen on the left. */}
+        <div className="home__title">{shownTab === 'admin' ? 'Admin' : (selectedOrganisation?.displayName ?? 'Home')}</div>
         {organisations.status === 'ready' && organisations.value.length === 0 && waitingInvitee && <AwaitingSteward address={address} />}
         <HomeTabs tabs={tabs} current={shownTab} onSelect={selectTab} testIds={{ designs: 'home-designs', admin: 'console-entry' }} />
         {/* Sign-off r147: the welcome is what the Designs tab holds on first Home, so it sits under the tabs. */}

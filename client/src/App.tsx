@@ -922,33 +922,6 @@ export default function App() {
     );
   }
 
-  // ADR-0055 client (a): the account's own credential screen, opened from
-  // Home. **Placement is this stream's own call and the shell's owner may
-  // move it**: ADR-0055 gives every signed-in person a password and an app
-  // code to manage and `docs/UI-SPEC.md` has no place for them yet, so the
-  // way in is a text button above Home rather than a new region.
-  if (accountOpen && session.kind === 'steward') {
-    return (
-<Arriving>
-      <Account
-        address={session.address}
-        focus={accountFocus}
-        onClose={() => {
-          setAccountOpen(false);
-          setAccountFocus(undefined);
-        }}
-        onTypeItYourself={(organisationId) =>
-          setView((v) =>
-            v.kind === 'place' && v.organisation.organisationId === organisationId
-              ? { ...v, organisation: { ...v.organisation, typeItYourself: true } }
-              : v,
-          )
-        }
-      />
-</Arriving>
-    );
-  }
-
   // The organisation claim screen (ADR-0057 decision 5). Needs a steward
   // session to redeem against, so it never renders for the operator plane.
   if (claiming !== null && session.kind === 'steward') {
@@ -1138,6 +1111,44 @@ export default function App() {
   // rail, one title and one tab row, whichever plane is in view. Requests are
   // signed by the plane their path belongs to (`sessionForPath`), so Home's
   // own reads stay the account's while the console's are the operator's.
+  // ADR-0055 client (a): the account's own credential screen, from the account menu. Sign-off ui-r1-rules: a page
+  // inside the app, under the same bar, not a card of its own; the brand and Back both leave it.
+  if (accountOpen && session.kind === 'steward') {
+    const closeAccount = () => {
+      setAccountOpen(false);
+      setAccountFocus(undefined);
+    };
+    return (
+      <Shell
+        {...common}
+        place={null}
+        path={[{ label: 'Your account' }]}
+        tree={null}
+        onPlaceChange={() => {}}
+        mainView={backToDesign}
+        onHome={() => {
+          closeAccount();
+          backToHome();
+        }}
+      >
+        <Arriving>
+          <Account
+            address={session.address}
+            focus={accountFocus}
+            onClose={closeAccount}
+            onTypeItYourself={(organisationId) =>
+              setView((v) =>
+                v.kind === 'place' && v.organisation.organisationId === organisationId
+                  ? { ...v, organisation: { ...v.organisation, typeItYourself: true } }
+                  : v,
+              )
+            }
+          />
+        </Arriving>
+      </Shell>
+    );
+  }
+
   if (view.kind === 'home' || session.kind === 'operator') {
     return (
       <Shell
