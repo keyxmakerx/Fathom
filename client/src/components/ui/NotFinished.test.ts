@@ -2,7 +2,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { MAIL_MISSING, MAIL_WORKS } from '../organisation/notFinishedText';
 import { NOT_FINISHED, NotFinishedMark, NotFinishedPage } from './NotFinished';
 
 describe('the Not finished mark', () => {
@@ -16,11 +15,5 @@ describe('the Not finished mark', () => {
     expect(html.indexOf('Not finished')).toBeLessThan(html.indexOf('What is there'));
     expect(html).toContain('What is not there yet');
     expect(html).not.toContain('<button');
-  });
-
-  it('never uses a forbidden phrase (CLAUDE.md rule 5)', () => {
-    const all = [MAIL_WORKS, MAIL_MISSING].flat().join(' ').toLowerCase();
-    // Built from parts so this file does not itself write them (scripts/forbidden-claims.sh).
-    for (const phrase of [['zero', 'knowledge'].join('-'), ['end', 'to', 'end'].join('-'), ['we cannot read', 'your data'].join(' '), ['only you hold', 'the key'].join(' ')]) expect(all).not.toContain(phrase);
   });
 });

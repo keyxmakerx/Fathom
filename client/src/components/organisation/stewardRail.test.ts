@@ -3,15 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { STEWARD_RAIL, shownRail, type StewardGroup } from './stewardRail';
 
 describe('the Steward list (ADR-0088)', () => {
-  it('shows today’s pages in their groups, with the unfinished ones listed and marked', () => {
+  it('shows today’s pages in their groups, Work holding order types, the IP plan and mail', () => {
     const shown = shownRail({ waitingReady: true });
     expect(shown.map((g) => g.heading)).toEqual(['People', 'Sites and devices', 'Work', 'Passwords and AI']);
     expect(shown.flatMap((g) => g.entries.map((e) => e.page))).toEqual(['people', 'teams', 'waiting', 'folders', 'firmware', 'device-reading', 'order-types', 'ip-plan', 'mail', 'passwords', 'ai', 'ai-rules']);
   });
 
-  it('hides nothing in the alpha: mail is listed and carries the Not finished mark; order types and the IP plan are finished', () => {
+  it('hides nothing in the alpha and marks nothing Not finished: order types, the IP plan and mail are finished', () => {
     const entries = shownRail({ waitingReady: true }).flatMap((g) => g.entries);
-    expect(entries.filter((e) => e.notFinished).map((e) => e.page)).toEqual(['mail']);
+    expect(entries.filter((e) => e.notFinished).map((e) => e.page)).toEqual([]);
   });
 
   it('leaves Waiting for you out until its count has loaded', () => {

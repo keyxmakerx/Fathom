@@ -30,9 +30,9 @@ import { PasswordsPage } from '../vault/Screens';
 import { initialPageLink, showPageLink } from '../home/pageLink';
 import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
+import { MailPage } from './MailPage';
 import { shownRail } from './stewardRail';
-import { NotFinishedMark, NotFinishedPage } from '../ui/NotFinished';
-import { MAIL_MISSING, MAIL_WORKS } from './notFinishedText';
+import { NotFinishedMark } from '../ui/NotFinished';
 import { IpPlanPage } from './IpPlanPage';
 import { OrderTypesPage } from '../orders/OrderTypesPage';
 import { TeamsPage, ThroughTeams } from '../teams/TeamsPage';
@@ -223,8 +223,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
         />
       );
     }
-    if (page.kind === 'mail')
-      return <NotFinishedPage title="Mail" works={MAIL_WORKS} missing={MAIL_MISSING} />;
+    if (page.kind === 'mail') return <MailPage organisationId={org} />;
     if (page.kind === 'teams') return <TeamsPage organisation={org} where="steward" scopes={scopes.status === 'ready' ? scopes.value : []} grantable={folders} />;
     if (page.kind === 'passwords') {
       return <PasswordsPage organisation={org} organisationName={organisation.displayName} mode="admin" />;
