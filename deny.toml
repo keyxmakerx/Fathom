@@ -120,7 +120,7 @@ reason = "Reached only through ring 0.17.14 (the outside-vault exception above),
 
 [[bans.skip]]
 crate = "base64@0.22.1"
-reason = "Reached only through postgres-protocol 0.6.12 under tokio-postgres; lettre 0.11.23 (the SMTP client, Sign-offs card r141, 2026-11-14) is on base64 0.23.1, the current minor. Both are pure Rust and linked; the driver has not moved yet. Remove this entry when postgres-protocol does."
+reason = "Reached only through postgres-protocol 0.6.12 under tokio-postgres; lettre 0.11.26 (the SMTP client, Sign-offs card r141, 2026-11-14) is on base64 0.23.1, the current minor. Both are pure Rust and linked; the driver has not moved yet. Remove this entry when postgres-protocol does."
 
 [[bans.skip]]
 crate = "windows-sys@0.52.0"
