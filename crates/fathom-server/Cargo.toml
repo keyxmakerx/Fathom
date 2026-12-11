@@ -251,7 +251,7 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 # `features = ["der"]`, so the `der` crate is in the closure whatever this line
 # says; what this line decides is that no code in this workspace reaches for a
 # DER parser.
-ecdsa = { version = "0.17.0", default-features = false, features = [
+ecdsa = { version = "0.17.1", default-features = false, features = [
     "algorithm",
     "digest",
 ] }
@@ -346,7 +346,7 @@ webpki-roots = "1.0.10"
 # rustls, ring provider and Mozilla roots above: no native-tls, no message builder (Fathom writes
 # its own message, src/mail/message.rs), no connection pool, no hostname lookup. Records:
 # deps/decisions/lettre.md and 00-CLOSURE-MAIL.md.
-lettre = { version = "0.11.23", default-features = false, features = ["smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
+lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
 # Bitwarden's type-2 values are AES-256-CBC with PKCS#7 under an HMAC-SHA256
 # (bitwarden/sdk-internal, read 2026-10-26); RustCrypto, the family of the
 # `hmac` and `sha2` above. Opened only after the MAC verifies. Records:
