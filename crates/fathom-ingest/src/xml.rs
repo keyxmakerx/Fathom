@@ -49,7 +49,7 @@ use crate::frame::{
     self, ByteSpan, JoinKind, LineClass, LineOrdinal, LineOutcome, LogicalLine, Outcome, ShapeError,
 };
 use crate::lex::{Token, TokenKind};
-use crate::redact;
+use crate::redact::{self, DecodedSweep};
 use crate::shape::{SegId, Stmt, StmtIdx, StmtNode, StmtTree, UnshapedLine};
 use crate::{CaptureScope, IngestOutput, IngestRefusal, ResidueEntry};
 
@@ -464,6 +464,30 @@ fn needs_sweep(value: &str) -> bool {
     value.contains(|c: char| c.is_whitespace() || c == '=' || c == ':')
 }
 
+/// A decoded text laid out as [`word_tokens`] lays out raw bytes: markup
+/// characters separate words. The sweep reads WORDS, and the word before a `:`
+/// is the key it asks about, so no `<` or `>` may stay glued to it.
+fn as_words(decoded: &str) -> String {
+    decoded
+        .chars()
+        .map(|c| if c == '<' || c == '>' { ' ' } else { c })
+        .collect()
+}
+
+/// What a run of raw markup bytes MEANS, for the sweep of a line no statement
+/// speaks for (a header, a comment, a document that did not parse): the CDATA
+/// markers gone, the entities decoded, laid out as words.
+///
+/// The bytes of a CDATA text begin `<![CDATA[`, so the sweep that reads the raw
+/// bytes sees `<![CDATA[psk` before the colon, which is no secret word, and a
+/// `&#58;` hides the colon itself. pfSense writes every `descr` that way
+/// (`xmlparse.inc`, `is_cdata_entity` and `dump_xml_config_sub`, read
+/// 2026-12-12 at master), so the raw bytes of a real backup are the wrong thing
+/// to read.
+fn readable(raw: &str) -> String {
+    as_words(&decode(&raw.replace("<![CDATA[", "").replace("]]>", "")))
+}
+
 /// A record that is switched off: `<disabled>1</disabled>`, or
 /// `<enabled>0</enabled>`. An empty `<disabled/>` is not (opnsense/core
 /// `list_legacy_rules.php`: `'enabled' => empty($rule['disabled'])`, read
@@ -581,6 +605,8 @@ fn unbound_is_on(doc: &Doc) -> bool {
 
 struct Builder<'a> {
     doc: &'a Doc,
+    /// The capture as pasted, for [`Builder::sweep_value`].
+    capture: &'a str,
     /// Unbound is on, so the forwarders it is given count ([`unbound_is_on`]).
     unbound_on: bool,
     gateways: BTreeMap<String, GatewayAt>,
@@ -590,6 +616,8 @@ struct Builder<'a> {
     /// Per statement: its last segment is a value (not a flag's name).
     valued: Vec<bool>,
     noise: Vec<UnshapedLine>,
+    /// The same sweeps again over the text a kept value MEANS ([`DecodedSweep`]).
+    decoded: Vec<DecodedSweep>,
     /// For each statement, the logical line it belongs to.
     line_of: &'a dyn Fn(u32) -> usize,
     lines: &'a [LogicalLine],
@@ -634,6 +662,36 @@ impl Builder<'_> {
             line: line.ordinal,
             span,
             tokens: vec![Token { kind, span }],
+        });
+    }
+
+    /// [`Builder::sweep`] over what the bytes MEAN rather than the bytes they
+    /// are, for every text the sweep is asked to read. The raw sweep stays: this
+    /// one only adds.
+    ///
+    /// Two readings, because each has a blind spot the other covers. `value` is
+    /// the parser's text: comments inside it gone, segments joined. But the
+    /// parser trims each text segment, so `Guest <![CDATA[psk: x]]>` is `Guestpsk: x`
+    /// there. [`readable`] of the span keeps the spacing as written but not a
+    /// comment's removal. Together they read both.
+    fn sweep_value(&mut self, at: u32, span: ByteSpan, value: &str) {
+        let Some(line) = self.lines.get((self.line_of)(at)) else {
+            return;
+        };
+        let ordinal = line.ordinal;
+        let parsed = as_words(value);
+        let written = readable(frame::slice(self.capture, span));
+        if written != parsed {
+            self.decoded.push(DecodedSweep {
+                line: ordinal,
+                span,
+                text: written,
+            });
+        }
+        self.decoded.push(DecodedSweep {
+            line: ordinal,
+            span,
+            text: parsed,
         });
     }
 
@@ -791,6 +849,7 @@ impl Builder<'_> {
             self.emit(a.value_span.start, &own, true);
             if needs_sweep(&a.value) {
                 self.sweep(a.value_span.start, a.value_span, TokenKind::Quoted);
+                self.sweep_value(a.value_span.start, a.value_span, &a.value);
             }
         }
         for (at, a) in e.attrs.iter().enumerate() {
@@ -806,6 +865,7 @@ impl Builder<'_> {
             self.emit(a.value_span.start, &segs, true);
             if needs_sweep(&a.value) {
                 self.sweep(a.value_span.start, a.value_span, TokenKind::Quoted);
+                self.sweep_value(a.value_span.start, a.value_span, &a.value);
             }
         }
         for c in &e.children {
@@ -827,6 +887,7 @@ impl Builder<'_> {
                     self.emit(span.start, &segs, true);
                     if needs_sweep(value) {
                         self.sweep(span.start, *span, TokenKind::Bare);
+                        self.sweep_value(span.start, *span, value);
                     }
                     self.join(e, k, &own, &segs);
                 }
@@ -869,6 +930,7 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
     };
     let mut b = Builder {
         doc: doc.as_ref().unwrap_or(&empty),
+        capture: &capture,
         unbound_on: doc.as_ref().is_some_and(unbound_is_on),
         gateways: doc.as_ref().map(gateways_of).unwrap_or_default(),
         tree: StmtTree {
@@ -880,6 +942,7 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
         stmts: Vec::new(),
         valued: Vec::new(),
         noise: Vec::new(),
+        decoded: Vec::new(),
         line_of: &line_of,
         lines: &lines,
     };
@@ -891,6 +954,7 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
         stmts,
         valued,
         mut noise,
+        mut decoded,
         ..
     } = b;
 
@@ -922,6 +986,11 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
                 span,
                 tokens: word_tokens(&capture, span),
             });
+            decoded.push(DecodedSweep {
+                line: line.ordinal,
+                span,
+                text: readable(frame::slice(&capture, span)),
+            });
             continue;
         }
         let stmt_line = has_stmt.get(idx).copied().unwrap_or(false);
@@ -935,6 +1004,11 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
                 line: line.ordinal,
                 span,
                 tokens: word_tokens(&capture, span),
+            });
+            decoded.push(DecodedSweep {
+                line: line.ordinal,
+                span,
+                text: readable(frame::slice(&capture, span)),
             });
         }
     }
@@ -956,7 +1030,7 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
         })
         .map(|(at, _)| (at, stmts.get(at).map(|s| s.path.len()).unwrap_or(1) - 1))
         .collect();
-    let gated = redact::gate_with_forced(
+    let gated = redact::gate_with_decoded(
         &mut capture,
         &lines,
         &mut tree,
@@ -967,6 +1041,7 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
         &matches,
         dict,
         &forced,
+        &decoded,
     );
     let fragment = bind::bind(&tree, &stmts, &matches, dict, &mut outcomes);
 

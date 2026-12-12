@@ -346,6 +346,49 @@ pub(crate) fn gate_with_forced(
     dict: &Dictionary,
     forced: &[(usize, usize)],
 ) -> Gated {
+    gate_with_decoded(
+        capture,
+        lines,
+        tree,
+        outcomes,
+        stmts,
+        unshaped,
+        noise,
+        matches,
+        dict,
+        forced,
+        &[],
+    )
+}
+
+/// A span of the capture and the text it MEANS, for a format whose bytes are
+/// not its text (`xml.rs`: `<![CDATA[psk: x]]>`, `psk&#58; x`). The sweep over
+/// the raw bytes reads the word before a `:` as `<![CDATA[psk`, which is no
+/// secret word, so a credential in a field the dictionary keeps was stored.
+/// This is the same sweep, run over the decoded text; the edit still replaces
+/// the raw span. It is run IN ADDITION to the raw sweep, so it can only add
+/// destruction (`.context/conventions.md`, the ingest gate only ever grows).
+pub(crate) struct DecodedSweep {
+    pub(crate) line: LineOrdinal,
+    pub(crate) span: ByteSpan,
+    pub(crate) text: String,
+}
+
+/// [`gate_with_forced`], plus the sweep over [`DecodedSweep`]s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gate_with_decoded(
+    capture: &mut String,
+    lines: &[LogicalLine],
+    tree: &mut StmtTree,
+    outcomes: &mut [Outcome],
+    stmts: &[Stmt],
+    unshaped: &[UnshapedLine],
+    noise: &[UnshapedLine],
+    matches: &[Match],
+    dict: &Dictionary,
+    forced: &[(usize, usize)],
+    decoded: &[DecodedSweep],
+) -> Gated {
     let mut edits: Vec<Edit> = Vec::new();
     let mut already: BTreeSet<u32> = BTreeSet::new();
 
@@ -383,6 +426,21 @@ pub(crate) fn gate_with_forced(
     // that — see `shape.rs`'s `LineClass::Noise` arm for what this closes.
     for line in noise {
         gate_unshaped(capture, dict, line, &mut edits);
+    }
+    for d in decoded {
+        let token = lex::Token {
+            kind: TokenKind::Bare,
+            span: d.span,
+        };
+        gate_unshaped_texts(
+            capture,
+            dict,
+            d.line,
+            d.span,
+            &[token],
+            std::slice::from_ref(&d.text),
+            &mut edits,
+        );
     }
     gate_wrapped_tails(capture, dict, outcomes, unshaped, noise, &mut edits);
 
@@ -856,6 +914,27 @@ fn gate_unshaped(capture: &str, dict: &Dictionary, line: &UnshapedLine, edits: &
         .iter()
         .map(|t| lex::interned_text(capture, t, &lex::JUNOS_SET))
         .collect();
+    gate_unshaped_texts(
+        capture,
+        dict,
+        line.line,
+        line.span,
+        &line.tokens,
+        &texts,
+        edits,
+    );
+}
+
+/// [`gate_unshaped`] over tokens whose text the caller has already read.
+fn gate_unshaped_texts(
+    capture: &str,
+    dict: &Dictionary,
+    ordinal: LineOrdinal,
+    span: ByteSpan,
+    tokens: &[lex::Token],
+    texts: &[String],
+    edits: &mut Vec<Edit>,
+) {
     // Detection reads WORDS: a quoted token (`'snmp community X'`) is one lexer token but
     // the leaf-name walk and the shape detectors work on whitespace-separated words,
     // so each token's words are laid out flat. The sketch below still uses the tokens.
@@ -943,10 +1022,10 @@ fn gate_unshaped(capture: &str, dict: &Dictionary, line: &UnshapedLine, edits: &
         return;
     }
     edits.push(Edit {
-        start: line.span.start,
-        end: line.span.end,
-        text: sketch(capture, dict, &line.tokens, &texts),
-        ordinal: line.line,
+        start: span.start,
+        end: span.end,
+        text: sketch(capture, dict, tokens, texts),
+        ordinal,
         label,
         detectors,
         node: None,
