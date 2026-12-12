@@ -278,7 +278,8 @@ export function bulkEstate(opts: BulkOptions = {}): BulkEstate {
       const surface = b.node('Surface', { 'Surface.label': text(`${site.code} floor`), 'Surface.form': token('floor') });
       b.edge('HasSurface', premises, surface);
       const comms = rackOf[0]!;
-      const fw = racked(`${lc}-fw1`, 'firewall', comms.id, 40, 1, serial('CW'), Array.from({ length: 16 }, (_, i): [string, string] => [`ge-0/0/${i}`, 'rj45']));
+      // Two copper ports for the lines in, then SFP+ for the switches' fibre uplinks.
+      const fw = racked(`${lc}-fw1`, 'firewall', comms.id, 40, 1, serial('CW'), Array.from({ length: 16 }, (_, i): [string, string] => (i < 2 ? [`ge-0/0/${i}`, 'rj45'] : [`xe-0/1/${i - 2}`, 'sfp_plus'])));
       const endpoints: Array<{ role: string; prefix: string; n: number }> = [
         { role: 'access_point', prefix: 'ap', n: Math.round((site.aps ?? 0) * scale) },
         { role: 'other', prefix: 'cam', n: Math.round((site.cams ?? 0) * scale) },

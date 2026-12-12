@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { edgeKindOf } from '../../document/model';
+import { edgeKindOf, fieldValue } from '../../document/model';
 import { viewOf } from '../../document/view';
 import { bulkEstate } from './bulkEstate';
 import { cableRows, deviceRows, portRows, rackRows } from './kinds';
@@ -48,5 +48,16 @@ describe('the made-up estate is clean data (#72): its own Checks find nothing wr
     for (const edge of e.doc.edges) if (edgeKindOf(edge.id) === 'Terminates') ends.set(edge.to, (ends.get(edge.to) ?? 0) + 1);
     expect(ends.size).toBeGreaterThan(5000);
     expect([...ends].filter(([, n]) => n > 1).length).toBe(0);
+  });
+
+  it('no fibre or direct-attach cable is plugged into an RJ45 port', () => {
+    const e = bulkEstate({ scale: 1.04 });
+    const said = (fields: Parameters<typeof fieldValue>[0], name: string) => JSON.stringify(fieldValue(fields, name) ?? null);
+    const rj45 = new Set(e.doc.nodes.filter((n) => said(n.fields, 'PhysicalPort.connector').includes('rj45')).map((n) => n.id));
+    const glass = new Set(e.doc.nodes.filter((n) => /mmf|smf|twinax/.test(said(n.fields, 'Cable.media'))).map((n) => n.id));
+    expect(rj45.size).toBeGreaterThan(1000);
+    expect(glass.size).toBeGreaterThan(500);
+    const wrong = e.doc.edges.filter((edge) => edgeKindOf(edge.id) === 'Terminates' && glass.has(edge.from) && rj45.has(edge.to));
+    expect(wrong.length).toBe(0);
   });
 });
