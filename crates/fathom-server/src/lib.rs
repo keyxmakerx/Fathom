@@ -83,6 +83,7 @@ pub mod device_read_admin;
 pub mod device_reading;
 pub mod engine;
 pub mod estate;
+pub mod estate_wifi;
 pub mod faceplate_templates;
 pub mod field_defs;
 pub mod firmware;

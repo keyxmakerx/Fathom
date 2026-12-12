@@ -9266,6 +9266,158 @@ fn a_payload_with_a_named_device(seed: u128, hostname: &str, serial: &str) -> (V
     )
 }
 
+/// A design with one access point that broadcasts one Wi-Fi network on VLAN 30 (MOD-10).
+fn a_payload_with_a_wifi_network(seed: u128, ssid: &str) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::{DeviceField, WifiNetworkField, WifiNetworkSecurity};
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 10)), "wifi fixture")
+        .expect("open batch");
+    let ap = g
+        .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov.clone())
+        .expect("device");
+    g.set_field(
+        ap.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier("ap-hall".into()),
+        prov.clone(),
+    )
+    .expect("hostname");
+    let net = g
+        .insert_node(NodeKind::WifiNetwork, Ulid(seed * 10 + 4), prov.clone())
+        .expect("network");
+    g.set_field(
+        net.into(),
+        WifiNetworkField::Ssid.key(),
+        scalar::Text(ssid.into()),
+        prov.clone(),
+    )
+    .expect("ssid");
+    g.set_field(
+        net.into(),
+        WifiNetworkField::VlanId.key(),
+        scalar::VlanId(30),
+        prov.clone(),
+    )
+    .expect("vlan");
+    g.set_field(
+        net.into(),
+        WifiNetworkField::Security.key(),
+        WifiNetworkSecurity::from_token("wpa3_personal"),
+        prov.clone(),
+    )
+    .expect("security");
+    g.insert_edge(EdgeKind::Broadcasts, Ulid(seed * 10 + 5), ap, net, prov)
+        .expect("broadcasts");
+    g.end_batch().expect("close batch");
+    fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
+}
+
+/// **A Wi-Fi network saved in a design is listed by the estate page for someone who may read
+/// that design, with its VLAN, security and access points, and not for someone who may not
+/// (MOD-10).** Visibility is the caller's readable designs, as for every other row; the SSID is
+/// not stored in the clear.
+#[tokio::test]
+async fn a_wifi_network_is_listed_for_a_reader_and_not_for_someone_without_read() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let reader = a_member_with(&pool, &ring, &estate, "reader", Some(Capability::Read)).await;
+    let outsider = a_member_with(&pool, &ring, &estate, "outsider", None).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    let ssid = unique("HomeNet");
+    let versions_path = format!(
+        "/organisations/{}/designs/{}/versions?base=0",
+        estate.organisation, design
+    );
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &versions_path,
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &a_payload_with_a_wifi_network(43, &ssid),
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    let page = format!("/organisations/{}/estate/page", estate.organisation);
+    let wifi = canon(vec![("kind", jstr("wifi"))]);
+    // The rebuild runs after the save goes quiet; poll for it.
+    let mut seen = String::new();
+    for _ in 0..40 {
+        let (status, body) = call(addr, &reader, "POST", &page, &wifi).await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        seen = String::from_utf8_lossy(&body).into_owned();
+        if seen.contains(&ssid) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(seen.contains(&ssid), "a reader sees the network: {seen}");
+    assert!(seen.contains("\"kind\":\"wifi\""), "{seen}");
+    assert!(seen.contains("\"vlan\":\"30\""), "{seen}");
+    assert!(seen.contains("\"security\":\"wpa3_personal\""), "{seen}");
+    assert!(seen.contains("\"aps\":1"), "{seen}");
+    assert!(seen.contains("ap-hall"), "{seen}");
+    assert!(seen.contains(&design.to_string()), "{seen}");
+
+    let (status, body) = call(addr, &outsider, "POST", &page, &wifi).await;
+    assert_eq!(status, "200");
+    assert!(
+        !String::from_utf8_lossy(&body).contains(&ssid),
+        "someone with no grant sees no network: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    let search = format!("/organisations/{}/estate/search", estate.organisation);
+    let (_, body) = call(
+        addr,
+        &reader,
+        "POST",
+        &search,
+        &canon(vec![("q", jstr(&ssid)), ("kind", jstr("wifi"))]),
+    )
+    .await;
+    assert!(
+        String::from_utf8_lossy(&body).contains(&ssid),
+        "found by SSID"
+    );
+    let (_, body) = call(
+        addr,
+        &outsider,
+        "POST",
+        &search,
+        &canon(vec![("q", jstr(&ssid))]),
+    )
+    .await;
+    assert!(!String::from_utf8_lossy(&body).contains(&ssid));
+
+    let su = support::superuser_client_on_test_database().await;
+    let leaked: i64 = su
+        .query_one(
+            "SELECT count(*) FROM estate_rows WHERE position($1::bytea IN sealed) > 0",
+            &[&ssid.as_bytes()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(leaked, 0, "the SSID is not stored in the clear");
+}
+
 /// **A device saved in one design is found by name and by serial from the estate search,
 /// and not by someone who cannot read that design.** The index stores neither in the clear.
 #[tokio::test]
@@ -10428,6 +10580,7 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         addresses: Vec::new(),
         ports: Vec::new(),
         work: None,
+        wifi: None,
     };
     let version_two = vec![
         row("e1", "device", "core-sw-01", "PE3714AF0001"),

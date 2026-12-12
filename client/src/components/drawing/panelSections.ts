@@ -9,6 +9,8 @@ export const DEVICE_SECTIONS = [
   // MOD-7: what powers the device, followed to its UPS; a UPS or PDU lists what it feeds.
   { id: 'power', title: 'Power' },
   { id: 'containers', title: 'Containers' },
+  // MOD-10: the Wi-Fi networks a device broadcasts, and a way to add one.
+  { id: 'wifi', title: 'Wi-Fi' },
   { id: 'management', title: 'Management' },
   { id: 'firmware', title: 'Firmware' },
   { id: 'about', title: 'About' },
