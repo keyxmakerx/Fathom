@@ -238,6 +238,14 @@ async function main() {
   pageA.on('response', (response) => {
     if (response.status() === 401) refused.push(`${response.request().method()} ${new URL(response.url()).pathname}`);
   });
+  // Checks' standing run has a worker of its own (#72): record that it starts from the built client, and any
+  // policy refusal on the way (the server's CSP names no worker-src, so script-src 'self' governs it).
+  const workers = [];
+  pageA.on('worker', (w) => workers.push(new URL(w.url()).pathname));
+  await pageA.addInitScript(() => {
+    window.__violations = [];
+    document.addEventListener('securitypolicyviolation', (e) => window.__violations.push(`${e.violatedDirective} ${e.blockedURI}`));
+  });
   const spent = new Set();
   await pageA.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
   const { secret } = await walkTheFirstRun(pageA, {
@@ -284,6 +292,19 @@ async function main() {
   check('no signed request was refused with a 401', refused.length === 0, refused.slice(0, 5).join(', '));
   check(`no more than 32 signed requests were ever in flight at once`, peak <= 32, `peak ${peak}`);
   console.log(`     peak signed requests in flight: ${peak}`);
+  console.log(`     workers: ${workers.join(', ') || 'none'}`);
+  check("Checks runs in its own worker, served by this server", workers.some((u) => u.startsWith('/assets/checksWorker')), workers.join(', '));
+  // The Checks tab: what the worker found is on the panel, not "Checking…" or "Checks are not running".
+  await pageA.locator('[data-testid="dock-checks"]').click();
+  await pageA.waitForSelector('[data-testid="checks-panel"]', { timeout: 10000 }).catch(() => {});
+  await pageA.waitForFunction(() => !/Checking…/.test(document.querySelector('[data-testid="checks-panel"]')?.textContent ?? 'Checking…'), null, { timeout: 30000 }).catch(() => {});
+  const panel = (await pageA.locator('[data-testid="checks-panel"]').first().textContent().catch(() => null)) ?? '';
+  const rows = await pageA.locator('[data-testid="checks-panel"] [data-testid="checks-row"]').count();
+  console.log(`     the Checks panel: ${rows} rows; ${panel.slice(0, 120)}`);
+  check('the Checks panel shows what the worker found', panel !== '' && !/Checking…|Checks are not running/.test(panel), panel.slice(0, 120));
+  await pageA.locator('[data-testid="dock-checks"]').click();
+  const violations = await pageA.evaluate(() => window.__violations);
+  check('no content security policy refusal while the design opened', violations.length === 0, violations.join('; '));
 
   // ---- 3b. the equipment list ----
   const dockEq = await pageA.locator('[data-testid="dock-equipment"]').count();

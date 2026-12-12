@@ -561,7 +561,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
   const { mirrorRef, engineRef, mirrorLoadedDocRef, discardTrapped, ensureMirror, loadInto, loadCostMs } = designEngine;
-  const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
+  const { withMirror, mirrorNow, warm } = useMirrorFor(designEngine, doc);
   const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
   const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
@@ -672,8 +672,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   // this session actually acts on the module's reply.
   useEffect(() => {
     if (selectedChassisId == null) return;
-    withMirror().catch(() => {});
-  }, [selectedChassisId, withMirror]);
+    warm().catch(() => {});
+  }, [selectedChassisId, warm]);
 
   const [pasteRefusal, setPasteRefusal] = useState<string | null>(null);
   // ADR-0052 §1: "the drawer's gutter lights the port it built" — hover and
