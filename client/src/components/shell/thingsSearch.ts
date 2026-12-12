@@ -2,7 +2,7 @@
 // MAC address, a serial, a port spelled the way a vendor spells it. Pure; nothing here writes.
 
 import type { Document } from '../../document/model';
-import type { ClosetView } from '../../document/view';
+import { rackDevices, rackSpot, type ClosetView } from '../../document/view';
 import { cableRows, deviceRows, portRows, rackRows, type Kind } from '../inventory/kinds';
 import { NO_WHERE, buildPlaceIndex } from '../inventory/placeIndex';
 import { buildSearchIndex, search, type SearchIndex } from '../inventory/search';
@@ -56,12 +56,12 @@ export function fuzzyHits(view: Pick<ClosetView, 'racks'>, query: string, limit 
   const hits: SearchHit[] = [];
   for (const rack of view.racks) {
     if (matchRanges(rack.label, query) !== null) {
-      hits.push({ group: 'Racks', name: rack.label, why: `${rack.heightU}U · ${rack.chassis.length} devices`, selection: { kind: 'rack', id: rack.id } });
+      hits.push({ group: 'Racks', name: rack.label, why: `${rack.heightU}U · ${rackDevices(rack).length} devices`, selection: { kind: 'rack', id: rack.id } });
     }
-    for (const ch of rack.chassis) {
+    for (const ch of rackDevices(rack)) {
       const name = ch.hostname || ch.model;
       if (name === '' || matchRanges(name, query) === null) continue;
-      hits.push({ group: 'Devices', name, why: `${ch.model} · ${rack.label} U${ch.positionU}`, where: `${rack.label} · U${ch.positionU}`, selection: { kind: 'chassis', id: ch.id } });
+      hits.push({ group: 'Devices', name, why: `${ch.model} · ${rack.label} ${rackSpot(ch)}`, where: `${rack.label} · ${rackSpot(ch)}`, selection: { kind: 'chassis', id: ch.id } });
     }
   }
   return hits.slice(0, limit);

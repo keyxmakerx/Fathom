@@ -6,6 +6,7 @@ import { vendorName } from '../../document/vendorName';
 import { deviceNameIndex } from './cableGroups';
 import { UNNAMED_HOSTNAME, type ClosetView } from './contract';
 import { findChassis, findFixture, findOccupant, findShelf, findUnplacedChassis, locatePort } from './lookup';
+import { rackDevices } from '../../document/view';
 
 export interface ThingRow {
   key: string;
@@ -25,7 +26,7 @@ const row = (key: string, value: string | null | undefined, none: string): Thing
 
 /** What the Model row says of a box with no catalogue model, as its panel does. */
 const NO_MODEL = 'No catalogue model';
-const units = (positionU: number, heightU: number) => (heightU <= 1 ? `U${positionU}` : `U${positionU}–U${positionU + heightU - 1}`);
+const units = (positionU: number, heightU: number) => (positionU === 0 ? 'spot unknown' : heightU <= 1 ? `U${positionU}` : `U${positionU}–U${positionU + heightU - 1}`);
 
 export function thingPeek(view: ClosetView, target: PeekTarget): ThingPeekCard | null {
   switch (target.kind) {
@@ -97,7 +98,7 @@ function rackPeek(view: ClosetView, id: string): ThingPeekCard | null {
   const rack = view.racks.find((r) => r.id === id);
   if (rack == null) return null;
   const used = rack.chassis.reduce((n, c) => n + c.heightU, 0) + (rack.shelves ?? []).reduce((n, s) => n + s.heightU, 0);
-  const devices = rack.chassis.length + (rack.shelves ?? []).reduce((n, s) => n + s.occupants.length, 0);
+  const devices = rackDevices(rack).length + (rack.shelves ?? []).reduce((n, s) => n + s.occupants.length, 0);
   return {
     title: rack.label || 'Rack',
     rows: [

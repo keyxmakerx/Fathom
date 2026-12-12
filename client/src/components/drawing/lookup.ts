@@ -4,7 +4,7 @@ import type { ChassisView, ClosetView, PortView, RackView } from './contract';
 // they are declared, for the same reason `elevation.ts`'s and
 // `ShelfPlate.tsx`'s own file headers give: `./contract.ts` (off limits
 // this session) has not widened its re-export list to carry them yet.
-import type { FixtureView, OccupantView, ShelfView, SurfaceView } from '../../document/view';
+import { rackDevices, type FixtureView, type OccupantView, type ShelfView, type SurfaceView } from '../../document/view';
 import { shelfNodeId, surfaceNodeId } from './nodeId';
 
 /** Pure lookups over the view, shared by the editor and the drawing. Never
@@ -32,7 +32,7 @@ export function findChassis(
   chassisId: string,
 ): { rack: RackView; chassis: ChassisView } | undefined {
   for (const rack of view.racks) {
-    const chassis = rack.chassis.find((c) => c.id === chassisId);
+    const chassis = rackDevices(rack).find((c) => c.id === chassisId);
     if (chassis != null) return { rack, chassis };
   }
   return undefined;
@@ -51,7 +51,7 @@ export function findPort(
   portId: string,
 ): { rack: RackView; chassis: ChassisView; port: PortView } | undefined {
   for (const rack of view.racks) {
-    for (const chassis of rack.chassis) {
+    for (const chassis of rackDevices(rack)) {
       const port = chassis.ports.find((p) => p.id === portId);
       if (port != null) return { rack, chassis, port };
     }
@@ -71,7 +71,7 @@ export function findAnyPort(
   const onFaceplate = findPort(view, portId);
   if (onFaceplate) return { ...onFaceplate, isPsuInlet: false };
   for (const rack of view.racks) {
-    for (const chassis of rack.chassis) {
+    for (const chassis of rackDevices(rack)) {
       const inlet = chassis.psuInlets.find((p) => p.id === portId);
       if (inlet != null) return { rack, chassis, port: inlet, isPsuInlet: true };
     }

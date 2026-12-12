@@ -206,10 +206,9 @@ pub fn elevation(g: &Graph, rack: NodeId) -> Option<Elevation> {
     for edge in g.inn(rack, EdgeKind::MountedIn) {
         let chassis = edge.from;
         let Some(position_u) = edge_field::<u8>(edge, "MountedIn.position_u").copied() else {
-            // `position_u` is `card: "1"`; an edge without one was written by
-            // something that bypassed the opcode. Skipping it silently would
-            // hide the box entirely, so it is treated as an overflow row —
-            // visible, and obviously wrong.
+            // No `position_u` (card "0..1" since 0.47, #295): the box is in this
+            // rack at a unit nobody knows yet. It is listed with the overflow,
+            // visible, never drawn at a unit and never in a collision.
             all.push(Slot {
                 id: fathom_graph::ElementId::Node(chassis).to_string(),
                 device: owner_name(g, chassis),

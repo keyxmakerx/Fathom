@@ -65,7 +65,9 @@ export type { CableKind, Sheath };
  * the two apart to know which coordinate space `xMm`/`yMm` are in.
  * `commands.ts`'s `movePlacement` takes this same type on the write side. */
 export type Placement =
-  | { kind: 'rack'; rackId: string; positionU: number; face: 'front' | 'rear' }
+  /** `spotUnknown`: in the rack with no `position_u` (#295), drawn in its "spot unknown" strip;
+   * `positionU` is then 0. Only the read side sets it; `mountSpotUnknown` is its write side. */
+  | { kind: 'rack'; rackId: string; positionU: number; face: 'front' | 'rear'; spotUnknown?: true }
   | { kind: 'shelf'; shelfId: string; slot: number }
   | { kind: 'surface'; surfaceId: string; xMm: number | null; yMm: number | null }
   | { kind: 'board'; boardId: string; xMm: number | null; yMm: number | null }
@@ -247,6 +249,10 @@ export interface RackView {
    * below splits `MountedIn`'s occupants by the mounted node's own kind). */
   shelves: ShelfView[];
   freeRuns: Array<{ fromU: number; toU: number }>;
+  /** #295: chassis in this rack at a unit nobody knows yet (`MountedIn` with no `position_u`), drawn in
+   * the strip under the frame and kept out of `chassis`, so no overlap, free run or count sees them.
+   * Absent reads as none. */
+  spotUnknown?: ChassisView[];
   /** ADR-0050 §2 — `Rack.row`/`Rack.bay`, `null` when unset (a rack recorded
    * before its closet stop existed, or one whose row/bay nobody has typed
    * yet). */
@@ -824,7 +830,10 @@ function placementOf(doc: Document, itemId: string): Placement {
   const mounted = edgesOut(doc, itemId, 'MountedIn')[0];
   if (mounted) {
     const f = readMountedInFields(mounted);
-    return { kind: 'rack', rackId: mounted.to, positionU: f.positionU ?? 1, face: f.face === 'rear' ? 'rear' : 'front' };
+    const face = f.face === 'rear' ? 'rear' : 'front';
+    return f.positionU === undefined
+      ? { kind: 'rack', rackId: mounted.to, positionU: 0, face, spotUnknown: true }
+      : { kind: 'rack', rackId: mounted.to, positionU: f.positionU, face };
   }
   const sitsOn = edgesOut(doc, itemId, 'SitsOn')[0];
   if (sitsOn) {
@@ -901,7 +910,7 @@ function chassisView(
     hostname,
     model,
     vendor: catalogueModel?.vendor ?? '',
-    positionU: mountedFields?.positionU ?? 1,
+    positionU: mounted ? (mountedFields?.positionU ?? 0) : 1,
     heightU,
     face,
     ports,
@@ -1170,9 +1179,11 @@ function rackView(
   const chassisEdges = mountedEdges.filter((e) => isNodeOfKind(e.from, 'Chassis'));
   const shelfEdges = mountedEdges.filter((e) => isNodeOfKind(e.from, 'PassiveNode'));
 
-  const chassis = chassisEdges
+  const allChassis = chassisEdges
     .map((e) => chassisView(doc, e.from, catalogue, closetRackIds))
     .filter((c): c is ChassisView => c !== undefined);
+  const chassis = allChassis.filter((c) => c.placement.kind !== 'rack' || !c.placement.spotUnknown);
+  const spotUnknown = allChassis.filter((c) => c.placement.kind === 'rack' && c.placement.spotUnknown);
   const shelves = shelfEdges
     .map((e) => shelfView(doc, e, catalogue, closetRackIds))
     .filter((s): s is ShelfView => s !== undefined);
@@ -1191,11 +1202,22 @@ function rackView(
     chassis,
     shelves,
     freeRuns: freeRuns(heightU, occupied),
+    ...(spotUnknown.length > 0 ? { spotUnknown } : {}),
     row: fields.row ?? null,
     bay: fields.bay ?? null,
     cableRuns: cableRunsOf(doc, rackId),
     ...(pin ? { pin } : {}),
   };
+}
+
+/** Every device in `rack`, at a known unit or in its spot-unknown strip (#295). */
+export function rackDevices(rack: Pick<RackView, 'chassis' | 'spotUnknown'>): ChassisView[] {
+  return rack.spotUnknown?.length ? [...rack.chassis, ...rack.spotUnknown] : rack.chassis;
+}
+
+/** Where in its rack a chassis is, as a person says it: "U12", or "spot unknown" (#295). */
+export function rackSpot(ch: Pick<ChassisView, 'positionU'>): string {
+  return ch.positionU === 0 ? 'spot unknown' : `U${ch.positionU}`; // 0 only ever means a spot-unknown chassis
 }
 
 /** `racks` grouped by `RackView.row`, front-ascending by `bay` within each

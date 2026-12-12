@@ -25,7 +25,7 @@ import { SHEATH_VAR, needsHairlineOutline, sheathsFor } from './sheath';
 // can walk a board's nested fixtures and build the
 // right `Placement` literal. Type-only, the same as `DEVICE_ROLES` above —
 // this file still never reads or writes a `Document`.
-import type { FixtureView, Placement, RackView } from '../../document/view';
+import { rackDevices, type FixtureView, type Placement, type RackView } from '../../document/view';
 import { FIELD_TYPES, FIELD_TYPE_LABEL, type FieldType } from '../../document/fields';
 import { TagChips } from '../TagChips';
 import { DocsSection, DocsTabLabel } from '../docs/DocsSection';
@@ -861,7 +861,7 @@ function PlacedOnControl({ itemId, placement, view, actions }: PlacedOnControlPr
       <div className="drawing-editor__field">
         <div className="drawing-editor__field-label">Placed on</div>
         {placement.kind === 'none' ? <Field label="Placed" value={ABSENT} /> : null}
-        {placement.kind === 'rack' ? <Field label="Unit" value={`U${placement.positionU}`} /> : null}
+        {placement.kind === 'rack' ? <Field label="Unit" value={placement.spotUnknown ? 'not known yet' : `U${placement.positionU}`} /> : null}
         {placement.kind === 'shelf' ? <Field label="Slot" value={String(placement.slot)} /> : null}
         {(placement.kind === 'surface' || placement.kind === 'board') && placement.xMm != null && placement.yMm != null ? (
           <Field label="Position" value={`${placement.xMm}mm, ${placement.yMm}mm`} />
@@ -885,7 +885,7 @@ function PlacedOnControl({ itemId, placement, view, actions }: PlacedOnControlPr
     setAsking(kind);
     if (kind === 'rack') {
       setRackId(placement.kind === 'rack' ? placement.rackId : (racks[0]?.id ?? ''));
-      setPositionU(placement.kind === 'rack' ? String(placement.positionU) : '1');
+      setPositionU(placement.kind === 'rack' && !placement.spotUnknown ? String(placement.positionU) : '1');
     } else if (kind === 'shelf') {
       setShelfId(placement.kind === 'shelf' ? placement.shelfId : (shelves[0]?.id ?? ''));
       setSlot(placement.kind === 'shelf' ? String(placement.slot) : '0');
@@ -973,7 +973,7 @@ function PlacedOnControl({ itemId, placement, view, actions }: PlacedOnControlPr
       </div>
 
       {placement.kind === 'none' ? <Field label="Placed" value={ABSENT} /> : null}
-      {placement.kind === 'rack' ? <Field label="Unit" value={`U${placement.positionU}`} /> : null}
+      {placement.kind === 'rack' ? <Field label="Unit" value={placement.spotUnknown ? 'not known yet' : `U${placement.positionU}`} /> : null}
       {placement.kind === 'shelf' ? <Field label="Slot" value={String(placement.slot)} /> : null}
       {(placement.kind === 'surface' || placement.kind === 'board') && placement.xMm != null && placement.yMm != null ? (
         <Field label="Position" value={`${placement.xMm}mm, ${placement.yMm}mm`} />
@@ -2234,7 +2234,7 @@ function panelFor(
         <RackHeightControl rack={rack} actions={actions} />
         <Field label="Numbering" value={rack.unitNumbering} />
         <Field label="Used" value={`${usedU} of ${rack.heightU}U`} />
-        <Field label="Devices" value={String(rack.chassis.length)} />
+        <Field label="Devices" value={String(rackDevices(rack).length)} />
         <Field label="Shelves" value={String(rack.shelves.length)} />
 
         <div className="drawing-editor__field">
@@ -2430,7 +2430,7 @@ function panelFor(
   if (device != null) {
     const { chassis, rack, where } = device;
     const topU = chassis.positionU + chassis.heightU - 1;
-    const uRange = chassis.heightU === 1 ? `U${chassis.positionU}` : `U${chassis.positionU}–U${topU}`;
+    const uRange = chassis.positionU === 0 ? 'spot unknown' : chassis.heightU === 1 ? `U${chassis.positionU}` : `U${chassis.positionU}–U${topU}`;
     // `chassis.sketch` (`document/view.ts`) only reads `true` once at least
     // one port exists — right for the box on the plate (nothing to mark
     // "typed" with zero ports), wrong for the editor: a device

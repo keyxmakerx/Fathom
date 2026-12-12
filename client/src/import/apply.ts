@@ -2,7 +2,7 @@
 // the canvas use, then merges everything into ONE batch so a single undo removes the lot.
 // A fill never replaces a value that is there; only a Differ row the person set to "file" does.
 
-import { createSketchDevice, equipFromCatalogue, placeChassis } from '../document/commands';
+import { createSketchDevice, equipFromCatalogue, mountSpotUnknown, placeChassis } from '../document/commands';
 import { collapseBatches } from '../document/collapse';
 import { setChassisField, setDeviceField } from '../document/edit';
 import { fieldValue, setFieldValues, type FieldDefView, type FieldSet } from '../document/fields';
@@ -143,9 +143,11 @@ export async function applyPlan(doc: Document, plan: Plan, opts: ApplyOptions): 
         const deviceId = added.find((id) => parseNodeId(id).kind === 'Device')!;
         const chassisId = added.find((id) => parseNodeId(id).kind === 'Chassis')!;
         if (!item.placement) {
-          // No rack spot: its model still brings its ports, and it is drawn on the canvas beside the racks.
+          // No rack spot: its model still brings its ports. A rack the file names takes it in its "spot unknown"
+          // strip (#295); with no rack it is drawn on the canvas beside the racks.
           if (item.model) w = equipFromCatalogue(w, chassisId, item.model, stamp);
-          unplacedIds.push(chassisId);
+          if (item.spotUnknownIn) w = mountSpotUnknown(w, chassisId, item.spotUnknownIn, item.model?.rackUnits ?? 1, stamp);
+          else unplacedIds.push(chassisId);
         }
         if (item.placement) w = setDeviceField(w, deviceId, 'hostname', item.name, stamp);
         if (item.role) w = setDeviceField(w, deviceId, 'role', item.role, stamp);

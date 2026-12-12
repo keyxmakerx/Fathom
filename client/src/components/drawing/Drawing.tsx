@@ -158,6 +158,7 @@ import { looseRect, LOOSE_NODE_W, LOOSE_RUN_PX } from './looseEnd';
 import { isLoosePort } from './missingLinks';
 import { BackButton } from '../ui/NavButtons';
 import { isTabletNow } from '../phone/usePhone';
+import { rackDevices } from '../../document/view';
 
 const NODE_TYPES = {
   rack: RackNode,
@@ -1216,7 +1217,7 @@ function DrawingInner({
   // (`CAMERA_STOPS`) that a shelf occupant or surface fixture does not
   // share a camera reading with.
   const selectedChassis: ChassisView | null =
-    selected?.kind === 'chassis' ? (view.racks.flatMap((r) => r.chassis).find((c) => c.id === selected.id) ?? null) : null;
+    selected?.kind === 'chassis' ? (view.racks.flatMap(rackDevices).find((c) => c.id === selected.id) ?? null) : null;
   // Motion #9: "A surface slides in from the right and out again; the
   // drawing beneath does not move" — content only, never whether to draw at
   // all: the caller decides that (`renderConfigDrawer`'s own doc, above) by
@@ -1427,7 +1428,7 @@ function DrawingInner({
   useEffect(() => {
     if (showRequest == null || showRequest === handledShowRef.current) return undefined;
     const { deviceId } = showRequest;
-    if (view.racks.some((r) => r.chassis.some((c) => c.id === deviceId))) {
+    if (view.racks.some((r) => rackDevices(r).some((c) => c.id === deviceId))) {
       handledShowRef.current = showRequest;
       return undefined;
     }
@@ -1548,7 +1549,7 @@ function DrawingInner({
 
   // Far-apart cables draw as stubs with a tag naming the far end (ADR-0061 round 7).
   const chassisInfo = new Map<string, { hostname: string; rackLabel: string | null }>();
-  for (const rack of view.racks) for (const c of rack.chassis) chassisInfo.set(c.id, { hostname: c.hostname, rackLabel: rack.label });
+  for (const rack of view.racks) for (const c of rackDevices(rack)) chassisInfo.set(c.id, { hostname: c.hostname, rackLabel: rack.label });
   const centreOf = (b: PortPoint): { x: number; y: number } => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
   const stubbed = stubbedRef.current;
   function stubFor(key: string, a: RealEnd, b: RealEnd, pa: PortPoint | null, pb: PortPoint | null, count = 1): [StubEnd, StubEnd] | undefined {

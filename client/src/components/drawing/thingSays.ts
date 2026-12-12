@@ -4,7 +4,7 @@
 // The kind of thing is said in place of React Flow's "node" and "edge" (`SAID_AS`). Pure; `buildDrawingNodes.ts`,
 // `Drawing.tsx`, the free layer and the Diagram look hand these to React Flow as `ariaLabel` and `domAttributes`.
 
-import { naturalLabelCompare, type FixtureView, type SurfaceView } from '../../document/view';
+import { rackDevices, naturalLabelCompare, type FixtureView, type SurfaceView } from '../../document/view';
 import { deviceNameIndex } from './cableGroups';
 import { UNNAMED_HOSTNAME, type CableView, type ChassisView, type ClosetView } from './contract';
 
@@ -40,7 +40,7 @@ export function saidList(names: readonly string[]): string {
   return `${named.slice(0, 3).join(', ')} and ${named.length - 3} more`;
 }
 
-const units = (positionU: number, heightU: number): string => (heightU <= 1 ? `U${positionU}` : `U${positionU} to U${positionU + heightU - 1}`);
+const units = (positionU: number, heightU: number): string => (positionU === 0 ? 'spot unknown' : heightU <= 1 ? `U${positionU}` : `U${positionU} to U${positionU + heightU - 1}`);
 
 /** "access_point" -> "access point"; no role, or "other", says nothing. */
 function roleSaid(role: string | null | undefined): string {
@@ -134,7 +134,7 @@ function portWords(view: ClosetView): ReadonlyMap<string, string> {
     }
   };
   for (const rack of view.racks ?? []) {
-    for (const c of rack.chassis) {
+    for (const c of rackDevices(rack)) {
       note(c.ports);
       note(c.psuInlets);
     }

@@ -11,7 +11,7 @@
 // device opens it, and the bar's path and Esc lead back out, as before (sign-off r63).
 import { useEffect, useMemo, useRef, useState, type JSX, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from 'react';
 
-import type { ClosetView, OccupantView, PortView } from '../../document/view';
+import { rackDevices, type ClosetView, type OccupantView, type PortView } from '../../document/view';
 import type { Selection } from '../drawing/contract';
 import { hangCable, type Obstacle, type Pt } from '../drawing/cablePhysics';
 import { useCableSway } from '../drawing/cableShape';
@@ -284,7 +284,7 @@ export function ShelfRoom({ view: realView, shelfId, selected, paused, onSelect,
     const onShelfElsewhere = cable.farChassisId != null && byId.has(cable.farChassisId);
     const left = s.x < x0 + W / 2;
     // A cable to a device racked above the shelf climbs the post; every other one drops down it.
-    const farRacked = cable.farChassisId != null ? rack.chassis.find((c) => c.id === cable.farChassisId) : undefined;
+    const farRacked = cable.farChassisId != null ? rackDevices(rack).find((c) => c.id === cable.farChassisId) : undefined;
     const up = farRacked != null && farRacked.positionU > shelf.positionU;
     const lane = leaving.filter((l) => l.left === left && l.up === up).length;
     const postX = left ? x0 - POST_PX / 2 - 8 : x0 + W + 8 + POST_PX / 2;

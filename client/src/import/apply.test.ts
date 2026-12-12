@@ -80,22 +80,26 @@ describe('importing the NetBox CSV', () => {
     void doc;
   });
 
-  it('keeps the model of a device with no rack spot, and draws every unplaced device on the canvas beside the rack', async () => {
+  it('keeps the model of a device with no rack spot: in its rack\'s spot-unknown strip when the file names the rack, else beside the rack', async () => {
     const { out, rackId } = await setup();
     const d = devicesByName(out.doc);
-    // core-01's unit is taken: it is not mounted, but it is still an EX4300-48P with that model's ports.
+    // core-01's unit is taken: it is in R1 at an unknown unit (#295), still an EX4300-48P with that model's ports.
     const core = d.get('core-01')!;
     expect(core.model).toBe('EX4300-48P');
-    expect(edgesOut(out.doc, core.chassisId, 'MountedIn')).toEqual([]);
+    const mounted = edgesOut(out.doc, core.chassisId, 'MountedIn');
+    expect(mounted.map((e) => e.to)).toEqual([rackId]);
+    expect(mounted[0]!.fields['MountedIn.position_u']).toBeUndefined();
     expect(edgesOut(out.doc, core.chassisId, 'HasPort').length).toBeGreaterThan(0);
     const view = viewOf(out.doc, []);
+    const rack = view.racks.find((r) => r.id === rackId)!;
+    expect(rack.spotUnknown?.map((c) => c.id)).toEqual([core.chassisId]);
+    expect(rack.chassis.some((c) => c.id === core.chassisId)).toBe(false);
     const undrawn = undrawnDevices(view);
     for (const n of ['core-01', 'wifi-ap-3', 'core-switch-2']) expect(undrawn).not.toContain(d.get(n)!.chassisId);
     const rackRight = closetRightPx(view, RACK_NODE_WIDTH, rackHeightPx, U_PX, SURFACE_HEADER_PX);
-    const spots = ['core-01', 'wifi-ap-3', 'core-switch-2'].map((n) => pinOf(out.doc, d.get(n)!.chassisId)!);
+    const spots = ['wifi-ap-3', 'core-switch-2'].map((n) => pinOf(out.doc, d.get(n)!.chassisId)!);
     for (const p of spots) expect(p.x).toBeGreaterThan(rackRight);
     expect(new Set(spots.map((p) => `${p.x},${p.y}`)).size).toBe(spots.length);
-    void rackId;
   });
 
   it('is ONE undo step: one undo removes everything, one redo puts it all back, and every state loads', async () => {

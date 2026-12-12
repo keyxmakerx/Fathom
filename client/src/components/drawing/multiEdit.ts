@@ -1,7 +1,7 @@
 // Edit many at once: the pure parts. Which devices are selected and what they share, and where a set of
 // devices would land in a chosen rack. The writes themselves are `document/bulk.ts`.
 
-import type { ChassisView, ClosetView, RackView } from '../../document/view';
+import { rackDevices, type ChassisView, type ClosetView, type RackView } from '../../document/view';
 
 export interface DeviceRow {
   /** The chassis id, which is also its selection id. */
@@ -28,7 +28,7 @@ export function deviceRows(view: Pick<ClosetView, 'racks' | 'unplaced'>, chassis
       rackId: rack?.id ?? null,
       rackLabel: rack?.label ?? null,
     });
-  for (const rack of view.racks) for (const c of rack.chassis) add(c, rack);
+  for (const rack of view.racks) for (const c of rackDevices(rack)) add(c, rack);
   for (const c of view.unplaced) add(c, null);
   return chassisIds.flatMap((id) => {
     const row = byId.get(id);

@@ -167,10 +167,18 @@ export interface RackSnapshot {
   freeRuns: readonly { fromU: number; toU: number }[];
   /** Schema 0.23: the rack's trays and lacing bars, with their ties. */
   cableRuns?: readonly CableRunView[];
+  /** #295: the spot-unknown strip's height, so the frame redraws when a device joins or leaves it. */
+  stripPx?: number;
 }
 
 export function rackSnapshotEqual(a: RackSnapshot, b: RackSnapshot): boolean {
-  return a.label === b.label && a.heightU === b.heightU && freeRunsEqual(a.freeRuns, b.freeRuns) && cableRunsEqual(a.cableRuns, b.cableRuns);
+  return (
+    a.label === b.label &&
+    a.heightU === b.heightU &&
+    (a.stripPx ?? 0) === (b.stripPx ?? 0) &&
+    freeRunsEqual(a.freeRuns, b.freeRuns) &&
+    cableRunsEqual(a.cableRuns, b.cableRuns)
+  );
 }
 
 function cableRunsEqual(a: readonly CableRunView[] | undefined, b: readonly CableRunView[] | undefined): boolean {
