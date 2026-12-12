@@ -375,14 +375,29 @@ pub(crate) fn gate_with_forced(
         };
         gate_statement(capture, tree, dict, stmt, m, &mut edits, &mut already);
     }
+    // A line that produced a statement had its values read by `gate_statement`; a front end that
+    // also sweeps it (blockcfg sweeps every line) keeps that reading's narrower redaction.
+    let stated: BTreeSet<u32> = stmts.iter().map(|s| s.line.0).collect();
     for line in unshaped {
-        gate_unshaped(capture, dict, line, &mut edits);
+        gate_unshaped(
+            capture,
+            dict,
+            line,
+            !stated.contains(&line.line.0),
+            &mut edits,
+        );
     }
     // Noise lines, at the same aggression. `14` §9.7's sweep applies to any
     // line that produced no statement, and a prompt-prefixed line is exactly
     // that — see `shape.rs`'s `LineClass::Noise` arm for what this closes.
     for line in noise {
-        gate_unshaped(capture, dict, line, &mut edits);
+        gate_unshaped(
+            capture,
+            dict,
+            line,
+            !stated.contains(&line.line.0),
+            &mut edits,
+        );
     }
     gate_wrapped_tails(capture, dict, outcomes, unshaped, noise, &mut edits);
 
@@ -655,6 +670,13 @@ fn gate_statement(
         if !described_by_entry && base64ish(text) {
             detectors |= DetectorSet::BASE64;
         }
+        // A description is the one value a person types into a box, and pfSense and OPNsense
+        // `descr` fields carry notes like `WAN pppoe pw Pp4q` and `wifi:Wq3zKEY` (found
+        // 2026-12-12). None of the shape detectors above reads a short typed password, so a value
+        // the entry binds as free text is read with the same prose check a Note gets.
+        if entry.is_some_and(|e| captures_free_text(e, at)) && looks_like_credential(text) {
+            detectors |= DetectorSet::LEAF_NAME;
+        }
         let leaf_hit = match entry {
             // A token PAST the end of what the entry consumed is a token the
             // entry says nothing about, so the entry's own path cannot be the
@@ -818,6 +840,21 @@ fn gate_statement(
 /// Does this token's quoting leave its extent in doubt? A quoted token that is not
 /// exactly one quote, its content and the same quote (`'a'b`, `'it's`), or a bare token
 /// carrying a quote character (`staple'`).
+/// Whether the path position `at` is a capture the entry binds as free text (`Text`).
+fn captures_free_text(entry: &dict::Entry, at: usize) -> bool {
+    let Some(PathSeg::Capture(name)) = entry.path.get(at) else {
+        return false;
+    };
+    entry
+        .nodes
+        .iter()
+        .flat_map(|n| n.fields.iter())
+        .chain(entry.edges.iter().flat_map(|e| e.fields.iter()))
+        .any(|f| {
+            matches!(&f.value, dict::ValueSpec::From { from, ty: dict::ValueTy::Text } if from == name)
+        })
+}
+
 fn quoting_is_broken(capture: &str, token: &lex::Token) -> bool {
     let raw = lex::token_text(capture, token);
     let is_quote = |c: char| c == lex::JUNOS_SET.quote || Some(c) == lex::JUNOS_SET.alt_quote;
@@ -850,7 +887,13 @@ fn quoting_is_broken(capture: &str, token: &lex::Token) -> bool {
 /// `14` §9.7's DECISION: an `Unshaped` line is run through the value-shape
 /// detectors at token granularity, at maximum aggression, and a line that
 /// trips any of them is quarantined — text destroyed, shape sketch stored.
-fn gate_unshaped(capture: &str, dict: &Dictionary, line: &UnshapedLine, edits: &mut Vec<Edit>) {
+fn gate_unshaped(
+    capture: &str,
+    dict: &Dictionary,
+    line: &UnshapedLine,
+    whole: bool,
+    edits: &mut Vec<Edit>,
+) {
     let texts: Vec<String> = line
         .tokens
         .iter()
@@ -938,6 +981,13 @@ fn gate_unshaped(capture: &str, dict: &Dictionary, line: &UnshapedLine, edits: &
         if at >= 1 && raw_walk(&words, at) {
             detectors |= DetectorSet::LEAF_NAME;
         }
+    }
+    // A comment or other line that produced no statement (`whole`), read whole by the shared
+    // detector: an XML comment `<!-- old root pw Cm4z -->` names its password with a word no token
+    // rule above knows (found 2026-12-12). Bare, because this sweep's direction of error is
+    // destruction.
+    if whole && detectors == 0 && looks_like_credential_bare(&words.join(" ")) {
+        detectors |= DetectorSet::LEAF_NAME;
     }
     if detectors == 0 {
         return;
@@ -1139,18 +1189,62 @@ fn hint(text: &str) -> bool {
 /// them. The value must be [`strong_shaped`], so `password reset procedure` and `the key switch`
 /// still read clean; a plain-word password after the name (`enable secret cisco`) is left to the
 /// bare check, which reads any word there.
+///
+/// A short password counts too when it has a digit and is not all lower case (`guest wifi pw
+/// Gw4k`, `WAN pppoe pw Pp4q`, `<!-- old root pw Cm4z -->`): people write four-character passwords in a box's
+/// description, and the checks that found these (2026-12-12) found them in pfSense and OPNsense
+/// `descr` fields and XML comments. All lower case (`pass inet6`, `key mgmt2`, `pass test1`) is
+/// left to the bare check, because prose and pf rules put such words there, and so is a value with
+/// no digit (`key (file:// spec)`, `key auth|acct`), which in prose is markup.
 fn secret_word_then_password(text: &str) -> bool {
     let mut prev: Option<&str> = None;
     for token in text.split_whitespace() {
-        if let Some(name) = prev.filter(|_| strong_shaped(token)) {
-            let typed = typed_secret_word(name).is_some_and(|t| !matches!(t, Typed::Pin));
-            if typed || dict::is_secret_word(name) || dict::is_secret_word(unwrapped(name)) {
+        let short = pass_value(token)
+            && unwrapped(token).chars().any(|c| c.is_ascii_digit())
+            && unwrapped(token)
+                .chars()
+                .any(|c| c.is_uppercase() || is_symbol(c));
+        if let Some(name) = prev.filter(|_| strong_shaped(token) || short) {
+            let typed = typed_secret_word(name)
+                .is_some_and(|t| matches!(t, Typed::Strong | Typed::Pass | Typed::Label));
+            if typed
+                || dict::is_secret_word(name)
+                || dict::is_secret_word(unwrapped(name))
+                || snmp_key_word(&name.to_lowercase())
+            {
                 return true;
             }
         }
         prev = Some(token);
     }
     false
+}
+
+/// A word an SNMPv3 user line puts its password after, in CLIs where the word itself says so.
+/// TP-Link Omada switches: `snmp-server user NAME local GROUP smode v3 slev authPriv cmode SHA cpwd
+/// PASS emode DES epwd PASS`, each password 1 to 16 characters, TP-Link's own example `cpwd 11111`
+/// (T2600G Series CLI Reference Guide, `snmp-server user`, manualowl.com p. 508-509, read
+/// 2026-12-12). UniFi and EdgeSwitch: `snmp-server user NAME GROUP auth-md5|auth-sha PASS
+/// [priv-des PASS]`, or `auth-sha-key`/`priv-des-key` with a generated key, the password 1 to 32
+/// characters (EdgeSwitch CLI Reference Guide, help.uisp.com article 22591720570135, read
+/// 2026-12-12). Later algorithm names (`auth-sha256`, `priv-aes128`) are read the same way, as
+/// `crate::blockcfg` reads them.
+fn snmp_key_word(word: &str) -> bool {
+    let w = word.trim_end_matches([':', ',']);
+    if matches!(w, "cpwd" | "epwd") {
+        return true;
+    }
+    let w = w.strip_suffix("-key").unwrap_or(w);
+    let algorithm = |rest: &str, names: &[&str]| {
+        names.iter().any(|n| {
+            rest.strip_prefix(n)
+                .is_some_and(|tail| tail.chars().all(|c| c.is_ascii_digit()))
+        })
+    };
+    w.strip_prefix("auth-")
+        .is_some_and(|r| algorithm(r, &["md5", "sha"]))
+        || w.strip_prefix("priv-")
+            .is_some_and(|r| algorithm(r, &["des", "3des", "aes"]))
 }
 
 /// The `SECRET_WORD_LIST` adjacency rule, over a whole hand-typed value
@@ -1220,6 +1314,7 @@ fn adjacent_secret_word(text: &str) -> bool {
                     && (password_shaped(value) || pair || unwrapped(value).chars().count() >= 6)
             }
             Typed::Pin => pin_shaped(value),
+            Typed::Wifi => labelled_value(value) && pass_value(value) && !names_a_band(value),
         };
         if hit {
             return true;
@@ -1330,7 +1425,7 @@ fn bare(text: &str) -> bool {
             Some(Typed::Strong) => true,
             Some(Typed::Pass | Typed::Label) => next.is_some_and(pass_value),
             Some(Typed::Pin) => next.is_some_and(pin_shaped),
-            None => false,
+            Some(Typed::Wifi) | None => false,
         };
         if secret
             || typed_hit
@@ -1517,6 +1612,11 @@ enum Typed {
     /// `pin`, `pins`, also a connector's pins (`pins: 1/2 TX`, `pins 1236`): only four to eight
     /// digits after it that are not a pinout ([`pin_shaped`]).
     Pin,
+    /// `wifi`, `wlan`, `wi-fi`: a network's name as often as its key, so only after a `:`/`=`
+    /// (`wifi:Wq3zKEY`, found in an OPNsense `descr` on 2026-12-12) and only a [`pass_value`] that
+    /// is not a band (`wifi: Office5G`, `wlan: 2.4GHz`). Never read with no delimiter: `wifi Guest4k`
+    /// is as likely the network.
+    Wifi,
 }
 
 /// The word, without the punctuation a person types around it (`(pw:`, `PASS=`), as a [`Typed`].
@@ -1544,6 +1644,7 @@ fn typed_secret_word(token: &str) -> Option<Typed> {
         | "user/pass" | "user/pw" | "user/password" | "username/password" | "login/pass"
         | "login/password" => Some(Typed::Label),
         "pin" | "pins" => Some(Typed::Pin),
+        "wifi" | "wlan" | "wi-fi" => Some(Typed::Wifi),
         // `auth-pwd`, `admin_pwd`, `wifi.pwd`: a name ending in `pwd` is a password's name.
         w if w.rsplit(['-', '_', '.']).next() == Some("pwd") => Some(Typed::Strong),
         _ => None,
@@ -1603,8 +1704,32 @@ fn names_a_place(word: &str) -> bool {
     let w = word.to_lowercase();
     let head: String = w.chars().take_while(|c| c.is_alphabetic()).collect();
     let rest = w.get(head.len()..).unwrap_or("");
+    // `Pp4q`, `Te3x`: two letters, a digit and then letters again is a short password, not a patch
+    // panel or a port. Places that end in a letter have a longer name (`Cat6a`, `Rack4b`).
+    let lettered_tail = head.chars().count() <= 2
+        && rest
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .chars()
+            .next()
+            .is_some_and(char::is_alphabetic)
+        && !rest.contains(['/', '-', '.', ':']);
     rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && !lettered_tail
         && (PLACE_PREFIXES.contains(&head.as_str()) || rest.contains('/'))
+}
+
+/// A Wi-Fi band or standard, which follows `wifi:` as often as a key does: `5G`, `Office5G`,
+/// `2.4GHz`, `802.11ax`, `wifi6e`.
+fn names_a_band(word: &str) -> bool {
+    let w = unwrapped(word).to_lowercase();
+    w.ends_with("ghz")
+        || w.ends_with("2g")
+        || w.ends_with("5g")
+        || w.ends_with("6g")
+        || w.ends_with("6e")
+        || w.starts_with("802.11")
+        || w.starts_with("wifi")
+        || w.starts_with("wpa")
 }
 
 /// See [`names_a_place`].
@@ -1715,7 +1840,7 @@ fn labelled_value(value: &str) -> bool {
 
 /// Words that follow a password's name in a sentence about it, not as its value: `Pass: yes`,
 /// `Credentials: stored in the vault`, `VRRP authentication not configured`.
-const PROSE_VALUES: [&str; 44] = [
+const PROSE_VALUES: [&str; 59] = [
     "yes",
     "no",
     "none",
@@ -1760,6 +1885,23 @@ const PROSE_VALUES: [&str; 44] = [
     "mismatch",
     "label",
     "unreachable",
+    // Words a sentence about a keyword puts after it (`use auth-sha and priv-des`, `auth-sha for v3
+    // users`). None is a password a person would choose, though a device would take it.
+    "for",
+    "and",
+    "or",
+    "with",
+    "to",
+    "in",
+    "the",
+    "of",
+    "are",
+    "be",
+    "uses",
+    "must",
+    "should",
+    "only",
+    "also",
 ];
 
 /// What a statement's words say about where its credentials are, gathered once so each word's
@@ -1802,6 +1944,9 @@ const PROSE_VALUES: [&str; 44] = [
 ///   that was not a key: `ip nhrp authentication KEY`, net-snmp's `trap2sink HOST COMMUNITY` and
 ///   `trapcommunity`, H3C's `params securityname COMMUNITY v2c`, CARP's `vhid 1 pass KEY`, and
 ///   FortiOS's `set psksecret KEY`.
+/// - TP-Link Omada's `cpwd KEY` and `epwd KEY`, and UniFi's `auth-sha KEY priv-des KEY`
+///   ([`snmp_key_word`], with their sources). Found by a check on 2026-12-12 in lines copied
+///   without their `snmp-server user` head, so the word alone is enough.
 ///
 /// Every list is read once, in [`Statement::new`]: the second attack round found `vrrp … auth`
 /// repeated over a line cost the square of its length when each word looked back for its protocol.
@@ -1913,6 +2058,7 @@ impl Statement {
             || (matches!(prev, "trapsink" | "trap2sink" | "informsink"))
             || (w == "securityname" && self.v1_or_v2c)
             || (w == "pass" && self.vhid.is_some_and(|v| v < at))
+            || snmp_key_word(w)
             || matches!(
                 w,
                 "rocommunity"
@@ -2932,6 +3078,80 @@ mod tests {
             "key\u{AD}board tray, rack 4",
         ] {
             assert!(!looks_like_credential_bare(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn both_checks_catch_short_passwords_typed_into_a_description() {
+        // Found 2026-12-12 in pfSense and OPNsense `descr` fields and XML comments. People use
+        // four-character passwords, so the tests do.
+        for line in [
+            "WAN pppoe pw Pp4q",
+            "guest wifi pw Gw4k",
+            "wifi:Wq3zKEY",
+            "wlan: Wq3zKEY",
+            "<!-- old root pw Cm4z -->",
+            "pwd Pp4q",
+            "pass Pp4q",
+            "psk Gw4k",
+            "key Gw4k",
+            "PSK: Gw4k!",
+        ] {
+            assert!(looks_like_credential(line), "{line}");
+            assert!(looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_bare_check_catches_snmpv3_passwords_after_their_own_words() {
+        // TP-Link's own example (`cpwd 11111`, 1 to 16 characters) and EdgeSwitch's 1-character
+        // minimum: see `snmp_key_word` for both sources. Copied without the `snmp-server user` head.
+        for line in [
+            "cpwd Ab12cd35",
+            "auth-sha Au12cd34 priv-des Pr12cd34",
+            "snmp-server user admin local group2 smode v3 slev authPriv cmode MD5 cpwd 11111 emode DES epwd 22222",
+            "cpwd 11111",
+            "epwd 22222",
+            "auth-sha a priv-des b",
+            "snmp-server user u1 grp1 auth-md5 x",
+            "auth-sha256 Ab1x priv-aes128 Cd2y",
+            "auth-sha-key 0123456789abcdef0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(looks_like_credential_bare(line), "{line}");
+        }
+        // A strong password after the word is caught in a note too.
+        assert!(looks_like_credential("cpwd Ab12cd35"));
+        assert!(looks_like_credential("auth-sha Au12cd34"));
+    }
+
+    #[test]
+    fn the_new_words_leave_sentences_and_labels_alone() {
+        for line in [
+            "auth-sha for v3 users",
+            "cpwd is the auth password",
+            "priv-des not supported here",
+            "use auth-sha and priv-des on every switch",
+            "wifi: Office5G",
+            "wifi: on",
+            "wifi: 2.4GHz",
+            "wifi: Guest",
+            "wlan: 802.11ax",
+            "wifi Guest4k",
+            "PASS Cat6A",
+            "PW Vlan100 to PE2",
+            "pass PP4",
+            "patch PP4 to Rack4b",
+            "pass in on em0",
+            "the pw is in the vault",
+            "pw: see vault",
+        ] {
+            assert!(!looks_like_credential_bare(line), "{line}");
+            assert!(!looks_like_credential(line), "{line}");
+        }
+        // All lower case after `pass` or `key` is a pf rule or prose to the note check; the bare
+        // check still reads it.
+        for line in ["pass inet6 proto icmp6", "key mgmt2", "pass test1"] {
+            assert!(!looks_like_credential(line), "{line}");
         }
     }
 
