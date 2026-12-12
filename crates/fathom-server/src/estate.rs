@@ -41,7 +41,7 @@ use fathom_graph::snap::Snapshot;
 use fathom_ir::generated::ir_types::{
     AddressField, CardField, ChassisField, DeviceField, EdgeKind, ExternalPeerField, IssueField,
     MaintenancePlanField, MountedInField, NodeKind, PhysicalPortField, PlanStepField,
-    PowerSupplyField, RackField, StockItemField, StoreField,
+    PowerSupplyField, RackField, SiteField, StockItemField, StoreField,
 };
 
 use crate::crypto::{self, Key32, NONCE_LEN};
@@ -81,7 +81,7 @@ impl IndexKeys {
         }
     }
 
-    fn term_hash(&self, term: &str) -> Vec<u8> {
+    pub(crate) fn term_hash(&self, term: &str) -> Vec<u8> {
         crypto::mac(self.term.expose(), term.as_bytes()).to_vec()
     }
 }
@@ -123,6 +123,93 @@ pub struct Row {
     pub ports: Vec<Port>,
     /// What the Work tab shows of a plan, an issue or a spare that is out (sign-off r74).
     pub work: Option<Work>,
+    /// What an open plan or issue could touch, for the clash check across designs (r105 part 2).
+    /// Sealed with the rest; never answered to a browser ([`strip_reach`]).
+    pub touch: Option<Touch>,
+}
+
+/// One open plan's or issue's reach, as `fathom_inventory::open_reach` gives it, with what the
+/// clash check needs beside it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Touch {
+    /// Devices: id, name and serial (serials of its chassis, space-separated).
+    pub devices: Vec<(String, String, String)>,
+    /// Ports: id and name (`core-sw1 Gi1/0/48`).
+    pub ports: Vec<(String, String)>,
+    /// Ports of its own whose cable is a link to another design: port id, far design, far port.
+    pub far: Vec<(String, String, String)>,
+    /// A plan's window end as typed; empty for an issue.
+    pub end: String,
+    pub team: String,
+    pub author: String,
+    /// The time zone the design's site names, or empty.
+    pub zone: String,
+}
+
+impl Touch {
+    fn to_json(&self) -> Json {
+        let s = |v: &str| Json::Str(v.to_string());
+        let obj = |pairs: Vec<(&str, &str)>| {
+            Json::Obj(
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), s(v)))
+                    .collect(),
+            )
+        };
+        let mut m = BTreeMap::new();
+        m.insert(
+            "devices".into(),
+            Json::Arr(
+                self.devices
+                    .iter()
+                    .map(|(id, name, serial)| {
+                        obj(vec![("id", id), ("name", name), ("serial", serial)])
+                    })
+                    .collect(),
+            ),
+        );
+        m.insert(
+            "ports".into(),
+            Json::Arr(
+                self.ports
+                    .iter()
+                    .map(|(id, name)| obj(vec![("id", id), ("name", name)]))
+                    .collect(),
+            ),
+        );
+        m.insert(
+            "far".into(),
+            Json::Arr(
+                self.far
+                    .iter()
+                    .map(|(port, design, element)| {
+                        obj(vec![
+                            ("port", port),
+                            ("design", design),
+                            ("element", element),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+        m.insert("end".into(), s(&self.end));
+        m.insert("team".into(), s(&self.team));
+        m.insert("author".into(), s(&self.author));
+        m.insert("zone".into(), s(&self.zone));
+        Json::Obj(m)
+    }
+}
+
+/// A row as a browser may see it: without the reach the clash check keeps.
+pub fn strip_reach(row: Json) -> Json {
+    match row {
+        Json::Obj(mut m) => {
+            m.remove("touch");
+            Json::Obj(m)
+        }
+        other => other,
+    }
 }
 
 /// A plan is still going on until it is recorded, or called off before any work (schema 0.37).
@@ -219,6 +306,9 @@ impl Row {
             o.insert("comments".into(), Json::Int(w.comments));
             m.insert("work".into(), Json::Obj(o));
         }
+        if let Some(t) = &self.touch {
+            m.insert("touch".into(), t.to_json());
+        }
         Json::Obj(m)
     }
 
@@ -249,14 +339,15 @@ type Fields = Vec<(fathom_ir::bag::FieldKey, Option<Json>)>;
 /// Every indexed thing in one design, from its plain face.
 pub fn rows_of(plain: &[u8]) -> Result<Vec<Row>, &'static str> {
     let graph = fathom_workspace::read_plain(plain).map_err(|_| "the design could not be read")?;
+    let reach = fathom_inventory::open_reach(&graph);
     let snap = graph
         .to_snapshot()
         .map_err(|_| "the design could not be read")?;
-    Ok(rows_of_snapshot(&snap))
+    Ok(rows_of_snapshot(&snap, &reach))
 }
 
-/// [`rows_of`] over a snapshot already in hand.
-pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
+/// [`rows_of`] over a snapshot already in hand, with the engine's reach of its open work.
+pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> Vec<Row> {
     // Live nodes' fields by id, and live edges by kind.
     let mut fields: HashMap<String, (NodeKind, BTreeMap<fathom_ir::bag::FieldKey, Option<Json>>)> =
         HashMap::new();
@@ -424,6 +515,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             addresses,
             ports,
             work: None,
+            touch: None,
         });
     }
 
@@ -459,6 +551,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                touch: None,
             });
         }
         let mut ports = targets(EdgeKind::HasPort, id);
@@ -476,6 +569,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                touch: None,
             });
         }
         ports.sort();
@@ -506,6 +600,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                touch: None,
             });
         }
     }
@@ -555,11 +650,57 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             addresses: Vec::new(),
             ports: Vec::new(),
             work,
+            touch: None,
         });
     }
 
     // Maintenance plans and "It's down" issues (sign-off r74): the Work tab's own rows.
     let hostname_of = |device: &str| field(device, DeviceField::Hostname.key());
+    // The site's time zone, when the design's sites name exactly one.
+    let mut zones: BTreeSet<String> = fields
+        .iter()
+        .filter(|(_, (k, _))| *k == NodeKind::Site)
+        .map(|(id, _)| field(id, SiteField::Timezone.key()))
+        .filter(|z| !z.is_empty())
+        .collect();
+    let zone = if zones.len() == 1 {
+        zones.pop_first().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let serial_of = |device: &str| {
+        targets(EdgeKind::HasChassis, device)
+            .iter()
+            .map(|c| field(c, ChassisField::Serial.key()))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let reach_of: HashMap<String, &fathom_inventory::Reach> =
+        reach.iter().map(|r| (r.work.to_string(), r)).collect();
+    let touch_of = |id: &str, end: String, team: String, author: String| {
+        reach_of.get(id).map(|r| Touch {
+            devices: r
+                .devices
+                .iter()
+                .map(|(d, name)| (d.clone(), name.clone(), serial_of(d)))
+                .collect(),
+            ports: r.ports.clone(),
+            far: r
+                .ports
+                .iter()
+                .filter_map(|(p, _)| {
+                    far_of_port
+                        .get(p)
+                        .map(|(d, e)| (p.clone(), d.clone(), e.clone()))
+                })
+                .collect(),
+            end,
+            team,
+            author,
+            zone: zone.clone(),
+        })
+    };
     let place_of_device = |device: &str| {
         targets(EdgeKind::HasChassis, device)
             .first()
@@ -611,6 +752,12 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         steps_differently: differently,
                         comments: targets(EdgeKind::HasNote, id).len() as i64,
                     }),
+                    touch: touch_of(
+                        id,
+                        field(id, MaintenancePlanField::WindowEnd.key()),
+                        field(id, MaintenancePlanField::Team.key()),
+                        field(id, MaintenancePlanField::Author.key()),
+                    ),
                 });
             }
             NodeKind::Issue => {
@@ -636,6 +783,12 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         comments: targets(EdgeKind::HasNote, id).len() as i64,
                         ..Work::default()
                     }),
+                    touch: touch_of(
+                        id,
+                        String::new(),
+                        String::new(),
+                        field(id, IssueField::Author.key()),
+                    ),
                 });
             }
             _ => {}
@@ -780,6 +933,7 @@ pub async fn replace_design(
             .into_iter()
             .chain(port_terms(row))
             .chain(number_term)
+            .chain(crate::work_clashes::reach_terms(design, row))
         {
             term_hashes.push(keys.term_hash(&term));
             term_elements.push(row.element.clone());
@@ -942,7 +1096,7 @@ pub struct Hit {
     pub row: Json,
 }
 
-async fn open_rows(
+pub(crate) async fn open_rows(
     tx: &Transaction<'_>,
     keys: &IndexKeys,
     organisation: &str,
@@ -1288,6 +1442,7 @@ mod tests {
             addresses: vec!["10.20.0.1".into()],
             ports: Vec::new(),
             work: None,
+            touch: None,
         }
     }
 
@@ -1494,7 +1649,7 @@ mod tests {
             .unwrap();
         g.end_batch().unwrap();
 
-        let rows = rows_of_snapshot(&g.to_snapshot().unwrap());
+        let rows = rows_of_snapshot(&g.to_snapshot().unwrap(), &[]);
         let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
         assert_eq!(
             kinds,

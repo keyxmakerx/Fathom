@@ -97,10 +97,11 @@ describe('reading approvals', () => {
   });
 
   it('a rule on an enclosing folder reaches the folders inside it', () => {
-    const rules = { steward: true, rules: [{ scope: 'F1', required: true }, { scope: 'F9', required: false }] };
+    const rules = { steward: true, freezes: [], rules: [{ scope: 'F1', kind: 'approval' as const, required: true }, { scope: 'F9', kind: 'approval' as const, required: false }, { scope: 'F9', kind: 'clash_stop' as const, required: true }] };
     expect(requiredIn(rules, ['F1', 'F2'])).toBe(true);
     expect(requiredIn(rules, ['F9'])).toBe(false);
-    expect(requiredIn({ steward: false, rules: [{ scope: null, required: true }] }, [])).toBe(true);
+    expect(requiredIn(rules, ['F9'], 'clash_stop')).toBe(true);
+    expect(requiredIn({ steward: false, freezes: [], rules: [{ scope: null, kind: 'approval', required: true }] }, [])).toBe(true);
   });
 });
 

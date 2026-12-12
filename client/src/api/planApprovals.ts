@@ -160,6 +160,10 @@ export interface PlanApproval {
 export interface DesignApprovals {
   /** The design's folder asks for plans to be approved before they start. */
   required: boolean;
+  /** The folder stops clashing work from starting (ADR-0107 §2). */
+  stops: boolean;
+  /** Freezes standing on the folder or around it (ADR-0107 §3). */
+  freezes: Freeze[];
   plans: PlanApproval[];
   names: Readonly<Record<string, string>>;
 }
@@ -172,6 +176,8 @@ export function parseApprovals(bytes: Uint8Array): DesignApprovals {
   const names = asRec(r.names ?? {}, 'names');
   return {
     required: bool(r, 'required', 'plan approvals'),
+    stops: r.stops === true,
+    freezes: Array.isArray(r.freezes) ? r.freezes.map(parseFreeze) : [],
     names: Object.fromEntries(Object.entries(names).filter((e): e is [string, string] => typeof e[1] === 'string')),
     plans: arrayOf(r, 'plans', 'plan approvals').map((v) => {
       const p = asRec(v, 'plan');
@@ -294,10 +300,40 @@ export async function askApproval(organisation: string, design: string, planId: 
 
 const rulesBase = (organisation: string) => `/organisations/${encodeURIComponent(organisation)}/plan-rules`;
 
+export type RuleKind = 'approval' | 'clash_stop' | 'freeze';
+
+/** A standing change freeze (ADR-0107 §3): instants in unix seconds, set in `zone`. */
+export interface Freeze {
+  id: string;
+  scope: string | null;
+  from: number;
+  to: number;
+  zone: string;
+  reason: string;
+  by: string;
+  at: number;
+}
+
+export function parseFreeze(v: unknown): Freeze {
+  const x = asRec(v, 'freeze');
+  return {
+    id: str(x, 'id', 'freeze'),
+    scope: optStr(x, 'scope', 'freeze'),
+    from: int(x, 'from', 'freeze'),
+    to: int(x, 'to', 'freeze'),
+    zone: str(x, 'zone', 'freeze'),
+    reason: str(x, 'reason', 'freeze'),
+    by: str(x, 'by', 'freeze'),
+    at: int(x, 'at', 'freeze'),
+  };
+}
+
 export interface PlanRules {
   steward: boolean;
-  /** Each folder's own rule; `scope` null is the whole organisation. */
-  rules: { scope: string | null; required: boolean }[];
+  /** Each folder's own approval rule and hard stop; `scope` null is the whole organisation. */
+  rules: { scope: string | null; kind: RuleKind; required: boolean }[];
+  /** The standing freezes, on any folder. */
+  freezes: Freeze[];
 }
 
 export function parseRules(bytes: Uint8Array): PlanRules {
@@ -306,8 +342,9 @@ export function parseRules(bytes: Uint8Array): PlanRules {
     steward: bool(r, 'steward', 'plan rules'),
     rules: arrayOf(r, 'rules', 'plan rules').map((v) => {
       const x = asRec(v, 'rule');
-      return { scope: optStr(x, 'scope', 'rule'), required: bool(x, 'required', 'rule') };
+      return { scope: optStr(x, 'scope', 'rule'), kind: oneOf(x, 'kind', ['approval', 'clash_stop', 'freeze'] as const, 'rule'), required: bool(x, 'required', 'rule') };
     }),
+    freezes: Array.isArray(r.freezes) ? r.freezes.map(parseFreeze) : [],
   };
 }
 
@@ -315,28 +352,54 @@ export async function fetchRules(organisation: string): Promise<PlanRules> {
   return parseRules(await signedFetch('GET', rulesBase(organisation)));
 }
 
-/** Does a plan in `scope` need approval: its folder's own rule or an enclosing one asks.
+/** Does a rule of `kind` hold for a plan in `scope`: its folder's own rule or an enclosing one asks.
  * `ancestors` is the folder's chain from the top, the folder itself last. */
-export function requiredIn(rules: PlanRules, ancestors: readonly string[]): boolean {
-  return rules.rules.some((r) => r.required && (r.scope === null || ancestors.includes(r.scope)));
+export function requiredIn(rules: PlanRules, ancestors: readonly string[], kind: RuleKind = 'approval'): boolean {
+  return rules.rules.some((r) => r.kind === kind && r.required && (r.scope === null || ancestors.includes(r.scope)));
 }
 
-/** A folder's Steward turns approval on or off there. */
-export async function setRule(organisation: string, scope: string | null, required: boolean): Promise<string> {
+/** What a Steward asks of a folder: a rule of some kind, or a freeze or its end. */
+export interface RuleChoice {
+  scope: string | null;
+  kind: RuleKind;
+  required: boolean;
+  freeze?: { from: number; to: number; zone: string; reason: string };
+  freezeOf?: string;
+}
+
+/** What every folder rule's bytes take from the server's proposal. */
+export interface RuleCommon {
+  rootPubkeyFpr: Uint8Array;
+  ruleId: string;
+  signer: string;
+  signerKeyFpr: Uint8Array;
+  atUnix: number;
+  authEpoch: number;
+}
+
+/** Propose a folder rule, check the server proposed what was chosen, rebuild its bytes with
+ * `bytesOf`, sign them with this browser's key and send them back. */
+export async function signFolderRule(organisation: string, choice: RuleChoice, bytesOf: (c: RuleCommon) => Uint8Array): Promise<string> {
   const key = await signingKey();
   const signer = getSession()?.accountId;
   if (!signer) throw new NoSigningKeyHere();
   const keyFpr = await ownKeyFingerprint();
-  const proposal = jsonObject(await signedFetch('POST', `${rulesBase(organisation)}/propose`, body({ key: toHex(keyFpr), scope, required })), 'proposal');
-  if ((proposal.scope ?? null) !== scope || proposal.required !== required || textOf(proposal, 'signer') !== signer || textOf(proposal, 'signer_key_fpr') !== toHex(keyFpr)) {
-    throw new Error('The server proposed a change that is not the one you chose, so it was not signed.');
-  }
-  const local = planRuleBytes({
-    organisation,
+  const extra: Record<string, unknown> = {};
+  if (choice.kind !== 'approval') extra.kind = choice.kind;
+  if (choice.freeze) Object.assign(extra, choice.freeze);
+  if (choice.freezeOf) extra.freeze_of = choice.freezeOf;
+  const proposal = jsonObject(await signedFetch('POST', `${rulesBase(organisation)}/propose`, body({ key: toHex(keyFpr), scope: choice.scope, required: choice.required, ...extra })), 'proposal');
+  const same =
+    (proposal.scope ?? null) === choice.scope &&
+    proposal.required === choice.required &&
+    textOf(proposal, 'signer') === signer &&
+    textOf(proposal, 'signer_key_fpr') === toHex(keyFpr) &&
+    (textOf(proposal, 'kind') ?? 'approval') === choice.kind &&
+    Object.entries(extra).every(([k, v]) => proposal[k] === v);
+  if (!same) throw new Error('The server proposed a change that is not the one you chose, so it was not signed.');
+  const local = bytesOf({
     rootPubkeyFpr: fromHex(str(proposal, 'root_fpr', 'proposal')),
     ruleId: str(proposal, 'rule_id', 'proposal'),
-    scope,
-    required,
     signer,
     signerKeyFpr: keyFpr,
     atUnix: int(proposal, 'at', 'proposal'),
@@ -346,9 +409,14 @@ export async function setRule(organisation: string, scope: string | null, requir
     throw new Error('The server proposed bytes that are not the change you chose, so they were not signed.');
   }
   const signature = await signMessage(key, local);
-  const back: Record<string, unknown> = {};
+  const back: Record<string, unknown> = { ...extra };
   for (const k of ['rule_id', 'scope', 'required', 'signer', 'signer_key_fpr', 'at', 'auth_epoch', 'root_fpr']) back[k] = proposal[k];
   back.signature = toHex(signature);
   const answer = jsonObject(await signedFetch('POST', `${rulesBase(organisation)}/sign`, body(back)), 'sign');
   return str(answer, 'rule', 'sign');
+}
+
+/** A folder's Steward turns approval on or off there. */
+export async function setRule(organisation: string, scope: string | null, required: boolean): Promise<string> {
+  return signFolderRule(organisation, { scope, kind: 'approval', required }, (c) => planRuleBytes({ organisation, scope, required, ...c }));
 }

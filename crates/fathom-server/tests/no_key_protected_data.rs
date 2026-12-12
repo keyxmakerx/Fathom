@@ -601,10 +601,15 @@ const TABLES: &[TableClaim] = &[
     },
     TableClaim {
         name: "plan_rules",
-        protection: Protection::NoKeyProtectedMaterial,
-        why: "append-only signed folder rules (0072): a folder id, whether plans there must be \
-              approved before they start, fingerprints, a 64-byte signature, a chain sequence \
-              and a seal. A permission setting, readable from a dump as the permission map is.",
+        protection: Protection::KeyProtected {
+            columns: &["reason_ct"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "append-only signed folder rules (0072, 0139): a folder id, whether plans there \
+              must be approved, whether clashing work is stopped, a freeze's instants and zone, \
+              fingerprints, a 64-byte signature, a chain sequence and a seal. A permission \
+              setting, readable from a dump as the permission map is. A freeze's reason is the \
+              Steward's words about the network, so it is sealed like the design's own words.",
     },
     TableClaim {
         name: "plan_approvals",

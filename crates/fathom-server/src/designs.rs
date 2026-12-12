@@ -590,6 +590,9 @@ pub async fn create_design_with_first_version_in_tx(
         )
         .await?;
     let created_at_unix: i64 = row.ok_or(DesignError::NoSuchScope)?.get(0);
+    // A first version may start a plan too: the same gates as any save (ADR-0107), checked on
+    // the new row before anything is stored, so a refusal leaves no design behind.
+    refuse_starts_in_version(tx, auth, id, Some(scope), payload).await?;
 
     let version = write_version_locked(
         tx,
@@ -894,7 +897,7 @@ pub async fn write_version_in_tx(
     grants::authorise_account(tx, auth, scope, Capability::Draw)
         .await
         .map_err(DesignError::Authority)?;
-    refuse_unapproved_starts_in_version(tx, auth, design, scope, payload).await?;
+    refuse_starts_in_version(tx, auth, design, scope, payload).await?;
     write_version_locked(
         tx,
         auth.ring,
@@ -907,10 +910,11 @@ pub async fn write_version_in_tx(
     .await
 }
 
-/// A whole version saved over the head must not start a plan its folder asks to be approved
-/// (sign-off r102-plan-approval), exactly as a change may not. Only read when some folder in
-/// the organisation asks, so a save elsewhere costs one query.
-async fn refuse_unapproved_starts_in_version(
+/// A whole version (a save over the head, or a new design's first) must not start a plan its
+/// folder asks to be approved (sign-off r102-plan-approval) or stops (a freeze or a hard stop on
+/// clashing work, ADR-0107), exactly as a change may not. Only read when some folder in the
+/// organisation has a rule on, so a save elsewhere costs one query.
+async fn refuse_starts_in_version(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     design: DesignId,
@@ -935,7 +939,7 @@ async fn refuse_unapproved_starts_in_version(
         Err(e) => return Err(e),
     };
     // A graph is not `Send`: both are built, compared and dropped before the next await.
-    let starting = {
+    let (starting, stop_facts) = {
         let after =
             fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
         let before = match &current {
@@ -943,15 +947,18 @@ async fn refuse_unapproved_starts_in_version(
                 .map_err(|_| DesignError::Corrupt("design head"))?,
             None => fathom_graph::Graph::new(),
         };
-        crate::plan_approval::plans_starting(&before, &after)
+        let starting = crate::plan_approval::plans_starting(&before, &after);
+        let facts = crate::plan_stops::start_facts(&after, &starting);
+        (starting, facts)
     };
     let scope_text = scope.map(|s| s.to_string());
-    match crate::plan_approval::refuse_unapproved_starts(
+    match crate::plan_stops::refuse_starts(
         tx,
         auth,
         &design_text,
         scope_text.as_deref(),
         &starting,
+        &stop_facts,
     )
     .await
     .map_err(DesignError::Authority)?
@@ -2291,12 +2298,13 @@ async fn write_change_as(
     // r102-plan-approval). Checked before anything is stored; refused, the copy is dropped.
     if !applied.starting.is_empty() {
         let scope_text = scope.map(|s| s.to_string());
-        match crate::plan_approval::refuse_unapproved_starts(
+        match crate::plan_stops::refuse_starts(
             tx,
             auth,
             &design_text,
             scope_text.as_deref(),
             &applied.starting,
+            &applied.stop_facts,
         )
         .await
         {

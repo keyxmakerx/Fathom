@@ -41,8 +41,8 @@
 //! valid signature.
 
 use fathom_server::authority::{
-    self, Capability, GrantFacts, PlanApprovalFacts, PlanRuleFacts, RowFacts, SignatureRefused,
-    SoftwareKey, TeamActFacts, TeamRoleFacts,
+    self, Capability, GrantFacts, PlanApprovalFacts, PlanRuleFacts, PlanStopFacts, RowFacts,
+    SignatureRefused, SoftwareKey, TeamActFacts, TeamRoleFacts,
 };
 use fathom_server::chain::{self, ChainRef};
 use fathom_server::crypto::Key32;
@@ -148,6 +148,13 @@ const PLAN_RULE_BYTES: &str = "13000000666174686f6d2f706c616e2f72756c652f76311a0
      515a3030303030303030303030303030303030303050501a00000030314a515a30303030303030303030303030303030\
      3030304242011a00000030314a515a303030303030303030303030303030303030304444200000004343434343434343\
      434343434343434343434343434343434343434343434343800e80690000000007000000";
+const PLAN_STOP_BYTES: &str = "13000000666174686f6d2f706c616e2f73746f702f76311a00000030314a515a30303030303030303030303030303030\
+     30303041412000000041414141414141414141414141414141414141414141414141414141414141411a00000030314a\
+     515a3030303030303030303030303030303030303050501a00000030314a515a30303030303030303030303030303030\
+     303030424206000000667265657a650180602c6b000000000055306b000000000d0000004575726f70652f4c6f6e646f\
+     6e0e000000486f6c6964617920667265657a65000000001a00000030314a515a30303030303030303030303030303030\
+     3030304444200000004343434343434343434343434343434343434343434343434343434343434343800e8069000000\
+     0007000000";
 const PLAN_DIGEST: &str = "4550f9160efc8a15bdadfec6eaf746eccb1bc6436f69bc4b8418732b821f8a22";
 const PLAN_APPROVAL_BYTES: &str = "17000000666174686f6d2f706c616e2f617070726f76616c2f76311a00000030314a515a303030303030303030303030\
      3030303030303041412000000041414141414141414141414141414141414141414141414141414141414141411a0000\
@@ -689,6 +696,25 @@ fn plan_approval_bytes_are_the_bytes_the_script_builds() {
         auth_epoch: AUTH_EPOCH,
     });
     assert_eq!(hex(&rule), PLAN_RULE_BYTES);
+    // Migration 0139: a change freeze, signed with its instants, zone and reason.
+    let stop = authority::plan_stop_bytes(&PlanStopFacts {
+        organisation: ORGANISATION,
+        root_pubkey_fpr: &ROOT_PUBKEY_FPR,
+        rule_id: "01JQZ0000000000000000000PP",
+        scope: SCOPE,
+        kind: "freeze",
+        required: true,
+        from_unix: 1_798_070_400,
+        to_unix: 1_798_329_600,
+        zone: "Europe/London",
+        reason: "Holiday freeze",
+        freeze_of: "",
+        signer: GRANTER,
+        signer_key_fpr: &GRANTER_KEY_FPR,
+        at_unix: AT_UNIX,
+        auth_epoch: AUTH_EPOCH,
+    });
+    assert_eq!(hex(&stop), PLAN_STOP_BYTES);
     let s = |v: &[&str; 9]| v.map(|x| x.to_string());
     let digest = authority::plan_digest(
         "01JQZ0000000000000000000SS",

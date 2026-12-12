@@ -3,12 +3,18 @@
 //! bytes, the browser signs them with the person's own key, and the server rebuilds and
 //! re-checks everything when they come back.
 //!
-//! - `GET  /organisations/{o}/plan-rules`: `{"steward": bool, "rules": [{scope, required}]}`,
-//!   every folder's own rule (`scope` null for the whole organisation).
-//! - `POST /organisations/{o}/plan-rules/propose`: body `{"key", "scope"?, "required"}`, a
-//!   folder's Steward's. Answers the proposal and the hex `bytes`.
+//! - `GET  /organisations/{o}/plan-rules`: `{"steward": bool, "rules": [{scope, kind, required}],
+//!   "freezes": [{id, scope, from, to, zone, reason, by, at}]}`, every folder's own approval rule
+//!   and hard stop (`scope` null for the whole organisation), and the standing freezes (ADR-0107).
+//! - `POST /organisations/{o}/plan-rules/propose`: body `{"key", "scope"?, "required", "kind"?,
+//!   "from"?, "to"?, "zone"?, "reason"?, "freeze_of"?}`, a folder's Steward's. `kind` is
+//!   `approval` (the default), `clash_stop` or `freeze`; a freeze gives its instants (unix
+//!   seconds), zone and reason, its end gives `freeze_of`. Answers the proposal and the hex
+//!   `bytes`.
 //!   `POST /organisations/{o}/plan-rules/sign`: its fields back plus `"signature"`.
-//! - `GET  /organisations/{o}/designs/{d}/plan-approvals`: `{"required": bool, "plans": [..]}`,
+//! - `GET  /organisations/{o}/designs/{d}/plan-approvals`: `{"required": bool, "stops": bool,
+//!   "freezes": [..], "plans": [..]}` (`stops`: the folder stops clashing work; `freezes`: those
+//!   standing on it or around it),
 //!   each plan `{plan, title, stage, digest, approved, flagged, approvals, asks, may_approve,
 //!   may_emergency, may_approve_after, may_send_back}`, and `"names"` for every account named.
 //! - `POST /organisations/{o}/designs/{d}/plan-approvals/propose`: body `{"key", "plan",
@@ -35,7 +41,8 @@ use super::{
 use crate::crypto::hex;
 use crate::designs::{self, DesignError};
 use crate::grants::{self, Authority};
-use crate::plan_approval::{self, ApprovalProposal, PlanFacts, RuleProposal};
+use crate::plan_approval::{self, ApprovalProposal, Freeze, PlanFacts, RuleAsk, RuleProposal};
+use crate::plan_stops;
 use crate::repo::DesignId;
 use crate::sessions::SessionError;
 use crate::teams;
@@ -102,6 +109,9 @@ async fn rules_handler(
     let rules = plan_approval::rules_now(&tx, &auth)
         .await
         .map_err(SessionError::Authority)?;
+    let freezes = plan_stops::freezes_now(&tx, &auth)
+        .await
+        .map_err(SessionError::Authority)?;
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(obj(vec![
         ("steward", Json::Bool(steward)),
@@ -110,20 +120,65 @@ async fn rules_handler(
             Json::Arr(
                 rules
                     .into_iter()
-                    .map(|(scope, required)| {
+                    .map(|(scope, kind, required)| {
                         obj(vec![
                             ("scope", str_or_null(scope.as_deref())),
+                            ("kind", Json::Str(kind)),
                             ("required", Json::Bool(required)),
                         ])
                     })
                     .collect(),
             ),
         ),
+        (
+            "freezes",
+            Json::Arr(freezes.iter().map(plan_stops::freeze_json).collect()),
+        ),
     ])))
 }
 
+/// The fields every rule body may carry beside `required`: its kind, and a freeze's own.
+const STOP_FIELDS: [&str; 6] = ["kind", "from", "to", "zone", "reason", "freeze_of"];
+
+/// A rule's kind and a freeze's fields from a body; absent, it is 0072's approval rule.
+fn rule_ask(
+    m: &mut std::collections::BTreeMap<String, Json>,
+    required: bool,
+) -> Result<RuleAsk, RouteError> {
+    let kind = opt_str(m, "kind")?.unwrap_or_else(|| plan_approval::RULE_APPROVAL.into());
+    let freeze = match (m.contains_key("from"), m.contains_key("to")) {
+        (false, false) => None,
+        _ => Some(Freeze {
+            from_unix: need_int(m, "from")?,
+            to_unix: need_int(m, "to")?,
+            zone: need_str(m, "zone")?,
+            reason: need_str(m, "reason")?,
+            ..Freeze::default()
+        }),
+    };
+    Ok(RuleAsk {
+        kind,
+        required,
+        freeze,
+        freeze_of: opt_str(m, "freeze_of")?,
+    })
+}
+
 fn rule_proposal_json(p: &RuleProposal) -> Json {
-    obj(vec![
+    let f = p.freeze.clone().unwrap_or_default();
+    let mut fields = vec![
+        ("kind", Json::Str(p.kind.clone())),
+        ("freeze_of", str_or_null(p.freeze_of.as_deref())),
+    ];
+    if p.freeze.is_some() {
+        fields.extend([
+            ("from", Json::Int(f.from_unix)),
+            ("to", Json::Int(f.to_unix)),
+            ("zone", Json::Str(f.zone)),
+            ("reason", Json::Str(f.reason)),
+        ]);
+    }
+    let mut base = vec![
         ("rule_id", Json::Str(p.rule_id.clone())),
         ("scope", str_or_null(p.scope.as_deref())),
         ("required", Json::Bool(p.required)),
@@ -133,7 +188,9 @@ fn rule_proposal_json(p: &RuleProposal) -> Json {
         ("auth_epoch", Json::Int(i64::from(p.auth_epoch))),
         ("root_fpr", Json::Str(hex(&p.root_fpr))),
         ("bytes", Json::Str(hex(&p.bytes))),
-    ])
+    ];
+    base.extend(fields);
+    obj(base)
 }
 
 async fn rule_propose_handler(
@@ -141,9 +198,12 @@ async fn rule_propose_handler(
     PathExtractor(organisation): PathExtractor<String>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let mut m = object_body(&signed.body, &["key", "scope", "required"])?;
+    let mut allowed = vec!["key", "scope", "required"];
+    allowed.extend(STOP_FIELDS);
+    let mut m = object_body(&signed.body, &allowed)?;
     let scope = opt_str(&mut m, "scope")?;
     let required = need_bool(&mut m, "required")?;
+    let ask = rule_ask(&mut m, required)?;
     let key = fpr(&need_str(&mut m, "key")?)?;
     let mut client = state
         .sessions
@@ -158,7 +218,7 @@ async fn rule_propose_handler(
         tenant_key: &tenant_key,
         watch: &state.watch,
     };
-    let proposal = plan_approval::propose_rule(&tx, &auth, scope, required, &key)
+    let proposal = plan_approval::propose_rule_of(&tx, &auth, scope, ask, &key)
         .await
         .map_err(SessionError::Authority)?;
     tx.commit().await.map_err(SessionError::Db)?;
@@ -170,25 +230,30 @@ async fn rule_sign_handler(
     PathExtractor(organisation): PathExtractor<String>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let mut m = object_body(
-        &signed.body,
-        &[
-            "rule_id",
-            "scope",
-            "required",
-            "signer",
-            "signer_key_fpr",
-            "at",
-            "auth_epoch",
-            "root_fpr",
-            "bytes",
-            "signature",
-        ],
-    )?;
+    let mut allowed = vec![
+        "rule_id",
+        "scope",
+        "required",
+        "signer",
+        "signer_key_fpr",
+        "at",
+        "auth_epoch",
+        "root_fpr",
+        "bytes",
+        "signature",
+    ];
+    allowed.extend(STOP_FIELDS);
+    let mut m = object_body(&signed.body, &allowed)?;
+    let scope = opt_str(&mut m, "scope")?;
+    let required = need_bool(&mut m, "required")?;
+    let ask = rule_ask(&mut m, required)?;
     let proposal = RuleProposal {
         rule_id: need_str(&mut m, "rule_id")?,
-        scope: opt_str(&mut m, "scope")?,
-        required: need_bool(&mut m, "required")?,
+        scope,
+        kind: ask.kind,
+        required,
+        freeze: ask.freeze,
+        freeze_of: ask.freeze_of,
         signer: need_str(&mut m, "signer")?,
         signer_key_fpr: fpr(&need_str(&mut m, "signer_key_fpr")?)?,
         at_unix: need_int(&mut m, "at")?,
@@ -279,7 +344,10 @@ async fn status_handler(
         plan_approval::status(&tx, &auth, &design_id.to_string(), scope.as_deref(), &plans)
             .await
             .map_err(SessionError::Authority)?;
-    let mut accounts = BTreeSet::new();
+    let (stops, freezes) = plan_stops::folder_stops(&tx, &auth, scope.as_deref())
+        .await
+        .map_err(SessionError::Authority)?;
+    let mut accounts: BTreeSet<String> = freezes.iter().map(|f| f.by.clone()).collect();
     for s in &statuses {
         accounts.extend(s.approvals.iter().map(|a| a.by.clone()));
         accounts.extend(s.asks.iter().map(|a| a.account.clone()));
@@ -342,6 +410,11 @@ async fn status_handler(
         .collect();
     Ok(json_response(obj(vec![
         ("required", Json::Bool(required)),
+        ("stops", Json::Bool(stops)),
+        (
+            "freezes",
+            Json::Arr(freezes.iter().map(plan_stops::freeze_json).collect()),
+        ),
         ("plans", Json::Arr(plans_json)),
         (
             "names",

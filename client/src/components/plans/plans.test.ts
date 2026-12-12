@@ -1083,6 +1083,24 @@ describe('work that clashes on the same devices (sign-off r105)', () => {
     expect(viewer).not.toContain('Let them know');
   });
 
+  it('names work in another design with its number and site, offers it no note, and says what they cannot open', () => {
+    const { doc, ports } = lab();
+    const a = planWith(doc, [{ t: 'cable', a: ports[0], b: ports[1] }]);
+    const h = harness(a.doc, { open: a.id });
+    const away = {
+      ...theirs('maintenanceplan:far'),
+      elsewhere: { design: 'd2', designName: 'London', number: 44, maybe: true },
+    };
+    const unseen = { devices: [{ id: 'device:e', name: 'edge-r1' }], maybe: false };
+    const html = renderToStaticMarkup(createElement(PlanClashes, { controller: { ...h.controller, clashes: [away], unseen, mineFree: null } }));
+    expect(html).toContain('W-44');
+    expect(html).toContain('in London');
+    expect(html).toContain('may overlap: another time zone');
+    expect(html).not.toContain('Let them know');
+    expect(html).toContain("Other work you can&#x27;t open is on edge-r1 then.");
+    expect(clashNote([away], unseen)).toContain('in London on the same port core-sw1 Gi1/0/48; other work you can');
+  });
+
   it('Move mine takes the time the engine gives now, in one undo step', async () => {
     const { doc, ports } = lab();
     const a = planWith(doc, [{ t: 'cable', a: ports[0], b: ports[1] }]);

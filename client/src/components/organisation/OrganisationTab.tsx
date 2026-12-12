@@ -15,6 +15,7 @@ import {
 import type { Organisation } from '../../api/organisations';
 import { fetchPeople, removeAccess, secondSteward, type AccessRow, type People } from '../../api/people';
 import { fetchRules, setRule, type PlanRules } from '../../api/planApprovals';
+import { endFreeze, setFreeze, setStop } from '../../api/planStops';
 import { fetchTrailRules, saveTrailReading } from '../../api/logShipping';
 import type { Place, Scope } from '../../api/scopes';
 import { makeSteward, shareWith } from '../../api/share';
@@ -297,8 +298,16 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
           estate={estate}
           planApproval={{
             rules: planRules,
-            onSet: async (scopeId, required) => {
-              await setRule(org, scopeId, required);
+            onSet: async (scopeId, kind, required) => {
+              await (kind === 'approval' ? setRule : setStop)(org, scopeId, required);
+              setPlanRules(await fetchRules(org));
+            },
+            onFreeze: async (scopeId, freeze) => {
+              await setFreeze(org, scopeId, freeze);
+              setPlanRules(await fetchRules(org));
+            },
+            onEndFreeze: async (scopeId, id) => {
+              await endFreeze(org, scopeId, id);
               setPlanRules(await fetchRules(org));
             },
           }}

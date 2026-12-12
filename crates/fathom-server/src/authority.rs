@@ -107,6 +107,10 @@ const TAG_TEAM_ROLE: &[u8] = b"fathom/team/role/v1";
 /// 0072, sign-off r102-plan-approval).
 const TAG_PLAN_RULE: &[u8] = b"fathom/plan/rule/v1";
 
+/// A folder's stop: a hard stop on clashing work, or a change freeze and its withdrawal
+/// (migration 0139, ADR-0107). Its own tag, so a stop never verifies as an approval rule.
+const TAG_PLAN_STOP: &[u8] = b"fathom/plan/stop/v1";
+
 /// One person's approval of a plan as it reads now, an emergency start, or an approval after
 /// the fact (migration 0072). Its own tag, so it never verifies as any act above.
 const TAG_PLAN_APPROVAL: &[u8] = b"fathom/plan/approval/v1";
@@ -183,6 +187,11 @@ pub const LABELS: &[(&str, &str)] = &[
         "fathom/plan/rule/v1",
         "in-signature tag of plan_rule_bytes: a folder's Steward asks for plans there to be \
          approved before they start (card r102)",
+    ),
+    (
+        "fathom/plan/stop/v1",
+        "in-signature tag of plan_stop_bytes: a folder's hard stop on clashing work, or a \
+         change freeze and its withdrawal (ADR-0107)",
     ),
     (
         "fathom/plan/approval/v1",
@@ -596,6 +605,62 @@ pub fn plan_rule_bytes(facts: &PlanRuleFacts<'_>) -> Vec<u8> {
     crypto::lp(&mut msg, facts.rule_id.as_bytes());
     crypto::lp(&mut msg, facts.scope.as_bytes());
     msg.push(u8::from(facts.required));
+    crypto::lp(&mut msg, facts.signer.as_bytes());
+    crypto::lp(&mut msg, facts.signer_key_fpr);
+    crypto::u64_le(&mut msg, facts.at_unix as u64);
+    crypto::u32_le(&mut msg, facts.auth_epoch as u32);
+    msg
+}
+
+/// A folder's stop (migration 0139, ADR-0107).
+pub struct PlanStopFacts<'a> {
+    pub organisation: &'a str,
+    pub root_pubkey_fpr: &'a [u8; 32],
+    pub rule_id: &'a str,
+    /// The folder, or `""` for the whole organisation.
+    pub scope: &'a str,
+    /// `clash_stop` or `freeze`.
+    pub kind: &'a str,
+    /// A stop: on or off. A freeze: `true`; its withdrawal: `false`.
+    pub required: bool,
+    /// A freeze's instants (unix seconds) and the zone it was set in; 0, 0, `""` otherwise.
+    pub from_unix: i64,
+    pub to_unix: i64,
+    pub zone: &'a str,
+    /// A freeze's reason, or `""`.
+    pub reason: &'a str,
+    /// The freeze a withdrawal ends, or `""`.
+    pub freeze_of: &'a str,
+    pub signer: &'a str,
+    pub signer_key_fpr: &'a [u8; 32],
+    pub at_unix: i64,
+    pub auth_epoch: i32,
+}
+
+/// The bytes a folder's Steward signs to turn a hard stop on or off, set a freeze, or end one.
+///
+/// ```text
+/// plan_stop_bytes = LP("fathom/plan/stop/v1")
+///                 ‖ LP(organisation_id) ‖ LP(root_pubkey_fpr)
+///                 ‖ LP(rule_id) ‖ LP(scope_id or "") ‖ LP(kind) ‖ u8(required)
+///                 ‖ u64(from_unix) ‖ u64(to_unix) ‖ LP(zone) ‖ LP(reason) ‖ LP(freeze_of)
+///                 ‖ LP(signer_id) ‖ LP(signer_key_fpr)
+///                 ‖ u64(at_unix) ‖ u32(auth_epoch)
+/// ```
+pub fn plan_stop_bytes(facts: &PlanStopFacts<'_>) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(384);
+    crypto::lp(&mut msg, TAG_PLAN_STOP);
+    crypto::lp(&mut msg, facts.organisation.as_bytes());
+    crypto::lp(&mut msg, facts.root_pubkey_fpr);
+    crypto::lp(&mut msg, facts.rule_id.as_bytes());
+    crypto::lp(&mut msg, facts.scope.as_bytes());
+    crypto::lp(&mut msg, facts.kind.as_bytes());
+    msg.push(u8::from(facts.required));
+    crypto::u64_le(&mut msg, facts.from_unix as u64);
+    crypto::u64_le(&mut msg, facts.to_unix as u64);
+    crypto::lp(&mut msg, facts.zone.as_bytes());
+    crypto::lp(&mut msg, facts.reason.as_bytes());
+    crypto::lp(&mut msg, facts.freeze_of.as_bytes());
     crypto::lp(&mut msg, facts.signer.as_bytes());
     crypto::lp(&mut msg, facts.signer_key_fpr);
     crypto::u64_le(&mut msg, facts.at_unix as u64);
@@ -1382,6 +1447,7 @@ mod tests {
             TAG_AUTHHEAD_LIVE,
             TAG_AUTHHEAD_SEAL,
             TAG_PLAN_RULE,
+            TAG_PLAN_STOP,
             TAG_PLAN_APPROVAL,
             TAG_PLAN_DIGEST,
         ] {

@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { openElsewhere } from '../../api/estate';
 import { fetchWork, type WorkAnswer, type WorkRow } from '../../api/work';
+import { clashName, unseenWords } from '../../api/workClashes';
 import { ticketHref } from '../../document/work';
 import { coverageSentence } from '../inventory/EverywherePanel';
 import { OrdersSection } from '../orders/OrdersSection';
 import {
   KIND_FILTERS,
   KIND_WORD,
+  busyWords,
+  clashWords, frozenWords,
   isLate,
   numberOf,
   sections,
@@ -129,7 +132,7 @@ export function WorkPage({
     );
   }
   const { answer } = loaded;
-  const { now, coming, counts } = sections(answer.rows, filters, answer.you);
+  const { now, coming, counts, clashing } = sections(answer.rows, filters, answer.you);
   const sites = sitesOf(answer.rows, filtersDesign ? { id: filtersDesign, name: designName } : null);
   const hereOnly = filtersDesign != null && filters.design === filtersDesign;
   const hereEmpty = hereOnly && !answer.rows.some((r) => r.design === filtersDesign);
@@ -172,6 +175,16 @@ export function WorkPage({
         <label className="work__mine">
           <input type="checkbox" checked={filters.mine} onChange={(e) => setFilters({ ...filters, mine: e.currentTarget.checked })} /> Mine
         </label>
+        {/* Sign-off r105 "also" A: only the work that meets other work, or whose person is on two things then. */}
+        <button
+          type="button"
+          className={filters.clashes ? 'work__chip work__chip--on' : 'work__chip'}
+          aria-pressed={filters.clashes}
+          onClick={() => setFilters({ ...filters, clashes: !filters.clashes })}
+          data-testid="work-clashes-chip"
+        >
+          Clashes <span className="work__count">{clashing}</span>
+        </button>
       </div>
 
       {answer.rows.length === 0 && !hereOnly ? (
@@ -248,6 +261,30 @@ function WorkSection({
   );
 }
 
+/** Under a row's title: what it clashes with, its person's other plans then, and work they can't open (r105). */
+function ClashMarks({ row, people }: { row: WorkRow; people: Record<string, string> }) {
+  const clash = clashWords(row);
+  const busy = busyWords(row, people);
+  const frozen = frozenWords(row);
+  if (clash === '' && busy === '' && frozen === '' && row.unseen == null) return null;
+  return (
+    <span className="work__clashes" data-testid="work-clash-marks">
+      {row.clashes.length > 0 ? (
+        <span className="work__clash" title={row.clashes.map((c) => `${clashName(c)}: ${[c.designName ?? 'Unnamed design', ...c.devices.map((d) => d.name)].join(' · ')}`).join('\n')}>
+          {clash}
+        </span>
+      ) : null}
+      {busy !== '' ? <span className="work__clash">{busy}</span> : null}
+      {frozen !== '' ? (
+        <span className="work__clash" data-testid="work-frozen">
+          {frozen}
+        </span>
+      ) : null}
+      {row.unseen ? <span className="work__clash work__clash--unseen">{unseenWords(row.unseen)}</span> : null}
+    </span>
+  );
+}
+
 function WorkItem({ row, answer, late, currentDesign }: { row: WorkRow; answer: WorkAnswer; late: boolean; currentDesign: string | null }) {
   const who = whoOf(row, answer);
   const href = ticketHref(row.ticket);
@@ -271,6 +308,7 @@ function WorkItem({ row, answer, late, currentDesign }: { row: WorkRow; answer: 
           </span>
         ) : null}
         {row.comments > 0 ? <span className="work__comments">{row.comments === 1 ? '1 comment' : `${row.comments} comments`}</span> : null}
+        <ClashMarks row={row} people={answer.people} />
       </span>
       <span className="work__where">{whereOf(row, currentDesign)}</span>
       <span className="work__state">

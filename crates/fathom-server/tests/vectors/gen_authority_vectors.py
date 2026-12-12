@@ -414,6 +414,27 @@ plan_rule_bytes = (
     + u32_le(AUTH_EPOCH)
 )
 
+# Migration 0139 (ADR-0107): a folder's change freeze, signed with its instants, zone and reason.
+TAG_PLAN_STOP = b"fathom/plan/stop/v1"
+plan_stop_bytes = (
+    lp(TAG_PLAN_STOP)
+    + lp(ORGANISATION)
+    + lp(ROOT_PUBKEY_FPR)
+    + lp(PLAN_RULE_ID)
+    + lp(SCOPE)
+    + lp(b"freeze")
+    + bytes([1])
+    + u64_le(1798070400)
+    + u64_le(1798329600)
+    + lp(b"Europe/London")
+    + lp(b"Holiday freeze")
+    + lp(b"")
+    + lp(GRANTER)
+    + lp(GRANTER_KEY_FPR)
+    + u64_le(AT_UNIX)
+    + u32_le(AUTH_EPOCH)
+)
+
 # Two steps, given out of id order: the digest sorts them.
 PLAN_STEPS = [
     (b"01JQZ0000000000000000000VB",
@@ -665,6 +686,7 @@ if __name__ == "__main__":
         ("TEAM_ROLE_TECH_BYTES", team_role_tech_bytes),
         ("TEAM_ROLE_RETIRE_BYTES", team_role_retire_bytes),
         ("PLAN_RULE_BYTES", plan_rule_bytes),
+        ("PLAN_STOP_BYTES", plan_stop_bytes),
         ("PLAN_DIGEST", plan_digest),
         ("PLAN_APPROVAL_BYTES", plan_approval_bytes),
         ("ORG_CHAIN_KEY", org_chain_key),

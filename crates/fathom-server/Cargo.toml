@@ -163,6 +163,9 @@ fathom-ingest = { path = "../fathom-ingest" }
 # `fathom-orders` names only `fathom-schema`, already a dependency of this crate, so
 # gate-zero's closure count is unchanged by this line.
 fathom-orders = { path = "../fathom-orders" }
+# The clash check's reach of each piece of open work (sign-off r105 part 2), so the index compares
+# work across designs by the engine's own rule. Names only crates already listed here.
+fathom-inventory = { path = "../fathom-inventory" }
 fathom-http1 = { path = "../fathom-http1" }
 
 # ---------------------------------------------------------------------------
