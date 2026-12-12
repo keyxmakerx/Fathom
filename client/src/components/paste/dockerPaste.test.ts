@@ -183,12 +183,12 @@ describe('applyDocker', () => {
 
   it('lists what the editor refuses by name and still applies the rest', () => {
     const { doc, deviceId } = host();
-    // A name with a space is not a container name (the editor's own Identifier rule); a macvlan network needs a parent interface.
+    // A non-ASCII name is not a container name (the editor's own Identifier rule; a name with a space never leaves the reader); a macvlan network needs a parent interface.
     const read = mirror.dockerRead(
-      `services:\n  bad:\n    container_name: has space\n    image: a\n    ports: ["80:80"]\n  ok:\n    image: b\n    networks: [lan]\nnetworks:\n  lan:\n    driver: macvlan\n`,
+      `services:\n  bad:\n    container_name: café\n    image: a\n    ports: ["80:80"]\n  ok:\n    image: b\n    networks: [lan]\nnetworks:\n  lan:\n    driver: macvlan\n`,
     );
     const out = applyDocker(doc, deviceId, read, all(read), none, { actor: ACTOR, now: NOW });
-    expect(out.refused.map((r) => r.what)).toEqual(expect.arrayContaining(['container has space', 'network lan', 'ok on lan']));
+    expect(out.refused.map((r) => r.what)).toEqual(expect.arrayContaining(['container café', 'network lan', 'ok on lan']));
     expect(containerRows(out.doc, deviceId).map((r) => r.name)).toEqual(['ok']);
   });
 

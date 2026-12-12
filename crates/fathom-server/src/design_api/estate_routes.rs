@@ -87,7 +87,7 @@ type FarPort = (String, String, Option<(String, String)>);
 /// estate does not start a thousand rebuilds at once. The next search queues the next ones.
 const QUEUE_PER_REQUEST: usize = 16;
 
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 9] = [
     "device",
     "card",
     "optic",
@@ -96,6 +96,7 @@ const KINDS: [&str; 8] = [
     "plan",
     "issue",
     "connection",
+    "wifi",
 ];
 
 fn kind_of(m: &mut BTreeMap<String, Json>) -> Result<Option<String>, RouteError> {

@@ -512,6 +512,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // Wi-Fi networks become rows of the estate index (MOD-10). Numbered 0125, the range MODEL-GAPS
+    // gives the model-gap work, so a parallel branch's migration never takes the same number.
+    Migration {
+        version: 125,
+        name: "0125_estate_wifi_rows.sql",
+        sql: include_str!("../migrations/0125_estate_wifi_rows.sql"),
+    },
     // The estate overview: a folder's spot and serving hub, and connection points in the estate
     // index (ADR-0095). Numbered 0210: the director gave this build 0210 to 0219.
     Migration {

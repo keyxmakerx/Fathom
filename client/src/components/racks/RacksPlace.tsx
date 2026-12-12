@@ -47,6 +47,7 @@ import { tiePlan } from '../../document/portTies';
 import { viewOf, type ChassisView, type ClosetView } from '../../document/view';
 import { refusalSentence } from '../../engine/mirror';
 import { useDesignEngine, useMirrorFor, type DesignEngine } from '../design/useDesignEngine';
+import { useWifiActions } from '../design/useWifiActions';
 import { JotView } from '../jot/JotView';
 import { ShelfRoom } from './ShelfRoom';
 import { deviceChassis, jotPlates, jotSpot, originOf } from '../jot/jotLayout';
@@ -590,6 +591,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   const designEngine = engine ?? ownEngine;
   const { mirrorRef, engineRef, mirrorLoadedDocRef, discardTrapped, ensureMirror, loadInto, loadCostMs } = designEngine;
   const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
+  const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
   const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
@@ -2127,6 +2129,7 @@ export function RacksPlace(props: RacksPlaceProps) {
             notesOf: notesActions.notesOf,
             // MOD-8: a host's Docker containers, read-only.
             containersOf: (deviceId) => (doc == null ? [] : containerViews(doc, deviceId)),
+            wifi,
             onAddNote: canDraw ? notesActions.onAddNote : undefined,
             onRemoveNote: canDraw ? notesActions.onRemoveNote : undefined,
             // ADR-0059 — every reader may read

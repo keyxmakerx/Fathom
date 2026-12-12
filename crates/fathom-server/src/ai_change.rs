@@ -660,6 +660,7 @@ pub fn build(
         provenance,
         values: b.values,
     };
+    crate::change_guards::refuse(graph, &change).map_err(AiError::ChangeRefused)?;
     Ok(Built {
         doc: fathom_workspace::write_change(&change),
         named: b

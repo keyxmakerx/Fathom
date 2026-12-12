@@ -14,7 +14,7 @@
 // `InsideStop.tsx`. This file only forwards to it, the same as `load`/
 // `pasteInto` above forward to `engine.ts`'s other doors; it does not
 // decode `OP_INSIDE` itself.
-import { Engine, EngineError, EngineTrap, ERRORS, type CableEnd, type CheckFinding, type ChecksResult, type DockerRead, type HeldThing, type InsideFaces, type PasteResult, type PlanClashes, type PlanStepPreview, type RunningHere, type TraceResult } from './engine';
+import { Engine, EngineError, EngineTrap, ERRORS, type CableEnd, type CheckFinding, type ChecksResult, type DockerRead, type GuardRefusal, type HeldThing, type InsideFaces, type PasteResult, type PlanClashes, type PlanStepPreview, type RunningHere, type TraceResult } from './engine';
 import type { PastePlatform } from './frames';
 import { errorName } from './protocol.constants';
 import { readPlain, writeDelta, writePlain } from '../document/plain';
@@ -172,6 +172,12 @@ export class Mirror {
   /** `OP_DOCKER_READ`: a Docker paste read by the Rust reader. Touches no design. */
   dockerRead(text: string): DockerRead {
     return this.engine.dockerRead(text);
+  }
+
+  /** `OP_GUARD_CHECK`: the Rust guards' refusals of a proposed change document. Reads the estate `load`
+   * last put in the module and writes nothing. */
+  guardCheck(change: Uint8Array): GuardRefusal[] {
+    return this.engine.guardCheck(change);
   }
 
   /** `OP_CHECK_GESTURE` for a field edit; `key` is the field's registry number. */

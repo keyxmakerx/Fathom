@@ -435,6 +435,14 @@ pub const OP_WORK_CLASHES: u32 = 38;
 /// never in the reply, not even their names; an input that is neither shape is `ERR_INGEST_REFUSED`.
 pub const OP_DOCKER_READ: u32 = 39;
 
+/// The guards (`fathom_workspace::guard_change`), run on a proposed change before it is sent:
+/// the same function the server runs where it accepts one, so a rule exists once. Request: one
+/// change document (`fathom-change 1`, as the server receives it after the schema prefix of
+/// `POST .../changes`). Reply: one `FACE_GUARD` per refusal, every refusal and not the first, none
+/// for a change no guard objects to. It is judged against the held estate (an empty design when
+/// none is loaded). Writes nothing, keeps nothing; a document that does not read is `ERR_BAD_FRAME`.
+pub const OP_GUARD_CHECK: u32 = 40;
+
 // There is deliberately no OP_RACK_LIST. A rack is inventory -- it has a
 // label, a capacity and a count of what is in it -- so it is an `InvKind` and
 // `OP_INV_ROWS` already lists it. A bespoke opcode would have been a second

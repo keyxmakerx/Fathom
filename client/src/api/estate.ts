@@ -5,7 +5,7 @@
 import { body } from './fieldDefinitions';
 import { signedFetch } from './signedFetch';
 
-export type EstateKind = 'device' | 'card' | 'optic' | 'power_supply' | 'spare' | 'plan' | 'issue' | 'connection';
+export type EstateKind = 'device' | 'card' | 'optic' | 'power_supply' | 'spare' | 'plan' | 'issue' | 'wifi' | 'connection';
 
 export interface EstateHit {
   design: string;
@@ -25,6 +25,17 @@ export interface EstateHit {
   addresses: string[];
   /** A device's ports, for picking the far end of a link between sites. */
   ports: EstatePort[];
+  /** A Wi-Fi network's VLAN, bands, security and how many devices broadcast it (MOD-10); `name` is its SSID. */
+  wifi?: EstateWifi;
+}
+
+export interface EstateWifi {
+  /** The VLAN number as text, or empty when none is stated. */
+  vlan: string;
+  bands: string[];
+  security: string;
+  hidden: boolean;
+  aps: number;
 }
 
 export interface EstatePort {
@@ -53,6 +64,12 @@ function parsePort(v: unknown): EstatePort {
   return port;
 }
 
+function parseWifi(v: unknown): EstateWifi | undefined {
+  if (v == null || typeof v !== 'object') return undefined;
+  const o = v as Record<string, unknown>;
+  return { vlan: str(o.vlan), bands: Array.isArray(o.bands) ? o.bands.map(str).filter(Boolean) : [], security: str(o.security), hidden: o.hidden === true, aps: Number(o.aps ?? 0) };
+}
+
 export function parseEstate(bytes: Uint8Array): EstateAnswer {
   const raw = JSON.parse(new TextDecoder().decode(bytes)) as { hits?: unknown[]; designs?: unknown; behind?: unknown };
   const hits = (raw.hits ?? []).map((h): EstateHit => {
@@ -70,6 +87,7 @@ export function parseEstate(bytes: Uint8Array): EstateAnswer {
       place: str(o.place),
       addresses: Array.isArray(o.addresses) ? o.addresses.map(str).filter(Boolean) : [],
       ports: Array.isArray(o.ports) ? o.ports.map(parsePort).filter((p) => p.id !== '') : [],
+      wifi: parseWifi(o.wifi),
     };
   });
   return { hits, designs: Number(raw.designs ?? 0), behind: Number(raw.behind ?? 0) };
@@ -97,6 +115,7 @@ export const ESTATE_KIND_WORD: Record<EstateKind, string> = {
   spare: 'Spare',
   plan: 'Plan',
   issue: 'Issue',
+  wifi: 'Wi-Fi network',
   connection: 'Connection point',
 };
 

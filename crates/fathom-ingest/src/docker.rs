@@ -76,6 +76,9 @@ const MAX_NOTES: usize = 200;
 const MAX_NODES: usize = 400_000;
 /// The longest piece of pasted text a message may repeat.
 const ECHO: usize = 48;
+/// The longest a flow collection or quoted value may run on over continuation lines. Compose
+/// values are short; this bounds the work a hostile paste can ask for.
+const MAX_CONTINUATION: usize = 64 * 1024;
 
 // ---------------------------------------------------------------------------
 // The result
@@ -344,11 +347,11 @@ impl Acc {
         // The last gate: any name still standing that looks like a credential goes.
         let mut kept = Vec::new();
         for c in std::mem::take(&mut self.containers) {
-            if looks_like_credential(&c.name) {
+            if !echo_safe(&c.name) {
                 self.destroyed.credential_names += 1;
                 self.skip(
                     "a container",
-                    "its name looked like a credential, so it was dropped with its ports",
+                    "its name was not one word or looked like a credential, so it was dropped with its ports",
                 );
                 continue;
             }
@@ -360,12 +363,12 @@ impl Acc {
         let mut dropped_nets: BTreeSet<String> = BTreeSet::new();
         for name in order {
             let Some(n) = map.remove(&name) else { continue };
-            if looks_like_credential(&n.name) {
+            if !echo_safe(&n.name) {
                 self.destroyed.credential_names += 1;
                 dropped_nets.insert(n.name);
                 self.skip(
                     "a network",
-                    "its name looked like a credential, so it was dropped",
+                    "its name was not one word or looked like a credential, so it was dropped",
                 );
                 continue;
             }
@@ -395,7 +398,7 @@ impl Acc {
 
 /// Pasted text a message may repeat: short, and not credential-shaped.
 fn echo(s: &str) -> String {
-    if looks_like_credential(s) {
+    if !echo_safe(s) {
         return "(a value)".to_owned();
     }
     let mut out: String = s.chars().take(ECHO).collect();
@@ -403,6 +406,17 @@ fn echo(s: &str) -> String {
         out.push('…');
     }
     out
+}
+
+/// A name is kept, or a value echoed, only when it is one word: no whitespace or control
+/// character (a typo such as an unclosed quote or bracket can run several lines together, and
+/// those lines may be `environment`), no `=` (a `KEY=value` pair), and nothing the gate's one
+/// detector calls a credential. The detector does not know every variable name
+/// (`WEBPASSWORD`, `PGPASSWORD`), so the shape test comes first.
+fn echo_safe(s: &str) -> bool {
+    !s.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '=')
+        && !looks_like_credential(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -763,11 +777,10 @@ fn read_compose(root: &Yv, acc: &mut Acc) {
     let mut default_unattached = 0u32;
     let mut unnamed = 0u32;
     for (svc, def) in services {
+        // Not a map: often a service's `environment:` dedented to service level, so the key is
+        // a variable's name (`PGPASSWORD`), and a name never leaves (module doc). Not echoed.
         let Yv::Map(fields) = def else {
-            acc.skip(
-                format!("service {}", echo(svc)),
-                "it is not a map of settings",
-            );
+            acc.skip("a service", "it is not a map of settings");
             continue;
         };
         let mut c = DockerContainer {
@@ -1576,15 +1589,32 @@ impl<'a> Yaml<'a> {
             }
             '[' | '{' => {
                 let mut acc = rest.to_owned();
-                while !flow_balanced(&acc) {
+                let mut scan = FlowScan::default();
+                scan.feed(&acc);
+                // A flow collection continues only on lines indented deeper than its key. A line
+                // at or above that indent ends it, closed or not: a missing `]` must never pull
+                // the next keys (often `environment`) into the value.
+                while !scan.balanced() {
                     let Some(l) = self.lines.get(self.i) else {
                         break;
                     };
                     if !l.text.is_empty() {
+                        // The closing bracket alone may sit at the key's own indent.
+                        let closer = l.indent == parent_indent
+                            && (l.text.starts_with(']') || l.text.starts_with('}'));
+                        if (l.indent <= parent_indent && !closer) || acc.len() > MAX_CONTINUATION {
+                            break;
+                        }
                         acc.push(' ');
                         acc.push_str(&l.text);
+                        scan.feed(" ");
+                        scan.feed(&l.text);
                     }
                     self.i += 1;
+                }
+                if !scan.balanced() {
+                    self.warn(no, "a flow collection is not closed; it is not read");
+                    return Yv::Null;
                 }
                 let mut f = Flow::new(&acc);
                 match f.value(0) {
@@ -1598,10 +1628,15 @@ impl<'a> Yaml<'a> {
             '"' | '\'' => {
                 let mut acc = rest.to_owned();
                 let mut extra = 0;
-                while quoted_end(&acc).is_none() && extra < 200 {
+                // Likewise a quoted value continues only on blank or deeper lines.
+                while quoted_end(&acc).is_none() && extra < 200 && acc.len() <= MAX_CONTINUATION {
                     let Some(raw) = self.raws.get(self.i) else {
                         break;
                     };
+                    let lead = raw.len() - raw.trim_start_matches(' ').len();
+                    if !raw.trim().is_empty() && lead <= parent_indent {
+                        break;
+                    }
                     acc.push(' ');
                     acc.push_str(raw.trim());
                     self.i += 1;
@@ -1771,31 +1806,41 @@ fn find_key(text: &str) -> Option<(String, String)> {
     None
 }
 
-/// Are the brackets of a flow collection closed, outside quotes?
-fn flow_balanced(s: &str) -> bool {
-    let mut depth = 0i32;
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for c in s.chars() {
-        match quote {
-            Some(q) => {
-                if escaped {
-                    escaped = false;
-                } else if c == '\\' && q == '"' {
-                    escaped = true;
-                } else if c == q {
-                    quote = None;
+/// Whether the brackets of a flow collection are closed, outside quotes, fed as it grows so a
+/// long continuation is scanned once.
+#[derive(Default)]
+struct FlowScan {
+    depth: i64,
+    quote: Option<char>,
+    escaped: bool,
+}
+
+impl FlowScan {
+    fn feed(&mut self, s: &str) {
+        for c in s.chars() {
+            match self.quote {
+                Some(q) => {
+                    if self.escaped {
+                        self.escaped = false;
+                    } else if c == '\\' && q == '"' {
+                        self.escaped = true;
+                    } else if c == q {
+                        self.quote = None;
+                    }
                 }
+                None => match c {
+                    '"' | '\'' => self.quote = Some(c),
+                    '[' | '{' => self.depth += 1,
+                    ']' | '}' => self.depth -= 1,
+                    _ => {}
+                },
             }
-            None => match c {
-                '"' | '\'' => quote = Some(c),
-                '[' | '{' => depth += 1,
-                ']' | '}' => depth -= 1,
-                _ => {}
-            },
         }
     }
-    depth <= 0 && quote.is_none()
+
+    fn balanced(&self) -> bool {
+        self.depth <= 0 && self.quote.is_none()
+    }
 }
 
 /// A one-line (or joined) flow collection: `[a, "b"]`, `{a: b, c: [d]}`.
@@ -1824,8 +1869,34 @@ impl Flow {
         }
     }
 
-    fn rest(&self) -> String {
-        self.chars.iter().skip(self.pos).collect()
+    /// A quoted scalar at `pos`, read in place: the same escapes as [`quoted_end`].
+    fn quoted(&mut self, q: char) -> Result<String, &'static str> {
+        self.pos += 1;
+        let mut out = String::new();
+        while let Some(c) = self.peek() {
+            self.pos += 1;
+            if q == '"' && c == '\\' {
+                let e = self.peek().ok_or("a quoted value is not closed")?;
+                self.pos += 1;
+                out.push(match e {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    '0' => '\0',
+                    other => other,
+                });
+            } else if c == q {
+                if q == '\'' && self.peek() == Some('\'') {
+                    out.push('\'');
+                    self.pos += 1;
+                    continue;
+                }
+                return Ok(out);
+            } else {
+                out.push(c);
+            }
+        }
+        Err("a quoted value is not closed")
     }
 
     fn value(&mut self, depth: usize) -> Result<Yv, &'static str> {
@@ -1890,12 +1961,7 @@ impl Flow {
     fn scalar(&mut self, key: bool) -> Result<Yv, &'static str> {
         self.skip_ws();
         match self.peek() {
-            Some('"' | '\'') => {
-                let rest = self.rest();
-                let (v, end) = quoted_end(&rest).ok_or("a quoted value is not closed")?;
-                self.pos += rest.get(..end).map_or(0, |t| t.chars().count());
-                Ok(Yv::Str(v))
-            }
+            Some(q @ ('"' | '\'')) => self.quoted(q).map(Yv::Str),
             Some('*') => {
                 self.pos += 1;
                 let mut name = String::new();
@@ -2493,6 +2559,100 @@ volumes:
             read_docker(inspect),
             Err(DockerRefusal::NotDocker)
         ));
+    }
+
+    #[test]
+    fn a_typo_never_pulls_the_next_lines_into_a_kept_name() {
+        // An unclosed `[` or quote must not run on into `environment`. The values are the
+        // lengths real images take, under names the credential detector does not know.
+        let cases = [
+            "services:\n  db:\n    networks: [front\n    environment:\n      WEBPASSWORD: hunter22\n    ports: [\"8080:80\"]\n",
+            "services:\n  db:\n    networks:\n      - \"front\n    environment:\n      PGPASSWORD: hunter22\n    ports: [\"8080:80\"]\n",
+            "services:\n  db:\n    container_name: \"db\n    environment:\n      - DB_PASS=hunter22\n      - ADMIN_PASS=hunter22\n",
+            "services:\n  db:\n    networks: {front: null\n    command: --password hunter22\n    entrypoint: curl -u admin:hunter22 http://x\n",
+            "services:\n  vpn:\n    networks: [\"front\n    environment: [VPN_PASS=hunter22, APIKEY=k3yk3y, PW=pw9x]\nnetworks:\n  front: {}\n",
+        ];
+        for text in cases {
+            let r = read(text);
+            let all = format!("{r:?}");
+            for secret in [
+                "hunter22",
+                "k3yk3y",
+                "pw9x",
+                "WEBPASSWORD",
+                "PGPASSWORD",
+                "DB_PASS",
+                "ADMIN_PASS",
+                "VPN_PASS",
+                "APIKEY",
+                "--password",
+                "admin:",
+            ] {
+                assert!(
+                    !all.contains(secret),
+                    "{secret} reached the output of {text:?}: {all}"
+                );
+            }
+            for c in &r.containers {
+                assert!(!c.name.contains(char::is_whitespace), "{c:?}");
+                for n in &c.networks {
+                    assert!(!n.contains(char::is_whitespace), "{c:?}");
+                }
+            }
+        }
+        // The first case still reads the container and its port, and says what it could not read.
+        let r = read(cases[0]);
+        assert_eq!(container(&r, "db").ports.len(), 1);
+        assert!(
+            r.skipped.iter().any(|s| s.why.contains("not closed")),
+            "{:?}",
+            r.skipped
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_not_one_word_is_dropped_and_not_echoed() {
+        let r = read("services:\n  db:\n    container_name: \"db WEBPASSWORD hunter22\"\n    networks: [\"a b\"]\nnetworks:\n  \"a b\": {}\n");
+        let all = format!("{r:?}");
+        assert!(
+            !all.contains("hunter22") && !all.contains("WEBPASSWORD"),
+            "{all}"
+        );
+        assert!(r.containers.iter().all(|c| !c.name.contains(' ')));
+        assert!(r.networks.iter().all(|n| !n.name.contains(' ')));
+    }
+
+    #[test]
+    fn an_environment_dedented_to_service_level_names_no_variable() {
+        // `environment:` lost its indent, so its variables read as services with a scalar value.
+        let r = read("services:\n  db:\n    image: postgres\n    environment:\n  PGPASSWORD: hunter22\n  POSTGRES_USER: app\n");
+        let all = format!("{r:?}");
+        assert!(
+            !all.contains("PGPASSWORD")
+                && !all.contains("POSTGRES_USER")
+                && !all.contains("hunter22"),
+            "{all}"
+        );
+        assert!(r
+            .skipped
+            .iter()
+            .any(|s| s.why.contains("not a map of settings")));
+        assert_eq!(container(&r, "db").name, "db");
+    }
+
+    #[test]
+    fn a_long_unclosed_flow_is_read_once_not_per_line() {
+        // 20 000 deeper lines of an unclosed list: bounded by MAX_CONTINUATION, read in one pass.
+        let mut text = String::from("services:\n  a:\n    ports: [\n");
+        for _ in 0..20_000 {
+            text.push_str("      \"80:80\",\n");
+        }
+        let r = read(&text);
+        assert!(
+            r.skipped.iter().any(|s| s.why.contains("not closed")),
+            "{:?}",
+            r.skipped
+        );
     }
 
     #[test]

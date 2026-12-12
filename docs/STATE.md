@@ -976,6 +976,26 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   open a card: which server, one tick per container with networks and ports, then Add in one undo step. The Rust
   reader `fathom-ingest/src/docker.rs` (`OP_DOCKER_READ`) keeps names, ports and networks and destroys the rest
   unread, counted; a second paste only adds. A host's panel lists its containers read-only. `scripts/drive-docker-paste.mjs`.
+- **Guards** (code-structure review M9). A guard refuses one write; one table in `fathom-workspace/src/guards.rs`
+  (a row and a function each), run by the server where a change is applied (`heads.rs`, via `change_guards.rs`) and
+  on an AI idea's change when it is built, and by the browser through `OP_GUARD_CHECK` (40, face 48) and
+  `document/guards.ts`. First three: a Wi-Fi ssid is 1 to 32 octets and not blank, a DNS server may not forward
+  to itself, a hostname needs its domain. Only what a change writes is judged, so a design saved before a guard
+  existed still opens and saves. A whole-design save (`versions?base=`, used by the floor plan and the live
+  fallback) is held to the same rows over what it writes that the head does not already hold (`guard_save`, in
+  `designs.rs`); the head is read only when the save holds a guarded kind. A new design created with a payload is
+  not guarded, so a copy of an old design still saves. In the browser every command that writes a guarded kind goes
+  through `checkedDocument` (`document/guards.ts`); the Wi-Fi section is the first, and the only one so far.
+  `docker.ts`'s and `networks.ts`'s rules are the next to move.
+- **Wi-Fi networks** (MOD-10, #414; schema 0.44). A network lives in the design on its Site (a design with none gets
+  one when the first network is added) and is linked from each access point that broadcasts it. A device's panel has
+  a Wi-Fi section (`WifiSection.tsx`; open for an access point, router or firewall or when it broadcasts one):
+  tick to broadcast, untick to stop, edit, add, remove from the design; each is one undo step
+  (`document/wifi.ts`, checked by the Rust guards through `document/guards.ts` before it is applied, wired by
+  `useWifiActions`). The IP plan's Wi-Fi tab (`WifiTab.tsx`, read-only) lists every readable design's networks
+  grouped by VLAN, from `wifi` rows of the estate index (`estate_wifi.rs`, migration 0125) through the existing
+  `estate/page` route with `kind: "wifi"`, so what a person sees is their readable designs. There is no passphrase
+  field and the note is not indexed. `scripts/drive-wifi.mjs`, on `scripts/drive-lib/realServer.mjs`.
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps

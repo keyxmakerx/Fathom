@@ -45,7 +45,7 @@ ALTER TABLE scopes ADD CONSTRAINT scopes_served_by_fkey
 
 ALTER TABLE estate_rows DROP CONSTRAINT IF EXISTS estate_rows_kind_check;
 ALTER TABLE estate_rows ADD CONSTRAINT estate_rows_kind_check
-    CHECK (kind IN ('device', 'card', 'optic', 'power_supply', 'spare', 'plan', 'issue', 'connection'));
+    CHECK (kind IN ('device', 'card', 'optic', 'power_supply', 'spare', 'plan', 'issue', 'wifi', 'connection'));
 
 ALTER TABLE estate_built NO FORCE ROW LEVEL SECURITY;
 DELETE FROM estate_built;

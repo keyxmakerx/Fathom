@@ -4987,3 +4987,55 @@ fn a_wifi_network_has_no_passphrase_like_field_on_any_list() {
         );
     }
 }
+
+/// The guards (`fathom_workspace::guard_change`) hold an AI's idea too: a change that sets an
+/// ssid over 32 octets is refused when it is built, so it is refused when sent and again on
+/// accept, with the guard's own words. 16 x "é" is 32 octets and is built.
+#[test]
+fn an_ai_idea_with_an_ssid_over_32_octets_is_refused_with_the_guards_words() {
+    use fathom_server::ai::AiError;
+    use fathom_server::ai_change::{build, Ask, Asked};
+    use fathom_server::ai_reading::Tier;
+    use fathom_server::ai_work::Rules;
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+    let mut next = 5_000u128;
+    let mut try_ssid = |ssid: &str| {
+        let asked = Asked {
+            version: 1,
+            summary: "A guest network".to_owned(),
+            ops: vec![Ask::AddNode {
+                kind: "WifiNetwork".to_owned(),
+                name: Some("guest".to_owned()),
+                fields: vec![("ssid".to_owned(), Json::Str(ssid.to_owned()))],
+            }],
+        };
+        build(
+            &g,
+            &tiers,
+            &Rules::open(),
+            "AI idea: ",
+            &asked,
+            Ulid(7),
+            0,
+            || {
+                next += 1;
+                Ulid(next)
+            },
+        )
+        .map(|_| ())
+    };
+    match try_ssid(&"a".repeat(33)) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("at most 32 octets"), "{why}")
+        }
+        other => panic!("a 33-octet ssid must be refused by the guard: {other:?}"),
+    }
+    match try_ssid(&"é".repeat(17)) {
+        Err(AiError::ChangeRefused(_)) => {}
+        other => panic!("a 34-octet ssid must be refused: {other:?}"),
+    }
+    try_ssid(&"é".repeat(16)).expect("32 octets of two-octet letters is built");
+}

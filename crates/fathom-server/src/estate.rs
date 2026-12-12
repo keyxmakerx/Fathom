@@ -103,7 +103,7 @@ fn row_aad(organisation: &str, design: &str, element: &str, kind: &str) -> Vec<u
 pub struct Row {
     /// The node's id; for an optic, the port's.
     pub element: String,
-    /// `device`, `card`, `optic`, `power_supply` or `spare`.
+    /// `device`, `card`, `optic`, `power_supply`, `spare`, `plan`, `issue` or `wifi`.
     pub kind: &'static str,
     /// What opening the row shows, as a label's link names it (ADR-0075): a device's,
     /// card's or power supply's chassis, an optic's port, a spare's store.
@@ -123,6 +123,8 @@ pub struct Row {
     pub ports: Vec<Port>,
     /// What the Work tab shows of a plan, an issue or a spare that is out (sign-off r74).
     pub work: Option<Work>,
+    /// What the IP plan's Wi-Fi tab shows of a Wi-Fi network (MOD-10).
+    pub wifi: Option<crate::estate_wifi::Wifi>,
     /// A connection point's mark and far end (ADR-0095 decision 8); only on a `connection` row.
     pub point: Option<Point>,
 }
@@ -191,7 +193,7 @@ pub struct Port {
 }
 
 impl Row {
-    fn to_json(&self) -> Json {
+    pub(crate) fn to_json(&self) -> Json {
         let mut m = BTreeMap::new();
         let s = |v: &str| Json::Str(v.to_string());
         m.insert("element".into(), s(&self.element));
@@ -248,6 +250,9 @@ impl Row {
             }
             m.insert("point".into(), Json::Obj(o));
         }
+        if let Some(w) = &self.wifi {
+            w.put(&mut m);
+        }
         Json::Obj(m)
     }
 
@@ -269,7 +274,7 @@ impl Row {
     }
 }
 
-fn text(value: &Option<Json>) -> String {
+pub(crate) fn text(value: &Option<Json>) -> String {
     match value {
         Some(Json::Str(s)) => s.clone(),
         Some(Json::Int(n)) => n.to_string(),
@@ -465,6 +470,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             ports,
             work: None,
             point: None,
+            wifi: None,
         });
     }
 
@@ -501,6 +507,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 ports: Vec::new(),
                 work: None,
                 point: None,
+                wifi: None,
             });
         }
         let mut ports = targets(EdgeKind::HasPort, id);
@@ -519,6 +526,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 ports: Vec::new(),
                 work: None,
                 point: None,
+                wifi: None,
             });
         }
         ports.sort();
@@ -550,6 +558,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 ports: Vec::new(),
                 work: None,
                 point: None,
+                wifi: None,
             });
         }
     }
@@ -611,6 +620,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             addresses: Vec::new(),
             ports: Vec::new(),
             work: None,
+            wifi: None,
             point: Some(Point {
                 meets,
                 circuit: field(id, PhysicalPortField::Circuit.key()),
@@ -664,6 +674,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             ports: Vec::new(),
             work,
             point: None,
+            wifi: None,
         });
     }
 
@@ -721,6 +732,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         comments: targets(EdgeKind::HasNote, id).len() as i64,
                     }),
                     point: None,
+                    wifi: None,
                 });
             }
             NodeKind::Issue => {
@@ -747,11 +759,13 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         ..Work::default()
                     }),
                     point: None,
+                    wifi: None,
                 });
             }
             _ => {}
         }
     }
+    rows.extend(crate::estate_wifi::rows(snap));
     rows
 }
 
@@ -1429,6 +1443,7 @@ mod tests {
             ports: Vec::new(),
             work: None,
             point: None,
+            wifi: None,
         }
     }
 
