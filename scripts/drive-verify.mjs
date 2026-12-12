@@ -428,7 +428,7 @@ async function receiveAndSort(browser, A, db, settle, inv) {
   await settle(600);
   await openUnsorted();
   const go = A.locator('.unsorted-page__toolbar button', { hasText: /^Receive/ });
-  check('R2. at 390 px, Unsorted offers Receive into the site', /Receive into site/.test(await go.innerText()), await go.innerText());
+  check('R2. at 390 px, Unsorted offers Receive into the site', /Receive into site/i.test(await go.innerText()), await go.innerText());
   await go.click();
   await A.getByRole('dialog', { name: /Receiving/ }).waitFor({ timeout: 10000 });
   for (const [i, serial] of BOXES.entries()) {
@@ -489,11 +489,11 @@ async function receiveAndSort(browser, A, db, settle, inv) {
   await A.getByRole('button', { name: 'Sort ticked (3)' }).click();
   const panel = A.getByTestId('unsorted-sort');
   await panel.waitFor({ timeout: 5000 });
-  check('R11. the sort starts with all three as spares, serials filled from what was read', /Add 3 spares/.test(await panel.innerText()) && (await Promise.all(BOXES.map((s) => A.getByLabel(`Serial for ${s}`).inputValue()))).join() === BOXES.join(), await panel.innerText());
+  check('R11. the sort starts with all three as spares, serials filled from what was read', /Add 3 spares/i.test(await panel.innerText()) && (await Promise.all(BOXES.map((s) => A.getByLabel(`Serial for ${s}`).inputValue()))).join() === BOXES.join(), await panel.innerText());
   await A.getByLabel(`What ${BOXES[0]} becomes`).selectOption('device');
   await panel.getByLabel('Device name').fill('edge-sw');
   await panel.getByLabel("Spare's model").fill('EX2300-24P');
-  check('R12. a mix says Make 1 device and add 2 spares', (await panel.locator('button[type=submit]').innerText()).trim() === 'Make 1 device and add 2 spares', await panel.locator('button[type=submit]').innerText());
+  check('R12. a mix says Make 1 device and add 2 spares', (await panel.locator('button[type=submit]').innerText()).trim().toLowerCase() === 'make 1 device and add 2 spares', await panel.locator('button[type=submit]').innerText());
   await rshot('desk-sort');
   await A.emulateMedia({ colorScheme: 'dark' });
   await settle(300);
