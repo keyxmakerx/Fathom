@@ -419,8 +419,10 @@ export default function App() {
   const [operatorCodePending, setOperatorCodePending] = useState<OperatorSignInPending | null>(null);
   const [operatorCode, setOperatorCode] = useState('');
 
-  /** Answers 'refused' when the server says this account holds no operator custody (or the host has no console). */
-  async function enterConsole(close: () => void): Promise<'refused' | undefined> {
+  /** Answers 'refused' when the server says this account holds no operator custody (or the host has no console).
+   * `quiet` is for a press that only asked on the way to something else (Open sample asking for a Practice space): the
+   * refusal is answered, not shown, and Admin stays on offer (ADR-0055 decision 9), as it was before the question. */
+  async function enterConsole(close: () => void, { quiet = false }: { quiet?: boolean } = {}): Promise<'refused' | undefined> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return;
     // Already picked up in this browser: this is a change of plane, not a
@@ -479,6 +481,11 @@ export default function App() {
         throw error;
       }
     } catch (error) {
+      const noCustody = error instanceof ApiRefusal && (error.status === 403 || error.status === 404);
+      if (quiet && noCustody) {
+        close();
+        return 'refused';
+      }
       console.error(error);
       const refusal = error instanceof ApiRefusal ? error.message : null;
       setConsoleRefusal(
@@ -490,7 +497,7 @@ export default function App() {
       // is worth a second press. The refusal shows on Home, behind this
       // popover, so this press closes it like any other.
       close();
-      if (error instanceof ApiRefusal && (error.status === 403 || error.status === 404)) {
+      if (noCustody) {
         setCustodyRefused(true);
         return 'refused';
       }
@@ -602,6 +609,8 @@ export default function App() {
   const [practiceBusy, setPracticeBusy] = useState(false);
   const [practiceError, setPracticeError] = useState<string | null>(null);
   const [practiceJustMade, setPracticeJustMade] = useState<string | null>(null);
+  // The server said this account does not run it, so has no Practice space to make; asked once, not at every press.
+  const [practiceRefused, setPracticeRefused] = useState(false);
   async function makePractice(): Promise<PracticeMade> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return null;
@@ -612,7 +621,10 @@ export default function App() {
       if (!getSessionOn(OPERATOR_PLANE)) {
         // Only someone who runs the server can make one (ADR-0069). The server is the one to say so: Home offers the
         // space wherever Admin is offered, and the client cannot tell who runs the server until it asks.
-        if ((await enterConsole(() => {})) === 'refused') return 'refused';
+        if ((await enterConsole(() => {}, { quiet: true })) === 'refused') {
+          setPracticeRefused(true);
+          return 'refused';
+        }
         if (!getSessionOn(OPERATOR_PLANE)) {
           setPracticeError(`Admin needs your verification code first. Type it above, then press ${FIRST_SAMPLE_WORDS.open} again.`);
           return null;
@@ -1201,7 +1213,7 @@ export default function App() {
           onWaitingInviteeChange={setWaitingInvitee}
           admin={admin}
           practice={
-            admin !== undefined
+            admin !== undefined && !practiceRefused
               ? {
                   onMake: makePractice,
                   busy: practiceBusy || enteringConsole,
