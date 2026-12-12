@@ -110,8 +110,9 @@ describe('NetBox files into the IP plan (ADR-0083 decision 6)', () => {
     );
     expect(made.map(([k]) => k)).toEqual(['route_target', 'route_target', 'vrf']);
     expect(made[0]?.[1]).toEqual({ value: '65000:100', note: 'hub' });
-    expect(made[2]?.[1].import_targets).toHaveLength(2);
-    expect(made[2]?.[1].export_targets).toEqual([(made[2]?.[1].import_targets as string[])[0]]);
+    const imports = made[2]?.[1].import_targets as string[] | undefined;
+    expect(imports).toHaveLength(2);
+    expect(made[2]?.[1].export_targets).toEqual([imports?.[0]]);
     expect(result.refused).toEqual([{ label: 'VRF ODD', why: 'The plan has no route target 65000:999; load route targets first.' }]);
   });
 

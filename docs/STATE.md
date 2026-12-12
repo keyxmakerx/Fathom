@@ -350,14 +350,14 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   is read as the stored spelling. Device.role gains `ups` and `pdu`; the device panel's Power section
   follows power cables to the UPS and lists what a UPS or PDU feeds, and the Power lens on the canvas
   greys what a selected UPS does not feed (`document/powerChain.ts`, `drive-power-lens.mjs`).
-- **An AI's ideas for the IP plan (MOD-3's writing half; sign-off r-model-gaps-build, 2026-12-11;
-  migration 0083).** `suggest_ip_plan_entry` (and `POST /ai/v1/ip-plan/ideas`) sends one prefix,
+- **An AI's ideas for the IP plan (MOD-3's writing half; sign-offs r-model-gaps-build and
+  r-ipam-ideas, 2026-12-11; migration 0133).** `suggest_ip_plan_entry` (and `POST /ai/v1/ip-plan/ideas`) sends one prefix,
   range, address, reservation, VLAN or ASN from a connection with the addresses level that may
   propose changes. It is made inside a savepoint that is always rolled back, so the store's own
   refusals answer now; one that stands waits, sealed (`ai_ipam_ideas`, `ai_ipam_ideas.rs`). A
   person accepts it (`…/ipam/ideas/accept`: the record is made in their name, every check run
   again) or dismisses it (sealed over with nothing), in a "For the IP plan" part of the AI ideas
-  panel, shown under every design until the IP plan has screens of its own. Never a holder, notes
+  panel under every design, and behind AI ideas on Steward › IP plan. Never a holder, notes
   only at the notes level, ids where ids belong and no other text that reads as a key.
 - **The IP plan store, server half (ADR-0083 decisions 1, 3, 4 and 5; schema 0.36, field keys
   562-636; migration 0065; 2026-11-02).** A fourth schema layer, `plan`, declares eleven kinds
@@ -390,16 +390,21 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   an organisation with no plan gets none. *In use twice*: an address the plan holds in the global
   table (not one planned with a shared role such as VRRP) that the estate index finds on a device in
   another design the person may read (`api/estate.ts` search, at most 64 addresses, asked again while
-  a design is still being indexed; the index keeps no VRF, so the finding says so). **Adopt** makes
+  a design is still being indexed; the index keeps no VRF, so the finding says so). *Held by work*: a
+  reservation whose work is a plan or issue in this design (by its W-number) is quiet while the work
+  is open, a check once it is done with nothing drawn in it, and a warning once it is called off; both
+  offer Release, through the store. **Adopt** makes
   the plan record from what is drawn (a prefix under the block it would go in, a VRF, an AS number)
   through the store's own create; **Ignore** hides a finding in this browser only, with "Show again"
   in the panel. **The canvas mark** (decision 7, `checks/PlannedMark.tsx`): a planned-but-not-drawn
   address is a dashed plan-colour tag on its device, off with the Checks layer. **NetBox files in**
-  (decision 6, step 6; `import/ipPlanImport.ts`): Steward › IP plan › Read NetBox files takes CSVs
-  of aggregates, prefixes, IP ranges, IP addresses, VRFs, VLAN groups, VLANs, ASN ranges and ASNs,
-  passes every value through the redaction gate, previews each row as New, Match, Differs or Not
+  (decision 6, step 6; `import/ipPlanImport.ts`): Steward › IP plan › Read NetBox files takes CSVs,
+  or JSON saved from NetBox's API (4.7.7 serializers), of route targets, VRFs with their import and
+  export targets, aggregates, prefixes, IP ranges, IP addresses, VLAN groups, VLANs, ASN ranges and
+  ASNs, passes every value through the redaction gate, previews each row as New, Match, Differs or Not
   read, and adds them through the store in dependency order (Differs only when asked). Not yet:
-  reservations tied to finished work, route targets in, and NetBox JSON.
+  a drawn VRF's route distinguisher and targets compared with the plan (no paster or editor sets them
+  on a drawn routing instance yet), and reading a NetBox server over its API (decision 6 left it out).
 - **Who did what on the console, from where (sign-offs r52, 2026-10-27).** Every console and sign-in
   request writes an `access` line with the client's address and the proxy it came through
   (`access_log.rs`), also sent to `FATHOM_ACCESS_SYSLOG` when set, best effort (`access_ship.rs`).

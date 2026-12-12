@@ -4,8 +4,9 @@
 // reserves it under a key, asks again with the same key and gets the same block back; a VRF that
 // refuses the same network twice refuses it, with the store's sentence on screen; a VLAN group and
 // an ASN range hand out their next free; a reservation is released; the NetBox files download in
-// NetBox's columns; a reload reads it all back. Screenshots for the sign-off card, light, dark and
-// phone width.
+// NetBox's columns; a reload reads it all back; route targets, a VRF and a prefix load from NetBox
+// files and API JSON; the AI ideas panel opens on the page. Screenshots for the sign-off card,
+// light, dark and phone width.
 //
 //   node scripts/drive-ip-plan.mjs
 //
@@ -501,6 +502,75 @@ async function runProof(browser, ctxA, seed) {
   await shot('ip21-import-done');
   await A.getByTestId('ip-plan-tab-vlans').click();
   check('I4. the VLAN group and its two VLANs are in', /Home/.test(await plan().innerText()) && /cameras/.test(await plan().innerText()) && /iot/.test(await plan().innerText()), await plan().innerText());
+
+  // NetBox files in, part two (step 6): route targets, a VRF naming them, and JSON saved from NetBox's API.
+  writeFileSync(join(WORK, 'route-targets.csv'), 'name,tenant,description\n65000:100,,hub\n65000:200,,spokes\n');
+  const nested = (id, name) => ({ id, url: `https://netbox.example/api/ipam/x/${id}/`, display: name, name, description: '' });
+  writeFileSync(
+    join(WORK, 'vrfs.json'),
+    JSON.stringify({ count: 1, next: null, previous: null, results: [{ id: 7, url: 'u', display: 'CUSTOMER-B', name: 'CUSTOMER-B', rd: '65000:2', tenant: null, enforce_unique: true, description: 'from the API', comments: '', import_targets: [nested(1, '65000:100'), nested(2, '65000:200')], export_targets: [nested(1, '65000:100')], tags: [], custom_fields: {} }] }),
+  );
+  writeFileSync(
+    join(WORK, 'prefixes.json'),
+    JSON.stringify({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{ id: 9, url: 'u', display: '198.51.100.0/24', family: { value: 4, label: 'IPv4' }, prefix: '198.51.100.0/24', vrf: { ...nested(7, 'CUSTOMER-B'), rd: '65000:2' }, status: { value: 'active', label: 'Active' }, role: null, is_pool: false, mark_utilized: false, description: 'customer B LAN', tags: [], custom_fields: {}, _depth: 0 }],
+    }),
+  );
+  await A.getByTestId('ip-plan-import').click();
+  await A.getByTestId('ip-plan-import-file').setInputFiles([join(WORK, 'prefixes.json'), join(WORK, 'vrfs.json'), join(WORK, 'route-targets.csv')]);
+  await A.getByTestId('ip-plan-import-counts').waitFor({ timeout: 30000 });
+  const counts2 = await A.getByTestId('ip-plan-import-counts').innerText();
+  check('J1. route targets, a VRF from the API and a prefix in it are read as four new rows', /4 new · 0 already in the plan · 0 differ/.test(counts2), counts2);
+  await shot('ip22-import-json');
+  await A.getByTestId('ip-plan-import-add').click();
+  await A.getByTestId('ip-plan-import-done').waitFor({ timeout: 30000 });
+  const done2 = await A.getByTestId('ip-plan-import-done').innerText();
+  check('J2. Add makes all four, targets before the VRF that names them', /Added 4\./.test(done2) && !/refused/.test(done2), done2);
+  await A.getByTestId('ip-plan-tab-vrfs').click();
+  await plan().getByText('CUSTOMER-B').first().waitFor({ timeout: 15000 });
+  const vrfText = await plan().innerText();
+  check('J3. the VRF imports both targets and exports one', /CUSTOMER-B[\s\S]*65000:2[\s\S]*65000:100, 65000:200[\s\S]*65000:100/.test(vrfText), vrfText);
+  await shot('ip23-vrf-targets');
+
+  // The AI's ideas on this page (sign-off r-ipam-ideas). The list is a fixture served to the page:
+  // an AI key and a signed suggestion are proved by the server test
+  // an_ai_suggests_an_ip_plan_entry_and_a_person_accepts_or_dismisses_it; this shows the panel.
+  const idea = (n, kind, fields, why) => ({ id: `01KIDEA${String(n).padStart(19, '0')}`, key: 'k', owner: 'o', ownerName: 'Ann Alder', kind, folder: null, fields, why, state: 'open', decidedBy: null, record: null, createdAt: Date.now() - n * 60000, decidedAt: null, version: 1 });
+  await A.route('**/ipam/ideas', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ideas: [
+          idea(3, 'prefix', { prefix: '192.168.70.0/24', status: 'active', role: 'Printers' }, 'The office floor has six printers on the users VLAN; a block of their own keeps them apart.'),
+          idea(9, 'reservation', { prefix: '192.168.80.0/29', reason: 'New WAN hand-off', ends: '2027-01-12' }, 'The DIA order needs a /29 before the router arrives.'),
+        ],
+      }),
+    }),
+  );
+  await A.locator('.shell-bar__brand').click();
+  await A.getByRole('tab', { name: 'Steward' }).click();
+  await A.locator('.org-rail__item', { hasText: 'IP plan' }).click();
+  await A.getByTestId('ip-plan-ideas').waitFor({ timeout: 30000 });
+  check('A1. the IP plan page says two AI ideas wait', (await A.getByTestId('ip-plan-ideas').innerText()).trim() === 'AI ideas (2)', await A.getByTestId('ip-plan-ideas').innerText());
+  await A.getByTestId('ip-plan-ideas').click();
+  const ideasPanel = A.getByTestId('ip-plan-ideas-panel');
+  await ideasPanel.getByTestId('ai-plan-idea').first().waitFor({ timeout: 10000 });
+  const ideasText = await ideasPanel.innerText();
+  check('A2. each idea says what it adds, why, and offers Add to IP plan and Dismiss', /Add the prefix 192\.168\.70\.0\/24/.test(ideasText) && /Reserve 192\.168\.80\.0\/29/.test(ideasText) && (await ideasPanel.getByRole('button', { name: 'Add to IP plan' }).count()) === 2, ideasText);
+  await shot('ip24-ai-ideas');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await A.waitForTimeout(600);
+  await shot('ip25-ai-ideas-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  await A.setViewportSize({ width: 390, height: 844 });
+  await ideasPanel.scrollIntoViewIfNeeded();
+  await A.waitForTimeout(300);
+  await shot('ip26-ai-ideas-phone');
+  await A.setViewportSize(VIEWPORT);
+  await A.unroute('**/ipam/ideas');
 
   check('F1. no page errors', errors.length === 0, errors.join(' | '));
 }
