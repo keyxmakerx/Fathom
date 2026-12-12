@@ -98,9 +98,9 @@ any of them, and a newer image never puts one back.
 **Install** takes a pack file. It is refused, with the reason in words, when:
 
 - the pack fails any check above, or a signature on it does not verify;
-- the same engine and version is installed with other bytes, or was the highest version this
-  server has had under that id with other bytes, removed or not (the same version must mean the
-  same thing everywhere);
+- the same engine and version was installed here before with other bytes, removed or not, and
+  whatever is ticked: the server keeps every version's digest, so the same version means the
+  same thing everywhere, Downgrade included;
 - its version is older than the highest this server has had, unless **Downgrade** is ticked. This
   is the rollback fence: an attacker who can hand you an old, genuinely signed pack can otherwise
   put back a dictionary that missed a secret (TUF specification 1.0.37, dated 2026-10-08, "Goals to protect
@@ -109,13 +109,15 @@ any of them, and a newer image never puts one back.
   a different key, or not signed, unless **Different signer** is ticked. Trust never drops without
   the operator saying so, and Remove then install is held to the same tick;
 - a platform's dictionary names fewer secret shapes than any version this server has had under
-  that id (removed ones included), or than the one the image ships. **No tick overrides this.**
-  The gate may only grow.
+  that id (removed ones included), or than the one the image ships. A secret's `where:` is part
+  of its shape: a pack may drop or widen one, never narrow or add one, since a secret narrowed to
+  a word no device writes is named and never matched. **No tick overrides this.** The gate may
+  only grow.
 
 **Enable, Disable, Remove.** A disabled engine stays installed and is not handed to the gate.
 Enable is held to the secrets rule again, against what the image ships now, so an engine installed
 before an image grew its dictionary cannot be turned back on short. A removed one keeps its row
-(highest version and its bytes' digest, its last signer, every secret shape it ever named,
+(highest version, every version's digest, its last signer, every secret shape it ever named,
 history) so every fence still holds if it comes back.
 
 **The redaction floor.** Turning an engine off or removing it never takes a secret out of the gate

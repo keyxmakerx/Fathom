@@ -11,7 +11,7 @@
 //! 5. Export hands back the bytes exactly as installed.
 //! 6. A row edited in PostgreSQL does not verify and is not served.
 //! 7. The rule holds through Remove, Enable, serving and the image's own upgrades: the last
-//!    signer and the highest version's bytes survive Remove, Enable and serving are held to what
+//!    signer and every version's bytes survive Remove, Enable and serving are held to what
 //!    ships, and an image upgrade that names fewer secrets is kept out.
 //! 8. A committed `signature` file that no longer verifies fails here, so the image never ships
 //!    an engine whose signature was left off.
@@ -593,6 +593,39 @@ async fn the_rule_holds_through_remove_enable_serving_and_the_image() {
     .await
     .expect("the same bytes back"));
     assert_eq!(out.kind, "reinstall");
+    // Version 1 was the image's, unsigned. Signed, it is other bytes under a used version
+    // number: refused, even with both ticks.
+    let both = Ticks {
+        downgrade: true,
+        new_signer: true,
+    };
+    let refused = custody!(pool, |tx| engines::install(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &juniper(1, Some(&author)),
+        both
+    )
+    .await);
+    assert!(
+        matches!(&refused, Err(EngineError::Refused(r)) if r.to_string().contains("before with other contents")),
+        "{refused:?}"
+    );
+    // The image's own bytes still come back with the tick.
+    let out = custody!(pool, |tx| engines::install(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &juniper(1, None),
+        both
+    )
+    .await
+    .expect("the image's version 1, byte for byte"));
+    assert_eq!(out.kind, "downgrade");
 
     // (2) An enabled engine that names fewer secrets than the image now ships does not guard
     // its platform, and Enable is held to the rule.

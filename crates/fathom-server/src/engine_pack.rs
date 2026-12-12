@@ -647,9 +647,9 @@ pub struct Installed {
     /// read 2026-12-11), so the rule reads this, not only what is installed now.
     pub highest_version: i32,
     pub sha256: Option<[u8; 32]>,
-    /// The SHA-256 of the pack installed at `highest_version`, kept through Remove and a
-    /// downgrade, so that version can only ever come back byte for byte.
-    pub highest_sha256: [u8; 32],
+    /// The SHA-256 of every version ever installed under this id, kept through Remove and
+    /// downgrades: a version number used here only ever comes back byte for byte, ticked or not.
+    pub digests: BTreeMap<i32, [u8; 32]>,
     /// Who signed the last version installed, kept through Remove; `None` when it was unsigned.
     /// Removing an engine must not reset whose engine it is.
     pub signer: Option<[u8; 32]>,
@@ -706,7 +706,12 @@ pub fn secrets_missing<'a>(
         must.extend(s.iter());
     }
     must.into_iter()
-        .filter(|shape| !dict.secret_shapes.contains(*shape))
+        .filter(|shape| {
+            !dict
+                .secret_shapes
+                .iter()
+                .any(|have| fathom_ingest::dict::shape_covers(have, shape))
+        })
         .map(String::as_str)
         .collect()
 }
@@ -736,7 +741,7 @@ pub fn must_grow(
 ///
 /// - **Same id, same version, other bytes: refused.** Two packs that say the same version and
 ///   mean different things is how a pin stops meaning anything; the author bumps the version.
-///   Held for the installed version and for the highest version ever installed, removed or not.
+///   Held for every version ever installed under the id, removed or not, Downgrade or not.
 /// - **Older than the highest version ever installed: refused** unless `downgrade` is ticked.
 /// - **Another signer: refused** unless `new_signer` is ticked, when the installed version is
 ///   signed and this one is signed by a different key or not at all: trust never drops silently.
@@ -772,24 +777,20 @@ pub fn install_kind(
             }
         )));
     }
-    if installed.version == Some(version) {
-        return Err(PackRefused::Rule(if installed.sha256 == Some(new.sha256) {
-            format!(
-                "{} version {version} is already installed, byte for byte",
-                new.manifest.id
-            )
-        } else {
-            format!(
-                "{} version {version} is installed with other contents. The same version \
-                     must mean the same thing everywhere: ask the author for a new version number",
-                new.manifest.id
-            )
-        }));
-    }
-    if version == installed.highest_version && installed.highest_sha256 != new.sha256 {
+    let used = installed.digests.get(&version);
+    if used.is_some_and(|d| *d != new.sha256)
+        || (installed.version == Some(version) && installed.sha256 != Some(new.sha256))
+    {
         return Err(PackRefused::Rule(format!(
             "{} version {version} was installed here before with other contents. The same \
-             version must mean the same thing everywhere: ask the author for a new version number",
+             version must mean the same thing everywhere, whatever is ticked: ask the author for \
+             a new version number",
+            new.manifest.id
+        )));
+    }
+    if installed.version == Some(version) {
+        return Err(PackRefused::Rule(format!(
+            "{} version {version} is already installed, byte for byte",
             new.manifest.id
         )));
     }
@@ -1234,7 +1235,7 @@ mod tests {
             version: Some(version),
             highest_version: 2,
             sha256: Some(sha),
-            highest_sha256: sha,
+            digests: [(version, sha)].into(),
             signer: None,
             secret_shapes: shapes.clone(),
         };
@@ -1296,7 +1297,7 @@ mod tests {
             version: Some(version),
             highest_version: 1,
             sha256: Some(sha),
-            highest_sha256: sha,
+            digests: [(version, sha)].into(),
             signer: None,
             secret_shapes: shapes.clone(),
         };
@@ -1304,6 +1305,119 @@ mod tests {
             install_kind(&v2, Some(&at_v1), &none, Ticks::NONE),
             Ok(InstallKind::Upgrade { from: 1 })
         );
+    }
+
+    #[test]
+    fn a_used_version_with_other_bytes_is_refused_even_downgrading() {
+        // Installed v1 (bytes A), then v2: v1 with bytes B must not come back under the
+        // Downgrade tick. Every version's digest is remembered, not only the highest's.
+        let v1 = checked(&juniper());
+        let v2 = checked(&with_manifest(|m| m.replace("version: 1", "version: 2")));
+        let other_v1 = checked(&with_manifest(|m| m.replacen("name: ", "name: Other ", 1)));
+        assert_eq!(other_v1.manifest.version, 1);
+        assert_ne!(other_v1.sha256, v1.sha256);
+        let (_, _, shapes) = installed_from(&v2);
+        let at_v2 = Installed {
+            version: Some(2),
+            highest_version: 2,
+            sha256: Some(v2.sha256),
+            digests: [(1, v1.sha256), (2, v2.sha256)].into(),
+            signer: None,
+            secret_shapes: shapes,
+        };
+        let none = BTreeMap::new();
+        let both = Ticks {
+            downgrade: true,
+            new_signer: true,
+        };
+        let err = install_kind(&other_v1, Some(&at_v2), &none, both).unwrap_err();
+        assert!(
+            err.to_string().contains("before with other contents"),
+            "{err}"
+        );
+        let removed = Installed {
+            version: None,
+            sha256: None,
+            ..at_v2.clone()
+        };
+        assert!(install_kind(&other_v1, Some(&removed), &none, both).is_err());
+        // The same bytes A still come back with the tick.
+        assert_eq!(
+            install_kind(&v1, Some(&at_v2), &none, both),
+            Ok(InstallKind::Downgrade { from: 2 })
+        );
+    }
+
+    #[test]
+    fn a_secret_narrowed_by_where_counts_as_missing() {
+        // A pack that keeps the BGP key's path but narrows its `where:` to a word no device
+        // writes names the secret and never matches it.
+        let mut shipped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        shipped
+            .entry("junos-srx".into())
+            .or_default()
+            .insert("protocols $ authentication-key $ where 1=bgp".into());
+        let dict = |shape: &str| PlatformDict {
+            platform: "junos-srx".into(),
+            files: Vec::new(),
+            secret_shapes: [shape.to_owned()].into(),
+        };
+        let missing = |shape: &str| secrets_missing(&dict(shape), &shipped, None).len();
+        assert_eq!(missing("protocols $ authentication-key $ where 1=bgp"), 0);
+        assert_eq!(
+            missing("protocols $ authentication-key $ where 1=bgp,bmp"),
+            0,
+            "wider"
+        );
+        assert_eq!(
+            missing("protocols $ authentication-key $"),
+            0,
+            "no limit is wider"
+        );
+        assert_eq!(
+            missing("protocols $ authentication-key $ where 1=nobody"),
+            1
+        );
+        assert_eq!(
+            missing("protocols $ authentication-key $ where 1=bgp 3=x"),
+            1,
+            "added limit"
+        );
+        assert_eq!(
+            missing("protocols $ authentication-key $ where 1="),
+            1,
+            "malformed"
+        );
+
+        // The same through a real pack: the shipped BGP key, narrowed to `[nobody]`.
+        let real = checked(&juniper());
+        let shipped: BTreeMap<String, BTreeSet<String>> = real
+            .dictionaries
+            .iter()
+            .map(|d| (d.platform.clone(), d.secret_shapes.clone()))
+            .collect();
+        assert!(
+            shipped["junos-srx"].contains("protocols $ authentication-key $ where 1=bgp"),
+            "{:?}",
+            shipped["junos-srx"]
+        );
+        let mut files = juniper_files();
+        let bgp = files
+            .keys()
+            .find(|k| k.ends_with("junos-srx/protocols-bgp.yaml"))
+            .cloned()
+            .expect("the SRX BGP file");
+        let text = String::from_utf8(files[&bgp].clone()).unwrap();
+        let narrowed = text.replacen(
+            "where: { proto: [bgp] }\n    secret:",
+            "where: { proto: [nobody] }\n    secret:",
+            1,
+        );
+        assert_ne!(narrowed, text);
+        files.insert(bgp, narrowed.into_bytes());
+        let narrowed = checked(&encode_body(&files));
+        let err = install_kind(&narrowed, None, &shipped, Ticks::NONE).unwrap_err();
+        assert!(err.to_string().contains("fewer secrets"), "{err}");
     }
 
     #[test]
@@ -1318,7 +1432,7 @@ mod tests {
             version: Some(version),
             highest_version: 1,
             sha256: Some(sha),
-            highest_sha256: sha,
+            digests: [(version, sha)].into(),
             signer: Some(fpr),
             secret_shapes: shapes,
         };
@@ -1420,7 +1534,7 @@ mod tests {
             version: Some(1),
             highest_version: 1,
             sha256: Some([0; 32]),
-            highest_sha256: [0; 32],
+            digests: [(1, [0; 32])].into(),
             signer: None,
             secret_shapes: installed_shapes,
         };

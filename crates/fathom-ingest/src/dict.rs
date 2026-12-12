@@ -224,21 +224,76 @@ impl Dictionary {
     /// Capture names are left out so that renaming `$pw` to `$secret` is not read as losing a
     /// secret and gaining another. A `secret_exempt` entry is not in the set: it names no
     /// secret, it asks core not to treat one as such.
+    ///
+    /// A `where:` is part of the shape, written after the path as ` where <index>=<tokens>`
+    /// (path index, tokens sorted and comma-joined): `protocols $ authentication-key $ where
+    /// 1=bgp`. Without it, a pack could keep every shape's words and narrow one to a token no
+    /// device writes (`where: { proto: [nobody] }`), naming the secret while never matching it.
+    /// Compare shapes with [`shape_covers`], never with `==` alone.
     pub fn secret_shapes(&self) -> BTreeSet<String> {
         self.entries
             .iter()
             .filter(|e| e.secret.is_some())
             .map(|e| {
-                e.path
+                let mut shape = e
+                    .path
                     .iter()
                     .map(|seg| match seg {
                         PathSeg::Literal(text) => text.as_str(),
                         PathSeg::Capture(_) => "$",
                     })
                     .collect::<Vec<_>>()
-                    .join(" ")
+                    .join(" ");
+                let limits: BTreeMap<usize, BTreeSet<&str>> = e
+                    .constraints
+                    .iter()
+                    .map(|(at, tokens)| (*at, tokens.iter().map(String::as_str).collect()))
+                    .collect();
+                for (i, (at, tokens)) in limits.iter().enumerate() {
+                    shape.push_str(if i == 0 { " where " } else { " " });
+                    shape.push_str(&format!(
+                        "{at}={}",
+                        tokens.iter().copied().collect::<Vec<_>>().join(",")
+                    ));
+                }
+                shape
             })
             .collect()
+    }
+}
+
+/// Whether a dictionary holding the secret shape `wide` still destroys everything one holding
+/// `narrow` did ([`Dictionary::secret_shapes`]): the same path, and every `where:` limit on
+/// `wide` is a limit `narrow` has too, with every token `narrow` allows. Equal shapes cover each
+/// other; dropping or widening a `where:` covers; narrowing one, or adding one, does not. A shape
+/// that does not read cleanly covers nothing, so a malformed one can only refuse.
+pub fn shape_covers(wide: &str, narrow: &str) -> bool {
+    fn read(shape: &str) -> Option<(&str, BTreeMap<usize, BTreeSet<&str>>)> {
+        let Some((path, limits)) = shape.split_once(" where ") else {
+            return Some((shape, BTreeMap::new()));
+        };
+        let mut out = BTreeMap::new();
+        for limit in limits.split(' ') {
+            let (at, tokens) = limit.split_once('=')?;
+            let tokens: BTreeSet<&str> = tokens.split(',').collect();
+            if tokens.iter().any(|t| t.is_empty()) {
+                return None;
+            }
+            out.insert(at.parse().ok()?, tokens);
+        }
+        Some((path, out))
+    }
+    if wide == narrow {
+        return true;
+    }
+    match (read(wide), read(narrow)) {
+        (Some((wp, wl)), Some((np, nl))) => {
+            wp == np
+                && wl
+                    .iter()
+                    .all(|(at, w)| nl.get(at).is_some_and(|n| n.is_subset(w)))
+        }
+        _ => false,
     }
 }
 

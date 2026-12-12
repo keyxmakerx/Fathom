@@ -296,8 +296,8 @@ struct EngineRow {
     highest_version: i32,
     bundle: Option<Vec<u8>>,
     sha256: Option<[u8; 32]>,
-    /// The digest of the pack installed at `highest_version`, kept through Remove and downgrades.
-    highest_sha256: [u8; 32],
+    /// The digest of every version ever installed under this id, kept through Remove.
+    version_digests: BTreeMap<i32, [u8; 32]>,
     /// Who signed the last version installed, kept through Remove (`None`: unsigned).
     signer: Option<[u8; 32]>,
     /// Per platform, every shape any version under this id has named as secret.
@@ -313,7 +313,7 @@ type SecretShapes = BTreeMap<String, BTreeSet<String>>;
 
 const ENGINE_COLUMNS: &str = "engine_id, state, version, highest_version, bundle, bundle_sha256, \
      signer_fpr, installed_by, changed_by, extract(epoch FROM changed_at)::bigint, changed_seq, \
-     row_version, secret_floor, highest_sha256, row_seal";
+     row_version, secret_floor, version_digests, row_seal";
 
 /// `secret_floor` as stored: one `platform<TAB>shape` per line, sorted.
 fn floor_text(floor: &SecretShapes) -> String {
@@ -332,6 +332,27 @@ fn floor_parse(text: &str) -> Result<SecretShapes, EngineError> {
         out.entry(p.to_owned())
             .or_default()
             .insert(shape.to_owned());
+    }
+    Ok(out)
+}
+
+/// `version_digests` as stored: one `version<TAB>hex` per line, by version.
+fn digests_text(d: &BTreeMap<i32, [u8; 32]>) -> String {
+    d.iter()
+        .map(|(v, h)| format!("{v}\t{}\n", crypto::hex(h)))
+        .collect()
+}
+
+fn digests_parse(text: &str) -> Result<BTreeMap<i32, [u8; 32]>, EngineError> {
+    let bad = || EngineError::Unverifiable("engines.version_digests");
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let (v, h) = line.split_once('\t').ok_or_else(bad)?;
+        let v: i32 = v.parse().map_err(|_| bad())?;
+        let h: [u8; 32] = crypto::unhex(h)
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(bad)?;
+        out.insert(v, h);
     }
     Ok(out)
 }
@@ -376,8 +397,7 @@ impl EngineRow {
                 sha256: fixed(row.get(5), "engines.bundle_sha256")?,
                 signer: fixed(row.get(6), "engines.signer_fpr")?,
                 secret_floor: floor_parse(row.get::<_, &str>(12))?,
-                highest_sha256: fixed(row.get(13), "engines.highest_sha256")?
-                    .ok_or(EngineError::Unverifiable("engines.highest_sha256"))?,
+                version_digests: digests_parse(row.get::<_, &str>(13))?,
                 installed_by: row.get(7),
                 changed_by: row.get(8),
                 changed_unix: row.get(9),
@@ -405,8 +425,8 @@ impl EngineRow {
         m.insert("sha256".into(), opt_hex(self.sha256.as_ref()));
         m.insert("signer".into(), opt_hex(self.signer.as_ref()));
         m.insert(
-            "highest_sha256".into(),
-            Json::Str(crypto::hex(&self.highest_sha256)),
+            "version_digests".into(),
+            Json::Str(digests_text(&self.version_digests)),
         );
         m.insert(
             "secret_floor".into(),
@@ -451,12 +471,12 @@ impl EngineRow {
         let sha = self.sha256.map(|d| d.to_vec());
         let signer = self.signer.map(|d| d.to_vec());
         let floor = floor_text(&self.secret_floor);
-        let highest = self.highest_sha256.to_vec();
+        let digests = digests_text(&self.version_digests);
         let changed = if insert {
             tx.execute(
                 "INSERT INTO engines (engine_id, state, version, highest_version, bundle, \
                      bundle_sha256, signer_fpr, installed_by, changed_by, changed_seq, \
-                     row_version, row_seal, secret_floor, highest_sha256) \
+                     row_version, row_seal, secret_floor, version_digests) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
                  ON CONFLICT (engine_id) DO NOTHING",
                 &[
@@ -473,7 +493,7 @@ impl EngineRow {
                     &self.row_version,
                     &seal,
                     &floor,
-                    &highest,
+                    &digests,
                 ],
             )
             .await?
@@ -482,7 +502,7 @@ impl EngineRow {
                 "UPDATE engines SET state = $2, version = $3, highest_version = $4, bundle = $5, \
                      bundle_sha256 = $6, signer_fpr = $7, installed_by = $8, changed_by = $9, \
                      changed_at = now(), changed_seq = $10, row_version = $11, row_seal = $12, \
-                     secret_floor = $13, highest_sha256 = $14 \
+                     secret_floor = $13, version_digests = $14 \
                  WHERE engine_id = $1 AND row_version = $11 - 1",
                 &[
                     &self.id,
@@ -498,7 +518,7 @@ impl EngineRow {
                     &self.row_version,
                     &seal,
                     &floor,
-                    &highest,
+                    &digests,
                 ],
             )
             .await?
@@ -713,7 +733,7 @@ fn installed_of(ctx: &EngineContext, r: &EngineRow) -> Result<engine_pack::Insta
         version: r.version,
         highest_version: r.highest_version,
         sha256: r.sha256,
-        highest_sha256: r.highest_sha256,
+        digests: r.version_digests.clone(),
         signer: r.signer,
         secret_shapes: floor_union(r.secret_floor.clone(), &current_shapes),
     })
@@ -820,9 +840,12 @@ async fn record_install(
         highest_version: current.map_or(version, |r| r.highest_version.max(version)),
         bundle: Some(bundle.to_vec()),
         sha256: Some(checked.sha256),
-        highest_sha256: match current {
-            Some(r) if r.highest_version > version => r.highest_sha256,
-            _ => checked.sha256,
+        version_digests: {
+            let mut d = current
+                .map(|r| r.version_digests.clone())
+                .unwrap_or_default();
+            d.insert(version, checked.sha256);
+            d
         },
         signer: fingerprint,
         secret_floor: floor_union(
@@ -909,9 +932,9 @@ pub async fn set_state(
             current.bundle.clone()
         },
         sha256: if removed { None } else { current.sha256 },
-        // `signer`, `highest_sha256` and `secret_floor` come through Remove unchanged: removing
-        // an engine must not reset whose it is, which bytes its highest version had, or what it
-        // named as secret, or Remove then install would skip the rule.
+        // `signer`, `version_digests` and `secret_floor` come through Remove unchanged: removing
+        // an engine must not reset whose it is, which bytes each version had, or what it named
+        // as secret, or Remove then install would skip the rule.
         changed_by: by.to_owned(),
         changed_seq: appended.seq,
         row_version: current.row_version + 1,
@@ -1811,7 +1834,7 @@ mod tests {
             highest_version: 3,
             bundle: Some(vec![1, 2, 3]),
             sha256: Some([9; 32]),
-            highest_sha256: [8; 32],
+            version_digests: [(2, [9; 32])].into(),
             signer: None,
             secret_floor: SecretShapes::new(),
             installed_by: "image".into(),
@@ -1828,7 +1851,7 @@ mod tests {
         other.signer = Some([1; 32]);
         assert_ne!(other.state_bytes(), base);
         let mut other = row.clone();
-        other.highest_sha256 = [7; 32];
+        other.version_digests.insert(1, [7; 32]);
         assert_ne!(other.state_bytes(), base);
         let mut other = row.clone();
         other.state = EngineState::Disabled;
