@@ -4,9 +4,13 @@ import {
   CABLE_SLACK,
   cableLength,
   CableSwings,
+  capSag,
   catenaryPoints,
   hangCable,
+  PLUG_LEAD_PX,
   plugsFace,
+  SAG_CAP_PX,
+  SAG_CAP_RACKS,
   SWAY_REMOUNT_MS,
   type Pt,
 } from './cablePhysics';
@@ -14,6 +18,8 @@ import { cableShape } from './cableShape';
 import { SWAY_SETTLE_MS } from './cableRoute';
 import { surfacePortBox } from './CableEdge';
 import type { PortPoint } from './cableEnds';
+import { RACK_NODE_WIDTH } from './geometry';
+import { RACK_GAP_PX } from './rows';
 
 const length = (ps: readonly Pt[]) => ps.slice(1).reduce((n, p, i) => n + Math.hypot(p.x - ps[i]!.x, p.y - ps[i]!.y), 0);
 const lowest = (ps: readonly Pt[]) => Math.max(...ps.map((p) => p.y));
@@ -238,5 +244,34 @@ describe('surfacePortBox on a compact shelf chip', () => {
     expect(surfacePortBox(node('shelf', 30, 12), 'p2')).toBeNull();
     expect(surfacePortBox(node('shelf', 0, 0), 'p1')).toBeNull();
     expect(surfacePortBox(undefined, 'p1')).toBeNull();
+  });
+});
+
+describe('the sag is capped (#72, i72 fix 2)', () => {
+  const PITCH = RACK_NODE_WIDTH + RACK_GAP_PX;
+  const down = { dir: 1 as const };
+  it('is what a cable three racks across hangs today, about 180 flow px', () => {
+    expect(SAG_CAP_RACKS).toBe(3);
+    expect(SAG_CAP_PX).toBeGreaterThan(150);
+    expect(SAG_CAP_PX).toBeLessThan(220);
+  });
+  it('a trunk across the hall (13,464 px) hangs no deeper than the cap', () => {
+    const hung = hangCable({ a: { x: 0, y: 1608, ...down }, b: { x: 13_464, y: 2360, ...down } });
+    // The plug's own straight lead out of the port goes below the port too; the rope beyond it is what is capped.
+    expect(hung.droop).toBeLessThanOrEqual(SAG_CAP_PX + PLUG_LEAD_PX + 1e-6);
+    expect(hung.droop).toBeGreaterThan(SAG_CAP_PX * 0.9);
+  });
+  it('a cable up to three racks across draws exactly as it did', () => {
+    for (const span of [40, PITCH, 2 * PITCH, 3 * PITCH]) {
+      for (const dy of [0, 120, -300]) {
+        const input = { a: { x: 0, y: 500, ...down }, b: { x: span, y: 500 + dy, ...down } };
+        expect(hangCable(input).points).toEqual(hangCable({ ...input, sagCap: Infinity }).points);
+      }
+    }
+  });
+  it('squeezes only what hangs below the lower end', () => {
+    const pts = [{ x: 0, y: 0 }, { x: 1, y: 400 }, { x: 2, y: 100 }];
+    expect(capSag(pts, 100, 150)).toEqual([{ x: 0, y: 0 }, { x: 1, y: 250 }, { x: 2, y: 100 }]);
+    expect(capSag(pts, 100, 400)).toBe(pts);
   });
 });
