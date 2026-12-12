@@ -2238,9 +2238,11 @@ fn pass_value_at(tokens: &[&str], at: usize) -> bool {
 }
 
 /// The value after `wifi:` or `wlan:` read as the network's key, not its name, band or interface.
-/// WPA-Personal takes a passphrase of 8 to 63 characters (IEEE 802.11i-2004, Annex H.4), so eight
-/// or more letters with a digit count unless they read as an interface, band or device name
-/// (`ath0_wlan0`, `igb2.30`, `80MHz`, `Aironet2802`). Shorter is still what people type (`wifi:Wq3zKEY`, found 2026-12-12), and
+/// WPA-Personal takes a passphrase of 8 to 63 characters (IEEE Std 802.11-2016 J.4.1, "between 8
+/// and 63 ASCII-encoded characters", as quoted in Fuchsia's `wlan_rsn` `psk.rs`, docs.fuchsia.dev,
+/// read 2026-12-12), so eight or more letters with a digit count unless they read as an interface,
+/// band or device name (`ath0_wlan0`, `igb2.30`, `80MHz`, `Aironet2802`). Shorter is still what
+/// people type (`wifi:Wq3zKEY`, found 2026-12-12), and
 /// counts when the digit sits between letters and it has both cases (`Wq3zKEY`), which a network or
 /// access point name rarely does (`Guest2`, `mesh1`, `U6-Pro`, `ap-lobby-01`).
 fn wifi_key(value: &str) -> bool {
