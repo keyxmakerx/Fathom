@@ -2205,15 +2205,8 @@ function DrawingInner({
   // canvas has no business stealing that keystroke out of a field someone
   // is typing into.
   useEffect(() => {
-    function focusIsInAField(event?: KeyboardEvent): boolean {
-      // The key's own target counts: a field Escape closes is gone before this listener hears the key.
-      if (event != null && isTypingTarget(event.target)) return true;
-      const el = document.activeElement;
-      if (el == null) return false;
-      if (el instanceof HTMLElement && el.isContentEditable) return true;
-      const tag = el.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-    }
+    // The key's own target counts too: a field Escape closes is gone before this listener hears the key.
+    const focusIsInAField = (event?: KeyboardEvent) => isTypingTarget(event?.target ?? null) || isTypingTarget(document.activeElement);
 
     function onKeyDown(event: KeyboardEvent) {
       // An arrow key, Delete or Backspace pressed on a button or a list outside the drawing that the keyboard

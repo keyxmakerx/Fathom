@@ -4,9 +4,10 @@
 -- (`correction_sent`, `correction_dismissed`): ids, the kind word and the actor, never the text.
 -- An accepted one is an ordinary design edit, already in the design's own history.
 --
--- The list is 0190's union plus these two, mirrored by `EntryType::kinds()` in `src/chain.rs`.
--- Entry-type lists sit in the 0300 block (director, wave 2) so they run after 0190; the combiner
--- adds 0300's and 0301's types here if those land first.
+-- The list is 0190's union, plus 0300's `design_engine_pinned` (#466, which lands first), plus
+-- these two, mirrored by `EntryType::kinds()` in `src/chain.rs` once both are in. Entry-type lists
+-- sit in the 0300 block so they run after 0190, and the highest file carries the full union: at
+-- combine time an entry-type file numbered below one already on main is renumbered above it.
 --
 -- Nothing here reads a table, so invariant 11 does not arise; the NO FORCE / FORCE pair around
 -- chain_entries is 0075's, kept as it was.
@@ -125,6 +126,8 @@ ALTER TABLE chain_entries
                                 'log_shipping_set', 'trail_reading_set',
                                 -- 0180, discovery.
                                 'device_read_source_set', 'device_read_swept',
+                                -- 0172, the engine version a design reads with.
+                                'design_engine_pinned',
                                 -- This file, cable corrections (#126).
                                 'correction_sent', 'correction_dismissed'))
     );

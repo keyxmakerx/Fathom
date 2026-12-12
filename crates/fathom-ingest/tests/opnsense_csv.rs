@@ -699,9 +699,10 @@ fn the_read_is_deterministic() {
 /// `include_str!`'d and started arriving over `OP_DICT` from the page, and this
 /// dictionary followed it rather than being the one exception. So the thing
 /// under test changed with it — not *"are the embedded bytes the disk's bytes"*,
-/// which the compiler used to guarantee and the client's build now does
-/// (`client/src/engine/frames.ts`), but *"does the route the browser
-/// actually takes read the same"*. `dictionary_from_host` never opens the schema
+/// which the compiler used to guarantee (in production the browser now hands in
+/// the server's installed engines, ADR-0044 Phase 5, held to the shipped
+/// dictionaries' secret floor by `fathom-server`'s `engines.rs`), but *"does the
+/// route the browser actually takes read the same"*. `dictionary_from_host` never opens the schema
 /// tree, so equal bytes are not by themselves equal behaviour.
 #[test]
 fn the_handed_in_opnsense_dictionary_reads_what_the_disk_reads() {

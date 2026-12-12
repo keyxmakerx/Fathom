@@ -9,9 +9,12 @@
 //!   It is a different code path — it never reads the schema tree, taking the
 //!   field-key registry straight out of one file — so byte-equal inputs do not
 //!   prove behaviour-equal outputs, and this is what exercises it.
-//! * **Does the browser hand in what is in the repository?** Not here: the
-//!   client reads `corpus/dict/` itself at build time (`client/src/engine/
-//!   frames.ts`), and its engine tests boot from those files.
+//! * **Does the browser hand in a dictionary at least as strict as the
+//!   repository's?** Not here: in production it hands in the server's installed
+//!   engines (`GET /engines/dictionaries`, ADR-0044 Phase 5), and the server's
+//!   `engines.rs` holds them to the shipped dictionaries' secret floor. The
+//!   client's engine tests boot from the tree (`client/src/engine/
+//!   treeDictionaries.ts`).
 //!
 //! Together they are what `include_str!` gave for free.
 

@@ -56,18 +56,9 @@ import { generateKeyPair, listKeySlots } from './crypto/keys';
 import { ownInitials, useOwnInitials } from './ownName';
 import { installExpiryTimers } from './state/expiryTimers';
 import { takeSignedOutNotice } from './state/signedOutNotice';
-import {
-  ACCOUNT_PLANE,
-  getSession,
-  getSessionOn,
-  OPERATOR_PLANE,
-  setPlane,
-  setSession,
-  subscribe,
-  type ActiveSession,
-} from './state/sessionState';
+import { ACCOUNT_PLANE, getSession, getSessionOn, OPERATOR_PLANE, setPlane, setSession, subscribe, type ActiveSession } from './state/sessionState';
 import { claimThisTab, loadAccountSession, sweepStaleTabSessions } from './state/tabSessions';
-import { useWhereHistory } from './state/whereHistory';
+import { usePlaceHistory } from './state/whereHistory';
 
 // Split from the first screen: sign-in, enrolment and the Home list load at once; the design
 // canvas (React Flow and the engine's callers), the Admin console, Account settings, the AI
@@ -111,12 +102,6 @@ type Door = 'sign-in' | 'enrol' | 'reset';
 type View =
   | { kind: 'home' }
   | { kind: 'place'; place: Place; organisation: Organisation; design: DesignSummary; openDevice?: string };
-
-/** Which place this is, for Back and Forward: a renamed design or an opened device is not a move. */
-function whereKey(w: { view: View; homeTab: HomeTab; accountOpen: boolean }): string {
-  const at = w.view.kind === 'place' ? `${w.view.organisation.organisationId}/${w.view.design.designId}/${w.view.place}` : `home/${w.homeTab}`;
-  return w.accountOpen ? `${at}+account` : at;
-}
 
 /**
  * An operator sign-in `enterConsole` is waiting on a verification code for
@@ -349,12 +334,7 @@ export default function App() {
     setAccountOpen(false);
     setClaiming(null);
   }, [accountSessionId]);
-  // The browser's Back and Forward move between places (state/whereHistory.ts).
-  useWhereHistory({ view, homeTab, accountOpen }, whereKey, (w) => {
-    setView(w.view.kind === 'place' ? { ...w.view, openDevice: undefined } : w.view);
-    setHomeTab(w.homeTab);
-    setAccountOpen(w.accountOpen);
-  }, accountSessionId);
+  usePlaceHistory({ view, homeTab, accountOpen }, { setView, setHomeTab, setAccountOpen }, accountSessionId);
 
   // ADR-0057 decision 8: a tab whose session died elsewhere finds out here,
   // the next time it notices. A deliberate `signOut` never sets the flag

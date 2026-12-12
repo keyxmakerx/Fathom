@@ -83,3 +83,26 @@ export function useWhereHistory<W>(where: W, keyOf: (w: W) => string, restore: (
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 }
+
+/** The app's view, as far as a place goes: Home, or a design opened at one of its places. */
+type PlaceView = { kind: 'home' } | { kind: 'place'; place: string; organisation: { organisationId: string }; design: { designId: string }; openDevice?: string };
+interface Places<V extends PlaceView, T extends string> {
+  view: V;
+  homeTab: T;
+  accountOpen: boolean;
+}
+
+/** Which place this is: a renamed design or an opened device is not a move. */
+export function placeKey(w: Places<PlaceView, string>): string {
+  const at = w.view.kind === 'place' ? `${w.view.organisation.organisationId}/${w.view.design.designId}/${w.view.place}` : `home/${w.homeTab}`;
+  return w.accountOpen ? `${at}+account` : at;
+}
+
+/** App's Back and Forward: Home's tabs, a design's places and the account screen. A device opened there is not reopened. */
+export function usePlaceHistory<V extends PlaceView, T extends string>(at: Places<V, T>, put: { setView: (v: V) => void; setHomeTab: (t: T) => void; setAccountOpen: (open: boolean) => void }, resetOn: unknown): void {
+  useWhereHistory(at, placeKey, (w) => {
+    put.setView(w.view.kind === 'place' ? { ...w.view, openDevice: undefined } : w.view);
+    put.setHomeTab(w.homeTab);
+    put.setAccountOpen(w.accountOpen);
+  }, resetOn);
+}

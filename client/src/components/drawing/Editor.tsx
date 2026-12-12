@@ -25,7 +25,7 @@ import { SHEATH_VAR, needsHairlineOutline, sheathsFor } from './sheath';
 // can walk a board's nested fixtures and build the
 // right `Placement` literal. Type-only, the same as `DEVICE_ROLES` above —
 // this file still never reads or writes a `Document`.
-import { rackDevices, type FixtureView, type Placement, type RackView } from '../../document/view';
+import { rackDevices, rackSpot, type FixtureView, type Placement, type RackView } from '../../document/view';
 import { FIELD_TYPES, FIELD_TYPE_LABEL, type FieldType } from '../../document/fields';
 import { TagChips } from '../TagChips';
 import { DocsSection, DocsTabLabel } from '../docs/DocsSection';
@@ -2430,7 +2430,7 @@ function panelFor(
   if (device != null) {
     const { chassis, rack, where } = device;
     const topU = chassis.positionU + chassis.heightU - 1;
-    const uRange = chassis.positionU === 0 ? 'spot unknown' : chassis.heightU === 1 ? `U${chassis.positionU}` : `U${chassis.positionU}–U${topU}`;
+    const uRange = rackSpot(chassis, (c) => (c.heightU === 1 ? `U${c.positionU}` : `U${c.positionU}–U${topU}`));
     // `chassis.sketch` (`document/view.ts`) only reads `true` once at least
     // one port exists — right for the box on the plate (nothing to mark
     // "typed" with zero ports), wrong for the editor: a device

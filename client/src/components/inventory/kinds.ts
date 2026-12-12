@@ -586,7 +586,7 @@ export const PART_KIND_WORD: Readonly<Record<PartRef['kind'], string>> = { card:
  */
 export function partRows(doc: Document, view: ClosetView, idx: PlaceIndex): InvRow[] {
   const out: InvRow[] = [];
-  const chassis = [...view.rows.flatMap((r) => r.racks.flatMap((k) => k.chassis)), ...view.unplaced];
+  const chassis = [...view.rows.flatMap((r) => r.racks.flatMap((k) => rackDevices(k))), ...view.unplaced];
   const whereOf = (place: Place | null | undefined) =>
     place ? [place.site, place.rack, place.u != null ? `U${place.u}` : ''].filter(Boolean).join(' · ') : '';
   for (const c of chassis) {

@@ -30,9 +30,13 @@
 //! # The drift this file cannot catch, and who does
 //!
 //! `include_str!` had one virtue: the bytes could not disagree with the repo,
-//! because the compiler read them from it. The client now reads `corpus/dict/`
-//! itself when it is built (`client/src/engine/frames.ts`), so the bytes it hands
-//! in are the repository's by construction.
+//! because the compiler read them from it. Now the browser hands in what the
+//! server serves (`GET /engines/dictionaries`, ADR-0044 Phase 5;
+//! `client/src/engine/frames.ts`): the operator's installed engines, not the
+//! repository's files. Drift there is the server's to guard: `fathom-server`'s
+//! `engines.rs` re-checks every pack on read with these same gates, and its
+//! floor keeps every secret the shipped dictionaries name in the gate, whatever
+//! an installed engine leaves out.
 
 use std::collections::BTreeMap;
 

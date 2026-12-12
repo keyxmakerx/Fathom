@@ -1215,9 +1215,14 @@ export function rackDevices<C>(rack: { chassis: readonly C[]; spotUnknown?: read
   return rack.spotUnknown?.length ? [...rack.chassis, ...rack.spotUnknown] : rack.chassis;
 }
 
-/** Where in its rack a chassis is, as a person says it: "U12", or "spot unknown" (#295). */
-export function rackSpot(ch: Pick<ChassisView, 'positionU'>): string {
-  return ch.positionU === 0 ? 'spot unknown' : `U${ch.positionU}`; // 0 only ever means a spot-unknown chassis
+/** A chassis in a known rack at a unit nobody knows yet (#295): its `positionU` is 0, which no real unit is. */
+export function isSpotUnknown(ch: Pick<ChassisView, 'positionU'>): boolean {
+  return ch.positionU === 0;
+}
+
+/** Where in its rack a chassis is, as a person says it: "spot unknown", or its unit as `known` words it ("U12"). */
+export function rackSpot<C extends Pick<ChassisView, 'positionU'>>(ch: C, known: (ch: C) => string = (c) => `U${c.positionU}`): string {
+  return isSpotUnknown(ch) ? 'spot unknown' : known(ch);
 }
 
 /** `racks` grouped by `RackView.row`, front-ascending by `bay` within each
