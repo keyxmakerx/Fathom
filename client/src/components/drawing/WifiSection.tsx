@@ -18,6 +18,7 @@ import {
 } from '../../document/wifi';
 import type { EditorActions } from './contract';
 import { Fold } from './Fold';
+import { vlanWithName } from '../../api/ipPlan';
 import './wifi.css';
 
 export const WIFI_VAULT_WORDS = 'The passphrase is never stored here. Keep it in the vault.';
@@ -26,9 +27,9 @@ export const WIFI_VAULT_WORDS = 'The passphrase is never stored here. Keep it in
 const WIFI_ROLES = new Set(['access_point', 'router', 'firewall']);
 
 /** One network in a line: VLAN, bands, security. */
-export function wifiMeta(n: Pick<WifiView, 'vlan' | 'bands' | 'security' | 'hidden'>): string {
+export function wifiMeta(n: Pick<WifiView, 'vlan' | 'bands' | 'security' | 'hidden'>, vlanNames?: ReadonlyMap<number, string>): string {
   return [
-    n.vlan != null ? `VLAN ${n.vlan}` : '',
+    n.vlan != null ? vlanWithName(n.vlan, vlanNames) : '',
     bandsWords(n.bands),
     n.security != null ? WIFI_SECURITY_WORDS[n.security] : '',
     n.hidden ? 'hidden' : '',
@@ -75,6 +76,7 @@ export function WifiForm({
   busy,
   onSubmit,
   onCancel,
+  onEdit,
   extra,
 }: {
   initial: WifiView | null;
@@ -82,11 +84,16 @@ export function WifiForm({
   busy: boolean;
   onSubmit: (patch: WifiPatch) => void;
   onCancel: () => void;
+  /** Called on every edit, so a refusal of an earlier try stops showing once the person changes something. */
+  onEdit?: () => void;
   extra?: React.ReactNode;
 }) {
   const from = initial === null ? null : draftOf(initial);
   const [draft, setDraft] = useState<Draft>(from ?? draftOf());
-  const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
+  const set = (change: Partial<Draft>) => {
+    setDraft((d) => ({ ...d, ...change }));
+    onEdit?.();
+  };
   const send = (e: FormEvent) => {
     e.preventDefault();
     const patch = patchOf(draft, from);
@@ -183,6 +190,7 @@ export function WifiSection({ deviceId, actions }: { deviceId: string; actions: 
             busy={busy}
             onSubmit={(patch) => void run({ kind: 'set', id: n.id, patch })}
             onCancel={close}
+            onEdit={() => setRefusal(null)}
             extra={
               <button type="button" className="btn-danger btn-small" onClick={() => setMode({ kind: 'remove', id: n.id })} disabled={busy}>
                 Remove from design
@@ -204,7 +212,7 @@ export function WifiSection({ deviceId, actions }: { deviceId: string; actions: 
           />
           <span className="wifi-section__ssid">{n.ssid || 'unnamed'}</span>
         </label>
-        <span className="wifi-section__meta">{wifiMeta(n)}</span>
+        <span className="wifi-section__meta">{wifiMeta(n, actions.wifi?.vlanNames)}</span>
         {onWifi != null ? (
           <button type="button" className="btn-quiet btn-small" onClick={() => setMode({ kind: 'edit', id: n.id })} aria-label={`Edit ${n.ssid}`}>
             Edit
@@ -250,7 +258,7 @@ export function WifiSection({ deviceId, actions }: { deviceId: string; actions: 
           </>
         ) : null}
         {mode.kind === 'add' && onWifi != null ? (
-          <WifiForm initial={null} submit="Add network" busy={busy} onSubmit={(fields) => void run({ kind: 'add', deviceId: read.deviceId, fields: { ...fields, ssid: fields.ssid ?? '' } })} onCancel={close} />
+          <WifiForm initial={null} submit="Add network" busy={busy} onSubmit={(fields) => void run({ kind: 'add', deviceId: read.deviceId, fields: { ...fields, ssid: fields.ssid ?? '' } })} onCancel={close} onEdit={() => setRefusal(null)} />
         ) : onWifi != null ? (
           <button type="button" className="btn-small" onClick={() => setMode({ kind: 'add' })} data-testid="wifi-add">
             Add a network

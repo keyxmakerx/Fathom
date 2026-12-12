@@ -57,6 +57,7 @@ import { findDevice, findFixture, findOccupant, findRack, findShelf, locatePort 
 import { connectorName, describePorts, faceplateLayoutFor } from './faceplate';
 import { EmptyState } from '../ui/EmptyState';
 import { ContainersSection } from './ContainersSection';
+import { HostnamesSection } from './HostnamesSection';
 import { WifiSection } from './WifiSection';
 import { DeviceSections } from './DeviceSections';
 import { Fold } from './Fold';
@@ -2607,6 +2608,7 @@ function panelFor(
                       connections: <ConnectionsSection chassis={chassis} view={view} actions={actions} />,
                       power: <PowerSection id={chassis.deviceId} />,
                       containers: <ContainersSection deviceId={chassis.deviceId} actions={actions} />,
+                      hostnames: <HostnamesSection deviceId={chassis.deviceId} actions={actions} />,
                       wifi: <WifiSection deviceId={chassis.deviceId} actions={actions} />,
                       management: (
                         <Fold title="Management" summary={chassis.managementAddress || 'no address'} testId="management-fold">
@@ -2892,6 +2894,7 @@ function panelFor(
         ) : null}
 
         <PowerSection id={fixture.id} />
+        {fixture.kind === 'chassis' ? <HostnamesSection deviceId={fixture.id} actions={actions} /> : null}
         {fixture.kind === 'chassis' ? <WifiSection deviceId={fixture.id} actions={actions} /> : null}
 
         <PlacedOnControl itemId={fixture.id} placement={placement} view={view} actions={actions} />

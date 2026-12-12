@@ -1,7 +1,9 @@
 // MOD-10: the device panel's Wi-Fi section, wired to the open design. A change is made by `document/wifi.ts`, looked at
 // by the Rust guards in the engine (`document/guards.ts`), and only then applied, as one undo step.
 
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import { fetchPlanVlanNames } from '../../api/ipPlan';
 
 import type { WifiActions } from '../drawing';
 import { checkedWifiChange, wifiOfDevice, type WifiChange } from '../../document/wifi';
@@ -15,9 +17,20 @@ export interface WifiSession {
   applyDocChange: (next: Document) => void;
   /** The engine, holding `doc`. */
   withMirror: () => Promise<Mirror>;
+  /** Whose IP plan names the VLANs; absent, VLANs show by number only. */
+  organisationId?: string;
 }
 
-export function useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror }: WifiSession): WifiActions {
+export function useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror, organisationId }: WifiSession): WifiActions {
+  const [vlanNames, setVlanNames] = useState<ReadonlyMap<number, string>>();
+  useEffect(() => {
+    if (organisationId == null) return undefined;
+    let live = true;
+    void fetchPlanVlanNames(organisationId).then((names) => live && setVlanNames(names));
+    return () => {
+      live = false;
+    };
+  }, [organisationId]);
   const held = useRef(doc);
   held.current = doc;
   const wifiOf = useCallback((id: string) => (doc == null ? null : wifiOfDevice(doc, id)), [doc]);
@@ -33,5 +46,5 @@ export function useWifiActions({ doc, canDraw, accountId, applyDocChange, withMi
     },
     [doc, accountId, applyDocChange, withMirror],
   );
-  return useMemo(() => ({ wifiOf, onWifi: canDraw ? onWifi : undefined }), [wifiOf, onWifi, canDraw]);
+  return useMemo(() => ({ wifiOf, onWifi: canDraw ? onWifi : undefined, vlanNames }), [wifiOf, onWifi, canDraw, vlanNames]);
 }

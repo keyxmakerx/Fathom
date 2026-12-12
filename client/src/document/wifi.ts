@@ -31,6 +31,7 @@ import {
   type Op,
 } from './model';
 import { resolve, type Actor } from './networks';
+import { isLive, siteOrNew, tombstones } from './siteOwned';
 import { newUlid } from './ulid';
 import type { CanonValue } from './canon';
 
@@ -89,8 +90,6 @@ export interface WifiView {
   /** The live devices that broadcast it. */
   deviceIds: string[];
 }
-
-const isLive = (n: { absentSince?: number } | undefined): boolean => n !== undefined && n.absentSince === undefined;
 
 function viewOf(doc: Document, n: GraphNode): WifiView {
   const f = n.fields;
@@ -202,22 +201,6 @@ function requireLive(doc: Document, id: string, kind: 'Device' | 'WifiNetwork'):
   if (!isLive(n) || parseNodeId(id).kind !== kind) refuse('unknown-reference', `"${id}" is not a live ${kind} in this document`);
 }
 
-/** The Site a new network belongs to: the device's own, else the design's first, else a new one in the same batch. */
-function siteFor(doc: Document, deviceId: string | undefined): string | undefined {
-  const own = deviceId === undefined ? undefined : edgesIn(doc, deviceId, 'HasDevice').find((e) => isLive(e) && isLive(findNode(doc, e.from)));
-  if (own !== undefined) return own.from;
-  return doc.nodes.find((n) => isLive(n) && n.id.startsWith('site:'))?.id;
-}
-
-function tombstones(doc: Document, now: number, actor: string, nodes: Set<string>, edges: Set<string>): { doc: Document; ops: Op[] } {
-  const working: Document = {
-    ...doc,
-    nodes: doc.nodes.map((n) => (nodes.has(n.id) ? { ...n, absentSince: now } : n)),
-    edges: doc.edges.map((e) => (edges.has(e.id) ? { ...e, absentSince: now } : e)),
-  };
-  return { doc: working, ops: [...nodes, ...edges].map((element): Op => ({ type: 'tombstone', element, at: now, by: actor })) };
-}
-
 /** A Broadcasts edge from `deviceId` to `networkId`, added to `working` and `ops`. */
 function link(working: Document, now: number, actor: string, ops: Op[], deviceId: string, networkId: string): Document {
   const prov = assertHand(working, { assertedAt: now, assertedBy: actor });
@@ -244,14 +227,9 @@ export function addWifiNetwork(doc: Document, opts: AddWifiOptions, actorOpts?: 
   const ops: Op[] = [];
   let working = doc;
 
-  let siteId = siteFor(doc, opts.broadcastFrom);
-  if (siteId === undefined) {
-    const existence = assertHand(working, { assertedAt: now, assertedBy: actor });
-    siteId = formatNodeId('Site', newUlid(now));
-    const name = setFieldEntry(existence.doc, now, actor, siteId, undefined, 'Site.name', text('Site'));
-    working = withNode(name.doc, { id: siteId, existence: existence.id, fields: { 'Site.name': name.entry } });
-    ops.push({ type: 'add_node', node: siteId, prov: existence.id }, name.op);
-  }
+  const site = siteOrNew(working, now, actor, ops, opts.broadcastFrom);
+  working = site.doc;
+  const siteId = site.siteId;
 
   const existence = assertHand(working, { assertedAt: now, assertedBy: actor });
   working = existence.doc;

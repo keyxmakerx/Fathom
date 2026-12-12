@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 
 import { openElsewhere } from '../../api/estate';
+import { fetchPlanVlanNames } from '../../api/ipPlan';
 import { fetchWifi, type WifiList, type WifiRow } from '../../api/wifi';
 import { describeError } from '../../api/invitations';
 import { bandsWords, WIFI_SECURITY_WORDS, type WifiSecurity } from '../../document/wifi';
@@ -33,7 +34,7 @@ function Row({ row }: { row: WifiRow }) {
   );
 }
 
-export function WifiTabView({ load }: { load: WifiLoad }) {
+export function WifiTabView({ load, vlanNames }: { load: WifiLoad; vlanNames?: ReadonlyMap<number, string> }) {
   if (load.status === 'loading') return <p className="home__muted">Loading…</p>;
   if (load.status === 'error') {
     return (
@@ -56,9 +57,9 @@ export function WifiTabView({ load }: { load: WifiLoad }) {
         </EmptyState>
       ) : (
         groups.map((g) => (
-          <section key={g.vlan ?? 'none'} className="wifi-tab__group" aria-label={groupWords(g.vlan)} data-testid="wifi-tab-group">
+          <section key={g.vlan ?? 'none'} className="wifi-tab__group" aria-label={groupWords(g.vlan, vlanNames)} data-testid="wifi-tab-group">
             <h3 className="ipplan__group-name">
-              {groupWords(g.vlan)} <span className="org-sub">{g.rows.length === 1 ? '1 network' : `${g.rows.length} networks`}</span>
+              {groupWords(g.vlan, vlanNames)} <span className="org-sub">{g.rows.length === 1 ? '1 network' : `${g.rows.length} networks`}</span>
             </h3>
             <ul className="wifi-tab__list">
               {g.rows.map((r) => (
@@ -76,6 +77,7 @@ export function WifiTabView({ load }: { load: WifiLoad }) {
 
 export function WifiTab({ organisationId }: { organisationId: string }) {
   const [load, setLoad] = useState<WifiLoad>({ status: 'loading' });
+  const [vlanNames, setVlanNames] = useState<ReadonlyMap<number, string>>();
   useEffect(() => {
     let current = true;
     setLoad({ status: 'loading' });
@@ -83,9 +85,10 @@ export function WifiTab({ organisationId }: { organisationId: string }) {
       (value) => current && setLoad({ status: 'ready', value }),
       (e: unknown) => current && setLoad({ status: 'error', message: describeError(e) }),
     );
+    void fetchPlanVlanNames(organisationId).then((names) => current && setVlanNames(names));
     return () => {
       current = false;
     };
   }, [organisationId]);
-  return <WifiTabView load={load} />;
+  return <WifiTabView load={load} vlanNames={vlanNames} />;
 }

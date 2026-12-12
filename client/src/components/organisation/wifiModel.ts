@@ -1,5 +1,6 @@
 // The Wi-Fi tab's grouping: by VLAN number, networks with no VLAN stated last; inside a group by name, then design.
 
+import { vlanWithName } from '../../api/ipPlan';
 import type { WifiRow } from '../../api/wifi';
 
 export interface WifiGroup {
@@ -17,4 +18,4 @@ export function groupByVlan(rows: readonly WifiRow[]): WifiGroup[] {
     .map(([vlan, list]) => ({ vlan, rows: [...list].sort(byName) }));
 }
 
-export const groupWords = (vlan: number | null): string => (vlan === null ? 'No VLAN stated' : `VLAN ${vlan}`);
+export const groupWords = (vlan: number | null, names?: ReadonlyMap<number, string>): string => (vlan === null ? 'No VLAN stated' : vlanWithName(vlan, names));

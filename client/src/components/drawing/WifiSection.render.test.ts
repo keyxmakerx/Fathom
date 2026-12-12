@@ -109,5 +109,7 @@ describe('what an edit sends', () => {
   it('puts the facts in a line', () => {
     expect(wifiMeta({ vlan: null, bands: [], security: null, hidden: false })).toBe('');
     expect(wifiMeta({ vlan: 10, bands: ['ghz24'], security: 'open', hidden: true })).toBe('VLAN 10 · 2.4 GHz · Open · hidden');
+    // The IP plan's name, beside the number (sign-off r-mod10-wifi).
+    expect(wifiMeta({ vlan: 10, bands: [], security: null, hidden: false }, new Map([[10, 'Staff']]))).toBe('VLAN 10 · Staff');
   });
 });

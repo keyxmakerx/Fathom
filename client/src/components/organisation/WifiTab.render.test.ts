@@ -6,7 +6,10 @@ import type { EstateHit } from '../../api/estate';
 import { parseEstate } from '../../api/estate';
 import { rowOf, type WifiList, type WifiRow } from '../../api/wifi';
 import { IpPlanView, type IpPlanViewProps } from './IpPlanPage';
+import { planVlanNames, vlanWithName, type PlanRecord } from '../../api/ipPlan';
 import { WifiTabView, type WifiLoad } from './WifiTab';
+
+const plan = (kind: PlanRecord['kind'], fields: PlanRecord['fields']): PlanRecord => ({ id: `r${kind}${JSON.stringify(fields)}`, kind, version: 1, fields, lapsed: false, addresses: null, usable: null });
 import { groupByVlan } from './wifiModel';
 
 const row = (ssid: string, vlan: number | null, over: Partial<WifiRow> = {}): WifiRow => ({
@@ -46,6 +49,20 @@ describe('Steward › IP plan › Wi-Fi tab (MOD-10)', () => {
     expect(html).toContain('1 AP');
     expect(html).toContain('Branch');
     expect(html).toContain('Looked in 2 designs you can open.');
+  });
+
+  it('names each VLAN as the IP plan does, beside its number (sign-off r-mod10-wifi)', () => {
+    const names = planVlanNames([
+      plan('vlan', { vid: '20', name: 'Guest' }),
+      plan('vlan', { vid: '30', name: 'Home' }),
+      plan('vlan', { vid: '30', name: 'Family' }),
+      plan('vlan_group', { name: 'Site A' }),
+    ]);
+    const html = renderToStaticMarkup(createElement(WifiTabView, { load: ready([row('Guest', 20), row('HomeNet', 30), row('Lab', 40)]), vlanNames: names }));
+    expect(html).toContain('VLAN 20 · Guest');
+    expect(html).toContain('VLAN 30 · Family / Home');
+    expect(html).toMatch(/VLAN 40 </);
+    expect(vlanWithName(40, names)).toBe('VLAN 40');
   });
 
   it('says where networks are added when there are none, and that the passphrase is not kept', () => {
