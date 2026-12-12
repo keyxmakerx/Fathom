@@ -313,15 +313,19 @@ pub fn looks_like_credential_after_gate(line: &str) -> bool {
     // `stop[i]`: the first word at or after `i` that a device does not write after a value.
     let mut stop = vec![n; n + 1];
     for i in (0..n).rev() {
-        stop[i] = match after_a_value(&words, i) {
+        let end = match after_a_value(&words, i) {
             0 => i,
-            k => stop[(i + k).min(n)],
+            k => stop.get(i + k).copied().unwrap_or(n),
         };
+        if let Some(slot) = stop.get_mut(i) {
+            *slot = end;
+        }
     }
+    let stop_at = |i: usize| stop.get(i).copied().unwrap_or(n);
     let mut out: Vec<&str> = Vec::with_capacity(n);
     let mut i = 0;
-    while i < n {
-        let name = match &words[i] {
+    while let Some(word) = words.get(i) {
+        let name = match word {
             AfterGate::Text(t, _) => {
                 out.push(t);
                 i += 1;
@@ -350,11 +354,11 @@ pub fn looks_like_credential_after_gate(line: &str) -> bool {
             // A value in a slot no word names (`uuid="<REDACTED:unknown>"`, `version 2c
             // <REDACTED:snmp-community> udp-port 162`) leaves with its name and what the device
             // wrote after it, so the next word is not read as the value.
-            i = stop[i + 1];
+            i = stop_at(i + 1);
             continue;
         }
-        let next = stop[i + 1];
-        if next == n || ends_a_value(&words[next]) {
+        let next = stop_at(i + 1);
+        if words.get(next).is_none_or(ends_a_value) {
             out.truncate(
                 out.len()
                     - if name.chars().any(char::is_alphanumeric) {
@@ -459,11 +463,15 @@ fn first_marker(text: &str) -> Option<usize> {
 /// of [`AFTER_A_VALUE`] (with its argument, for the words that take one), punctuation. Zero for
 /// any other word.
 fn after_a_value(words: &[AfterGate<'_>], at: usize) -> usize {
-    let text = match &words[at] {
+    let word = match words.get(at) {
+        Some(word) => word,
+        None => return 0,
+    };
+    let text = match word {
         AfterGate::Filled { .. } => return 1,
         AfterGate::Text(t, _) => t,
     };
-    if ends_a_value(&words[at]) {
+    if ends_a_value(word) {
         return 0;
     }
     let w = unwrapped(text);
