@@ -38,6 +38,8 @@ const TRACE = arg('trace', null);
 const SHOTS = arg('shots', null);
 // --long-tasks MS: after opening, list every task over 200 ms in the next MS ms (what blocks clicks once drawn).
 const LONG_TASKS = Number(arg('long-tasks', '0'));
+// --probe-edges: after opening, describe the longest cables drawn across the screen (ends, stub or whole, size).
+const PROBE_EDGES = process.argv.includes('--probe-edges');
 
 if (!existsSync(join(CLIENT, 'public/engine/fathom_wasm.wasm'))) {
   console.error('client/public/engine/fathom_wasm.wasm does not exist; run: bash scripts/build-wasm.sh');
@@ -156,6 +158,27 @@ try {
     if (SHOTS != null) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
   };
   await shot('1-opened');
+  if (PROBE_EDGES) {
+    await page.waitForTimeout(1500);
+    const probe = await page.evaluate(() => {
+      const pane = document.querySelector('.react-flow__pane').getBoundingClientRect();
+      const rows = [];
+      let inDom = 0;
+      let stubs = 0;
+      for (const e of document.querySelectorAll('.react-flow__edge')) {
+        inDom += 1;
+        const stub = e.querySelector('.drawing-cable--stub') != null;
+        if (stub) stubs += 1;
+        const r = e.getBoundingClientRect();
+        if (r.right < pane.left || r.left > pane.right || r.bottom < pane.top || r.top > pane.bottom || r.width + r.height === 0) continue;
+        rows.push({ id: e.getAttribute('data-id'), kind: [...e.classList].find((c) => c.startsWith('react-flow__edge-')), stub, w: Math.round(r.width), h: Math.round(r.height), says: e.getAttribute('aria-label') });
+      }
+      rows.sort((a, b) => b.w * b.w + b.h * b.h - (a.w * a.w + a.h * a.h));
+      const tags = [...document.querySelectorAll('.drawing-stub-tag, [class*="stub-tag"]')].length;
+      return { inDom, stubs, onScreen: rows.length, wholeOnScreen: rows.filter((r) => !r.stub).length, tags, longest: rows.slice(0, 12), zoom: document.querySelector('.react-flow__viewport').style.transform };
+    });
+    console.log(JSON.stringify(probe, null, 1));
+  }
   if (LONG_TASKS > 0) {
     await profileStart('settle');
     const long = await page.evaluate(
