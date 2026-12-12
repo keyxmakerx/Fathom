@@ -706,3 +706,152 @@ pub fn recovery_code_text(token: &[u8]) -> Vec<u8> {
     }
     out.into_bytes()
 }
+
+/// Put a password (when given) and a confirmed app code on `account`, the state a mailed
+/// reset needs (ADR-0055 decision 7). The code's secret is filler that nothing in a reset
+/// opens, so a test that signs in with a real code enrols one instead.
+#[allow(dead_code)]
+pub async fn give_password_and_app_code(
+    pool: &Pool,
+    ring: &fathom_server::keys::KeyRing,
+    account: &str,
+    password: Option<&str>,
+) {
+    use fathom_server::credentials;
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    tx.execute("SELECT set_config('app.reset_custody', 'yes', true)", &[])
+        .await
+        .expect("reset custody");
+    let mut next = credentials::read_credentials(&tx, ring, account)
+        .await
+        .expect("read")
+        .expect("the account exists");
+    if let Some(password) = password {
+        next.password_hash = Some(credentials::hash_password(password).expect("hash"));
+    }
+    let now = fathom_server::crypto::now_unix();
+    next.totp_secret_ct = Some(vec![0x5a; 36]);
+    next.totp_secret_nonce = Some(vec![0x01; 12]);
+    next.totp_secret_key_epoch = Some(1);
+    next.totp_enrolled = true;
+    next.totp_enrolled_at_unix = now;
+    next.totp_last_step = Some(now / 30);
+    let seal = credentials::seal_for_write(&tx, ring, account, &mut next, None)
+        .await
+        .expect("seal the credential columns");
+    tx.execute(
+        "UPDATE accounts SET password_hash = $2, totp_secret_ct = $3, totp_secret_nonce = $4, \
+                totp_secret_key_epoch = $5, totp_enrolled_at = to_timestamp($6::bigint), \
+                totp_last_step = $7, credential_seal = $8, credential_row_version = $9, \
+                credential_seq = $10 \
+          WHERE id = $1",
+        &[
+            &account,
+            &next.password_hash,
+            &next.totp_secret_ct,
+            &next.totp_secret_nonce,
+            &next.totp_secret_key_epoch,
+            &next.totp_enrolled_at_unix,
+            &next.totp_last_step,
+            &seal,
+            &next.credential_row_version,
+            &next.seq_column(),
+        ],
+    )
+    .await
+    .expect("give the account a password and an app code");
+    tx.commit().await.expect("commit");
+}
+
+/// An organisation made by §6.1's genesis, with one root Steward holding an enrolled key, so the
+/// sealed grant walk (`grants::holds`, `members_holding`) answers for real. Answers the
+/// organisation and its Steward. Added for the mail tests (ADR-0106); `tests/orders.rs` has the
+/// same genesis with several stewards.
+#[allow(dead_code)]
+pub async fn a_stewarded_organisation(
+    pool: &Pool,
+    ring: &fathom_server::keys::KeyRing,
+    name: &str,
+) -> (
+    fathom_server::repo::OrganisationId,
+    fathom_server::repo::AccountId,
+) {
+    use fathom_server::authority::{self, Capability, GrantFacts, SoftwareKey};
+    use fathom_server::grants::{self, Authority, EpochWatch, GenesisGrant};
+    use fathom_server::repo;
+    let unique = format!(
+        "{name}-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let steward = repo::create_account(pool, &format!("{unique}@example.org"), name)
+        .await
+        .expect("steward account")
+        .id;
+    let key = SoftwareKey::random().unwrap();
+    let root = SoftwareKey::random().unwrap();
+    let salt = [0x5au8; 16];
+    let organisation_id = authority::derive_organisation_id(&root.public_key(), &salt);
+    let root_fpr = authority::key_fingerprint(&root.public_key());
+    let subject_key_fpr = authority::key_fingerprint(&key.public_key());
+    let now = fathom_server::crypto::now_unix();
+    let year = now + 365 * 24 * 3600;
+    let facts = GrantFacts {
+        organisation: &organisation_id,
+        root_pubkey_fpr: &root_fpr,
+        scope: "",
+        subject: &steward.to_string(),
+        subject_key_fpr: &subject_key_fpr,
+        capability: Capability::Steward,
+        granter: None,
+        granter_key_fpr: &root_fpr,
+        effective_from_unix: now,
+        expires_at_unix: year,
+        sole_steward_appointment: false,
+        auth_epoch: 1,
+    };
+    let request = GenesisGrant {
+        subject: steward,
+        subject_key_fpr,
+        capability: Capability::Steward,
+        effective_from_unix: now,
+        expires_at_unix: year,
+        signature: root.sign(&authority::grant_bytes(&facts)),
+    };
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let genesis = grants::bootstrap_organisation(
+        &tx,
+        ring,
+        steward,
+        &unique,
+        &root.public_key(),
+        &salt,
+        &[request],
+    )
+    .await
+    .expect("genesis");
+    tx.commit().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let ctx = repo::open_tenant_context(&tx, genesis.organisation, steward)
+        .await
+        .expect("tenant context");
+    let tenant_key = fathom_server::keys::tenant_key(&tx, ring, &ctx)
+        .await
+        .expect("tenant key");
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    grants::enrol_software_key(&tx, &auth, &key.public_key())
+        .await
+        .expect("enrol");
+    tx.commit().await.unwrap();
+    (genesis.organisation, steward)
+}

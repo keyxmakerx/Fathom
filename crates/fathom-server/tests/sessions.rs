@@ -3462,7 +3462,8 @@ async fn ten_resets_for_one_address_mint_tokens_only_up_to_its_own_cap_and_all_a
             Arc::clone(&ring),
             SignInLimits {
                 window: Duration::from_secs(900),
-                max_per_account: 3,
+                // Resets get a third of the sign-in budget (`check_reset_budget`): three here.
+                max_per_account: 9,
                 max_per_source: 1_000_000,
             },
         )
@@ -3471,6 +3472,14 @@ async fn ten_resets_for_one_address_mint_tokens_only_up_to_its_own_cap_and_all_a
     let addr = adr55_credential_surface(&pool, &ring, Arc::clone(&store)).await;
 
     let person = adr55_account(&pool, "flooded").await;
+    // Only an account with a password and a confirmed app code is ever sent a reset.
+    support::give_password_and_app_code(
+        &pool,
+        &ring,
+        &person.account.to_string(),
+        Some("flooded-person-passphrase-for-this-test"),
+    )
+    .await;
     let nobody = unique("nobody");
     let source = a_source_of_its_own();
 

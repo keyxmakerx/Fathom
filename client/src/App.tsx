@@ -33,6 +33,7 @@ import { Enrol, invitationFromLocation } from './components/Enrol';
 import { FirstRun } from './components/FirstRun';
 import { InviteWhileSignedIn } from './components/InviteWhileSignedIn';
 import { Reset, tokenFromLocation } from './components/Reset';
+import { useMailLink } from './components/account/mailLink';
 import type { HomeTab } from './components/home';
 import { initialPageLink } from './components/home/pageLink';
 
@@ -259,12 +260,12 @@ export default function App() {
 
   // The fragment is cleared from the address bar as soon as it has been
   // read, so a reload, a bookmark or a pasted URL does not carry a live
-  // invitation token any further. `replaceState` leaves no history entry to
+  // invitation or reset token any further. `replaceState` leaves no history entry to
   // go back to.
   useEffect(() => {
-    if (invitationToken === null || typeof window === 'undefined') return;
+    if ((invitationToken === null && resetToken === null) || typeof window === 'undefined') return;
     window.history.replaceState(null, '', window.location.pathname);
-  }, [invitationToken]);
+  }, [invitationToken, resetToken]);
   // An invitation link opened by somebody already signed in (owner,
   // 2026-10-12: "i got lost when i tried to accept her invite"). The enrol
   // door only draws with no session, so without this the link landed on Home
@@ -318,7 +319,7 @@ export default function App() {
   // ADR-0055 client (a): the account's own credential screen is open, and
   // the account menu's "Signed-in browsers" opens it at that section.
   const [accountOpen, setAccountOpen] = useState(false);
-  const [accountFocus, setAccountFocus] = useState<'browsers' | undefined>(undefined);
+  const [accountFocus, setAccountFocus] = useState<'browsers' | 'mail' | undefined>(undefined);
 
   // Home's tab (ADR-0060 decision 7), kept here so leaving Admin by a tab
   // lands on that tab, and the Admin pill can choose Admin.
@@ -342,6 +343,18 @@ export default function App() {
     setAccountOpen(false);
     setClaiming(null);
   }, [accountSessionId]);
+  // ADR-0106: a link from Fathom's mail opens its page once someone is signed in.
+  const mailLink = useMailLink(accountSessionId);
+  const [mailToken, setMailToken] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (mailLink?.kind === 'work') setHomeTab('work');
+    if (mailLink?.kind === 'account' || mailLink?.kind === 'confirm') {
+      setPlane(ACCOUNT_PLANE);
+      setAccountFocus(mailLink.kind === 'confirm' || mailLink.mail ? 'mail' : undefined);
+      setMailToken(mailLink.kind === 'confirm' ? mailLink.token : undefined);
+      setAccountOpen(true);
+    }
+  }, [mailLink]);
 
   // ADR-0057 decision 8: a tab whose session died elsewhere finds out here,
   // the next time it notices. A deliberate `signOut` never sets the flag
@@ -1010,7 +1023,7 @@ export default function App() {
     setClaiming({ token: claim.token, noticeAddress: claim.noticeAddress });
   };
   // The account's own screens, from Admin too: they are the account plane's.
-  const openAccount = (focus?: 'browsers') => {
+  const openAccount = (focus?: 'browsers' | 'mail') => {
     setPlane(ACCOUNT_PLANE);
     setAccountFocus(focus);
     setAccountOpen(true);
@@ -1124,6 +1137,7 @@ export default function App() {
     const closeAccount = () => {
       setAccountOpen(false);
       setAccountFocus(undefined);
+      setMailToken(undefined);
     };
     return (
       <Shell
@@ -1142,6 +1156,7 @@ export default function App() {
           <Account
             address={session.address}
             focus={accountFocus}
+            mailToken={mailToken}
             onClose={closeAccount}
             onTypeItYourself={(organisationId) =>
               setView((v) =>

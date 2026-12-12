@@ -301,6 +301,21 @@ pub fn address_class(source: &str) -> Option<String> {
     })
 }
 
+/// The network an address class sits in, for "a sign-in from a new place" (ADR-0106): an IPv4
+/// address's `/24`, an IPv6 address's `/48`, masked the way [`Cidr`] masks, so every spelling
+/// of one network is one key. `None` for anything that does not parse.
+pub fn network_of(class: &str) -> Option<String> {
+    let ip: IpAddr = class.parse().ok()?;
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    };
+    Some(match ip {
+        IpAddr::V4(_) => format!("{}/24", mask(ip, 24)),
+        IpAddr::V6(_) => format!("{}/48", mask(ip, 48)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,6 +536,21 @@ mod tests {
             HeaderValue::from_str(&long).expect("ascii"),
         );
         assert_eq!(p.of(&h, &from("127.0.0.1")).len(), 255);
+    }
+
+    #[test]
+    fn network_of_is_one_key_per_network_however_it_is_spelled() {
+        assert_eq!(network_of("203.0.113.7").as_deref(), Some("203.0.113.0/24"));
+        assert_eq!(network_of("203.0.113.200"), network_of("203.0.113.7"));
+        assert_eq!(
+            network_of("2001:db8::"),
+            network_of("2001:db8:0:5::"),
+            "2001:db8::/48 written two ways"
+        );
+        assert_eq!(network_of("2001:db8::").as_deref(), Some("2001:db8::/48"));
+        assert_ne!(network_of("2001:db8:1::"), network_of("2001:db8::"));
+        assert_eq!(network_of("::ffff:10.0.0.5"), network_of("10.0.0.9"));
+        assert_eq!(network_of("unknown"), None);
     }
 
     #[test]

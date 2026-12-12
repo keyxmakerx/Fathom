@@ -162,17 +162,71 @@ async fn rebuild(
         .await
         .map_err(|e| e.to_string())??;
     let organisation = tenant.to_string();
+    let design_text = design.to_string();
     let keys = IndexKeys::derive(&tenant_key, &organisation);
-    estate::replace_design(
+    let before = estate::work_rows_of_design(&tx, &keys, &organisation, &design_text).await?;
+    let replaced = estate::replace_design(
         &tx,
         &keys,
         &organisation,
-        &design.to_string(),
+        &design_text,
         stored.version,
         &rows,
     )
     .await?;
+    // ADR-0106: what changed for each assignee since the last build. Never on a first build,
+    // which would mail everything already assigned.
+    if let (true, Some((from, before))) = (replaced, before) {
+        if from < stored.version {
+            notices_after(
+                &auth,
+                scope.ok_or("design scope")?,
+                &tx,
+                &organisation,
+                &design_text,
+                from,
+                stored.version,
+                &before,
+                &rows,
+            )
+            .await?;
+        }
+    }
     tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn notices_after(
+    auth: &Authority<'_>,
+    scope: ScopeId,
+    tx: &deadpool_postgres::Transaction<'_>,
+    organisation: &str,
+    design: &str,
+    from: i64,
+    to: i64,
+    before: &[Json],
+    rows: &[estate::Row],
+) -> Result<(), String> {
+    use crate::mail::notices::{self, WorkSeen};
+    let before: Vec<WorkSeen> = before.iter().filter_map(WorkSeen::from_row).collect();
+    let numbers = estate::numbers_in(tx, organisation, design).await?;
+    let after: Vec<WorkSeen> = rows
+        .iter()
+        .filter_map(|r| WorkSeen::from_built(r, numbers.get(&r.element).copied()))
+        .collect();
+    notices::after_rebuild(
+        tx,
+        auth,
+        scope,
+        organisation,
+        design,
+        from,
+        to,
+        &before,
+        &after,
+    )
+    .await;
     Ok(())
 }
 

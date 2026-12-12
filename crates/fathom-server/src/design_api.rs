@@ -234,7 +234,6 @@ pub fn router(state: DesignApiState) -> Router {
             "/organisations/{organisation}/grants/{grant}/second",
             get(second_view_any_scope_handler).post(second_grant_any_scope_handler),
         )
-        .route("/organisations/{organisation}/mail", get(mail_page_handler))
         .route(
             "/organisations/{organisation}/invitations",
             get(list_invitations_handler).post(issue_invitation_handler),
@@ -408,6 +407,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(device_read_routes::routes())
         .merge(discovery_routes::routes())
         .merge(orders_routes::routes())
+        .merge(mail_routes::routes())
         .merge(shared_view_routes::routes())
         .merge(unsorted_routes::routes())
         .merge(view_link_routes::routes())
@@ -470,6 +470,8 @@ mod ipam_routes;
 // The password vault's routes (ADR-0071). A child module, so it shares this file's extractor,
 // transaction opening and body helpers without making any of them public.
 mod vault_routes;
+// Mail (ADR-0085, ADR-0106): Steward › Mail, a person's address and choices, one-click off.
+mod mail_routes;
 // Orders (ADR-0084 piece 2): order types, orders and acting on them.
 mod orders_routes;
 // Inventory views shared with the organisation (INV-1, migration 0105).
@@ -2341,93 +2343,6 @@ async fn issue_invitation_handler(
         "expires_at_unix".to_string(),
         Json::Int(issued.expires_at_unix),
     );
-    Ok(json_response(Json::Obj(map)))
-}
-
-/// `GET /organisations/{organisation}/mail`: the Steward's Mail page (ADR-0085 decision 7's
-/// Admin › Mail, for one organisation). **Requires `steward` at the organisation's root.**
-///
-/// Answers whether mail can go out (`set_up`, `links`, `from_address`, `problem`) and the
-/// newest 100 mails of this organisation: what, to whom, sent, waiting or failed, with the mail
-/// server's own reply. Never a body, and never the mail settings' password or user.
-async fn mail_page_handler(
-    State(state): State<DesignApiState>,
-    PathExtractor(organisation): PathExtractor<String>,
-    signed: Signed,
-) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(SessionError::Pool)?;
-    let tx = client.transaction().await.map_err(SessionError::Db)?;
-    let (session, tx) = signed.verify_and_commit(&state, tx).await?;
-    let ctx = sessions::open_tenant_context(&tx, tenant, &session).await?;
-    let tenant_key = crate::keys::tenant_key(&tx, &state.ring, &ctx)
-        .await
-        .map_err(SessionError::Keys)?;
-    let auth = Authority {
-        ring: &state.ring,
-        ctx: &ctx,
-        tenant_key: &tenant_key,
-        watch: &state.watch,
-    };
-    grants::authorise_account(&tx, &auth, None, Capability::Steward)
-        .await
-        .map_err(SessionError::Authority)?;
-    let rows = crate::mail::outbox::list_for_organisation(
-        &tx,
-        &state.ring,
-        &ctx.tenant().to_string(),
-        100,
-    )
-    .await
-    .map_err(|_| SessionError::Corrupt("mail outbox"))?;
-    tx.commit().await.map_err(SessionError::Db)?;
-
-    let status = match crate::mail::installed() {
-        Some(m) => m.status().await,
-        None => crate::mail::Status {
-            links: false,
-            from_address: None,
-            problem: Some(
-                "This server's mail is not set up. An operator sets it in the console.".to_string(),
-            ),
-        },
-    };
-    let opt_int = |v: Option<i64>| v.map(Json::Int).unwrap_or(Json::Null);
-    let opt_str = |v: Option<String>| v.map(Json::Str).unwrap_or(Json::Null);
-    let mail = rows
-        .into_iter()
-        .map(|r| {
-            let mut m = BTreeMap::new();
-            m.insert("id".to_string(), Json::Str(r.id));
-            m.insert("kind".to_string(), Json::Str(r.kind.as_str().to_string()));
-            m.insert("state".to_string(), Json::Str(r.state.to_string()));
-            m.insert("to".to_string(), Json::Str(r.to));
-            m.insert("what".to_string(), Json::Str(r.what));
-            m.insert("attempts".to_string(), Json::Int(r.attempts as i64));
-            m.insert("created_at_unix".to_string(), Json::Int(r.created_at_unix));
-            m.insert(
-                "next_attempt_at_unix".to_string(),
-                opt_int(r.next_attempt_at_unix),
-            );
-            m.insert("finished_at_unix".to_string(), opt_int(r.finished_at_unix));
-            m.insert("last_reply".to_string(), opt_str(r.last_reply));
-            Json::Obj(m)
-        })
-        .collect();
-    let mut map = BTreeMap::new();
-    map.insert(
-        "set_up".to_string(),
-        Json::Bool(status.problem.is_none() && status.links),
-    );
-    map.insert("links".to_string(), Json::Bool(status.links));
-    map.insert("from_address".to_string(), opt_str(status.from_address));
-    map.insert("problem".to_string(), opt_str(status.problem));
-    map.insert("mail".to_string(), Json::Arr(mail));
     Ok(json_response(Json::Obj(map)))
 }
 

@@ -654,9 +654,11 @@ not off this page.
 
 ## Mail
 
-Fathom sends two mails today (ADR-0085): a **password reset**, to an account whose sign-in is an
-email address, when someone asks on the sign-in page; and an **invitation link**, when a Steward
-ticks *Email them the link* while adding someone. The invitation mail never carries the sign-in
+Fathom mails (ADR-0085, ADR-0106): a **password reset**, to an account whose sign-in is an email
+address and which has an authenticator app, when someone asks on the sign-in page; an **invitation
+link**, when a Steward ticks *Email them the link* while adding someone; **work and order notices**,
+as each person chooses under Your account › Mail; and **security notices** (a sign-in from a new
+place, an AI key stopped, a changed notice address). The invitation mail never carries the sign-in
 name, and a reset still needs the authenticator code, so no mail lets anybody in by itself.
 
 Three things make it work:
@@ -679,7 +681,9 @@ Three things make it work:
 **SPF, DKIM, DMARC and reverse DNS are the relay's and your domain's**, not Fathom's: Gmail and
 others refuse or bin mail without them (support.google.com/mail/answer/81126, read 2026-11-02, as
 ADR-0085 records it). Fathom's part is a well-formed message over TLS with a `Message-ID` under
-the from address's domain and `Auto-Submitted: auto-generated`.
+the from address's domain and `Auto-Submitted: auto-generated`. Work and order notices also carry
+`List-Unsubscribe` and `List-Unsubscribe-Post`; RFC 8058 asks for a DKIM signature that covers both
+(as ADR-0085 records it, read 2026-11-02), so have the relay sign those headers.
 
 Mail is written to a sealed outbox in the same transaction as what caused it and sent by a worker
 every 20 seconds, with retries at 1, 5 and 30 minutes, then 2 and 12 hours; then it is marked

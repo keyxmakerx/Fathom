@@ -710,8 +710,58 @@ pub fn query_terms(query: &str) -> Vec<String> {
 // Storage
 // ---------------------------------------------------------------------------
 
+/// One rebuild of a design at a time across every server: the scheduler that coalesces
+/// rebuilds is per process, and behind a load balancer two servers can rebuild one design at
+/// once. Held to the end of the caller's transaction; taking it again in the same transaction
+/// is free.
+async fn lock_design(tx: &Transaction<'_>, organisation: &str, design: &str) -> Result<(), String> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&format!("fathom estate index|{organisation}|{design}")],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// The work rows the index holds for `design`, opened, and the version they were built at;
+/// `None` when the design was never indexed. What a rebuild compares against (ADR-0106). Takes
+/// the rebuild's lock first, so what it reads is what [`replace_design`] replaces.
+pub async fn work_rows_of_design(
+    tx: &Transaction<'_>,
+    keys: &IndexKeys,
+    organisation: &str,
+    design: &str,
+) -> Result<Option<(i64, Vec<Json>)>, String> {
+    lock_design(tx, organisation, design).await?;
+    let built = tx
+        .query_opt(
+            "SELECT design_version FROM estate_built WHERE organisation_id = $1 AND design_id = $2",
+            &[&organisation, &design],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(built) = built.map(|r| r.get::<_, i64>(0)) else {
+        return Ok(None);
+    };
+    let rows = tx
+        .query(
+            "SELECT element_id FROM estate_rows WHERE organisation_id = $1 AND design_id = $2 \
+               AND kind IN ('plan', 'issue', 'spare')",
+            &[&organisation, &design],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let pairs: Vec<(String, String)> = rows
+        .iter()
+        .map(|r| (design.to_string(), r.get(0)))
+        .collect();
+    let hits = open_rows(tx, keys, organisation, &pairs).await?;
+    Ok(Some((built, hits.into_iter().map(|h| h.row).collect())))
+}
+
 /// Replace one design's rows with `rows`, built at `version`. In the caller's
-/// tenant transaction.
+/// tenant transaction. Answers false when a newer build was already there and nothing changed.
 pub async fn replace_design(
     tx: &Transaction<'_>,
     keys: &IndexKeys,
@@ -719,17 +769,9 @@ pub async fn replace_design(
     design: &str,
     version: i64,
     rows: &[Row],
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let db = |e: tokio_postgres::Error| e.to_string();
-    // One rebuild of a design at a time across every server: the scheduler that coalesces
-    // rebuilds is per process, and behind a load balancer two servers can rebuild one design
-    // at once. Held to the end of the caller's transaction.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        &[&format!("fathom estate index|{organisation}|{design}")],
-    )
-    .await
-    .map_err(db)?;
+    lock_design(tx, organisation, design).await?;
     // A rebuild that read an older version than the one already indexed has nothing to add,
     // and replacing would put the older rows back.
     let built = tx
@@ -741,7 +783,7 @@ pub async fn replace_design(
         .map_err(db)?
         .map(|r| r.get::<_, i64>(0));
     if built.is_some_and(|b| b > version) {
-        return Ok(());
+        return Ok(false);
     }
     tx.execute(
         "DELETE FROM estate_rows WHERE organisation_id = $1 AND design_id = $2",
@@ -817,7 +859,7 @@ pub async fn replace_design(
     )
     .await
     .map_err(db)?;
-    Ok(())
+    Ok(true)
 }
 
 /// The Fathom number of each of `elements` in `design`, giving the next numbers in the

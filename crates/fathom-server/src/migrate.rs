@@ -545,6 +545,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // Notices by mail: a person's address and choices, the digest, new-place sign-ins, a
+    // Steward's titles switch (ADR-0085 part two, ADR-0106). 0136 to 0138 were given to this work
+    // by the director thread.
+    Migration {
+        version: 136,
+        name: "0136_mail_notices.sql",
+        sql: include_str!("../migrations/0136_mail_notices.sql"),
+    },
     // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
     // d49). Numbered 0150: the director gave this build 0150 to 0159.
     Migration {

@@ -729,8 +729,9 @@
   width: 1%;
 }
 
-.org-mail__later td {
-  color: var(--muted);
+.org-mail__titles {
+  display: block;
+  margin-top: var(--s3);
 }
 
 .org-mail__head {
