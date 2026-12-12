@@ -497,6 +497,8 @@ try {
   // 11 — a big bulk change shows a progress line and is one undo step; the notice Undo goes when the header Undo has run.
   if (WRITES) {
     await page.locator('.inv-table__scroll').evaluate((el) => { el.scrollTop = 0; });
+    // Step 10's Escape folds the filter line away again: open it before typing.
+    await openFilter(page, 'Filter devices');
     await devLine.fill('role:server');
     await page.waitForTimeout(400);
     const countOf = async () => /^([\d,]+)/.exec(await page.locator('.inv-foot').innerText())?.[1];
@@ -522,6 +524,7 @@ try {
     await page.getByRole('button', { name: 'Undo', exact: true }).first().click();
     await page.waitForTimeout(1500);
     check('after the header Undo the notice has no Undo of its own', (await page.locator('.inv-toolbar__undo').count()) === 0);
+    await openFilter(page, 'Filter devices');
     await devLine.fill('role:server');
     await page.waitForTimeout(400);
     check('one Undo put every row back', (await countOf()) === serverCount, `${await countOf()} vs ${serverCount}`);
@@ -565,9 +568,11 @@ try {
       await phShot('v5-phone-list.png');
       const o1 = await overflow();
       check('phone: the list fits the width', o1.scrollW <= o1.w + 1 && o1.wide.length === 0, JSON.stringify(o1));
-      // The phone hides the toolbar's Filter button (phone.css), so the line is opened from the address,
-      // the way a shared link would open it. Not reachable by tapping on a phone today: INV-6 looks at it.
-      await ph.evaluate(() => { window.location.hash = '#inventory?q=' + encodeURIComponent('role:switch rack:LON1-A02'); });
+      // INV-6: Filter shows on a phone now, so the line is opened by a tap, as a person would.
+      check('phone: the toolbar offers Filter', await ph.getByRole('button', { name: 'Filter', exact: true }).isVisible());
+      await ph.getByRole('button', { name: 'Filter', exact: true }).click();
+      await ph.getByLabel('Filter devices').fill('role:switch rack:LON1-A02');
+      await ph.getByLabel('Filter devices').press('Enter');
       await ph.waitForSelector('.inv-chip', { timeout: 10_000 });
       await ph.waitForTimeout(500);
       await phShot('v5-phone-filter.png');

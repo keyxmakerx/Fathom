@@ -1023,6 +1023,12 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   grouped per rack, the Gaps section, one page as the editor, and Show on rack. A column is at least as wide
   as its head needs, sort mark included, so no head is cut (`inventory/headRoom.ts`; r149). Networks kind: VLANs,
   subnets, Docker networks with containers and published ports.
+- **Fits a tablet and a phone** (INV-6). `scripts/drive-inventory-polish.mjs` opens every kind and its first
+  page at 1440, 768 and 390 px, light and dark, and fails on anything that runs off the side, a control with no
+  name, a label cut without an ellipsis, two controls over each other, or a sentence outside its box. On a phone
+  the tool row wraps (Find on its own line), Filter shows, and a prefix's addresses take two columns; an empty
+  list's sentence stays in view however wide the columns are. Timings at estate size are in
+  `docs/plans/inventory-baseline.md`.
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps
