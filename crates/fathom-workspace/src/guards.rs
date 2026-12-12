@@ -13,6 +13,13 @@
 //! kind and field key) or [`EDGE_GUARDS`] (keyed by edge kind) and write the function it names.
 //! [`guard_change`] reads the tables; nothing else changes.
 //!
+//! **A value that cannot be stored is refused here too.** A field with a guard row whose new
+//! value does not decode to the field's type (a hostname with an accent in it, a label of 64
+//! characters) is refused with `value-not-valid` and the reason in plain words, so the editor
+//! can say so before it sends. A field with no guard row is left to the change's own refusal.
+//! A whole saved design cannot hold such a value: it is read through the same decode, and a
+//! payload that does not decode is refused as invalid before [`guard_save`] sees it.
+//!
 //! **Old data keeps working.** A guard sees only what the change in hand writes: a field value
 //! it sets, an edge it adds. It never reads a value the design already holds, so a design saved
 //! before a guard existed (a WifiNetwork whose ssid is 40 octets) still loads, replays and
@@ -31,11 +38,13 @@
 
 use std::any::Any;
 
+use fathom_canon::Json;
 use fathom_graph::{EdgeId, ElementId, Graph, NodeId, Op, StoredPresence};
 use fathom_ir::bag::FieldKey;
+use fathom_ir::canon::CanonError;
 use fathom_ir::generated::accessors::{slot_from_canon, slot_to_canon};
 use fathom_ir::generated::ir_types::{EdgeKind, HostnameField, NodeKind, WifiNetworkField};
-use fathom_ir::scalar::{Fqdn, Text};
+use fathom_ir::scalar::{Fqdn, Scalar, ScalarParseErrorKind, Text};
 
 use crate::change::Change;
 
@@ -99,6 +108,7 @@ impl EdgeAdd {
 
 type FieldGuardFn = fn(&FieldWrite) -> Option<Refusal>;
 type EdgeGuardFn = fn(&Graph, &EdgeAdd) -> Option<Refusal>;
+type UnreadableFn = fn(&Json) -> Option<String>;
 
 /// A guard on one field of one kind of node.
 pub struct FieldGuard {
@@ -106,6 +116,9 @@ pub struct FieldGuard {
     pub key: FieldKey,
     pub name: &'static str,
     pub guard: FieldGuardFn,
+    /// Why a value that does not decode cannot be stored, when this field can say more than
+    /// "wrong form". `None` falls back to the general words.
+    pub unreadable: UnreadableFn,
 }
 
 /// A guard on every new edge of one kind. It is given the design as it was before the change.
@@ -121,12 +134,14 @@ pub static FIELD_GUARDS: &[FieldGuard] = &[
         key: WifiNetworkField::Ssid.key(),
         name: WifiNetworkField::Ssid.name(),
         guard: ssid_fits,
+        unreadable: no_more_to_say,
     },
     FieldGuard {
         kind: NodeKind::Hostname,
         key: HostnameField::Name.key(),
         name: HostnameField::Name.name(),
         guard: hostname_has_a_domain,
+        unreadable: why_not_a_hostname,
     },
 ];
 
@@ -160,7 +175,6 @@ pub fn guard_change(before: &Graph, change: &Change) -> Vec<Refusal> {
                 presence: StoredPresence::Set,
                 ..
             } => {
-                // A value that does not decode is the change's own refusal to make.
                 let Some(json) = values.next() else { break };
                 let ElementId::Node(node) = element else {
                     continue;
@@ -172,8 +186,19 @@ pub fn guard_change(before: &Graph, change: &Change) -> Vec<Refusal> {
                 if rows.is_empty() {
                     continue;
                 }
-                let Ok(value) = slot_from_canon(*key, json) else {
-                    continue;
+                let value = match slot_from_canon(*key, json) {
+                    Ok(value) => value,
+                    Err(why) => {
+                        // Not a value of the field's type: say so, once, whichever rows name it.
+                        let row = rows[0];
+                        refusals.push(Refusal {
+                            code: "value-not-valid",
+                            element: *element,
+                            field: row.name,
+                            words: not_valid_words(row, json, &why),
+                        });
+                        continue;
+                    }
                 };
                 for row in rows {
                     let write = FieldWrite {
@@ -307,6 +332,57 @@ fn hostname_has_a_domain(w: &FieldWrite) -> Option<Refusal> {
              Write it in full, like nas.home.arpa or app.example.org."
         ),
     )
+}
+
+/// What to tell a person about a value the field cannot hold.
+fn not_valid_words(row: &FieldGuard, json: &Json, why: &CanonError) -> String {
+    if let Some(words) = (row.unreadable)(json) {
+        return words;
+    }
+    let reason = match why {
+        CanonError::Shape { expected } => format!("it must be {expected}"),
+        CanonError::UnknownVariant { token } => format!("\"{token}\" is not one of the choices"),
+        _ => "it is not written in the form this field stores".to_owned(),
+    };
+    format!("That value cannot be stored in \"{}\": {reason}.", row.name)
+}
+
+fn no_more_to_say(_: &Json) -> Option<String> {
+    None
+}
+
+/// `Hostname.name`, said as the `Fqdn` scalar's own parse refuses it (`fathom_ir::scalar`),
+/// so the rule is read from there and not written again. The scalar's canonical form is
+/// lowercase with no dot at the end.
+fn why_not_a_hostname(json: &Json) -> Option<String> {
+    let Json::Str(text) = json else { return None };
+    let reason = match Fqdn::parse(text) {
+        Ok(parsed) => format!(
+            "write it in lowercase with no dot at the end, as \"{}\"",
+            parsed.0
+        ),
+        Err(e) => match e.kind {
+            ScalarParseErrorKind::Charset { .. } => "a hostname can use only the letters a to z \
+                (no accents or other alphabets), the digits 0 to 9 and hyphens, with dots \
+                between its parts"
+                .to_owned(),
+            ScalarParseErrorKind::Range {
+                what: "label length",
+            } => "each part between dots can be at most 63 characters".to_owned(),
+            ScalarParseErrorKind::Range { .. } => {
+                "the whole name can be at most 253 characters".to_owned()
+            }
+            ScalarParseErrorKind::Syntax { expected } if expected.contains("hyphen") => {
+                "a part between dots cannot start or end with a hyphen".to_owned()
+            }
+            ScalarParseErrorKind::Syntax { .. } | ScalarParseErrorKind::HostBits => {
+                "it needs at least one part, and no empty part between dots".to_owned()
+            }
+        },
+    };
+    Some(format!(
+        "\"{text}\" cannot be used as a hostname: {reason}."
+    ))
 }
 
 /// `Forwards`: a DNS server that forwards to itself answers nothing.

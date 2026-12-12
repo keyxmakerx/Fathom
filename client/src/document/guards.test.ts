@@ -65,4 +65,26 @@ describe('guardRefusals', () => {
     expect(guardRefusals(mirror, proposed('é'.repeat(16), false))).toEqual([]);
     expect(guardRefusals(mirror, proposed('€'.repeat(11), false)).map((r) => r.code)).toEqual(['ssid-too-long']);
   });
+
+  it('refuses a hostname the Fqdn scalar cannot hold, in words, and not as a skipped value', () => {
+    const HOST = 'hostname:01HF7YAT000000000000000020';
+    const named = (name: string): Change => ({
+      batch: {
+        id: '01HF7YAT00000000000001X151',
+        label: 'proposed',
+        ops: [
+          { type: 'add_node', node: HOST, prov: prov(5) },
+          { type: 'set_field', element: HOST, key: 'Hostname.name', presence: 'set', prov: prov(6) },
+        ],
+      },
+      provenance: [record(5), record(6)],
+      values: [text(name)],
+    });
+    const bad = guardRefusals(mirror, named('café.example.net'));
+    expect(bad.map((r) => r.code)).toEqual(['value-not-valid']);
+    expect(bad[0]).toMatchObject({ element: HOST, field: 'name' });
+    expect(bad[0].words).toContain('letters a to z');
+    expect(guardRefusals(mirror, named('photos.example.net'))).toEqual([]);
+    expect(guardRefusals(mirror, named('nas')).map((r) => r.code)).toEqual(['hostname-one-label']);
+  });
 });

@@ -193,6 +193,107 @@ fn a_hostname_must_carry_its_domain() {
 }
 
 #[test]
+fn a_hostname_the_scalar_refuses_is_refused_in_words_not_skipped() {
+    let long_label = format!("{}.example.net", "a".repeat(64));
+    let too_long = format!("{}.net", ["abcdefghi"; 28].join("."));
+    assert!(too_long.len() > 253);
+    for (name, says) in [
+        ("café.example.net", "letters a to z"),
+        ("photos..example.net", "no empty part"),
+        (".example.net", "no empty part"),
+        (long_label.as_str(), "at most 63"),
+        ("-photos.example.net", "start or end with a hyphen"),
+        ("photos-.example.net", "start or end with a hyphen"),
+        (too_long.as_str(), "at most 253"),
+        ("photos_1.example.net", "letters a to z"),
+        ("Photos.Example.NET", "lowercase"),
+        ("photos.example.net.", "no dot at the end"),
+        ("", "no empty part"),
+    ] {
+        let r = set_hostname(name);
+        assert_eq!(codes(&r), ["value-not-valid"], "{name:?}");
+        assert_eq!(r[0].field, "name", "{name:?}");
+        assert!(r[0].words.contains(says), "{name:?}: {}", r[0].words);
+        assert!(
+            r[0].words.contains(&format!("\"{name}\"")),
+            "{}",
+            r[0].words
+        );
+    }
+    // What the scalar takes is still let through, and a single label is still its own refusal.
+    assert!(set_hostname("photos.example.net").is_empty());
+    assert!(set_hostname("a.b").is_empty());
+    assert_eq!(codes(&set_hostname("nas")), ["hostname-one-label"]);
+}
+
+#[test]
+fn a_value_of_the_wrong_shape_is_refused_in_general_words() {
+    // An SSID sent as a number: no guard can read it, so it is not a pass.
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(ulid(12)), "ssid").unwrap();
+    let net = g
+        .insert_node(NodeKind::WifiNetwork, ulid(12), prov(30))
+        .unwrap();
+    g.set_field(
+        net.into(),
+        WifiNetworkField::Ssid.key(),
+        Text("x".into()),
+        prov(31),
+    )
+    .unwrap();
+    g.end_batch().unwrap();
+    let r = guard_change(&Graph::new(), &change_of(&g, vec![Json::Bool(true)]));
+    assert_eq!(codes(&r), ["value-not-valid"]);
+    assert_eq!(r[0].field, "ssid");
+    assert!(r[0].words.contains("must be"), "{}", r[0].words);
+
+    // A field with no guard row is left to the change's own refusal.
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(ulid(13)), "note").unwrap();
+    let net = g
+        .insert_node(NodeKind::WifiNetwork, ulid(13), prov(32))
+        .unwrap();
+    g.set_field(
+        net.into(),
+        WifiNetworkField::Note.key(),
+        Text("x".into()),
+        prov(33),
+    )
+    .unwrap();
+    g.end_batch().unwrap();
+    assert!(guard_change(&Graph::new(), &change_of(&g, vec![Json::Bool(true)])).is_empty());
+}
+
+#[test]
+fn a_whole_saved_design_cannot_hold_a_value_the_field_does_not_decode() {
+    // `guard_save` sees typed values only: a payload whose hostname does not decode is
+    // refused when it is read, before any guard runs.
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(ulid(14)), "name").unwrap();
+    let h = g
+        .insert_node(NodeKind::Hostname, ulid(14), prov(34))
+        .unwrap();
+    g.set_field(
+        h.into(),
+        HostnameField::Name.key(),
+        Fqdn("photos.example.net".into()),
+        prov(35),
+    )
+    .unwrap();
+    g.end_batch().unwrap();
+    let bytes = write_plain(&g).expect("writes");
+    let text = String::from_utf8(bytes.clone()).expect("the plain form is text");
+    assert!(text.contains("photos.example.net"));
+    // Control: another valid name of the same length reads, so a refusal below is the decode.
+    let other = text.replace("photos.example.net", "photoz.example.net");
+    assert!(read_plain(other.as_bytes()).is_ok());
+    let bad = text.replace("photos.example.net", "Photos.Example.NET");
+    assert!(read_plain(bad.as_bytes()).is_err());
+    let accent = text.replace("photos.example.net", "photos.exämple.net");
+    assert!(read_plain(accent.as_bytes()).is_err());
+}
+
+#[test]
 fn every_refusal_comes_back_not_the_first() {
     let mut g = Graph::new();
     g.begin_batch(BatchId(ulid(6)), "three mistakes").unwrap();

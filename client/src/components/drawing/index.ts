@@ -18,6 +18,7 @@ export type {
   TagChip,
   TagsActions,
   TagSummary,
+  HostnameActions,
   WifiActions,
 } from './contract';
 export { Drawing, type DrawingProps } from './Drawing';

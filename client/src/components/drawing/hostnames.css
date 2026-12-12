@@ -1,0 +1,82 @@
+/* MOD-11: hostnames under a container and in a device's Hostnames fold. Ink and weight; the buttons are base.css's. */
+.hostnames {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin-top: var(--s1);
+  min-width: 0;
+}
+.hostnames__routes {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.hostnames__list {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 var(--s3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  border-left: var(--rule-hair) solid var(--hairline);
+}
+.hostnames__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s2);
+  min-width: 0;
+}
+.hostnames__name {
+  font-family: var(--mono);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.hostnames__meta,
+.hostnames__note {
+  flex: 1 1 8rem;
+  color: var(--muted);
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+.hostnames__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  width: 100%;
+  min-width: 0;
+}
+.hostnames__label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hostnames__label input,
+.hostnames__label select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.hostnames__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.hostnames__refusal {
+  color: var(--caution);
+  overflow-wrap: anywhere;
+}
+.hostnames__confirm {
+  flex: 1 0 100%;
+}
+.hostnames__confirm p {
+  margin: var(--s1) 0;
+}
+.hostnames__footnote {
+  margin: var(--s1) 0 0;
+  font-size: var(--t-micro);
+  color: var(--muted);
+}
+.hostnames .hostnames__add,
+.hostnames__start {
+  align-self: flex-start;
+}
