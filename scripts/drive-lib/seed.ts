@@ -65,11 +65,14 @@ function place(
   hostname: string,
   actor: string,
 ): Document {
-  let working = placeChassis(doc, rackId, model, positionU, 'front', { actor });
-  const rack = viewOf(working, catalogue).racks.find((r) => r.id === rackId)!;
-  const chassis = rack.chassis.find((c) => c.positionU === positionU)!;
-  working = setDeviceField(working, chassis.deviceId, 'hostname', hostname, { actor });
-  return working;
+  const working = placeChassis(doc, rackId, model, positionU, 'front', { actor });
+  // The device this placement added, from its own batch: rebuilding the view each time made a big scene quadratic.
+  const added = working.batches.at(-1)?.ops.find((o) => o.type === 'add_node' && parseNodeId(o.node).kind === 'Device');
+  const deviceId =
+    added?.type === 'add_node'
+      ? added.node
+      : viewOf(working, catalogue).racks.find((r) => r.id === rackId)!.chassis.find((c) => c.positionU === positionU)!.deviceId;
+  return setDeviceField(working, deviceId, 'hostname', hostname, { actor });
 }
 
 /** The device's lowest-numbered front RJ45 port, so both cable ends always
@@ -663,7 +666,10 @@ export function seedShelfRoomScene(catalogue: CatalogueModel[], me: string): Doc
   // 75 x 75 mm), so the shelf draws it solid beside the guessed, dashed ones.
   const edge = newSketchDevice(working, 'bnuuy-edge', me);
   working = placeOnShelf(edge.doc, edge.chassisId, shelfId, 4, { actor: me });
-  working = setChassisField(working, edge.chassisId, 'model', 'R2', { actor: me });
+  // The editor sets only a chassis's serial (`setChassisField`); a model is the catalogue's word, set as a capture does.
+  const withModel = begin(working, { actor: me });
+  setNodeField(withModel, edge.chassisId, 'Chassis.model', identifier('R2'));
+  working = finish(withModel, 'seed: catalogue model');
   const view = viewOf(working, catalogue);
   const rack = view.racks.find((r) => r.id === rackId)!;
   const swPorts = rack.chassis.find((c) => c.hostname === 'core-sw')!.ports;
@@ -878,8 +884,8 @@ export function seedWorkScene(catalogue: CatalogueModel[], me: string, assignee:
 
 /** Inventory v5's drives: a made-up estate (components/inventory/bulkEstate.ts). `scale` 1 is about
  * 1,900 devices, 13,000 ports and 5,000 cables. */
-export function seedBulkEstate(me: string, scale: number): Document {
-  return bulkEstate({ scale, actor: me }).doc;
+export function seedBulkEstate(me: string, scale: number, sites?: readonly string[]): Document {
+  return bulkEstate({ scale, actor: me, sites }).doc;
 }
 
 /** The lowest-numbered UNCABLED front RJ45 port — `frontRj45`'s own doc,

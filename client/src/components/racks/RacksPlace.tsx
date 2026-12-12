@@ -1,7 +1,8 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useAiPreview } from '../ai/aiPreview';
 import { FIT_CARD_EVENT } from '../drawing/Parts';
+import { useSteadyHandlers } from '../drawing/useSteady';
 import { askPanel } from '../drawing/Editor';
 import { devicePaletteActions } from '../drawing/devicePaletteActions';
 import { createShelfChange, takeOutChange } from '../drawing/editorChanges';
@@ -161,8 +162,8 @@ import { SkeletonRacks } from '../ui/Skeleton';
 import { useSavedViews } from './useSavedViews';
 import { findEdge, findNode } from '../../document/model';
 import { colourKeyShown, useCanvasAids } from '../drawing/canvasAids';
-import { colourKeyRows } from '../drawing/colourKey';
-import { ColourKey } from '../drawing/ColourKey';
+import { colourKeyCount } from '../drawing/colourKey';
+import { ColourKeyFor } from '../drawing/ColourKey';
 import { PortPeek } from '../drawing/PortPeek';
 import { QuickCard } from '../drawing/QuickCard';
 import { JumpTrail } from './JumpTrail';
@@ -562,7 +563,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
   const { mirrorRef, engineRef, mirrorLoadedDocRef, discardTrapped, ensureMirror, loadInto, loadCostMs } = designEngine;
-  const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
+  const { withMirror, mirrorNow, warm } = useMirrorFor(designEngine, doc);
   const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
   const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
@@ -673,8 +674,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   // this session actually acts on the module's reply.
   useEffect(() => {
     if (selectedChassisId == null) return;
-    withMirror().catch(() => {});
-  }, [selectedChassisId, withMirror]);
+    warm().catch(() => {});
+  }, [selectedChassisId, warm]);
 
   const [pasteRefusal, setPasteRefusal] = useState<string | null>(null);
   // ADR-0052 §1: "the drawer's gutter lights the port it built" — hover and
@@ -1293,12 +1294,17 @@ export function RacksPlace(props: RacksPlaceProps) {
   // Small aids over the canvas: the mini-map and cable colour key (both switched in the Show menu), the port
   // peek, and the trail of where you have been with Alt+Left and Alt+Right.
   const canvasAids = useCanvasAids(accountId);
-  const keyRows = useMemo(() => (look === 'rack' ? colourKeyRows(doc, realView) : []), [doc, realView, look]);
-  const keyOn = colourKeyShown(canvasAids.prefs.colourKey, keyRows.length);
+  // The key works out every network in the design (`deriveNetworks`), about a quarter of a second at estate size, so
+  // it follows an edit a moment later rather than holding up the frame that shows it (#72).
+  const keyDoc = useDeferredValue(doc);
+  const keyView = useDeferredValue(realView);
+  // The key's rows are worked out only while it is open (`ColourKey`); the bar needs only how many there are.
+  const keyCount = useMemo(() => (look === 'rack' ? colourKeyCount(keyView) : 0), [keyView, look]);
+  const keyOn = colourKeyShown(canvasAids.prefs.colourKey, keyCount);
   const [keyCableIds, setKeyCableIds] = useState<ReadonlySet<string> | null>(null);
   const showAids = useMemo(
-    () => showAidsFor(canvasAids.prefs, { rack: look === 'rack', colours: keyRows.length }, (id) => canvasAids.toggle(id, keyOn)),
-    [canvasAids, look, keyRows.length, keyOn],
+    () => showAidsFor(canvasAids.prefs, { rack: look === 'rack', colours: keyCount }, (id) => canvasAids.toggle(id, keyOn)),
+    [canvasAids, look, keyCount, keyOn],
   );
   const jumpExists = useCallback(
     (spot: { selection: { id: string } | null; jotId: string | null }) => {
@@ -1954,14 +1960,18 @@ export function RacksPlace(props: RacksPlaceProps) {
   // r116: every action by name, the ones that left the short menu too: Ctrl K and Inventory's hand-off.
   const deviceActionsFor = (id: string) => deviceMenuItems(id, panelMenu, { free: realView.free.some((f) => f.id === id), inPanel: true, all: true });
   // Sign-off r60: a name in Plans, Checks, History, It's down or Trace selects its thing here.
-  const selectThing = (id: string): boolean => {
-    const sel = doc != null ? canvasSelectionOf(doc, id) : null;
-    if (sel == null) return false;
-    setJot(null);
-    setSelection(sel);
-    if (sel.kind === 'cable') setRevealRequest({ cableId: sel.id });
-    return true;
-  };
+  // One identity, as it goes into a context above the drawing: a new one each render made React visit every node
+  // on the canvas at each zoom the bar was told of (#72).
+  const { selectThing } = useSteadyHandlers({
+    selectThing: (id: string): boolean => {
+      const sel = doc != null ? canvasSelectionOf(doc, id) : null;
+      if (sel == null) return false;
+      setJot(null);
+      setSelection(sel);
+      if (sel.kind === 'cable') setRevealRequest({ cableId: sel.id });
+      return true;
+    },
+  });
   // A device's own ids (its device, chassis, ports and cards): what a plan, a check or an AI idea may name.
   const deviceIdsOf = (chassisId: string): ReadonlySet<string> => {
     const c = deviceChassis(realView, chassisId);
@@ -2284,7 +2294,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   return (
     <PowerLensContext.Provider value={powerKeys}>
     <SelectThing.Provider value={selectThing}>
-    <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
+    <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyCount > 0 ? <ColourKeyFor doc={keyDoc} view={keyView} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
           <MissingLinksChip found={missingLinks} onGo={handleGoToMissingLink} />
         ) : undefined

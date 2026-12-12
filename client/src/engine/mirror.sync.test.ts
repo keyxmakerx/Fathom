@@ -116,6 +116,18 @@ describe('Mirror.sync sequencing', () => {
     expect(readDelta(engine.deltas[1]).batches).toHaveLength(b.batches.length - next.batches.length);
   });
 
+  it('says beforehand whether a sync would start whole', () => {
+    const { engine, mirror } = rig();
+    const d = buildDesign(2);
+    expect(mirror.loadsWhole(d.doc)).toBe(true);
+    mirror.sync(d.doc);
+    expect(mirror.loadsWhole(d.doc)).toBe(false);
+    const next = edit('set a field', d);
+    expect(mirror.loadsWhole(next)).toBe(false);
+    expect(mirror.loadsWhole(buildDesign(1).doc)).toBe(true);
+    expect(engine.calls).toEqual(['load']);
+  });
+
   it('an empty design is a base of none', () => {
     const { engine, mirror } = rig();
     expect(mirror.sync(emptyDocument())).toBe('full');

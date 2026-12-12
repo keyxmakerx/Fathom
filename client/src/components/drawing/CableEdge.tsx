@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
-import { EdgeLabelRenderer, useInternalNode, useReactFlow, type Edge, type EdgeProps, type InternalNode } from '@xyflow/react';
+import { useInternalNode, useReactFlow, type Edge, type EdgeProps, type InternalNode } from '@xyflow/react';
 
 import { CableCheckBadge } from '../checks/CheckBadge';
 import type { PlacedLabel, PortPoint } from './cableEnds';
@@ -15,10 +15,11 @@ import { useLive, useLiveStore } from './liveStore';
 import { PlanEdgeTag } from './PlanGhostEdge';
 import { TONE_COLOUR, type PlanEdgeMark } from './plansMarks';
 import { StubTags } from './StubTags';
-import type { StubEnd } from './stubs';
+import type { StubPair } from './stubs';
 import { prefersReducedMotion } from './motion';
 import { ownPress } from './ownPress';
 import { needsHairlineOutline, SHEATH_VAR } from './sheath';
+import { EdgeLabels } from './EdgeLabels';
 import '../../styles/cable-motion.css';
 
 export interface CableEdgeData extends Record<string, unknown> {
@@ -44,7 +45,9 @@ export interface CableEdgeData extends Record<string, unknown> {
   /** Close in: each end's port label and where to put it. */
   endLabels?: [{ text: string } & PlacedLabel, { text: string } & PlacedLabel];
   /** Far apart: each end draws a short fading run and a tag naming the far end. */
-  stub?: [StubEnd, StubEnd];
+  stub?: StubPair;
+  /** One of a stubbed cable's two edges, the one that draws only its stub, even while lit (`stubEdges.ts`). */
+  stubOnly?: boolean;
   onPanTo?: (chassisId: string) => void;
   /** A ticked VLAN group's own trunk member, drawn dashed while that group
    * is on and no other ticked VLAN group also carries it untagged
@@ -211,7 +214,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
         onHover={(on) => onHoverChange(on ? cable.id : null)}
       />
     ) : null;
-  if (stubTags != null && !lit) {
+  if (stubTags != null && (!lit || data.stubOnly === true)) {
     return (
       <g className="drawing-cable drawing-cable--stub" data-cable-id={cable.id} style={{ opacity }}>
         {stubTags}
@@ -356,7 +359,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
       )}
       {stubTags}
       {endLabels != null && stubTags == null && leads != null && (
-        <EdgeLabelRenderer>
+        <EdgeLabels>
           {([leads.a, leads.b] as const).map((lead, i) => (
             <div
               key={i}
@@ -366,7 +369,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
               {endLabels[i]!.text}
             </div>
           ))}
-        </EdgeLabelRenderer>
+        </EdgeLabels>
       )}
     </g>
   );

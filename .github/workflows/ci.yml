@@ -868,3 +868,54 @@ jobs:
           name: drive-shots
           path: ${{ runner.temp }}/drive-shots
           if-no-files-found: ignore
+
+  # The drawing at estate size (#72): `scripts/drive-estate.mjs` on a production build of the drive harness. It
+  # fails when drawing only what is on screen leaves out anything the page that draws everything shows, when tags
+  # overlap or a cable drawn whole spans the hall, and when one data hall misses a #72 budget (select, a one-device
+  # rename, a wheel tick). Its own job, beside the other drives: no server or database, and about fifteen minutes.
+  drawing-at-scale:
+    needs: dependency-gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, the commit v4 named on 2026-11-02
+
+      - name: Install the pinned toolchain (reads rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Restore the cargo build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: cargo-v3-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-v3-${{ runner.os }}-
+
+      # As the runner's own user, so the host's node can run vite from the client's node_modules.
+      - name: Build the wasm engine and install the client
+        run: |
+          bash scripts/build-wasm.sh
+          docker run --rm --user "$(id -u):$(id -g)" -e npm_config_cache=/tmp/npm-cache \
+            -v "$PWD":/w -w /w/client \
+            node@sha256:f1127b82781601ca2a57c96811cf6be9da3d1f77d58ec13bab49e5f79cf8c84c \
+            sh -c 'npm ci --ignore-scripts'
+
+      - name: Fetch Playwright and its Chromium (outside the client, never shipped)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --no-save --ignore-scripts playwright@1.63.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          echo "PW_PLAYWRIGHT=$RUNNER_TEMP/pw/node_modules/playwright/index.js" >> "$GITHUB_ENV"
+          echo "PW_CHROMIUM=$(node -e "console.log(require('$RUNNER_TEMP/pw/node_modules/playwright').chromium.executablePath())")" >> "$GITHUB_ENV"
+
+      - name: Drive the estate
+        env:
+          FATHOM_SHOTS: ${{ runner.temp }}/estate-shots
+        run: node scripts/drive-estate.mjs
+
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: estate-shots
+          path: ${{ runner.temp }}/estate-shots
+          if-no-files-found: ignore

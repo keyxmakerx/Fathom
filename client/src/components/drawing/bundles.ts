@@ -80,3 +80,19 @@ export function groupBundles(cables: readonly CableView[]): Bundle[] {
 export function bundleFor(bundles: readonly Bundle[], cableId: string): Bundle | undefined {
   return bundles.find((b) => b.members.some((m) => m.id === cableId));
 }
+
+/** UI-SPEC "Keeping it readable at forty cables" #1: "one band whose width
+ * grows with the count." A single member never reaches `BundleEdge` at all
+ * (`Drawing.tsx` draws a bundle of one as a plain `CableEdge`), so the
+ * smallest band here is already a two-cable band. */
+const BAND_BASE_WIDTH_PX = 4;
+const BAND_WIDTH_PER_MEMBER_PX = 1.4;
+
+/**
+ * A band's width. Inside one rack it stays the narrowest band's whatever the count (#72): a core rack's panels each
+ * send a band of twelve to the switches behind them, and at full width six such bands, all bending the same way
+ * across the same few U, merged into one block over the panels' names. Its `×n` badge still says how many.
+ */
+export function bandWidthPx(count: number, oneRack: boolean): number {
+  return oneRack ? BAND_BASE_WIDTH_PX : BAND_BASE_WIDTH_PX + BAND_WIDTH_PER_MEMBER_PX * (count - 1);
+}

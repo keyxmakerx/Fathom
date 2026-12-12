@@ -24,7 +24,7 @@ import type { Document } from '../document/model';
  * changed? Batch objects are compared by identity first (the common case, a document edited by
  * `commands.ts`), then by value, so a copy of the same history still counts and a comment added
  * to an old batch does not. */
-function continues(held: Document, next: Document): boolean {
+export function continues(held: Document, next: Document): boolean {
   // A held document with elements and no batches has no last batch for the module to check
   // against, so nothing says the module holds it: load whole.
   if (held.batches.length === 0 && (held.nodes.length > 0 || held.edges.length > 0)) return false;
@@ -46,6 +46,30 @@ function liveCount(items: readonly { absentSince?: number }[]): number {
   let n = 0;
   for (const x of items) if (x.absentSince === undefined) n += 1;
   return n;
+}
+
+/** How to bring a module holding `held` in step with `doc`: nothing, the batches it has not seen (with the live
+ * counts it must then answer), or the whole design. Shared by `Mirror.sync` and Checks' own worker
+ * (`checksWorkerClient.ts`), which runs the same steps on the other side of a message. */
+export type SyncPlan =
+  | { kind: 'none' }
+  | { kind: 'delta'; bytes: Uint8Array; nodes: number; edges: number }
+  | { kind: 'full' };
+
+export function planSync(held: Document | null, doc: Document): SyncPlan {
+  if (held === doc) return { kind: 'none' };
+  if (held == null || !continues(held, doc)) return { kind: 'full' };
+  try {
+    return { kind: 'delta', bytes: writeDelta(doc, held.batches.length), nodes: liveCount(doc.nodes), edges: liveCount(doc.edges) };
+  } catch {
+    // A delta that could not be built: load whole.
+    return { kind: 'full' };
+  }
+}
+
+/** Did the module take the delta? Live counts that differ are a tombstone, revive or element no batch told it about. */
+export function deltaTook(plan: { nodes: number; edges: number }, counts: { nodes: number; edges: number } | null): boolean {
+  return counts != null && counts.nodes === plan.nodes && counts.edges === plan.edges;
 }
 
 /** What `sync` did: the whole design went in, only new batches did, or nothing needed to. */
@@ -82,22 +106,21 @@ export class Mirror {
    * not seen are sent (`OP_SYNC`) and the checks cache stays warm. The full load is the oracle
    * and the fallback, never skipped when anything is in doubt. */
   sync(doc: Document): SyncKind {
-    const held = this.held;
-    if (held != null && held.doc === doc) return 'none';
-    if (held != null && continues(held.doc, doc)) {
+    const plan = planSync(this.held?.doc ?? null, doc);
+    if (plan.kind === 'none') return 'none';
+    if (plan.kind === 'delta') {
       let counts: { nodes: number; edges: number } | null = null;
       try {
-        counts = this.engine.syncDelta(writeDelta(doc, held.doc.batches.length));
+        counts = this.engine.syncDelta(plan.bytes);
       } catch (e) {
         // A trap leaves the module unusable: say so rather than load into it. Anything else (a
-        // delta that could not be built, a refusal that is not "resync") falls back to a full load.
+        // refusal that is not "resync") falls back to a full load.
         if (e instanceof EngineTrap) {
           this.held = null;
           throw e;
         }
       }
-      // Live counts that differ are a tombstone, revive or element no batch told the module about.
-      if (counts != null && counts.nodes === liveCount(doc.nodes) && counts.edges === liveCount(doc.edges)) {
+      if (deltaTook(plan, counts)) {
         this.hold(doc);
         return 'delta';
       }
@@ -105,6 +128,12 @@ export class Mirror {
     }
     this.load(doc);
     return 'full';
+  }
+
+  /** Would `sync(doc)` start with the whole design rather than the batches the module has not seen? */
+  loadsWhole(doc: Document): boolean {
+    const held = this.held;
+    return !(held != null && (held.doc === doc || continues(held.doc, doc)));
   }
 
   private hold(doc: Document): void {

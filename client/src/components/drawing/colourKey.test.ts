@@ -6,7 +6,7 @@ import { emptyDocument, formatNodeId, parseNodeId, type Document } from '../../d
 import { tagObject } from '../../document/tags';
 import { newUlid } from '../../document/ulid';
 import { viewOf } from '../../document/view';
-import { buildKey, colourKeyRows, vlanWords, type Shareable } from './colourKey';
+import { buildKey, colourKeyCount, colourKeyRows, vlanWords, type Shareable } from './colourKey';
 
 const set = (...ids: string[]): ReadonlySet<string> => new Set(ids);
 const cable = (id: string, sheath: Parameters<typeof buildKey>[0][number]['sheath']) => ({ id, sheath });
@@ -125,5 +125,12 @@ describe('colourKeyRows on a real design', () => {
 
   it('is empty for a design with no cables', () => {
     expect(colourKeyRows(emptyDocument(), viewOf(emptyDocument(), []))).toEqual([]);
+  });
+
+  it('says how many rows it has without reading the VLANs, so the bar can ask on every edit (#72)', () => {
+    const { doc } = sceneWithTaggedCables();
+    const view = viewOf(doc, []);
+    expect(colourKeyCount(view)).toBe(colourKeyRows(doc, view).length);
+    expect(colourKeyCount(viewOf(emptyDocument(), []))).toBe(0);
   });
 });

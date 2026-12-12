@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.drive-lib.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.drive-lib-import.tsbuildinfo"
+  },
+  // A program of its own: it declares the page's recorded requests differently from harness.tsx.
+  "include": ["../scripts/drive-lib/seed.ts", "../scripts/drive-lib/import-harness.tsx", "./drive-lib-types", "./src/engine/node-shims.d.ts"]
+}

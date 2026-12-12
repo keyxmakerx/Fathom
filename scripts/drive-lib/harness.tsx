@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App';
 import { Hints } from './components/shell/Hints';
+import { drawOnScreen } from './components/drawing/virtualise';
 import { concatBytes, lp, u64LE } from './crypto/bytes';
 import { generateKeyPair } from './crypto/keys';
 import { readPlain, SCHEMA_VERSION, writePlain } from './document/plain';
@@ -195,6 +196,8 @@ async function main() {
   window.__driveActors__ = { me: ME, colleague: COLLEAGUE };
   const params = new URLSearchParams(window.location.search);
   const scene = params.get('scene') ?? 'empty';
+  // `onScreenFrom`: how many nodes before the canvas draws only what is on screen (drive-estate.mjs draws all).
+  if (params.get('onScreenFrom') != null) drawOnScreen.from = Number(params.get('onScreenFrom'));
   const capability = params.get('capability') === 'read' ? 'read' : 'steward';
 
   const cat = await (await fetch('/drive-catalogue.json')).json();
@@ -241,7 +244,7 @@ async function main() {
   else if (scene === 'trace') doc = await seedTraceScene(catalogue);
   else if (scene === 'verify') doc = seedVerifyScene(ME);
   else if (scene === 'estate') doc = seedBulkEstate(ME, 0.15);
-  else if (scene === 'scale') doc = seedBulkEstate(ME, Number(params.get('scale') ?? '1'));
+  else if (scene === 'scale') doc = seedBulkEstate(ME, Number(params.get('scale') ?? '1'), params.get('sites')?.split(','));
   else if (scene === 'cable-groups') doc = seedCableGroupsScene(catalogue, ME);
   else if (scene === 'cable-groups-speed') doc = seedCableGroupsSpeedScene(catalogue, ME, Number(params.get('count') ?? '2100'));
   else doc = seedEmptyDesign();

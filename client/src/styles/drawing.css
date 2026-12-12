@@ -1886,6 +1886,27 @@
 .drawing-stub__tag:focus-visible {
   border-color: var(--ink);
 }
+/* One tag for several far ends: a press lists them (the shell's popover). It is drawn at screen size, scaled
+   against the zoom from its tip, so the tag sits in its host rather than on its own. */
+.drawing-stub__many {
+  position: absolute;
+  pointer-events: all;
+  transform-origin: 0 0;
+  font-size: 12px;
+}
+.drawing-stub__many .drawing-stub__tag {
+  position: static;
+  padding: calc(2px * var(--stub-zoom, 1)) calc(6px * var(--stub-zoom, 1));
+  border-width: calc(1px * var(--stub-zoom, 1));
+}
+.drawing-stub__many .shell-popover {
+  max-height: 320px;
+  overflow-y: auto;
+}
+/* Open, its list lies over every other tag: they are its siblings in the label layer, drawn after it. */
+.drawing-stub__many:has(> .shell-popover-host > [aria-pressed='true']) {
+  z-index: 1;
+}
 
 /* ---- the Diagram look: plain boxes, square lines ------------------------ */
 .drawing-diagram-box {
