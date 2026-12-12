@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type JSX } from 'react';
 
 import type { DockerRead } from '../../engine/engine';
 import type { PastePlatform } from '../../engine/frames';
-import { PLATFORM_WORDS, type PastePreview } from './pasteConfig';
+import { destroyedText, PLATFORM_WORDS, type PastePreview } from './pasteConfig';
 import { useGhostRef } from '../shell/ghost';
 import './paste.css';
 
@@ -150,7 +150,7 @@ export function PasteCard({ state, onText, onPlatform, onChoose, onCancel }: Pas
           <p className="paste-card__gate" data-testid="paste-destroyed">
             {total === 0
               ? 'The gate found no credentials to destroy.'
-              : `The gate destroyed ${total} ${total === 1 ? 'value' : 'values'} before anything was stored: ${preview.destroyed.map((d) => `${d.label} ×${d.count}`).join(', ')}.`}
+              : `The gate destroyed ${total} ${total === 1 ? 'value' : 'values'} before anything was stored: ${preview.destroyed.map(destroyedText).join(', ')}.`}
           </p>
 
           <fieldset className="paste-card__choice">

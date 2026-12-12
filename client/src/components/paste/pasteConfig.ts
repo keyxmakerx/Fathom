@@ -120,10 +120,22 @@ export function interfacesOf(doc: Document, deviceId: string): PasteInterface[] 
   return result;
 }
 
+/** What the gate's `unknown` label is called on the paste card: a value the allowlist destroyed because no entry
+ * describes it. It was never recognised as a secret, so the card does not call it one; it says the value was not read. */
+export const OTHER_VALUES_LABEL = 'other values not read';
+
 function countByLabel(labels: readonly string[]): { label: string; count: number }[] {
   const counts = new Map<string, number>();
-  for (const l of labels) counts.set(l === 'unknown' ? 'unrecognised secret' : l, (counts.get(l === 'unknown' ? 'unrecognised secret' : l) ?? 0) + 1);
+  for (const l of labels) {
+    const label = l === 'unknown' ? OTHER_VALUES_LABEL : l;
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
   return [...counts].map(([label, count]) => ({ label, count })).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** One entry of the paste card's gate line: `psk ×3`, and for the values no entry describes, `191 other values not read`. */
+export function destroyedText(d: { label: string; count: number }): string {
+  return d.label === OTHER_VALUES_LABEL ? `${d.count} other ${d.count === 1 ? 'value' : 'values'} not read` : `${d.label} ×${d.count}`;
 }
 
 function deviceNodes(doc: Document): GraphNode[] {

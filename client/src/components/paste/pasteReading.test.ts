@@ -17,7 +17,7 @@ import { Engine } from '../../engine/engine';
 import { Mirror } from '../../engine/mirror';
 import { treeDictionaries } from '../../engine/treeDictionaries';
 import { fileLoader } from '../../engine/wasm';
-import { previewPaste } from './pasteConfig';
+import { destroyedText, OTHER_VALUES_LABEL, previewPaste } from './pasteConfig';
 import { PasteCard } from './PasteCard';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -120,5 +120,18 @@ describe('an OPNsense config.xml, read for the card', () => {
     const none = renderToStaticMarkup(createElement(PasteCard, { state: { kind: 'card', preview: bare, base: null }, onText: noop, onPlatform: noop, onChoose: noop, onCancel: noop }));
     expect(none).not.toContain('Static routes');
     expect(none).not.toContain('NAT rules');
+  });
+
+  it('says "other values not read" for what no entry describes, and never calls it a secret', () => {
+    const p = previewPaste(mirror, emptyDocument(), XML, { x: 0, y: 0 });
+    expect(p.destroyed.map((d) => d.label)).not.toContain('unrecognised secret');
+    const noop = () => undefined;
+    const draw = (destroyed: { label: string; count: number }[]) =>
+      renderToStaticMarkup(createElement(PasteCard, { state: { kind: 'card', preview: { ...p, destroyed }, base: null }, onText: noop, onPlatform: noop, onChoose: noop, onCancel: noop }));
+    const html = draw([{ label: 'psk', count: 3 }, { label: OTHER_VALUES_LABEL, count: 191 }]);
+    expect(html).toContain('psk ×3, 191 other values not read.');
+    expect(html).not.toContain('unrecognised secret');
+    expect(destroyedText({ label: OTHER_VALUES_LABEL, count: 1 })).toBe('1 other value not read');
+    expect(destroyedText({ label: 'password', count: 2 })).toBe('password ×2');
   });
 });
