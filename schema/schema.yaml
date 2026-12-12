@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.46"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.47"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -3267,6 +3267,7 @@ edges:
     fields:
       - { name: mode, type: "enum { access, trunk }", card: "0..1", emit: "—" }
         # VERIFY: card and emit unstated in 11 §7.3 ("mode: Access|Trunk").
+      - { name: native, type: bool, card: "0..1", emit: "—", doc: "On a trunk, this VLAN is the one the port sends and takes untagged (EOS `switchport trunk native vlan`). Absent reads as tagged; a trunk with no native member carries untagged frames on the switch's default plane (#86)." }
     emit_dict: null
     doc: The owner's Membership (11 §7.3).
   - edge: L3Interface
@@ -3528,11 +3529,14 @@ edges:
     fields:
       - name: position_u
         type: u8
-        card: "1"
+        card: "0..1"
         emit: "—"
         constraints:
           range: { min: 1, max: 100, platforms: [] }
         doc: |
+          Absent means the rack is known and the spot is not (#295): the chassis draws in the
+          rack's "spot unknown" strip until someone drags it to a unit.
+
           The LOWEST-NUMBERED unit this chassis occupies -- NetBox's rule, taken deliberately
           rather than invented: "this field indicates the base rack unit in which the device
           is mounted", and a multi-U device occupies its lowest-numbered unit

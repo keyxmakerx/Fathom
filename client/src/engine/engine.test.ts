@@ -1,8 +1,8 @@
 // Drives the REAL module — `client/public/engine/fathom_wasm.wasm`, built by
 // `scripts/build-wasm.sh` — through the same client the browser will use.
 // This is the client-side half of `crates/fathom-wasm/tests/paste.rs`: same
-// paste text, same expected summary, plus the byte-level canary sweep
-// `scripts/drive-reconciled-paste.mjs` runs against the real page.
+// paste text, same expected summary, plus a byte-level canary sweep of the
+// paste reply.
 //
 // Run `bash scripts/build-wasm.sh` first. This file fails loudly, not
 // silently, if the artefact is missing — it does not fall back to a stub.
@@ -71,8 +71,7 @@ set security policies from-zone trust to-zone vpn policy allow match application
 `;
 const PASTE_SECRET = 'SuperSecret123';
 
-/// scripts/drive-reconciled-paste.mjs's own `SECRETS` and `PASTE`, verbatim —
-/// the reconciliation's six canaries, in one config.
+/// The reconciliation's six canaries, in one config.
 const CANARIES = [
   'FATHOMDRIVEospfSimplePw0123456789',
   'FATHOMDRIVEbgpKeyBare',
@@ -237,7 +236,7 @@ describe('all four dictionaries at once', () => {
   });
 });
 
-describe('the six drive-reconciled-paste.mjs canaries', () => {
+describe('the six reconciliation canaries', () => {
   it('are absent from every byte of the paste reply', () => {
     // A fresh engine: the parity test above already holds a device named
     // srx-branch-01 and this paste's hostname differs, so either engine

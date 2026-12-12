@@ -767,7 +767,7 @@ function AddStock({
                       const opts = { ...actorOpts(), storeId: defaults.storeId, bin: defaults.bin };
                       working = (takeOut ? takeOutToStock(working, id, state, opts) : stockFromFitted(working, id, state, opts)).doc;
                     }
-                    apply(foldBatches(working, from, takeOut ? 'take out into stock' : 'into stock'));
+                    apply(foldFrom(working, from, takeOut ? 'take out into stock' : 'into stock'));
                     onDone(`${picked.size} into stock. One undo step.`);
                   }, setError)
                 }
@@ -1141,10 +1141,3 @@ export function StockPanel({
   );
 }
 
-/** Folds the batches added since `from` into one undo step under `label`. */
-function foldBatches(doc: Document, from: number, label: string): Document {
-  const folded = foldFrom(doc, from);
-  if (folded.batches.length <= from) return folded;
-  const last = folded.batches.length - 1;
-  return { ...folded, batches: [...folded.batches.slice(0, last), { ...folded.batches[last]!, label }] };
-}

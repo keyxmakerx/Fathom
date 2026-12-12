@@ -2,6 +2,7 @@
 // batch, so a single undo reverses the whole change. Nothing here writes a field the schema lacks; each
 // step is an existing command (`tagObject`, `untagObject`, `setDeviceField`, `movePlacement`).
 
+import { batchLabel } from './batchLabel';
 import { movePlacement } from './commands';
 import { setDeviceField } from './edit';
 import type { Document } from './model';
@@ -14,7 +15,7 @@ type Actor = { actor?: string; now?: number } | undefined;
 export function foldIntoOneBatch(doc: Document, from: number, label: string): Document {
   const added = doc.batches.slice(from);
   if (added.length < 2) return doc;
-  const merged = { ...added[0]!, label, ops: added.flatMap((b) => b.ops) };
+  const merged = { ...added[0]!, label: batchLabel(label), ops: added.flatMap((b) => b.ops) };
   return { ...doc, batches: [...doc.batches.slice(0, from), merged] };
 }
 

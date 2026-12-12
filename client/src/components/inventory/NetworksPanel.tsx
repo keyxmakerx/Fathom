@@ -29,7 +29,7 @@ import { useMemo, useState } from 'react';
 
 import { UNNAMED_HOSTNAME } from '../drawing/contract';
 import { edgesIn, edgesOut, findNode, parseNodeId, readDeviceFields, readPhysicalPortFields, type Document } from '../../document/model';
-import type { ClosetView } from '../../document/view';
+import { rackDevices, rackSpot, type ClosetView } from '../../document/view';
 import {
   NetworkRefusalError,
   addSubnet,
@@ -162,8 +162,8 @@ function capitalizeFirst(s: string): string {
 function rackPositionOf(view: ClosetView, deviceId: string | undefined): string | undefined {
   if (!deviceId) return undefined;
   for (const rack of view.racks) {
-    const chassis = rack.chassis.find((c) => c.deviceId === deviceId);
-    if (chassis && chassis.placement.kind === 'rack') return `${rack.label} U${chassis.placement.positionU}`;
+    const chassis = rackDevices(rack).find((c) => c.deviceId === deviceId);
+    if (chassis && chassis.placement.kind === 'rack') return `${rack.label} ${rackSpot(chassis)}`;
   }
   return undefined;
 }

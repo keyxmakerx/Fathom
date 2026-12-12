@@ -12,6 +12,7 @@ import {
   createSketchDevice,
   createSurface,
   fixTo,
+  mountSpotUnknown,
   movePlacement,
   placeChassis,
   placeOnShelf,
@@ -178,6 +179,22 @@ export function seedConnectedDevices(catalogue: CatalogueModel[], me: string): D
   const b = frontRj45(working, catalogue, 'acc-01');
   const sheath: Sheath = 'blue';
   return connectPorts(working, a.portId, b.portId, { sheath }, { actor: me });
+}
+
+/** #295: `seedConnectedDevices`, plus two devices in the rack at a unit nobody knows yet: `nas-01`, a 2U
+ * sketch cabled to core-01, and `spare-sw`, a 1U sketch. Both draw in the strip under the frame. */
+export function seedSpotUnknownScene(catalogue: CatalogueModel[], me: string): Document {
+  const doc = seedConnectedDevices(catalogue, me);
+  const rackId = firstRack(doc, catalogue).id;
+  const nas = newSketchDevice(doc, 'nas-01', me);
+  let working = addSketchPort(nas.doc, nas.chassisId, { label: 'eth0', connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  working = mountSpotUnknown(working, nas.chassisId, rackId, 2, { actor: me });
+  const spare = newSketchDevice(working, 'spare-sw', me);
+  working = mountSpotUnknown(spare.doc, spare.chassisId, rackId, 1, { actor: me });
+  const nasPort = viewOf(working, catalogue).racks[0]!.spotUnknown!.find((c) => c.hostname === 'nas-01')!.ports[0]!;
+  const coreChassis = viewOf(working, catalogue).racks[0]!.chassis.find((c) => c.hostname === 'core-01')!;
+  const free = coreChassis.ports.filter((p) => p.face === 'front' && p.connector === 'rj45' && p.cable == null)[0]!;
+  return connectPorts(working, free.id, nasPort.id, { sheath: 'blue' }, { actor: me });
 }
 
 /** `seedConnectedDevices`, plus a colleague's own batch landed after it: the cable's label changed. The cable is

@@ -425,16 +425,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443176a9f2c162692bd3d352d745ef9413eec5782a80d8fd6f8a1ac692a07f7"
 
 [[package]]
-name = "fathom-artifact"
-version = "0.1.0"
-dependencies = [
- "fathom-corpus",
- "fathom-ingest",
- "fathom-ir",
- "fathom-wasm",
-]
-
-[[package]]
 name = "fathom-barcode"
 version = "0.1.0"
 

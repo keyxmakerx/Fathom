@@ -545,6 +545,19 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // Decided cable corrections are cleared a year after their decision (#126).
+    Migration {
+        version: 145,
+        name: "0145_correction_sweep.sql",
+        sql: include_str!("../migrations/0145_correction_sweep.sql"),
+    },
+    // Each saved version names the last batch it carries, so History reads a save's changes
+    // without downloading it (#140).
+    Migration {
+        version: 146,
+        name: "0146_payload_batch_tail.sql",
+        sql: include_str!("../migrations/0146_payload_batch_tail.sql"),
+    },
     // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
     // d49). Numbered 0150: the director gave this build 0150 to 0159.
     Migration {
@@ -579,6 +592,13 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 200,
         name: "0200_design_shared_views.sql",
         sql: include_str!("../migrations/0200_design_shared_views.sql"),
+    },
+    // Cable corrections: the entry types for a send and a dismissal (#126), as the union of
+    // every earlier list. Entry-type lists live in the 0300 block so they apply after 0190.
+    Migration {
+        version: 302,
+        name: "0302_correction_entry_types.sql",
+        sql: include_str!("../migrations/0302_correction_entry_types.sql"),
     },
 ];
 

@@ -128,7 +128,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
     // 583 -> 592: load balancers (649-657, schema 0.43).
-    assert_eq!(fk.entries.len(), 597, "field-key registry entries");
+    // 597 -> 598: a trunk's native VLAN (`VlanMember.native`, 860, schema 0.47).
+    assert_eq!(fk.entries.len(), 598, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -235,7 +236,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.44 -> 0.45 is shipments on spares (INV-3): `in_transit` on `StockItem.state`, two optional fields (770, 771);
     // and a spare's firmware (INV-4): `StockItem.version` and `.platform` (772, 773).
     // 0.45 -> 0.46 is a doc's kind: one optional field, `Doc.kind` (780).
-    assert_eq!(tree.version.as_deref(), Some("0.46"));
+    // 0.46 -> 0.47: a trunk's native VLAN, `VlanMember.native` (860), and `MountedIn.position_u` 1 -> 0..1.
+    assert_eq!(tree.version.as_deref(), Some("0.47"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

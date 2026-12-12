@@ -9,10 +9,12 @@
 //!   It is a different code path — it never reads the schema tree, taking the
 //!   field-key registry straight out of one file — so byte-equal inputs do not
 //!   prove behaviour-equal outputs, and this is what exercises it.
-//! * **Does the page actually hand in what is in the repository?** Not here,
-//!   because this crate cannot see the page. `crates/fathom-artifact/tests/
-//!   artifact.rs` decodes the frame out of the assembled artifact and compares
-//!   it file by file and byte by byte against the directory.
+//! * **Does the browser hand in a dictionary at least as strict as the
+//!   repository's?** Not here: in production it hands in the server's installed
+//!   engines (`GET /engines/dictionaries`, ADR-0044 Phase 5), and the server's
+//!   `engines.rs` holds them to the shipped dictionaries' secret floor. The
+//!   client's engine tests boot from the tree (`client/src/engine/
+//!   treeDictionaries.ts`).
 //!
 //! Together they are what `include_str!` gave for free.
 

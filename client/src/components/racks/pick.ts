@@ -1,5 +1,5 @@
 import type { Document } from '../../document/model';
-import type { RackView } from '../../document/view';
+import { rackDevices, type RackView } from '../../document/view';
 
 /** Pure: the highest unit where `units` free units start in `rack`, filling
  * from the top down, or null when nothing that tall fits. */
@@ -25,7 +25,7 @@ export function racksInPickOrder<R extends Pick<RackView, 'id' | 'chassis'>>(
   const inUse =
     selection === null
       ? undefined
-      : racks.find((r) => (selection.kind === 'rack' && r.id === selection.id) || (selection.kind === 'chassis' && r.chassis.some((c) => c.id === selection.id)));
+      : racks.find((r) => (selection.kind === 'rack' && r.id === selection.id) || (selection.kind === 'chassis' && rackDevices(r).some((c) => c.id === selection.id)));
   return inUse ? [inUse, ...racks.filter((r) => r !== inUse)] : [...racks];
 }
 

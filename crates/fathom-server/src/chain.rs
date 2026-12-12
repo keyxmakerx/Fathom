@@ -675,6 +675,12 @@ pub enum EntryType {
     /// A Steward set whether only Draw and Steward read a folder's trail (sign-off d49, migration
     /// `0150`): the `scope`, `draw_and_up`, and the `actor`.
     TrailReadingSet,
+    /// A cable correction sent from the floor (migration `0302`, #126): the `design`, `cable`,
+    /// `correction` id, its `kind` word and the `actor`. Never the text.
+    CorrectionSent,
+    /// A cable correction dismissed (migration `0302`, #126): the `design`, `cable`, `correction`
+    /// id and the `actor`. An accepted one is an ordinary design edit, already in its history.
+    CorrectionDismissed,
 }
 
 impl EntryType {
@@ -805,6 +811,8 @@ impl EntryType {
             Self::ViewLinkEnded => "view_link_ended",
             Self::LogShippingSet => "log_shipping_set",
             Self::TrailReadingSet => "trail_reading_set",
+            Self::CorrectionSent => "correction_sent",
+            Self::CorrectionDismissed => "correction_dismissed",
         }
     }
 
@@ -935,6 +943,8 @@ impl EntryType {
             "view_link_ended" => Some(Self::ViewLinkEnded),
             "log_shipping_set" => Some(Self::LogShippingSet),
             "trail_reading_set" => Some(Self::TrailReadingSet),
+            "correction_sent" => Some(Self::CorrectionSent),
+            "correction_dismissed" => Some(Self::CorrectionDismissed),
             _ => None,
         }
     }
@@ -1072,7 +1082,9 @@ impl EntryType {
             | Self::ViewLinkOpened
             | Self::ViewLinkEnded
             | Self::LogShippingSet
-            | Self::TrailReadingSet => &[ChainKind::Org],
+            | Self::TrailReadingSet
+            | Self::CorrectionSent
+            | Self::CorrectionDismissed => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation

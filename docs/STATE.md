@@ -1,6 +1,6 @@
 # What is actually built
 
-**Last confirmed:** prose brought up to main (9fbbfd5) on 2026-11-09; the newest entries are from 2026-11-03. Test counts are not kept here: read them off a real run.
+**Last confirmed:** prose brought up to main (9fbbfd5) on 2026-11-09; the canvas section trimmed and the newest entries added 2026-12-12. Test counts are not kept here: read them off a real run.
 
 This page records what exists. It is not a changelog — history lives in `docs/archive/`.
 
@@ -684,345 +684,99 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
 - **Links from addresses** (card research-engines-pastes, pick A; ADR-0046: suggestions, never facts). Separately pasted configs each land on their own device; Checks says when two describe two ends of one thing, from addresses alone (`checks/addressLinks.ts`): two interfaces alone together in a /30 or /31 are probably cabled ("Add the cable", one undo step "Cable from addresses", through `connectPorts` and the same port-pair checks as neighbour suggestions), a static route's next hop or an IKE gateway's peer names the device that holds that address, and one address on two devices is a warning. A wider shared network is not offered as a cable. Not read: IPv6 /127.
 - **Suggestions from what a switch knows** (ADR-0046: suggestions, never facts; one undo step; the pasted text is never kept). A neighbour list (`show lldp neighbors` on Junos, Cisco, Arista; `lldpcli show neighbors`; Cisco `show cdp neighbors` and its `detail` form) suggests cables between drawn ports (`document/neighbours.ts`, round 15). A MAC table (`show mac address-table` on Cisco IOS and NX-OS, `show ethernet-switching table` on Junos non-ELS), with an optional ARP table (`show ip arp`, Junos `show arp`, `ip neigh`) or DHCP leases (ISC `dhcpd.leases`, `dnsmasq.leases`, Kea `kea-leases4.csv`) for addresses and names, suggests who is plugged in where: a port that learned one MAC is cabled to a drawn port carrying that MAC, or gets a new sketch device with that MAC and address; a port with several is left (`document/hosts.ts`, round 29, card r29-fill). A device's own report (`show version` on Junos, Cisco IOS and Arista; Cisco `show inventory`; Junos `show chassis hardware`) offers its serial and running version (`Device.os_version`) where the drawing has none, a difference unticked, and only says the model and hostname (`document/facts.ts`). Paste any of these onto the canvas, or right-click a switch. Not read: the Junos ELS table form. `scripts/drive-suggest.mjs` and `scripts/drive-hosts.mjs` drive them.
 - **A folder of configs dropped on the canvas** (round 29, card r29-pull A: what a backup playbook saves). Every file goes through the same gate and reader as a paste and is matched to a drawn device by the hostname it names, or by its file name when it names none (`components/paste/configFolder.ts`, `FolderCard.tsx`). A drawn device with no config gets its first one, a hostname not drawn becomes a new device, both ticked; a device that already carries a config is only compared (new, gone and readdressed interfaces, running version), because a second capture is still refused; neighbour lists, MAC tables, binary and oversize files are left with a reason. Add writes the ticked rows as one change. One dropped file is an ordinary paste. Not built: replacing a capture, "last backed up" per device. `scripts/drive-folder.mjs` drives it.
-- **Cable corrections from the floor.** Anyone with Read on a design's place sends "Traced ✓", "Label wrong" or "Not here" about a cable (`cable:` and a ULID); someone with Draw accepts or dismisses it. Corrections are their own server store (`cable_corrections`, migration 0036), sealed under the organisation content key, never graph nodes. Text is refused when the redaction gate's bare credential check fires (`enable secret cisco123` form), so ordinary prose with key or secret in it can be refused too. Accepting is the Draw user's ordinary edit as one undoable batch ("accepted <name>'s correction"; a not-here report becomes a note without the name); if the edit or its save fails the client reopens the correction (`POST .../reopen`, accepted only). Dismissing re-seals the body as empty text, so what was typed is not kept; a dismissed one cannot be reopened. The database binds sender and decider to the session account. A Read sender sees only their own; caps of 5 open per sender per cable, 20 per sender and 200 per design. Orphaned corrections (cable removed) list on the Corrections waiting page with Dismiss only. Known limits: no chain entry for a correction or decision (L2), no retention clean-up of decided rows.
+- **Cable corrections from the floor.** Anyone with Read on a design's place sends "Traced ✓", "Label wrong" or "Not here" about a cable (`cable:` and a ULID); someone with Draw accepts or dismisses it. Corrections are their own server store (`cable_corrections`, migration 0036), sealed under the organisation content key, never graph nodes. Text is refused when the redaction gate's bare credential check fires (`enable secret cisco123` form), so ordinary prose with key or secret in it can be refused too. Accepting is the Draw user's ordinary edit as one undoable batch ("accepted <name>'s correction"; a not-here report becomes a note without the name); if the edit or its save fails the client reopens the correction (`POST .../reopen`, accepted only). Dismissing re-seals the body as empty text, so what was typed is not kept; a dismissed one cannot be reopened. The database binds sender and decider to the session account. A Read sender sees only their own; caps of 5 open per sender per cable, 20 per sender and 200 per design. Orphaned corrections (cable removed) list on the Corrections waiting page with Dismiss only. A send and a dismissal go on the organisation's chain (`correction_sent`, `correction_dismissed`, migration 0302); decided rows are cleared 365 days after their decision by a daily sweep (`corrections::sweep`, migration 0145; the period is the owner's to change).
 - **Verify counts, the server store (ADR-0094; VER-1; server and client API; the screens are the next entry; migration 0082).** A count is one run of Verify over a room, rack, store or site (a site is its `premises:` node), with its scans: what a camera or a person read, the bucket the client put it in (found, elsewhere, unknown, repeat) and the node it matched. Two tables, `verify_counts` and `verify_scans`, sealed under the organisation content key like corrections and never graph nodes. Anyone with Read starts a count, adds scans (any reader may add to an open count, so two people can split a room, up to 2000 per count) and finishes their own; someone with Draw finishes any, and accepts or dismisses a finished one, their own included (r29 q2). A dismissal re-seals the note and every scan's text as empty. A Read starter lists and opens only their own counts; Draw sees every open and finished one and the newest 100 decided. `GET .../verified` gives, for each node, the newest found or elsewhere scan of an accepted count (when and who). Routes under `/organisations/{o}/designs/{d}/`: `counts` (GET, POST), `counts/{id}` (GET), `counts/{id}/scans`, `/finish`, `/accept`, `/dismiss` and `verified`; the client wrapper is `client/src/api/counts.ts`. The database binds starter, scanner and decider to the session account. Caps: 5 open per starter per design, 50 open and 200 open or finished per design. A scan's text is refused if it starts `WIFI:` or is a credential in device syntax, but it is NOT run through corrections' bare check, which refuses every Fathom label (`counts.rs`, `clean_read`): so a bare run of 24 or more letters and digits is accepted. Known limits: no chain entry for a count or decision, no retention clean-up of decided rows, no accepting of chosen rows yet.
 - **Verify screens (ADR-0094; VER-2 and VER-3; client only, no server change).** On a phone, the Scan sheet has a count mode (`components/verify/`): each read is matched in the browser, in the decision-8 order (a Fathom label for this origin and design, then a serial on a Chassis, Card, PowerSupply, PassiveNode or StockItem), put in found, somewhere else, not in Fathom or already counted by the pure `classifyScan`/`makeCounter`, and posted with its bucket; a failed post says so and keeps nothing. Finish lists what the scope expected and the count did not see; a store expects only stock items with a serial, since a counted pack ("37 blue leads") cannot be scanned (sign-off r30). A count starts from Inventory's Where bar ("Verify here": the chosen rack, else the site), a rack's page, a store's page, or an offer beside a scanned rack, bin or door label (a door is "Verify this closet": a `site` count of the closet's own design); a person with a count open gets "Count it in <scope>" for a label opened from the Camera app. Scopes are rack, store and site; `room` is not used, as a Room lives in the building's design, not the closet's. Inventory has a **Counts** entry (third group): counts waiting for review, the person's own open counts (Keep counting, Finish) and recent decisions; a count's page lists Found, Somewhere else (where the records put it now, with Open it), Not in Fathom (the read text, staying listed until Unsorted exists) and Not seen (expected minus found or elsewhere, worked out at the desk: the server has no "missing" bucket). Someone with Draw ticks rows and picks Accept ticked, Accept all or Dismiss; a reader sees their own count read-only. Accepting writes notes as ONE undo step called "accepted the count of <scope>" ("Seen in <scope> on <date> by <name>" for somewhere else, which does not move anything because that would mean guessing a U position; "Not seen in the count of <scope> on <date>, counted by <name>" for a missing mark, until "queued for removal" exists), saves it, and only then calls the server's accept at the count's version; a count someone else decided first is not applied again. Notes hang off the Device, Rack, Cable, Port or stock item, a card or supply on its chassis's Device, a shelf or panel on its rack, and a store or a passive thing on a wall takes none, so its row cannot be ticked. **Last verified (VER-4)** is a column on Devices and Racks (offered in the column menu, not shown by default) and on each stock item, and the filter fields `verified<2026-06-01` and `verified:never`, read from `GET .../verified` once per design and again after a count is accepted here (`inventory/lastVerified.ts`, laid over the lists, never written to the design); a date field in the query language now takes `< > <= >=` against a `YYYY-MM-DD` date, custom date columns included, and a person who cannot read the counts sees a blank cell, never "Never". The screens are proved by `scripts/drive-phone.mjs` against the harness's in-memory stand-in for the counts routes, and the whole flow against the REAL server and PostgreSQL by `scripts/drive-verify.mjs` (a rack and two devices with serials; a count at 390 px with one read found, one not in Fathom and one repeat; Finish; accepting the Not seen row at a desk; the note, one Undo, the count listed as decided after a reload; Last verified and `verified:never`). That drive does not cover Somewhere else, which `drive-phone.mjs` does.
 - **Receive and Unsorted (ADR-0094; VER-5; migration 0120; schema 0.44).** On a phone, Inventory's **Unsorted** entry (third group, after Counts) has "Receive into <the Where scope>", which opens the Scan sheet in receive mode (`components/receive/`): every read is kept at once as an Unsorted entry (what was read, where, who), and each row takes up to two photos and a note. Photos are redrawn in the browser through a canvas as a JPEG under 1 MB, so only the pixels are sent, not the camera's metadata, and the server takes only a JPEG and rewrites it without Exif, GPS, XMP, ICC, comments or anything after the image (`jpeg_clean.rs`, fuzzed), and the first one asks first: photos are sealed but not checked for passwords. "No label? Keep it by a photo" keeps an entry with no text. Accepting a count moves its Not in Fathom scans into Unsorted and re-seals the scan's text empty. At a desk, someone with Draw ticks entries and sorts them: all become one kind, or each row picks device to place, spare or part, with the serials filled from what was read; one undo step called "sort N from Unsorted" makes the devices (named, numbered if several, serial on the chassis, note, photos on a "Photo" doc, pinned on the canvas, no model yet) and the stock items (spare = part `device`, with model, store and bin), and only after the save does the server mark the entries sorted, empty their photos and record what each became. Discard re-seals what was read, the note and the photos empty. Server: `unsorted.rs`, two tables `unsorted_entries` and `unsorted_photos`, sealed under the organisation content key like counts, RLS forced, no DELETE, the database binding adder and decider to the session account; routes under `/organisations/{o}/designs/{d}/unsorted` (GET, POST), `/sort`, `/discard`, `/{entry}/note`, `/{entry}/photos` (POST raw bytes) and `/{entry}/photos/{slot}` (GET); client wrapper `client/src/api/unsorted.ts`. A Read user receives, adds photos and notes to their own entries and sees their own newest 200; Draw sees every waiting entry and the newest 100 decided. Caps: 500 waiting per design, 300 per person (an accepted count's Not in Fathom scans are not held to them, since its notes are already saved), 2 photos of 1 MB each, 200 MB of waiting photos per design, 100 per decision. Schema 0.44 lets a StockItem hold docs, so a spare keeps its photo. Proved against the real server by `scripts/drive-verify.mjs` R1 to R19. **An order arriving (VER-6, on INV-3's shipments):** an order on order or in transit offers "Scan serials as they come off", which opens Receive with the order (titled with it, "n of N scanned", into the order's store; `receive/useReceiving.ts`, `receive/receiveOrder.ts`); each entry keeps the order's `stock-item:` id inside its sealed body, and Sort takes a box from its order through `arriveAsDevice` (device to place, with the order's model) or `receiveStock` (spare or part, one off the order with its serial: `receiveStock` takes `count` and `serial`), all in the sort's one undo step; a box whose order has all arrived is made as any other. Proved by `drive-verify.mjs` O1 to O11. Known limits: no AI reading of a photo; Receive starts from the Unsorted page or an order, not the Where bar. **Scan on a phone with no barcode reader (VER-R, #400):** where the browser has no Barcode Detection API (Safari on iPhone), the Scan sheet, and so Receive, Verify's count and every Scan button beside a serial field, reads striped barcodes with Fathom's own reader: `crates/fathom-barcode` (no dependencies; Code 128, Code 39, EAN-13, UPC-A), compiled into the engine module as `OP_BARCODE` (about 21 KB of module), loaded without the dictionaries (`Engine.forReading`), fed the middle band of the camera frame at most 1280 wide (`components/phone/frameReader.ts`). A frame is untrusted: sizes are checked first, loops are bounded and one frame spends at most a fixed work budget; a read needs two lines to agree and passes each symbology's check, and refuses control and function characters, so GS1 box labels with several fields are typed. QR and Data Matrix are not read there; Fathom labels open from the Camera app. Proved by the crate's reference test (220 encodings from two independent encoders), its camera-like and fuzz tests (no wrong read), and `drive-verify.mjs` S1 to S4 (a canvas camera through the real video, frame grab and module).
 
-**The canvas** (one canvas, detail by degrees; ADR-0060)
-- **Racks and devices.** Opening a design reads the plain face (ADR-0049) and draws racks with rails,
-  U numbers, hatched free runs, device boxes and ports that fade in toward the faceplate. Under 77.5%, where a
-  number kept at 9px on the screen is taller than its row, only the even units are numbered (r149). Four camera
-  stops: closet 87.5%, rack 100%, faceplate 200%, inside 300%. A stop picked from the zoom menu lands on what
-  is selected, or on the nearest thing when the middle of the view is empty (`racks/zoomAim.ts`; r147), and
-  the menu closes. Going in from the Closet stop with nothing selected, the Rack stop lands on the rack
-  nearest the middle of the view: in the middle of the width, and of the room between the tool row and the zoom
-  buttons, or with its top at the top of that room when it is taller (`cameraOntoRack`; r149).
-  Ctrl+wheel or pinch zooms (max 400%), the
-  wheel pans. They go out to 77.5%, or as far out as the camera has been on this visit, so a pinch from a
-  fitted view starts where the drawing is (`geometry.ts` `wheelFloor`; r149). The opening fit and Fit to view
-  keep what they frame, trays included, clear of the tool row, the zoom buttons and a sample's question card
-  (`paddingClearOf`; r149). A design reopens where its camera was left (`design/resume.ts`), exactly, however far out, as
-  long as that view still shows something drawn: a rack, a wall, a desk, a ceiling or a box on the open canvas
-  (a rack only, before r149). From
-  there the pill's + and − move the drawing (before r147 they changed the number only, for the whole visit;
-  `drive-sample.mjs` checks it). Placing snaps to a unit and refuses an overlap with a shake. Every change saves: one in
-  flight, the latest queued, a refusal shown and never rolled back. A rack's height is 42U, 24U, 12U or
-  typed, refused below what is mounted.
-- **Rear elevation** (ADR-0050): every rack has front and rear; supplies are parts in slots with their own
-  serials; *single-fed* and *one fitted* are derived. Racks have a row and bay. A rack dragged by hand (with the
-  Select tool, r167) keeps its
-  place (its `LayoutPin`, saved as seen from the front, mirrored when the row shows the rear; undo returns it
-  to its bay slot; ADR-0074 decision 5, `scripts/drive-rack-place.mjs`). A read-only viewer's drag lasts the session.
-  A dragged rack carries its devices, shelves and cables at every frame, at the pane's edge too, where the
-  view pans by itself: nothing else slides to its place while anything is dragged (`data-node-drag`,
-  `drawing.css`), a node that has only moved keeps the size React Flow measured, so its cables are not taken
-  off the page while it is measured again (`drawing/movedNodes.ts`; a dragged device's too), and the drag
-  tells the settled view where the camera is, so the rack's own cables are not cut to stubs
-  (`drive-sample.mjs` checks all three; before r149 the devices trailed the rack by up to 50px, and its
-  cables blinked while it moved and were gone at the edge).
-- **Shelves, surfaces, sketches** (ADR-0051): shelves take units and slots; devices fix to a wall, floor,
-  desk, ceiling or board. A closet's walls, desks and ceilings stand in columns beside its racks, tallest
-  first, each at least as tall as the tallest rack there, or 42U with no rack (`drawing/rows.ts`
-  `panelColumns`; r149). A device with no model carries ports typed by hand and says so. Outlet boxes and
-  panels get pass-through pairs and a lit path.
-- **Cables.** Bundles fan open on hover; a hovered or selected cable lights its whole path; a cable leaving
-  the closet ends in a dashed portal tray. PSU inlets on the rail. Ports sit at catalogue row and column;
-  cables leave a port's own edge. At 200%+ a bundle splits with port labels.
-- **Free boxes, lines, areas** (ADR-0060 step 7, schema 0.13). Small ink circles on a selected free box
-  draw a line or add a dashed box. Marquee select, copy, paste, duplicate, alignment guides, arrow-key
-  nudge, an Align / Spread / Group / Label menu, labels and areas that carry what sits inside. Shelf grips
-  set height and slots. Not built: line routing, a highlighted drop unit, touch marquee.
-  A device whose rack spot is not known is a free box with its whole self (2026-11-02): an import row
-  whose model is in the catalogue but whose rack or unit is missing, taken or too small keeps the model
-  and its ports ("No rack spot"); every device an import or Inventory adds without a place is pinned on
-  the canvas right of the racks (`racks/canvasSpots.ts`), so none is drawn nowhere; a racked device's
-  menu has "Take it out, place it later"; and a free box's menu offers swap model, firmware, cards and
-  ports like a racked one. Not built: "in this rack, spot unknown" (`MountedIn.position_u` is required).
-- **Look switch** (ADR-0061): Rack (faceplates, dressed cables) or Diagram (plain labelled boxes, square
-  lines in sheath colour, view-and-select). Kept per browser, account and design (`drawing/look.ts`). A
-  cable whose far end is off screen draws as stubs ending in a tag that pans to it (`drawing/stubs.ts`).
-- **Back button** (ADR-0068 §2, `components/racks/JumpTrail.tsx`, `jumpTree.ts`): one "Back to ..." button over the
-  canvas, with a ▾ beside it that unfolds a tree of where you are inside the design (design, rack, shelf,
-  device, close-up or open, port; each line a name and a kind word, the current one marked "you are here";
-  past six levels the middle folds to "N more"). Containment, not history; no site or room line because
-  the client document has none. No Forward button: Alt+Right and the mouse's forward button still go forward.
-  Esc or a click outside folds the tree; a click on empty canvas only folds it and leaves the selection as it
-  was (the next such click clears it as usual).
-- **Equipment list** (the "Equipment" tab on the right edge; it opens by itself on a design with no
-  devices only until the person closes it once on that design (kept per browser, account and design,
-  `design/resume.ts`), after which opening that design leaves it shut; the empty canvas has an **Add
-  equipment** button that still opens it, ADR-0068 §3): search, headings Common / On a wall / Exact models; click
-  or Enter adds where there is room. Common devices arrive named (router-1) with a role.
-  **Not here? Describe it** (r15-f1, `components/describe/`): rows of ports (copper, SFP, SFP+, SFP28,
-  QSFP28, console, power; how many; which face), the faceplate drawn per face as you go. Faces are
-  front, rear, left, right and top (schema 0.22, `PhysicalPort.face`; the catalogue format reads the
-  same five). Use this model adds the device named from its description (nuc-13-1) with hand-typed
-  ports, one undo step, and keeps it in this browser under **Your models** at the top of the list.
-  A side or top port draws in neither rack elevation; the opened device shows every face, captioned.
-  Not built: PoE marking (no schema field), a model kept on the server for the whole organisation.
-- **Swap a device's model, keep its ports** (sign-off r28-swap, defaults pending the owner's pick).
-  "Swap model…" on a device's Details tab (`document/swapModel.ts`) keeps the device and every port the
-  new model has by name, same face first; a kept port keeps its cable, tie and notes. A port the new
-  model lacks goes and its cable stays as a loose end in Missing links. The serial is cleared; in a rack
-  the box keeps its bottom unit or refuses. Also gives a hand-typed box a catalogue model. One undo step.
-- **Right-click menus** (sign-off r58): a device has one grouped list (Look, Work on it, Copy, then Remove
-  apart), the same on right-click, in its panel's ⋯ menu, in Ctrl K and on Inventory rows; what cannot be
-  used yet stays, greyed, with the reason, and keys come from the shortcuts table (Cmd on a Mac). It
-  includes Show in Inventory, Swap model, Add a port, Open in Termix, Copy link and Print its label. A
-  device on a shelf or a wall gets the same panel and menu as a racked one. A rack, a shelf and a wall
-  always list Remove, greyed with what is still on them until they are empty (one undo step); Delete and
-  Ctrl K's Delete do the same on a selected one. A wall clicked on its face opens a small panel (name,
-  what is on it, cable runs). Empty canvas offers a 42U, 24U or 12U rack, or a wall. A reader gets Details.
-- **Whose the arrow keys are** (`shell/keyOwner.ts`). The drawing listens on the whole page, so a thing picked
-  with the pointer is nudged or removed with no press on the drawing first. An arrow key, Delete or Backspace is
-  not the selection's when it is pressed on a button or a list outside the drawing that used the key itself (the
-  Back list moves its own line) or that the keyboard reached with Tab, or while a menu or a dialog is open from
-  one. A press with the pointer, or a thing picked in Search, gives those keys back to the selection, and so does
-  closing the menu. Under a dialog that covers the page they are nobody's. The card beside a selected thing is
-  the selection's own and does not count (`data-selection-card`). An opened device keeps its Delete the same
-  way. With the focus on the drawing, or on nothing, the keys are as they were (`drive-undo-notes.mjs`,
-  `drive-back-tree.mjs`, `drive-open-device.mjs`).
-- **A pick is answered once** (`racks/focusRequest.ts`). A thing picked in Search, or shown with Show on rack,
-  is selected and brought to the faceplate stop, and a device is opened. That answer is given once for each pick:
-  a later change to the design, an Undo included, selects nothing and opens nothing again. Before, every change
-  after a pick took the selection back to the picked thing and opened its drawer (`drive-undo-notes.mjs`).
-- **Enter selects what the keyboard is on** (`drawing/nodeKey.ts`). React Flow puts every device, rack, shelf, wall
-  and cable in the Tab order, and its own Enter marks a thing selected in its store only. Enter on one now makes
-  the selection a press does and opens Details on it, as a pick in Search does; Shift and Enter adds a racked
-  device to what is picked. Space is left alone: on the drawing it is held to pan. A band of several cables and a
-  tray select nothing. Escape clears the selection and, for someone going through the page with Tab, leaves the
-  ring on the thing, where React Flow took the keyboard off it. In the Diagram look Enter selects a box's device
-  and a line's cable. The words read out after a thing's name say the key and nothing else (`KEYS_SAID`), in
-  place of React Flow's, which offered Space, moving and deleting. A row, a band of several cables and the cables
-  that leave the room, which Enter does not select, are read without them. The key is a row of the shortcuts
-  table (`select-focused`). `drive-undo-notes.mjs` and `drive-sample.mjs` drive it.
-- **The keyboard's way round the drawing** (r159). A device on a wall, a desk or a ceiling takes a Tab stop, right
-  after its wall and left to right (`drawing/ownStop.ts`), and Enter selects it as a press does; a thing on a shelf
-  was already a button. The row label and the cables that leave the room take none, since Enter does nothing on
-  either; the buttons on them keep theirs. A thing inside a node that Tab lands on is brought into view clear of
-  the tool row and the zoom buttons, as React Flow does for a node. **G** takes the keyboard to the drawing: to the
-  selected thing when it is drawn, or else to the first rack (`drawing/toDrawing.ts`, `to-drawing` in the
-  shortcuts table, so the sheet lists it). In the sample that is 1 press where the first rack was 25 from the top
-  of the page. A pressed port stands on a square of ink, with a hairline of the page's colour round it
-  (`drawing/PortPick.tsx`), whether its card or Details is showing; a selected cable's two ports keep their ring.
-- **Things on the drawing say their names** (`drawing/thingSays.ts`). Everything on the drawing that takes the
-  keyboard has a name for a screen reader, handed to React Flow as `ariaLabel`. A device says its name, what it is
-  and where it is ("router-1, router, Rack 1 U10"); a rack its height and the units in use; a shelf and a wall
-  what they hold; a cable its own label and its two ends by device and port ("Office run, switch-1 port 7 to
-  switch-2 port 1"), with an end outside the room or not connected said as that; a band of several cables how
-  many it stands for; a box, a label, a note, an area and a line on the open canvas their own words. The kind of
-  thing is read in place of "node" and "edge" (`SAID_AS`). Before, React Flow's own words were no name at all for
-  a device, a rack, a shelf or a wall, and "Edge from" and two ids for a cable. The Diagram look's boxes and lines
-  have the same names. A device on a wall takes a Tab stop of its own (r159) and says its name and what it is; a
-  thing on a shelf is a button of its own and says its name. A cable's two ends, a band's two devices and the things on a wall are
-  read in name order, a number in a name by its value ("switch-2" before "switch-10"), an end outside the room
-  last: the design keeps no order of its own for them, and read as it holds them, two things made in the same
-  millisecond came out either way round, so a design and its copy named the same cable differently. A shelf's
-  things are read in the order they sit. The names were read back from Chromium's accessibility tree, not
-  listened to with a screen reader; an area and a line on the open canvas were not read back. `thingSays.test.ts`
-  holds the words; `drive-sample.mjs` reads them in both looks.
-- **A port says what it is, wherever it is drawn** (`drawing/faceplate.ts` `portSays`). A port's button has one
-  set of words as its tip and as its name for a screen reader: the port, its connector, where it sits on the
-  plate, an optic or an empty cage, and cabled or free. On a wall and on a shelf a port is drawn in a plain row,
-  so where it sits is left out. Before, such a button had its label alone as a name ("1") and no tip. A wall
-  port's tip follows its picture: the row is not drawn until the camera is past the Rack stop, and until then the
-  port has no tip and is out of reach (the next entry), as a rack port is until its glyph is drawn. An inlet on a
-  wall has its tip on the button too: its slot, and fed, fitted with no lead, or not fitted (`drive-sample.mjs`
-  reads the wall's; the sample's shelf draws no ports, so the shelf's are held by `ShelfPlate.render.test.ts`).
-- **A device on a wall answers as one in a rack does** (`drawing/SurfaceNode.tsx`, `drawing/ownPress.ts`). A wall,
-  a desk and a ceiling keep a press on one of their things to themselves, and the quick card, which listens on
-  the document, never heard it. Such a press is now sent on to the card by name (`ownPress`). The card says what
-  a rack device's says: its kind, its name, the management address to copy, the model, where it is and how many
-  of its ports are cabled (`quickCard.ts` reads the device's record wherever it sits, and the peek has the same
-  rows). A double-click opens it, as it opens one in a rack, and the card says so. It once doubled the zoom: the
-  device's box is now marked `nopan`, which keeps the canvas from taking the double-click as its own. A drag that
-  starts on a device on a wall no longer moves the view for the same reason; one that starts on the wall itself
-  still does. Selected, a thing on a wall has the four corner ticks; it had no mark. A device on a wall or a shelf that is picked in Search is brought into view
-  at the faceplate stop (`Drawing.tsx` `showRequest`): the camera once went to that stop about the middle of the
-  view and left the device off the screen. Until a wall thing's ports are drawn they are out of reach
-  (`.drawing-surface__port-row--undrawn`): no Tab stop, no press, nothing read out, and a press there is a press
-  on the thing. Each once took a Tab stop, and a press where one was selected the port and took the camera to
-  the faceplate stop. The inlets of a thing on a wall are marked the same way, by the style sheet's rule; no
-  design to hand has one, so that is not seen in a browser. `drive-sample.mjs` drives the card, the mark, Search
-  and the ports.
-- **A port answers when it is drawn, and only then** (`drawing/ChassisNode.tsx`; `drawing.css`
-  `.drawing-chassis__ports--undrawn`). Below the 125% band a rack device's ports are not drawn, and they are now
-  out of reach as well: a press, a pointer at rest, a right-click, a double-click or a drag where one lies is the
-  device's. Each once took the pointer unseen: a press there got a port's card, a double-click the port's panel
-  and the faceplate stop, and a drag from a free one drew a cable out of it. They keep their place, so every cable
-  ends where it did (the cables' ends were read before and after and are the same). Drawn, a pressed port sends
-  its press on to the quick card (`ownPress`), in a rack, on a wall and on a thing opened beside its shelf; it
-  once kept the press. Far out, a cable's coloured end on a plate stands for its cable when pointed at (the entry
-  after next); a press there is the device's.
-- **On a wall a cable gives way to what it is drawn over** (`drawing/cableYield.ts`, `drawing/CablesYield.tsx`;
-  `drawing.css` `[data-cables-yield]`). A wall, a desk or a ceiling is one node under every cable, and a cable
-  ends on its own port, so a cable's wide unseen hit stroke took the pointer wherever it ran over a port, a device
-  or a board's name there: pointing lit the cable and showed its peek, a press selected it, and a double-click
-  opened its panel. While the pointer is on such a thing the cables now give way: the drawing is marked, the style
-  sheet takes the pointer off what a cable draws and off its hit stroke, and the hover, the press, the menu, the
-  double-click and the drag are the thing's, as in a rack, where a device is drawn over the cables. A cable's
-  tags, badges and tie grips stay in reach. Along the rest of its run a cable is pointed at and pressed as before,
-  and it lights as soon as the pointer leaves the thing. A press that no pointer movement came before (a finger, a
-  click straight after the camera moved) lands on the cable, which passes it on to the thing under it as the same
-  event at the same place (`passToWallThing`); the same for a double-click and a right-click. Not done: a band of
-  cables over a wall thing does not fan out again until the pointer moves. `cableYield.test.ts` holds the rule;
-  `drive-sample.mjs` drives a covered port of the desk's switch with the pointer, a right-click, a double-click
-  and a tap.
-- **Far out, a cable's coloured end stands for its cable** (`drawing/cableEndSpot.ts`; `ChassisNode.tsx`
-  `CableEndSpot`). Below the 125% band each cable ends on a rack device in a coloured square where its port is.
-  The square is part of the cable's drawing, which lies under the device, so pointing at one said only what the
-  device is. The device now lays an unseen spot over each of its cabled ports while they are not drawn, beside the
-  port and never in it. Pointing at a spot whose square is drawn lights the cable at once and, after the usual
-  pause, shows the cable's peek: where it goes. In the Faded style that is its whole run. A press, a double-click,
-  a right-click and a drag there are still the device's (`thingOf` does not know the spot; `targetOf` does), and a
-  finger, which has no hover, lights nothing. A spot with no square (the cable is hidden, runs in a band, is cut
-  to a stub, or is a power lead that goes to the rail) says what the device says. So does a spot whose square
-  goes from under the pointer: off an open band and onto one of its ends, the band closes, the cable is no longer
-  the one pointed at (`cableHover.ts` `cableGone`) and the peek is the device's (`PortPeek.tsx`
-  `targetWhenShown`). `cableEndSpot.test.ts`, `cableHover.test.ts` and `ChassisNode.render.test.ts` hold it;
-  `drive-sample.mjs` drives both kinds of spot and the way off an open band.
-- **A shelf and the things on it answer like a device in a rack** (`drawing/ShelfPlate.tsx`; `Drawing.tsx`
-  `onSelectOccupant`). A press on a shelf gets the shelf's card: where it is and what is on it. A press on a
-  device on it gets the device's. Such a press selects and leaves the camera where it is. It once glided to the
-  faceplate stop: far out the thing left the pointer, the second press of a double-click missed it, and nothing
-  opened. A double-click now opens the device, on a shelf and on a wall (`doubleClick.ts` `holderDoubleClick`);
-  anywhere else on a shelf's tray it steps into the shelf as before. At the faceplate stop the selected thing
-  still opens beside its shelf. A passive thing on a shelf (a splitter, an outlet) has no card of its own.
-  `keepInView.ts`, which panned to show the opened box after the glide, went with the glide.
-- **Where the quick card hangs** (`drawing/quickCardPlace.ts`, pure; `QuickCard.tsx` reads the boxes). Right of
-  the thing on a dotted line, or left of it when the canvas has no room on the right. A thing on a shelf hangs it
-  off the end of the shelf. A port hangs it off the end of its device, with the line running back to the port, so
-  the ports beside the one pressed stay in reach; where the device is wider than the canvas the card stays beside
-  the port. The card is hidden only while the end its line starts from is out of view. A thing whose right end
-  lay past the edge of the canvas once had its card placed on its left and then hidden. `drive-sample.mjs` drives
-  the ports far out and close in, the shelf, both double-clicks and where the card hangs.
-- **A press at the edges of things** (sign-off r167; `drawing/ownDoubleClick.ts`, `drawing/cableMeant.ts`,
-  `drawing/dragLost.ts`, `buildDrawingNodes.ts` `racksStay`). Five things a double-click or a drag got wrong where
-  one thing meets another. The line that says how many cables cross (`.drawing-cable-crossing`) sat at the height
-  of the zoom pill, which lay over its middle; it sits above the pill now, as the empty design's note does. At a
-  crossing a press showed the card of the cable the pointer picked and a double-click opened Details on the one
-  on top; both now mean the one picked (`cableMeant`). The hover card there described the cable on top while
-  another was lit; it is the picked cable's as well (`PortPeek.tsx` `cableShown`, read from the crossing line's
-  `data-picked` and `data-among`). A double-click on a thing never zooms: React Flow zooms on
-  a double-click wherever a drag would move the view, which is every thing that cannot be dragged (a Diagram box,
-  a rack under the Pan tool, a device in a save from History), so the thing is marked `nopan` for that
-  one event and no longer, and a drag that starts on it still moves the view. A wall's bare part is ground and
-  still zooms, as bare canvas does. With the Pan tool, which the canvas opens with, a drag that starts on a rack
-  moves the view and the rack stays; the pointer there is the hand bare canvas shows. A device in the rack is
-  picked up under either tool, and the Select tool (V) moves the rack as before; its hint says so
-  (`shell/hintWords.ts`). A dragged rack or rack device
-  follows from where it was pressed: React Flow begins a drag at the first move past its threshold and measures
-  from there, so the thing trailed the pointer by that first step, and far out, where the step is more than half
-  a rack unit, a device brought back to where it was pressed landed one unit off (`dragLost` adds the step back).
-  Not done: a drag that starts on a shelf or on a device on a wall moves neither the view nor the thing, and with
-  Space held a drag that starts on a rack or a device moves the thing. The hover card follows the pick only where
-  the cable under the pointer is one of those the crossing counts, so at the outer edge of a cable's unseen stroke,
-  where `cablesUnder` no longer reaches that cable, the card is still the one under the pointer. The unit tests
-  beside each file hold the rules; `drive-sample.mjs` drives all five and the hover card, and
-  `drive-rack-place.mjs` picks the Select tool before its drag.
-- **The arrow keys go through an open menu's rows** (`shell/menuKeys.ts`, wired in `shell/Popover.tsx`, so in every
-  menu the bar opens: the design's, Sample, Doing, the account's, the lens's, Layers, Look, Views and the zoom
-  stops; and in the ⋯ of the It's down panel, the one panel head that has rows). Down and Right step on, Up and
-  Left step back, and both go round at the ends; Home and End go to the first row and the last. From the button
-  that opened the menu Down goes in at the top and Up at the bottom, and no other key goes in. A field keeps its
-  arrows. The right-click menu had Up and Down already (`drawing/ContextMenu.tsx`).
-- **A menu, finished for the keyboard** (`shell/Popover.tsx`, `shell/menuKeys.ts`). Opened from the keyboard, a
-  menu starts with the keyboard on its first row (`pressedByKey`: a click with no click count); opened with a
-  press, the keyboard stays on its button. It closes when the keyboard leaves it and its button (`focusLeft`),
-  where it once stayed open over the page; going nowhere, as on a press on the menu's bare edge, is not leaving.
-  A greyed row is marked `aria-disabled` and not `disabled`: Tab and the arrows reach it, so the reason written
-  in it is read, and a press or Enter on it does nothing and leaves the menu open (`pressRow`). It is drawn as
-  before, faded to 45%; with the keyboard on it, it is drawn whole in the muted colour, so that its focus ring
-  is whole (`shell.css`). Its words and its reason are read apart ("It's down, select a device first": `rowSaid`, the row's
-  `aria-label`); read from the row itself they ran together. The ⋯ of a device in Details is a list of its own
-  (`drawing/Editor.tsx` `DeviceMore`) and has the same three: first row from the keyboard, the arrows through
-  its rows, shut when Tab leaves it. `drive-sample.mjs` drives Layers, Doing, Look, Views and the ⋯ list.
-- **The shortcuts sheet and the keys agree** (`shell/shortcuts.ts`; `drawing/nodeKey.ts` `escapeClears`). The
-  sheet says Esc clears the selection. In the Diagram look it did nothing; it now clears the selection there as
-  it does on the Canvas. One Esc still puts away one thing: a menu or a dialog over the page, a hover card and
-  the card beside the selection each go first, and a field keeps the key. The keyboard stays on the box it was
-  on. Holding Space and dragging moves the view whichever tool is on. That is React Flow's own and worked
-  already; it is now a row of the sheet (`pan-hold`, with no key spec, as the double-click to rename has none).
-  `drive-sample.mjs` drives the Escape; `drive-shortcuts.mjs` drives the drag with Space held and reads the row.
-- **One home for every control** (ADR-0091, sign-off r116, 2026-11-12). The bar is the same on Canvas,
-  Diagram, Inventory and Sheet and holds Undo and Redo; the lens is in each view's tool row; the bottom
-  pill is zoom only. One Back, first in the tool row, only when there is somewhere to go. Every right
-  panel has one head (`shell/PanelHead.tsx`); the Trail is a tab inside History; Layers and Look are two
-  pop-overs. A click gives the quick card when Details is folded and fills Details when it is open
-  (`shell/clickAnswer.ts`); a double-click goes in (`drawing/doubleClick.ts`). Menus are shorter (device
-  10 rows, rack 7, empty canvas 8) and ports, cables and portal trays have their own; Ctrl K still finds
-  every action. The entries above and below describe r58 and r66 as first built; where they differ, this
-  one is current. Inventory and Sheet have a Checks tab on the edge too (sign-off r120): the design's one
-  engine and mirror live in `design/useDesignEngine.ts`, held by DesignPlace and shared by both places, so
-  switching view never boots it again. There the panel stays folded until opened, has no Show, and a name in
-  it opens that item's page (`inventory/elementRow.ts`). Firmware is a choice inside Plan a change (sign-off
-  r120; see Maintenance plans) and stays in the panel's Firmware section and Ctrl K. The browser drive scripts were edited for the new layout but not run.
-- **Quick card and peek** (sign-off r59, r66; `drawing/quickCard.ts`, `scripts/drive-quick-card.mjs`). A
-  click on a device (or one of its ports), rack, shelf, cable or free box also puts a small card beside
-  it on a dotted line: what it is, its name, the management address with Copy, model, place and ports,
-  and Details, which shows the panel even when it was folded. A racked device, a rack, a shelf, a device on a
-  shelf or a wall, a port once it is drawn and a cable get the card. A cable's line keeps its press to itself,
-  so it sends the press on by name (`ownPress`), with the cable the pointer picked where two cross; a cable once
-  got no card. In the Diagram look a box gets its device's card and a line its cable's (`PortPeek.tsx` `THINGS`);
-  a box's card leaves out the double-click line, since a box has no inside there. A shelf's card ends
-  "Double-click to open the shelf", as a device's ends "Double-click to open inside" (`quickCard.ts`
-  `OPENS_HINT`). A passive thing on a shelf or a wall gets none. The card follows the camera and goes on Esc, a
-  click on empty canvas, a double-click anywhere but on the card, or a drag. A double-click on a word in the card
-  selects the word. One on a device's name puts the card away as the name box opens, so the first Esc after it
-  closes the box: the name keeps its double-click to itself, so the card hears it on the way down. `drive-sample.mjs`
-  drives the cable's card, the crossing, the Diagram look, the shelf's line and the name box. A pause over a thing shows a peek card. The pause has to
-  be the person's: after a press, a key or the wheel nothing shows until the pointer has moved, so what a
-  gliding camera brings under a resting pointer puts up no card (r149).
-- **Shelves** (r56, `scripts/drive-shelf-room.mjs`). A shelf draws as a tray: hairline sides, an ink lip
-  the things stand on 2px clear of, its name as a caption, names whole, what does not fit folded into one
-  "+N". A double-click, **Open shelf** (right-click or panel) or the "+N" opens the shelf drawn twice,
-  lined up (sign-off shelf-view, answer C, schema 0.40): a strip seen from above (at half depth, 300 mm
-  deep) over the shelf seen from the front between the rack's posts, to scale. Dashed lines join each
-  thing's two drawings and pointing at either lights both. Each thing sits at its `SitsOn.x_mm` and
-  `SitsOn.y_mm` (back from the lip), or is packed by slot along the front until someone drags it; a writer
-  drags it left or right in either view, or back and forward in the strip (snapping to neighbours and 10 mm
-  steps, Alt to place freely, arrow keys too) and the slots follow the order. A box is the catalogue's
-  `size_mm` when its model records one (solid edge: ten desktop models so far) or a guess from its ports
-  (dashed edge). Cables hang from
-  their ports with the restored physics (`drawing/cablePhysics.ts`) and swing after a move; one leaving
-  the view runs up or down the nearer post to a tag. **Front, Right, Back and Left** walk round it (version
-  3): from an end the shelf is 300 mm across, the strip turns with the view, and side ports show there.
-  A writer runs a cable by clicking a free port, then the port at the other end on any side. An AI
-  connection reads and may propose `SitsOn.x_mm`/`y_mm` (layout), and an AI idea the ideas panel shows is
-  drawn on the shelf as it would leave it, in the plan colour, with dragging off until it is accepted. The bar's
-  path and Esc lead back out. Each rack line is drawn once
-  (a shared edge between stacked devices is one line) and a device's name sits level with its U number.
-- **The panel** (r57, r60, r65). Its foot sits on the bottom edge on every tab; inside an opened device
-  it says **Back** instead of Open inside. It ends with **Also in**: the plans that touch the device, its
-  open checks and AI ideas about it. Details' sections after Device and Location can be hidden and
-  reordered (kept in this browser; Management cannot be hidden). Connections lists six and Show all. A
-  design reopens on the place and panel tab it was left on; Esc closes only the top thing (with Search, a
-  sheet, a dialog or a menu from the bar over the page the Esc is that thing's, and a device's card behind
-  it stays; r149. Before the menu was counted, Esc put away the card behind an open menu and left the menu
-  open; `shell/clickAnswer.ts` `openAbove`, `drive-sample.mjs`). Names of
-  devices, ports, racks and cables in Plans, Checks, History, It's down and Trace select the thing.
-- **Model suggestion** (`document/guessModel.ts`, `scripts/drive-model-guess.mjs`). A box typed by hand
-  is offered one catalogue model when its platform, notes, port names or cable labels name it, or a
-  vendor hint fits with every typed port kept ("Looks like the Arista DCS-7050S-52", with the reasons);
-  "See what changes" opens the swap preview, and nothing is written until the person swaps. The swap
-  pairs a typed `Et49`, `eth49` or `Port 49` with the model's port 49.
-- **Open a device, paste a config anywhere** (ADR-0060 step 8). Right-click Open or double-click enters
-  "jot mode" (`components/jot/`): the device large with its ports, equipment dragged in, cables dragged
-  port to port, Config and Inside buttons, Esc out. Ctrl+V or Paste config runs text through the wasm gate
-  (`components/paste/`) and shows a card: hostname, platform, interfaces, what the gate destroyed by kind
-  (never values), attach to the same-named device or add a new one. Nothing is stored until you choose.
-  Not built: replacing a device's capture; a cable to a free box on the full canvas.
-- **Config drawer and inside stop** (ADR-0052): the gate runs in the browser; a driven run proves seven
-  device-length credentials absent from every save body. The drawer shows the six rules, a black block
-  where a value was destroyed and a lit port per built line. Readers see text only. Inside shows a
-  firewall's zones, interfaces, policy rail, routes and tunnels, never a verdict.
+**The canvas** (one canvas, detail by degrees; ADR-0060). Trimmed 2026-12-12: how each behaviour came to be is
+in the PRs and the sign-off cards named; this says what is there now.
+- **Racks and devices.** Opening a design reads the plain face (ADR-0049) and draws racks with rails, U
+  numbers (only the even ones under 77.5%), hatched free runs, device boxes and ports that fade in toward the
+  faceplate. Camera stops: closet 87.5%, rack 100%, faceplate 200%, inside 300%; a stop from the zoom menu lands
+  on the selection or the nearest thing (`racks/zoomAim.ts`, `cameraOntoRack`). Ctrl+wheel or pinch zooms (to
+  400%), the wheel pans, out to 77.5% or as far as the camera has been (`geometry.ts` `wheelFloor`). Fit keeps
+  trays clear of the tool row and zoom pill (`paddingClearOf`). A design reopens where its camera was left while
+  that view still shows something (`design/resume.ts`). Placing snaps to a unit and refuses an overlap with a
+  shake. Every change saves: one in flight, the latest queued, a refusal shown and never rolled back. A rack is
+  42U, 24U, 12U or typed, refused below what is mounted.
+- **Spot unknown** (#295, schema 0.47). A device can be in a known rack at an unknown unit (`MountedIn` with no
+  `position_u`; `commands.ts` `mountSpotUnknown`). It draws in a dashed "Spot unknown" strip under the frame
+  (`geometry.ts` `spotStripTops`), takes no unit, and is kept apart in `RackView.spotUnknown`; `view.ts`
+  `rackDevices` is everything in a rack and `rackSpot` says where. Dragging it into the frame sets its unit, one
+  undo step. Import puts a row with a known rack and a missing, taken or too-small unit there.
+- **Rear elevation** (ADR-0050): front and rear for every rack; supplies are parts in slots with their own
+  serials; *single-fed* and *one fitted* are derived. Racks have a row and bay. A rack dragged with the Select
+  tool keeps its place (`LayoutPin`, saved as seen from the front; undo returns it to its bay; ADR-0074 decision
+  5) and carries its devices, shelves and cables at every frame (`drawing/movedNodes.ts`). A read-only viewer's
+  drag lasts the session.
+- **Shelves, surfaces, sketches** (ADR-0051): shelves take units and slots; devices fix to a wall, floor, desk,
+  ceiling or board, which stand in columns beside the racks (`drawing/rows.ts` `panelColumns`). A device with no
+  model carries ports typed by hand and says so. Outlet boxes and panels get pass-through pairs and a lit path.
+- **Cables.** Bundles fan open on hover; a hovered or selected cable lights its whole path; one leaving the
+  closet ends in a dashed portal tray. PSU inlets sit on the rail. Ports sit at catalogue row and column and
+  cables leave a port's own edge; at 200%+ a bundle splits with port labels. Over a wall thing a cable gives way
+  to the thing (`drawing/cableYield.ts`); far out, a cable's coloured end stands for it on hover
+  (`drawing/cableEndSpot.ts`).
+- **Free boxes, lines, areas** (ADR-0060 step 7, schema 0.13): lines, dashed boxes, marquee select, copy,
+  paste, duplicate, guides, arrow nudge, Align / Spread / Group / Label, areas that carry what sits inside. A
+  device with no place is pinned right of the racks (`racks/canvasSpots.ts`) with its whole self; a racked
+  device's menu has "Take it out, place it later". Not built: line routing, a highlighted drop unit, touch marquee.
+- **Look switch** (ADR-0061): Rack (faceplates, dressed cables) or Diagram (plain boxes, square lines in sheath
+  colour, view and select), kept per browser, account and design (`drawing/look.ts`). A cable whose far end is
+  off screen draws as stubs ending in a tag (`drawing/stubs.ts`).
+- **Back** (ADR-0068 §2, `racks/JumpTrail.tsx`): one "Back to ..." over the canvas, its ▾ a containment tree of
+  where you are (not history). The browser's own Back and Forward move between places, canvas and Inventory
+  (`state/whereHistory.ts`, #86 round of 2026-12-12).
+- **Equipment list** (right edge; opens by itself on an empty design until closed once; ADR-0068 §3): search,
+  Common / On a wall / Exact models; Common devices arrive named with a role. **Not here? Describe it**
+  (`components/describe/`): rows of ports per face (front, rear, left, right, top; schema 0.22), kept in this
+  browser under Your models. Not built: PoE marking, an organisation-wide model store.
+- **Swap model** (r28-swap, `document/swapModel.ts`): keeps the device and every port the new model has by
+  name; a lost port's cable stays as a loose end in Missing links; the serial is cleared; one undo step.
+  **Model suggestion** (`document/guessModel.ts`) offers one catalogue model for a hand-typed box, with reasons.
+- **Menus and keys** (r58, ADR-0091 / r116). One grouped device menu everywhere (right-click, ⋯, Ctrl K,
+  Inventory rows); greyed rows stay with the reason. A rack, shelf and wall list Remove, greyed with what is
+  still on them until empty (spot-unknown devices count). One home for every control: the same bar on Canvas,
+  Diagram, Inventory and Sheet with Undo and Redo, the lens in each tool row, zoom alone in the pill, one panel
+  head (`shell/PanelHead.tsx`). Arrow keys, Delete and Backspace belong to the selection unless a control used
+  them (`shell/keyOwner.ts`); a pick answers once (`racks/focusRequest.ts`); Enter selects what the keyboard is
+  on (`drawing/nodeKey.ts`); G takes the keyboard to the drawing (`drawing/toDrawing.ts`); menus take arrows,
+  Home and End and close when the keyboard leaves (`shell/menuKeys.ts`, `shell/Popover.tsx`); one Esc puts away
+  one thing, and Escape in a field is the field's (`shell/shortcuts.ts` `isTypingTarget`). The shortcuts sheet
+  and the keys agree.
+- **Names for a screen reader** (`drawing/thingSays.ts`, `drawing/faceplate.ts` `portSays`): every thing that
+  takes the keyboard says its name, kind and place; cable ends in name order. Read back from Chromium's
+  accessibility tree, not listened to with a screen reader.
+- **Presses at the edges** (r167; `drawing/ownDoubleClick.ts`, `cableMeant.ts`, `dragLost.ts`, `ownPress.ts`).
+  A double-click on a thing never zooms; at a crossing a press and a double-click mean the picked cable; a drag
+  follows from where it was pressed; with the Pan tool a drag on a rack moves the view. Ports answer only once
+  drawn. Not done: a drag from a shelf or a wall device moves nothing; with Space held a drag on a rack moves it.
+- **Quick card and peek** (r59, r66; `drawing/quickCard.ts`, `quickCardPlace.ts`). A click puts a small card
+  beside a device, port, rack, shelf, cable or free box (what, name, management address with Copy, model,
+  place, ports, Details); it hangs right, or left when there is no room, and goes on Esc, an empty click or a
+  drag. A deliberate pause shows a peek.
+- **Shelves opened** (r56, shelf-view C, schema 0.40): a tray drawn twice, from above and from the front, to
+  scale; things at `SitsOn.x_mm`/`y_mm` or packed by slot; drag with snapping; Front, Right, Back and Left walk
+  round it; cables hang with physics (`drawing/cablePhysics.ts`). AI ideas show in the plan colour.
+- **The panel** (r57, r60, r65): one foot on every tab, **Also in** (plans, checks, AI ideas), Details sections
+  that hide and reorder, Connections with Show all; a design reopens on its place and tab.
+- **Open a device, paste a config** (ADR-0060 step 8, `components/jot/`, `components/paste/`): jot mode with the
+  device large; Ctrl+V runs the text through the wasm gate and shows a card of what was found and what the gate
+  destroyed (by kind, never values); nothing is stored until you choose. Not built: replacing a device's
+  capture; a cable to a free box on the full canvas.
+- **Config drawer and inside stop** (ADR-0052): the drawer shows the rules, a black block where a value was
+  destroyed and a lit port per built line; readers see text only. Inside shows a firewall's zones,
+  interfaces, policy rail, routes and tunnels, never a verdict.
 
 **Inventory, notes, undo** (ADR-0053, 0058, 0059)
 - Two places over one document: Canvas and Inventory. Inventory has a rail of kinds, a device grid
   grouped per rack, the Gaps section, one page as the editor, and Show on rack. A column is at least as wide
   as its head needs, sort mark included, so no head is cut (`inventory/headRoom.ts`; r149). Networks kind: VLANs,
-  subnets, Docker networks with containers and published ports.
+  subnets, Docker networks with containers and published ports. A trunk's native VLAN (`VlanMember.native`,
+  schema 0.47; EOS `switchport trunk native vlan` sets it) sends that VLAN untagged; untagged hosts on one
+  VLAN-aware switch's plain trunks share one subnet row (`networks-derive.ts` `untaggedPlanes`). About 0.5 s to
+  derive at 500 switches of 24 ports (was 1.2 s).
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps
@@ -1319,7 +1073,10 @@ address and the proxy's (`access_log.rs`). How big a design goes, measured: `doc
 every save is intact", "Broken at save N"), lists saves newest first, shows any save read-only with its
 changes outlined, and **Restore this version** (Draw) makes a new save. It opens beside whichever view is on
 screen, Inventory included. A past save is drawn on the canvas only: choosing one from another view goes there,
-and leaving the canvas with one showing goes back to now. The banner that names the save sits in the canvas bar
+and leaving the canvas with one showing goes back to now. What each save changed is read off the open design's
+own log between two saves' last batches (`design_payload.batch_tail`, migration 0146; a change's own batch id),
+so a version is downloaded only when picked; versions saved before that, or a log that cannot say, are read the
+old way (#140, `historyDiff.ts` `describeBatches`). The banner that names the save sits in the canvas bar
 (`shell/CanvasBar.tsx`, the `canvas-note` slot): beside the tools where both fit on one line and under them where
 they do not, so the tools never lie over it, and it stays solid while the tools fade in a drag (`drive-history.mjs`
 checks it clear of the tools at two widths). The banner has its own **Back to now** beside its words
@@ -1549,7 +1306,7 @@ failures, staleness and an out-of-date keys file reach the console banner.
 - Wire shapes have no cross-language vector yet.
 - Unbuilt: saved filters and grids for racks, cables and ports; unreachable-policy hatching; the
   assistant panel; a Proxmox dictionary. (Optics are built: ADR-0073.)
-- The old Rust-assembled HTML client is retired, on disk under `crates/fathom-artifact/`, not served.
+- The old Rust-assembled HTML client is gone: `crates/fathom-artifact` was deleted (#86); its corpus and finder tests live in `fathom-wasm`'s `tests/corpus_frame.rs`.
 
 ---
 

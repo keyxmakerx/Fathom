@@ -5,6 +5,7 @@
 import { isTypingTarget, matches } from '../shell/shortcuts';
 import type { RackView, Selection } from './contract';
 import { overlapsRack } from './geometry';
+import { rackDevices } from '../../document/view';
 
 type RackWithDevices = Pick<RackView, 'id' | 'heightU'> & { chassis: ReadonlyArray<{ id: string; positionU: number; heightU: number }> };
 
@@ -12,7 +13,7 @@ type RackWithDevices = Pick<RackView, 'id' | 'heightU'> & { chassis: ReadonlyArr
 export function rackedDevice<R extends RackWithDevices>(racks: readonly R[], selected: Selection | null): { rack: R; device: R['chassis'][number] } | null {
   if (selected?.kind !== 'chassis') return null;
   for (const rack of racks) {
-    const device = rack.chassis.find((c) => c.id === selected.id);
+    const device = rackDevices(rack).find((c) => c.id === selected.id);
     if (device) return { rack, device };
   }
   return null;

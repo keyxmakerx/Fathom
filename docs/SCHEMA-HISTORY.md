@@ -176,3 +176,7 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 
 0.46 is a doc's kind (device docs and runbooks, #59, sign-off d59, approved 2026-12-11): one optional field, Doc.kind, an enum of device_page, runbook, incident, overview and note (field key 780, from the block 780-789 set aside for this build). Absent reads as a note, so every doc written before 0.43 opens as it was. The body's `[[<node id>]]` links and `[[facts <node id>]]` blocks are text inside the existing Doc.body, not fields. Nothing removed, retyped or reordered. 62 §16.2: a new optional field is minor. Whole change = MINOR. The reader still opens 0.10 to 0.45. (Built at 0.43 and renumbered to 0.46 in combined PR 4, after load balancers, VER-5 and INV-3/INV-4 took 0.43 to 0.45.)
 
+
+## 0.47
+
+0.47 closes two small gaps (#86, #295). VlanMember.native, an optional bool (field key 860, from the block 860-869 set aside for this build): on a trunk, the member VLAN the port sends untagged; absent reads as tagged, so every older design means what it did. MountedIn.position_u goes "1" → "0..1": a chassis can be in a known rack at an unknown unit, drawn in the rack's "spot unknown" strip until someone drags it to a unit. 62 §16.2: a new optional field is minor, and a lowered lower bound is the 0.4 precedent (PhysicalPort.label), minor. Nothing removed, retyped or reordered. Whole change = MINOR. The reader still opens 0.10 to 0.46.

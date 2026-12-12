@@ -30,12 +30,13 @@
 //! # The drift this file cannot catch, and who does
 //!
 //! `include_str!` had one virtue: the bytes could not disagree with the repo,
-//! because the compiler read them from it. Handing them in loses that, and the
-//! replacement guard has to live where the handing-in happens — the artifact
-//! assembler. `crates/fathom-artifact/tests/artifact.rs` reads the directory,
-//! decodes the frame spliced into the built page, and fails if they differ by
-//! one file or by one byte. That is the same protection `fathom-ingest`'s old
-//! `tests/embedded.rs` gave, moved to the boundary that now carries the risk.
+//! because the compiler read them from it. Now the browser hands in what the
+//! server serves (`GET /engines/dictionaries`, ADR-0044 Phase 5;
+//! `client/src/engine/frames.ts`): the operator's installed engines, not the
+//! repository's files. Drift there is the server's to guard: `fathom-server`'s
+//! `engines.rs` re-checks every pack on read with these same gates, and its
+//! floor keeps every secret the shipped dictionaries name in the gate, whatever
+//! an installed engine leaves out.
 
 use std::collections::BTreeMap;
 

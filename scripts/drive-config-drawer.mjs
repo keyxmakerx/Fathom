@@ -65,8 +65,7 @@ const PREVIEW_CATALOGUE = HARNESS.catalogue;
 // ---------------------------------------------------------------------------
 // The two canaried pastes. `PASTE_ONE` is `crates/fathom-wasm/tests/paste.rs`'s
 // own `PASTE`, verbatim, carrying the `SuperSecret123` canary that test
-// pins by name. `PASTE_TWO` is `scripts/drive-reconciled-paste.mjs`'s own
-// `PASTE` in SHAPE only — sent as the second paste attempt ADR-0052 §5's
+// pins by name. `PASTE_TWO` is a second paste in the shape of the first — sent as the second paste attempt ADR-0052 §5's
 // amendment says the drawer must refuse ("the door refuses a second
 // paste... and says so"), so this also proves a REFUSED paste leaks
 // nothing either.

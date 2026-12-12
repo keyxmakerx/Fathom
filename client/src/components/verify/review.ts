@@ -7,6 +7,7 @@
 // bucket). Accepting adds notes through the ordinary document functions, folded into ONE undo
 // step, as accepting a cable correction does (`inventory/corrections.ts`).
 
+import { batchLabel } from '../../document/batchLabel';
 import type { CountView, ScanView } from '../../api/counts';
 import { foldFrom } from '../../document/freeform';
 import { chassisOfCard } from '../../document/cards';
@@ -134,7 +135,7 @@ export const elsewhereKey = (node: string): string => `elsewhere:${node}`;
 export const missingKey = (node: string): string => `missing:${node}`;
 
 /** The history line an acceptance leaves. */
-export const acceptedCountLabel = (label: string): string => `accepted the count of ${label}`;
+export const acceptedCountLabel = (label: string): string => batchLabel(`accepted the count of ${label}`);
 
 /** "2026-11-30", the day (UTC) a scan was made. */
 const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);

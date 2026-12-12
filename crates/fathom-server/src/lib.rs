@@ -77,6 +77,7 @@ pub mod counts;
 pub mod crypto;
 pub mod db;
 pub mod design_api;
+pub mod design_payload;
 pub mod designs;
 pub mod device_read;
 pub mod device_read_admin;

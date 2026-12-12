@@ -23,6 +23,8 @@ use deadpool_postgres::Transaction;
 use fathom_canon::Json;
 
 use crate::authority::Capability;
+use crate::chain::EntryType;
+use crate::chains;
 use crate::crypto;
 use crate::designs::DesignError;
 use crate::grants::{self, Authority};
@@ -42,6 +44,10 @@ pub const MAX_OPEN_PER_DESIGN: i64 = 200;
 const MAX_OWN_LISTED: i64 = 200;
 /// A Draw list also carries this many recently decided ones, for the cable's history.
 const MAX_DECIDED_LISTED: i64 = 100;
+/// A decided correction is deleted this long after its decision (#126); migration `0145`'s policy
+/// holds the same age. Its send and dismissal stay on the organisation's chain, an accept in the
+/// design's history.
+pub const KEEP_DECIDED_DAYS: i64 = 365;
 
 /// One correction as the API returns it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,6 +316,31 @@ async fn seal(
     Ok(((ciphertext, nonce), key.epoch))
 }
 
+/// Files a send or a dismissal on the organisation's chain (#126): ids, the kind word and the
+/// actor, never the text. An accept is a design edit and is in the design's own history.
+async fn file(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    entry_type: EntryType,
+    fields: &[(&str, &str)],
+) -> Result<(), DesignError> {
+    let mut all: Vec<(&str, Json)> = fields
+        .iter()
+        .map(|(k, v)| (*k, Json::Str((*v).to_string())))
+        .collect();
+    all.push(("actor", Json::Str(auth.ctx.actor().to_string())));
+    chains::append_org(
+        tx,
+        auth.ring,
+        auth.ctx,
+        auth.tenant_key,
+        entry_type,
+        &grants::entry_metadata(entry_type, &all),
+    )
+    .await?;
+    Ok(())
+}
+
 /// Send a correction. Needs `read` on the design's place.
 pub async fn create(
     tx: &Transaction<'_>,
@@ -389,6 +420,18 @@ pub async fn create(
             &ciphertext,
             &nonce.to_vec(),
             &epoch,
+        ],
+    )
+    .await?;
+    file(
+        tx,
+        auth,
+        EntryType::CorrectionSent,
+        &[
+            ("design", &design_text),
+            ("cable", &cable),
+            ("correction", &id),
+            ("kind", kind),
         ],
     )
     .await?;
@@ -577,6 +620,19 @@ pub async fn decide(
     if changed != 1 {
         return Err(DesignError::Refused);
     }
+    if verb == Verb::Dismiss {
+        file(
+            tx,
+            auth,
+            EntryType::CorrectionDismissed,
+            &[
+                ("design", &design_text),
+                ("cable", &c.cable),
+                ("correction", id),
+            ],
+        )
+        .await?;
+    }
     let row = tx
         .query_one(
             &format!(
@@ -586,6 +642,41 @@ pub async fn decide(
         )
         .await?;
     opener.open(tx, &row).await
+}
+
+/// Deletes decided corrections older than [`KEEP_DECIDED_DAYS`], across every organisation. Only
+/// this transaction's `app.correction_sweep` opens `0145`'s delete policy. Answers how many went.
+pub async fn sweep(pool: &deadpool_postgres::Pool) -> Result<u64, DesignError> {
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    tx.execute(
+        "SELECT set_config('app.correction_sweep', 'yes', true)",
+        &[],
+    )
+    .await?;
+    let gone = tx
+        .execute(
+            "DELETE FROM cable_corrections WHERE state <> 'open' \
+               AND decided_at < now() - make_interval(days => $1)",
+            &[&(KEEP_DECIDED_DAYS as i32)],
+        )
+        .await?;
+    tx.commit().await?;
+    Ok(gone)
+}
+
+/// The clear-out, once at start and then daily. Errors are logged and the loop goes on.
+pub async fn run_sweeps(pool: deadpool_postgres::Pool) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        match sweep(&pool).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(deleted = n, "old decided cable corrections cleared"),
+            Err(e) => tracing::warn!(error = %e, "could not clear old cable corrections"),
+        }
+    }
 }
 
 #[cfg(test)]

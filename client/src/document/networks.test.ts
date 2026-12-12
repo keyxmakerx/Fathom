@@ -90,6 +90,13 @@ function deviceWithTrunkUnit(): { doc: Document; deviceId: string; unitId: strin
 }
 
 describe('addVlan', () => {
+  it('cuts a label built from a long typed name to what the engine takes (60 bytes)', () => {
+    const { doc, deviceId } = deviceWithPorts([]);
+    const next = addVlan(doc, { vlanId: 10, name: 'Servers-on-the-far-side-of-the-building-floor-three-east', on: [deviceId] }, { now: NOW });
+    const label = next.batches.at(-1)!.label;
+    expect(new TextEncoder().encode(label).length).toBeLessThanOrEqual(60);
+    expect(label.startsWith('add VLAN 10 · Servers-on')).toBe(true);
+  });
   it('writes a bare Vlan + HasVlan on each "on" device, batch labelled for the trail', () => {
     const { doc, deviceId } = deviceWithPorts([]);
     const next = addVlan(doc, { vlanId: 10, name: 'Servers', on: [deviceId] }, { now: NOW });

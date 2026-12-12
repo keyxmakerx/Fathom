@@ -25,14 +25,14 @@
 originally argued that a comment in a dictionary file is a *module* byte, because
 `EMBEDDED_DICT_SOURCES_OPNSENSE` pulled the file in with `include_str!` so the WebAssembly
 build could parse without a filesystem. That was true when it was written and is not true
-now: **no dictionary is compiled into the module at all.** `crates/fathom-artifact/src/dictionary.rs`
-packs each `corpus/dict/<platform>/` directory into an `OP_DICT` frame, the page carries it
-base64, and `fathom_ingest::hosted::dictionary_from_host` builds it at boot. The two
-`include_str!` constants are gone.
+now: **no dictionary is compiled into the module at all.** The server builds this directory
+into the image's engine (`corpus/engines/`, ADR-0044 Phase 5) and serves the installed engines'
+dictionaries at `GET /engines/dictionaries`; the client packs what it is served into an `OP_DICT`
+frame (`client/src/engine/frames.ts`), and `fathom_ingest::hosted::dictionary_from_host` builds it
+at boot. The two `include_str!` constants are gone.
 
-So a comment here costs **artifact** bytes, in a 4.5 MB budget with roughly 2.3 MB spare —
-not module bytes against `44` §5.2's 900 000-byte ceiling. The prose could come back into
-the YAML and nothing would break.
+So a comment here costs bytes on the wire, not module bytes against `44` §5.2's 900 000-byte
+ceiling. The prose could come back into the YAML and nothing would break.
 
 It stays here anyway, for a reason that outlived the byte argument: a dictionary file that
 carries its own essay is a file nobody edits without reading two pages first, and the essay

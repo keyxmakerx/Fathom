@@ -9,6 +9,7 @@
 
 import type { CableKind, CableView, ClosetView } from './contract';
 import { portalTraySide } from './geometry';
+import { rackDevices } from '../../document/view';
 
 export interface PortalGroup {
   /** Stable across renders for the same (rack, side, far label) — the
@@ -66,7 +67,7 @@ export function groupPortals(view: ClosetView): PortalGroup[] {
     let rackId: string | undefined;
     let side: 'above' | 'below' | undefined;
     for (const rack of view.racks) {
-      const chassis = rack.chassis.find((c) => c.id === outside.nearChassisId);
+      const chassis = rackDevices(rack).find((c) => c.id === outside.nearChassisId);
       if (chassis) {
         rackId = rack.id;
         side = portalTraySide(rack.heightU, chassis.positionU);

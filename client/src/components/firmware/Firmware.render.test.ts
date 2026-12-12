@@ -110,13 +110,18 @@ describe('the Firmware list (r14-b1)', () => {
     expect(out).toContain('Plan an upgrade for them');
   });
 
-  it('a steward gets Upload image; a drawer gets the plan button but not upload; a reader gets neither', () => {
-    expect(html(api(world().doc))).toContain('+ Upload image');
+  // #245: the button is always where it would be; greyed, it says why beside it.
+  const UPLOAD_OFF = /<button[^>]*disabled=""[^>]*>\+ Upload image/;
+  it('a steward can Upload image; a drawer gets the plan button and a greyed upload saying why; a reader neither', () => {
+    const steward = html(api(world().doc));
+    expect(steward).toContain('+ Upload image');
+    expect(steward).not.toMatch(UPLOAD_OFF);
     const drawer = html(api(world().doc, { canStage: false, isSteward: false }));
-    expect(drawer).not.toContain('Upload image');
+    expect(drawer).toMatch(UPLOAD_OFF);
+    expect(drawer).toContain('Only someone with Firmware or Steward can upload images.');
     expect(drawer).toContain('Plan an upgrade for them');
     const reader = html(api(world().doc, { canEdit: false, canStage: false, isSteward: false }));
-    expect(reader).not.toContain('Upload image');
+    expect(reader).toMatch(UPLOAD_OFF);
     expect(reader).not.toContain('Plan an upgrade for them');
     expect(reader).toContain('23.4R2');
   });
@@ -124,7 +129,8 @@ describe('the Firmware list (r14-b1)', () => {
   it('with firmware off, says how to turn it on, and still lists typed versions', () => {
     const out = html(api(world().doc, { server: { status: 'off', images: [], error: null } }));
     expect(out).toContain('Firmware isn’t on for this server yet. It needs a writable folder at /var/lib/fathom/firmware: the compose.yaml in the repository mounts one, so update the stack to it (or add that mount to yours) and redeploy with the newest image. The server’s log says which is missing.');
-    expect(out).not.toContain('Upload image');
+    expect(out).toMatch(UPLOAD_OFF);
+    expect(out).toContain('Upload is off until firmware is on for this server');
     expect(out).toContain('23.4R2');
   });
 

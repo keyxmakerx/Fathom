@@ -3648,6 +3648,7 @@ mod body {
             772 => Some((core::any::TypeId::of::<crate::scalar::OsVersion>(), "crate::scalar::OsVersion")),
             773 => Some((core::any::TypeId::of::<crate::scalar::PlatformId>(), "crate::scalar::PlatformId")),
             780 => Some((core::any::TypeId::of::<crate::generated::ir_types::DocKind>(), "crate::generated::ir_types::DocKind")),
+            860 => Some((core::any::TypeId::of::<bool>(), "bool")),
             _ => None,
         }
     }
@@ -4253,6 +4254,7 @@ mod body {
             772 => crate::canon::slot_to::<crate::scalar::OsVersion>(772, "crate::scalar::OsVersion", value),
             773 => crate::canon::slot_to::<crate::scalar::PlatformId>(773, "crate::scalar::PlatformId", value),
             780 => crate::canon::slot_to::<crate::generated::ir_types::DocKind>(780, "crate::generated::ir_types::DocKind", value),
+            860 => crate::canon::slot_to::<bool>(860, "bool", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4856,6 +4858,7 @@ mod body {
             772 => crate::canon::slot_from::<crate::scalar::OsVersion>(j),
             773 => crate::canon::slot_from::<crate::scalar::PlatformId>(j),
             780 => crate::canon::slot_from::<crate::generated::ir_types::DocKind>(j),
+            860 => crate::canon::slot_from::<bool>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

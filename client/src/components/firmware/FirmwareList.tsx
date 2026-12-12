@@ -15,6 +15,13 @@ import './firmware.css';
 
 export const FIRMWARE_OFF_WORDS = 'Firmware isn’t on for this server yet. It needs a writable folder at /var/lib/fathom/firmware: the compose.yaml in the repository mounts one, so update the stack to it (or add that mount to yours) and redeploy with the newest image. The server’s log says which is missing.';
 
+/** Why + Upload image is greyed (#245), or null when it can be used. Off wins: nobody can upload then. */
+export function uploadOffWhy(status: FirmwareApi['server']['status'], canStage: boolean): string | null {
+  if (status === 'off') return 'Upload is off until firmware is on for this server (the note above says how).';
+  if (!canStage) return 'Only someone with Firmware or Steward can upload images.';
+  return null;
+}
+
 export interface FirmwareListProps {
   api: FirmwareApi;
   onOpenImage: (rowKey: string) => void;
@@ -66,6 +73,7 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
   const behindTotal = behind.reduce((n, b) => n + b.deviceIds.length, 0);
   const own = useMemo(() => ownTargetLines(api.doc), [api.doc]);
   const { status } = api.server;
+  const uploadWhy = uploadOffWhy(status, api.canStage);
 
   return (
     <div className="fw-page" data-testid="firmware-list">
@@ -92,11 +100,14 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
           ))}
         </div>
         <span className="fw-toolbar__grow" />
-        {api.canStage && status !== 'off' ? (
-          <button type="button" className="btn fw-shine" onClick={onUpload}>
-            + Upload image
-          </button>
+        {uploadWhy != null ? (
+          <span className="fw-toolbar__why" id="fw-upload-why">
+            {uploadWhy}
+          </span>
         ) : null}
+        <button type="button" className="btn fw-shine" onClick={onUpload} disabled={uploadWhy != null} aria-describedby={uploadWhy != null ? 'fw-upload-why' : undefined}>
+          + Upload image
+        </button>
       </div>
 
       <div className="fw-table" role="table" aria-label="Firmware images">
@@ -170,11 +181,9 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
           {all.length === 0
             ? status === 'loading'
               ? 'Reading what the server holds…'
-              : api.canStage && status !== 'off'
+              : uploadWhy == null
                 ? 'No images yet. Upload one, or choose a version on a model page.'
-                : api.canEdit
-                  ? 'No images yet. Choose a version on a model page.'
-                  : 'No images yet.'
+                : `No images yet. ${uploadWhy}${api.canEdit ? ' You can still choose a version on a model page.' : ''}`
             : 'Nothing matches.'}
         </p>
       ) : null}

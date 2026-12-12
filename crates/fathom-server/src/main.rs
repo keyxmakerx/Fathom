@@ -547,6 +547,8 @@ async fn main() -> ExitCode {
         Arc::clone(&operators),
         mail_tls,
     ));
+    // Decided cable corrections are kept a year (#126, migration 0145).
+    tokio::spawn(fathom_server::corrections::run_sweeps(pool.clone()));
 
     // Sign-off d49: each organisation's trail to its own log server, when the operator lists one.
     if config.log_ship.hosts.is_empty() {

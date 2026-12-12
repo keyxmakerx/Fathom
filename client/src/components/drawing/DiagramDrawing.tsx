@@ -64,6 +64,7 @@ import { useTraceRevealed, useTraceResult } from '../trace/traceStore';
 import '../trace/trace.css';
 import '../trace/tracePlay.css';
 import { diagramTrace, numberText } from './diagramTrace';
+import { rackDevices } from '../../document/view';
 
 /** The Diagram look: plain labelled boxes joined by square-cornered lines in the
  * sheath colour. It shows the same document as the Rack look; devices are added,
@@ -343,7 +344,7 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
   const litId = selectedCableId ?? hoverId;
   const portSpeeds = useMemo(() => {
     const m = new Map<string, number>();
-    for (const ch of [...view.racks.flatMap((r) => r.chassis), ...(view.unplaced ?? [])]) for (const p of ch.ports) if (p.speedBps !== undefined) m.set(p.id, p.speedBps);
+    for (const ch of [...view.racks.flatMap(rackDevices), ...(view.unplaced ?? [])]) for (const p of ch.ports) if (p.speedBps !== undefined) m.set(p.id, p.speedBps);
     return m;
   }, [view]);
   // Every line's route, worked out together so no two share a run and none crosses a box; panning does not redo it.

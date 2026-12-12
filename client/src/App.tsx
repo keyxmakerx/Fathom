@@ -56,17 +56,9 @@ import { generateKeyPair, listKeySlots } from './crypto/keys';
 import { ownInitials, useOwnInitials } from './ownName';
 import { installExpiryTimers } from './state/expiryTimers';
 import { takeSignedOutNotice } from './state/signedOutNotice';
-import {
-  ACCOUNT_PLANE,
-  getSession,
-  getSessionOn,
-  OPERATOR_PLANE,
-  setPlane,
-  setSession,
-  subscribe,
-  type ActiveSession,
-} from './state/sessionState';
+import { ACCOUNT_PLANE, getSession, getSessionOn, OPERATOR_PLANE, setPlane, setSession, subscribe, type ActiveSession } from './state/sessionState';
 import { claimThisTab, loadAccountSession, sweepStaleTabSessions } from './state/tabSessions';
+import { usePlaceHistory } from './state/whereHistory';
 
 // Split from the first screen: sign-in, enrolment and the Home list load at once; the design
 // canvas (React Flow and the engine's callers), the Admin console, Account settings, the AI
@@ -342,6 +334,7 @@ export default function App() {
     setAccountOpen(false);
     setClaiming(null);
   }, [accountSessionId]);
+  usePlaceHistory({ view, homeTab, accountOpen }, { setView, setHomeTab, setAccountOpen }, accountSessionId);
 
   // ADR-0057 decision 8: a tab whose session died elsewhere finds out here,
   // the next time it notices. A deliberate `signOut` never sets the flag

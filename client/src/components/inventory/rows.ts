@@ -18,19 +18,7 @@ import {
   readDeviceFields,
   type Document,
 } from '../../document/model';
-import type {
-  CableView,
-  ChassisView,
-  ClosetView,
-  FixtureView,
-  InletView,
-  OccupantView,
-  Placement,
-  PortView,
-  RackView,
-  ShelfView,
-  SurfaceView,
-} from '../../document/view';
+import { rackDevices, type CableView, type ChassisView, type ClosetView, type FixtureView, type InletView, type OccupantView, type Placement, type PortView, type RackView, type ShelfView, type SurfaceView } from '../../document/view';
 
 export type { Lens };
 
@@ -52,7 +40,7 @@ export interface WhereLabels {
 export function whereText(placement: Placement, labels: WhereLabels = {}): string {
   switch (placement.kind) {
     case 'rack':
-      return `${labels.rackLabel ?? placement.rackId} · U${placement.positionU}`;
+      return `${labels.rackLabel ?? placement.rackId} · ${placement.spotUnknown ? 'spot unknown' : `U${placement.positionU}`}`;
     case 'shelf':
       return `${labels.shelfLabel ?? placement.shelfId} · slot ${placement.slot}`;
     case 'surface':
@@ -413,10 +401,10 @@ export function groupDeviceRows(view: ClosetView, doc: Document): DeviceRowGroup
 
   for (const row of view.rows) {
     for (const rack of row.racks) {
-      if (rack.chassis.length === 0) continue;
+      if (rackDevices(rack).length === 0) continue;
       groups.push({
         label: `${rack.label} · ${rack.heightU}U`,
-        rows: rack.chassis.map((c) => deviceRowFromChassis(c, doc, rack.label, view.cables)),
+        rows: rackDevices(rack).map((c) => deviceRowFromChassis(c, doc, rack.label, view.cables)),
       });
     }
   }

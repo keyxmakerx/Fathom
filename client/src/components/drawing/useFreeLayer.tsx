@@ -44,6 +44,7 @@ import { parseNodeId } from './nodeId';
 import { SAID_AS, lineSays, looseDeviceSays } from './thingSays';
 import type { GripDrag } from './useGripDrag';
 import { WordMenu } from './WordMenu';
+import { rackDevices } from '../../document/view';
 
 export const FREE_NODE_TYPES = { freeBox: FreeBoxNode, label: LabelNode };
 export const FREE_EDGE_TYPES = { line: LineEdge };
@@ -214,7 +215,7 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
   }, [selected]);
 
   // Rack-mounted devices that no longer exist drop out too.
-  const rackedLive = useMemo(() => new Set(view.racks.flatMap((r) => r.chassis.map((c) => c.id))), [view.racks]);
+  const rackedLive = useMemo(() => new Set(view.racks.flatMap((r) => rackDevices(r).map((c) => c.id))), [view.racks]);
   useEffect(() => {
     setRacked((r) => {
       const live = r.filter((id) => rackedLive.has(id));

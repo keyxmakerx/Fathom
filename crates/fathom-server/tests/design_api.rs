@@ -552,7 +552,7 @@ fn a_plain_face_payload(seed: u128) -> Vec<u8> {
 /// of writing, whose minor component this is. Kept as its own named constant
 /// rather than a bare `14` at each call site so a future schema bump has one
 /// place to change.
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 46;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 47;
 
 fn save_body(schema_version: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = schema_version.to_le_bytes().to_vec();
@@ -1180,6 +1180,18 @@ async fn a_past_version_opens_by_number_and_needs_read() {
             "version {v} stays listed: {text}"
         );
     }
+    // #140: each saved version names its last batch, so History reads a save off the open design.
+    let tail = |seed: u128| format!("\"batch_tail\":\"{}\"", Ulid(seed * 10).encode());
+    assert_eq!(
+        text.matches(&tail(2)).count(),
+        2,
+        "versions 1 and 3 end with the first payload's batch: {text}"
+    );
+    assert_eq!(
+        text.matches(&tail(3)).count(),
+        1,
+        "version 2 ends with its own: {text}"
+    );
     let (_, body) = call(addr, &estate.steward, "GET", &v1, b"").await;
     assert_eq!(body, first);
 
@@ -3308,6 +3320,7 @@ async fn creating_a_design_past_the_spool_bound_leaves_no_row() {
         scope.id,
         &empty_document_payload(),
         CURRENT_SCHEMA_WIRE_VERSION as i32,
+        None,
         &beyond,
     )
     .await
@@ -4543,6 +4556,7 @@ async fn a_grant_revoked_between_the_check_and_the_act_stops_the_write() {
         None,
         &a_plain_face_payload(20),
         CURRENT_SCHEMA_WIRE_VERSION as i32,
+        None,
         0,
         &audit::SpoolBounds::from_env(),
     )
@@ -6986,6 +7000,11 @@ async fn a_drawer_accepts_or_dismisses_once_and_a_second_decision_is_a_conflict(
 
     let one = send_correction(addr, &ann, &path, A_CABLE, "PP1-04").await;
     let two = send_correction(addr, &ann, &path, A_CABLE, "PP1-05").await;
+    // #126: each send is on the organisation's history.
+    assert_eq!(
+        org_entries_of(estate.organisation, "correction_sent").await,
+        2
+    );
 
     // A stale version is a conflict and changes nothing.
     let (status, _) = call(
@@ -7033,6 +7052,11 @@ async fn a_drawer_accepts_or_dismisses_once_and_a_second_decision_is_a_conflict(
     .await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
     assert_eq!(text_of(&parsed(&body), "state"), "dismissed");
+    // An accept is a design edit, not an entry here; the dismissal is, once.
+    assert_eq!(
+        org_entries_of(estate.organisation, "correction_dismissed").await,
+        1
+    );
 
     // The Draw list keeps the recently decided ones, marked; the sender sees how each ended.
     let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
@@ -7058,6 +7082,74 @@ async fn a_drawer_accepts_or_dismisses_once_and_a_second_decision_is_a_conflict(
     )
     .await;
     assert_eq!(status, "404");
+}
+
+/// #126: decided corrections go a year after their decision; open ones and younger ones stay,
+/// and nothing but the sweep may delete one.
+#[tokio::test]
+async fn old_decided_corrections_are_cleared_and_nothing_else() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = corrections_path(&estate, design);
+    let old = send_correction(addr, &ann, &path, A_CABLE, "PP1-04").await;
+    let young = send_correction(addr, &ann, &path, A_CABLE, "PP1-05").await;
+    let open = send_correction(addr, &ann, &path, A_CABLE, "PP1-06").await;
+    for id in [&old, &young] {
+        let (status, _) = call(
+            addr,
+            &drawer,
+            "POST",
+            &format!("{path}/{id}/dismiss"),
+            &decision_body(1),
+        )
+        .await;
+        assert_eq!(status, "200");
+    }
+    let su = support::superuser_client_on_test_database().await;
+    let org = estate.organisation.to_string();
+    // Backdated past the year: the decided one and the open one (by its send).
+    for (id, sql) in [
+        (&old, "UPDATE cable_corrections SET decided_at = now() - interval '400 days' WHERE organisation_id = $1 AND id = $2"),
+        (&open, "UPDATE cable_corrections SET created_at = now() - interval '400 days' WHERE organisation_id = $1 AND id = $2"),
+    ] {
+        su.execute(sql, &[&org, id]).await.expect("backdate");
+    }
+    let gone = fathom_server::corrections::sweep(&pool)
+        .await
+        .expect("sweep");
+    assert!(gone >= 1);
+    let left: Vec<String> = su
+        .query(
+            "SELECT id FROM cable_corrections WHERE organisation_id = $1 ORDER BY id",
+            &[&org],
+        )
+        .await
+        .expect("rows")
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert!(!left.contains(&old), "the old decided one goes");
+    assert!(left.contains(&young) && left.contains(&open), "{left:?}");
+
+    // Without the sweep's setting, the app role deletes nothing, however old.
+    su.execute(
+        "UPDATE cable_corrections SET decided_at = now() - interval '400 days' WHERE organisation_id = $1 AND id = $2",
+        &[&org, &young],
+    )
+    .await
+    .expect("backdate");
+    let client = pool.get().await.expect("client");
+    let deleted = client
+        .execute("DELETE FROM cable_corrections WHERE id = $1", &[&young])
+        .await
+        .unwrap_or(0);
+    assert_eq!(deleted, 0);
 }
 
 #[tokio::test]
@@ -7412,10 +7504,12 @@ async fn the_app_role_cannot_delete_or_rewrite_a_correction() {
             tx.execute(sql.as_str(), &[&id]).await
         }
     };
-    assert!(
+    // DELETE is granted for the year-old clear-out alone (0145): under a tenant it removes nothing.
+    assert_eq!(
         attempt("DELETE FROM cable_corrections WHERE id = $1".into())
             .await
-            .is_err()
+            .unwrap_or(0),
+        0
     );
     for column in ["sender", "cable", "kind", "design_id", "created_at"] {
         let sql = format!("UPDATE cable_corrections SET {column} = {column} WHERE id = $1");

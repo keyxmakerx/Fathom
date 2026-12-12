@@ -3,7 +3,7 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import { C14 } from '../ports';
 import type { Facing, FaceplateItem } from './elevation';
 import type { RackView } from './contract';
-import { RACK_HEADER_PX, RACK_INNER_PX, RACK_NODE_WIDTH, RAIL_PX, U_PX, rackHeightPx, sortFreeRuns } from './geometry';
+import { RACK_HEADER_PX, RACK_INNER_PX, RACK_NODE_WIDTH, RAIL_PX, SPOT_STRIP_HEADER_PX, U_PX, rackHeightPx, sortFreeRuns, spotStripPx } from './geometry';
 import { useLive } from './liveStore';
 import { EditableName } from './NameEdit';
 import { CableRunMarks } from './CableRunMarks';
@@ -221,6 +221,15 @@ export function RackNode({ data }: NodeProps<RackNodeType>) {
           )}
         </div>
       </div>
+      {rack.spotUnknown != null && rack.spotUnknown.length > 0 && (
+        // #295: what is in this rack at a unit nobody knows yet. The devices are sibling nodes laid over
+        // this box (`buildDrawingNodes.ts`); dragging one into the frame above sets its unit.
+        <div className="drawing-rack__spot-strip" style={{ height: spotStripPx(rack) }}>
+          <div className="drawing-rack__spot-strip-label" style={{ height: SPOT_STRIP_HEADER_PX }}>
+            Spot unknown · {rack.spotUnknown.length} {rack.spotUnknown.length === 1 ? 'device' : 'devices'}, drag into the rack
+          </div>
+        </div>
+      )}
       {rack.cableRuns != null && rack.cableRuns.length > 0 && (
         <CableRunMarks runs={rack.cableRuns} box={{ x: 0, y: 0, width, headerPx: RACK_HEADER_PX, frameHeight }} />
       )}
@@ -229,6 +238,6 @@ export function RackNode({ data }: NodeProps<RackNodeType>) {
 }
 
 export { RACK_NODE_WIDTH };
-export function rackNodeHeight(rack: Pick<RackView, 'heightU'>): number {
-  return rackHeightPx(rack.heightU);
+export function rackNodeHeight(rack: Pick<RackView, 'heightU' | 'spotUnknown'>): number {
+  return rackHeightPx(rack.heightU) + spotStripPx(rack);
 }
