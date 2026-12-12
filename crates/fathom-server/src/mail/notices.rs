@@ -45,10 +45,6 @@ pub struct Notice {
     pub by: Option<String>,
 }
 
-fn is_order(kind: NoticeKind) -> bool {
-    matches!(kind, NoticeKind::OrderPlaced | NoticeKind::OrderDone)
-}
-
 /// The one sentence a notice is.
 pub fn sentence(n: &Notice) -> String {
     let what = if n.title.is_empty() {
@@ -143,10 +139,8 @@ pub async fn send(tx: &Transaction<'_>, ring: &KeyRing, n: &Notice) -> Result<()
         )
         .await;
     }
-    let open = format!(
-        "{base}/#{}",
-        if is_order(n.kind) { "orders" } else { "work" }
-    );
+    // Orders sit on the Work page beside the work list.
+    let open = format!("{base}/#work");
     let choices = format!("{base}/#account-mail");
     let off = format!(
         "{base}/mail/off/{}/{}/{}",

@@ -1,0 +1,23 @@
+/* Your account › Mail (ADR-0106): one row per notice, its label and a three-way choice. */
+.account-mail__choices {
+  border-collapse: collapse;
+  margin: var(--s3) 0;
+}
+
+.account-mail__choices th {
+  text-align: left;
+  font-weight: normal;
+  padding: var(--s1) var(--s3) var(--s1) 0;
+}
+
+.account-mail__choices td {
+  padding: var(--s1) 0;
+}
+
+.account-mail__choices .appearance__segment {
+  min-width: 64px;
+}
+
+.account-mail__hour {
+  max-width: 10rem;
+}

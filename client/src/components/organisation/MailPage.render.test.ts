@@ -27,7 +27,7 @@ const mail = (over: Partial<SentMail>): SentMail => ({
   ...over,
 });
 
-const ready: MailPageData = { setUp: true, links: true, fromAddress: 'fathom@example.net', problem: null, mail: [] };
+const ready: MailPageData = { setUp: true, links: true, fromAddress: 'fathom@example.net', problem: null, titles: true, mail: [] };
 
 describe('Steward › Mail', () => {
   it('says where mail comes from when it is set up, and that nothing has gone yet', () => {
@@ -62,6 +62,21 @@ describe('Steward › Mail', () => {
     expect(out).toContain('data-state="failed"');
   });
 
+  it('names the notices each person chooses, and the titles switch says what a notice reads like', () => {
+    const on = renderToStaticMarkup(createElement(MailView, { data: ready, onRefresh: noop, busy: false, onTitles: noop }));
+    expect(on).toContain('Work and order notices');
+    expect(on).toContain('under Your account');
+    expect(on).not.toContain('Not yet');
+    expect(on).toContain('Replace core switch');
+    expect(on).toMatch(/data-testid="steward-mail-titles"[^>]*checked|checked[^>]*data-testid="steward-mail-titles"/);
+    const off = renderToStaticMarkup(createElement(MailView, { data: { ...ready, titles: false }, onRefresh: noop, busy: false, onTitles: noop }));
+    expect(off).toContain('the title is only in Fathom');
+    const failed = renderToStaticMarkup(
+      createElement(MailView, { data: ready, onRefresh: noop, busy: false, onTitles: noop, titlesError: 'Only a steward can do that here.' }),
+    );
+    expect(failed).toContain('role="alert"');
+  });
+
   it('words each state', () => {
     expect(howItWent(mail({ state: 'queued', attempts: 0, finishedAtUnix: null }))).toBe('Waiting to be sent');
     expect(howItWent(mail({ state: 'failed', attempts: 6 }))).toBe('Not sent, after 6 tries');
@@ -76,11 +91,13 @@ describe('Steward › Mail', () => {
           links: false,
           from_address: null,
           problem: 'x',
+          titles: false,
           mail: [{ id: 'mail_1', kind: 'reset', state: 'queued', to: 'a@b.c', what: 'Password reset', attempts: 0, created_at_unix: T, next_attempt_at_unix: T, finished_at_unix: null, last_reply: null }],
         }),
       ),
     );
     expect(parsed.mail[0].kind).toBe('reset');
+    expect(parsed.titles).toBe(false);
     expect(parsed.mail[0].lastReply).toBeNull();
     expect(() => parseMailPage(utf8(JSON.stringify({ ...ready, set_up: true, mail: [{ state: 'lost' }] })))).toThrow();
   });

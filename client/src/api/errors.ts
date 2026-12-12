@@ -29,3 +29,11 @@ export async function refusalFrom(response: Response): Promise<ApiRefusal> {
     Number.isFinite(parsedRetryAfter) ? parsedRetryAfter : null,
   );
 }
+
+/** A refusal in words for the person: the server's sentence, and how long to wait when it said. */
+export function describeRefusal(error: unknown): string {
+  if (error instanceof ApiRefusal) {
+    return error.retryAfterSeconds != null ? `${error.message} Try again in ${error.retryAfterSeconds}s.` : error.message;
+  }
+  return 'That did not complete. See the console for detail.';
+}
