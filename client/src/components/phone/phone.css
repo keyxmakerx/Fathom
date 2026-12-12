@@ -116,8 +116,8 @@
     display: none;
   }
   /* Inventory: lists to read and find in. Import, paste, columns, add and the tick boxes are a
-     desk's job; the kind buttons stay. */
-  :root:has(.phone-tabs) .inv-toolbar__row > :not(.inv-toolbar__kinds),
+     desk's job; the kind buttons and Filter stay (INV-6: the filter line had no way in on a phone). */
+  :root:has(.phone-tabs) .inv-toolbar__row > :not(.inv-toolbar__kinds):not(.inv-toolbar__filter),
   :root:has(.phone-tabs) .inv-table__check {
     display: none;
   }

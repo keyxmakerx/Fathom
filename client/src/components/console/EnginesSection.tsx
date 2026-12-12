@@ -60,6 +60,17 @@ export function secretWords(secrets: number): string {
       : `names ${secrets} secrets`;
 }
 
+/** How many designs keep a version of this engine, and which older versions they keep (ADR-0044 Rule 4). Removing or
+ * turning off the engine is still allowed: those designs then read with what is served. Null when none do. */
+export function keptWords(e: InstalledEngine): string | null {
+  const total = e.kept.reduce((n, k) => n + k.designs, 0);
+  if (total === 0) return null;
+  const older = e.kept
+    .filter((k) => k.designs > 0 && k.version !== e.version)
+    .map((k) => `${k.designs} on version ${k.version}`);
+  return `Pinned by ${total} ${total === 1 ? "design" : "designs"}${older.length > 0 ? ` (${older.join(", ")})` : ""}.`;
+}
+
 function when(unix: number): string {
   return new Date(unix * 1000).toLocaleString();
 }
@@ -153,7 +164,14 @@ export function EnginesSectionView({
                   <div>{e.name ?? e.engine}</div>
                   <div className="console__muted engines__mono">{e.engine}</div>
                 </td>
-                <td>{e.version ?? ""}</td>
+                <td>
+                  <div>{e.version ?? ""}</div>
+                  {keptWords(e) && (
+                    <div className="console__muted" data-testid={`admin-engine-kept-${e.engine}`}>
+                      {keptWords(e)}
+                    </div>
+                  )}
+                </td>
                 <td>
                   {(e.platforms ?? []).map((p) => (
                     <div key={p.platform}>

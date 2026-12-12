@@ -11,6 +11,7 @@ import {
 import { readLp } from "../../crypto/bytes";
 import {
   EnginesSectionView,
+  keptWords,
   secretWords,
   shortFingerprint,
   trustWords,
@@ -161,5 +162,22 @@ describe("the engine routes’ bodies and answers", () => {
         bytes({ engines: [], dictionaries: [{ platform: "x" }] }),
       ),
     ).toThrow();
+  });
+
+  it("says how many designs keep a version, and which older ones", () => {
+    const [first] = parseEnginesOverview(bytes(overviewJson)).engines;
+    expect(keptWords({ ...first, version: 3, kept: [] })).toBeNull();
+    expect(keptWords({ ...first, version: 3, kept: [{ version: 3, designs: 1 }] })).toBe("Pinned by 1 design.");
+    expect(
+      keptWords({
+        ...first,
+        version: 3,
+        kept: [
+          { version: 1, designs: 2 },
+          { version: 2, designs: 0 },
+          { version: 3, designs: 4 },
+        ],
+      }),
+    ).toBe("Pinned by 6 designs (2 on version 1).");
   });
 });

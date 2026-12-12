@@ -19,7 +19,8 @@
   min-width: 0;
   overflow: auto;
   display: flex;
-  flex-direction: column;
+  flex-direction: column;  /* INV-6: the empty box below is held to this area's width (100cqi), not the grid's. */
+  container-type: inline-size;
 }
 
 .networks-panel__side {
@@ -265,6 +266,25 @@
 .networks-panel__none {
   grid-column: 1 / -1;
   font-family: var(--sans);
+  /* INV-6: the grid's columns are wider than a tablet or phone; the box stays in view at their width. */
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  max-width: 100cqi;
+}
+
+/* INV-6: in a narrow area (a tablet beside the side list, a phone) the counts take their own line. */
+@container (max-width: 620px) {
+  .networks-panel__toolbar {
+    flex-wrap: wrap;
+    row-gap: var(--s2);
+  }
+  .networks-panel__summary {
+    flex: 1 1 100%;
+  }
+  .networks-panel__chips {
+    flex-wrap: wrap;
+  }
 }
 
 .networks-panel__footnote {

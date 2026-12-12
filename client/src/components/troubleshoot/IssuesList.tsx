@@ -99,7 +99,8 @@ export function IssuesList({
         {issues.length === 0 ? (
           <tr>
             <td colSpan={6} className="inventory-place__muted">
-              No issues yet. Right-click a device on the canvas and choose It's down.
+              {/* INV-6: held to the visible width, so a tablet or phone reads the whole sentence. */}
+              <div className="inventory-place__none">No issues yet. Open a device, then choose It's down from Doing (More on a narrow screen) or its right-click menu.</div>
             </td>
           </tr>
         ) : (

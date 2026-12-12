@@ -1023,6 +1023,12 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   grouped per rack, the Gaps section, one page as the editor, and Show on rack. A column is at least as wide
   as its head needs, sort mark included, so no head is cut (`inventory/headRoom.ts`; r149). Networks kind: VLANs,
   subnets, Docker networks with containers and published ports.
+- **Fits a tablet and a phone** (INV-6). `scripts/drive-inventory-polish.mjs` opens every kind and its first
+  page at 1440, 768 and 390 px, light and dark, and fails on anything that runs off the side, a control with no
+  name, a label cut without an ellipsis, two controls over each other, or a sentence outside its box. On a phone
+  the tool row wraps (Find on its own line), Filter shows, and a prefix's addresses take two columns; an empty
+  list's sentence stays in view however wide the columns are. Timings at estate size are in
+  `docs/plans/inventory-baseline.md`.
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps
@@ -1619,7 +1625,9 @@ into the distroless runtime stage from the build stage. `FATHOM_SCHEMA_ROOT` ove
   browser's gate gets its dictionaries from `GET /engines/dictionaries`, no longer from its bundle. The
   image's engines are built from `corpus/engines/` and `corpus/dict/` on start; they install unsigned
   until Fathom's own key exists. `fathom-server engine` builds, signs and inspects packs
-  (`docs/ENGINES.md`). Not built: pinning per design, the redaction-unproven refusal. The catalogue
+  (`docs/ENGINES.md`). Pinned per design (2026-12-12): every version is kept, a design reads with
+  the version its first paste read with unless a newer one destroys more, and a Steward moves it under
+  Search › Reading engines, seeing what would change. Not built: the redaction-unproven refusal. The catalogue
   and teaching corpus are still read from `corpus/` at start. Every device fact is cited with its read
   date; every credential test uses the length the device accepts.
   - **Home-lab catalogue** (2026-10-10): MikroTik, TP-Link, Netgear, Netgate, Protectli, QNAP, Synology,

@@ -648,6 +648,10 @@ pub enum EntryType {
     /// One thing done on one order (migration `0075`, ADR-0084): the `order` id, the `seq`, the
     /// `action` word, the `actor`. Never an answer, a reason or any other text.
     OrderEvent,
+    /// The engine version a design reads with, set or moved (migrations `0172` and `0300`, ADR-0044 Rule
+    /// 4): the `design`, the `engine`, the `version`, the one it was `from` (null at a first
+    /// reading), `why` (`read`, `followed` or `chosen`) and the `actor`.
+    DesignEnginePinned,
     /// A Steward added or removed a monitoring system Fathom reads (migration `0180`, ADR-0089
     /// §9.3): the `source` id, the `system`, `action` (`added` or `removed`), the `actor`. Never
     /// its address or login.
@@ -797,6 +801,7 @@ impl EntryType {
             Self::DeviceReadDismissed => "device_read_dismissed",
             Self::OrderTypeSaved => "order_type_saved",
             Self::OrderEvent => "order_event",
+            Self::DesignEnginePinned => "design_engine_pinned",
             Self::DeviceReadSourceSet => "device_read_source_set",
             Self::DeviceReadSwept => "device_read_swept",
             Self::ViewLinksAllowed => "view_links_allowed",
@@ -927,6 +932,7 @@ impl EntryType {
             "device_read_dismissed" => Some(Self::DeviceReadDismissed),
             "order_type_saved" => Some(Self::OrderTypeSaved),
             "order_event" => Some(Self::OrderEvent),
+            "design_engine_pinned" => Some(Self::DesignEnginePinned),
             "device_read_source_set" => Some(Self::DeviceReadSourceSet),
             "device_read_swept" => Some(Self::DeviceReadSwept),
             "view_links_allowed" => Some(Self::ViewLinksAllowed),
@@ -1065,6 +1071,7 @@ impl EntryType {
             | Self::DeviceReadDismissed
             | Self::OrderTypeSaved
             | Self::OrderEvent
+            | Self::DesignEnginePinned
             | Self::DeviceReadSourceSet
             | Self::DeviceReadSwept
             | Self::ViewLinksAllowed

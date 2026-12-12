@@ -505,6 +505,7 @@ async fn main() -> ExitCode {
         ai_connector,
         termix: config.termix.clone(),
         device_reader: device_reader.clone(),
+        engines: Some(Arc::clone(&engine_ctx)),
         log_ship: Arc::new(config.log_ship.clone()),
     };
 
