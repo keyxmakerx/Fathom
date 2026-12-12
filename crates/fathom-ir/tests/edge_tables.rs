@@ -143,7 +143,7 @@ fn slot_type_covers_every_registry_key() {
     // 578 -> 579: where a thing sits along a shelf (`SitsOn.x_mm`, 644, schema 0.40).
     assert_eq!(
         FIELD_KEYS.len(),
-        592, // 580 -> 583: plaintext management (646, 647) and DhcpServer (648), schema 0.41; 583 -> 592: load balancers (649-657, schema 0.43).
+        594, // 580 -> 583: plaintext management (646, 647) and DhcpServer (648), schema 0.41; 583 -> 592: load balancers (649-657, schema 0.43); 592 -> 594: shipments on spares (770, 771), schema 0.45.
         "the registry the tables are cut from"
     );
     for (name, key) in FIELD_KEYS {

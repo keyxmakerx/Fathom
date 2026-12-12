@@ -29,7 +29,7 @@ import { bulkEstate } from './components/inventory/bulkEstate';
 import { tagObject } from './document/tags';
 import { addEdge, addNode, begin, createFreeBox, finish, setNodeField } from './document/freeform';
 import { setFirmwareHold, setTarget } from './document/firmware';
-import { addStock, addStore } from './document/stock';
+import { addStock, addStore, setStockLevel, shipStock } from './document/stock';
 import { addDoc } from './document/docs';
 import { TYPED_AS_WRITTEN, addStep, callOff, createPlan, markDone, recordPlan, startPlan } from './document/plans';
 import { setWorkField } from './document/work';
@@ -873,6 +873,28 @@ export function seedWorkScene(catalogue: CatalogueModel[], me: string, assignee:
   doc = recordPlan(doc, label.id, { outcome: 'succeeded', text: 'Done.', gate, ...at() });
   const idea = plan('Add a second firewall', '2026-12-10T21:00', '2026-12-10T23:00', []);
   doc = callOff(doc, idea.id, { reason: 'not_needed', gate, ...at() });
+  return doc;
+}
+
+/** INV-3's drive (ADR-0096): the look scene with a store, two optics on order (one shipped by DHL with a tracking
+ * number), a switch on order to arrive as a device to place, one spare optic, and a level of four LR optics. */
+export function seedShipmentsScene(catalogue: CatalogueModel[], me: string): Document {
+  let doc = seedLookScene(catalogue, me);
+  const store = addStore(doc, { name: 'Comms cupboard', place: '2nd floor' }, { actor: me });
+  doc = store.doc;
+  const add = addStock(
+    doc,
+    [
+      { part: 'optic', model: 'SFP-10G-LR', name: 'LR optic, 10 km', serial: 'FNS2231A0LR', state: 'on_order', due: '2026-12-16' },
+      { part: 'optic', model: 'SFP-10G-LR', name: 'LR optic, 10 km', serial: 'FNS2231A0LS', state: 'on_order', due: '2026-12-16' },
+      { part: 'device', model: 'EX4300-48P', name: 'Access switch for R3', serial: 'NX0123456789', state: 'on_order', due: '2026-12-19' },
+      { part: 'optic', model: 'SFP-10G-LR', name: 'LR optic, 10 km', serial: 'FNS2231A0LA', storeId: store.id, bin: 'bin 2' },
+    ],
+    { actor: me },
+  );
+  doc = add.doc;
+  doc = shipStock(doc, add.ids[0]!, { carrier: 'DHL', tracking: 'JD014600006281234567', due: '2026-12-15' }, { actor: me });
+  doc = setStockLevel(doc, 'SFP-10G-LR', 4, { actor: me });
   return doc;
 }
 

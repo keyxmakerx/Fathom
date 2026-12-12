@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.44";
+    pub const SCHEMA_VERSION: &str = "0.45";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -1377,7 +1377,7 @@ mod body {
                 NodeKind::Room => &[crate::bag::FieldKey(519), crate::bag::FieldKey(520)],
                 NodeKind::RoomCorner => &[crate::bag::FieldKey(521), crate::bag::FieldKey(522), crate::bag::FieldKey(523)],
                 NodeKind::Store => &[crate::bag::FieldKey(524), crate::bag::FieldKey(525), crate::bag::FieldKey(526)],
-                NodeKind::StockItem => &[crate::bag::FieldKey(527), crate::bag::FieldKey(528), crate::bag::FieldKey(529), crate::bag::FieldKey(530), crate::bag::FieldKey(531), crate::bag::FieldKey(532), crate::bag::FieldKey(533), crate::bag::FieldKey(534), crate::bag::FieldKey(535), crate::bag::FieldKey(536), crate::bag::FieldKey(537), crate::bag::FieldKey(538), crate::bag::FieldKey(539), crate::bag::FieldKey(560), crate::bag::FieldKey(561)],
+                NodeKind::StockItem => &[crate::bag::FieldKey(527), crate::bag::FieldKey(528), crate::bag::FieldKey(529), crate::bag::FieldKey(530), crate::bag::FieldKey(531), crate::bag::FieldKey(532), crate::bag::FieldKey(533), crate::bag::FieldKey(534), crate::bag::FieldKey(535), crate::bag::FieldKey(536), crate::bag::FieldKey(537), crate::bag::FieldKey(538), crate::bag::FieldKey(539), crate::bag::FieldKey(560), crate::bag::FieldKey(561), crate::bag::FieldKey(770), crate::bag::FieldKey(771)],
                 NodeKind::StockLevel => &[crate::bag::FieldKey(540), crate::bag::FieldKey(541)],
                 NodeKind::IpamVrf => &[crate::bag::FieldKey(562), crate::bag::FieldKey(563), crate::bag::FieldKey(564), crate::bag::FieldKey(565), crate::bag::FieldKey(566), crate::bag::FieldKey(567)],
                 NodeKind::IpamRouteTarget => &[crate::bag::FieldKey(568), crate::bag::FieldKey(569)],
@@ -6690,6 +6690,7 @@ mod body {
         Spare,
         Reserved,
         OnOrder,
+        InTransit,
         InRepair,
         Lent,
         Retired,
@@ -6701,10 +6702,11 @@ mod body {
 
     impl StockItemState {
         /// Declared tokens, declaration order.
-        pub const DECLARED: [&'static str; 6] = [
+        pub const DECLARED: [&'static str; 7] = [
             "spare",
             "reserved",
             "on_order",
+            "in_transit",
             "in_repair",
             "lent",
             "retired",
@@ -6715,6 +6717,7 @@ mod body {
                 "spare" => StockItemState::Spare,
                 "reserved" => StockItemState::Reserved,
                 "on_order" => StockItemState::OnOrder,
+                "in_transit" => StockItemState::InTransit,
                 "in_repair" => StockItemState::InRepair,
                 "lent" => StockItemState::Lent,
                 "retired" => StockItemState::Retired,
@@ -6727,6 +6730,7 @@ mod body {
                 StockItemState::Spare => "spare",
                 StockItemState::Reserved => "reserved",
                 StockItemState::OnOrder => "on_order",
+                StockItemState::InTransit => "in_transit",
                 StockItemState::InRepair => "in_repair",
                 StockItemState::Lent => "lent",
                 StockItemState::Retired => "retired",
@@ -11922,12 +11926,14 @@ mod body {
         Note,
         AssignedTo,
         Ticket,
+        Carrier,
+        Tracking,
     }
 
     impl StockItemField {
-        pub const COUNT: usize = 15;
+        pub const COUNT: usize = 17;
         /// Every field, declaration order.
-        pub const ALL: [StockItemField; 15] = [
+        pub const ALL: [StockItemField; 17] = [
             StockItemField::Part,
             StockItemField::Model,
             StockItemField::Name,
@@ -11943,6 +11949,8 @@ mod body {
             StockItemField::Note,
             StockItemField::AssignedTo,
             StockItemField::Ticket,
+            StockItemField::Carrier,
+            StockItemField::Tracking,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -11964,6 +11972,8 @@ mod body {
                 StockItemField::Note => "note",
                 StockItemField::AssignedTo => "assigned_to",
                 StockItemField::Ticket => "ticket",
+                StockItemField::Carrier => "carrier",
+                StockItemField::Tracking => "tracking",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -11984,6 +11994,8 @@ mod body {
                 StockItemField::Note => crate::bag::FieldKey(539),
                 StockItemField::AssignedTo => crate::bag::FieldKey(560),
                 StockItemField::Ticket => crate::bag::FieldKey(561),
+                StockItemField::Carrier => crate::bag::FieldKey(770),
+                StockItemField::Tracking => crate::bag::FieldKey(771),
             }
         }
     }
@@ -13283,7 +13295,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 592] = [
+    pub const FIELD_KEYS: [(&str, u32); 594] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -13876,18 +13888,21 @@ mod body {
         ("LbPool.name", 655),
         ("LbPoolMember.address", 656),
         ("LbPoolMember.port", 657),
+        ("StockItem.carrier", 770),
+        ("StockItem.tracking", 771),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 83] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 97] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01, 0x86, 0x01,
+        0x01, 0x86, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

@@ -128,7 +128,7 @@ fn shipped_tree_declaration_counts_hold() {
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
     // 583 -> 592: load balancers (649-657, schema 0.43).
-    assert_eq!(fk.entries.len(), 592, "field-key registry entries");
+    assert_eq!(fk.entries.len(), 594, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -232,7 +232,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.41 -> 0.42 is `ups` and `pdu` on `Device.role` (MOD-7): two enum variants, no key.
     // 0.42 -> 0.43 is load balancers (ADR-0093): three kinds, five edges, keys 649-657.
     // 0.43 -> 0.44 is StockItem joining Docable (VER-5): a spare holds docs and a photo.
-    assert_eq!(tree.version.as_deref(), Some("0.44"));
+    // 0.44 -> 0.45 is shipments on spares (INV-3): `in_transit` on `StockItem.state`, two optional fields (770, 771).
+    assert_eq!(tree.version.as_deref(), Some("0.45"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

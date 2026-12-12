@@ -2544,8 +2544,8 @@ mod body {
         pub fn count<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(531))
         }
-        /// `StockItem.state` — `enum { spare, reserved, on_order, in_repair, lent, retired }`, card `1`, emit `—`.
-        /// Where it stands. A reserved item names its step through ReservedFor.
+        /// `StockItem.state` — `enum { spare, reserved, on_order, in_transit, in_repair, lent, retired }`, card `1`, emit `—`.
+        /// Where it stands. A reserved item names its step through ReservedFor. in_transit (0.45): shipped, on its way; `due` is when it is expected.
         pub fn state<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::StockItemState, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(532))
         }
@@ -2593,6 +2593,16 @@ mod body {
         /// 0.34 — its order, repair or loan in an outside tool: a link or a number.
         pub fn ticket<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(561))
+        }
+        /// `StockItem.carrier` — `Text`, card `0..1`, emit `—`.
+        /// 0.45 — who is bringing it while it is in transit, as typed: "DHL". Never looked up.
+        pub fn carrier<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(770))
+        }
+        /// `StockItem.tracking` — `Text`, card `0..1`, emit `—`.
+        /// 0.45 — the carrier's tracking number while it is in transit, as typed. Never looked up, never sent to an AI (ADR-0076 decision 10's rule for an RMA number).
+        pub fn tracking<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(771))
         }
     }
     /// Typed reads for `StockLevel` fields.
@@ -3618,6 +3628,8 @@ mod body {
             655 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             656 => Some((core::any::TypeId::of::<crate::scalar::IpAddr>(), "crate::scalar::IpAddr")),
             657 => Some((core::any::TypeId::of::<crate::scalar::L4Port>(), "crate::scalar::L4Port")),
+            770 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            771 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             _ => None,
         }
     }
@@ -4218,6 +4230,8 @@ mod body {
             655 => crate::canon::slot_to::<crate::scalar::Identifier>(655, "crate::scalar::Identifier", value),
             656 => crate::canon::slot_to::<crate::scalar::IpAddr>(656, "crate::scalar::IpAddr", value),
             657 => crate::canon::slot_to::<crate::scalar::L4Port>(657, "crate::scalar::L4Port", value),
+            770 => crate::canon::slot_to::<crate::scalar::Text>(770, "crate::scalar::Text", value),
+            771 => crate::canon::slot_to::<crate::scalar::Text>(771, "crate::scalar::Text", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4816,6 +4830,8 @@ mod body {
             655 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             656 => crate::canon::slot_from::<crate::scalar::IpAddr>(j),
             657 => crate::canon::slot_from::<crate::scalar::L4Port>(j),
+            770 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            771 => crate::canon::slot_from::<crate::scalar::Text>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
