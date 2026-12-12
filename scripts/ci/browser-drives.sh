@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the browser drives CI keeps green: the core paths a new person walks, each driven in a real
-# Chromium. Sequential, because the real-server drives each start a server of their own on a fixed port.
+# Chromium. Sequential, so the log reads in order; each drive picks its own port (`drive-lib/run.mjs`).
 # Every drive runs even if an earlier one fails, so one run says everything that is broken; the
 # exit status is non-zero if any failed. Usage: scripts/ci/browser-drives.sh [name ...]
 #
