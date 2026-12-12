@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { check, fails, lieOver, waitForServer } from './drive-lib/kit.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -96,17 +96,22 @@ try {
   const shot = async (name) => { await page.screenshot({ path: SHOTS + name }); console.log('    wrote ' + SHOTS + name); };
   const shown = (sel) => page.evaluate((q) => [...document.querySelectorAll(q)].some((e) => e.getClientRects().length > 0 && getComputedStyle(e).display !== 'none'), sel);
 
-  // ---- A design opens on Find, with the three tabs ----
+  // ---- A design opens on Find, with the four tabs (ADR-0088 §8, sign-off ui-r1-narrow) ----
   await page.goto(`${BASE}/drive.html?scene=estate&scale=0.15&corrections=1&capability=steward`);
   await page.waitForSelector('.phone-tabs', { timeout: 240_000 });
   await page.waitForSelector('.inv-table__row', { timeout: 60_000 });
   const tabs = await page.locator('.phone-tabs button').allInnerTexts();
-  check('phone: three tabs along the bottom', tabs.map((t) => t.toLowerCase()).join('|') === 'scan|find|canvas', tabs.join('|'));
+  check('phone: four tabs along the bottom, Work the fourth', tabs.map((t) => t.toLowerCase()).join('|') === 'scan|find|canvas|work', tabs.join('|'));
   check('phone: the design opened on Find (the Inventory)', (await page.locator('.phone-tabs__tab--on').innerText()).toLowerCase() === 'find');
   check('phone: the view tabs in the bar are folded away', !(await shown('.shell-bar__tabs--views')));
   check('phone: the side panel strip is folded away', !(await shown('.dock-strip')));
   check('phone: Import, Paste, Columns and + Device are folded away', (await page.getByRole('button', { name: /Import file|Paste rows|Columns|\+ Device/i }).filter({ visible: true }).count()) === 0);
   check('phone: no tick boxes in the list', !(await shown('.inv-table__check')));
+  // Sign-off ui-r1-narrow: the name and Where, side by side, the name no longer lying over the next column.
+  const heads = (await page.locator('.inv-table__head [role=columnheader]').filter({ visible: true }).allInnerTexts()).map((t) => t.replace(/[▾▲▼\d\s]+$/g, '').trim().toLowerCase());
+  check('phone Find: Name and Where, nothing else', heads.join('|') === 'name|where', heads.join('|'));
+  const cols = await page.evaluate(() => [...document.querySelectorAll('.inv-table__head [role=columnheader]')].filter((e) => e.getClientRects().length > 0).map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }));
+  check('phone Find: the name starts at the left edge and ends where Where begins', cols.length === 2 && cols[0][0] <= 1 && Math.abs(cols[0][1] - cols[1][0]) <= 1, JSON.stringify(cols));
   const tabBox = await page.locator('.phone-tabs').boundingBox();
   const rootBox = await page.locator('#root').boundingBox();
   check('phone: the page stops above the tabs', rootBox.y + rootBox.height <= tabBox.y + 1, `${rootBox.y + rootBox.height} vs ${tabBox.y}`);
@@ -211,7 +216,7 @@ try {
     // At 1280 wide the bar has folded Doing into More (UI-SPEC "The bar"); a wide bar still has its own Doing.
     await click((await p4.locator('[data-testid=shell-doing]').count()) > 0 ? '[data-testid=shell-doing]' : '[data-testid=shell-more]');
     await click('[data-testid=doing-plan]');
-    await click('.plans-btn', 'New plan');
+    await click('.btn', 'New plan');
     await p4.locator('.plans-new input').first().fill('Swap the core switch in rack A-04 for the new Juniper EX4400 before Friday');
     await p4.locator('.plans-new input').first().press('Enter');
     await p4.waitForSelector('[data-testid=shell-task]', { timeout: 10_000 });
@@ -298,6 +303,93 @@ try {
     });
     check('phone Find: the table fits its pane, no sideways scroll', t.scroll <= t.client + 1, JSON.stringify(t));
     await c3.close();
+
+    // Sign-off ui-r1-narrow: one tab bar on a phone. With the Sheet chosen at a desk, Find is still the Inventory
+    // face, its kinds in the picker at the top, and no Sheet tabs stacked above the phone's own.
+    const c4 = await browser.newContext(PHONE);
+    await c4.addInitScript(() => { try { localStorage.setItem('fathom.inventory.sheet', '1'); } catch { /* none */ } });
+    const sp = await c4.newPage();
+    sp.on('pageerror', (e) => pageErrors.push(e.message));
+    await sp.goto(`${BASE}/drive.html?scene=estate&scale=0.15&capability=steward`);
+    await sp.waitForSelector('.inv-table__row', { timeout: 240_000 });
+    check('phone Find with the Sheet chosen: no Sheet tabs, one tab bar', (await sp.locator('.inv-sheet-tabs').count()) === 0 && (await sp.locator('nav.phone-tabs').count()) === 1);
+    const kindPicker = sp.getByLabel('Kind', { exact: true });
+    check('phone Find with the Sheet chosen: the kinds are a picker at the top', (await kindPicker.isVisible()) && /Ports/.test((await kindPicker.locator('option').allInnerTexts()).join('|')));
+    await kindPicker.selectOption('ports');
+    await sp.waitForTimeout(300);
+    check('phone Find: the picker changes the list', /Ports/.test(await sp.locator('.inv-head').first().innerText()));
+    check('phone Find: the Sheet stays chosen for the desk', (await sp.evaluate(() => localStorage.getItem('fathom.inventory.sheet'))) === '1');
+    await c4.close();
+  }
+
+  // ---- Sign-off ui-r1-narrow: Home at 768 and 1024 (the owner's walk, 2026-12-11: three columns, one word a line) ----
+  for (const width of [390, 768, 1024, 1280]) {
+    for (const scheme of width === 768 ? ['light', 'dark'] : ['light']) {
+      const hc = await browser.newContext(width < 761 ? { ...PHONE, colorScheme: scheme } : { viewport: { width, height: 844 }, deviceScaleFactor: 2, colorScheme: scheme });
+      const hp = await hc.newPage();
+      hp.on('pageerror', (e) => pageErrors.push(e.message));
+      await hp.goto(`${BASE}/drive.html?scene=home&capability=steward&orgs=many`);
+      await hp.waitForSelector('.home-sample', { timeout: 240_000 });
+      await hp.waitForTimeout(600);
+      const geo = await hp.evaluate(() => {
+        const box = (q) => { const e = document.querySelector(q); if (e == null || e.getClientRects().length === 0 || getComputedStyle(e).display === 'none') return null; const r = e.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom), w: Math.round(r.width) }; };
+        const shownAny = (q) => [...document.querySelectorAll(q)].some((e) => e.getClientRects().length > 0 && getComputedStyle(e).display !== 'none');
+        return { page: document.documentElement.scrollWidth, centre: box('.home__centre'), panel: box('.home__panel'), picker: shownAny('.home__org-picker'), list: shownAny('.home__org-list') };
+      });
+      const tag = `${width}px${scheme === 'dark' ? ' dark' : ''}`;
+      check(`Home ${tag}: nothing scrolls sideways`, geo.page <= width + 1, JSON.stringify(geo));
+      if (width < 1200) {
+        check(`Home ${tag}: Getting started, You and Help sit under the page, not beside it`, geo.panel != null && geo.panel.t >= geo.centre.b - 1 && geo.panel.l === geo.centre.l, JSON.stringify(geo));
+      } else {
+        check(`Home ${tag}: Getting started keeps its column beside the page`, geo.panel != null && geo.panel.l >= geo.centre.r - 1, JSON.stringify(geo));
+      }
+      if (width < 1000) {
+        check(`Home ${tag}: the organisations are one picker above the page`, geo.picker && !geo.list, JSON.stringify(geo));
+        check(`Home ${tag}: the page takes the whole width`, geo.centre.w >= width - 2, JSON.stringify(geo));
+      } else {
+        check(`Home ${tag}: the organisations are a list beside the page`, geo.list && !geo.picker, JSON.stringify(geo));
+      }
+      const over = await lieOver(hp, '.home-sample__picture', '.home-sample button');
+      check(`Home ${tag}: the sample's drawing does not lie over Open sample`, over == null || !over.over, over?.said);
+      await hp.screenshot({ path: SHOTS + `home-${width}${scheme === 'dark' ? '-dark' : ''}.png` });
+      if (width < 1000) {
+        const picker = hp.getByTestId('home-org-picker');
+        await picker.selectOption({ label: 'Riverside clinic' });
+        await hp.waitForTimeout(300);
+        check(`Home ${tag}: picking an organisation opens it`, /Riverside clinic/.test(await hp.locator('.home__title').innerText()));
+      }
+      if (width < 1200 && scheme === 'light') {
+        await hp.getByRole('tablist', { name: 'Home' }).getByRole('tab', { name: 'Work' }).click();
+        await hp.waitForTimeout(300);
+        check(`Home ${tag}: on another tab Getting started, You and Help are gone`, await hp.evaluate(() => { const e = document.querySelector('.home__panel'); return e == null || getComputedStyle(e).display === 'none'; }));
+      }
+      await hc.close();
+    }
+  }
+
+  // ---- Sign-off ui-r1-narrow: the drawing fits when it opens on a phone and at a tablet's width ----
+  for (const width of [390, 768, 1024]) {
+    const cc = await browser.newContext(width < 761 ? PHONE : { viewport: { width, height: 844 }, deviceScaleFactor: 2 });
+    const cp = await cc.newPage();
+    cp.on('pageerror', (e) => pageErrors.push(e.message));
+    await cp.goto(`${BASE}/drive.html?scene=home&capability=steward`);
+    await cp.waitForSelector('.home-sample', { timeout: 240_000 });
+    await cp.locator('.home-sample button', { hasText: /Open sample/i }).click();
+    if (width < 761) {
+      await cp.waitForSelector('.phone-tabs', { timeout: 60_000 });
+      await cp.locator('.phone-tabs button', { hasText: /canvas/i }).click();
+    }
+    await cp.waitForSelector('.drawing .react-flow__node', { timeout: 60_000 });
+    await cp.waitForTimeout(1500);
+    const fit = await cp.evaluate(() => {
+      const pane = document.querySelector('.drawing .react-flow').getBoundingClientRect();
+      const nodes = [...document.querySelectorAll('.drawing .react-flow__node')].filter((n) => /^(rack|surface):/.test(n.dataset.id ?? ''));
+      const out = nodes.filter((n) => { const r = n.getBoundingClientRect(); return r.left < pane.left - 1 || r.right > pane.right + 1 || r.top < pane.top - 1 || r.bottom > pane.bottom + 1; }).map((n) => n.dataset.id);
+      return { count: nodes.length, out };
+    });
+    check(`${width}px: the sample's racks, walls and desk are all on screen as it opens`, fit.count >= 4 && fit.out.length === 0, JSON.stringify(fit));
+    await cp.screenshot({ path: SHOTS + (width < 761 ? 'phone-10-canvas-fits.png' : `tablet-02-canvas-fits-${width}.png`) });
+    await cc.close();
   }
 
   // ---- Verify (ADR-0094, VER-2 and VER-3): count a rack on a phone, then accept the count at a desk ----

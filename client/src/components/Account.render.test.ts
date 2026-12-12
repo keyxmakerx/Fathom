@@ -194,23 +194,22 @@ describe('the recovery-codes stage, rendered', () => {
     expect(html).toMatch(/shown now and never again/);
   });
 
-  it('keeps Done shut until the person says they have saved them', () => {
+  it('keeps Continue shut until the person says they have saved them', () => {
     // The server keeps only hashes, so this screen is the only time these
     // exist. The gate is a control that has to be pressed.
     const unsaved = render(false);
     expect(unsaved).toContain('I have saved these.');
     expect(unsaved).toContain('aria-checked="false"');
-    expect(unsaved).toMatch(/<button[^>]*disabled[^>]*>Done<\/button>/);
+    expect(unsaved).toMatch(/<button[^>]*disabled[^>]*>Continue<\/button>/);
 
     const saved = render(true);
     expect(saved).toContain('aria-checked="true"');
-    expect(saved).toMatch(/<button[^>]*>Done<\/button>/);
-    expect(saved).not.toMatch(/<button[^>]*disabled[^>]*>Done<\/button>/);
+    expect(saved).toMatch(/<button[^>]*>Continue<\/button>/);
+    expect(saved).not.toMatch(/<button[^>]*disabled[^>]*>Continue<\/button>/);
   });
 
-  it('offers both ways of keeping them', () => {
-    expect(render(false)).toMatch(/Copy all/);
-    expect(render(false)).toMatch(/Download as text file/);
+  it('offers the three ways of keeping them, in the one order (sign-off ui-r1-rules)', () => {
+    expect(render(false)).toMatch(/>Copy<\/button><button[^>]*>Download<\/button><button[^>]*>Print<\/button>/);
   });
 
   it('calls them recovery codes and nothing else', () => {

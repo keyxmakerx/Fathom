@@ -80,20 +80,6 @@
   padding: var(--s3) var(--s4);
   border-top: var(--rule-hair) solid var(--hairline);
 }
-.shell-editor .history__btn {
-  font: inherit;
-  padding: var(--s2) var(--s3);
-  border: var(--rule-hair) solid var(--ink);
-  background: transparent;
-  color: var(--ink);
-  cursor: pointer;
-  box-shadow: none;
-}
-.shell-editor .history__btn--primary {
-  background: var(--ink);
-  color: var(--page);
-  box-shadow: none;
-}
 .shell-editor .history__confirm {
   display: flex;
   flex-direction: column;

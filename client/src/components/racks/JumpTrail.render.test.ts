@@ -20,9 +20,12 @@ const html = (props: Partial<Parameters<typeof JumpTrail>[0]> & Pick<Parameters<
 const twoStops = () => visit(visit(EMPTY_TRAIL, spot(null), 'HQ', null, 0), spot('r1'), 'R1', null, 10_000);
 
 describe('JumpTrail', () => {
-  it('shows nothing until there is somewhere to go back to', () => {
+  // Sign-off ui-r1-rules, "a stable tool row": Back keeps its place, faded and out of reach, until it has somewhere to go.
+  const idle = (out: string) => out.includes('jump-trail--idle') && out.includes('disabled') && !out.includes('data-testid="jump-back"');
+
+  it('holds its place, faded, until there is somewhere to go back to', () => {
     const one = visit(EMPTY_TRAIL, spot(null), 'HQ', null, 0);
-    expect(html({ trail: one })).toBe('');
+    expect(idle(html({ trail: one }))).toBe(true);
   });
 
   it('is labelled just "Back", with where it goes in its tooltip, and shows no chips and no Forward button', () => {
@@ -57,13 +60,15 @@ describe('JumpTrail', () => {
     expect(out).toContain('aria-label="Where you are in this design"');
     expect(out).not.toContain('data-testid="jump-tree"');
     const none = visit(EMPTY_TRAIL, spot('r1'), 'R1', null, 0);
-    expect(html({ trail: none, levels: inRack })).toBe('');
+    const held = html({ trail: none, levels: inRack });
+    expect(idle(held)).toBe(true);
+    expect(held).not.toContain('data-testid="jump-tree-toggle"');
   });
 
-  it('shows nothing at the top of the design, even with somewhere to go back to', () => {
+  it('offers no Back at the top of the design, even with somewhere to go back to', () => {
     let t = visit(EMPTY_TRAIL, spot('r1'), 'R1', null, 0);
     t = visit(t, spot(null), 'HQ', null, 10_000);
-    expect(html({ trail: t, backLabel: 'R1' })).toBe('');
+    expect(idle(html({ trail: t, backLabel: 'R1' }))).toBe(true);
   });
 
   it('unfolds to a list: name and kind word on each line, the current one marked', () => {
