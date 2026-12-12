@@ -1539,8 +1539,26 @@ failures, staleness and an out-of-date keys file reach the console banner.
 - The server's credential check is the detector only. Since 2026-12-12 it reads SNMPv3 `auth`/`priv`
   values (W7), first-hop text keys, typed `pw`/`pass:` notes, user/password pairs, a few tools'
   password flags, and text through hidden and fullwidth characters (`redact.rs`,
-  `looks_like_credential_bare`); look-alike letters from other scripts, and a password beside no
-  word that names it, are still not caught. Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
+  `looks_like_credential_bare`). A second round the same day added short typed passwords (`pw Gw4k`,
+  `wifi:Wq3zKEY`), Omada `cpwd`/`epwd` and UniFi `auth-sha`/`priv-des`, and the ingest gate now reads
+  pfSense and OPNsense free-text values and lines with no statement (XML comments) with the bare
+  check. Look-alike letters from other scripts, a password beside no word that names it, a password of
+  digits or letters alone after `pw` (`pw 4821`), and a two-letter port name with a letter on the end
+  read as a password when it ends a note (`pass Te1a`) are known limits. The server's re-check of a
+  stored `Capture`, and the device reader, read the gate's markers (`<REDACTED:label>` for the gate's
+  own labels, and `<REDACTED>`) as filled values (`looks_like_credential_after_gate`), so a redacted
+  paste is no longer refused; every other field reads a marker as text. After a named marker only
+  what that statement's device writes there is passed over (an ACL after `snmp-server community …
+  RO`, an address after `crypto isakmp key … address`, a port after `tacacs-server host … port`),
+  and its argument is judged; anything else is read as the value. An unnamed marker is read both as
+  a filled slot and as absent, and refused if either reading is. A test puts every marker form at
+  every word of every refused line in the corpus and the ingest crate, and requires each to stay
+  refused unless the marker fills the value's own slot; another runs every fixture through the gate
+  and the check. Accepted limits: a domain-shaped password after `hostname` (`p4ss.word.io`), an
+  address-shaped one after `address`, an NTP key's one- or two-digit type, a letters-only ACL or view
+  name after `RO`/`view` (`RO Abcdefgh`), and, as without a marker, a word no name points at
+  (`<REDACTED> Pp4q`). A view or ACL name with a digit in it (`view V1`), and an `snmp-server host`
+  whose address the gate redacted, are refused (the safe way). Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
   secrets in plan text, batch comments, history under undeclared keys, canvas-editor paste), #145 the
   quoting and wrapped tails, and #104's own PR the RouterOS and pfSense secrets that reached the note
   box. How EdgeOS quotes a value holding a space or `'` is still not established from a source.

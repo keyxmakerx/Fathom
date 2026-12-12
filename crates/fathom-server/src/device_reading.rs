@@ -1276,12 +1276,9 @@ pub fn gate_lines(text: &mut String) -> usize {
         if i > 0 {
             out.push('\n');
         }
-        let unmarked: String = line
-            .split_whitespace()
-            .filter(|t| !(t.starts_with("<REDACTED:") && t.ends_with('>')))
-            .collect::<Vec<_>>()
-            .join(" ");
-        if fathom_ingest::redact::looks_like_credential_bare(&unmarked) {
+        // The gate's own markers read as the secrets they replaced (one helper with the Capture
+        // check), so a line the gate already redacted is not withheld and a look-alike is read.
+        if fathom_ingest::redact::looks_like_credential_after_gate(line) {
             out.push_str(WITHHELD_LINE);
             withheld += 1;
         } else {
