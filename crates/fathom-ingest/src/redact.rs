@@ -280,6 +280,212 @@ fn marker(label: RedactLabel) -> String {
     format!("<REDACTED:{}>", label.token())
 }
 
+/// Every label the gate writes into a marker, so [`without_markers`] knows the exact set.
+const MARKER_LABELS: [RedactLabel; 6] = [
+    RedactLabel::Psk,
+    RedactLabel::CertKey,
+    RedactLabel::SnmpCommunity,
+    RedactLabel::TacacsKey,
+    RedactLabel::Password,
+    RedactLabel::Unknown,
+];
+
+/// [`looks_like_credential_bare`] over a line the gate has already been through (a stored
+/// capture, a device reading), reading the gate's own markers as the secrets they replaced. Each
+/// exact marker ([`without_markers`]) fills the value its keyword names, so `enable secret
+/// <REDACTED:password>`, `snmp-server community <REDACTED:snmp-community> RO`, `crypto isakmp key
+/// <REDACTED:psk> address 192.0.2.1` and `snmp-server user u g v3 auth sha <REDACTED:password> priv
+/// aes 128 <REDACTED:password>` read clean: the keyword and the words between it and the marker
+/// (an algorithm, a type digit) are left out of the reading.
+///
+/// A word typed after a marker is still read as that keyword's value (`enable secret
+/// <REDACTED:password> Pp4q` is `secret Pp4q`), unless it is a word the device writes there itself
+/// ([`AFTER_A_VALUE`]: `RO`, `address`, `udp-port`) or names the next secret (`priv`). A marker in a
+/// slot no keyword names (`snmp-server host 192.0.2.1 version 2c <REDACTED:snmp-community>
+/// udp-port 162`) ends the reading of that line when what follows is such a word. A look-alike
+/// marker is text. Linear in the line's length.
+pub fn looks_like_credential_after_gate(line: &str) -> bool {
+    let mut out: Vec<String> = Vec::new();
+    // Words left out for the last marker, put back if a typed value follows it.
+    let mut held: Vec<String> = Vec::new();
+    let mut after_marker = false;
+    let mut positional = false;
+    for token in line.split_whitespace() {
+        let stripped = without_markers(token);
+        // An attribute's value (`uuid="<REDACTED:unknown>">`): the name stays as a word before
+        // the marker, and the marker is the value.
+        let before = token.find("<REDACTED:").map_or("", |at| &token[..at]);
+        let after = stripped.get(before.len()..).unwrap_or("");
+        if stripped.len() != token.len() && !after.chars().any(char::is_alphanumeric) {
+            if before.chars().any(char::is_alphanumeric) {
+                out.push(before.to_owned());
+            }
+            // The marker is the value: take back the words that named it.
+            held.clear();
+            let mut popped: Vec<String> = Vec::new();
+            while out.last().is_some_and(|w| between_name_and_value(w)) {
+                popped.extend(out.pop());
+            }
+            if out.last().is_some_and(|w| {
+                names_a_value(w) || looks_like_credential_bare(&format!("{w} Zq9xQ7wv"))
+            }) {
+                popped.extend(out.pop());
+                popped.reverse();
+                held = popped;
+                positional = false;
+            } else {
+                popped.reverse();
+                out.extend(popped);
+                positional = true;
+            }
+            after_marker = true;
+            continue;
+        }
+        if after_marker {
+            after_marker = false;
+            let lower = unwrapped(&stripped).to_lowercase();
+            let device_word = AFTER_A_VALUE.contains(&lower.as_str()) || names_a_value(&lower);
+            if positional && device_word {
+                break;
+            }
+            if !device_word {
+                out.append(&mut held);
+            }
+            held.clear();
+        }
+        out.push(stripped.into_owned());
+    }
+    looks_like_credential_bare(&out.join(" "))
+}
+
+/// Words a device writes between a secret's name and the secret: an algorithm, a key type.
+fn between_name_and_value(word: &str) -> bool {
+    let w = word.to_lowercase();
+    // An XML attribute's name before its value: `uuid="`.
+    w.ends_with('=')
+        || w.ends_with("=\"")
+        || w.ends_with("='")
+        || matches!(
+            w.as_str(),
+            "0" | "5"
+                | "6"
+                | "7"
+                | "8"
+                | "9"
+                | "sha"
+                | "md5"
+                | "des"
+                | "aes"
+                | "3des"
+                | "128"
+                | "192"
+                | "256"
+                | "simple"
+                | "plain"
+                | "text"
+                | "cipher"
+                | "encrypted"
+                | "hashed"
+        )
+        || names_an_algorithm(&w)
+}
+
+/// A word whose value is a secret: a [`SECRET_WORD_LIST`] word, a typed one (`pw`), an SNMPv3 key
+/// word, or a word [`Statement`] reads a secret after.
+fn names_a_value(word: &str) -> bool {
+    let w = word.to_lowercase();
+    let w = w.trim_end_matches([':', '=']);
+    dict::is_secret_word(w)
+        || typed_secret_word(w).is_some_and(|t| !matches!(t, Typed::Wifi))
+        || snmp_key_word(w)
+        || matches!(
+            w,
+            "auth"
+                | "priv"
+                | "authentication"
+                | "authentication-mode"
+                | "privacy-mode"
+                | "rocommunity"
+                | "rwcommunity"
+                | "trapcommunity"
+                | "auth_pass"
+                | "auth-pass"
+                | "psksecret"
+                | "key-string"
+                | "pre-shared-key"
+        )
+}
+
+/// Words a device writes after a secret's value: an SNMP community's access and view, an ISAKMP
+/// key's peer, a server's port. Read after a marker, they are the device's, not a typed password.
+const AFTER_A_VALUE: [&str; 24] = [
+    "ro",
+    "rw",
+    "su",
+    "read-only",
+    "read-write",
+    "view",
+    "address",
+    "hostname",
+    "udp-port",
+    "port",
+    "version",
+    "level",
+    "privilege",
+    "encrypted",
+    "vrf",
+    "informs",
+    "traps",
+    "timeout",
+    "retransmit",
+    "acct-port",
+    "auth-port",
+    "key-id",
+    "no-xauth",
+    "mask",
+];
+
+/// `text` with the gate's own markers taken out, for a check that runs again over text the gate
+/// has already been through: a stored capture, a device reading. A marker says a secret was
+/// there and is gone, so a check that read it as text refused every redacted paste on every
+/// platform (`enable secret <REDACTED:password>`, `<preSharedKey uuid="<REDACTED:unknown>">`).
+///
+/// Only an exact marker the gate writes is taken out, `<REDACTED:` then one of
+/// [`MARKER_LABELS`]' tokens then `>`, wherever it sits: a look-alike (`<REDACTED:Hunter2>`,
+/// `<redacted:password>`, `<REDACTED:password>x` read as a whole word) stays and is judged as
+/// text. It is taken out to nothing, not to a space, so whatever follows it is next to the word
+/// before it: `enable secret <REDACTED:password> Pp4q` still reads `secret Pp4q`. Linear in the
+/// text's length.
+pub fn without_markers(text: &str) -> std::borrow::Cow<'_, str> {
+    const OPEN: &str = "<REDACTED:";
+    if !text.contains(OPEN) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        let after = &rest[at + OPEN.len()..];
+        let exact = MARKER_LABELS.iter().find_map(|l| {
+            after
+                .strip_prefix(l.token())
+                .and_then(|t| t.strip_prefix('>'))
+                .map(|tail| after.len() - tail.len())
+        });
+        match exact {
+            Some(len) => {
+                out.push_str(&rest[..at]);
+                rest = &after[len..];
+            }
+            None => {
+                out.push_str(&rest[..at + OPEN.len()]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 #[derive(Debug, Clone)]
 struct Edit {
     start: u32,

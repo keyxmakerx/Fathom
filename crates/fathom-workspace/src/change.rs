@@ -787,14 +787,21 @@ pub fn credential_in_node(graph: &Graph, id: NodeId) -> Option<(&'static str, us
 
 /// The 1-based line in `text` that first looks like a credential. `bare`
 /// selects `looks_like_credential_bare` over `looks_like_credential`.
+///
+/// The gate's own markers are read as the secrets they replaced (`looks_like_credential_after_gate`,
+/// shared with the device reader): a pasted capture is stored after the gate redacted it, so
+/// `enable secret <REDACTED:password>` is what arrives, and reading the marker as text refused
+/// every redacted paste.
 pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
     text.lines()
         .enumerate()
         .find(|(_, line)| {
             if bare {
-                fathom_ingest::redact::looks_like_credential_bare(line)
+                fathom_ingest::redact::looks_like_credential_after_gate(line)
             } else {
-                fathom_ingest::redact::looks_like_credential(line)
+                fathom_ingest::redact::looks_like_credential(
+                    &fathom_ingest::redact::without_markers(line),
+                )
             }
         })
         .map(|(idx, _)| idx + 1)
