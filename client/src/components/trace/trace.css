@@ -284,3 +284,120 @@
   margin: calc(-1 * var(--s3)) calc(-1 * var(--s3)) var(--s2);
   top: calc(-1 * var(--s3));
 }
+
+/* ADR-0093: a load balancer's pool members, each a fold with its own hops and its reply. */
+.trace-hop--pool {
+  border-left: var(--rule-hair) solid var(--ink);
+  padding-left: var(--s2);
+}
+
+.trace-members {
+  margin-top: var(--s2);
+  border-top: var(--rule-hair) solid var(--ink);
+  padding-top: var(--s2);
+}
+
+.trace-members__head,
+.trace-member__reply {
+  font-weight: 700;
+}
+
+.trace-members__note {
+  margin: var(--s1) 0;
+}
+
+.trace-members__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.trace-member {
+  border-top: var(--rule-hair) solid var(--hairline);
+  padding: var(--s1) 0;
+}
+
+.trace-member__summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.trace-member .trace-hops {
+  margin-left: var(--s2);
+}
+
+.trace-member__reply {
+  margin: var(--s2) 0 0 var(--s2);
+}
+
+.trace-member__reply + .trace-hop__detail {
+  margin-left: var(--s2);
+}
+
+/* Step through (research-floor-walk): one hop at a time, with Back and Next at the foot. */
+.trace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin: 0 0 var(--s2);
+}
+
+.trace-actions .trace-replay {
+  margin: 0;
+}
+
+.trace-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  border-top: var(--rule-hair) solid var(--ink);
+  padding-top: var(--s2);
+}
+
+.trace-steps__head {
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.trace-steps .trace-hop {
+  border-top: 0;
+  padding: var(--s2) var(--s2) var(--s2) var(--s3);
+}
+
+.trace-hop__why {
+  color: var(--ink);
+}
+
+.trace-steps__learn {
+  border-left: var(--rule-hair) solid var(--ink);
+  padding-left: var(--s2);
+}
+
+.trace-steps__learn p {
+  margin: 0 0 var(--s1);
+}
+
+.trace-steps__members p {
+  margin: 0 0 var(--s1);
+}
+
+.trace-steps__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s2);
+  margin-top: var(--s1);
+}
+
+.trace-steps__show {
+  margin-right: auto;
+}
+
+/* The canvas mark of the hop the card is on: filled, so it reads first. */
+.trace-dot--now {
+  background: var(--ink);
+  color: var(--page);
+}

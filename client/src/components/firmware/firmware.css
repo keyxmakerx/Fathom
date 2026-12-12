@@ -907,3 +907,8 @@ select.fw-input {
     display: none;
   }
 }
+
+/* INV-4: a model's spares sit under its devices, in the same columns. */
+.fw-spare-table {
+  margin-top: var(--s5);
+}

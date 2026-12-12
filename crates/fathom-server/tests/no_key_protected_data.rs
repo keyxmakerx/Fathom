@@ -289,6 +289,16 @@ const TABLES: &[TableClaim] = &[
               sealed blob. In the clear: the template id, who made it and when, the key epoch.",
     },
     TableClaim {
+        name: "shared_views",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "Inventory views shared with the organisation (migration 0105, INV-1): the name, \
+              kind, filter line and sorts, one sealed blob. In the clear: the view id, who made \
+              it and when, the key epoch.",
+    },
+    TableClaim {
         name: "member_cable_views",
         protection: Protection::KeyProtected {
             columns: &["ciphertext"],
@@ -359,6 +369,26 @@ const TABLES: &[TableClaim] = &[
               waits before sending it there again (migration 0078, sign-off r117 finding 10). \
               The device is named only by an HMAC of its address under the device reading key; \
               the login only by its vault entry id and version. No password, key or reading.",
+    },
+    TableClaim {
+        name: "device_read_sources",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "a monitoring source a Steward listed (migration 0180, sign-off \
+              research-discovery-status): its system, name, address, port, API path, the name on \
+              its certificate, a CA certificate when a private authority signed it (public, and \
+              refused if it holds a private key), the id of the vault login holding its token, \
+              who added or removed it and when. The token itself stays in the vault.",
+    },
+    TableClaim {
+        name: "device_read_found",
+        protection: Protection::KeyProtected {
+            columns: &["sealed"],
+            under: "the device reading key, derived from the tenant key by HKDF under its own \
+                    label `fathom/device-reading/v1` (migration 0073)",
+        },
+        why: "one design's Found choices (migration 0180): the source it reads, its host groups \
+              and the finds hidden or ignored, by address, MAC or name, sealed. Beside it in the \
+              clear: the organisation and design ids, who changed it and when, the key epoch.",
     },
     TableClaim {
         name: "order_types",
@@ -451,6 +481,28 @@ const TABLES: &[TableClaim] = &[
         why: "one thing read in a count (migration 0082): the text a camera or a person read off \
               a label, one sealed blob. The plaintext columns are ids, who scanned, when, the \
               bucket word and the matched node's id, none of which holds what was read.",
+    },
+    TableClaim {
+        name: "unsorted_entries",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "one thing taken in that the design does not hold yet (migration 0120, ADR-0094): \
+              what was read off its label and the note a person typed, one sealed blob. The \
+              plaintext columns are ids, where it was as a node id, the count and scan it came \
+              from, who, its state and decision, the node it became, a photo count and times, \
+              none of which holds typed or read words.",
+    },
+    TableClaim {
+        name: "unsorted_photos",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "up to two photos of an Unsorted entry (migration 0120): the picture, sealed and \
+              bound to its entry and slot, since a box label can show serials. The plaintext \
+              columns are ids, the slot, who, when and the picture's size in bytes.",
     },
     TableClaim {
         name: "org_content_keys",
@@ -711,6 +763,35 @@ const TABLES: &[TableClaim] = &[
               invitation link, is sealed in `body_ct` and removed once the mail is sent or \
               fails. In the clear: the kind (reset or invitation), the state, the tries, the \
               times, and the mail server's own reply, which is what Steward › Mail shows.",
+    },
+    TableClaim {
+        name: "organisation_log_shipping",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "Sign-off d49: where an organisation's trail is shipped (a host the operator listed, a \
+              port and a path), how, how much each entry carries, the pinned certificate's SHA-256 \
+              and subject, the id of the vault login an HTTPS token comes from, who set it, and \
+              the sender's last result. The token is never kept here: it is opened from the vault \
+              under vault.key for each batch.",
+    },
+    TableClaim {
+        name: "log_ship_spool",
+        protection: Protection::KeyProtected {
+            columns: &["body_ct"],
+            under: "a subkey of the site chain key (`fathom/log-ship/v1`). The AAD names the \
+                  organisation and the part.",
+        },
+        why:
+            "Sign-off d49: trail entries waiting to be shipped. Who, when, which design, the kind \
+              of change and (as the Steward chose) the thing's name and values are all sealed in \
+              `body_ct`; in the clear only the organisation id and when it was queued.",
+    },
+    TableClaim {
+        name: "scope_trail_reading",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "Sign-off d49: a folder's rule that only Draw and Steward read its trail. Two ids, one \
+              boolean, who set it and when.",
     },
     TableClaim {
         name: "operator_requests",
@@ -1114,6 +1195,56 @@ const TABLES: &[TableClaim] = &[
         why: "keyed hashes of what asked for a block (an allocation key such as a work number \
               and slot), beside the record and parent ids, so the same request gets the same \
               answer (ADR-0083 decision 5).",
+    },
+    TableClaim {
+        name: "account_passkeys",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "ADR-0100's passkeys: a credential id the authenticator chose, a P-256 PUBLIC key, \
+              the relying-party id it is scoped to, the owner's own name for it, the WebAuthn \
+              flags and signature counter, and the times. A public key is what a verifier is \
+              meant to hold; the private key never leaves the authenticator. `row_seal` is a MAC \
+              under the site row key (`authority::row_seal`), not a ciphertext and not a wrapped \
+              key: it makes a key swapped in the table unverifiable, it hides nothing.",
+    },
+    TableClaim {
+        name: "passkey_challenges",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "ADR-0100's registration challenges: 32 random bytes, whose they are, which session \
+              asked, and when they expire. A challenge is sent to the browser in the clear by \
+              design (W3C WebAuthn Level 3, 25 Aug 2026, §13.5.3) and is spent once.",
+    },
+    // ---- 0090, which organisations a session has opened (#50, #86) ----------
+    TableClaim {
+        name: "session_organisations",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "one row the first time a session opens an organisation: the session id, the \
+              organisation id, the session's own account id (a foreign key to the session's \
+              principal) and a time. Ids and a time, nothing that was ever secret; it decides \
+              which sessions an organisation's Steward sees and may end.",
+    },
+    TableClaim {
+        name: "organisation_sign_outs",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "per organisation and person, the latest time a Steward signed them out there, \
+              as a whole second: ids and a number. Sessions issued before it are refused in \
+              that organisation.",
+    },
+    TableClaim {
+        name: "view_link_settings",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "per organisation, whether view links are allowed, a generation number, and who \
+              changed it when (#50, 0091): a flag, a number, an id and a time.",
+    },
+    TableClaim {
+        name: "view_links",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "a view link's snapshot of a design (#50, 0091): one sealed blob holding the \
+              narrowed design, its name and the catalogue models it uses. The plaintext \
+              columns are ids, the SHA-256 of the link's token (never the token), times, the \
+              two ticks and open counts.",
     },
 ];
 

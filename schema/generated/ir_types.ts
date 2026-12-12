@@ -3,7 +3,7 @@
 
 /** `schema.yaml`'s declared `schema.version`, verbatim (62 §16.1). Mirrors
  * `fathom_ir::generated::SCHEMA_VERSION` — same source, both emitters. */
-export const SCHEMA_VERSION = "0.42";
+export const SCHEMA_VERSION = "0.46";
 
 /** Node kinds, declaration order (62 §2.3). */
 export type NodeKind =
@@ -101,7 +101,10 @@ export type NodeKind =
   | "IpamVlan"
   | "IpamAsnRange"
   | "IpamAsn"
-  | "DhcpServer";
+  | "DhcpServer"
+  | "VirtualServer"
+  | "LbPool"
+  | "LbPoolMember";
 export const NODE_KINDS: readonly NodeKind[] = [
   "Site",
   "Device",
@@ -198,6 +201,9 @@ export const NODE_KINDS: readonly NodeKind[] = [
   "IpamAsnRange",
   "IpamAsn",
   "DhcpServer",
+  "VirtualServer",
+  "LbPool",
+  "LbPoolMember",
 ];
 
 /** Asserted edge kinds, declaration order. */
@@ -335,7 +341,12 @@ export type EdgeKind =
   | "ReservedFor"
   | "ForIssue"
   | "HasDhcpServer"
-  | "ServesDhcpOn";
+  | "ServesDhcpOn"
+  | "HasVirtualServer"
+  | "HasLbPool"
+  | "HasPoolMember"
+  | "UsesPool"
+  | "SnatFrom";
 export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasDevice",
   "HasChassis",
@@ -471,6 +482,11 @@ export const EDGE_KINDS: readonly EdgeKind[] = [
   "ForIssue",
   "HasDhcpServer",
   "ServesDhcpOn",
+  "HasVirtualServer",
+  "HasLbPool",
+  "HasPoolMember",
+  "UsesPool",
+  "SnatFrom",
 ];
 
 /** Derived edge kinds — separate arena, never serialised (62 §11.4). */
@@ -497,7 +513,7 @@ export const DERIVED_EDGE_KINDS: readonly DerivedEdgeKind[] = [
 /** `schema.oldest_readable`. Mirrors `fathom_ir::generated::OLDEST_READABLE_SCHEMA_VERSION`. */
 export const OLDEST_READABLE_SCHEMA_VERSION = "0.10";
 /** The older headers a reader accepts. Mirrors `fathom_ir::generated::ACCEPTED_OLDER_SCHEMA_VERSIONS`. */
-export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41"];
+export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45"];
 /** The minor that first declared a node kind (`since:`); absent when as old as the oldest readable. */
 export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   NatPool: 39,
@@ -540,6 +556,9 @@ export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   IpamAsnRange: 36,
   IpamAsn: 36,
   DhcpServer: 41,
+  VirtualServer: 43,
+  LbPool: 43,
+  LbPoolMember: 43,
 };
 /** As `NODE_KIND_SINCE`, for asserted edge kinds. */
 export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
@@ -584,6 +603,11 @@ export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
   ForIssue: 30,
   HasDhcpServer: 41,
   ServesDhcpOn: 41,
+  HasVirtualServer: 43,
+  HasLbPool: 43,
+  HasPoolMember: 43,
+  UsesPool: 43,
+  SnatFrom: 43,
 };
 /** Edge kinds marked `retired: true`: read where history names them, never added by a new change. */
 export const RETIRED_EDGE_KINDS: readonly EdgeKind[] = [
@@ -726,7 +750,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Tag: ["name"],
   Label: ["text", "form", "w", "h"],
   Line: ["label"],
-  Doc: ["title", "body", "how", "model"],
+  Doc: ["title", "body", "how", "model", "kind"],
   DocLink: ["title", "url"],
   DocFile: ["name", "size", "media", "checked", "removed", "file_id", "sha256"],
   MaintenancePlan: ["title", "window_start", "window_end", "author", "stage", "outcome", "record", "checks", "release_notes", "assigned_to", "ticket", "team"],
@@ -745,7 +769,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Room: ["label", "floor"],
   RoomCorner: ["x_mm", "y_mm", "seq"],
   Store: ["name", "place", "note"],
-  StockItem: ["part", "model", "name", "serial", "count", "state", "bin", "optic", "due", "rma", "lent_to", "came_from", "note", "assigned_to", "ticket"],
+  StockItem: ["part", "model", "name", "serial", "count", "state", "bin", "optic", "due", "rma", "lent_to", "came_from", "note", "assigned_to", "ticket", "carrier", "tracking", "version", "platform"],
   StockLevel: ["model", "at_least"],
   IpamVrf: ["name", "route_distinguisher", "enforce_unique", "import_targets", "export_targets", "note"],
   IpamRouteTarget: ["value", "note"],
@@ -759,6 +783,9 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   IpamAsnRange: ["name", "first", "last", "rir", "folder", "note"],
   IpamAsn: ["asn", "range", "meant_for", "allocation_key", "folder", "note"],
   DhcpServer: ["group_name"],
+  VirtualServer: ["name", "destination", "port", "protocol", "enabled", "source_translation"],
+  LbPool: ["name"],
+  LbPoolMember: ["address", "port"],
 };
 
 /** The field-key registry — append-only, keys never reused (62 §17.1). */
@@ -1346,4 +1373,18 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "SystemSettings.telnet_enabled": 646,
   "SystemSettings.http_enabled": 647,
   "DhcpServer.group_name": 648,
+  "VirtualServer.name": 649,
+  "VirtualServer.destination": 650,
+  "VirtualServer.port": 651,
+  "VirtualServer.protocol": 652,
+  "VirtualServer.enabled": 653,
+  "VirtualServer.source_translation": 654,
+  "LbPool.name": 655,
+  "LbPoolMember.address": 656,
+  "LbPoolMember.port": 657,
+  "StockItem.carrier": 770,
+  "StockItem.tracking": 771,
+  "StockItem.version": 772,
+  "StockItem.platform": 773,
+  "Doc.kind": 780,
 };

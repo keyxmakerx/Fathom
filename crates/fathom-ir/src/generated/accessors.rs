@@ -1898,6 +1898,11 @@ mod body {
         pub fn model<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(354))
         }
+        /// `Doc.kind` — `enum { device_page, runbook, incident, overview, note }`, card `0..1`, emit `—`.
+        /// What sort of doc it is (#59, 0.46): a device's own page, a runbook, an incident, an overview or a note. Absent reads as a note. The body may name things by id as [[<node id>]] and hold live fact blocks as [[facts <node id>]] or [[facts:ports <node id>]]; both are drawn from the graph when the doc opens.
+        pub fn kind<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::DocKind, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(780))
+        }
     }
     /// Typed reads for `DocLink` fields.
     pub mod doc_link {
@@ -2544,8 +2549,8 @@ mod body {
         pub fn count<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(531))
         }
-        /// `StockItem.state` — `enum { spare, reserved, on_order, in_repair, lent, retired }`, card `1`, emit `—`.
-        /// Where it stands. A reserved item names its step through ReservedFor.
+        /// `StockItem.state` — `enum { spare, reserved, on_order, in_transit, in_repair, lent, retired }`, card `1`, emit `—`.
+        /// Where it stands. A reserved item names its step through ReservedFor. in_transit (0.45): shipped, on its way; `due` is when it is expected.
         pub fn state<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::StockItemState, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(532))
         }
@@ -2593,6 +2598,26 @@ mod body {
         /// 0.34 — its order, repair or loan in an outside tool: a link or a number.
         pub fn ticket<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(561))
+        }
+        /// `StockItem.carrier` — `Text`, card `0..1`, emit `—`.
+        /// 0.45 — who is bringing it while it is in transit, as typed: "DHL". Never looked up.
+        pub fn carrier<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(770))
+        }
+        /// `StockItem.tracking` — `Text`, card `0..1`, emit `—`.
+        /// 0.45 — the carrier's tracking number while it is in transit, as typed. Never looked up, never sent to an AI (ADR-0076 decision 10's rule for an RMA number).
+        pub fn tracking<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(771))
+        }
+        /// `StockItem.version` — `OsVersion`, card `0..1`, emit `—`.
+        /// 0.45 — the firmware it carries, as read or typed, so a spare behind its model's FirmwareTarget is flagged before it is fitted (INV-4).
+        pub fn version<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::OsVersion, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(772))
+        }
+        /// `StockItem.platform` — `PlatformId`, card `0..1`, emit `—`.
+        /// 0.45 — which version scheme `version` is read in. Filled when the version is written, from the model's FirmwareTarget or a device of that model; a version with no scheme is never ordered (INV-4).
+        pub fn platform<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::PlatformId, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(773))
         }
     }
     /// Typed reads for `StockLevel` fields.
@@ -2967,6 +2992,57 @@ mod body {
         /// The Junos dhcp-local-server group. Absent on EOS, which turns the server on per interface.
         pub fn group_name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(648))
+        }
+    }
+    /// Typed reads for `VirtualServer` fields.
+    pub mod virtual_server {
+        /// `VirtualServer.name` — `Identifier`, card `1`, emit `—`.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(649))
+        }
+        /// `VirtualServer.destination` — `IpAddr`, card `1`, emit `—`.
+        /// The virtual address.
+        pub fn destination<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::IpAddr, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(650))
+        }
+        /// `VirtualServer.port` — `L4Port`, card `0..1`, emit `—`.
+        /// Absent means any port.
+        pub fn port<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::L4Port, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(651))
+        }
+        /// `VirtualServer.protocol` — `IpProtocol`, card `0..1`, emit `—`.
+        /// 6 (tcp) or 17 (udp). Absent means any.
+        pub fn protocol<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::IpProtocol, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(652))
+        }
+        /// `VirtualServer.enabled` — `bool`, card `0..1`, emit `—`.
+        /// Absent means enabled, tmsh's default.
+        pub fn enabled<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(653))
+        }
+        /// `VirtualServer.source_translation` — `enum { none, automap, snat_pool }`, card `0..1`, emit `—`.
+        /// tmsh `source-address-translation { type automap }`. Absent means none. snat_pool names its pool by SnatFrom.
+        pub fn source_translation<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::VirtualServerSourceTranslation, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(654))
+        }
+    }
+    /// Typed reads for `LbPool` fields.
+    pub mod lb_pool {
+        /// `LbPool.name` — `Identifier`, card `1`, emit `—`.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(655))
+        }
+    }
+    /// Typed reads for `LbPoolMember` fields.
+    pub mod lb_pool_member {
+        /// `LbPoolMember.address` — `IpAddr`, card `1`, emit `—`.
+        pub fn address<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::IpAddr, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(656))
+        }
+        /// `LbPoolMember.port` — `L4Port`, card `0..1`, emit `—`.
+        /// Absent means the flow's own port.
+        pub fn port<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::L4Port, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(657))
         }
     }
     /// The declared slot type for a wire key: its `TypeId` and the exact type
@@ -3558,6 +3634,20 @@ mod body {
             646 => Some((core::any::TypeId::of::<bool>(), "bool")),
             647 => Some((core::any::TypeId::of::<bool>(), "bool")),
             648 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            649 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            650 => Some((core::any::TypeId::of::<crate::scalar::IpAddr>(), "crate::scalar::IpAddr")),
+            651 => Some((core::any::TypeId::of::<crate::scalar::L4Port>(), "crate::scalar::L4Port")),
+            652 => Some((core::any::TypeId::of::<crate::scalar::IpProtocol>(), "crate::scalar::IpProtocol")),
+            653 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            654 => Some((core::any::TypeId::of::<crate::generated::ir_types::VirtualServerSourceTranslation>(), "crate::generated::ir_types::VirtualServerSourceTranslation")),
+            655 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            656 => Some((core::any::TypeId::of::<crate::scalar::IpAddr>(), "crate::scalar::IpAddr")),
+            657 => Some((core::any::TypeId::of::<crate::scalar::L4Port>(), "crate::scalar::L4Port")),
+            770 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            771 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            772 => Some((core::any::TypeId::of::<crate::scalar::OsVersion>(), "crate::scalar::OsVersion")),
+            773 => Some((core::any::TypeId::of::<crate::scalar::PlatformId>(), "crate::scalar::PlatformId")),
+            780 => Some((core::any::TypeId::of::<crate::generated::ir_types::DocKind>(), "crate::generated::ir_types::DocKind")),
             _ => None,
         }
     }
@@ -4149,6 +4239,20 @@ mod body {
             646 => crate::canon::slot_to::<bool>(646, "bool", value),
             647 => crate::canon::slot_to::<bool>(647, "bool", value),
             648 => crate::canon::slot_to::<crate::scalar::Identifier>(648, "crate::scalar::Identifier", value),
+            649 => crate::canon::slot_to::<crate::scalar::Identifier>(649, "crate::scalar::Identifier", value),
+            650 => crate::canon::slot_to::<crate::scalar::IpAddr>(650, "crate::scalar::IpAddr", value),
+            651 => crate::canon::slot_to::<crate::scalar::L4Port>(651, "crate::scalar::L4Port", value),
+            652 => crate::canon::slot_to::<crate::scalar::IpProtocol>(652, "crate::scalar::IpProtocol", value),
+            653 => crate::canon::slot_to::<bool>(653, "bool", value),
+            654 => crate::canon::slot_to::<crate::generated::ir_types::VirtualServerSourceTranslation>(654, "crate::generated::ir_types::VirtualServerSourceTranslation", value),
+            655 => crate::canon::slot_to::<crate::scalar::Identifier>(655, "crate::scalar::Identifier", value),
+            656 => crate::canon::slot_to::<crate::scalar::IpAddr>(656, "crate::scalar::IpAddr", value),
+            657 => crate::canon::slot_to::<crate::scalar::L4Port>(657, "crate::scalar::L4Port", value),
+            770 => crate::canon::slot_to::<crate::scalar::Text>(770, "crate::scalar::Text", value),
+            771 => crate::canon::slot_to::<crate::scalar::Text>(771, "crate::scalar::Text", value),
+            772 => crate::canon::slot_to::<crate::scalar::OsVersion>(772, "crate::scalar::OsVersion", value),
+            773 => crate::canon::slot_to::<crate::scalar::PlatformId>(773, "crate::scalar::PlatformId", value),
+            780 => crate::canon::slot_to::<crate::generated::ir_types::DocKind>(780, "crate::generated::ir_types::DocKind", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4738,6 +4842,20 @@ mod body {
             646 => crate::canon::slot_from::<bool>(j),
             647 => crate::canon::slot_from::<bool>(j),
             648 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            649 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            650 => crate::canon::slot_from::<crate::scalar::IpAddr>(j),
+            651 => crate::canon::slot_from::<crate::scalar::L4Port>(j),
+            652 => crate::canon::slot_from::<crate::scalar::IpProtocol>(j),
+            653 => crate::canon::slot_from::<bool>(j),
+            654 => crate::canon::slot_from::<crate::generated::ir_types::VirtualServerSourceTranslation>(j),
+            655 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            656 => crate::canon::slot_from::<crate::scalar::IpAddr>(j),
+            657 => crate::canon::slot_from::<crate::scalar::L4Port>(j),
+            770 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            771 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            772 => crate::canon::slot_from::<crate::scalar::OsVersion>(j),
+            773 => crate::canon::slot_from::<crate::scalar::PlatformId>(j),
+            780 => crate::canon::slot_from::<crate::generated::ir_types::DocKind>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

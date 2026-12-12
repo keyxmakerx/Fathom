@@ -9,7 +9,7 @@ import { TracePanel } from './TracePanel';
 import type { TraceController } from './useTraceController';
 
 const hop = (n: number, kind: TraceHop['kind']): TraceHop => ({ n, kind, title: 'edge-fw', detail: [], nodes: [], why: '', source: '', scope: '', policies: [], unplaced: [], unplacedWhy: '' });
-const result = (to: string, kinds: TraceHop['kind'][]): TraceResult => ({ from: 'device:A', to, flow: '', stopped: kinds.includes('end') ? '' : 'the path leaves the design', hops: kinds.map((k, i) => hop(i + 1, k)) });
+const result = (to: string, kinds: TraceHop['kind'][]): TraceResult => ({ from: 'device:A', to, flow: '', stopped: kinds.includes('end') ? '' : 'the path leaves the design', hops: kinds.map((k, i) => hop(i + 1, k)), members: [] });
 
 const hit = (over: Partial<EstateHit>): EstateHit => ({
   design: 'd-branch',

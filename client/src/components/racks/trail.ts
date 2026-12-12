@@ -58,10 +58,17 @@ export interface TrailRow {
  * `withBatch`, always appended), which is also what puts an undo's own
  * entry above the change it reverses without any extra sort: an undo batch
  * is always minted after the batch it reverses. */
-export function trailRows(doc: Document, nameOf: (account: string) => string, sealedBatchIds: ReadonlySet<string>, limit = Infinity): TrailRow[] {
+export function trailRows(
+  doc: Document,
+  nameOf: (account: string) => string,
+  sealedBatchIds: ReadonlySet<string>,
+  limit = Infinity,
+  /** The batches to draw, oldest first, when a filter keeps only some (sign-off d49); every batch otherwise. */
+  only: readonly Batch[] = doc.batches,
+): TrailRow[] {
   const partsOf = historyPartsOf(doc);
   // Only the rows asked for are read off the document: a long-lived design has thousands of batches.
-  const newest = limit >= doc.batches.length ? doc.batches : doc.batches.slice(doc.batches.length - limit);
+  const newest = limit >= only.length ? only : only.slice(only.length - limit);
   return [...newest].reverse().map((batch) => {
     const actor = batchActor(doc, batch);
     const { said, to } = partsOf(batch);

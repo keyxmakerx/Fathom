@@ -18,6 +18,7 @@ import {
   type Batch,
   type Document,
   type FieldPresence,
+  type NodeKind,
   type Op,
 } from './model';
 import { newUlid } from './ulid';
@@ -387,17 +388,27 @@ export function nameItHad(doc: Document, id: string): string | null {
 /** Where a device with no name stands, so two of them can be told apart: "in R1 U12" in a rack, "on Shelf 2" on a
  * shelf. `null` when it stands nowhere that is drawn, or is taken away. */
 function whereItStands(doc: Document, deviceId: string): string | null {
+  const at = standsAt(doc, deviceId);
+  if (at === null) return null;
+  if (at.kind === 'shelf') return `on ${at.shelf ?? 'a shelf'}`;
+  return `in ${at.rack ?? 'a rack'}${at.u !== null ? ` U${at.u}` : ''}`;
+}
+
+/** Where a device's chassis stands, by name: the rack (with its id) and unit, or the shelf. `null` when it stands
+ * nowhere that is drawn. Device pages (#59) say it with the site and row; a sentence says it shorter. */
+export function standsAt(
+  doc: Document,
+  deviceId: string,
+): { kind: 'rack'; rackId: string; rack: string | null; u: number | null } | { kind: 'shelf'; shelf: string | null } | null {
   const chassis = edgesOut(doc, deviceId, 'HasChassis')[0]?.to;
   if (chassis === undefined) return null;
   const mounted = edgesOut(doc, chassis, 'MountedIn')[0];
   if (mounted !== undefined) {
-    const rack = ownName(doc, mounted.to, false);
     const u = mounted.fields['MountedIn.position_u'];
-    const at = u?.presence === 'set' && typeof u.value === 'number' ? ` U${u.value}` : '';
-    return `in ${rack ?? 'a rack'}${at}`;
+    return { kind: 'rack', rackId: mounted.to, rack: ownName(doc, mounted.to, false), u: u?.presence === 'set' && typeof u.value === 'number' ? u.value : null };
   }
   const shelf = edgesOut(doc, chassis, 'SitsOn')[0];
-  if (shelf !== undefined) return `on ${ownName(doc, shelf.to, false) ?? 'a shelf'}`;
+  if (shelf !== undefined) return { kind: 'shelf', shelf: ownName(doc, shelf.to, false) };
   return null;
 }
 
@@ -410,14 +421,15 @@ export function ownName(doc: Document, id: string, where = true): string | null 
   if (!node) return null;
   const own = NAME_FIELDS.map((k) => node.fields[k]).find((e) => e?.presence === 'set' && typeof e.value === 'string');
   if (own) return own.value as string;
-  if (kindOf(id) !== 'Device') return null;
+  if (nodeKindOf(id) !== 'Device') return null;
   // One taken away is called what it was last called.
   if (node.absentSince !== undefined) return nameItHad(doc, id) ?? 'an unnamed device';
   const at = where ? whereItStands(doc, id) : null;
   return at === null ? 'an unnamed device' : `an unnamed device ${at}`;
 }
 
-function kindOf(id: string): string | null {
+/** The node kind a design id names, or null when it is not a well-formed node id. */
+export function nodeKindOf(id: string): NodeKind | null {
   try {
     return parseNodeId(id).kind;
   } catch {
@@ -452,8 +464,8 @@ export function elementName(doc: Document, id: string, where = true): string {
     if (!findNode(doc, cur)) break;
     const own = ownName(doc, cur, where);
     if (own !== null) return own;
-    if (kindOf(cur) === 'Cable') return cableWords(doc, cur, where);
-    if (kindOf(cur) === null) break;
+    if (nodeKindOf(cur) === 'Cable') return cableWords(doc, cur, where);
+    if (nodeKindOf(cur) === null) break;
     const up = everyEdgeIn(doc, cur).find((e) => e.absentSince === undefined);
     if (!up) break;
     cur = up.from;

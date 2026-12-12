@@ -13,10 +13,12 @@
 //! allows is the narrowest working form; there is no `unsafe` block to allow.
 #![deny(unsafe_code)]
 
+pub mod barcode;
 pub mod checks;
 pub mod dictframe;
 pub mod plan;
 pub mod protocol;
+mod reqbytes;
 pub mod shell;
 pub mod vaultkdf;
 pub mod wasmbin;
@@ -386,7 +388,9 @@ pub const OP_SYNC: u32 = 34;
 /// optionally a fourth, the routing table picked on the Routing lens (`default` or a VRF's name,
 /// empty for none; see `fathom_inventory::trace_in`). Reply:
 /// face rows, `FACE_TR_HEAD` first, then each hop's `FACE_TR_HOP` followed by its
-/// `FACE_TR_POL` rows. A trace that stops short still replies; the head says why. No estate is
+/// `FACE_TR_POL` rows; a walk that ended on a load balancer's virtual address then has, per pool
+/// member, `FACE_TR_MEMBER` heads each followed by that walk's hops (ADR-0093). A trace that
+/// stops short still replies; the head says why. No estate is
 /// `ERR_NOT_INITIALISED`; a request that is not three or four lines is `ERR_BAD_FRAME`.
 pub const OP_TRACE: u32 = 36;
 
@@ -425,6 +429,14 @@ pub const OP_VAULT_KDF: u32 = 37;
 /// each hold that lands on the plan's devices. An id that is not a live plan or device, or another
 /// mode, answers with no rows. Never writes.
 pub const OP_WORK_CLASHES: u32 = 38;
+
+/// Read a striped barcode (Code 128, Code 39, EAN-13, UPC-A) from one camera frame, for a browser
+/// with no barcode reader of its own (VER-R, #400). Request: `u32_le(width) ‖ u32_le(height) ‖
+/// layout u8 (0 grey, 1 RGBA) ‖ pixels`, at most 2048 a side and 2,000,000 pixels. Reply: no rows
+/// when nothing was read, or one `FACE_BARCODE` row. A frame of the wrong size or shape is
+/// `ERR_BAD_FRAME`. Needs no estate, writes nothing, keeps nothing: the frame lives only for the
+/// call, and every loop and the work one frame may cost are bounded (`fathom-barcode`'s doc).
+pub const OP_BARCODE: u32 = 41;
 
 // There is deliberately no OP_RACK_LIST. A rack is inventory -- it has a
 // label, a capacity and a count of what is in it -- so it is an `InvKind` and

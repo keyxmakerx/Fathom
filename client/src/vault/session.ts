@@ -549,13 +549,14 @@ export const stopFathomUse = fathomOff;
  * checked first, up to one batch, and record what was found. A login the list could not be asked
  * about stays as it was. Answers how many were checked and the names of those found.
  */
-export async function runDueChecks(organisation: string, overview: VaultOverview): Promise<{ checked: number; found: string[] }> {
+export async function runDueChecks(organisation: string, overview: VaultOverview): Promise<{ checked: number; found: string[]; failed: number }> {
   need(organisation);
   const due = overview.entries
     .filter((e) => e.opening && checkDue(e, overview.breachPolicy))
     .sort((a, b) => (a.breach?.checkedAt ?? 0) - (b.breach?.checkedAt ?? 0))
     .slice(0, BATCH);
   let checked = 0;
+  let failed = 0;
   const found: string[] = [];
   await Promise.all(
     due.map(async (entry) => {
@@ -567,11 +568,12 @@ export async function runDueChecks(organisation: string, overview: VaultOverview
         checked += 1;
         if (times > 0) found.push(entry.name);
       } catch {
-        // Unreachable list, locked meanwhile, or changed since: checked at a later unlock.
+        // Unreachable list, locked meanwhile, or changed since: counted, said, and checked at a later unlock.
+        failed += 1;
       }
     }),
   );
-  return { checked, found };
+  return { checked, found, failed };
 }
 
 export const renameLogin = setLoginDetails;

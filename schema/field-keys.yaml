@@ -698,3 +698,21 @@ fields:
   SystemSettings.http_enabled: 647
   # 0.41: DHCP servers (sign-off r145)
   DhcpServer.group_name: 648
+  # 0.43: load balancers (ADR-0093)
+  VirtualServer.name: 649
+  VirtualServer.destination: 650
+  VirtualServer.port: 651
+  VirtualServer.protocol: 652
+  VirtualServer.enabled: 653
+  VirtualServer.source_translation: 654
+  LbPool.name: 655
+  LbPoolMember.address: 656
+  LbPoolMember.port: 657
+  # 0.45: shipments on spares (INV-3, #376; this thread's range 770 to 779)
+  StockItem.carrier: 770
+  StockItem.tracking: 771
+  # 0.45: the firmware a spare carries (INV-4, #377)
+  StockItem.version: 772
+  StockItem.platform: 773
+  # 0.46: a doc's kind (#59); keys 780-789 were set aside for this build
+  Doc.kind: 780

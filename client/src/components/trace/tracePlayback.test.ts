@@ -5,7 +5,7 @@ import { createTracePlayer, hopPhase, revealedResult, stepMs, TRACE_FRAME_WAIT_M
 import { createTraceStore } from './traceStore';
 
 const hop = (n: number): TraceHop => ({ n, kind: 'device', title: `h${n}`, detail: [], nodes: [], why: '', source: '', scope: '', policies: [], unplaced: [], unplacedWhy: '' });
-const result = (count: number): TraceResult => ({ from: 'a', to: 'b', flow: '', stopped: '', hops: Array.from({ length: count }, (_, i) => hop(i + 1)) });
+const result = (count: number): TraceResult => ({ from: 'a', to: 'b', flow: '', stopped: '', hops: Array.from({ length: count }, (_, i) => hop(i + 1)), members: [] });
 
 describe('step length', () => {
   it('is 180ms for a short path, easing down to 120ms, and never runs past the total cap', () => {

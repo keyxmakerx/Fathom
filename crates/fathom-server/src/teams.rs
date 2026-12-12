@@ -213,22 +213,18 @@ fn seal_of(row_key: &Key32, a: &TeamAct) -> [u8; 32] {
     )
 }
 
-/// The head's digest entries for team acts: every act, recomputed. Acts are never removed from
-/// the set (a removal is another act), so deleting any row changes the digest.
-pub(crate) fn digest_entries(acts: &[TeamAct], row_key: &Key32) -> Vec<(String, [u8; 32])> {
-    acts.iter()
-        .map(|a| (format!("team_acts/{}", a.id), seal_of(row_key, a)))
-        .collect()
-}
-
-/// Every team act's stored seal recomputes (see `AuthorityState::verify_stored_seals`).
-pub(crate) fn verify_stored_seals(acts: &[TeamAct], row_key: &Key32) -> Result<(), AuthorityError> {
-    for a in acts {
-        if a.row_seal != seal_of(row_key, a) {
-            return Err(AuthorityError::Unverifiable("team act row seal"));
-        }
+impl crate::sealed_list::SealedRow for TeamAct {
+    const TABLE: &'static str = "team_acts";
+    const WHAT: &'static str = "team act row seal";
+    fn id(&self) -> &str {
+        &self.id
     }
-    Ok(())
+    fn stored_seal(&self) -> &[u8] {
+        &self.row_seal
+    }
+    fn seal(&self, row_key: &Key32) -> [u8; 32] {
+        seal_of(row_key, self)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -310,15 +306,6 @@ struct Walk<'a> {
 
 const POISON: &str = "the team walk's lock is never held across an await";
 
-fn is_a_disqualification(error: &AuthorityError) -> bool {
-    matches!(
-        error,
-        AuthorityError::Unverifiable(_)
-            | AuthorityError::Signature(_)
-            | AuthorityError::NoSigningKey
-    )
-}
-
 impl<'a> Walk<'a> {
     fn new(
         tx: &'a Transaction<'a>,
@@ -387,7 +374,7 @@ impl<'a> Walk<'a> {
         .await
         {
             Ok(key) => key,
-            Err(e) if is_a_disqualification(&e) => return Ok(false),
+            Err(e) if crate::sealed_list::is_a_disqualification(&e) => return Ok(false),
             Err(e) => return Err(e),
         };
         if signer.account_id != a.signed_by {
@@ -406,7 +393,7 @@ impl<'a> Walk<'a> {
             {
                 Ok(key) if &key.account_id == subject => {}
                 Ok(_) => return Ok(false),
-                Err(e) if is_a_disqualification(&e) => return Ok(false),
+                Err(e) if crate::sealed_list::is_a_disqualification(&e) => return Ok(false),
                 Err(e) => return Err(e),
             }
         }

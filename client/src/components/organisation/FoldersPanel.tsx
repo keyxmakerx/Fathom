@@ -38,6 +38,59 @@ export interface FoldersPanelProps {
     rules: PlanRules | null;
     onSet: (scopeId: string, required: boolean) => Promise<void>;
   };
+  /** Sign-off d49: a folder's Steward keeps its designs' trail to people who can draw. Absent, nothing is shown. */
+  trailReading?: {
+    narrowed: ReadonlySet<string> | null;
+    onSet: (scopeId: string, on: boolean) => Promise<void>;
+  };
+}
+
+/** The folder above `scope` whose rule already keeps the trail to people who can draw, if any. */
+function trailKeptAbove(scopes: readonly Scope[], scope: Scope, narrowed: ReadonlySet<string>): Scope | null {
+  const byId = new Map(scopes.map((s) => [s.scopeId, s]));
+  for (let at = scope.parentScopeId ? byId.get(scope.parentScopeId) : undefined; at; at = at.parentScopeId ? byId.get(at.parentScopeId) : undefined) {
+    if (narrowed.has(at.scopeId)) return at;
+  }
+  return null;
+}
+
+/** One folder's "hide the Trail panel from view-only readers" switch (sign-off d49). */
+function TrailSwitch({ scope, scopes, trailReading }: { scope: Scope; scopes: readonly Scope[]; trailReading: NonNullable<FoldersPanelProps['trailReading']> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const narrowed = trailReading.narrowed;
+  if (narrowed == null) return null;
+  const own = narrowed.has(scope.scopeId);
+  const above = trailKeptAbove(scopes, scope, narrowed);
+  return (
+    <span className="home-folders__approval">
+      <label title={above && !own ? 'Set on a folder above this one' : undefined}>
+        <input
+          type="checkbox"
+          checked={own || above != null}
+          disabled={busy || (above != null && !own)}
+          data-testid="folder-trail-reading"
+          onChange={(e) => {
+            const want = e.currentTarget.checked;
+            setBusy(true);
+            setError(null);
+            trailReading
+              .onSet(scope.scopeId, want)
+              .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+              .finally(() => setBusy(false));
+          }}
+        />{' '}
+        Hide the Trail panel from view-only readers
+      </label>
+      {above != null && !own && <span className="home__muted"> (from {above.displayName})</span>}
+      {error && (
+        <span className="home__error" role="alert">
+          {' '}
+          {error}
+        </span>
+      )}
+    </span>
+  );
 }
 
 /** The folder above `scope` that already asks for approval, if any (it reaches every folder inside). */
@@ -91,7 +144,7 @@ function ApprovalSwitch({ scope, scopes, planApproval }: { scope: Scope; scopes:
 }
 
 /** The organisation's folders: Sites, Buildings and Closets, and where to make more. */
-export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeForm, onSetPlace, estate, planApproval }: FoldersPanelProps) {
+export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeForm, onSetPlace, estate, planApproval, trailReading }: FoldersPanelProps) {
   const [editing, setEditing] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   return (
@@ -131,6 +184,16 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
             plan’s team, or a Steward of the folder, has approved it as it reads. Any change to the plan afterwards needs approving
             again. Whoever wrote the plan, is assigned it or asked for approval cannot approve it. A Maintenance tech can start one in an
             emergency with a reason; it stays flagged until someone approves it after.
+          </p>
+        </details>
+      )}
+      {trailReading && (
+        <details className="home-folders__why">
+          <summary>Who reads a design’s trail</summary>
+          <p className="home__muted">
+            Everyone who can read a design reads its trail: who changed what, and when. A folder’s Steward can hide the Trail panel,
+            for every design in it and in the folders inside it, from people who can only view. It is hidden, not kept from them: the
+            changes the drawing is built from still reach their browser, with who made each one.
           </p>
         </details>
       )}
@@ -182,6 +245,7 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
                   </button>
                 )}
                 {steward && planApproval && scopes.status === 'ready' && <ApprovalSwitch scope={scope} scopes={scopes.value} planApproval={planApproval} />}
+                {steward && trailReading && scopes.status === 'ready' && <TrailSwitch scope={scope} scopes={scopes.value} trailReading={trailReading} />}
                 {steward && child && (
                   <button
                     type="button"

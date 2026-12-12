@@ -1,4 +1,5 @@
 //! The binary. See `lib.rs` for what this server is and is not.
+#![forbid(unsafe_code)]
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -308,6 +309,29 @@ async fn main() -> ExitCode {
     // chain master (for the site-scoped row key a session MAC uses), the deployment
     // identity (in every challenge) and §13 item 7's limits. `EpochWatch` is the one
     // per-process value §3.4 step 3 asks for.
+    // ADR-0100: passkeys are scoped to FATHOM_PUBLIC_URL's host, the one address people open
+    // Fathom at (the same setting mail links use). Unset, or an address that cannot be an RP ID
+    // (an IP address), turns passkeys off and says why; the app code is unaffected.
+    let passkey_rp = match config.public_url.as_deref() {
+        None => {
+            tracing::warn!(
+                "FATHOM_PUBLIC_URL is not set, so passkeys are off: people sign in with the code \
+                 from their authenticator app. Set it to the address people open Fathom at."
+            );
+            None
+        }
+        Some(url) => match fathom_server::webauthn::RelyingParty::from_public_url(url) {
+            Ok(rp) => Some(rp),
+            Err(why) => {
+                tracing::warn!(
+                    reason = why,
+                    "FATHOM_PUBLIC_URL cannot scope a passkey, so passkeys are off; a passkey \
+                     needs https:// and a domain name, or http://localhost"
+                );
+                None
+            }
+        },
+    };
     let sessions = Arc::new(
         fathom_server::sessions::SessionStore::new(
             pool.clone(),
@@ -315,7 +339,8 @@ async fn main() -> ExitCode {
             deployment.clone(),
             config.sign_in_limits,
         )
-        .with_address_check(config.session_address_check),
+        .with_address_check(config.session_address_check)
+        .with_passkeys(passkey_rp.clone()),
     );
     let watch = Arc::new(fathom_server::grants::EpochWatch::new());
     // ADR-0092: the overdue clock also runs on a timer, so an order's overdue rules are carried
@@ -464,6 +489,8 @@ async fn main() -> ExitCode {
         Arc::new(fathom_server::device_read::SocketTransport { path })
             as Arc<dyn fathom_server::device_read::Transport>
     });
+    // The log shipping worker opens an HTTPS token's vault login under the same key.
+    let ship_fathom_key = fathom_key.clone();
     let designs = fathom_server::design_api::DesignApiState {
         sessions: Arc::clone(&sessions),
         watch,
@@ -479,6 +506,7 @@ async fn main() -> ExitCode {
         termix: config.termix.clone(),
         device_reader: device_reader.clone(),
         engines: Some(Arc::clone(&engine_ctx)),
+        log_ship: Arc::new(config.log_ship.clone()),
     };
 
     // The operator plane. ADR-0055 decision 3: the quorum is `min(2, live
@@ -520,6 +548,28 @@ async fn main() -> ExitCode {
         Arc::clone(&operators),
         mail_tls,
     ));
+
+    // Sign-off d49: each organisation's trail to its own log server, when the operator lists one.
+    if config.log_ship.hosts.is_empty() {
+        tracing::info!(
+            "FATHOM_LOG_SHIPPING_HOSTS is not set: no organisation can ship its trail to a log server"
+        );
+    } else {
+        tracing::info!(
+            hosts = ?config.log_ship.hosts,
+            "log shipping: Stewards may send their organisation's trail to these hosts only, over \
+             TLS to a certificate they pin"
+        );
+    }
+    // Run either way: with no host listed it sends nothing, but still bounds what waits for
+    // an organisation that had turned shipping on (attack round, finding 3).
+    fathom_server::log_ship::worker::spawn(
+        pool.clone(),
+        Arc::clone(&ring),
+        Arc::new(config.log_ship.clone()),
+        fathom_server::db::listener_config(&config).ok(),
+        ship_fathom_key,
+    );
 
     // ADR-0055 stream (c): where the console answers, as the console set it
     // (`src/placement.rs`). Loaded once; refreshed on every placement write, by the
@@ -1059,6 +1109,12 @@ async fn main() -> ExitCode {
         setup_secret,
         client_address: client_address.clone(),
         watch: watch_for_credentials,
+        passkeys: Some(Arc::new(fathom_server::passkeys::PasskeyStore::new(
+            pool.clone(),
+            Arc::clone(&ring),
+            deployment.clone(),
+            passkey_rp,
+        ))),
     };
 
     // ---- ADR-0057 decision 5: the organisation claim ----

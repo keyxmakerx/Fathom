@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { barAction } from './drive-lib/bar.mjs';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -30,17 +31,16 @@ const CHROME = process.env.PW_CHROMIUM
   || '/opt/pw-browsers/chromium';
 const CLIENT = ROOT + '/client';
 const DRIVE_LIB = ROOT + '/scripts/drive-lib';
-// Not shared with any other `scripts/drive-*.mjs` — `grep -h "PORT = "
-// scripts/drive-*.mjs` before picking a new one.
-const PORT = 18331;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 
-const PREVIEW_HTML = CLIENT + '/drive.html';
-const PREVIEW_TSX = CLIENT + '/src/drive.tsx';
-const PREVIEW_SEED = CLIENT + '/src/drive-seed.ts';
-const PREVIEW_CATALOGUE = CLIENT + '/public/drive-catalogue.json';
+const HARNESS = harnessFiles(CLIENT);
+const PREVIEW_HTML = HARNESS.html;
+const PREVIEW_TSX = HARNESS.tsx;
+const PREVIEW_SEED = HARNESS.seed;
+const PREVIEW_CATALOGUE = HARNESS.catalogue;
 
 // Step 0: the wasm artefact.
 const WASM_ARTIFACT = CLIENT + '/public/engine/fathom_wasm.wasm';
@@ -67,13 +67,13 @@ writeFileSync(
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/drive.tsx"></script>
+    <script type="module" src="${HARNESS.script}"></script>
   </body>
 </html>
 `,
 );
 mkdirSync(CLIENT + '/public', { recursive: true });
-copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
+copyHarness(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX, HARNESS);
 copyFileSync(DRIVE_LIB + '/seed.ts', PREVIEW_SEED);
 copyFileSync(DRIVE_LIB + '/catalogue.json', PREVIEW_CATALOGUE);
 check('drive.html written', existsSync(PREVIEW_HTML));
@@ -108,7 +108,7 @@ try {
   viteProc.stdout.on('data', (d) => { viteLog += d.toString(); });
   viteProc.stderr.on('data', (d) => { viteLog += d.toString(); });
 
-  const up = await waitForServer(`${BASE}/drive.html`, 30_000);
+  const up = await waitForServer(`${BASE}/${HARNESS.page}`, 30_000);
   check('client dev server answers /drive.html', up, up ? '' : viteLog.slice(-2000));
   if (!up) throw new Error('dev server did not come up');
 
@@ -126,20 +126,25 @@ try {
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     }, text);
 
-  await page.goto(`${BASE}/drive.html?scene=tags`);
+  await page.goto(`${BASE}/${HARNESS.page}?scene=tags`);
   await page.waitForSelector('.drawing', { timeout: 15_000 });
   await page.waitForFunction(() => document.querySelectorAll('.react-flow__node-chassis').length === 2, null, { timeout: 15_000 });
 
-  // 1 - a device's panel has a Docs line with "+ Add a doc".
+  // 1 - a device's panel has a Docs tab with "+ Add a doc".
+  // A click selects; the panel is the right dock's Details tab now (as drive-config-drawer.mjs opens it).
   await page.locator('.react-flow__node-chassis', { hasText: 'core-01' }).click();
+  if (!(await page.locator('.drawing-editor__panel').isVisible())) await page.getByTestId('dock-details').click();
   await page.waitForSelector('.drawing-editor__panel', { timeout: 10_000 });
-  await page.getByRole('tab', { name: 'Notes' }).click();
+  // Docs is its own tab since #59 (Details, Ports, Logins, Notes, Docs, History).
+  await page.getByRole('tab', { name: /^Docs/ }).click();
   check('core-01 has a Docs line and "+ Add a doc"', (await page.locator('[data-testid="docs-section"]').count()) === 1 && (await page.getByText('+ Add a doc').count()) === 1);
 
   // 2 - a doc on the model, typed, with Markdown and a hostile line.
   await page.getByText('+ Add a doc').click();
   await page.waitForSelector('.docs-overlay', { timeout: 5_000 });
-  check('the dialog takes focus', await page.evaluate(() => document.activeElement?.classList.contains('docs-overlay')));
+  // useModal focuses the container in an effect after it is drawn: give it a moment.
+  await page.waitForFunction(() => document.activeElement?.classList.contains('docs-overlay'), null, { timeout: 2_000 }).catch(() => {});
+  check('the dialog takes focus', await page.evaluate(() => document.activeElement?.classList.contains('docs-overlay')), await page.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.className}`));
   await page.locator('.docs-overlay label:has-text("Every EX4300-48P") input').check();
   await page.locator('.docs-field:has-text("Title") input').fill('Upgrade runbook');
   await page.locator('.docs-field:has-text("Text") textarea').fill('# Steps\n\n- reboot **one** at a time\n\n<script>window.__xss=1</script>\n\n![t](https://evil.test/p.gif)');
@@ -234,9 +239,10 @@ try {
   check('every saved payload loaded through the engine', saveLoadFailures.length === 0, saveLoadFailures.join(' | '));
 
   // 7 - a reader sees the list and the lines, and has no way to change anything.
-  await page.goto(`${BASE}/drive.html?scene=tags&capability=read`);
+  await page.goto(`${BASE}/${HARNESS.page}?scene=tags&capability=read`);
   await page.waitForSelector('.drawing', { timeout: 15_000 });
   await page.locator('.react-flow__node-chassis', { hasText: 'core-01' }).click();
+  if (!(await page.locator('.drawing-editor__panel').isVisible())) await page.getByTestId('dock-details').click();
   await page.waitForSelector('.drawing-editor__panel', { timeout: 10_000 });
   check('a reader sees the Docs line but no "+ Add a doc"', (await page.locator('[data-testid="docs-section"]').count()) === 1 && (await page.getByText('+ Add a doc').count()) === 0);
   await barAction(page, 'docs');

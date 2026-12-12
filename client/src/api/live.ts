@@ -262,11 +262,19 @@ export class LiveFeed {
             this.owner = false;
           }
         })
-        .catch(() => {});
+        .catch((error: unknown) => this.ended(error));
     } else {
       this.owner = true;
-      void this.run();
+      this.run().catch((error: unknown) => this.ended(error));
     }
+  }
+
+  /** The run loop ended by throwing. Stopping aborts the lock request, which is expected and
+   * says nothing; anything else is shown as down, never left looking live. */
+  private ended(error: unknown): void {
+    if (this.stopped) return;
+    console.warn('live feed: the run loop stopped', error);
+    this.tell('down', 'Live updates stopped. Reload the page to start them again.');
   }
 
   stop(): void {

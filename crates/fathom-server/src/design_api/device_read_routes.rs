@@ -33,13 +33,12 @@ use axum::routing::{get, post};
 use axum::Router;
 use fathom_canon::Json;
 
+use super::body::malformed;
 use super::{begin_org, json_response, object_body, str_field, DesignApiState, RouteError, Signed};
-use crate::chain::EntryType;
-use crate::chains;
 use crate::device_reading::{self as reading, Protocol, ReadingKeys, Target};
 use crate::grants::Authority;
 use crate::sessions::SessionError;
-use crate::vault::{entry_metadata, VaultError};
+use crate::vault::VaultError;
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -65,39 +64,15 @@ pub(super) fn routes() -> Router<DesignApiState> {
         )
 }
 
-fn malformed(what: &'static str) -> RouteError {
-    SessionError::Malformed(what).into()
-}
-
-fn need(m: &mut BTreeMap<String, Json>, key: &'static str) -> Result<String, RouteError> {
+pub(super) fn need(
+    m: &mut BTreeMap<String, Json>,
+    key: &'static str,
+) -> Result<String, RouteError> {
     str_field(m, key)?.ok_or_else(|| malformed(key))
 }
 
 fn s(v: &str) -> Json {
     Json::Str(v.to_string())
-}
-
-macro_rules! in_org {
-    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident, $keys:ident| $body:expr) => {{
-        let mut client = $state
-            .sessions
-            .pool()
-            .get()
-            .await
-            .map_err(SessionError::Pool)?;
-        let ($tx, ctx, tenant_key) =
-            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
-        let $auth = Authority {
-            ring: &$state.ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &$state.watch,
-        };
-        let $keys = ReadingKeys::derive(&tenant_key, &ctx.tenant().to_string());
-        let out = $body;
-        $tx.commit().await.map_err(SessionError::Db)?;
-        out
-    }};
 }
 
 /// What the first transaction decided.
@@ -365,7 +340,6 @@ async fn read_handler(
                 Some(Json::Obj(f)) if matches!(f.get("code"), Some(Json::Str(c)) if c == "login_refused")
             );
             let (seen, wait) = in_org!(state, signed, organisation, |tx, auth, keys| {
-                let actor = auth.ctx.actor().to_string();
                 let tenant = auth.ctx.tenant().to_string();
                 let wait = if refused_login {
                     Some(
@@ -375,35 +349,21 @@ async fn read_handler(
                 } else {
                     None
                 };
-                chains::append_org(
+                reading::file_failed(
                     &tx,
-                    auth.ring,
-                    auth.ctx,
-                    auth.tenant_key,
-                    EntryType::DeviceReadDone,
-                    &entry_metadata(
-                        EntryType::DeviceReadDone,
-                        &[
-                            ("actor", s(&actor)),
-                            ("design", s(&target.design)),
-                            ("element", s(&target.element)),
-                            ("kind", s(&kind)),
-                            ("login", s(&login)),
-                            ("outcome", s("failed")),
-                            (
-                                "code",
-                                a.get("failure")
-                                    .and_then(|f| match f {
-                                        Json::Obj(f) => f.get("code").cloned(),
-                                        _ => None,
-                                    })
-                                    .unwrap_or(Json::Null),
-                            ),
-                        ],
-                    ),
+                    &auth,
+                    &target.design,
+                    &target.element,
+                    &kind,
+                    &login,
+                    a.get("failure")
+                        .and_then(|f| match f {
+                            Json::Obj(f) => f.get("code").cloned(),
+                            _ => None,
+                        })
+                        .unwrap_or(Json::Null),
                 )
-                .await
-                .map_err(VaultError::from)?;
+                .await?;
                 let seen = match &changed {
                     Some((value, key_type)) => Some(
                         reading::record_seen(

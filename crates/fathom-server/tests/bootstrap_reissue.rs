@@ -304,13 +304,13 @@ async fn an_account_session(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &key.sign(&digest),
@@ -823,7 +823,7 @@ async fn sign_in_as_operator(
     let account_source = a_source_of_its_own();
     let account_challenge = sessions_store
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &account_address,
             &account_pubkey,
             &account_source,
@@ -834,7 +834,7 @@ async fn sign_in_as_operator(
     // never sets totp_verified_at — password and code alone proves it real.
     let account_signed_in = sessions_store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &account_pubkey,
             nonce: &account_challenge.nonce,
             evidence_sig: b"",
@@ -894,12 +894,12 @@ async fn sign_in_with_password(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, address, &pubkey, &source)
         .await
         .expect("a challenge");
     let signed_in = sessions_store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: b"",

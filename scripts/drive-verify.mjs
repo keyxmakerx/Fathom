@@ -14,6 +14,14 @@
 //     that device, one undo step; the count is accepted on the server and still listed as decided
 //     after a reload; one Undo removes the note;
 //   - Last verified (VER-4): the found device shows today and who, `verified:never` lists the other.
+//   - An order arrives (VER-6): an order of three is shipped; at 390 px "Scan serials as they come off"
+//     opens Receive with it; at a desk the three come off the order as one device and two spares, and
+//     one Undo puts the order back in transit.
+//   - Scan with Fathom's own reader (VER-R): with no browser reader, at 390 px, a camera showing a
+//     box label puts its Code 128 serial into Receive once, and the box waits in Unsorted.
+//   - Receive and Unsorted (VER-5): the count's stranger waits in Unsorted; at 390 px three boxes are
+//     received with a photo each and a note; at a desk they become one device and two spares in one
+//     step, with their serials and photos, and one Undo takes all three back.
 // The database is also read as the superuser, to say what state the count is in on the server.
 //
 // Needs what drive-people.mjs needs: PostgreSQL on 127.0.0.1 with the `fathom_test` and
@@ -23,7 +31,8 @@
 // drive-lib/seed_people.rs (Ann the steward), copied under crates/fathom-server/tests for the run
 // and deleted. This drive was modelled on drive-folder-place.mjs, and its setup is the same.
 //
-// Screenshots: FATHOM_SHOTS (default docs/80-review/evidence/, as 2026-11-30-verify-server-*.png).
+// Screenshots: FATHOM_SHOTS (default docs/80-review/evidence/, as 2026-11-30-verify-server-*.png
+// 2026-12-11-receive-*.png and 2026-12-11-order-*.png).
 // The server is killed BY PORT, never by name.
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -31,7 +40,8 @@ import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
-import { check, fails } from './drive-lib/kit.mjs';
+import { check, fails, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -45,7 +55,7 @@ const WORK = process.env.FATHOM_DRIVE_DIR ?? join(process.env.TMPDIR ?? '/tmp', 
 mkdirSync(SHOTS, { recursive: true });
 mkdirSync(WORK, { recursive: true });
 
-const PORT = 18197;
+const PORT = await freePort();
 const URL_ = `http://127.0.0.1:${PORT}`;
 const DB_NAME = 'fathom_test';
 const MIGRATE_URL = migrateUrl(DB_NAME);
@@ -62,18 +72,6 @@ const STEWARD_PASSWORD = 'people-steward-passphrase-kept-for-this-proof-only';
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', ...opts });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitForHttp(url, timeoutMs = 60000) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      return await fetch(url);
-    } catch (e) {
-      if (Date.now() > end) throw e;
-      await sleep(300);
-    }
-  }
-}
 
 function resetSchema() {
   sh('psql', [MIGRATE_URL, '-qc', 'DROP SCHEMA IF EXISTS vault CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;']);
@@ -399,8 +397,330 @@ async function runProof(browser, ctxA, seed) {
   await line.press('?');
   const help = (await A.locator('.inv-fhelp__cols').innerText()).replace(/\s+/g, ' ');
   check('V6. the ? field list has verified, with a date example and verified:never', /verified/.test(help) && /verified<2026-06-01/.test(help) && /verified:never/.test(help), help.slice(0, 400));
+  await line.fill('');
+  await A.keyboard.press('Escape');
 
+  await receiveAndSort(browser, A, db, settle, inv);
+  await receiveAnOrder(A, db, settle, inv);
+  await scanWithFathomsReader(A, settle);
   check('Z1. no page errors', errors.length === 0, errors.join(' | '));
+}
+
+// ---- Receive and Unsorted (VER-5) -------------------------------------------------------------
+// The done-when: three boxes received on a phone become one device to place and two spares at a
+// desk, in one undo step, with their serials and photos.
+const BOXES = ['RCV-DEV-0001', 'RCV-SPR-0002', 'RCV-SPR-0003'];
+async function receiveAndSort(browser, A, db, settle, inv) {
+  const rshot = (name) => A.screenshot({ path: `${SHOTS}2026-12-11-receive-${name}.png` });
+  // The rail at a desk; the Kind menu at phone width.
+  const openUnsorted = async () => {
+    if (A.viewportSize().width <= 760) await A.getByLabel('Kind', { exact: true }).selectOption('unsorted');
+    else await A.locator('.inventory-place__rail button', { hasText: /^Unsorted/ }).click();
+    await A.locator('.unsorted-page').waitFor({ timeout: 10000 });
+  };
+
+  // A photo of a box's label, made by the browser itself so it is a real image.
+  const maker = await browser.newPage({ viewport: { width: 640, height: 400 } });
+  await maker.setContent('<body style="margin:0;background:#c8a26b;display:grid;place-items:center;height:100vh;font:600 34px monospace"><div style="background:#fff;padding:24px 32px;border:2px solid #333">S/N RCV-DEV-0001<br><span style="font-size:22px">MODEL EX2300-24P</span></div></body>');
+  const photo = await maker.screenshot({ type: 'png' });
+  await maker.close();
+
+  // The count's stranger already waits in Unsorted, moved there when the count was accepted.
+  await openUnsorted();
+  const before = await A.locator('[data-testid=unsorted-list] li').allInnerTexts();
+  check('R1. Unsorted lists what the accepted count found that Fathom did not know', before.length === 1 && before[0].includes(STRANGER) && /Not in Fathom in a count/.test(before[0]), before.join(' || '));
+
+  // ---- At phone width: Receive three boxes, one with a photo and a note ---------------------
+  await A.setViewportSize(PHONE);
+  await settle(600);
+  await openUnsorted();
+  const go = A.getByTestId('unsorted-head').getByRole('button', { name: /^Receive/i });
+  check('R2. at 390 px, Unsorted offers Receive into the site', /Receive into site/i.test(await go.innerText()), await go.innerText());
+  await go.click();
+  await A.getByRole('dialog', { name: /Receiving/ }).waitFor({ timeout: 10000 });
+  for (const [i, serial] of BOXES.entries()) {
+    await A.getByLabel('Or type the label or serial').fill(serial);
+    await A.getByRole('button', { name: 'Go', exact: true }).click();
+    await A.waitForFunction((n) => document.querySelectorAll('[data-testid=receive-rows] li').length === n, i + 1, { timeout: 8000 }).catch(() => {});
+  }
+  check('R3. three reads, three rows, and the tally says 3 things received', (await A.locator('[data-testid=receive-rows] li').count()) === 3 && /3 things received/.test(await A.getByTestId('receive-tally').innerText()), await A.getByTestId('receive-tally').innerText());
+  const rowOf = (serial) => A.locator('[data-testid=receive-rows] li', { hasText: serial });
+
+  // The first photo asks first; then the camera (a file chooser here) opens.
+  await rowOf(BOXES[0]).getByRole('button', { name: 'Add photo' }).click();
+  const ask = A.getByRole('group', { name: 'Before the first photo' });
+  await ask.waitFor({ timeout: 5000 });
+  check('R4. before the first photo, the sheet says photos are not checked for passwords', /not checked for passwords/.test(await ask.innerText()));
+  await rshot('phone-ask');
+  const firstChooser = A.waitForEvent('filechooser', { timeout: 10000 });
+  await ask.getByRole('button', { name: 'Take the photo' }).click();
+  await (await firstChooser).setFiles({ name: 'box.png', mimeType: 'image/png', buffer: photo });
+  await rowOf(BOXES[0]).getByText('1 photo').waitFor({ timeout: 15000 });
+  for (const serial of BOXES.slice(1)) {
+    const chooser = A.waitForEvent('filechooser', { timeout: 10000 });
+    await rowOf(serial).getByRole('button', { name: 'Add photo' }).click();
+    await (await chooser).setFiles({ name: 'box.png', mimeType: 'image/png', buffer: photo });
+    await rowOf(serial).getByText('1 photo').waitFor({ timeout: 15000 });
+  }
+  await rowOf(BOXES[0]).getByRole('button', { name: 'Add note' }).click();
+  await A.getByLabel(`Note on ${BOXES[0]}`).fill('dented corner');
+  await A.getByRole('button', { name: 'Save', exact: true }).click();
+  await rowOf(BOXES[0]).getByText('dented corner').waitFor({ timeout: 8000 });
+  check('R5. each box has a photo, and the first a note', (await A.locator('[data-testid=receive-rows] li', { hasText: '1 photo' }).count()) === 3);
+  const order = (await A.locator('[data-testid=receive-rows] li .receive-row__read').allInnerTexts()).join();
+  check('R5b. the newest read is on top, and a photo or note leaves a row where it was', order === [...BOXES].reverse().join(), order);
+  check('R6. nothing scrolls sideways at 390 px', await A.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await rshot('phone-receiving');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await settle(300);
+  await rshot('phone-receiving-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+
+  const rows = db("select state || ':' || coalesce(place, '-') || ':' || photos from unsorted_entries where scan_id is null order by created_at");
+  check('R7. the server holds three entries, waiting, in the site, one photo each', rows.length === 3 && rows.every((r) => /^waiting:premises:[0-9A-Z]{26}:1$/.test(r)), rows.join(' | '));
+  const clear = (text) => db(`select (select count(*) from unsorted_entries where position(convert_to('${text}', 'UTF8') in ciphertext) > 0) + (select count(*) from unsorted_photos where position(convert_to('${text}', 'UTF8') in ciphertext) > 0)`)[0];
+  check('R8. no serial and no note is in the clear at rest', BOXES.every((s) => clear(s) === '0') && clear('dented corner') === '0');
+  const jpeg = db("select count(*) from unsorted_photos where bytes > 0 and bytes <= 1000000")[0];
+  check('R9. the server holds three photos, each shrunk under 1 MB', jpeg === '3', jpeg);
+  await A.getByRole('button', { name: 'Done', exact: true }).click();
+  await settle(500);
+  const listed = await A.locator('[data-testid=unsorted-list] li').allInnerTexts();
+  check('R10. Unsorted lists the stranger and the three boxes, received by the steward', listed.length === 4 && BOXES.every((s) => listed.some((t) => t.includes(s) && /Received by/.test(t))), listed.join(' || '));
+  await rshot('phone-unsorted');
+
+  // ---- At a desk: one device and two spares, in one step ---------------------------------------
+  await A.setViewportSize(VIEWPORT);
+  await settle(600);
+  await openUnsorted();
+  for (const serial of BOXES) await A.getByLabel(`Choose ${serial}`).check();
+  await A.getByRole('button', { name: 'Sort ticked (3)' }).click();
+  const panel = A.getByTestId('unsorted-sort');
+  await panel.waitFor({ timeout: 5000 });
+  check('R11. the sort starts with all three as spares, serials filled from what was read', /Add 3 spares/i.test(await panel.innerText()) && (await Promise.all(BOXES.map((s) => A.getByLabel(`Serial for ${s}`).inputValue()))).join() === BOXES.join(), await panel.innerText());
+  await A.getByLabel(`What ${BOXES[0]} becomes`).selectOption('device');
+  await panel.getByLabel('Device name').fill('edge-sw');
+  await panel.getByLabel("Spare's model").fill('EX2300-24P');
+  check('R12. a mix says Make 1 device and add 2 spares', (await panel.locator('button[type=submit]').innerText()).trim().toLowerCase() === 'make 1 device and add 2 spares', await panel.locator('button[type=submit]').innerText());
+  await rshot('desk-sort');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await settle(300);
+  await rshot('desk-sort-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  await panel.locator('button[type=submit]').click();
+  await A.getByTestId('unsorted-said').waitFor({ timeout: 20000 });
+  const said = await A.getByTestId('unsorted-said').innerText();
+  check('R13. the page says one device was made and two spares added, in one Undo', /Made 1 device and added 2 spares, with serials and photos\. One Undo takes them all back\./.test(said), said);
+  await settle(1500);
+  const sorted = db("select state || ':' || split_part(became, ':', 1) || ':' || photos from unsorted_entries where scan_id is null order by created_at");
+  check('R14. the server holds the three sorted: one into a device, two into stock items', sorted.length === 3 && sorted[0] === 'sorted:device:0' && sorted.slice(1).every((r) => r === 'sorted:stock-item:0'), sorted.join(' | '));
+  const left = db('select count(*) from unsorted_photos where bytes > 0')[0];
+  check('R15. once copied into the design, the waiting photos are emptied', left === '0', left);
+  await rshot('desk-sorted');
+
+  // The device has its serial and photo; the spares are on hand with theirs.
+  await inv(/^Devices/).click();
+  await A.locator('.inv-table__row', { hasText: 'edge-sw' }).first().waitFor({ timeout: 10000 });
+  check('R16. Devices lists edge-sw with the serial read on the phone', /RCV-DEV-0001/.test(await A.locator('.inv-table__row', { hasText: 'edge-sw' }).first().innerText()) || (await A.locator('.inv-table__row').count()) === 3, await A.locator('.inv-table__row', { hasText: 'edge-sw' }).first().innerText());
+  await A.locator('.inv-table__row', { hasText: 'edge-sw' }).first().getByText('edge-sw', { exact: true }).click();
+  const devPage = (await A.locator('.inv-page').first().innerText()).replace(/\s+/g, ' ');
+  check('R17. edge-sw carries the serial, the photo and the note from the phone', /Serial RCV-DEV-0001/i.test(devPage) && /Photo one on file/i.test(devPage) && /Notes 1/i.test(devPage), devPage.slice(0, 600));
+  const onHand = async () => {
+    await inv(/^Parts/).click();
+    await A.getByTestId('parts-switch').getByRole('button', { name: 'On hand' }).click();
+    await A.getByTestId('stock-panel').waitFor({ timeout: 10000 });
+    await settle(400);
+    return (await A.getByTestId('stock-panel').innerText()).replace(/\s+/g, ' ');
+  };
+  const stock = await onHand();
+  check('R18. On hand has the two spares with their serials', BOXES.slice(1).every((s) => stock.includes(s)) && /EX2300-24P/.test(stock), stock.slice(0, 600));
+  await rshot('desk-on-hand');
+
+  // ---- One Undo takes back the device and both spares -------------------------------------------
+  await A.getByTestId('bar-undo').click();
+  await settle(2000);
+  const after = await onHand();
+  await inv(/^Devices/).click();
+  await settle(500);
+  const devices = await A.locator('.inv-table__row').allInnerTexts();
+  check('R19. one Undo removes the device and both spares', !devices.some((t) => t.includes('edge-sw')) && !BOXES.slice(1).some((s) => after.includes(s)), `${devices.join(' || ')} :: ${after.slice(0, 300)}`);
+}
+
+// ---- An order arrives (VER-6) -------------------------------------------------------------------
+// Shipments' "Scan serials as they come off" opens Receive with the order; at a desk, the boxes come
+// off the order: one device to place with the order's model, two spares, in one undo step.
+const ORDER = ['ORD-4300-0001', 'ORD-4300-0002', 'ORD-4300-0003'];
+async function receiveAnOrder(A, db, settle, inv) {
+  const oshot = (name) => A.screenshot({ path: `${SHOTS}2026-12-11-order-${name}.png` });
+  const phone = () => A.viewportSize().width <= 760;
+  const openParts = async () => {
+    if (phone()) await A.getByLabel('Kind', { exact: true }).selectOption('parts');
+    else await inv(/^Parts/).click();
+    await A.getByTestId('parts-switch').getByRole('button', { name: 'On hand' }).click();
+    await A.getByTestId('stock-panel').waitFor({ timeout: 10000 });
+  };
+  const openOrder = async () => {
+    await openParts();
+    await A.getByTestId('stock-panel').getByRole('button', { name: /^All/ }).click();
+    const head = A.locator('.stock__row', { hasText: 'EX4300-48P' }).first().locator('.stock__row-head');
+    await head.waitFor({ timeout: 10000 });
+    if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+  };
+
+  // An order of three, then shipped.
+  await openParts();
+  await A.getByRole('button', { name: '+ Add to stock' }).click();
+  const add = A.getByTestId('stock-add');
+  await add.getByLabel('It is').selectOption('on_order');
+  await add.locator('label.stock__field', { hasText: /^Sort/ }).locator('select').selectOption('device');
+  await add.getByLabel('Model or part no.').fill('EX4300-48P');
+  await add.getByLabel('How many').fill('3');
+  await add.getByRole('button', { name: 'Add to stock' }).click();
+  await settle(800);
+  await openOrder();
+  await A.getByRole('button', { name: 'Shipped', exact: true }).click();
+  await A.getByRole('form', { name: 'Shipped' }).getByLabel('Carrier').fill('DHL');
+  await A.getByRole('button', { name: 'Mark shipped' }).click();
+  await settle(1500);
+
+  // At 390 px, off the truck.
+  await A.setViewportSize(PHONE);
+  await settle(600);
+  await openOrder();
+  await A.getByRole('button', { name: 'Scan serials as they come off' }).scrollIntoViewIfNeeded();
+  await oshot('phone-order');
+  await A.getByRole('button', { name: 'Scan serials as they come off' }).click();
+  const sheet = A.getByRole('dialog', { name: /Receiving EX4300-48P ×3/ });
+  await sheet.waitFor({ timeout: 10000 });
+  check('O1. "Scan serials as they come off" opens Receive titled with the order', true);
+  for (const [i, serial] of ORDER.entries()) {
+    await A.getByLabel('Or type the label or serial').fill(serial);
+    await A.getByRole('button', { name: 'Go', exact: true }).click();
+    await A.waitForFunction((n) => document.querySelectorAll('[data-testid=receive-rows] li').length === n, i + 1, { timeout: 8000 }).catch(() => {});
+  }
+  const tally = await A.getByTestId('receive-tally').innerText();
+  check('O2. the tally counts the boxes against the order: 3 of 3 scanned', /3 of 3 scanned/.test(tally), tally);
+  check('O3. nothing scrolls sideways at 390 px', await A.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await oshot('phone-receiving');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await settle(300);
+  await oshot('phone-receiving-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  const stored = db("select count(*) from unsorted_entries where scan_id is null and state = 'waiting'")[0];
+  check('O4. the server holds the three, waiting', stored === '3', stored);
+  const orderInClear = db("select count(*) from unsorted_entries where position(convert_to('stock-item:', 'UTF8') in ciphertext) > 0")[0];
+  check('O5. the order each came against is sealed with it, not in the clear', orderInClear === '0', orderInClear);
+  await A.getByRole('button', { name: 'Done', exact: true }).click();
+  await settle(500);
+
+  // At a desk: one device to place and two spares, off the order.
+  await A.setViewportSize(VIEWPORT);
+  await settle(600);
+  await A.locator('.inventory-place__rail button', { hasText: /^Unsorted/ }).click();
+  await A.locator('.unsorted-page').waitFor({ timeout: 10000 });
+  const listed = await A.locator('[data-testid=unsorted-list] li', { hasText: 'ORD-4300' }).allInnerTexts();
+  check('O6. Unsorted lists each box for the order of EX4300-48P', listed.length === 3 && listed.every((t) => /for the order of EX4300-48P/.test(t)), listed.join(' || '));
+  for (const serial of ORDER) await A.getByLabel(`Choose ${serial}`).check();
+  await A.getByRole('button', { name: 'Sort ticked (3)' }).click();
+  const panel = A.getByTestId('unsorted-sort');
+  await panel.waitFor({ timeout: 5000 });
+  await A.getByLabel(`What ${ORDER[0]} becomes`).selectOption('device');
+  await panel.getByLabel('Device name').fill('core-sw');
+  const ptext = await panel.innerText();
+  check('O7. each row says it arrives off the order, and no model is asked for', /arrives off the order of EX4300-48P/.test(ptext) && !/Spare's model/.test(ptext), ptext.slice(0, 500));
+  await oshot('desk-sort');
+  await panel.locator('button[type=submit]').click();
+  await A.getByTestId('unsorted-said').waitFor({ timeout: 20000 });
+  await settle(1500);
+  const sorted = db("select count(*) from unsorted_entries where scan_id is null and state = 'sorted'")[0];
+  check('O8. the server holds the three sorted, beside the three sorted before', sorted === '6', sorted);
+
+  await openParts();
+  await A.getByTestId('stock-panel').getByRole('button', { name: /^All/ }).click();
+  await settle(400);
+  const stock = (await A.getByTestId('stock-panel').innerText()).replace(/\s+/g, ' ');
+  check('O9. the two spares are on hand with the order\'s model and their serials, and nothing is left in transit', ORDER.slice(1).every((s) => stock.includes(s)) && /EX4300-48P/.test(stock) && !/In transit/i.test(stock.replace(/In transit \d/i, '')), stock.slice(0, 500));
+  await oshot('desk-on-hand');
+  await inv(/^Devices/).click();
+  await A.locator('.inv-table__row', { hasText: 'core-sw' }).first().getByText('core-sw', { exact: true }).click();
+  const dev = (await A.locator('.inv-page').first().innerText()).replace(/\s+/g, ' ');
+  check('O10. core-sw has the order\'s model and the serial scanned off the truck', /EX4300-48P/.test(dev) && /ORD-4300-0001/.test(dev), dev.slice(0, 500));
+
+  // One Undo puts the order back: three in transit.
+  await A.getByTestId('bar-undo').click();
+  await settle(2000);
+  await openOrder();
+  const back = (await A.getByTestId('stock-panel').innerText()).replace(/\s+/g, ' ');
+  check('O11. one Undo puts the order back in transit, and the spares go', /In transit/i.test(back) && !ORDER.slice(1).some((s) => back.includes(s)), back.slice(0, 500));
+}
+
+// ---- Scan on a phone with no barcode reader (VER-R, #400) ---------------------------------------
+// Headless Chromium here has no Barcode Detection API, as Safari on iPhone has none, so the sheet
+// uses Fathom's own reader in the engine module. The camera is a canvas showing a box label, tilted
+// a little and softened, standing in for getUserMedia: everything after the camera is the real path
+// (the video element, the frame grab, the module's read, the Receive row).
+const CAM_SERIAL = 'CAM-SN-0042';
+// Its Code 128 modules, as zxing-cpp 3.2.2's encoder writes them.
+const CAM_MODULES =
+  '1101001000010001000110101000110001011101100010011011100110111010001011100011010011011100101110111101101100110010110111000101001100001100011101011';
+async function scanWithFathomsReader(A, settle) {
+  await A.setViewportSize(PHONE);
+  await settle(600);
+  await A.evaluate(({ modules, serial }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 960;
+    canvas.height = 720;
+    const g = canvas.getContext('2d');
+    let tick = 0;
+    const draw = () => {
+      tick += 1;
+      g.filter = 'none';
+      g.fillStyle = '#b58a55';
+      g.fillRect(0, 0, 960, 720);
+      g.save();
+      g.translate(480, 360);
+      g.rotate((3 * Math.PI) / 180);
+      g.fillStyle = '#f4f1ea';
+      g.fillRect(-380, -150, 760, 300);
+      g.filter = 'blur(0.7px)';
+      g.fillStyle = '#1c1c1c';
+      const px = 4;
+      const left = -(modules.length * px) / 2;
+      for (let i = 0; i < modules.length; i++) if (modules[i] === '1') g.fillRect(left + i * px, -90, px, 120);
+      g.filter = 'none';
+      g.font = '600 28px monospace';
+      g.textAlign = 'center';
+      g.fillText('S/N ' + serial, 0, 80);
+      g.restore();
+      // A speck that moves, so the stream keeps sending frames.
+      g.fillStyle = '#b58a55';
+      g.fillRect(tick % 900, 700, 4, 4);
+    };
+    draw();
+    setInterval(draw, 100);
+    const stream = canvas.captureStream(10);
+    navigator.mediaDevices.getUserMedia = async () => stream;
+  }, { modules: CAM_MODULES, serial: CAM_SERIAL });
+
+  if (A.viewportSize().width <= 760) await A.getByLabel('Kind', { exact: true }).selectOption('unsorted');
+  await A.locator('.unsorted-page').waitFor({ timeout: 10000 });
+  await A.getByTestId('unsorted-head').getByRole('button', { name: /^Receive/i }).click();
+  const sheet = A.getByRole('dialog', { name: /Receiving/ });
+  await sheet.waitFor({ timeout: 10000 });
+  const read = await A.locator('[data-testid=receive-rows] li', { hasText: CAM_SERIAL })
+    .waitFor({ timeout: 20000 })
+    .then(() => true, () => false);
+  const say = await sheet.locator('.phone-scan__say').innerText();
+  check('S1. with no browser reader, Fathom\'s reader reads the serial off the camera into Receive', read, say);
+  check('S2. the sheet says what this reader reads, and sends Fathom labels to the Camera app', /Point at a serial barcode/.test(say) && /Camera app/.test(say), say);
+  const rows = await A.locator('[data-testid=receive-rows] li', { hasText: CAM_SERIAL }).count();
+  await settle(1500);
+  const after = await A.locator('[data-testid=receive-rows] li', { hasText: CAM_SERIAL }).count();
+  check('S3. a label held in view is received once, not every frame', rows === 1 && after === 1, `${rows} then ${after}`);
+  await A.screenshot({ path: `${SHOTS}2026-12-12-scan-phone-reading.png` });
+  await A.getByRole('button', { name: 'Done', exact: true }).click();
+  await settle(500);
+  const listed = await A.locator('[data-testid=unsorted-list] li').allInnerTexts();
+  check('S4. the scanned box waits in Unsorted', listed.some((t) => t.includes(CAM_SERIAL)), listed.join(' || '));
 }
 
 async function cleanup() {

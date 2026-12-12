@@ -21,6 +21,30 @@ export function concatBytes(...parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+/** Standard base64, padded. The one copy (`.context/conventions.md`). Chunked, so a large
+ * picture does not overflow the argument list. */
+export function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** Standard base64 back to bytes. Throws on text that is not base64. */
+export function fromBase64(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+}
+
+/** base64url without padding (RFC 4648 §5), as a JWK and a passkey's credential id carry it. */
+export function toBase64Url(bytes: Uint8Array): string {
+  return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** base64url, padded or not, back to bytes. Throws on text that is not base64url. */
+export function fromBase64Url(text: string): Uint8Array {
+  if (/[+/]/.test(text)) throw new Error('not base64url');
+  return fromBase64(text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '='));
+}
+
 /** `u32_le(n)`, appended -- fixed width, no prefix. */
 export function u32LE(n: number): Uint8Array {
   const out = new Uint8Array(4);

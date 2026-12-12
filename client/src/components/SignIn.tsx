@@ -9,15 +9,27 @@ import {
   type SignInChallenge,
 } from '../api/auth';
 import { ApiRefusal } from '../api/errors';
+import { passkeyAssertion, passkeyIdsFromProbe, passkeysSupported } from '../api/passkeys';
+import { passkeySignInChallenge, sessionChallenge } from '../crypto/session';
 import '../styles/signin.css';
 
 /** What step two says it is doing, and for whom. A function rather than
  * markup so that a runner with no DOM can check the wording: the second step
  * is reached only through a live refusal from the server (ADR-0056
  * decision 3), which a render-to-string pass cannot produce. */
-export function secondFactorIntro(address: string): string {
-  return `Signing in as ${address}. This account has an authenticator app, so it needs a code as well.`;
+export function secondFactorIntro(address: string, withPasskey = false): string {
+  return withPasskey
+    ? `Signing in as ${address}. Use your passkey, or a code from your authenticator app.`
+    : `Signing in as ${address}. This account has an authenticator app, so it needs a code as well.`;
 }
+
+/** What a refused passkey says (ADR-0100). Like a refused code, it is the only new thing in the
+ * request, so naming it is not a guess. */
+export const PASSKEY_REFUSED =
+  'That passkey was not accepted. Try it again, or type a code from your authenticator app.';
+
+/** The person closed the browser's passkey prompt, or it timed out: nothing was sent. */
+export const PASSKEY_NOT_USED = 'No passkey was used. Try again, or type a code instead.';
 
 /** The hint under the one code field. Both kinds of code go in it, and the
  * person who needs the second kind has already lost their phone (ADR-0056
@@ -87,6 +99,24 @@ export interface SecondFactorState {
    * still worth posting — the server's own lifetime is two minutes and a
    * person reading a code off a phone can spend it. */
   issuedAtMs: number;
+  /** ADR-0100: the account's passkey credential ids, as the probe listed them, when this
+   * browser can use one. Empty means the code field alone. */
+  passkeyIds?: Uint8Array[];
+}
+
+/**
+ * Step two with a passkey (ADR-0100): the held challenge while it is worth posting, else a fresh
+ * one; the browser signs the challenge derived from it; one post carries the password and the
+ * assertion. Exported so a test can stub the browser and the network around it.
+ */
+export async function postPasskeyStep(step: SecondFactorState, password: string): Promise<void> {
+  const challenge =
+    step.challenge !== null && challengeIsWorthPosting(step.issuedAtMs, Date.now())
+      ? step.challenge
+      : await beginSignIn(step.address, undefined, { password });
+  const bound = await sessionChallenge(challenge.sessionPubkey, challenge.serverNonce, challenge.deploymentId);
+  const passkey = await passkeyAssertion(step.passkeyIds ?? [], await passkeySignInChallenge(bound));
+  await completeSignIn(challenge, { password, passkey });
 }
 
 /**
@@ -232,7 +262,9 @@ export function SignIn({ onForgotPassword, initialAddress, notice }: SignInProps
         // challenge. Asking for a second challenge here would pay that
         // twice for one sign-in.
         if (isSecondFactorNeeded(error)) {
-          setSecondFactor({ address: id, challenge, issuedAtMs: Date.now() });
+          const passkeyIds =
+            passkeysSupported() && error instanceof ApiRefusal ? passkeyIdsFromProbe(error.message) : [];
+          setSecondFactor({ address: id, challenge, issuedAtMs: Date.now(), passkeyIds });
           setCode('');
           return;
         }
@@ -264,8 +296,28 @@ export function SignIn({ onForgotPassword, initialAddress, notice }: SignInProps
       // one. The person stays on this step: the password is still right, and
       // sending them back to type it again would be this screen's own
       // invention.
-      setSecondFactor({ address: step.address, challenge: null, issuedAtMs: Date.now() });
+      setSecondFactor({ ...step, challenge: null, issuedAtMs: Date.now() });
       setRefusal(describeCode(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Step two with a passkey. A closed prompt sent nothing, so the challenge is kept; a refusal
+   * from the server spent it. */
+  async function attemptWithPasskey(step: SecondFactorState) {
+    setBusy(step.address);
+    setRefusal(null);
+    try {
+      await postPasskeyStep(step, password);
+    } catch (error) {
+      console.error(error);
+      if (error instanceof ApiRefusal) {
+        setSecondFactor({ ...step, challenge: null, issuedAtMs: Date.now() });
+        setRefusal(error.retryAfterSeconds != null ? describeCode(error) : PASSKEY_REFUSED);
+      } else {
+        setRefusal(PASSKEY_NOT_USED);
+      }
     } finally {
       setBusy(null);
     }
@@ -284,6 +336,8 @@ export function SignIn({ onForgotPassword, initialAddress, notice }: SignInProps
     return (
       <SecondFactorStep
         address={secondFactor.address}
+        offerPasskey={(secondFactor.passkeyIds ?? []).length > 0}
+        onPasskey={() => void attemptWithPasskey(secondFactor)}
         code={code}
         busy={busy !== null}
         refusal={refusal}
@@ -369,6 +423,9 @@ export interface SecondFactorStepProps {
   /** The address the server asked for a code for. Shown, never editable:
    * the code is bound to the account the password already verified against. */
   address: string;
+  /** ADR-0100: the account has a passkey this browser can use, so offer it first. */
+  offerPasskey?: boolean;
+  onPasskey?: () => void;
   code: string;
   busy: boolean;
   refusal: string | null;
@@ -390,6 +447,8 @@ export interface SecondFactorStepProps {
  */
 export function SecondFactorStep({
   address,
+  offerPasskey = false,
+  onPasskey,
   code,
   busy,
   refusal,
@@ -401,7 +460,16 @@ export function SecondFactorStep({
     <div className="signin">
       <form className="signin__card" onSubmit={onSubmit}>
         <h1 className="signin__title">Fathom</h1>
-        <p className="signin__subtitle">{secondFactorIntro(address)}</p>
+        <p className="signin__subtitle">{secondFactorIntro(address, offerPasskey)}</p>
+
+        {offerPasskey && (
+          <>
+            <button type="button" className="signin__submit" onClick={onPasskey} disabled={busy}>
+              {busy ? 'Waiting for your passkey…' : 'Use your passkey'}
+            </button>
+            <p className="signin__or">or type a code</p>
+          </>
+        )}
 
         <div className="signin__field">
           <label className="signin__label" htmlFor="signin-code">
@@ -437,8 +505,12 @@ export function SecondFactorStep({
           </p>
         </div>
 
-        <button className="signin__submit" type="submit" disabled={busy || code.trim().length === 0}>
-          {busy ? 'Signing in…' : 'Sign in'}
+        <button
+          className={offerPasskey ? 'signin__submit signin__submit--second' : 'signin__submit'}
+          type="submit"
+          disabled={busy || code.trim().length === 0}
+        >
+          {busy && !offerPasskey ? 'Signing in…' : offerPasskey ? 'Sign in with the code' : 'Sign in'}
         </button>
 
         {refusal && (

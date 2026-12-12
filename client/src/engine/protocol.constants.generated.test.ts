@@ -45,12 +45,11 @@ function diffTable(name: string, ours: Record<string, number>, theirs: Record<st
 }
 
 describe('protocol.constants.ts vs. protocol.generated.json', () => {
+  // A missing file fails, never skips: the comparison below is the only thing that keeps the two in step.
   if (!existsSync(GENERATED_PATH)) {
-    it.skip(
-      'protocol.generated.json does not exist yet — another agent is adding it in parallel; ' +
-        'protocol.constants.ts is the hand-copied authority until it lands',
-      () => {},
-    );
+    it('finds protocol.generated.json', () => {
+      throw new Error(`${GENERATED_PATH} is missing`);
+    });
     return;
   }
 
