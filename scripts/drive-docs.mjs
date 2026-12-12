@@ -130,16 +130,20 @@ try {
   await page.waitForSelector('.drawing', { timeout: 15_000 });
   await page.waitForFunction(() => document.querySelectorAll('.react-flow__node-chassis').length === 2, null, { timeout: 15_000 });
 
-  // 1 - a device's panel has a Docs line with "+ Add doc".
+  // 1 - a device's panel has a Docs line with "+ Add a doc".
+  // A click selects; the panel is the right dock's Details tab now (as drive-config-drawer.mjs opens it).
   await page.locator('.react-flow__node-chassis', { hasText: 'core-01' }).click();
+  if (!(await page.locator('.drawing-editor__panel').isVisible())) await page.getByTestId('dock-details').click();
   await page.waitForSelector('.drawing-editor__panel', { timeout: 10_000 });
   await page.getByRole('tab', { name: 'Notes' }).click();
-  check('core-01 has a Docs line and "+ Add doc"', (await page.locator('[data-testid="docs-section"]').count()) === 1 && (await page.getByText('+ Add doc').count()) === 1);
+  check('core-01 has a Docs line and "+ Add a doc"', (await page.locator('[data-testid="docs-section"]').count()) === 1 && (await page.getByText('+ Add a doc').count()) === 1);
 
   // 2 - a doc on the model, typed, with Markdown and a hostile line.
-  await page.getByText('+ Add doc').click();
+  await page.getByText('+ Add a doc').click();
   await page.waitForSelector('.docs-overlay', { timeout: 5_000 });
-  check('the dialog takes focus', await page.evaluate(() => document.activeElement?.classList.contains('docs-overlay')));
+  // useModal focuses the container in an effect after it is drawn: give it a moment.
+  await page.waitForFunction(() => document.activeElement?.classList.contains('docs-overlay'), null, { timeout: 2_000 }).catch(() => {});
+  check('the dialog takes focus', await page.evaluate(() => document.activeElement?.classList.contains('docs-overlay')), await page.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.className}`));
   await page.locator('.docs-overlay label:has-text("Every EX4300-48P") input').check();
   await page.locator('.docs-field:has-text("Title") input').fill('Upgrade runbook');
   await page.locator('.docs-field:has-text("Text") textarea').fill('# Steps\n\n- reboot **one** at a time\n\n<script>window.__xss=1</script>\n\n![t](https://evil.test/p.gif)');
@@ -177,7 +181,7 @@ try {
   check('acc-01 (another model) does not', !section.includes('Upgrade runbook'), section);
 
   // 5 - a pasted doc goes through the gate: the key never reaches the save.
-  await page.getByText('+ Add doc').click();
+  await page.getByText('+ Add a doc').click();
   await page.waitForSelector('.docs-overlay');
   await page.locator('.docs-field:has-text("Title") input').fill('IKE notes');
   const ta = page.locator('.docs-field:has-text("Text") textarea');
@@ -237,8 +241,9 @@ try {
   await page.goto(`${BASE}/${HARNESS.page}?scene=tags&capability=read`);
   await page.waitForSelector('.drawing', { timeout: 15_000 });
   await page.locator('.react-flow__node-chassis', { hasText: 'core-01' }).click();
+  if (!(await page.locator('.drawing-editor__panel').isVisible())) await page.getByTestId('dock-details').click();
   await page.waitForSelector('.drawing-editor__panel', { timeout: 10_000 });
-  check('a reader sees the Docs line but no "+ Add doc"', (await page.locator('[data-testid="docs-section"]').count()) === 1 && (await page.getByText('+ Add doc').count()) === 0);
+  check('a reader sees the Docs line but no "+ Add a doc"', (await page.locator('[data-testid="docs-section"]').count()) === 1 && (await page.getByText('+ Add a doc').count()) === 0);
   await barAction(page, 'docs');
   await page.waitForSelector('.docs-overlay');
   check('a reader has no add in the list', (await page.getByText('+ Add doc').count()) === 0);

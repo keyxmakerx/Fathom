@@ -1,8 +1,9 @@
 // Saved views: a kind, a filter line and a sort, kept under the kind in the side list.
 //   Pinned  - ours, built in: questions that need no setting up.
 //   Mine    - saved by this person, kept in this browser (localStorage).
-//   Shared  - reserved. Sharing a view with the team needs somewhere on the server to keep it.
+//   Shared  - saved for everyone in the organisation, kept on the server (INV-1, migration 0105).
 
+import type { ServerView } from '../../api/sharedViews';
 import type { SortKey } from './listState';
 import { saveJsonPref } from '../../prefs';
 
@@ -15,6 +16,9 @@ export interface SavedView {
   q: string;
   sorts: SortKey[];
   who: Who;
+  /** Shared only: the server's id, and whether this person may rename or remove it. */
+  serverId?: string;
+  mayChange?: boolean;
 }
 
 const pinned = (kind: string, id: string, name: string, q: string, sorts: SortKey[] = []): SavedView => ({ id: `pin:${id}`, kind, name, q, sorts, who: 'Pinned' });
@@ -66,6 +70,20 @@ export function addMine(views: readonly SavedView[], kind: string, name: string,
   const clean = name.trim() || 'My view';
   return [...views.filter((v) => !(v.who === 'Mine' && v.kind === kind && v.name === clean)), { id, kind, name: clean, q, sorts: [...sorts], who: 'Mine' }];
 }
+
+/** The server's list as views. Their ids carry a prefix so one can never be taken for a Mine or Pinned id in the address. */
+export function fromServer(list: readonly ServerView[]): SavedView[] {
+  return list.map((v) => ({ id: `shared:${v.id}`, kind: v.kind, name: v.name, q: v.q, sorts: [...v.sorts], who: 'Shared' as const, serverId: v.id, mayChange: v.mayChange }));
+}
+
+/** A shared view renamed: the server gave it a new id, so it is replaced where it stood. */
+export function replaceShared(views: readonly SavedView[], oldServerId: string, next: ServerView): SavedView[] {
+  const [made] = fromServer([next]);
+  return views.map((v) => (v.serverId === oldServerId ? made! : v));
+}
+
+export const renameMine = (views: readonly SavedView[], id: string, name: string): SavedView[] =>
+  views.map((v) => (v.id === id && v.who === 'Mine' ? { ...v, name: name.trim() || v.name } : v));
 
 export const removeMine = (views: readonly SavedView[], id: string): SavedView[] => views.filter((v) => v.id !== id);
 

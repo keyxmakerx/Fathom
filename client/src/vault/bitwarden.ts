@@ -20,14 +20,13 @@
 // shape (a secret input, 16-byte salt) and Bitwarden's is different. Fathom's account is one an
 // admin makes for it, and PBKDF2 is Bitwarden's default for it.
 
-import { concatBytes, utf8 } from '../crypto/bytes';
+import { concatBytes, fromBase64, utf8 } from '../crypto/bytes';
 
 export type BitwardenKdf = { type: 'pbkdf2'; iterations: number } | { type: 'argon2id'; iterations: number; memoryMiB: number; parallelism: number };
 
 /** sdk-internal `PBKDF2_MIN_ITERATIONS`. */
 export const PBKDF2_MIN_ITERATIONS = 5000;
 
-const b64 = (s: string): Uint8Array => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const buf = (b: Uint8Array): BufferSource => b as BufferSource;
 
 /** A 64-byte Bitwarden key: AES-256 key, then HMAC key. */
@@ -79,11 +78,11 @@ export function parseEncString(s: string): EncString {
   const type = Number(s.slice(0, dot));
   const parts = s.slice(dot + 1).split('|');
   if (type === 2 && parts.length === 3) {
-    const [iv, data, mac] = parts.map(b64);
+    const [iv, data, mac] = parts.map(fromBase64);
     if (iv.length !== 16 || mac.length !== 32) throw new Error('A type-2 value has a 16-byte IV and a 32-byte MAC.');
     return { type: 2, iv, data, mac };
   }
-  if (type === 4 && parts.length === 1) return { type: 4, data: b64(parts[0]) };
+  if (type === 4 && parts.length === 1) return { type: 4, data: fromBase64(parts[0]) };
   throw new Error(`Fathom opens type 2 and type 4 values only; this is type ${Number.isFinite(type) ? type : 'unknown'}.`);
 }
 

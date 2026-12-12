@@ -386,7 +386,9 @@ pub const OP_SYNC: u32 = 34;
 /// optionally a fourth, the routing table picked on the Routing lens (`default` or a VRF's name,
 /// empty for none; see `fathom_inventory::trace_in`). Reply:
 /// face rows, `FACE_TR_HEAD` first, then each hop's `FACE_TR_HOP` followed by its
-/// `FACE_TR_POL` rows. A trace that stops short still replies; the head says why. No estate is
+/// `FACE_TR_POL` rows; a walk that ended on a load balancer's virtual address then has, per pool
+/// member, `FACE_TR_MEMBER` heads each followed by that walk's hops (ADR-0093). A trace that
+/// stops short still replies; the head says why. No estate is
 /// `ERR_NOT_INITIALISED`; a request that is not three or four lines is `ERR_BAD_FRAME`.
 pub const OP_TRACE: u32 = 36;
 

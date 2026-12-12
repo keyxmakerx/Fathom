@@ -495,9 +495,9 @@ try {
     await page.waitForSelector('.drawing-editor__panel', { timeout: 10_000 });
     await page.getByRole('tab', { name: 'Notes' }).click();
 
-    const noteBox = page.locator('.drawing-editor__panel textarea[placeholder="add a note"]');
+    const noteBox = page.locator('.drawing-editor__panel textarea[placeholder="Add a note"]');
     await noteBox.fill(PSK_PASTE);
-    await page.locator('.drawing-editor__panel button', { hasText: 'add pasted' }).click();
+    await page.locator('.drawing-editor__panel button', { hasText: 'Add, with credentials removed' }).click();
     await page.waitForSelector('.drawing-editor__panel .config-drawer__block', { timeout: 20_000 });
 
     const blockText = await page.locator('.drawing-editor__panel .config-drawer__block').first().innerText();
@@ -537,9 +537,9 @@ try {
     await page.waitForSelector('.drawing-editor__panel', { timeout: 10_000 });
     await page.getByRole('tab', { name: 'Notes' }).click();
 
-    const noteBox = page.locator('.drawing-editor__panel textarea[placeholder="add a note"]');
+    const noteBox = page.locator('.drawing-editor__panel textarea[placeholder="Add a note"]');
     await noteBox.fill('Uplink patched Tuesday, ports relabelled.');
-    await page.locator('.drawing-editor__panel button', { hasText: 'add typed' }).click();
+    await page.locator('.drawing-editor__panel button', { hasText: 'Add note' }).click();
     await page.waitForTimeout(500);
 
     const panelText = await page.locator('.drawing-editor__panel').innerText();

@@ -40,18 +40,38 @@
   outline-offset: var(--focus-offset-outset);
 }
 
-/* A button's label is small spaced capitals. Opt-in, so a link, a list
-   row or a menu row that happens to be a <button> keeps its own case. */
-:where(button:not(.react-flow *, [class]),.btn,.btn-main,.btn-quiet,.btn-danger,.btn-small),
-:where(.checks-btn, .config-drawer__paste-button, .live-notice__btn, .home__btn,
-  .inv-where__clear, .networks-panel__add, .networks-editor__save,
-  .networks-editor__cancel, .org-btn, .plans-btn, .trouble-btn, .signin__submit,
- .enrol__submit,.imp__primary,.console__btn,.vault-btn,.fw-btn,.ai-btn,.history__btn,.drawing-ports__primary,
-  .drawing-ports__add, .shell-chip--ink, .canvas-add),
-:where(.btn-group) > :where(button),
-:where(.btn-group) > * > :where(button) {
+/* A button's label is small spaced capitals, by default (sign-off ui-r1-rules, "caps by default").
+   A link, a list row or a menu row that happens to be a <button> opts out and keeps its own case:
+   by the class names Fathom gives such rows (…link, …__row, …-row, …__item, …__card, …__crumb, …__hit, a name
+   or a port on a drawing). Classes, not roles: the still copy a closing menu leaves (shell/ghost.ts) keeps
+   classes but drops roles, and must look the same. A class rule that sets its own case
+   still wins: all of this is zero specificity. */
+:where(button:not(.react-flow *)) {
   letter-spacing: var(--control-track);
   text-transform: uppercase;
+}
+:where(button):where(.signin__toggle, .views__go, [class*='link'], [class*='__row'], [class*='-row'], [class*='__item'], [class*='__card'],
+  [class*='__crumb'], [class*='__hit'], [class*='name'], [class*='__port'], [class*='occupant'],
+  [class*='__tag'], [class*='swatch'], [class*='__line'], [class*='__cell'], [class*='__head'],
+  [class*='__value'], .gloss, .jot-port, .inv-port, .learn-note, .free-square, .places-box,
+  .inv-table__open, .shell-search, .shell-chip, .shell-account, .shell-person, .panel-head__dots,
+  .inv-fht__field, .shell-bar__brand, .first-steps__hide, .inventory-place__kind,
+  .inventory-place__view, .signin__switch) {
+  letter-spacing: normal;
+  text-transform: none;
+}
+/* Chips in the bar that carry an action keep the capitals; the plain chips are labels. */
+:where(button.shell-chip--ink, .missing-links__chip) {
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+}
+
+/* A button that is on (a toggle, the lit part of a set) shows it one way everywhere: a faint fill
+   and a 2px ink underline (UI-SPEC "Look"; sign-off ui-r1-rules, "one lit style"). */
+:where(button:not(.react-flow *)):where([aria-pressed='true'], .is-on) {
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 /* The main action of a view: solid ink. */
@@ -59,6 +79,96 @@
   background: var(--ink);
   color: var(--page);
   border-color: var(--ink);
+}
+
+/* The one Back (components/ui/NavButtons.tsx): "← BACK", boxed, at the top left of what it leaves. */
+:where(button.back-btn) {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  height: var(--control-h, 28px);
+  padding: 0 var(--s3);
+  font-size: var(--t-micro);
+  white-space: nowrap;
+}
+
+/* The one close: a square ×, quiet until pointed at. */
+:where(button.close-x) {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h, 28px);
+  height: var(--control-h, 28px);
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--t-body);
+  line-height: 1;
+}
+:where(button.close-x:not(:disabled):hover) {
+  color: var(--ink);
+  border-color: var(--control-line);
+}
+
+/* The one page header (components/ui/PageHeader.tsx) of every Steward and Admin page. */
+:where(.page-head) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0 0 var(--s4);
+}
+:where(.page-head__row) {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+:where(.page-head__title) {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: var(--t-mast);
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+}
+:where(.page-head__actions) {
+  display: flex;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+:where(.page-head__lede) {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+/* Saving a secret shown once (components/ui/KeySave.tsx): Copy, Download, Print in a row; the tick and Continue
+   under them. The tick's look is the sign-in card's (signin.css), so it reads the same in a dialog and on a card. */
+:where(.key-save__actions) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin: var(--s3) 0;
+}
+:where(button.btn-main.key-save__go) {
+  height: var(--control-h, 28px);
+  padding: 0 var(--s4);
+}
+
+/* Disabled, the main action fades to its outline rather than a grey slab (ui-r1-rules). */
+:where(button.btn-main:disabled, .btn-main:disabled) {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--control-line);
+}
+
+/* A caution action: the caution colour, never a box filled with it. */
+:where(button.btn-warn) {
+  color: var(--caution);
+  border-color: var(--caution);
 }
 
 /* A smaller button, for a row of them inside a list. */

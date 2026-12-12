@@ -177,14 +177,16 @@ export function Shell({
     equipmentRequest,
   });
   // r30-panels: a side tab that opens takes the panel; one that closes gives it back.
+  // Worked out while drawing, not in an effect: a tab's content focuses itself in its own effect (useModal), which
+  // runs before this component's, so the slot must already be shown in the first commit that holds it.
   const [sideActive, setSideActive] = useState<string | null>(null);
-  const sideWasOpen = useRef<Record<string, boolean>>({});
-  useEffect(() => {
-    const tabs = sideTabs ?? [];
-    const next = nextActive(sideActive, sideWasOpen.current, tabs);
-    sideWasOpen.current = Object.fromEntries(tabs.map((t) => [t.id, t.open]));
+  const [sideWasOpen, setSideWasOpen] = useState<Record<string, boolean>>({});
+  const sideTabsNow = sideTabs ?? [];
+  if (sideTabsNow.length !== Object.keys(sideWasOpen).length || sideTabsNow.some((t) => sideWasOpen[t.id] !== t.open)) {
+    setSideWasOpen(Object.fromEntries(sideTabsNow.map((t) => [t.id, t.open])));
+    const next = nextActive(sideActive, sideWasOpen, sideTabsNow);
     if (next !== sideActive) setSideActive(next);
-  });
+  }
   // The quick card's Details asks for the selection's panel: a side tab holding the panel (a plan, Checks, Docs)
   // gives it back, or the Details tab is chosen underneath and nothing is seen to happen.
   useEffect(() => {

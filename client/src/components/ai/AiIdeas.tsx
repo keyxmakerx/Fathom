@@ -11,7 +11,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { decideIdea, fetchIdeas, type AiIdea, type IdeaPreview } from '../../api/ai';
 import { useAiPreview } from './aiPreview';
 import type { SideTab } from '../shell/sideSlot';
-import { aiError, ago, Info } from './parts';
+import { ago } from '../../time';
+import { aiError, Info } from './parts';
 import { PanelHead } from '../shell/PanelHead';
 
 /** How often a design that is open asks for new ideas. An idea is not urgent. */
@@ -160,7 +161,7 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
           {idea.preview !== null && onPreview && (
             <button
               type="button"
-              className="ai-btn btn-small"
+              className="btn btn-small"
               data-testid="ai-idea-preview"
               aria-pressed={shown === idea.id}
               onClick={() => onPreview(shown === idea.id ? null : idea)}
@@ -199,7 +200,7 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
                     {target !== null && onShow && step.target !== null && (
                       <>
                         {' '}
-                        <button type="button" className="ai-btn btn-small" onClick={() => onShow(step.target as string)}>
+                        <button type="button" className="btn btn-small" onClick={() => onShow(step.target as string)}>
                           Show {target}
                         </button>
                       </>
@@ -211,15 +212,15 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
           </ul>
           {canDraw ? (
             <div className="ai-actions">
-              <button type="button" className="ai-btn btn-main" disabled={busy !== null} onClick={() => void decide(idea, 'accept')}>
+              <button type="button" className="btn btn-main" disabled={busy !== null} onClick={() => void decide(idea, 'accept')}>
                 {idea.changes !== null ? 'Accept and apply' : 'Mark done'}
               </button>
               {onPlan && !addsPlan(idea) && (
-                <button type="button" className="ai-btn" disabled={busy !== null} onClick={() => onPlan(idea)}>
+                <button type="button" className="btn" disabled={busy !== null} onClick={() => onPlan(idea)}>
                   Make it a plan
                 </button>
               )}
-              <button type="button" className="ai-btn" disabled={busy !== null} onClick={() => void decide(idea, 'dismiss')}>
+              <button type="button" className="btn" disabled={busy !== null} onClick={() => void decide(idea, 'dismiss')}>
                 Dismiss
               </button>
             </div>
@@ -229,7 +230,7 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
         </article>
       ))}
       {decided.length > 0 && (
-        <button type="button" className="ai-btn btn-small" onClick={() => setShowDecided(!showDecided)}>
+        <button type="button" className="btn btn-small" onClick={() => setShowDecided(!showDecided)}>
           {showDecided ? 'Hide decided' : `Decided (${decided.length})`}
         </button>
       )}

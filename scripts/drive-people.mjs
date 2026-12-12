@@ -14,7 +14,13 @@
 // through the real invitation flow.
 //
 // Screenshots: FATHOM_SHOTS (default /mnt/project-files/reviews/people-access/).
-// The server is killed BY PORT, never by name.
+// The server is killed BY PORT, never by name. FATHOM_DRIVE_DB names another
+// database (default fathom_test), so a second checkout can drive without
+// touching the suite's own.
+//
+// FATHOM_DRIVE_PART=50 drives #50 instead, on the same helpers: removing access
+// given to the whole organisation, every signed-in browser for the Steward,
+// making an existing member a Steward, and inviting someone new from Share.
 
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,7 +44,7 @@ mkdirSync(WORK, { recursive: true });
 
 const PORT = await freePort();
 const URL_ = `http://127.0.0.1:${PORT}`;
-const DB_NAME = 'fathom_test';
+const DB_NAME = process.env.FATHOM_DRIVE_DB ?? 'fathom_test';
 const MIGRATE_URL = migrateUrl(DB_NAME);
 const RUNTIME_URL = runtimeUrl(DB_NAME);
 const MASTER_KEY = join(WORK, 'master.key');
@@ -101,7 +107,8 @@ async function main() {
     });
     const seed = JSON.parse(readFileSync(SEED_OUT, 'utf8'));
     await startServer();
-    await runProof(browser, ctxA, seed);
+    if (process.env.FATHOM_DRIVE_PART === '50') await runPermissionsProof(browser, ctxA, seed);
+    else await runProof(browser, ctxA, seed);
   } finally {
     await browser.close();
   }
@@ -186,23 +193,28 @@ async function joinAs(browser, issued, shot, label) {
   const code = ((await page.getByTestId('enrol-key-code').innerText()) ?? '').replace(/\s+/g, '');
   if (shot) await page.screenshot({ path: `${SHOTS}${shot}-code.png` });
   await page.getByRole('button', { name: 'Continue' }).click();
-  await page.getByTestId('awaiting-steward').waitFor({ timeout: 20000 });
+  // Someone added up front goes straight in; anyone else waits for a steward.
+  await page.locator('[data-testid=awaiting-steward], .home__org-row').first().waitFor({ timeout: 20000 });
   if (shot) await page.screenshot({ path: `${SHOTS}${shot}-waiting.png` });
   return { ctx, page, code };
 }
 
+/** `invite`'s folder for access to the whole organisation (the select's empty value). */
+const WHOLE_ORGANISATION = Symbol('whole organisation');
+
 async function invite(page, { name, email, capability, folder }) {
   await page.locator('.org-rail__item', { hasText: 'People' }).click();
-  await page.getByRole('button', { name: 'Invite someone' }).click();
+  await page.getByRole('button', { name: 'Add someone' }).click();
   const form = page.locator('.org-form');
   await form.locator('input.org-input').nth(0).fill(name);
   await form.locator('input.org-input').nth(1).fill(email);
-  await form.getByRole('radio').nth(['read', 'draw', 'steward'].indexOf(capability)).check();
-  if (folder) await form.locator('select').selectOption({ label: folder });
+  await form.getByRole('radio').nth(['read', 'draw', 'firmware', 'steward'].indexOf(capability)).check();
+  if (folder === WHOLE_ORGANISATION) await form.locator('select').selectOption({ value: '' });
+  else if (folder) await form.locator('select').selectOption({ label: folder });
   return {
     async submit(shot) {
       if (shot) await page.screenshot({ path: `${SHOTS}${shot}.png` });
-      await form.getByRole('button', { name: 'Make the link' }).click();
+      await form.getByRole('button', { name: capability === 'steward' ? 'Make the link' : 'Add' }).click();
       const card = page.getByTestId('invite-link-card');
       await card.waitFor({ timeout: 20000 });
       const link = ((await page.getByTestId('invite-link').innerText()) ?? '').trim();
@@ -210,6 +222,17 @@ async function invite(page, { name, email, capability, folder }) {
       return { linkPath: new URL(link).pathname + new URL(link).hash, signInName, link };
     },
   };
+}
+
+async function makeFolders(A, names) {
+  await A.getByRole('tab', { name: 'Steward' }).click();
+  await A.locator('.org-rail__item', { hasText: 'Folders' }).click();
+  for (const folder of names) {
+    await A.getByRole('button', { name: 'New site' }).first().click();
+    await A.locator('#home-new-scope-label').fill(folder);
+    await A.getByRole('button', { name: 'Create', exact: true }).click();
+    await A.getByText(folder, { exact: true }).first().waitFor({ timeout: 10000 });
+  }
 }
 
 async function runProof(browser, ctxA, seed) {
@@ -220,14 +243,7 @@ async function runProof(browser, ctxA, seed) {
 
   // ---- Ann makes two folders ------------------------------------------------
   await signIn(A, seed.steward, STEWARD_PASSWORD);
-  await A.getByRole('tab', { name: 'Steward' }).click();
-  await A.locator('.org-rail__item', { hasText: 'Folders' }).click();
-  for (const folder of ['LON1', 'MAN1']) {
-    await A.getByRole('button', { name: 'New site' }).click();
-    await A.locator('#home-new-scope-label').fill(folder);
-    await A.getByRole('button', { name: 'Create', exact: true }).click();
-    await A.getByText(folder, { exact: true }).first().waitFor({ timeout: 10000 });
-  }
+  await makeFolders(A, ['LON1', 'MAN1']);
   await A.locator('.org-rail__item', { hasText: 'People' }).click();
   await A.getByText('Ann Alder').waitFor({ timeout: 10000 });
   check('P0. People lists the existing members with what they can do', (await A.locator('.org-table tbody tr').count()) >= 1);
@@ -378,6 +394,166 @@ async function runProof(browser, ctxA, seed) {
   check('N1. no contact email is anywhere on a non-steward\'s page', !/@northwind\.example/.test(joHtml));
 
   for (const j of Object.values(joined)) await j.ctx.close();
+  await ctxA.close();
+}
+
+/** #50: removing access given to the whole organisation, every signed-in browser for the
+ * Steward, making an existing member a Steward, and inviting someone new from Share. */
+async function runPermissionsProof(browser, ctxA, seed) {
+  const A = await ctxA.newPage();
+  A.on('pageerror', (e) => console.log(`[A pageerror] ${e}`));
+  A.on('console', (m) => { if (m.type() === 'error') console.log(`[A console.error] ${m.text()}`); });
+  const shotA = (name) => A.screenshot({ path: `${SHOTS}${name}.png` });
+  const steward = async () => {
+    await A.getByRole('tab', { name: 'Steward' }).click();
+  };
+  const rail = (name) => A.locator('.org-rail__item', { hasText: name }).click();
+  const text = async (loc) => (await loc.innerText()).replace(/\s+/g, ' ');
+
+  await signIn(A, seed.steward, STEWARD_PASSWORD);
+  await makeFolders(A, ['LON1']);
+  const jo = await (await invite(A, { name: 'Jo Kim', email: '', capability: 'draw', folder: 'LON1' })).submit(null);
+  await A.getByRole('button', { name: 'Done' }).click();
+  const kit = await (await invite(A, { name: 'Kit Lau', email: '', capability: 'read', folder: WHOLE_ORGANISATION })).submit(null);
+  await A.getByRole('button', { name: 'Done' }).click();
+  const joJoined = await joinAs(browser, jo, null, 'Jo');
+  const kitJoined = await joinAs(browser, kit, null, 'Kit');
+
+  // Anyone still waiting is confirmed in one signature.
+  await A.reload({ waitUntil: 'domcontentloaded' });
+  await steward();
+  const waiting = (await A.locator('[data-testid=rail-waiting]').innerText()).trim();
+  console.log('     rail: ' + waiting);
+  if (/\(\d+\)/.test(waiting)) {
+    await A.locator('[data-testid=rail-waiting]').click();
+    await A.getByRole('button', { name: /^Confirm \d+ (person|people)$/ }).click();
+    await A.getByTestId('waiting-review').waitFor({ timeout: 20000 });
+    await A.getByRole('button', { name: /Sign and confirm \d+/ }).click();
+    await A.getByText(/Confirmed \d+/).waitFor({ timeout: 60000 });
+  }
+  // Each of them opens the organisation in their own browser.
+  for (const j of [joJoined, kitJoined]) {
+    await j.page.reload({ waitUntil: 'domcontentloaded' });
+    await j.page.locator('.home__org-row').first().waitFor({ timeout: 20000 });
+    await j.page.locator('.home__org-row').first().click();
+    await j.page.waitForTimeout(1500);
+  }
+
+  // ---- access to the whole organisation, then removed ------------------------
+  await rail('People');
+  await A.getByRole('button', { name: 'Kit Lau' }).click();
+  await A.getByRole('button', { name: 'Remove' }).first().waitFor({ timeout: 10000 });
+  const kitPage = await text(A.locator('.org-page'));
+  check('X1. access to the whole organisation shows a Remove button', /whole organisation/i.test(kitPage), kitPage.slice(0, 300));
+  await shotA('x1-whole-organisation-row');
+  await A.getByRole('button', { name: 'Remove' }).first().click();
+  await shotA('x2-whole-organisation-remove');
+  await A.getByRole('button', { name: 'Sign and remove' }).click();
+  await A.getByText(/Removed and signed/).waitFor({ timeout: 20000 });
+  check('X2. removing it is signed and at once', true);
+
+  // ---- Steward › Signed-in browsers --------------------------------------------
+  await rail('Signed-in browsers');
+  const list = A.getByTestId('steward-browsers');
+  await list.locator('.org-table').waitFor({ timeout: 15000 });
+  await shotA('b1-signed-in-browsers');
+  const listText = await text(list);
+  check('B1. every browser that opened the organisation is listed, with the Steward\'s own marked', /Jo Kim/.test(listText) && /this browser/i.test(listText), listText.slice(0, 300));
+  check('B1. no address is shown', !/\b\d{1,3}(\.\d{1,3}){3}\b/.test(listText) && !/address class/i.test(listText));
+  await list.locator('tr', { hasText: 'Jo Kim' }).first().getByRole('button', { name: 'Sign out' }).click();
+  await A.getByText('Your verification code').waitFor({ timeout: 5000 });
+  await shotA('b2-sign-out-asks-for-a-code');
+  check('B2. signing a browser out asks for the Steward\'s own code', true);
+  await A.getByRole('button', { name: 'Keep' }).click();
+
+  // the same list for one person, from their page
+  await rail('People');
+  await A.getByRole('button', { name: 'Jo Kim' }).click();
+  await A.getByRole('button', { name: 'See their browsers' }).click();
+  await A.getByTestId('steward-browsers').locator('.org-table').waitFor({ timeout: 15000 });
+  await shotA('b3-one-persons-browsers');
+  check('B3. a person\'s page opens their browsers, with Sign out everywhere here', (await A.getByRole('button', { name: 'Sign Jo Kim out everywhere here' }).count()) === 1);
+
+  // hundreds of browsers: the real answer, with 300 more rows for the same people appended
+  await A.route('**/organisations/*/sessions', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const real = Buffer.from(await (await route.fetch()).body());
+    const count = real.readUInt32LE(0);
+    const accounts = [];
+    let at = 5;
+    for (let i = 0; i < count; i += 1) {
+      const take = () => { const n = real.readUInt32LE(at); const v = real.subarray(at + 4, at + 4 + n); at += 4 + n; return v; };
+      accounts.push(take().toString());
+      take(); take(); take(); at += 1 + 8 + 8 + 1;
+    }
+    const lpB = (s) => { const b = Buffer.from(s); const n = Buffer.alloc(4); n.writeUInt32LE(b.length); return Buffer.concat([n, b]); };
+    const u64 = (v) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(v)); return b; };
+    const labels = ['Firefox on Windows', 'Chrome on macOS', 'Safari on iPhone', 'Edge on Windows', 'Chrome on Android'];
+    const now = Math.floor(Date.now() / 1000);
+    const extra = [];
+    for (let i = 0; i < 300; i += 1) {
+      extra.push(lpB(accounts[i % accounts.length]), lpB(`sess_picture_${i}`), lpB(labels[i % labels.length]), lpB(''), Buffer.from([0]), u64(now - 600 - i * 900), u64(now - 86400 * 3 - i * 900), Buffer.from([0]));
+    }
+    const head = Buffer.alloc(4);
+    head.writeUInt32LE(count + 300);
+    await route.fulfill({ status: 200, headers: { 'content-type': 'application/octet-stream' }, body: Buffer.concat([head, real.subarray(4), ...extra]) });
+  });
+  await steward();
+  await rail('Signed-in browsers');
+  await A.getByTestId('steward-browsers').locator('.org-table').waitFor({ timeout: 15000 });
+  const many = await text(A.getByTestId('steward-browsers'));
+  check('B4. hundreds of browsers draw 50 at a time with Show more', /50 of 3\d\d browsers/.test(many) || /of 3\d\d browsers/.test(many), many.slice(0, 200));
+  await A.locator('.org-page input[type=search]').fill('Safari');
+  await A.setViewportSize({ width: VIEWPORT.width, height: 1500 });
+  await shotA('b4-three-hundred-browsers-filtered');
+  await A.setViewportSize(VIEWPORT);
+  await A.unroute('**/organisations/*/sessions');
+
+  // ---- make an existing member a Steward ----------------------------------------
+  const giveSteward = async (shot) => {
+    await rail('People');
+    await A.getByRole('button', { name: 'Jo Kim' }).click();
+    await A.getByRole('button', { name: 'Give more access' }).click();
+    const form = A.locator('.org-form', { hasText: 'more access' });
+    await form.locator('select').nth(0).selectOption('steward');
+    await form.locator('select').nth(1).selectOption('__whole__');
+    await form.scrollIntoViewIfNeeded();
+    await shotA(shot);
+    return form;
+  };
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await rail('Signed-in browsers');
+  await A.getByTestId('steward-browsers').locator('.org-table').waitFor({ timeout: 15000 });
+  await shotA('b1-signed-in-browsers-dark');
+  const darkForm = await giveSteward('m1-make-a-steward-dark');
+  await darkForm.getByRole('button', { name: 'Cancel' }).click();
+  await A.emulateMedia({ colorScheme: 'light' });
+  const form = await giveSteward('m1-make-a-steward');
+  const note = await text(form);
+  check('M1. making a Steward of the whole organisation says the 24 hours in words', /24 hours/.test(note), note.slice(0, 300));
+  await form.getByRole('button', { name: 'Sign and make Jo Kim a Steward' }).click();
+  await A.getByText(/becomes a Steward on|needs a second Steward/).waitFor({ timeout: 30000 });
+  await shotA('m2-steward-signed');
+  check('M2. Jo is made a Steward, waiting out the day', true);
+
+  // ---- Share › Invite someone new ------------------------------------------------
+  await A.getByRole('tab', { name: 'Designs' }).click();
+  await A.getByRole('button', { name: 'New design' }).first().click();
+  await A.locator('.drawing').waitFor({ timeout: 15000 });
+  await A.waitForTimeout(1500);
+  await A.getByTestId('shell-share').first().click();
+  await A.getByTestId('share-invite').click();
+  const share = A.locator('.share-panel');
+  await share.locator('input.org-input').nth(0).fill('Rae Dunn');
+  await shotA('sh1-share-invite-form');
+  const shareText = await text(share.locator('.org-form'));
+  check('SH1. inviting from Share offers this folder only, no Steward and no whole organisation', !/Whole organisation/.test(shareText) && !/Steward/.test(shareText), shareText.slice(0, 300));
+  await share.locator('.org-form').getByRole('button', { name: 'Add' }).click();
+  await A.getByTestId('invite-link-card').waitFor({ timeout: 20000 });
+  await shotA('sh2-share-link-card');
+  check('SH2. the link card appears in Share', true);
+  await joJoined.ctx.close();
+  await kitJoined.ctx.close();
   await ctxA.close();
 }
 

@@ -17,8 +17,8 @@ use fathom_canon::Json;
 
 use crate::crypto;
 use crate::designs::DesignError;
-use crate::field_defs::{is_unsafe_char, require_draw};
-use crate::grants::{self, Authority, AuthorityError};
+use crate::field_defs::{clean_line, may_change_shared, require_draw};
+use crate::grants::Authority;
 use crate::keys;
 
 const AAD_TEMPLATE: &[u8] = b"fathom/faceplate-template/v1";
@@ -156,16 +156,9 @@ fn is_word(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-/// Control and invisible characters refused; runs of white space become one space.
+/// Through the one cleaner (`field_defs::clean_line`).
 fn clean_text(raw: &str, max: usize, why: &'static str) -> Result<String, DesignError> {
-    if raw.chars().any(is_unsafe_char) {
-        return Err(bad(why));
-    }
-    let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.is_empty() || t.chars().count() > max {
-        return Err(bad(why));
-    }
-    Ok(t)
+    clean_line(raw, max, false).ok_or_else(|| bad(why))
 }
 
 pub fn clean_name(raw: &str) -> Result<String, DesignError> {
@@ -320,19 +313,12 @@ async fn lock_for_removal(
             &[&auth.ctx.tenant().to_string(), &id],
         )
         .await?;
-    let steward = grants::is_steward(tx, auth)
-        .await
-        .map_err(DesignError::Authority)?;
-    let maker = row
-        .as_ref()
-        .is_some_and(|r| r.get::<_, String>(0) == auth.ctx.actor().to_string());
-    if !steward && !maker {
-        return Err(DesignError::Authority(AuthorityError::NotAuthorised));
+    let maker = row.as_ref().map(|r| r.get::<_, String>(0));
+    if may_change_shared(tx, auth, maker.as_deref()).await? {
+        Ok(())
+    } else {
+        Err(DesignError::NoSuchTemplate)
     }
-    if !steward {
-        require_draw(tx, auth).await?;
-    }
-    row.map(|_| ()).ok_or(DesignError::NoSuchTemplate)
 }
 
 /// Save a template, removing `replaces` in the same transaction when it is given. Needs `draw`

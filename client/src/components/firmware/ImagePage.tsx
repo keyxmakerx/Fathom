@@ -66,7 +66,7 @@ export function ImagePage({ api, rowKey, onOpenModel }: { api: FirmwareApi; rowK
               <span className="fw-mono" title={img.sha256 ?? undefined}>
                 {img.sha256 ?? 'not staged'}
               </span>{' '}
-              {img.sha256 ? <CopyButton text={img.sha256} label="Copy" className="fw-btn btn-quiet" /> : null}
+              {img.sha256 ? <CopyButton text={img.sha256} label="Copy" className="btn btn-quiet" /> : null}
               <div className="fw-muted">Fathom worked this out from the bytes it holds. Short form {shortHash(img.sha256)}.</div>
             </dd>
             {img.sha512 ? (
@@ -76,7 +76,7 @@ export function ImagePage({ api, rowKey, onOpenModel }: { api: FirmwareApi; rowK
                   <span className="fw-mono fw-hash-long" title={img.sha512}>
                     {img.sha512}
                   </span>{' '}
-                  <CopyButton text={img.sha512} label="Copy" className="fw-btn btn-quiet" />
+                  <CopyButton text={img.sha512} label="Copy" className="btn btn-quiet" />
                   <div className="fw-muted">For vendors that publish a SHA-512, such as Cisco.</div>
                 </dd>
               </>
@@ -88,7 +88,7 @@ export function ImagePage({ api, rowKey, onOpenModel }: { api: FirmwareApi; rowK
                   <span className="fw-mono" title={img.md5}>
                     {img.md5}
                   </span>{' '}
-                  <CopyButton text={img.md5} label="Copy" className="fw-btn btn-quiet" />
+                  <CopyButton text={img.md5} label="Copy" className="btn btn-quiet" />
                   <div className="fw-muted" data-testid="fw-md5-caveat">
                     Only for a vendor page that gives nothing better. MD5 is broken: a match rules out a damaged download, not a file someone swapped on purpose. Fathom checks the SHA-256.
                   </div>
@@ -160,7 +160,7 @@ export function ImagePage({ api, rowKey, onOpenModel }: { api: FirmwareApi; rowK
             ))}
           </select>
           {needsVersion ? <input className="fw-input fw-input--mono" value={version} placeholder="Version" aria-label="Version" onChange={(e) => setVersion(e.currentTarget.value)} /> : null}
-          <button type="submit" className="fw-btn">
+          <button type="submit" className="btn">
             Choose
           </button>
         </form>
@@ -204,15 +204,15 @@ function RetireImage({ api, imageId }: { api: FirmwareApi; imageId: string }) {
       {asking ? (
         <>
           <p className="fw-note">Delete this image's file from the server? It leaves this list, and its record and who fetched it stay in the organisation's history. Devices can't download it after this, and links already given stop working.</p>
-          <button type="button" className="fw-btn" disabled={busy} onClick={() => void retire()}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void retire()}>
             {busy ? 'Retiring…' : 'Retire image'}
           </button>{' '}
-          <button type="button" className="fw-btn btn-quiet" disabled={busy} onClick={() => setAsking(false)}>
+          <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => setAsking(false)}>
             Keep it
           </button>
         </>
       ) : (
-        <button type="button" className="fw-btn btn-quiet" onClick={() => setAsking(true)}>
+        <button type="button" className="btn btn-quiet" onClick={() => setAsking(true)}>
           Retire image…
         </button>
       )}

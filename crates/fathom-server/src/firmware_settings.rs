@@ -37,6 +37,8 @@ use crate::field_defs::is_unsafe_char;
 use crate::grants::{self, AuthorityError};
 use crate::keys::{self, KeyRing, KeyStoreError};
 use crate::repo::{self, RepoError};
+use crate::wire::int_or_null;
+use crate::wire::str_or_null;
 
 /// The fewest bytes a byte limit may be set to: one mebibyte. A smaller one is a typo.
 pub const MIN_BYTES: i64 = 1024 * 1024;
@@ -365,36 +367,31 @@ pub fn check_saved(saved: Saved, file: &FileValues) -> Result<Saved, SettingsErr
 // JSON
 // ---------------------------------------------------------------------------
 
-fn opt_int(v: Option<i64>) -> Json {
-    v.map_or(Json::Null, Json::Int)
-}
-
-fn opt_str(v: &Option<String>) -> Json {
-    v.as_ref().map_or(Json::Null, |s| Json::Str(s.clone()))
-}
-
 impl Saved {
     fn to_json(&self) -> Json {
         let mut m = BTreeMap::new();
-        m.insert("max_image_bytes".into(), opt_int(self.max_image_bytes));
-        m.insert("total_max_bytes".into(), opt_int(self.total_max_bytes));
+        m.insert("max_image_bytes".into(), int_or_null(self.max_image_bytes));
+        m.insert("total_max_bytes".into(), int_or_null(self.total_max_bytes));
         m.insert(
             "organisation_max_bytes".into(),
-            opt_int(self.organisation_max_bytes),
+            int_or_null(self.organisation_max_bytes),
         );
         m.insert(
             "uploads_per_server".into(),
-            opt_int(self.uploads_per_server.map(i64::from)),
+            int_or_null(self.uploads_per_server.map(i64::from)),
         );
         m.insert(
             "uploads_per_organisation".into(),
-            opt_int(self.uploads_per_organisation.map(i64::from)),
+            int_or_null(self.uploads_per_organisation.map(i64::from)),
         );
         m.insert(
             "upload_idle_seconds".into(),
-            opt_int(self.upload_idle_seconds.map(i64::from)),
+            int_or_null(self.upload_idle_seconds.map(i64::from)),
         );
-        m.insert("fetch_base_url".into(), opt_str(&self.fetch_base_url));
+        m.insert(
+            "fetch_base_url".into(),
+            str_or_null(self.fetch_base_url.as_deref()),
+        );
         Json::Obj(m)
     }
 }
@@ -426,7 +423,10 @@ impl FileValues {
             "upload_idle_seconds".into(),
             Json::Int(self.upload_idle_seconds as i64),
         );
-        m.insert("fetch_base_url".into(), opt_str(&self.fetch_base_url));
+        m.insert(
+            "fetch_base_url".into(),
+            str_or_null(self.fetch_base_url.as_deref()),
+        );
         Json::Obj(m)
     }
 }
@@ -462,7 +462,10 @@ impl Limits {
             "upload_idle_seconds".into(),
             Json::Int(self.upload_idle.as_secs() as i64),
         );
-        m.insert("fetch_base_url".into(), opt_str(&self.fetch_base_url));
+        m.insert(
+            "fetch_base_url".into(),
+            str_or_null(self.fetch_base_url.as_deref()),
+        );
         Json::Obj(m)
     }
 }
@@ -471,7 +474,7 @@ impl ServerSettings {
     fn state(&self) -> Vec<u8> {
         let mut m = BTreeMap::new();
         m.insert("saved".into(), self.saved.to_json());
-        m.insert("changed_by".into(), opt_str(&self.changed_by));
+        m.insert("changed_by".into(), str_or_null(self.changed_by.as_deref()));
         Json::Obj(m).to_canonical_bytes()
     }
 
@@ -497,7 +500,7 @@ impl ServerSettings {
     pub fn to_json(&self) -> Json {
         let mut m = BTreeMap::new();
         m.insert("saved".into(), self.saved.to_json());
-        m.insert("changed_at_unix".into(), opt_int(self.changed_unix));
+        m.insert("changed_at_unix".into(), int_or_null(self.changed_unix));
         m.insert("version".into(), Json::Int(i64::from(self.version)));
         Json::Obj(m)
     }
@@ -506,9 +509,12 @@ impl ServerSettings {
 impl Ceiling {
     fn state(&self) -> Vec<u8> {
         let mut m = BTreeMap::new();
-        m.insert("ceiling_bytes".into(), opt_int(self.ceiling_bytes));
+        m.insert("ceiling_bytes".into(), int_or_null(self.ceiling_bytes));
         m.insert("locked".into(), Json::Bool(self.locked));
-        m.insert("lock_reason".into(), opt_str(&self.lock_reason));
+        m.insert(
+            "lock_reason".into(),
+            str_or_null(self.lock_reason.as_deref()),
+        );
         m.insert("changed_by".into(), Json::Str(self.changed_by.clone()));
         Json::Obj(m).to_canonical_bytes()
     }
@@ -530,9 +536,12 @@ impl Ceiling {
     pub fn to_json(&self) -> Json {
         let mut m = BTreeMap::new();
         m.insert("organisation".into(), Json::Str(self.organisation.clone()));
-        m.insert("ceiling_bytes".into(), opt_int(self.ceiling_bytes));
+        m.insert("ceiling_bytes".into(), int_or_null(self.ceiling_bytes));
         m.insert("locked".into(), Json::Bool(self.locked));
-        m.insert("lock_reason".into(), opt_str(&self.lock_reason));
+        m.insert(
+            "lock_reason".into(),
+            str_or_null(self.lock_reason.as_deref()),
+        );
         m.insert("changed_at_unix".into(), Json::Int(self.changed_unix));
         m.insert("version".into(), Json::Int(i64::from(self.version)));
         Json::Obj(m)
@@ -541,17 +550,23 @@ impl Ceiling {
 
 fn own_json(max_bytes: Option<i64>, fetch_base_url: &Option<String>) -> Json {
     let mut m = BTreeMap::new();
-    m.insert("max_bytes".into(), opt_int(max_bytes));
-    m.insert("fetch_base_url".into(), opt_str(fetch_base_url));
+    m.insert("max_bytes".into(), int_or_null(max_bytes));
+    m.insert(
+        "fetch_base_url".into(),
+        str_or_null(fetch_base_url.as_deref()),
+    );
     Json::Obj(m)
 }
 
 impl OrgOwn {
     pub fn to_json(&self) -> Json {
         let mut m = BTreeMap::new();
-        m.insert("max_bytes".into(), opt_int(self.max_bytes));
-        m.insert("fetch_base_url".into(), opt_str(&self.fetch_base_url));
-        m.insert("set_at_unix".into(), opt_int(self.set_unix));
+        m.insert("max_bytes".into(), int_or_null(self.max_bytes));
+        m.insert(
+            "fetch_base_url".into(),
+            str_or_null(self.fetch_base_url.as_deref()),
+        );
+        m.insert("set_at_unix".into(), int_or_null(self.set_unix));
         Json::Obj(m)
     }
 }
@@ -841,16 +856,16 @@ pub async fn operator_set_ceiling(
     }
     let before = current.as_ref().map_or(Json::Null, |c| {
         let mut m = BTreeMap::new();
-        m.insert("ceiling_bytes".into(), opt_int(c.ceiling_bytes));
+        m.insert("ceiling_bytes".into(), int_or_null(c.ceiling_bytes));
         m.insert("locked".into(), Json::Bool(c.locked));
-        m.insert("lock_reason".into(), opt_str(&c.lock_reason));
+        m.insert("lock_reason".into(), str_or_null(c.lock_reason.as_deref()));
         Json::Obj(m)
     });
     let after = {
         let mut m = BTreeMap::new();
-        m.insert("ceiling_bytes".into(), opt_int(ceiling_bytes));
+        m.insert("ceiling_bytes".into(), int_or_null(ceiling_bytes));
         m.insert("locked".into(), Json::Bool(locked));
-        m.insert("lock_reason".into(), opt_str(&lock_reason));
+        m.insert("lock_reason".into(), str_or_null(lock_reason.as_deref()));
         Json::Obj(m)
     };
     let tenant_key = keys::tenant_key_for(tx, ring, organisation).await?;

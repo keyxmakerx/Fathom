@@ -375,6 +375,24 @@ impl core::fmt::Display for OperatorError {
 
 impl std::error::Error for OperatorError {}
 
+impl OperatorError {
+    /// A session-plane failure met inside an operator act (ending a disabled account's
+    /// sessions, #50). Storage failures keep their own variant; anything else is a stored row
+    /// that did not verify, which is what every other variant of `SessionError` reachable from
+    /// `sessions::end_other_sessions` means.
+    fn from_session(e: crate::sessions::SessionError) -> Self {
+        use crate::sessions::SessionError as S;
+        match e {
+            S::Db(e) => OperatorError::Db(e),
+            S::Pool(e) => OperatorError::Pool(e),
+            S::Chain(e) => OperatorError::Chain(e),
+            S::Repo(e) => OperatorError::Repo(e),
+            S::Authority(e) => OperatorError::Authority(e),
+            _ => OperatorError::Unverifiable("session row"),
+        }
+    }
+}
+
 impl From<tokio_postgres::Error> for OperatorError {
     fn from(e: tokio_postgres::Error) -> Self {
         Self::Db(e)
@@ -446,10 +464,7 @@ fn credential_failure(e: crate::credentials::CredentialError) -> OperatorError {
 /// rest so a database read hands an attacker nothing redeemable (as
 /// `sessions::token_hash`).
 pub fn token_hash(token: &[u8]) -> [u8; 32] {
-    let mut msg = Vec::with_capacity(64);
-    crypto::lp(&mut msg, TAG_ENROLMENT_TOKEN);
-    crypto::lp(&mut msg, token);
-    Sha256::digest(&msg).into()
+    crypto::token_hash(TAG_ENROLMENT_TOKEN, token)
 }
 
 /// §5.3's request assertion.
@@ -651,6 +666,15 @@ pub struct Operator {
     /// ADR-0055). Not inside `operators.row_seal`: the binding is a row of its own
     /// with its own seal (`0019` gives the reason).
     pub address: Option<String>,
+}
+
+/// One account as Admin › Accounts lists it (`OperatorStore::list_accounts`).
+#[derive(Clone, Debug)]
+pub struct AccountListRow {
+    pub id: String,
+    pub address: String,
+    pub display_name: String,
+    pub disabled: bool,
 }
 
 impl Operator {
@@ -1198,21 +1222,6 @@ impl OperatorStore {
         Ok(appended.seq)
     }
 
-    /// Has this deployment been bootstrapped at all? `main.rs` asks before it
-    /// decides whether to write §6.3's token file.
-    pub async fn is_bootstrapped(&self) -> Result<bool, OperatorError> {
-        let mut client = self.pool.get().await?;
-        let tx = client.transaction().await?;
-        enter_operator_custody(&tx).await?;
-        let count: i64 = tx
-            .query_one("SELECT count(*) FROM operators", &[])
-            .await?
-            .get(0);
-        leave_custody(&tx).await?;
-        tx.commit().await?;
-        Ok(count > 0)
-    }
-
     /// **The way back in, from the host, for an operator who already exists**
     /// (ADR-0055 decision 8, which reopens §6.3's refusal).
     ///
@@ -1482,6 +1491,18 @@ impl OperatorStore {
             )
             .await?;
         }
+
+        // 4b. ADR-0100: passkeys stand beside the app code too, so they go with it, sealed
+        // against this recovery's entry. Under the session custody this transaction holds.
+        crate::passkeys::retire_all_for_recovery(
+            &tx,
+            &row_key,
+            &account,
+            recorded.seq,
+            recovered_at,
+        )
+        .await
+        .map_err(|_| OperatorError::Corrupt("passkeys"))?;
 
         // 5. The seat hold, cleared -- fix (f). See the count above.
         if hold_cleared {
@@ -2573,7 +2594,7 @@ impl OperatorStore {
         id_salt: &[u8; 16],
         genesis: &[GenesisGrant],
     ) -> Result<OrganisationId, OperatorError> {
-        if session.kind() != PrincipalKind::Steward {
+        if session.kind() != PrincipalKind::Account {
             return Err(OperatorError::EnrolmentRefused);
         }
         let creator: AccountId = session
@@ -2988,8 +3009,9 @@ impl OperatorStore {
 
     /// §1.1's "disable / re-enable an account".
     ///
-    /// A disabled account's live sessions stop at their next request, because
-    /// `sessions::verify_pending` re-reads the row in the authorising transaction.
+    /// A disabled account's sessions end here, recorded as sign-outs (ASVS 5.0.0 7.4.2, #50); before
+    /// that change they only stopped at their next request, because `sessions::verify_pending`
+    /// re-reads the row, and came back if the account was re-enabled.
     /// §1.1 also requires notifying every steward of every scope the account holds;
     /// **that notice is not built** (no mail path in this build).
     pub async fn set_account_disabled(
@@ -3022,7 +3044,7 @@ impl OperatorStore {
                 entry_type,
                 &[
                     ("account", Json::Str(account.to_string())),
-                    ("operator", Json::Str(acting)),
+                    ("operator", Json::Str(acting.clone())),
                     ("session", Json::Str(operator.id().to_string())),
                 ],
             ),
@@ -3039,9 +3061,23 @@ impl OperatorStore {
         if changed == 0 {
             return Err(OperatorError::NotFound("account"));
         }
-
         tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
             .await?;
+
+        // ASVS 5.0.0 7.4.2 (#50): disabling ends every session, recorded as sign-outs in this
+        // transaction, so re-enabling the account later brings none of them back.
+        if disabled {
+            crate::sessions::end_every_session_of_disabled_account(
+                &tx,
+                &self.ring,
+                &self.deployment,
+                account,
+                Some(&acting),
+            )
+            .await
+            .map_err(OperatorError::from_session)?;
+        }
+
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(())
@@ -3272,6 +3308,110 @@ impl OperatorStore {
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+    }
+
+    /// Every account on the server, by id, sign-in address, display name and
+    /// whether it is turned off: what Admin › Accounts needs to offer a picker
+    /// instead of a typed id (UI review r1, 2026-12-11). Recorded as an operator
+    /// read, as every register page is.
+    ///
+    /// **Nothing here an operator could not already reach.** Admin makes these
+    /// accounts at an address and a name, turns them off by id, and the register
+    /// (`list_operators`) and the AI page (ADR-0072 decision 24) already show a
+    /// name and an address read the same way: the account custody beside the
+    /// operator one, dropped again before commit. Only these four columns are
+    /// read; credentials stay where they are. The system account (`0074`) is
+    /// left out: it signs in nowhere and cannot be invited or turned off.
+    pub async fn list_accounts(
+        &self,
+        operator: &VerifiedSession,
+    ) -> Result<Vec<AccountListRow>, OperatorError> {
+        self.record_read(operator, "accounts").await?;
+        let acting = self.acting_operator(operator)?;
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_operator_custody(&tx).await?;
+        self.check_operator_live(&tx, &acting).await?;
+        tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
+            .await?;
+        let rows = tx
+            .query(
+                "SELECT id, email, display_name, disabled_at IS NOT NULL \
+                   FROM accounts WHERE id <> $1 ORDER BY created_at, id",
+                &[&crate::system_account::SYSTEM_ACCOUNT_ID],
+            )
+            .await?;
+        tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
+            .await?;
+        leave_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(rows
+            .iter()
+            .map(|row| AccountListRow {
+                id: row.get(0),
+                address: row.get(1),
+                display_name: row.get(2),
+                disabled: row.get(3),
+            })
+            .collect())
+    }
+
+    /// The names Admin › Activity shows in its Who column (UI review r1). An
+    /// entry names an `account`, or an `operator` for an act on the console;
+    /// an operator is shown as the account that holds the custody
+    /// (`operator_account_bindings`, ADR-0055 decision 1), so one person reads
+    /// as one name whichever hat they wore. An operator with no binding (made
+    /// before decision 1) keeps its own register name.
+    ///
+    /// Answers `id -> (account id, display name)`, for every id asked about
+    /// that resolves. Read as `list_operators` reads: operator and account
+    /// custody, dropped again before commit.
+    pub async fn activity_names(
+        &self,
+        accounts: &[String],
+        operators: &[String],
+    ) -> Result<BTreeMap<String, (String, String)>, OperatorError> {
+        let mut out = BTreeMap::new();
+        if accounts.is_empty() && operators.is_empty() {
+            return Ok(out);
+        }
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_operator_custody(&tx).await?;
+        tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
+            .await?;
+        if !accounts.is_empty() {
+            for row in tx
+                .query(
+                    "SELECT id, display_name FROM accounts WHERE id = ANY($1)",
+                    &[&accounts],
+                )
+                .await?
+            {
+                let id: String = row.get(0);
+                out.insert(id.clone(), (id, row.get(1)));
+            }
+        }
+        if !operators.is_empty() {
+            for row in tx
+                .query(
+                    "SELECT o.id, COALESCE(a.id, ''), COALESCE(a.display_name, o.display_name) \
+                       FROM operators o \
+                       LEFT JOIN operator_account_bindings b ON b.operator_id = o.id \
+                       LEFT JOIN accounts a ON a.id = b.account_id \
+                      WHERE o.id = ANY($1)",
+                    &[&operators],
+                )
+                .await?
+            {
+                out.insert(row.get(0), (row.get(1), row.get(2)));
+            }
+        }
+        tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
+            .await?;
+        leave_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(out)
     }
 
     // -----------------------------------------------------------------------
@@ -4905,20 +5045,6 @@ pub async fn mark_first_independent_signin(
         )
         .await?;
     Ok(updated == 1)
-}
-
-/// **Superseded by [`mark_first_independent_signin`] and deliberately inert.**
-///
-/// It was a raw `UPDATE` of `operators.first_independent_signin_at` with no seal
-/// update. Writing it now would leave the row failing its own seal at the next
-/// `verify_operator_row` (on the sign-in path), so an operator who signed in once
-/// could never sign in again. No caller remains; use
-/// [`mark_first_independent_signin`].
-pub async fn note_first_signin(
-    _tx: &Transaction<'_>,
-    _operator: &str,
-) -> Result<(), OperatorError> {
-    Ok(())
 }
 
 impl OperatorStore {
@@ -6863,7 +6989,7 @@ impl OperatorStore {
         account: &VerifiedSession,
         public_key: &[u8],
     ) -> Result<OperatorKey, OperatorError> {
-        if account.kind() != PrincipalKind::Steward {
+        if account.kind() != PrincipalKind::Account {
             return Err(OperatorError::NotBoundToAnOperator);
         }
         if account.assurance() == Assurance::A0 {

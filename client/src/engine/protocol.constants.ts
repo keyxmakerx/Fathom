@@ -93,6 +93,8 @@ export const FACES = {
   FACE_TR_HEAD: 35,
   FACE_TR_HOP: 36,
   FACE_TR_POL: 37,
+  /** ADR-0093: one pool member's walk (or its reply) after a trace that ended on a virtual address. */
+  FACE_TR_MEMBER: 43,
   /** `OP_VAULT_KDF`'s one row: the derived key as hex. */
   FACE_VAULT_KEY: 38,
   FACE_INV_KEY: 29,

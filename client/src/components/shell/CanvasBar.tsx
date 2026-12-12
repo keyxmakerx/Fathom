@@ -8,9 +8,10 @@ import { DIAGRAM_STYLES, DIAGRAM_STYLE_LABEL } from '../drawing/diagramStyle';
 import { CABLE_COLOURS, CABLE_COLOUR_LABEL, CABLE_STYLES, CABLE_STYLE_HINT, CABLE_STYLE_LABEL } from '../drawing/cableStyle';
 import { LAYERS } from '../drawing/layers';
 import { hint } from './hints';
-import { LENS_HINT, LENS_HINT_INVENTORY, TOOL_HINT, ZOOM_HINT } from './hintWords';
-import { LENSES_IN, LENS_LABEL, type Lens } from './lens';
-import { Popover, usePopoverClose } from './Popover';
+import { LENS_HINT, LENS_HINT_INVENTORY, LENS_OFF_SHORT, LENS_OFF_WHY, TOOL_HINT, ZOOM_HINT } from './hintWords';
+import { LENSES, LENSES_IN, LENS_LABEL, type Lens } from './lens';
+import { Popover, PopoverRow, usePopoverClose } from './Popover';
+import { usePhone } from '../phone/usePhone';
 import { shortcutText } from './shortcuts';
 import type { Place, ShellProps } from './types';
 import { useShownZoom } from './liveZoom';
@@ -23,13 +24,66 @@ export interface LensGroupProps {
   cablesGroupsSummary?: string | null;
 }
 
-/** The lenses as a row of buttons; the lit Cables lens opens its list of groups. */
+/** UI review r1 (ui-r1-editor-lens): the five lenses as one row of buttons, the same on every view; one that changes
+ * nothing here is greyed and says why on hover. The lit Cables lens opens its list of groups. On a phone the row
+ * folds into one picker named for the lit lens. */
 export function LensGroup({ place, lens, onLensChange, cablesGroupsPopover, cablesGroupsSummary }: LensGroupProps) {
+  const phone = usePhone();
   const words = place === 'inventory' ? LENS_HINT_INVENTORY : LENS_HINT;
+  const offWhy = (candidate: Lens): string | null => (LENSES_IN[place].includes(candidate) ? null : (LENS_OFF_WHY[place][candidate] ?? 'Changes nothing in this view.'));
+  if (phone) {
+    // Find comes first on a phone (inventory.css), so the picker sits at the row's right and opens leftward.
+    return (
+      <Popover
+        align="right"
+        renderTrigger={({ open, triggerProps, triggerRef }) => (
+          <button
+            type="button"
+            className={open ? 'shell-lens shell-bar__fold shell-lens-pick shell-lens--on' : 'shell-lens shell-bar__fold shell-lens-pick'}
+            data-testid="lens-picker"
+            aria-label={`Lens: ${LENS_LABEL[lens]}`}
+            ref={(el) => {
+              triggerRef.current = el;
+            }}
+            {...triggerProps}
+          >
+            {LENS_LABEL[lens]} ▾
+          </button>
+        )}
+      >
+        {LENSES.map((candidate) => {
+          const why = offWhy(candidate);
+          return (
+            <PopoverRow key={candidate} current={candidate === lens} disabled={why != null} hint={why != null ? (LENS_OFF_SHORT[place][candidate] ?? why) : undefined} onSelect={() => onLensChange(candidate)} testId={`lens-${candidate}`}>
+              {LENS_LABEL[candidate]}
+            </PopoverRow>
+          );
+        })}
+      </Popover>
+    );
+  }
   return (
-    <div className="shell-bar__lenses">
-      {LENSES_IN[place].map((candidate) =>
-        candidate === 'cables' && cablesGroupsPopover != null ? (
+    <div className="shell-bar__lenses" role="group" aria-label="Lens">
+      {LENSES.map((candidate) => {
+        const why = offWhy(candidate);
+        if (why != null) {
+          // Greyed, not disabled: a disabled button gets no hover, and the hover is where it says why.
+          return (
+            <button
+              key={candidate}
+              type="button"
+              aria-pressed={false}
+              aria-disabled="true"
+              className="shell-lens shell-lens--off"
+              data-testid={`lens-${candidate}`}
+              {...hint(LENS_LABEL[candidate], why)}
+              onClick={() => {}}
+            >
+              {LENS_LABEL[candidate]}
+            </button>
+          );
+        }
+        return candidate === 'cables' && cablesGroupsPopover != null ? (
           <Popover
             key={candidate}
             align="left"
@@ -38,6 +92,7 @@ export function LensGroup({ place, lens, onLensChange, cablesGroupsPopover, cabl
                 type="button"
                 aria-pressed={candidate === lens}
                 className={candidate === lens ? 'shell-lens shell-lens--on' : 'shell-lens'}
+                data-testid={`lens-${candidate}`}
                 aria-haspopup={triggerProps['aria-haspopup']}
                 aria-expanded={candidate === lens ? triggerProps['aria-expanded'] : false}
                 aria-controls={triggerProps['aria-controls']}
@@ -75,13 +130,14 @@ export function LensGroup({ place, lens, onLensChange, cablesGroupsPopover, cabl
             type="button"
             aria-pressed={candidate === lens}
             className={candidate === lens ? 'shell-lens shell-lens--on' : 'shell-lens'}
+            data-testid={`lens-${candidate}`}
             {...hint(LENS_LABEL[candidate], words[candidate])}
             onClick={() => onLensChange(candidate)}
           >
             {LENS_LABEL[candidate]}
           </button>
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }
@@ -113,8 +169,9 @@ export function LayersPanel({ layers, look }: LayersMenuProps) {
         {layers.aids?.items.map((a) => (
           <TickRow key={a.id} id={a.id} label={a.label} on={a.on} note={a.note} onToggle={() => layers.aids!.onToggle(a.id)} />
         ))}
-        {look?.value === 'rack' && <p className="shell-show__hint">The words and icons are drawn in the Diagram view.</p>}
-        <p className="shell-show__hint">Each layer adds words in ink, placed so they never overlap. Yours, per browser.</p>
+        {/* UI review polish: on the Canvas this read as if the ticks did nothing here. */}
+        {look?.value === 'rack' && <p className="shell-show__hint">These layers draw in the Diagram view; your ticks wait here for it.</p>}
+        <p className="shell-show__hint">Each layer adds words in ink, placed so they never overlap. Kept in this browser, not in the design.</p>
       </div>
   );
 }

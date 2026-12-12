@@ -10,6 +10,8 @@ import {
   RecoveryCodesStage,
   recoveryCodeFile,
   SignedInBrowsers,
+  Passkeys,
+  passkeyBlocker,
 } from './Account';
 
 // Render-to-string smoke tests (see `SignIn.render.test.ts`'s note). Written
@@ -194,23 +196,22 @@ describe('the recovery-codes stage, rendered', () => {
     expect(html).toMatch(/shown now and never again/);
   });
 
-  it('keeps Done shut until the person says they have saved them', () => {
+  it('keeps Continue shut until the person says they have saved them', () => {
     // The server keeps only hashes, so this screen is the only time these
     // exist. The gate is a control that has to be pressed.
     const unsaved = render(false);
     expect(unsaved).toContain('I have saved these.');
     expect(unsaved).toContain('aria-checked="false"');
-    expect(unsaved).toMatch(/<button[^>]*disabled[^>]*>Done<\/button>/);
+    expect(unsaved).toMatch(/<button[^>]*disabled[^>]*>Continue<\/button>/);
 
     const saved = render(true);
     expect(saved).toContain('aria-checked="true"');
-    expect(saved).toMatch(/<button[^>]*>Done<\/button>/);
-    expect(saved).not.toMatch(/<button[^>]*disabled[^>]*>Done<\/button>/);
+    expect(saved).toMatch(/<button[^>]*>Continue<\/button>/);
+    expect(saved).not.toMatch(/<button[^>]*disabled[^>]*>Continue<\/button>/);
   });
 
-  it('offers both ways of keeping them', () => {
-    expect(render(false)).toMatch(/Copy all/);
-    expect(render(false)).toMatch(/Download as text file/);
+  it('offers the three ways of keeping them, in the one order (sign-off ui-r1-rules)', () => {
+    expect(render(false)).toMatch(/>Copy<\/button><button[^>]*>Download<\/button><button[^>]*>Print<\/button>/);
   });
 
   it('calls them recovery codes and nothing else', () => {
@@ -248,5 +249,29 @@ describe('the recovery-code file', () => {
     expect(file).toContain('cccc-dddd');
     expect(file).toMatch(/works once/);
     expect(file.toLowerCase()).not.toContain('backup code');
+  });
+});
+
+describe('the Passkeys section (ADR-0100)', () => {
+  it('is on the settings screen and not on the forced app-code one', () => {
+    expect(renderToStaticMarkup(createElement(Account, { address: 'owner@example.test' }))).toContain('Passkeys');
+    expect(
+      renderToStaticMarkup(createElement(Account, { address: 'owner@example.test', purpose: 'app-code' })),
+    ).not.toContain('account-passkeys');
+  });
+
+  it('says the authenticator app stays as the way back', () => {
+    const html = renderToStaticMarkup(createElement(Passkeys, { hasAuthenticator: true }));
+    expect(html).toContain('authenticator app and recovery codes stay as the way back');
+  });
+
+  it('says why it cannot add one: off on the server, a browser without passkeys, or no authenticator yet', () => {
+    const on = { rpId: 'fathom.example', passkeys: [] };
+    expect(passkeyBlocker({ rpId: '', passkeys: [] }, true, true)).toMatch(/off on this server/);
+    expect(passkeyBlocker(on, true, false)).toMatch(/This browser cannot/);
+    expect(passkeyBlocker(on, false, true)).toMatch(/authenticator app first/);
+    expect(passkeyBlocker(on, true, true)).toBeNull();
+    // Unknown is not "no": the server refuses a begin without a confirmed app code anyway.
+    expect(passkeyBlocker(on, null, true)).toBeNull();
   });
 });

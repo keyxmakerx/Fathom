@@ -9,6 +9,7 @@ import type { PlansController } from './usePlansController';
 // The stage tokens (--m-plan, --m-do and their washes) live with the canvas marks.
 import '../drawing/plans-canvas.css';
 import './plans.css';
+import { CloseButton } from '../ui/NavButtons';
 
 /** Makes a plan; given `editing`, changes that plan's title and window instead (it is still being planned). */
 function NewPlanForm({ controller, onDone, editing }: { controller: PlansController; onDone: () => void; editing?: Plan }) {
@@ -40,10 +41,10 @@ function NewPlanForm({ controller, onDone, editing }: { controller: PlansControl
       <input id={`${id}-s`} className="plans-input" type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
       <label htmlFor={`${id}-e`}>To</label>
       <input id={`${id}-e`} className="plans-input" type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
-      <button type="submit" className="plans-btn btn-main" disabled={title.trim() === '' || busy}>
+      <button type="submit" className="btn btn-main" disabled={title.trim() === '' || busy}>
         {editing ? 'Save' : 'Make plan'}
       </button>
-      <button type="button" className="plans-btn" onClick={onDone}>
+      <button type="button" className="btn" onClick={onDone}>
         Cancel
       </button>
     </form>
@@ -75,6 +76,19 @@ export function PlanBand({ controller, onOpenAiIdeas }: { controller: PlansContr
     }
     wasCreating.current = creating;
   }, [creating]);
+  // Sign-off ui-r1-rules: with no plan open the band is only a way in, so Esc puts it away, like a popover. A key
+  // something else already used (a menu, a dialog, a field) is left alone; with a plan open, Exit in the bar ends it.
+  const bandOpenWithoutPlan = plan == null && !creating;
+  useEffect(() => {
+    if (!bandOpenWithoutPlan) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      if (document.querySelector('[role=dialog][aria-modal=true], [role=menu]') != null) return;
+      controller.setBandOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [bandOpenWithoutPlan, controller]);
   const stage = plan?.stage ?? 'none';
   const sentence = plan ? bandSentence(plan, controller.doc, controller.canon) : '';
   return (
@@ -123,7 +137,7 @@ export function PlanBand({ controller, onOpenAiIdeas }: { controller: PlansContr
             <button
               ref={newBtn}
               type="button"
-              className="plans-btn"
+              className="btn"
               aria-expanded={creating}
               onClick={() => {
                 setEditing(false);
@@ -135,14 +149,12 @@ export function PlanBand({ controller, onOpenAiIdeas }: { controller: PlansContr
           )}
           {/* With no plan open there is no Exit in the bar, so the band says how to put it away. */}
           {!plan && (
-            <button type="button" className="plans-btn" onClick={() => controller.setBandOpen(false)} data-testid="plans-band-close">
-              Close
-            </button>
+            <CloseButton what="the plans band" onClick={() => controller.setBandOpen(false)} testId="plans-band-close" />
           )}
           {plan && plan.stage === 'planned' && controller.canEdit && (
             <button
               type="button"
-              className="plans-btn"
+              className="btn"
               aria-expanded={editing}
               onClick={() => {
                 setCreating(false);
@@ -155,17 +167,17 @@ export function PlanBand({ controller, onOpenAiIdeas }: { controller: PlansContr
           )}
           {plan && (
             <>
-              <button type="button" className="plans-btn" aria-pressed={controller.listMode} onClick={() => controller.setListMode(!controller.listMode)} data-testid="plans-list-toggle" id={LIST_TOGGLE_ID}>
+              <button type="button" className="btn" aria-pressed={controller.listMode} onClick={() => controller.setListMode(!controller.listMode)} data-testid="plans-list-toggle" id={LIST_TOGGLE_ID}>
                 List view
               </button>
               {!controller.listMode && !controller.panelOpen && (
-                <button ref={openBtn} type="button" className="plans-btn" onClick={() => controller.setPanelOpen(true)}>
+                <button ref={openBtn} type="button" className="btn" onClick={() => controller.setPanelOpen(true)}>
                   Open panel
                 </button>
               )}
               <button
                 type="button"
-                className="plans-btn"
+                className="btn"
                 onClick={() => {
                   // The picker stays; the plan's own buttons go.
                   document.getElementById(pickId)?.focus();

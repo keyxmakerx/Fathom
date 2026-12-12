@@ -40,7 +40,7 @@
 }
 .verify-sheet__go:disabled,
 .verify-offer__go:disabled {
-  background: var(--surface);
+  background: transparent;
   border-color: var(--hairline);
   color: var(--muted);
   cursor: default;

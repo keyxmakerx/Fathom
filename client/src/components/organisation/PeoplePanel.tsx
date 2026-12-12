@@ -4,6 +4,7 @@ import type { Asked } from '../../api/invitations';
 import type { AccessRow, People, Person } from '../../api/people';
 import type { Scope } from '../../api/scopes';
 import { accessDetail, accessWords, canDoWords, CAPABILITY_WORD, contactLine, removalWords, stateMark, stateWords, whyNotRemovable } from './model';
+import { PageHeader } from '../ui/PageHeader';
 
 export interface PeopleListProps {
   people: People;
@@ -24,12 +25,14 @@ export function PeopleList({ people, needsYou, onOpenPerson, onInvite, onOpenWai
   const waitingLines = needsYou.joined.length + needsYou.seconding.length;
   return (
     <section className="org-page">
-      <div className="home__section-head">
-        <div className="org-page__title">People</div>
-        <button type="button" className="org-btn btn-main" onClick={onInvite}>
-          Add someone
-        </button>
-      </div>
+      <PageHeader
+        title="People"
+        actions={
+          <button type="button" className="btn btn-main" onClick={onInvite}>
+            Add someone
+          </button>
+        }
+      />
 
       {waitingLines > 0 && (
         <div className="org-box" data-testid="people-waiting-box">
@@ -46,7 +49,7 @@ export function PeopleList({ people, needsYou, onOpenPerson, onInvite, onOpenWai
               </li>
             ))}
           </ul>
-          <button type="button" className="org-btn btn-main" onClick={onOpenWaiting}>
+          <button type="button" className="btn btn-main" onClick={onOpenWaiting}>
             See all ({waitingLines})
           </button>
         </div>
@@ -93,7 +96,7 @@ export function PeopleList({ people, needsYou, onOpenPerson, onInvite, onOpenWai
             This hides it in Fathom; taking Termix from someone is done in Termix, by revoking their key.
           </p>
           <div className="org-actions">
-            <button type="button" className="org-btn" disabled={busy} onClick={() => onSetTermixEveryone(!people.termixOff)}>
+            <button type="button" className="btn" disabled={busy} onClick={() => onSetTermixEveryone(!people.termixOff)}>
               {people.termixOff ? 'Turn on for everyone' : 'Turn off for everyone'}
             </button>
           </div>
@@ -106,7 +109,7 @@ export function PeopleList({ people, needsYou, onOpenPerson, onInvite, onOpenWai
                   : 'Off. A check step has its paste box only. Turned on, a check step also offers Fetch from Termix, which runs only commands that read (such as show) and never changes anything.'}
               </p>
               <div className="org-actions">
-                <button type="button" className="org-btn" disabled={busy} onClick={() => onSetTermixFetch(!people.termixFetch)}>
+                <button type="button" className="btn" disabled={busy} onClick={() => onSetTermixFetch(!people.termixFetch)}>
                   {people.termixFetch ? 'Turn Fetch from Termix off' : 'Turn Fetch from Termix on'}
                 </button>
               </div>
@@ -127,7 +130,17 @@ export interface PersonPageProps {
   notice: string | null;
   onBack: () => void;
   onRemove: (row: AccessRow) => void;
-  onGive: (capability: Exclude<Asked, 'steward'>, scopeId: string) => void;
+  /** Give more access: a folder (`scopeId`), or for a Steward the whole organisation (`null`).
+   * `sole` is what the page said a Steward appointment would be: a day's wait or a second
+   * Steward, which `makeSteward` holds the server's proposal to. */
+  onGive: (capability: Asked, scopeId: string | null, sole: boolean) => void;
+  /** The organisation's name, for the "Whole organisation" choice when making a Steward. */
+  organisationName?: string;
+  /** Whether a Steward made at this place would be the only one able to second it, so waits a
+   * day (`model.soleStewardAt`). */
+  soleStewardAt?: (scopeId: string | null) => boolean;
+  /** Offer Whole organisation when making a Steward: the organisation's Steward only (#50). */
+  wholeOrganisation?: boolean;
   onWithdraw: () => void;
   onOpenWaiting: () => void;
   /** Switch "type it yourself" on or off for them. */
@@ -140,15 +153,37 @@ export interface PersonPageProps {
   withdrawing?: boolean;
   /** "Through teams" (ADR-0081): what they have from the teams they are in. */
   throughTeams?: ReactNode;
+  /** Draw the page with Give more access open (a test seam, like `withdrawing`). */
+  givingFirst?: boolean;
+  /** What Give more access starts on (a test seam). */
+  givingAs?: Asked;
+  /** Their signed-in browsers here (#50), when the asker stewards the organisation. */
+  browsers?: ReactNode;
+}
+
+/** The Where value that means the whole organisation (a Steward only). */
+const WHOLE = '__whole__';
+
+/** What signing Give more access will do, in words. */
+export function giveNote(capability: Asked, name: string, soleSteward: boolean): string {
+  if (capability !== 'steward') return 'Signed in your browser. They have it at once.';
+  const what =
+    `A Steward gives and removes access, confirms new people and sees everyone’s email here. It lasts a year and is signed in your browser. `;
+  return soleSteward
+    ? `${what}You are the only Steward, so ${name} becomes one 24 hours after you sign. That wait stands in for a second Steward.`
+    : `${what}Another Steward must approve it in Waiting for you before ${name} can act as one.`;
 }
 
 /** One person: exactly what they can do, in the folders you steward. */
-export function PersonPage({ person, folders, busy, error, notice, onBack, onRemove, onGive, onWithdraw, onOpenWaiting, onSetTyping, onSetTermix, termixOffForEveryone = false, withdrawing: withdrawingFirst = false, throughTeams }: PersonPageProps) {
+export function PersonPage({ person, folders, busy, error, notice, onBack, onRemove, onGive, onWithdraw, onOpenWaiting, onSetTyping, onSetTermix, termixOffForEveryone = false, withdrawing: withdrawingFirst = false, throughTeams, organisationName = 'this organisation', soleStewardAt = () => false, wholeOrganisation = false, givingFirst = false, givingAs = 'draw', browsers }: PersonPageProps) {
   const [removing, setRemoving] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState(withdrawingFirst);
-  const [giving, setGiving] = useState(false);
-  const [capability, setCapability] = useState<Exclude<Asked, 'steward'>>('draw');
+  const [giving, setGiving] = useState(givingFirst);
+  const [capability, setCapability] = useState<Asked>(givingAs);
+  // `WHOLE` is the organisation itself, offered only for a Steward (#50).
   const [scope, setScope] = useState(folders[0]?.scopeId ?? '');
+  const whole = capability === 'steward' && scope === WHOLE;
+  const sole = soleStewardAt(whole ? null : scope);
   const active = person.state === 'active';
 
   return (
@@ -188,7 +223,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                   </div>
                   <div className="org-row__actions">
                     {blocked === null && !open && (
-                      <button type="button" className="org-btn" disabled={busy} onClick={() => setRemoving(row.grant)}>
+                      <button type="button" className="btn" disabled={busy} onClick={() => setRemoving(row.grant)}>
                         Remove
                       </button>
                     )}
@@ -196,7 +231,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                       <>
                         <button
                           type="button"
-                          className="org-btn btn-main"
+                          className="btn btn-main"
                           disabled={busy}
                           onClick={() => {
                             setRemoving(null);
@@ -205,7 +240,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                         >
                           {busy ? 'Signing…' : 'Sign and remove'}
                         </button>
-                        <button type="button" className="org-btn" onClick={() => setRemoving(null)}>
+                        <button type="button" className="btn" onClick={() => setRemoving(null)}>
                           Keep
                         </button>
                       </>
@@ -217,10 +252,11 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
             })}
           </ul>
           {throughTeams}
+          {browsers}
 
           {!giving && folders.length > 0 && (
             <div className="org-actions">
-              <button type="button" className="org-btn" onClick={() => setGiving(true)}>
+              <button type="button" className="btn" onClick={() => setGiving(true)}>
                 Give more access
               </button>
             </div>
@@ -235,7 +271,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                 {person.you ? '' : 'They can turn it on for themselves, but only a steward turns it off.'}
               </p>
               <div className="org-actions">
-                <button type="button" className="org-btn" disabled={busy} onClick={() => onSetTyping(!person.typeItYourself)}>
+                <button type="button" className="btn" disabled={busy} onClick={() => onSetTyping(!person.typeItYourself)}>
                   {person.typeItYourself ? 'Turn off' : 'Turn on'}
                 </button>
               </div>
@@ -255,7 +291,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
               </p>
               {!termixOffForEveryone && (
                 <div className="org-actions">
-                  <button type="button" className="org-btn" disabled={busy} onClick={() => onSetTermix(!person.termixOff)}>
+                  <button type="button" className="btn" disabled={busy} onClick={() => onSetTermix(!person.termixOff)}>
                     {person.termixOff ? 'Turn on' : 'Turn off'}
                   </button>
                 </div>
@@ -269,21 +305,31 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
               onSubmit={(e) => {
                 e.preventDefault();
                 setGiving(false);
-                onGive(capability, scope);
+                onGive(capability, whole ? null : scope, sole);
               }}
             >
               <div className="org-form__title">Give {person.name} more access</div>
               <label className="org-field">
                 <span className="org-field__label">What they can do</span>
-                <select className="org-input" value={capability} onChange={(e) => setCapability(e.target.value as Exclude<Asked, 'steward'>)}>
+                <select
+                  className="org-input"
+                  value={capability}
+                  onChange={(e) => {
+                    const next = e.target.value as Asked;
+                    setCapability(next);
+                    if (next !== 'steward' && scope === WHOLE) setScope(folders[0]?.scopeId ?? '');
+                  }}
+                >
                   <option value="read">{CAPABILITY_WORD.read}</option>
                   <option value="draw">{CAPABILITY_WORD.draw}</option>
                   <option value="firmware">{CAPABILITY_WORD.firmware}</option>
+                  <option value="steward">{CAPABILITY_WORD.steward}</option>
                 </select>
               </label>
               <label className="org-field">
                 <span className="org-field__label">Where</span>
                 <select className="org-input" value={scope} onChange={(e) => setScope(e.target.value)}>
+                  {capability === 'steward' && wholeOrganisation && <option value={WHOLE}>Whole organisation ({organisationName})</option>}
                   {folders.map((f) => (
                     <option key={f.scopeId} value={f.scopeId}>
                       {f.displayName}
@@ -291,15 +337,12 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                   ))}
                 </select>
               </label>
-              <p className="org-note">
-                Signed in your browser. Making an existing person a Steward is not built yet; a Steward is appointed
-                when you invite them.
-              </p>
+              <p className="org-note">{giveNote(capability, person.name, sole)}</p>
               <div className="org-actions">
-                <button type="submit" className="org-btn btn-main" disabled={busy || scope === ''}>
-                  Sign and give access
+                <button type="submit" className="btn btn-main" disabled={busy || scope === ''}>
+                  {capability === 'steward' ? `Sign and make ${person.name} a Steward` : 'Sign and give access'}
                 </button>
-                <button type="button" className="org-btn" onClick={() => setGiving(false)}>
+                <button type="button" className="btn" onClick={() => setGiving(false)}>
                   Cancel
                 </button>
               </div>
@@ -317,21 +360,21 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
           </p>
           <div className="org-actions">
             {person.state === 'waiting' && (
-              <button type="button" className="org-btn btn-main" onClick={onOpenWaiting}>
+              <button type="button" className="btn btn-main" onClick={onOpenWaiting}>
                 Go to Waiting for you
               </button>
             )}
             {withdrawing ? (
               <>
-                <button type="button" className="org-btn btn-main" disabled={busy} onClick={onWithdraw}>
+                <button type="button" className="btn btn-main" disabled={busy} onClick={onWithdraw}>
                   Withdraw it for {person.name}
                 </button>
-                <button type="button" className="org-btn" onClick={() => setWithdrawing(false)}>
+                <button type="button" className="btn" onClick={() => setWithdrawing(false)}>
                   Keep
                 </button>
               </>
             ) : (
-              <button type="button" className="org-btn" disabled={busy} onClick={() => setWithdrawing(true)}>
+              <button type="button" className="btn" disabled={busy} onClick={() => setWithdrawing(true)}>
                 Withdraw the invitation
               </button>
             )}

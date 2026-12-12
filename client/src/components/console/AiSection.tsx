@@ -13,6 +13,7 @@ import { AccessBadge, accessOf, workInEffect } from '../ai/Access';
 import { WorkTable } from '../ai/WorkTable';
 import { describeConsoleError } from './describeConsoleError';
 import { SkeletonRows } from '../ui/Skeleton';
+import { ago } from '../../time';
 
 /** A connection's access in one word, every layer applied (card r54-ai-layers). Without the organisation's
  * rules the server's ceiling and the key's own are all there is, so the word is the most it could be. */
@@ -29,14 +30,6 @@ function KeyAccess({ k, ceiling }: { k: ServerAiKey; ceiling: WorkLevels }) {
 }
 
 const APP: Record<string, string> = { helper: 'Fathom AI helper', claude: 'Claude', 'claude-code': 'Claude Code', other: 'Other app' };
-
-function ago(unix: number | null): string {
-  if (unix === null) return 'never';
-  const s = Math.max(0, Date.now() / 1000 - unix);
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
-  if (s < 86400 * 2) return `${Math.round(s / 3600)} hours ago`;
-  return `${Math.round(s / 86400)} days ago`;
-}
 
 export function AiSection({ organisations }: { organisations: OrganisationRow[] }) {
   const [ai, setAi] = useState<ServerAi | null>(null);
@@ -105,7 +98,7 @@ export function AiSection({ organisations }: { organisations: OrganisationRow[] 
             />
             <button
               type="button"
-              className={ai.allowed ? 'console__btn btn-danger' : 'console__btn btn-main'}
+              className={ai.allowed ? 'btn btn-danger' : 'btn btn-main'}
               disabled={busy || (ai.allowed && reason.trim() === '')}
               onClick={() => void act(() => setServerAi(!ai.allowed, reason.trim(), ai.version))}
             >
@@ -128,14 +121,14 @@ export function AiSection({ organisations }: { organisations: OrganisationRow[] 
               <div className="console-ai__row">
                 <button
                   type="button"
-                  className="console__btn btn-main"
+                  className="btn btn-main"
                   data-testid="admin-ai-work-save"
                   disabled={busy}
                   onClick={() => void act(() => setServerAi(ai.allowed, ai.reason ?? '', ai.version, ceiling))}
                 >
                   Save the limit
                 </button>
-                <button type="button" className="console__btn btn-main" disabled={busy} onClick={() => setCeiling(null)}>
+                <button type="button" className="btn btn-main" disabled={busy} onClick={() => setCeiling(null)}>
                   Undo
                 </button>
               </div>
@@ -178,7 +171,7 @@ export function AiSection({ organisations }: { organisations: OrganisationRow[] 
                     </td>
                     <td>
                       {k.state === 'on' && (
-                        <button type="button" className="console__btn" onClick={() => setStopping(k)}>
+                        <button type="button" className="btn" onClick={() => setStopping(k)}>
                           Turn off
                         </button>
                       )}
@@ -207,13 +200,13 @@ export function AiSection({ organisations }: { organisations: OrganisationRow[] 
               <div className="console-ai__row">
                 <button
                   type="button"
-                  className="console__btn btn-danger"
+                  className="btn btn-danger"
                   disabled={busy || why.trim() === ''}
                   onClick={() => void act(() => disableAiKeyAsAdmin(stopping.organisation, stopping.id, why.trim()))}
                 >
                   Turn off now
                 </button>
-                <button type="button" className="console__btn" onClick={() => setStopping(null)}>
+                <button type="button" className="btn" onClick={() => setStopping(null)}>
                   Cancel
                 </button>
               </div>

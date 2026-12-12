@@ -213,6 +213,28 @@ export async function waitForHttp(url, timeoutMs = 60_000) {
   }
 }
 
+/** What `read()` settles at after something that animates, such as a camera glide: with `from`, first until it has
+ * moved off that value (a glide may not have started yet), then until two reads 100ms apart agree. Gives up after
+ * `timeoutMs` and returns the last read, so a check still runs and says what it saw. A fixed wait read a glide
+ * mid-way on a slow runner (a zoom of 1.08065 on its way to 1.1 then 1). */
+export async function settled(read, { from, same = (a, b) => Math.abs(a - b) < 1e-4, timeoutMs = 5000 } = {}) {
+  const start = Date.now();
+  const pause = () => new Promise((r) => setTimeout(r, 100));
+  let last = await read();
+  if (from !== undefined) {
+    while (same(last, from) && Date.now() - start < timeoutMs) {
+      await pause();
+      last = await read();
+    }
+  }
+  for (;;) {
+    await pause();
+    const next = await read();
+    if (same(next, last) || Date.now() - start >= timeoutMs) return next;
+    last = next;
+  }
+}
+
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 /** RFC 4648 base32, as an authenticator app reads a TOTP secret. */
@@ -246,4 +268,64 @@ export async function totpCode(secretBytes, step) {
   const binary =
     ((tag[offset] & 0x7f) << 24) | (tag[offset + 1] << 16) | (tag[offset + 2] << 8) | tag[offset + 3];
   return String(binary % 1000000).padStart(6, '0');
+}
+
+/**
+ * The harness every drawing drive copies by hand: write this run's page, copy harness.tsx, seed.ts and
+ * catalogue.json into client/ under this run's names (`drive-lib/run.mjs`), start the dev server on a free port,
+ * launch Chromium, run `body({ browser, base, entry })` with `entry` the page's URL, then remove every copied file and
+ * stop the server, even on failure. Refuses to start if a copied file is already there. New drives use this; the
+ * older ones still carry their own copy.
+ */
+export async function withHarness(root, body) {
+  const { execFileSync, spawn } = await import('node:child_process');
+  const { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+  const { copyHarness, freePort, harnessFiles } = await import('./run.mjs');
+  const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
+  const { chromium } = pw.default ?? pw;
+  const client = root + '/client';
+  const lib = root + '/scripts/drive-lib';
+  const harness = harnessFiles(client);
+  const files = { html: harness.html, tsx: harness.tsx, seed: harness.seed, catalogue: harness.catalogue };
+  if (!existsSync(client + '/public/engine/fathom_wasm.wasm')) {
+    execFileSync('bash', [root + '/scripts/build-wasm.sh'], { cwd: root, stdio: 'inherit' });
+  }
+  for (const f of Object.values(files)) {
+    if (existsSync(f)) {
+      console.error(`refusing to run: ${f} already exists (left from an earlier run?); remove it first`);
+      process.exit(2);
+    }
+  }
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const entry = `${base}/${harness.page}`;
+  let vite = null;
+  let browser = null;
+  try {
+    writeFileSync(
+      files.html,
+      '<!doctype html>\n<html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />' +
+        `<title>Fathom drive preview (not shipped)</title></head>\n<body><div id="root"></div><script type="module" src="${harness.script}"></script></body></html>\n`,
+    );
+    mkdirSync(client + '/public', { recursive: true });
+    copyHarness(lib + '/harness.tsx', files.tsx, harness);
+    copyFileSync(lib + '/seed.ts', files.seed);
+    copyFileSync(lib + '/catalogue.json', files.catalogue);
+    vite = spawn('npm', ['run', 'dev', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], { cwd: client, stdio: ['ignore', 'pipe', 'pipe'] });
+    let log = '';
+    vite.stdout.on('data', (d) => { log += d.toString(); });
+    vite.stderr.on('data', (d) => { log += d.toString(); });
+    const up = await waitForServer(entry, 30_000);
+    check('client dev server answers the harness page', up, up ? '' : log.slice(-2000));
+    if (!up) throw new Error('dev server did not come up');
+    browser = await chromium.launch({ executablePath: process.env.PW_CHROMIUM || '/opt/pw-browsers/chromium', args: ['--no-sandbox'] });
+    await body({ browser, base, entry });
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    if (vite) {
+      vite.kill();
+      try { execFileSync('fuser', ['-k', `${port}/tcp`]); } catch { /* nothing was listening */ }
+    }
+    for (const f of Object.values(files)) if (existsSync(f)) rmSync(f);
+  }
 }

@@ -24,11 +24,13 @@ import {
   seedHostsScene,
   seedFolderScene,
   seedLookScene,
+  seedWorkScene,
   seedCableGroupsScene,
   seedCableGroupsSpeedScene,
   seedShowScene,
   seedRoutingScene,
   seedPowerScene,
+  seedLbScene,
   seedLinksScene,
   seedStripScene,
   seedRoutingVrfScene,
@@ -208,9 +210,11 @@ async function main() {
   else if (scene === 'hosts') doc = seedHostsScene(ME);
   else if (scene === 'folder') doc = seedFolderScene(ME);
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
+  else if (scene === 'work') doc = seedWorkScene(catalogue, ME, COLLEAGUE);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
+  else if (scene === 'lb') doc = seedLbScene(catalogue, ME);
   else if (scene === 'links') doc = seedLinksScene(catalogue, ME);
   else if (scene === 'strip') doc = seedStripScene(catalogue, ME);
   else if (scene === 'routing-vrf') doc = seedRoutingVrfScene(catalogue, ME);
@@ -246,6 +250,10 @@ async function main() {
   else doc = seedEmptyDesign();
 
   const faceplateTemplates: Array<{ id: string; name: string; role: string | null; ports: unknown[]; createdBy: string }> = [];
+  // Shared Inventory views (INV-1, migration 0105): one a colleague shared, which this person may open but not change.
+  type MockView = { id: string; name: string; kind: string; q: string; sorts: Array<{ key: string; dir: string }>; createdBy: string };
+  const sharedViews: MockView[] = [{ id: '01JVIEW0000000000000000001', name: 'Servers', kind: 'devices', q: 'role:server', sorts: [], createdBy: COLLEAGUE }];
+  const viewJson = (v: MockView) => ({ ...v, mayChange: v.createdBy === ME });
   // Every saved version of DESIGN_ID, for the History panel: `log[v - 1]`.
   const nowUnix = Math.floor(Date.now() / 1000);
   const log: { bytes: Uint8Array; atUnix: number; actor: string }[] = [];
@@ -385,7 +393,8 @@ async function main() {
     // The work fields (a plan's Fathom number, who can be assigned, its team) ask for these; empty answers keep their
     // "Could not get ..." alerts off the page, so a drive that counts alerts counts only its own.
     if (method === 'POST' && p.startsWith(`${org}/designs/`) && p.endsWith('/work')) {
-      return json({ numbers: {}, people: {} });
+      // INV-2's scene names the colleague its fw-01 upgrade is assigned to.
+      return json({ numbers: {}, people: scene === 'work' ? { [COLLEAGUE]: 'Sam Rivera' } : {} });
     }
     // Faceplate templates ("Your models") live on the server, one list for the organisation (migration 0076).
     if (p === `${org}/faceplate-templates` && method === 'GET') return json(faceplateTemplates);
@@ -401,10 +410,42 @@ async function main() {
       for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === id) faceplateTemplates.splice(i, 1);
       return new Response(null, { status: 204 });
     }
+    if (p === `${org}/shared-views` && method === 'GET') return json(sharedViews.map(viewJson));
+    if (p === `${org}/shared-views` && method === 'POST') {
+      const sent = JSON.parse(new TextDecoder().decode(requestBody)) as Omit<MockView, 'id' | 'createdBy'>;
+      const made = { id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name, kind: sent.kind, q: sent.q ?? '', sorts: sent.sorts ?? [], createdBy: ME };
+      sharedViews.push(made);
+      return json(viewJson(made));
+    }
+    if (p.startsWith(`${org}/shared-views/`)) {
+      const [id, act] = p.slice(`${org}/shared-views/`.length).split('/').map(decodeURIComponent);
+      const at = sharedViews.findIndex((v) => v.id === id);
+      if (at < 0) return new Response('no such shared view\n', { status: 404 });
+      if (sharedViews[at]!.createdBy !== ME) return new Response('not authorised\n', { status: 403 });
+      if (method === 'DELETE') {
+        sharedViews.splice(at, 1);
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'POST' && act === 'rename') {
+        const sent = JSON.parse(new TextDecoder().decode(requestBody)) as { name: string };
+        const next = { ...sharedViews[at]!, id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name };
+        sharedViews.splice(at, 1, next);
+        return json(viewJson(next));
+      }
+    }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });
     }
     if (method === 'GET' && p === '/organisations') {
+      // `orgs=many` (sign-off ui-r1-narrow): two more organisations and a practice space, for Home's list and picker.
+      if (params.get('orgs') === 'many') {
+        return json([
+          { organisation_id: ORG_ID, display_name: 'Drive Org' },
+          { organisation_id: 'org-drive-2', display_name: 'Riverside clinic' },
+          { organisation_id: 'org-drive-3', display_name: 'Harbour office' },
+          { organisation_id: 'org-drive-practice', display_name: 'Practice space', practice: true },
+        ]);
+      }
       return json([{ organisation_id: ORG_ID, display_name: 'Drive Org' }]);
     }
     if (method === 'GET' && p === `${org}/scopes`) {

@@ -36,7 +36,7 @@ use fathom_canon::Json;
 
 use crate::chain::EntryType;
 use crate::chains;
-use crate::grants::{self, Authority, AuthorityError, StewardCheck};
+use crate::grants::{self, Authority, AuthorityError};
 use crate::invitations::InviteError;
 
 /// The one Termix this deployment names.
@@ -155,12 +155,8 @@ pub async fn set_fetch(
 ) -> Result<Json, InviteError> {
     let organisation = auth.ctx.tenant().to_string();
     let actor = auth.ctx.actor().to_string();
-    let verified = grants::verify_authority_state(tx, auth).await?;
-    let mut check = StewardCheck::new();
-    if grants::steward_anchors(tx, auth, &verified, &mut check)
-        .await?
-        .is_empty()
-    {
+    // The organisation's Steward: what this sets is organisation-wide (`grants::is_steward`).
+    if !grants::is_steward(tx, auth).await? {
         return Err(InviteError::Authority(AuthorityError::NotAuthorised));
     }
     let current = tx
@@ -235,12 +231,8 @@ pub async fn set(
     let actor = auth.ctx.actor().to_string();
 
     // A steward, asked before any row is read, so a member cannot probe who is in.
-    let verified = grants::verify_authority_state(tx, auth).await?;
-    let mut check = StewardCheck::new();
-    if grants::steward_anchors(tx, auth, &verified, &mut check)
-        .await?
-        .is_empty()
-    {
+    // The organisation's Steward: what this sets is organisation-wide (`grants::is_steward`).
+    if !grants::is_steward(tx, auth).await? {
         return Err(InviteError::Authority(AuthorityError::NotAuthorised));
     }
 

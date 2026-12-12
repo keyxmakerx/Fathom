@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { addPerson, describeError, type Asked, type IssuedInvitation } from '../api/invitations';
 import { fetchAccess, setShare } from '../api/share';
 import type { AccessPerson, ShareChoice, Standing } from '../api/share';
+import { InviteForm, LinkCard } from '../components/organisation/InvitePanel';
+import { accessWords } from '../components/organisation/model';
 import { useGhostRef } from '../components/shell/ghost';
+import '../components/organisation/organisation.css';
 import './share.css';
+import { CloseButton } from '../components/ui/NavButtons';
 
-const LABEL: Record<'steward' | 'firmware' | 'draw' | 'read', string> = { steward: 'Steward', firmware: 'Firmware', draw: 'Draw', read: 'View' };
+const LABEL: Record<'steward' | 'firmware' | 'draw' | 'read', string> = { steward: 'Steward', firmware: 'Firmware', draw: 'Draw', read: 'Read' };
 
 /** The select's value for a person, or `null` when this panel does not set it
  * (a steward, you, or a standing that comes from above this scope). */
@@ -75,15 +80,29 @@ export interface SharePanelProps {
   /** The scope's name, e.g. "Office network". */
   title: string;
   onClose: () => void;
+  /** Draw with Invite someone new open (a render-test seam). */
+  invitingFirst?: boolean;
+}
+
+/** What Invite someone new made: the link card's facts. */
+interface Invited {
+  issued: IssuedInvitation;
+  name: string;
+  access: string;
+  added: boolean;
+  notAddedBecause: string | null;
 }
 
 /** Share a scope with people already in the organisation. Stewards only; the
  * server decides, this just doesn't offer it to anyone else. */
-export function SharePanel({ organisationId, scopeId, title, onClose }: SharePanelProps) {
-  const panelRef = useGhostRef<HTMLDivElement>();
+export function SharePanel({ organisationId, scopeId, title, onClose, invitingFirst = false }: SharePanelProps) {
+  // Sign-off ui-r1-rules: making or changing something is a form in place or a centred dialog; Share is a dialog.
+  const scrimRef = useGhostRef<HTMLDivElement>();
   const [people, setPeople] = useState<AccessPerson[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [inviting, setInviting] = useState<'closed' | 'form' | Invited>(invitingFirst ? 'form' : 'closed');
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -108,6 +127,22 @@ export function SharePanel({ organisationId, scopeId, title, onClose }: SharePan
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [onClose]);
 
+  // #50 outside invites (Sign-offs pick A): someone not in the organisation is added as a
+  // member with View, Draw or Firmware on this folder only, through the same add-person flow
+  // as Steward › People, and gets a one-time link.
+  async function invite(request: { name: string; email: string; capability: Asked; scopeId: string | null; mail: boolean }) {
+    setBusy('invite');
+    setInviteError(null);
+    try {
+      const { issued, added, notAddedBecause } = await addPerson(organisationId, { ...request, scopeId });
+      setInviting({ issued, name: request.name, access: accessWords(request.capability, scopeId, title), added, notAddedBecause });
+      await load();
+    } catch (e) {
+      setInviteError(describeError(e));
+    }
+    setBusy(null);
+  }
+
   async function choose(person: AccessPerson, choice: ShareChoice) {
     setBusy(person.account);
     setProblem(null);
@@ -121,12 +156,11 @@ export function SharePanel({ organisationId, scopeId, title, onClose }: SharePan
   }
 
   return (
-    <div ref={panelRef} className="share-panel" role="dialog" aria-label={`Share ${title}`} data-testid="share-panel">
+    <div ref={scrimRef} className="float-scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="share-panel" role="dialog" aria-modal="true" aria-label={`Share ${title}`} data-testid="share-panel">
       <div className="share-panel__head">
         <span>Share {title}</span>
-        <button type="button" className="share-panel__close" onClick={onClose} aria-label="Close">
-          &times;
-        </button>
+        <CloseButton className="share-panel__close" what="Share" onClick={onClose} />
       </div>
       {people == null ? (
         <p className="share-panel__note">{problem ?? 'Loading…'}</p>
@@ -139,9 +173,39 @@ export function SharePanel({ organisationId, scopeId, title, onClose }: SharePan
         </p>
       )}
       <p className="share-panel__note">
-        View: see everything, change nothing. Draw: edit. Firmware: edit, and also upload firmware and make its one-time links. Only people already in your organisation can be added; they need to be in it first.
+        Read: see everything, change nothing. Draw: edit. Firmware: edit, and also upload firmware and make its one-time links.
       </p>
+      {inviting === 'closed' && (
+        <button type="button" className="share-panel__invite" data-testid="share-invite" onClick={() => setInviting('form')}>
+          Invite someone new
+        </button>
+      )}
+      {inviting === 'form' && (
+        <InviteForm
+          oneFolder
+          title={`Invite someone new to ${title}`}
+          folders={[{ scopeId, parentScopeId: null, kind: '', displayName: title, depth: 0, path: '', capability: 'steward' }]}
+          organisationName=""
+          busy={busy === 'invite'}
+          error={inviteError}
+          onCancel={() => setInviting('closed')}
+          onSubmit={(request) => void invite(request)}
+        />
+      )}
+      {typeof inviting === 'object' && (
+        <LinkCard
+          invitation={inviting.issued}
+          name={inviting.name}
+          access={inviting.access}
+          added={inviting.added}
+          notAddedBecause={inviting.notAddedBecause}
+          origin={typeof window === 'undefined' ? '' : window.location.origin}
+          onDone={() => setInviting('closed')}
+          onAnother={() => setInviting('form')}
+        />
+      )}
       <p className="share-panel__note">They&rsquo;ll see everything inside this, and keep access until you remove them.</p>
+    </div>
     </div>
   );
 }

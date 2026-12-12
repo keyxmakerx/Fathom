@@ -20,9 +20,11 @@ import { SHOW_DETAILS_EVENT } from '../shell/useRightTab';
 import type { ClosetView } from './contract';
 import { OWN_PRESS_EVENT, type OwnPress, type PressedThing } from './ownPress';
 import { thingOf } from './PortPeek';
+import { StatusLine } from '../found/StatusLine';
 import { OPENS_HINT, quickCard, quickPortCard, type QuickCardFacts } from './quickCard';
 import { cardAnchor, placeCard, type Placed, type Row } from './quickCardPlace';
 import type { PeekTarget } from './thingPeek';
+import { CloseButton } from '../ui/NavButtons';
 
 /** What a card can speak for: the peek's things, and a port. */
 type CardTarget = PeekTarget | { kind: 'port'; id: string };
@@ -249,9 +251,7 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
       >
         <div className="quick-card__head">
           <span className="quick-card__kind">{facts.kind}</span>
-          <button type="button" className="quick-card__close" aria-label="Close" title="Close (Esc)" onClick={() => setPinned(null)}>
-            ×
-          </button>
+          <CloseButton className="quick-card__close" onClick={() => setPinned(null)} />
         </div>
         <div className="quick-card__title">{facts.title}</div>
         {pinned.target.kind === 'device' && (
@@ -270,6 +270,7 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
             )}
           </div>
         )}
+        {pinned.target.kind === 'device' && <StatusLine chassisId={pinned.target.id} />}
         <dl className="port-peek__rows">
           {facts.rows.map((row) => (
             <div key={row.key} className="port-peek__row">

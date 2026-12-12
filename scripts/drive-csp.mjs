@@ -349,7 +349,7 @@ async function main() {
       check('an organisation exists but holds no design to open', true, `${organisations} organisation(s)`);
     } else {
       // The first button on a design row is Racks (`home/Home.tsx`).
-      await tab.locator('.home__design-row .home__btn').first().click();
+      await tab.locator('.home__design-row .btn').first().click();
       await tab.waitForTimeout(2500);
       check('a design opened in Racks', (await tab.locator('.home').count()) === 0);
       await sample("a design's rack view");
@@ -361,7 +361,7 @@ async function main() {
   // script could not reach before the first run had happened. ADR-0057
   // decision 4 persists this browser's account session on this origin, so
   // it is signed out first — otherwise a visit here would just restore Home.
-  await tab.click('.home__panel .home__btn');
+  await tab.click('.home__panel .btn');
   await tab.waitForSelector('#signin-password', { timeout: 15000 });
   await visit('the sign-in door', `${SERVER_URL}/`, async () => {
     await tab.waitForSelector('#signin-password', { timeout: 15000 });
