@@ -412,6 +412,9 @@ describe('the panel starts folded on a narrow canvas, and for ideas alone', () =
     expect(defaultOpen(result(), 1600)).toBe(false);
     expect(defaultOpen(null, 1600)).toBe(false);
     expect(defaultOpen(result({ warn: 1 }), null)).toBe(false);
+    // ui-r1-narrow: at a tablet's width the canvas keeps its pane; the count waits on the tab.
+    expect(defaultOpen(result({ refuse: 80 }), 740, true)).toBe(false);
+    expect(defaultOpen(result({ refuse: 80 }), 1600, true)).toBe(false);
   });
 });
 
