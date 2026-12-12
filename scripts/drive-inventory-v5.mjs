@@ -366,7 +366,9 @@ try {
   await cabLine2.blur();
   await find.fill('lon1-a02-tor1');
   await find.press('Enter');
-  await page.waitForSelector('.inv-plug', { timeout: 10_000 });
+  // What a device is plugged into sits on its Ports tab (the device panel's tabs); the page opens on Details.
+  await page.waitForSelector('.inv-plug', { state: 'attached', timeout: 10_000 });
+  await page.getByRole('tab', { name: /^Ports/ }).click();
   const plug = await page.locator('.inv-plug').innerText();
   check('a device page says what it is plugged into', /Plugged into/i.test(plug) && /lon1-srv/.test(plug), plug.replace(/\s+/g, ' ').slice(0, 160));
   await shot('v5-11-device-page.png');
@@ -396,7 +398,9 @@ try {
   // the title is the name, and a device reached by a link still has its Notes and History.
   await find.fill('lon1-a02-tor1');
   await find.press('Enter');
-  await page.waitForSelector('.inv-plug', { timeout: 10_000 });
+  await page.waitForSelector('.inv-plug', { state: 'attached', timeout: 10_000 });
+  await page.getByRole('tab', { name: /^Ports/ }).click();
+  await page.waitForTimeout(400); // the address follows a tab a moment after the click
   const deviceAddress = await hashOf();
   await page.locator('.inv-plug li button').first().click();
   await page.waitForSelector('.inv-page', { timeout: 10_000 });
@@ -405,13 +409,13 @@ try {
   check('the page title is the name, not an id fragment', linkTitle.length > 0 && !/^cable\s+[A-Z0-9]{4,}$/i.test(linkTitle) && !/[A-Z0-9]{20,}/.test(linkTitle), linkTitle);
   check('Back names the page it goes back to', (await page.getByTestId('inv-back').getAttribute('title')).includes('Back to lon1-a02-tor1'), await page.getByTestId('inv-back').getAttribute('title'));
   await page.goBack();
-  await page.waitForSelector('.inv-plug', { timeout: 10_000 });
+  await page.waitForSelector('.inv-plug', { state: 'attached', timeout: 10_000 });
   check('the browser Back returns to the page the link was on', (await hashOf()) === deviceAddress);
   await find.fill('rack LON1-A02');
   await find.press('Enter');
   await page.waitForSelector('.inv-rackp', { timeout: 10_000 });
   await page.locator('.inv-rackp .inv-page__list--rack button').first().click();
-  await page.waitForSelector('.inv-plug', { timeout: 10_000 });
+  await page.waitForSelector('.inv-plug', { state: 'attached', timeout: 10_000 });
   await page.getByRole('tab', { name: /^Notes/ }).click();
   check('a device reached by a link still has its Notes', (await page.locator('textarea[placeholder="Add a note"]').count()) === 1);
   await page.getByRole('tab', { name: /^History/ }).click();
@@ -425,7 +429,7 @@ try {
   // One step back is the page the rack was reached from, as the button says.
   check('Back from the rack names the device it came from', (await page.getByTestId('inv-back').getAttribute('title')).includes('Back to lon1-a02-tor1'));
   await page.getByTestId('inv-back').click();
-  await page.waitForSelector('.inv-plug', { timeout: 10_000 });
+  await page.waitForSelector('.inv-plug', { state: 'attached', timeout: 10_000 });
   check('a Where set while a page was open survives Back', (await page.locator('.inv-where').getByLabel('Rack').inputValue()) === 'LON1-A02');
   await page.locator('.inv-where').getByRole('button', { name: /^Clear/ }).click();
   await page.getByTestId('inv-back').click();
@@ -442,7 +446,7 @@ try {
   check('the list is scrolled and a row ticked', tickedTop >= 560 && (await page.locator('.inv-bulk').innerText()).includes('1 selected'), `top=${tickedTop}`);
   await find.fill('lon1-a02-tor1');
   await find.press('Enter');
-  await page.waitForSelector('.inv-plug', { timeout: 10_000 });
+  await page.waitForSelector('.inv-plug', { state: 'attached', timeout: 10_000 });
   await page.getByTestId('inv-back').click();
   await page.waitForSelector('.inv-table__row', { timeout: 10_000 });
   await page.waitForTimeout(300);
