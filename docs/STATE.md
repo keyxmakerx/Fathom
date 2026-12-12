@@ -281,7 +281,7 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   "may" clash within a day. What open orders hold (ADR-0084 decision 18) is in: the plan panel asks
   `GET /organisations/{o}/orders/holds` when a plan opens and passes this design's holds to `OP_WORK_CLASHES` mode 2,
   which answers an `order` row for each on the plan's devices (no window: like an open issue it meets any); the
-  line names the order and job and offers no note, since an order is not in the design. An HA pair drawn as two devices is still missed by device-level matching. Later, per-folder opt-ins: a Steward's hard stop on a clash, and a change freeze.
+  line names the order and job and offers no note, since an order is not in the design. An HA pair drawn as two devices is still missed by device-level matching. Per-folder opt-ins (ADR-0107 §2, §3; migration 0139): a Steward signs a hard stop on clashing work (`clash_stop`) or a change freeze (instants, zone, a sealed reason) as `plan_rules` rows over `fathom/plan/stop/v1`; `plan_stops::refuse_starts` sits beside the approval gate on the one write path, and only a counting emergency start lifts either. Steward › Folders has the switch and the freezes; the plan panel holds a plan with its reason, and the plan panel and Work tab mark a planned window that falls in a freeze. Drive: `scripts/drive-stops.mjs`.
 - **Order types, read and checked (ADR-0084 piece 1 and decisions 14 to 17, sign-offs r103,
   2026-11-02).** `crates/fathom-orders` reads an order definition (`order-definition/1`) or a shared
   field set (`field-set/1`) through the YAML subset and returns every problem with its line: unknown

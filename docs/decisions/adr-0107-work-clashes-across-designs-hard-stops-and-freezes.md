@@ -54,7 +54,9 @@ index), ADR-0084 decision 18 (what an order holds), migration 0072 (plan approva
    and a whole save alike): another open plan or open issue in its own design, read from the graph
    the change leaves; open work in another design whose window **surely** overlaps (a "may" from §1.5
    still only warns); or a thing an open order holds. The server judges by every design, not by what
-   the person may read, and the refusal names nothing.
+   the person may read, and the refusal names nothing. The starting plan's devices and serials are
+   read from the graph the change leaves, so a design the index has not reached yet still meets work
+   elsewhere; where its links land comes from the index.
 4. **An emergency start lifts it.** A counting `emergency` approval over the plan as it reads now
    lets it start; it stays flagged until approved after the fact, as 0072 has it. A `before`
    approval does not lift a stop: approving a plan is not approving its clash.
