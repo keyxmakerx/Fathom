@@ -13,6 +13,7 @@ import { LENSES_IN, LENS_LABEL, type Lens } from './lens';
 import { Popover, usePopoverClose } from './Popover';
 import { shortcutText } from './shortcuts';
 import type { Place, ShellProps } from './types';
+import { useShownZoom } from './liveZoom';
 
 export interface LensGroupProps {
   place: Place;
@@ -297,6 +298,11 @@ export function zoomButtons(): HTMLElement | null {
   return document.querySelector<HTMLElement>('.shell-pill');
 }
 
+/** The percentage, following the camera while it moves (`liveZoom.ts`), so only this number re-renders. */
+function ShownZoom({ settled }: { settled: number }) {
+  return <>{useShownZoom(settled)}</>;
+}
+
 /** The camera, in a pill at the bottom of the drawing: zoom out, the stop or percentage (it opens the stops upward),
  * zoom in, fit. Undo and Redo are the bar's. */
 export function BottomPill({ zoom }: BottomPillProps) {
@@ -322,14 +328,16 @@ export function BottomPill({ zoom }: BottomPillProps) {
                   }}
                   {...triggerProps}
                 >
-                  {zoom.value}%
+                  <ShownZoom settled={zoom.value} />%
                 </button>
               )}
             >
               <ZoomStops stops={stops} />
             </Popover>
           ) : (
-            <span className="shell-pill__value">{zoom.value}%</span>
+            <span className="shell-pill__value">
+              <ShownZoom settled={zoom.value} />%
+            </span>
           )}
           <button type="button" className="shell-pill__btn" aria-label="Zoom in" {...hint('Zoom in', ZOOM_HINT.in, shortcutText('zoom-in'))} title="Zoom in" onClick={zoom.onIn}>
             +

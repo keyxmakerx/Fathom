@@ -2162,6 +2162,31 @@ try {
     await context.close();
   }
 
+  // #72: the bar's percentage follows a wheel while it is still moving, not only once the move has ended.
+  {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
+    await page.waitForSelector('.home-sample', { timeout: 15_000 });
+    await page.getByRole('button', { name: 'Open sample' }).click();
+    await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
+    await page.waitForTimeout(2000);
+    const pane = await page.locator('.react-flow__pane').boundingBox();
+    await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 2);
+    const before = await page.locator('.shell-pill__value').innerText();
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -120);
+    await page.keyboard.up('Control');
+    // Well inside the quarter second React Flow waits before it says a wheel has ended.
+    await page.waitForTimeout(60);
+    const mid = await page.evaluate(() => ({
+      says: document.querySelector('.shell-pill__value')?.textContent ?? '',
+      at: Math.round(Number(/scale\(([\d.]+)\)/.exec(document.querySelector('.react-flow__viewport')?.style.transform ?? '')?.[1] ?? 'NaN') * 100),
+    }));
+    check("during a wheel the bar's zoom already says where the camera is", mid.says === `${mid.at}%` && mid.says !== before, `${before} then ${mid.says} at ${mid.at}%`);
+    await context.close();
+  }
+
   // What a press means at the edges of things. The line that says how many cables cross sat at the height of the
   // zoom buttons, which lay over its middle. At a crossing a double-click opened Details on the cable on top, not
   // on the one picked. In the Diagram look a double-click on a box doubled the zoom, because a box cannot be

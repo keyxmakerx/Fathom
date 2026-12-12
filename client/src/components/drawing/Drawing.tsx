@@ -149,6 +149,7 @@ import { useBandRemeasure } from './bandRemeasure';
 import { CableScale } from './cableScale';
 import { useStableEdges, useStableList } from './stableEdges';
 import { useDrawOnScreen } from './virtualise';
+import { sayZoom } from '../shell/liveZoom';
 import { useSettle } from './useSettle';
 import { liveSagPath, markFreshCable } from './cableMotion';
 import { useCameraHub, type CameraHub } from './camera';
@@ -1119,6 +1120,7 @@ function DrawingInner({
     // Cables keep their on-screen width when zoomed out; a CSS property, so no cable re-renders.
     cableScale.follow(containerRef.current, vp.zoom);
     const pct = Math.round(vp.zoom * 100);
+    sayZoom(pct);
     const stop = cameraStopAt(pct);
     if (stop !== cameraStopRef.current) {
       cameraStopRef.current = stop;
@@ -1161,6 +1163,8 @@ function DrawingInner({
   const handleMove: OnMove = useCallback((_event, vp) => followCamera(vp), [followCamera]);
   // The first frame, before any camera move: a fitted floor opens zoomed out.
   useLayoutEffect(() => followCamera(rf.getViewport()), [followCamera, rf]);
+  // Gone, the bar goes back to the zoom its place holds.
+  useEffect(() => () => sayZoom(null), []);
   const handleMoveEnd: OnMove = useCallback(
     (event, vp) => {
       personMovingRef.current = false;
