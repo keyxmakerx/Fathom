@@ -19,7 +19,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { searchEstate } from '../../api/estate';
-import { createRecord, fetchPlan, planRefusal, type PlanFields, type PlanKind, type PlanRecord } from '../../api/ipPlan';
+import { createRecord, deleteRecord, fetchPlan, planRefusal, type PlanFields, type PlanKind, type PlanRecord } from '../../api/ipPlan';
+import { fetchDesignWork } from '../../api/work';
 import { edgesIn, edgesOut, findNode, parseNodeId, readDeviceFields, type Document, type GraphNode } from '../../document/model';
 import type { CheckAction, CheckFinding } from '../../engine/engine';
 import { ADDRESS_KINDS, flag, formatIp, nameOfVrf, parseCidrBig, parseIp, spanContains, spanOf, spanSize, text, vrfOf, type Span } from '../organisation/ipPlanModel';
@@ -51,11 +52,21 @@ export interface DrawnAsn {
   deviceName: string;
 }
 
+/** A piece of work in this design that a reservation may be held by (ADR-0083 decision 3). */
+export interface DrawnWork {
+  elementId: string;
+  title: string;
+  /** Open (planned, doing, or an open issue), done (recorded, or closed), or called off. */
+  state: 'open' | 'done' | 'called_off';
+}
+
 export interface DrawnFacts {
   addresses: DrawnAddress[];
   asns: DrawnAsn[];
   /** Every device's hostname, to find what a planned address is meant for. */
   devices: Array<{ id: string; name: string }>;
+  /** Plans and issues, with the Fathom number the server gave each, once it has (`numbers`). */
+  work: DrawnWork[];
 }
 
 /** The same address drawn on a device in another design, as the estate index has it. */
@@ -77,6 +88,8 @@ export interface PlanFinding extends CheckFinding {
   ignoreKey: string;
   adopt?: { kind: PlanKind; fields: PlanFields };
   mark?: PlannedMark;
+  /** A reservation Release frees, through the store, which decides who may. */
+  release?: PlanRecord;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,10 +124,15 @@ export function drawnFacts(doc: Document): DrawnFacts {
   const addresses: DrawnAddress[] = [];
   const asns: DrawnAsn[] = [];
   const devices: DrawnFacts['devices'] = [];
+  const work: DrawnWork[] = [];
   for (const node of doc.nodes) {
     if (node.absentSince !== undefined) continue;
     const kind = parseNodeId(node.id).kind;
-    if (kind === 'Device') {
+    if (kind === 'MaintenancePlan' || kind === 'Issue') {
+      const stage = str(node, `${kind}.stage`);
+      const state = stage === 'called_off' ? 'called_off' : stage === 'recorded' || stage === 'closed' ? 'done' : 'open';
+      work.push({ elementId: node.id, title: str(node, `${kind}.title`) ?? '', state });
+    } else if (kind === 'Device') {
       devices.push({ id: node.id, name: hostname(doc, node.id) });
     } else if (kind === 'Address') {
       const value = str(node, 'Address.value');
@@ -144,7 +162,7 @@ export function drawnFacts(doc: Document): DrawnFacts {
       asns.push({ asn, deviceId, deviceName: hostname(doc, deviceId) });
     }
   }
-  return { addresses, asns, devices };
+  return { addresses, asns, devices, work };
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +255,12 @@ export function sameIp(a: string, b: string): boolean {
 
 /** The findings for a design against the plan. `elsewhere` is what the estate index says about
  * the addresses `uniqueSpaceIps` named, by address. */
-export function ipPlanFindings(facts: DrawnFacts, records: readonly PlanRecord[], elsewhere: ReadonlyMap<string, readonly Elsewhere[]> = new Map()): PlanFinding[] {
+export function ipPlanFindings(
+  facts: DrawnFacts,
+  records: readonly PlanRecord[],
+  elsewhere: ReadonlyMap<string, readonly Elsewhere[]> = new Map(),
+  numbers: Readonly<Record<string, number>> = {},
+): PlanFinding[] {
   const placed = place(facts, records);
   const { addressRecords, spans, located, unknownVrf } = placed;
   if (addressRecords.length === 0 && !records.some((r) => r.kind === 'asn_range' || r.kind === 'asn')) return [];
@@ -391,6 +414,8 @@ export function ipPlanFindings(facts: DrawnFacts, records: readonly PlanRecord[]
     });
   }
 
+  out.push(...workFindings(facts, records, placed, numbers));
+
   // A BGP AS number inside a planned range that the plan does not hold.
   const asnRecords = records.filter((r) => r.kind === 'asn');
   const ranges = records.filter((r) => r.kind === 'asn_range');
@@ -420,6 +445,64 @@ export function ipPlanFindings(facts: DrawnFacts, records: readonly PlanRecord[]
       concept: CONCEPT,
       source: SOURCE,
       elements: [{ id: a.deviceId, name: a.deviceName }],
+    });
+  }
+  return out;
+}
+
+/** The Fathom number a reservation's work names: "W-1042". An order's job, later, is not one. */
+export function workNumber(r: PlanRecord): number | null {
+  const m = /^\s*W-(\d+)\s*$/i.exec(text(r.fields, 'work') ?? '');
+  return m ? Number(m[1]) : null;
+}
+
+/** Reservations held by a piece of work in this design (decision 3): quiet while the work is open;
+ * once it is done, a check if nothing in the reservation is drawn; once called off, a check that it
+ * is still held. Release frees it either way. */
+function workFindings(facts: DrawnFacts, records: readonly PlanRecord[], placed: Placed, numbers: Readonly<Record<string, number>>): PlanFinding[] {
+  const byNumber = new Map<number, DrawnWork>();
+  for (const w of facts.work) {
+    const n = numbers[w.elementId];
+    if (n !== undefined) byNumber.set(n, w);
+  }
+  const out: PlanFinding[] = [];
+  for (const r of records) {
+    if (r.kind !== 'reservation') continue;
+    const n = workNumber(r);
+    const work = n === null ? undefined : byNumber.get(n);
+    const span = placed.spans.get(r.id);
+    if (!work || work.state === 'open' || !span) continue;
+    const held = text(r.fields, 'prefix') ?? text(r.fields, 'range') ?? text(r.fields, 'address') ?? '';
+    const named = `W-${n}${work.title ? ` (${work.title})` : ''}`;
+    const element = { id: work.elementId, name: named };
+    if (work.state === 'called_off') {
+      out.push({
+        rule: 'ip-plan.reserved-for-called-off-work',
+        ignoreKey: `called-off|${r.id}`,
+        release: r,
+        severity: 'warn',
+        title: `${held} is still reserved for ${named}, which was called off`,
+        fix: `Release ${held}, so next free can hand it out again.`,
+        why: `The plan holds ${held} for ${named}${text(r.fields, 'reason') ? ` ("${text(r.fields, 'reason')}")` : ''}. That work was called off, so nothing will use it, and next free skips it until it is released or its end date passes.`,
+        concept: CONCEPT,
+        source: SOURCE,
+        elements: [element],
+      });
+      continue;
+    }
+    const vrf = vrfOf(r);
+    if (placed.located.some((l) => l.vrf === vrf && spanContains(span, l.host))) continue;
+    out.push({
+      rule: 'ip-plan.reserved-not-drawn',
+      ignoreKey: `done-undrawn|${r.id}`,
+      release: r,
+      severity: 'idea',
+      title: `${named} is done, but nothing in ${held} it reserved is drawn here`,
+      fix: `Draw the ${held.includes('/') && !text(r.fields, 'address') ? 'addresses' : 'address'} ${named} set up, or release ${held} if it was not used.`,
+      why: `The plan holds ${held} for ${named}, and that work is done. No interface in this design has an address in it, so either the drawing is behind the network or the reservation is no longer needed.`,
+      concept: CONCEPT,
+      source: SOURCE,
+      elements: [element],
     });
   }
   return out;
@@ -557,6 +640,28 @@ export function useIpPlanFindings(doc: Document | null, organisationId: string |
     };
   }, [organisationId, designId, ipsKey]);
 
+  // Fathom numbers for this design's work, only once a reservation is held by a piece of work.
+  const workKey = facts == null || !records.some((r) => workNumber(r) !== null) ? '' : facts.work.map((w) => w.elementId).sort().join(',');
+  const [numbers, setNumbers] = useState<Readonly<Record<string, number>>>({});
+  useEffect(() => {
+    if (organisationId == null || designId == null || workKey === '') {
+      setNumbers({});
+      return;
+    }
+    let live = true;
+    fetchDesignWork(organisationId, designId).then(
+      (w) => {
+        if (live) setNumbers(w.numbers);
+      },
+      () => {
+        if (live) setNumbers({});
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [organisationId, designId, workKey]);
+
   const store = organisationId != null && designId != null ? ignoreStore(organisationId, designId) : null;
   const [ignored, setIgnored] = useState<ReadonlySet<string>>(() => (store ? loadIgnored(store) : new Set()));
   useEffect(() => setIgnored(store ? loadIgnored(store) : new Set()), [store]);
@@ -575,11 +680,24 @@ export function useIpPlanFindings(doc: Document | null, organisationId: string |
     if (store) saveIgnored(store, new Set());
   }, [store]);
 
-  const all = useMemo(() => (facts == null ? [] : ipPlanFindings(facts, records, elsewhere)), [facts, records, elsewhere]);
+  const all = useMemo(() => (facts == null ? [] : ipPlanFindings(facts, records, elsewhere, numbers)), [facts, records, elsewhere, numbers]);
   return useMemo(() => {
     const shown = all.filter((f) => !ignored.has(f.ignoreKey));
-    const findings = shown.map(({ ignoreKey, adopt, mark: _mark, ...f }): CheckFinding => {
+    const findings = shown.map(({ ignoreKey, adopt, mark: _mark, release, ...f }): CheckFinding => {
       const actions: CheckAction[] = [];
+      if (release && organisationId != null) {
+        actions.push({
+          label: 'Release',
+          run: async () => {
+            try {
+              await deleteRecord(organisationId, release.id);
+            } catch (e) {
+              throw new Error(planRefusal(e) ?? 'The plan did not release it. Releasing a reservation a piece of work holds needs Steward where it is planned.');
+            }
+            setReload((n) => n + 1);
+          },
+        });
+      }
       if (adopt && organisationId != null) {
         actions.push({
           label: 'Adopt',

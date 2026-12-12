@@ -143,7 +143,6 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
       await decideIdea(organisationId, designId, idea, verb);
       if (shown === idea.id) onPreview?.(null);
       state.reload();
-      onDecided?.();
     } catch (e) {
       setError(aiError(e));
     } finally {
