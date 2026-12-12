@@ -1,10 +1,10 @@
 // Making text from a file safe to keep. Imported strings are only ever shown as React text.
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-// The server's deny set (field_defs.rs is_unsafe_char) except newline, which notes keep: C0/C1
+// The server's deny set (fathom_ingest::redact::is_unsafe_char, which field_defs.rs re-exports) except newline, which notes keep: C0/C1
 // controls, soft hyphen, fillers, bidi and zero-width marks, variation selectors, private use, tags.
 // eslint-disable-next-line no-control-regex, no-misleading-character-class -- refusing these characters is the point.
-const UNSAFE = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u0600-\u0605\u115F\u1160\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uE000-\uF8FF\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}\u{F0000}-\u{10FFFF}]/gu;
+const UNSAFE = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u0600-\u0605\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u2800\u3164\uE000-\uF8FF\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D159}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}\u{F0000}-\u{10FFFF}]/gu;
 
 /** True when the text holds one of the server's invisible or control characters (a newline aside). */
 export function hasUnsafe(s: string): boolean {
