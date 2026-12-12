@@ -377,6 +377,14 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         //     Sign-off r145 (2026-11-14): a DHCP server is the relay's sibling,
         //     a per-device setting with no geometry, drawn UNTABLED beside it.
         | NodeKind::DhcpServer
+        //     MOD-10 to MOD-12 (2026-12-11, schema 0.47): a Wi-Fi network, a hostname,
+        //     a DNS server and a DNS zone are lists on a site, a device or a container,
+        //     with no geometry. `56` has no row for any of them, so all four are drawn
+        //     UNTABLED; the client draws no box for them.
+        | NodeKind::WifiNetwork
+        | NodeKind::Hostname
+        | NodeKind::DnsServer
+        | NodeKind::DnsZone
         //     ADR-0052 §3 (2026-09-18): a capture is a per-device fact with no
         //     geometry of its own, the same shape as `DhcpRelay` above. `56`
         //     has no row for it — it predates the config drawer entirely — so

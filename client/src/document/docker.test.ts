@@ -197,6 +197,19 @@ describe('addContainerNetwork', () => {
   });
 });
 
+describe('batch labels', () => {
+  it('are cut to the 60 bytes the engine takes, however long the name written into them', () => {
+    const { doc, deviceId } = deviceWithPorts([]);
+    const bytes = (d: Document) => new TextEncoder().encode(d.batches.at(-1)!.label).length;
+    const net = addContainerNetwork(doc, { hostDeviceId: deviceId, name: 'n'.repeat(100), driver: 'bridge' }, { now: NOW });
+    expect(bytes(net)).toBeLessThanOrEqual(60);
+    expect(net.batches.at(-1)!.label).toMatch(/^add Docker network nnn/);
+    const box = addContainer(doc, { hostDeviceId: deviceId, name: 'c'.repeat(100) }, { now: NOW });
+    expect(bytes(box)).toBeLessThanOrEqual(60);
+    expect(box.batches.at(-1)!.label).toMatch(/^add container ccc/);
+  });
+});
+
 describe('removeContainerNetwork', () => {
   it('refuses while a container is attached', () => {
     const { doc, deviceId } = deviceWithPorts([]);

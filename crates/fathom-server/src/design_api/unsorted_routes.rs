@@ -126,12 +126,22 @@ async fn add_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let design_id = parse_design(&design)?;
-    let mut m = object_body(&signed.body, &["read", "note", "place"])?;
+    let mut m = object_body(&signed.body, &["read", "note", "place", "order"])?;
     let read = str_field(&mut m, "read")?.unwrap_or_default();
     let note = str_field(&mut m, "note")?.unwrap_or_default();
     let place = str_field(&mut m, "place")?;
+    let order = str_field(&mut m, "order")?;
     let made = in_org!(state, signed, organisation, |tx, auth| {
-        unsorted::add(&tx, &auth, design_id, &read, &note, place.as_deref()).await?
+        unsorted::add(
+            &tx,
+            &auth,
+            design_id,
+            &read,
+            &note,
+            place.as_deref(),
+            order.as_deref(),
+        )
+        .await?
     });
     Ok(json_response(made.to_json()))
 }

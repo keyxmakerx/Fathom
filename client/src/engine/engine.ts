@@ -3,22 +3,22 @@
 // itself never runs here — it runs inside `fathom-wasm` (CLAUDE.md rule 4)
 // — this file only speaks the wire protocol to it.
 import { concatBytes, fromHex, lp } from '../crypto/bytes';
-import { cableGestureFrame, fieldGestureFrame, packDict, pasteFrame, type CableEnd, type PastePlatform } from './frames';
+import { fetchDesignEngines, fetchServedDictionaries, type DesignEngines } from '../api/engines';
+import { cableGestureFrame, fieldGestureFrame, packDict, pasteFrame, type CableEnd, type PastePlatform, type PlatformDictionary } from './frames';
 import { decodeReply, type FaceRow } from './protocol';
 import { ERRORS, FACES, OPCODES, errorName } from './protocol.constants';
 import { type ByteLoader, type EngineWasm, fetchLoader, loadWasm } from './wasm';
 
-/** The `corpus/dict/` directories this client boots a dictionary for. `shell.rs`
- * holds them all at once, keyed by platform, and picks one per paste (named in the
- * frame, else detected; see `ERR_PLATFORM_CHOICE`). */
-export const DICT_PLATFORMS = ['junos-srx', 'opnsense', 'junos-ex', 'edgeos', 'routeros', 'pfsense', 'linux-host', 'omada-sw', 'unifi-sw', 'eos'] as const;
-
-/** `corpus/dict/` directories this client deliberately does not boot a
- * dictionary for, and why — read by the coverage test below so an
- * intentional exclusion never looks like an oversight, and so the day
- * `shell.rs` grows a real multi-platform dictionary store, whoever fixes it
- * has this list telling them exactly what to move into `DICT_PLATFORMS`. */
-export const DICT_PLATFORMS_EXCLUDED: Readonly<Record<string, string>> = {};
+/** Where `Engine.init` gets the dictionaries it hands the redaction gate.
+ *
+ * - `'server'` (the app): the enabled engines' dictionaries, `GET /engines/dictionaries`
+ *   (ADR-0044 Phase 5). What the gate redacts depends on what the operator installed.
+ * - `{ design }` (an open design): the version of each engine that design reads with
+ *   (ADR-0044 Rule 4), `GET /organisations/{o}/designs/{d}/engines`.
+ * - `'none'`: no dictionary at all, for a caller that never pastes (the vault's key
+ *   derivation). A paste is refused by the module itself (`no statement dictionary is loaded`).
+ * - a list: these dictionaries, for tests (`./treeDictionaries`). */
+export type DictionarySource = 'server' | 'none' | { design: { organisationId: string; designId: string } } | readonly PlatformDictionary[];
 
 const DEFAULT_MODULE_URL = '/engine/fathom_wasm.wasm';
 
@@ -795,6 +795,119 @@ const workFrame = (mode: 0 | 1 | 2, id: string, held: readonly HeldThing[] = [])
   return concatBytes(new Uint8Array([mode]), new TextEncoder().encode(id + tail));
 };
 
+/** One published port as `OP_DOCKER_READ` reads it (`docker run -p`'s own terms). */
+export interface DockerPortRead {
+  protocol: 'tcp' | 'udp' | 'sctp';
+  containerPort: number;
+  hostPort: number | null;
+  /** An IPv4 bind; null is the daemon's default (every host address). */
+  hostAddress: string | null;
+}
+
+export interface DockerContainerRead {
+  name: string;
+  networks: string[];
+  ports: DockerPortRead[];
+}
+
+export interface DockerNetworkRead {
+  name: string;
+  driver: 'bridge' | 'host' | 'none' | 'macvlan' | 'ipvlan' | 'overlay' | 'other';
+  /** The paste did not say; bridge is Docker's default and a guess. */
+  driverAssumed: boolean;
+  subnets: string[];
+  gateways: string[];
+}
+
+export interface DockerNoteRead {
+  what: string;
+  why: string;
+}
+
+/** `OP_DOCKER_READ`, decoded: what the Rust reader let through, and counts of what it destroyed unread. */
+export interface DockerRead {
+  source: 'ps' | 'compose';
+  containers: DockerContainerRead[];
+  networks: DockerNetworkRead[];
+  destroyed: { environment: number; labels: number; command: number; other: number; credentialNames: number };
+  skipped: DockerNoteRead[];
+  notes: DockerNoteRead[];
+  /** Ports exposed but not published, counted and left out. */
+  exposedOnly: number;
+}
+
+const splitLines = (s: string): string[] => (s === '' ? [] : s.split('\n'));
+const DOCKER_DRIVERS = ['bridge', 'host', 'none', 'macvlan', 'ipvlan', 'overlay', 'other'] as const;
+
+function readDockerReply(rows: FaceRow[]): DockerRead {
+  const head = rows[0];
+  if (!head || head.role !== FACES.FACE_DOCKER_HEAD) {
+    throw new Error(`OP_DOCKER_READ reply: record 0 is not the FACE_DOCKER_HEAD (got role ${head?.role})`);
+  }
+  const s = head.strings;
+  if (s[0] !== 'ps' && s[0] !== 'compose') throw new Error(`OP_DOCKER_READ reply: unknown source "${s[0]}"`);
+  const out: DockerRead = {
+    source: s[0],
+    containers: [],
+    networks: [],
+    destroyed: {
+      environment: parseCount(s[1], 'docker environment'),
+      labels: parseCount(s[2], 'docker labels'),
+      command: parseCount(s[3], 'docker command'),
+      other: parseCount(s[4], 'docker other'),
+      credentialNames: parseCount(s[5], 'docker credential names'),
+    },
+    skipped: [],
+    notes: [],
+    exposedOnly: parseCount(s[6], 'docker exposed'),
+  };
+  for (const row of rows.slice(1)) {
+    const f = row.strings;
+    if (row.role === FACES.FACE_DOCKER_NETWORK) {
+      const driver = (DOCKER_DRIVERS as readonly string[]).includes(f[1]) ? (f[1] as DockerNetworkRead['driver']) : 'other';
+      out.networks.push({ name: f[0], driver, driverAssumed: f[2] === '1', subnets: splitLines(f[3]), gateways: splitLines(f[4]) });
+    } else if (row.role === FACES.FACE_DOCKER_CONTAINER) {
+      const ports = splitLines(f[2]).map((p): DockerPortRead => {
+        const [protocol, container, host, address] = p.split('\t');
+        return {
+          protocol: protocol === 'udp' || protocol === 'sctp' ? protocol : 'tcp',
+          containerPort: parseCount(container, 'docker container port'),
+          hostPort: host === '' ? null : parseCount(host, 'docker host port'),
+          hostAddress: address === '' ? null : address,
+        };
+      });
+      out.containers.push({ name: f[0], networks: splitLines(f[1]), ports });
+    } else if (row.role === FACES.FACE_DOCKER_NOTE) {
+      (f[0] === 'skipped' ? out.skipped : out.notes).push({ what: f[1], why: f[2] });
+    } else {
+      throw new Error(`OP_DOCKER_READ reply: unexpected role ${row.role} (${row.roleName ?? 'unknown'})`);
+    }
+  }
+  return out;
+}
+
+/** One refusal of `OP_GUARD_CHECK`: which guard, on what, and what to tell the person. */
+export interface GuardRefusal {
+  /** Stable, kebab-case, named for the rule (`ssid-too-long`). */
+  code: string;
+  /** The node or edge id the change writes. */
+  element: string;
+  /** The field the value was set on; empty when the guard is on an edge as a whole. */
+  field: string;
+  /** Plain English. */
+  words: string;
+}
+
+function readGuardReply(rows: FaceRow[]): GuardRefusal[] {
+  return rows.map((row) => {
+    if (row.role !== FACES.FACE_GUARD) {
+      throw new Error(`OP_GUARD_CHECK reply: unexpected role ${row.role} (${row.roleName ?? 'unknown'})`);
+    }
+    const [code, element, field, words] = row.strings;
+    return { code, element, field, words };
+  });
+}
+
 function readChecksReply(rows: FaceRow[]): ChecksResult {
   const head = rows[0];
   if (!head || head.role !== FACES.FACE_CHECK_HEAD) {
@@ -810,6 +923,25 @@ function readChecksReply(rows: FaceRow[]): ChecksResult {
     unfinished: parseCount(s[5], 'checks head unfinished'),
     findings: readFindings(rows.slice(1), 'OP_CHECKS'),
   };
+}
+
+async function dictionariesFrom(
+  source: DictionarySource,
+): Promise<{ dictionaries: readonly PlatformDictionary[]; problem: string | null; design?: DesignEngines }> {
+  if (source === 'none') return { dictionaries: [], problem: null };
+  if (Array.isArray(source)) return { dictionaries: source, problem: null };
+  try {
+    if (typeof source === 'object' && 'design' in source) {
+      const design = await fetchDesignEngines(source.design.organisationId, source.design.designId);
+      return { dictionaries: design.dictionaries, problem: null, design };
+    }
+    return { dictionaries: (await fetchServedDictionaries()).dictionaries, problem: null };
+  } catch (e) {
+    return {
+      dictionaries: [],
+      problem: `The server's engines could not be loaded, so pasting is off: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
 }
 
 export class Engine {
@@ -835,23 +967,48 @@ export class Engine {
     return this.trap != null;
   }
 
-  /** Load the module and hand it both dictionaries (ADR-0052 §1). Defaults
-   * to fetching the artefact `scripts/build-wasm.sh` stages; tests inject a
-   * `fileLoader` instead — one code path (`wasm.ts`'s `loadWasm`), two
-   * loaders. */
-  static async init(loadBytes: ByteLoader = fetchLoader(DEFAULT_MODULE_URL)): Promise<Engine> {
-    const wasm = await loadWasm(loadBytes);
+  /** The dictionaries this engine booted with: each platform, the engine and version it came from, and whether it
+   * is the image's own (the floor). */
+  dictionaries: readonly { platform: string; engine?: string; version?: number; floor?: boolean }[] = [];
+
+  /** For a design's engine: each engine's version for that design, its pin and the upgrade offer. */
+  designEngines: DesignEngines | null = null;
+
+  /** Told the platform of every paste the module read, after it read it: a design pins the version it read with. */
+  onRead: ((platform: string) => void) | null = null;
+
+  private told(result: PasteResult): PasteResult {
+    if (result.summary.platform !== '') this.onRead?.(result.summary.platform);
+    return result;
+  }
+
+  /** Why the server's dictionaries did not load, when they did not. The engine still boots, so
+   * a design still draws; a paste is refused by the module, and the paste sheet shows this. */
+  dictionaryProblem: string | null = null;
+
+  /** Load the module and hand it the dictionaries (ADR-0052 §1, ADR-0044 Phase 5). Defaults to
+   * fetching the artefact `scripts/build-wasm.sh` stages and the dictionaries the server serves;
+   * tests inject a `fileLoader` and the tree's dictionaries instead — one code path
+   * (`wasm.ts`'s `loadWasm`), two loaders. */
+  static async init(
+    loadBytes: ByteLoader = fetchLoader(DEFAULT_MODULE_URL),
+    source: DictionarySource = 'server',
+  ): Promise<Engine> {
+    const [wasm, served] = await Promise.all([loadWasm(loadBytes), dictionariesFrom(source)]);
     const engine = new Engine(wasm);
-    for (const platform of DICT_PLATFORMS) {
-      const reply = wasm.call(OPCODES.OP_DICT, packDict(platform));
+    engine.dictionaryProblem = served.problem;
+    for (const dict of served.dictionaries) {
+      const reply = wasm.call(OPCODES.OP_DICT, packDict(dict));
       if (reply.length !== 0) {
         const view = decodeReply(reply);
         if (view.kind === 'error') {
-          throw new EngineError(view.error.code, `booting the ${platform} dictionary: ${view.error.detail}`);
+          throw new EngineError(view.error.code, `booting the ${dict.platform} dictionary: ${view.error.detail}`);
         }
-        throw new Error(`OP_DICT for ${platform} returned an unexpected non-empty, non-error reply`);
+        throw new Error(`OP_DICT for ${dict.platform} returned an unexpected non-empty, non-error reply`);
       }
     }
+    engine.dictionaries = served.dictionaries.map((d) => ({ platform: d.platform, engine: d.engine, version: d.version, floor: d.floor }));
+    engine.designEngines = served.design ?? null;
     return engine;
   }
 
@@ -873,6 +1030,31 @@ export class Engine {
       return [];
     }
     return view.rows;
+  }
+
+  /** The module alone, without the dictionaries `init` hands it: enough for opcodes that need no
+   * estate and no grammar, such as `OP_BARCODE`, and quicker to start on a phone. */
+  static async forReading(loadBytes: ByteLoader = fetchLoader(DEFAULT_MODULE_URL)): Promise<Engine> {
+    return new Engine(await loadWasm(loadBytes));
+  }
+
+  /** `OP_BARCODE` (VER-R, #400): a striped barcode read from one RGBA frame, as a canvas's
+   * `getImageData` gives it, or null when nothing was read. A frame the module refuses (too large,
+   * the wrong length) throws. */
+  readBarcode(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray): { format: string; text: string } | null {
+    const head = new Uint8Array(9);
+    const view = new DataView(head.buffer);
+    view.setUint32(0, width, true);
+    view.setUint32(4, height, true);
+    head[8] = 1;
+    const frame = concatBytes(head, new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength));
+    const rows = this.callFaces(OPCODES.OP_BARCODE, frame);
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    if (rows.length !== 1 || row.role !== FACES.FACE_BARCODE) {
+      throw new Error('OP_BARCODE reply: not one FACE_BARCODE row');
+    }
+    return { format: row.strings[0], text: row.strings[1] };
   }
 
   /** `OP_VAULT_KDF` (ADR-0043 §6): the 32-byte key that seals a person's vault key, from their
@@ -898,7 +1080,7 @@ export class Engine {
     const nonce = crypto.getRandomValues(new Uint8Array(16));
     const frame = pasteFrame(text, confirm, now, nonce, platform);
     const rows = this.callFaces(OPCODES.OP_PASTE, frame);
-    return readPasteReply(rows);
+    return this.told(readPasteReply(rows));
   }
 
   /** `OP_INV_ROWS`: one inventory kind's rows, undecoded — callers that only
@@ -997,7 +1179,7 @@ export class Engine {
     frame.set(idBytes, prefix.length + idLen.length);
     frame.set(textBytes, prefix.length + idLen.length + idBytes.length);
     const rows = this.callFaces(OPCODES.OP_PASTE_INTO, frame);
-    return readPasteReply(rows);
+    return this.told(readPasteReply(rows));
   }
 
   /** `OP_REDACT_TEXT` (ADR-0053 §6): the gate alone, for a pasted note — the
@@ -1079,6 +1261,20 @@ export class Engine {
   /** `OP_WORK_CLASHES` on a device (or a port on it): the plans under way there. Never writes. */
   runningOn(deviceId: string): RunningHere[] {
     return readRunningReply(this.callFaces(OPCODES.OP_WORK_CLASHES, workFrame(1, deviceId)));
+  }
+
+  /** `OP_DOCKER_READ` (MOD-8): `docker ps --format json` lines or a compose file read into containers, networks
+   * and published ports. The Rust reader keeps names, ports and networks and destroys the rest unread; it needs no
+   * design and writes nothing. Throws an `EngineError` for text that is neither shape. */
+  dockerRead(text: string): DockerRead {
+    return readDockerReply(this.callFaces(OPCODES.OP_DOCKER_READ, new TextEncoder().encode(text)));
+  }
+
+  /** `OP_GUARD_CHECK`: every refusal the Rust guards make of a proposed change (a `fathom-change 1`
+   * document, `writeChange`'s bytes), none when no guard objects. Writes nothing. Throws an `EngineError`
+   * for bytes that are not a change. */
+  guardCheck(change: Uint8Array): GuardRefusal[] {
+    return readGuardReply(this.callFaces(OPCODES.OP_GUARD_CHECK, change));
   }
 
   /** `OP_CHECK_GESTURE`, a field edit: `key` is a field key id from the registry. */

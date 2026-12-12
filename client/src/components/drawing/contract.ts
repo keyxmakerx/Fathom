@@ -56,6 +56,9 @@ import type { PortFace } from '../../document/compat';
 import type { ModelGuess } from '../../document/guessModel';
 import type { SwapPlan } from '../../document/swapModel';
 import type { CardPorts, Optic } from '../../document/cards';
+import type { DeviceHostnames, HostnameChange, HostnameRef } from '../../document/hostnames';
+import type { DeviceWifi, WifiChange } from '../../document/wifi';
+import type { DeviceDns, DnsChange, DnsServerRef, DnsZoneView } from '../../document/dns';
 
 export type {
   CableEnd,
@@ -334,6 +337,50 @@ export type EditorChange =
  * Exception: `'duplicate-device'` always writes its copy, placed or not,
  * and reuses `{ refused }` as a NOTICE when the copy landed unplaced — the
  * document did still change. */
+/** One Docker container on a host, as the device panel lists it (MOD-8). */
+export interface ContainerView {
+  id: string;
+  name: string;
+  networks: string[];
+  /** `8080→80/tcp`, `127.0.0.1:8443→443/tcp`. */
+  ports: string[];
+}
+
+/** The Wi-Fi section's two members, grouped like `NotesActions`; `onWifi` is absent for a reader. */
+export interface WifiActions {
+  /** Read fresh off the held `Document`, `notesOf`'s own contract. */
+  wifiOf(id: string): DeviceWifi | null;
+  /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
+   * it. Absent where the person may only look. */
+  onWifi?(change: WifiChange): Promise<{ refused: string } | void>;
+  /** The IP plan's name for each VLAN ID, shown beside the number; absent or empty until the plan answers. */
+  vlanNames?: ReadonlyMap<number, string>;
+}
+
+/** The hostnames' members (MOD-11), grouped like `WifiActions`; `onHostname` is absent for a reader. */
+export interface HostnameActions {
+  /** Read fresh off the held `Document`, `notesOf`'s own contract. */
+  hostnamesOf(deviceId: string): DeviceHostnames | null;
+  /** What a proxy can be: every container and device in the design. Asked for only when a form opens. */
+  proxies(): { containers: HostnameRef[]; devices: HostnameRef[] };
+  /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
+   * it. Absent where the person may only look. */
+  onHostname?(change: HostnameChange): Promise<{ refused: string } | void>;
+}
+
+/** The DNS servers' members (MOD-12), grouped like `HostnameActions`; `onDns` is absent for a reader. */
+export interface DnsActions {
+  /** Read fresh off the held `Document`, `notesOf`'s own contract. */
+  dnsOf(deviceId: string): DeviceDns | null;
+  /** What a forward can point at: every server in the design. Asked for only when a form opens. */
+  servers(): DnsServerRef[];
+  /** The zones the design holds, for serving one a second server already has. Asked for only when a form opens. */
+  zones(): DnsZoneView[];
+  /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
+   * it. Absent where the person may only look. */
+  onDns?(change: DnsChange): Promise<{ refused: string } | void>;
+}
+
 export interface EditorActions {
   /** Optional — ADR-0052 §5's view-only rendering: a caller that holds only
    * `read` capability (`RacksPlace.tsx`'s `canDraw`) omits this entirely
@@ -365,6 +412,16 @@ export interface EditorActions {
    * absent renders no Notes section at all, not an empty one (ADR-0052 §5's
    * "no action, not a disabled one"). */
   notesOf?(ownerId: string): NoteView[];
+  /** MOD-8 — the Docker containers on `deviceId`, with their networks and published ports in words, read fresh off
+   * the caller's held `Document` like `notesOf`. Optional; the panel shows a Containers section only for a host that
+   * has some. Read-only: containers are added by pasting `docker ps` output or a compose file. */
+  containersOf?(deviceId: string): ContainerView[];
+  /** MOD-10 — the device panel's Wi-Fi section. Optional; absent renders no section. */
+  wifi?: WifiActions;
+  /** MOD-11 — the hostnames under each container and on a device's own panel. Optional; absent renders none. */
+  hostnames?: HostnameActions;
+  /** MOD-12 — the DNS servers under each container and on a device's own panel. Optional; absent renders none. */
+  dns?: DnsActions;
   /** Typed text is stored exactly as given; pasted text is the caller's own
    * job to run through the redaction gate FIRST (`engine.ts`'s
    * `redactText`, ADR-0053 §6) before this is ever called — this function

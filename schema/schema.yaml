@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.44"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.47"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -49,6 +49,9 @@ schema:
                     # 0.42  Device.role ups and pdu (MOD-7)
                     # 0.43  load balancers: virtual servers and pools (ADR-0093)
                     # 0.44  a spare can hold docs and a photo (VER-5)
+                    # 0.45  shipments on spares and the firmware a spare carries (INV-3, INV-4)
+                    # 0.46  a doc's kind (device docs and runbooks, #59)
+                    # 0.47  Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10, MOD-11, MOD-12)
   oldest_readable: "0.10"   # The oldest header a reader opens. Kinds and edges added later say `since:`;
                             # schemagen derives the accepted versions and the kinds each may hold.
 
@@ -313,6 +316,12 @@ classes:
       - VirtualServer
       - LbPool
       - LbPoolMember
+      # Wi-Fi networks, public hostnames, DNS servers and zones (0.47, MOD-10 to MOD-12): lists on
+      # a site, a device or a container; the client draws no box.
+      - WifiNetwork
+      - Hostname
+      - DnsServer
+      - DnsZone
     doc: |
       Anything a person can put somewhere on the diagram. ADR-0035.
   - class: Notable
@@ -340,6 +349,11 @@ classes:
       The things a Doc can be about through DocOn (ADR-0061 round 7). A model's doc and a
       design-wide doc have no DocOn edge. StockItem joined in 0.44 (VER-5, ADR-0094 decision 10)
       so a spare sorted out of Unsorted keeps the photo of its box.
+  - class: DnsHost
+    members: [Device, Container]
+    doc: |
+      The owners of DnsServer (MOD-12, 0.47): a box or a container that runs a DNS server. A
+      class rather than two edges so a server's identity can say `owner(DnsHost)`.
 
 kinds:
   # Identity tuples are transcribed only where 11 §10.3 or 19 states them. Kinds for which no
@@ -1810,6 +1824,7 @@ kinds:
       - { name: body, type: Text, card: "1", emit: "—", doc: "Markdown text. Rendered as a safe subset: no raw HTML, no remote images." }
       - { name: how, type: "enum { typed, pasted }", card: "1", emit: "—", doc: "How the body arrived; a pasted body passed the gate first." }
       - { name: model, type: Identifier, card: "0..1", emit: "—", doc: "A catalogue model id: the doc shows on every thing of that model." }
+      - { name: kind, type: "enum { device_page, runbook, incident, overview, note }", card: "0..1", emit: "—", doc: "What sort of doc it is (#59, 0.46): a device's own page, a runbook, an incident, an overview or a note. Absent reads as a note. The body may name things by id as [[<node id>]] and hold live fact blocks as [[facts <node id>]] or [[facts:ports <node id>]]; both are drawn from the graph when the doc opens." }
     identity: []
 
   - kind: DocLink
@@ -2187,7 +2202,7 @@ kinds:
       - { name: name, type: Text, card: "0..1", emit: "—", doc: "What it is, in words: \"Patch lead, Cat6, 2 m, blue\"." }
       - { name: serial, type: Identifier, card: "0..1", emit: "—", doc: Inventory. Sensitive-ish; never leaves the workspace -- Chassis.serial's own doc. }
       - { name: count, type: u32, card: "0..1", emit: "—", doc: "How many, for things without a serial. Absent means one." }
-      - { name: state, type: "enum { spare, reserved, on_order, in_repair, lent, retired }", card: "1", emit: "—", doc: "Where it stands. A reserved item names its step through ReservedFor." }
+      - { name: state, type: "enum { spare, reserved, on_order, in_transit, in_repair, lent, retired }", card: "1", emit: "—", doc: "Where it stands. A reserved item names its step through ReservedFor. in_transit (0.45): shipped, on its way; `due` is when it is expected." }
       - { name: bin, type: Text, card: "0..1", emit: "—", doc: "Where in its store: \"bin 3\", \"top drawer\"." }
       - { name: optic, type: Transceiver, card: "0..1", emit: "—", doc: "For an optic: what fitting it puts in the cage (PhysicalPort.transceiver's shape)." }
       - { name: due, type: Text, card: "0..1", emit: "—", doc: "When it is due: an order's delivery, a repair's return, a loan's end. An ISO date." }
@@ -2197,6 +2212,10 @@ kinds:
       - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
       - { name: assigned_to, type: Text, card: "0..1", emit: "—", doc: "0.34 — who is seeing to it while it is on order, away or lent: an account, by id." }
       - { name: ticket, type: Text, card: "0..1", emit: "—", doc: "0.34 — its order, repair or loan in an outside tool: a link or a number." }
+      - { name: carrier, type: Text, card: "0..1", emit: "—", doc: "0.45 — who is bringing it while it is in transit, as typed: \"DHL\". Never looked up." }
+      - { name: tracking, type: Text, card: "0..1", emit: "—", doc: "0.45 — the carrier's tracking number while it is in transit, as typed. Never looked up, never sent to an AI (ADR-0076 decision 10's rule for an RMA number)." }
+      - { name: version, type: OsVersion, card: "0..1", emit: "—", doc: "0.45 — the firmware it carries, as read or typed, so a spare behind its model's FirmwareTarget is flagged before it is fitted (INV-4)." }
+      - { name: platform, type: PlatformId, card: "0..1", emit: "—", doc: "0.45 — which version scheme `version` is read in. Filled when the version is written, from the model's FirmwareTarget or a device of that model; a version with no scheme is never ordered (INV-4)." }
     identity: []
 
   - kind: StockLevel
@@ -2462,6 +2481,81 @@ kinds:
       - { name: port, type: L4Port, card: "0..1", emit: "—", doc: "Absent means the flow's own port." }
     identity:
       - [ owner(LbPool), address, port ]
+
+  # MOD-10, MOD-11 and MOD-12 (0.47, one bump, ADR-0058's precedent). Appended at the tail (62 §13).
+  - kind: WifiNetwork
+    since: "0.47"
+    layer: config
+    emits: false
+    doc: |
+      A Wi-Fi network (an SSID) a site offers, as the access points are configured to
+      broadcast it (MOD-10; ADR-0083 decision 2: the drawing holds what is configured). Owned
+      by the Site through HasWifiNetwork; the access points that broadcast it are Broadcasts
+      edges from Devices, so one network on ten access points is one node and ten edges.
+      NO PASSPHRASE FIELD, EVER. A pre-shared key, an enterprise password or a RADIUS secret
+      belongs in the vault (ADR-0042), never in the design (CLAUDE.md rule 4); nothing here
+      may gain one. NOTHING PARSES ONE YET: it is entered by hand.
+    fields:
+      - { name: ssid, type: Text, card: "1", emit: "—", doc: "The network name, 1 to 32 octets: IEEE 802.11-2016 section 9.4.2.2 as cited by Fuchsia's fuchsia.wlan.ieee80211 MAX_SSID_BYTE_LEN and Microsoft's DOT11_SSID, both read 2026-12-11. The schema type is Text; the command that writes it refuses a name outside that length." }
+      - { name: bands, type: "enum { ghz24, ghz5, ghz6 }", card: "0..n", emit: "—", doc: "The bands it is offered on: ghz24 (2.4 GHz), ghz5 (5 GHz), ghz6 (6 GHz). The tokens carry no underscore inside the number because the schema grammar's enum segments must start a-z (schemagen: `ghz_2_4` is refused). Absent means not stated, not every band." }
+      - { name: vlan_id, type: VlanId, card: "0..1", emit: "—", doc: "The VLAN its clients land on, where the access points tag it." }
+      - { name: security, type: "enum { open, owe, wpa2_personal, wpa3_personal, wpa2_wpa3_personal, wpa2_enterprise, wpa3_enterprise }", card: "0..1", emit: "—", doc: "How a client authenticates. The mode only: never the passphrase, never a password." }
+      - { name: hidden, type: bool, card: "0..1", emit: "—", doc: "True when the SSID is not announced in beacons." }
+      - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
+    identity:
+      - [ owner(Site), ssid ]
+
+  - kind: Hostname
+    since: "0.47"
+    layer: config
+    emits: false
+    doc: |
+      A name a service answers to (MOD-11): app.example.org, nas.home.arpa. Owned by the Site
+      through HasHostname. ServedBy points at what answers it (a Container, a PublishedPort or
+      a Device); RoutedVia at the reverse proxy in front (a Container or a Device). The name is
+      text the design keeps: Fathom never resolves it and never opens a connection to it
+      (invariant 2).
+    fields:
+      - { name: name, type: Fqdn, card: "1", emit: "—", doc: "The name, stored as text and never resolved (invariant 2)." }
+      - { name: public, type: bool, card: "0..1", emit: "—", doc: "True when it is reachable from the internet; false when only inside. Absent means not stated." }
+      - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
+    identity:
+      - [ owner(Site), name ]
+
+  - kind: DnsServer
+    since: "0.47"
+    layer: config
+    emits: false
+    doc: |
+      A DNS server a device or container runs (MOD-12): Unbound on the router, Pi-hole in a
+      container. Owned by that Device or Container through HasDnsServer. Serves says which
+      zones it answers; Forwards says where it sends the rest. What the config SAYS, never an
+      observation: Fathom does not query it.
+      Identity is the owner and the software: one Unbound on one box is one server, and the
+      second reading of the same box finds it again. Two servers of the SAME software on one
+      owner are not told apart by re-identification; a design that holds that shape adds the
+      second by hand.
+    fields:
+      - { name: software, type: "enum { unbound, dnsmasq, bind, pihole, adguard_home, coredns, powerdns, technitium, windows, other }", card: "1", emit: "—", doc: "What runs it." }
+      - { name: role, type: "enum { resolver, authoritative, both }", card: "1", emit: "—", doc: "A resolver answers for clients by asking others; an authoritative server holds zones; both does both." }
+      - { name: forwarders, type: IpAddr, card: "0..n", emit: "—", doc: "Forwarders outside the design (1.1.1.1), for every name. A forward to a server that is in the design is a Forwards edge, and a forward for one domain only is a Forwards edge's domain." }
+      - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
+    identity:
+      - [ owner(DnsHost), software ]
+
+  - kind: DnsZone
+    since: "0.47"
+    layer: config
+    emits: false
+    doc: |
+      A DNS zone the design's servers answer for (MOD-12): home.arpa, example.org. Owned by
+      the Site through HasDnsZone; a Serves edge from each DnsServer that answers it. The
+      records inside a zone are not modelled.
+    fields:
+      - { name: name, type: Fqdn, card: "1", emit: "—", doc: "The zone's name, stored as text and never resolved (invariant 2)." }
+      - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
+    identity:
+      - [ owner(Site), name ]
 
 edges:
   # reverse_index is true throughout: 12's DepKey::Adjacency and 19 §8.3's increment scope
@@ -4384,6 +4478,128 @@ edges:
     fields: []
     emit_dict: null
     doc: The source NAT pool a virtual server translates from when source_translation is snat_pool (ADR-0093).
+
+  # MOD-10, MOD-11 and MOD-12 (0.47).
+  - edge: HasWifiNetwork
+    since: "0.47"
+    class: containment
+    from: [Site]
+    to: [WifiNetwork]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The site that offers the Wi-Fi network. HasDevice's shape.
+  - edge: Broadcasts
+    since: "0.47"
+    class: reference
+    from: [Device]
+    to: [WifiNetwork]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      An access point (any Device) broadcasts the network (MOD-10). A REFERENCE EDGE because the
+      network has its containment parent in the site. Removing the device drops it from the
+      network; the network stays.
+  - edge: HasHostname
+    since: "0.47"
+    class: containment
+    from: [Site]
+    to: [Hostname]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The site that owns the hostname. HasDevice's shape.
+  - edge: ServedBy
+    since: "0.47"
+    class: reference
+    from: [Hostname]
+    to: [Container, PublishedPort, Device]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      What answers the name (MOD-11): the container, the published port on its host, or the
+      device. At most one: a name with two answers is two names, or a load balancer that is
+      the answer.
+  - edge: RoutedVia
+    since: "0.47"
+    class: reference
+    from: [Hostname]
+    to: [Container, Device]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields:
+      - { name: tls, type: "enum { terminates, passes_through }", card: "0..1", emit: "—", doc: "Whether the proxy ends the TLS session (terminates) or hands it on unopened, routing on the SNI (passes_through). HAProxy, Caddy and Traefik do both." }
+    emit_dict: null
+    doc: |
+      The reverse proxy in front of the name (MOD-11): HAProxy, Caddy or Traefik, as a
+      container or as a device. ServedBy still says what answers behind it.
+  - edge: HasDnsServer
+    since: "0.47"
+    class: containment
+    from: [DnsHost]
+    to: [DnsServer]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The device or container that runs the DNS server. HasDhcpServer's shape; the class is expanded at codegen (62 §6.2).
+  - edge: HasDnsZone
+    since: "0.47"
+    class: containment
+    from: [Site]
+    to: [DnsZone]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The site that owns the zone. HasDevice's shape.
+  - edge: Serves
+    since: "0.47"
+    class: reference
+    from: [DnsServer]
+    to: [DnsZone]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The zones this server answers for (MOD-12).
+  - edge: Forwards
+    since: "0.47"
+    class: reference
+    from: [DnsServer]
+    to: [DnsServer]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields:
+      - { name: domain, type: Fqdn, card: "0..1", emit: "—", doc: "The domain forwarded. Absent means every name." }
+    emit_dict: null
+    doc: |
+      This server sends queries it cannot answer to that one (MOD-12): "Unbound forwards to Ruby"
+      is one edge. A forwarder outside the design is the `forwarders` field of the server.
 
 derived_edges:
   # Contract: separate arena, never serialised, never merged, never edited; rebuilt on load

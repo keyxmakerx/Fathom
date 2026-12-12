@@ -3,7 +3,7 @@
 
 /** `schema.yaml`'s declared `schema.version`, verbatim (62 §16.1). Mirrors
  * `fathom_ir::generated::SCHEMA_VERSION` — same source, both emitters. */
-export const SCHEMA_VERSION = "0.44";
+export const SCHEMA_VERSION = "0.47";
 
 /** Node kinds, declaration order (62 §2.3). */
 export type NodeKind =
@@ -104,7 +104,11 @@ export type NodeKind =
   | "DhcpServer"
   | "VirtualServer"
   | "LbPool"
-  | "LbPoolMember";
+  | "LbPoolMember"
+  | "WifiNetwork"
+  | "Hostname"
+  | "DnsServer"
+  | "DnsZone";
 export const NODE_KINDS: readonly NodeKind[] = [
   "Site",
   "Device",
@@ -204,6 +208,10 @@ export const NODE_KINDS: readonly NodeKind[] = [
   "VirtualServer",
   "LbPool",
   "LbPoolMember",
+  "WifiNetwork",
+  "Hostname",
+  "DnsServer",
+  "DnsZone",
 ];
 
 /** Asserted edge kinds, declaration order. */
@@ -346,7 +354,16 @@ export type EdgeKind =
   | "HasLbPool"
   | "HasPoolMember"
   | "UsesPool"
-  | "SnatFrom";
+  | "SnatFrom"
+  | "HasWifiNetwork"
+  | "Broadcasts"
+  | "HasHostname"
+  | "ServedBy"
+  | "RoutedVia"
+  | "HasDnsServer"
+  | "HasDnsZone"
+  | "Serves"
+  | "Forwards";
 export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasDevice",
   "HasChassis",
@@ -487,6 +504,15 @@ export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasPoolMember",
   "UsesPool",
   "SnatFrom",
+  "HasWifiNetwork",
+  "Broadcasts",
+  "HasHostname",
+  "ServedBy",
+  "RoutedVia",
+  "HasDnsServer",
+  "HasDnsZone",
+  "Serves",
+  "Forwards",
 ];
 
 /** Derived edge kinds — separate arena, never serialised (62 §11.4). */
@@ -513,7 +539,7 @@ export const DERIVED_EDGE_KINDS: readonly DerivedEdgeKind[] = [
 /** `schema.oldest_readable`. Mirrors `fathom_ir::generated::OLDEST_READABLE_SCHEMA_VERSION`. */
 export const OLDEST_READABLE_SCHEMA_VERSION = "0.10";
 /** The older headers a reader accepts. Mirrors `fathom_ir::generated::ACCEPTED_OLDER_SCHEMA_VERSIONS`. */
-export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43"];
+export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46"];
 /** The minor that first declared a node kind (`since:`); absent when as old as the oldest readable. */
 export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   NatPool: 39,
@@ -559,6 +585,10 @@ export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   VirtualServer: 43,
   LbPool: 43,
   LbPoolMember: 43,
+  WifiNetwork: 47,
+  Hostname: 47,
+  DnsServer: 47,
+  DnsZone: 47,
 };
 /** As `NODE_KIND_SINCE`, for asserted edge kinds. */
 export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
@@ -608,6 +638,15 @@ export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
   HasPoolMember: 43,
   UsesPool: 43,
   SnatFrom: 43,
+  HasWifiNetwork: 47,
+  Broadcasts: 47,
+  HasHostname: 47,
+  ServedBy: 47,
+  RoutedVia: 47,
+  HasDnsServer: 47,
+  HasDnsZone: 47,
+  Serves: 47,
+  Forwards: 47,
 };
 /** Edge kinds marked `retired: true`: read where history names them, never added by a new change. */
 export const RETIRED_EDGE_KINDS: readonly EdgeKind[] = [
@@ -750,7 +789,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Tag: ["name"],
   Label: ["text", "form", "w", "h"],
   Line: ["label"],
-  Doc: ["title", "body", "how", "model"],
+  Doc: ["title", "body", "how", "model", "kind"],
   DocLink: ["title", "url"],
   DocFile: ["name", "size", "media", "checked", "removed", "file_id", "sha256"],
   MaintenancePlan: ["title", "window_start", "window_end", "author", "stage", "outcome", "record", "checks", "release_notes", "assigned_to", "ticket", "team"],
@@ -769,7 +808,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Room: ["label", "floor"],
   RoomCorner: ["x_mm", "y_mm", "seq"],
   Store: ["name", "place", "note"],
-  StockItem: ["part", "model", "name", "serial", "count", "state", "bin", "optic", "due", "rma", "lent_to", "came_from", "note", "assigned_to", "ticket"],
+  StockItem: ["part", "model", "name", "serial", "count", "state", "bin", "optic", "due", "rma", "lent_to", "came_from", "note", "assigned_to", "ticket", "carrier", "tracking", "version", "platform"],
   StockLevel: ["model", "at_least"],
   IpamVrf: ["name", "route_distinguisher", "enforce_unique", "import_targets", "export_targets", "note"],
   IpamRouteTarget: ["value", "note"],
@@ -786,6 +825,10 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   VirtualServer: ["name", "destination", "port", "protocol", "enabled", "source_translation"],
   LbPool: ["name"],
   LbPoolMember: ["address", "port"],
+  WifiNetwork: ["ssid", "bands", "vlan_id", "security", "hidden", "note"],
+  Hostname: ["name", "public", "note"],
+  DnsServer: ["software", "role", "forwarders", "note"],
+  DnsZone: ["name", "note"],
 };
 
 /** The field-key registry — append-only, keys never reused (62 §17.1). */
@@ -1382,4 +1425,26 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "LbPool.name": 655,
   "LbPoolMember.address": 656,
   "LbPoolMember.port": 657,
+  "WifiNetwork.ssid": 680,
+  "WifiNetwork.bands": 681,
+  "WifiNetwork.vlan_id": 682,
+  "WifiNetwork.security": 683,
+  "WifiNetwork.hidden": 684,
+  "WifiNetwork.note": 685,
+  "Hostname.name": 686,
+  "Hostname.public": 687,
+  "Hostname.note": 688,
+  "RoutedVia.tls": 689,
+  "DnsServer.software": 690,
+  "DnsServer.role": 691,
+  "DnsServer.forwarders": 692,
+  "DnsServer.note": 693,
+  "DnsZone.name": 694,
+  "DnsZone.note": 695,
+  "Forwards.domain": 696,
+  "StockItem.carrier": 770,
+  "StockItem.tracking": 771,
+  "StockItem.version": 772,
+  "StockItem.platform": 773,
+  "Doc.kind": 780,
 };

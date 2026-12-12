@@ -239,14 +239,28 @@ fn interfaces_and_vlans_bind() {
     ));
 }
 
-/// The rules CSV shares the dictionary. A `<filter><rule>` in the XML must not
-/// be read as a CSV row: no policy binds from it.
+/// The rules CSV shares the dictionary, and its entries start with a uuid
+/// segment. A `<filter><rule>` in the XML is not read as a CSV row: its `uuid`
+/// is an attribute, which the XML front end places after the tag (`filter`,
+/// `rule`, `uuid`, ...), where only the XML's own legacy-filter entries look.
+/// Its `<type>` is the action, and the model's `<action>` leaf (which a legacy
+/// rule does not have) is not read.
 #[test]
 fn the_rules_csv_entries_do_not_read_the_xml() {
+    use fathom_ir::generated::ir_types::PolicyAction;
     let out = run(&config());
     let f = &out.fragment;
-    assert!(nodes_of(f, NodeKind::SecurityPolicy).is_empty());
-    assert!(nodes_of(f, NodeKind::PolicySet).is_empty());
+    let rules = nodes_of(f, NodeKind::SecurityPolicy);
+    assert_eq!(rules.len(), 1, "one legacy rule, bound once");
+    let name = BoundValue::Identifier(
+        scalar::Identifier::parse("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d").unwrap(),
+    );
+    assert!(has(rules[0], &name));
+    assert!(has(
+        rules[0],
+        &BoundValue::PolicyAction(PolicyAction::Permit)
+    ));
+    assert_eq!(nodes_of(f, NodeKind::PolicySet).len(), 1);
 }
 
 /// OPNsense's encrypted backup cannot be read: nothing binds, and its body is swept.

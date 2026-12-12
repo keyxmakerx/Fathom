@@ -20,11 +20,11 @@ use crate::protocol::{
 #[cfg(feature = "demo-estate")]
 use crate::OP_ESTATE_DEMO;
 use crate::{
-    OP_CABLE, OP_CHECKS, OP_CHECK_GESTURE, OP_DIAGRAM, OP_DICT, OP_ELEMENT, OP_ELEMENT_REMOVE,
-    OP_EQUIPMENT, OP_EQUIP_ADD, OP_EXPORT_PLAIN, OP_FIELD_SET, OP_FINDINGS, OP_INIT, OP_INSIDE,
-    OP_INV_ROWS, OP_LINK, OP_LOAD_PLAIN, OP_PASTE, OP_PASTE_INTO, OP_PLACE, OP_PLAN_PREVIEW,
-    OP_QUERY, OP_RACK_ELEVATION, OP_RACK_PLACE, OP_REDACT_TEXT, OP_SYNC, OP_TRACE, OP_VAULT_KDF,
-    OP_WORK_CLASHES,
+    OP_BARCODE, OP_CABLE, OP_CHECKS, OP_CHECK_GESTURE, OP_DIAGRAM, OP_DICT, OP_DOCKER_READ,
+    OP_ELEMENT, OP_ELEMENT_REMOVE, OP_EQUIPMENT, OP_EQUIP_ADD, OP_EXPORT_PLAIN, OP_FIELD_SET,
+    OP_FINDINGS, OP_GUARD_CHECK, OP_INIT, OP_INSIDE, OP_INV_ROWS, OP_LINK, OP_LOAD_PLAIN, OP_PASTE,
+    OP_PASTE_INTO, OP_PLACE, OP_PLAN_PREVIEW, OP_QUERY, OP_RACK_ELEVATION, OP_RACK_PLACE,
+    OP_REDACT_TEXT, OP_SYNC, OP_TRACE, OP_VAULT_KDF, OP_WORK_CLASHES,
 };
 
 pub struct Shell {
@@ -83,7 +83,10 @@ impl Shell {
             OP_PASTE_INTO => self.paste_into(req),
             OP_REDACT_TEXT => self.redact_text(req),
             OP_VAULT_KDF => crate::vaultkdf::call(req),
+            OP_BARCODE => crate::barcode::call(req),
             OP_WORK_CLASHES => self.work_clashes(req),
+            OP_DOCKER_READ => docker_read(req),
+            OP_GUARD_CHECK => self.guard_check(req),
             OP_LOAD_PLAIN => self.load_plain(req),
             OP_SYNC => self.sync(req),
             OP_EXPORT_PLAIN => self.export_plain(req),
@@ -3167,6 +3170,43 @@ fn nothing_understood(ingest: &fathom_ingest::IngestOutput) -> String {
          fact. Nothing was changed; what you had is still loaded.",
         lines.len()
     )
+}
+
+impl Shell {
+    /// `OP_GUARD_CHECK`: see [`crate::OP_GUARD_CHECK`].
+    fn guard_check(&self, req: &[u8]) -> Vec<u8> {
+        let change = match fathom_workspace::read_change(req) {
+            Ok(c) => c,
+            Err(e) => return protocol::encode_error(ERR_BAD_FRAME, &e.to_string()),
+        };
+        let empty = fathom_graph::Graph::new();
+        let before = self.estate.as_ref().unwrap_or(&empty);
+        protocol::encode_guard_reply(&fathom_workspace::guard_change(before, &change))
+    }
+}
+
+/// `OP_DOCKER_READ`: see [`crate::OP_DOCKER_READ`]. A free function: it touches no state.
+fn docker_read(req: &[u8]) -> Vec<u8> {
+    use fathom_ingest::docker::{read_docker, DockerRefusal};
+    match read_docker(req) {
+        Ok(read) => protocol::encode_docker_reply(&read),
+        Err(e) => protocol::encode_error(
+            ERR_INGEST_REFUSED,
+            &match e {
+                DockerRefusal::Undecodable { offset } => {
+                    format!("the paste is not UTF-8: the first bad byte is at offset {offset}")
+                }
+                DockerRefusal::TooLarge { bytes, lines } => format!(
+                    "the paste is {bytes} bytes over {lines} lines; the caps are {} and {}",
+                    fathom_ingest::MAX_PASTE_BYTES,
+                    fathom_ingest::MAX_PASTE_LINES
+                ),
+                DockerRefusal::NotDocker => {
+                    "this is not docker ps --format json output or a compose file".to_owned()
+                }
+            },
+        ),
+    }
 }
 
 fn refusal_text(e: fathom_ingest::IngestRefusal) -> String {

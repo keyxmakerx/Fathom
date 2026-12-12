@@ -366,6 +366,8 @@ async fn app_with(
         ai_connector: connector,
         termix: None,
         device_reader: None,
+        engines: None,
+        log_ship: Default::default(),
     };
     fathom_server::api::router(api_state)
         .merge(design_api::router(design_state))
@@ -420,7 +422,7 @@ fn a_payload(seed: u128) -> Vec<u8> {
     fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
 }
 
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 44;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 47;
 
 fn save_body(payload: &[u8]) -> Vec<u8> {
     let mut out = CURRENT_SCHEMA_WIRE_VERSION.to_le_bytes().to_vec();
@@ -4442,6 +4444,786 @@ async fn a_host_ai_sends_a_protocol_by_name_and_a_version_with_its_os_name() {
     assert_eq!(status, "200", "{}", text(&body));
     let after = String::from_utf8_lossy(&read(7).await.to_canonical_bytes()).into_owned();
     assert!(after.contains("\"os_version\":\"26.04\""), "{after}");
+}
+
+/// MOD-8: what a Docker paste adds (a host, a container, its network, the attachment and a
+/// published port) reads back through `read_design`'s own reading. At layout an AI sees the
+/// containers, networks and ports; the bind address and the subnet are addresses, so they wait
+/// for that tier, and so does the attachment itself (`AttachedTo` is an addresses edge).
+#[test]
+fn a_host_with_containers_reads_back_at_layout_and_its_addresses_at_addresses() {
+    use fathom_ir::generated::ir_types::{
+        ContainerField, ContainerNetworkDriver, ContainerNetworkField, EdgeKind, PublishedPortField,
+    };
+    use fathom_server::ai_reading::{reading, Tier};
+    use std::collections::BTreeSet;
+
+    let p = prov(8);
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(80)), "docker fixture")
+        .expect("open batch");
+    let host = g
+        .insert_node(NodeKind::Device, Ulid(81), p.clone())
+        .expect("host");
+    g.set_field(
+        host.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier("blackopal".into()),
+        p.clone(),
+    )
+    .expect("hostname");
+    let container = g
+        .insert_node(NodeKind::Container, Ulid(82), p.clone())
+        .expect("container");
+    g.set_field(
+        container.into(),
+        ContainerField::Name.key(),
+        scalar::Identifier("jellyfin".into()),
+        p.clone(),
+    )
+    .expect("container name");
+    let network = g
+        .insert_node(NodeKind::ContainerNetwork, Ulid(83), p.clone())
+        .expect("network");
+    g.set_field(
+        network.into(),
+        ContainerNetworkField::Name.key(),
+        scalar::Text("media_default".into()),
+        p.clone(),
+    )
+    .expect("network name");
+    g.set_field(
+        network.into(),
+        ContainerNetworkField::Driver.key(),
+        ContainerNetworkDriver::from_token("bridge"),
+        p.clone(),
+    )
+    .expect("driver");
+    g.set_field(
+        network.into(),
+        ContainerNetworkField::Subnet.key(),
+        vec![scalar::IpPrefix {
+            addr: "172.28.0.0".parse().expect("an address"),
+            len: 16,
+        }],
+        p.clone(),
+    )
+    .expect("subnet");
+    let port = g
+        .insert_node(NodeKind::PublishedPort, Ulid(84), p.clone())
+        .expect("port");
+    g.set_field(
+        port.into(),
+        PublishedPortField::Protocol.key(),
+        scalar::IpProtocol(6),
+        p.clone(),
+    )
+    .expect("protocol");
+    g.set_field(
+        port.into(),
+        PublishedPortField::ContainerPort.key(),
+        scalar::L4Port(8096),
+        p.clone(),
+    )
+    .expect("container port");
+    g.set_field(
+        port.into(),
+        PublishedPortField::HostPort.key(),
+        scalar::L4Port(8096),
+        p.clone(),
+    )
+    .expect("host port");
+    g.set_field(
+        port.into(),
+        PublishedPortField::HostAddress.key(),
+        scalar::IpAddr("10.0.0.5".parse().expect("an address")),
+        p.clone(),
+    )
+    .expect("host address");
+    for (n, kind, from, to) in [
+        (85, EdgeKind::HasContainer, host, container),
+        (86, EdgeKind::HasContainerNetwork, host, network),
+        (87, EdgeKind::HasPublishedPort, container, port),
+        (88, EdgeKind::AttachedTo, container, network),
+    ] {
+        g.insert_edge(kind, Ulid(n), from, to, p.clone())
+            .expect("an edge");
+    }
+    g.end_batch().expect("close batch");
+
+    let read = |tiers: &[Tier]| {
+        let tiers: BTreeSet<Tier> = tiers.iter().copied().collect();
+        let out = reading(&g, &tiers).expect("a reading");
+        String::from_utf8(out.document.to_canonical_bytes()).expect("utf-8")
+    };
+
+    let layout = read(&[Tier::Layout]);
+    for word in [
+        "blackopal",
+        "jellyfin",
+        "media_default",
+        "\"driver\":\"bridge\"",
+        "\"container_port\":\"8096\"",
+        "\"host_port\":\"8096\"",
+        "\"protocol\":\"6\"",
+        "\"HasContainer\"",
+        "\"HasContainerNetwork\"",
+        "\"HasPublishedPort\"",
+    ] {
+        assert!(layout.contains(word), "{word} missing at layout: {layout}");
+    }
+    for word in ["10.0.0.5", "172.28.0.0", "\"AttachedTo\""] {
+        assert!(
+            !layout.contains(word),
+            "{word} must wait for addresses: {layout}"
+        );
+    }
+
+    let addresses = read(&[Tier::Layout, Tier::Addresses]);
+    for word in ["10.0.0.5", "172.28.0.0/16", "\"AttachedTo\""] {
+        assert!(
+            addresses.contains(word),
+            "{word} missing at addresses: {addresses}"
+        );
+    }
+}
+
+/// A small estate holding every MOD-10, MOD-11 and MOD-12 kind (schema 0.47): an access point
+/// that broadcasts a Wi-Fi network, a hostname served by a container behind a proxy, and a DNS
+/// server that serves a zone and forwards to another. Every text field carries a marker word,
+/// so a test can say which ones reached a reading.
+fn wifi_names_and_dns_graph() -> Graph {
+    use fathom_ir::generated::ir_types::{
+        ContainerField, DnsServerField, DnsServerRole, DnsServerSoftware, DnsZoneField,
+        ForwardsField, HostnameField, RoutedViaField, RoutedViaTls, WifiNetworkBands,
+        WifiNetworkField, WifiNetworkSecurity,
+    };
+    let p = prov(9);
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(90)), "wifi names and dns fixture")
+        .expect("open batch");
+    let node = |g: &mut Graph, kind: NodeKind, n: u128| {
+        g.insert_node(kind, Ulid(n), p.clone()).expect("a node")
+    };
+    let site = node(&mut g, NodeKind::Site, 91);
+    let ap = node(&mut g, NodeKind::Device, 92);
+    let wifi = node(&mut g, NodeKind::WifiNetwork, 93);
+    let host = node(&mut g, NodeKind::Hostname, 94);
+    let proxy = node(&mut g, NodeKind::Container, 95);
+    let dns = node(&mut g, NodeKind::DnsServer, 96);
+    let upstream = node(&mut g, NodeKind::DnsServer, 97);
+    let zone = node(&mut g, NodeKind::DnsZone, 98);
+    g.set_field(
+        ap.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier("ap-hall".into()),
+        p.clone(),
+    )
+    .expect("hostname");
+    g.set_field(
+        proxy.into(),
+        ContainerField::Name.key(),
+        scalar::Identifier("caddy".into()),
+        p.clone(),
+    )
+    .expect("container name");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Ssid.key(),
+        scalar::Text("HomeNet".into()),
+        p.clone(),
+    )
+    .expect("ssid");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Bands.key(),
+        vec![
+            WifiNetworkBands::from_token("ghz5"),
+            WifiNetworkBands::from_token("ghz6"),
+        ],
+        p.clone(),
+    )
+    .expect("bands");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::VlanId.key(),
+        scalar::VlanId(30),
+        p.clone(),
+    )
+    .expect("vlan");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Security.key(),
+        WifiNetworkSecurity::from_token("wpa3_personal"),
+        p.clone(),
+    )
+    .expect("security");
+    g.set_field(wifi.into(), WifiNetworkField::Hidden.key(), true, p.clone())
+        .expect("hidden");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Note.key(),
+        scalar::Text("wifi-note-marker".into()),
+        p.clone(),
+    )
+    .expect("wifi note");
+    g.set_field(
+        host.into(),
+        HostnameField::Name.key(),
+        scalar::Fqdn("files.example.org".into()),
+        p.clone(),
+    )
+    .expect("hostname name");
+    g.set_field(host.into(), HostnameField::Public.key(), true, p.clone())
+        .expect("public");
+    g.set_field(
+        host.into(),
+        HostnameField::Note.key(),
+        scalar::Text("hostname-note-marker".into()),
+        p.clone(),
+    )
+    .expect("hostname note");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Software.key(),
+        DnsServerSoftware::from_token("unbound"),
+        p.clone(),
+    )
+    .expect("software");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Role.key(),
+        DnsServerRole::from_token("resolver"),
+        p.clone(),
+    )
+    .expect("role");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Forwarders.key(),
+        vec![scalar::IpAddr("9.9.9.9".parse().expect("an address"))],
+        p.clone(),
+    )
+    .expect("forwarders");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Note.key(),
+        scalar::Text("dns-note-marker".into()),
+        p.clone(),
+    )
+    .expect("dns note");
+    g.set_field(
+        upstream.into(),
+        DnsServerField::Software.key(),
+        DnsServerSoftware::from_token("pihole"),
+        p.clone(),
+    )
+    .expect("software");
+    g.set_field(
+        upstream.into(),
+        DnsServerField::Role.key(),
+        DnsServerRole::from_token("both"),
+        p.clone(),
+    )
+    .expect("role");
+    g.set_field(
+        zone.into(),
+        DnsZoneField::Name.key(),
+        scalar::Fqdn("home.arpa".into()),
+        p.clone(),
+    )
+    .expect("zone name");
+    g.set_field(
+        zone.into(),
+        DnsZoneField::Note.key(),
+        scalar::Text("zone-note-marker".into()),
+        p.clone(),
+    )
+    .expect("zone note");
+    let edge = |g: &mut Graph, kind: EdgeKind, n: u128, from, to| {
+        g.insert_edge(kind, Ulid(n), from, to, p.clone())
+            .expect("an edge")
+    };
+    edge(&mut g, EdgeKind::HasWifiNetwork, 100, site, wifi);
+    edge(&mut g, EdgeKind::Broadcasts, 101, ap, wifi);
+    edge(&mut g, EdgeKind::HasHostname, 102, site, host);
+    edge(&mut g, EdgeKind::ServedBy, 103, host, proxy);
+    let via = edge(&mut g, EdgeKind::RoutedVia, 104, host, proxy);
+    g.set_field(
+        via.into(),
+        RoutedViaField::Tls.key(),
+        RoutedViaTls::from_token("terminates"),
+        p.clone(),
+    )
+    .expect("tls");
+    edge(&mut g, EdgeKind::HasDnsServer, 105, ap, dns);
+    edge(&mut g, EdgeKind::HasDnsServer, 106, proxy, upstream);
+    edge(&mut g, EdgeKind::HasDnsZone, 107, site, zone);
+    edge(&mut g, EdgeKind::Serves, 108, dns, zone);
+    let fwd = edge(&mut g, EdgeKind::Forwards, 109, dns, upstream);
+    g.set_field(
+        fwd.into(),
+        ForwardsField::Domain.key(),
+        scalar::Fqdn("corp.example.org".into()),
+        p.clone(),
+    )
+    .expect("domain");
+    g.end_batch().expect("close batch");
+    g
+}
+
+/// MOD-10 to MOD-12: Wi-Fi networks, hostnames, DNS servers and zones, and their edges, are read
+/// and may be proposed at the addresses level, and at layout alone none of them leaves; their
+/// notes wait for the notes level, as an overlay network's does.
+#[test]
+fn wifi_hostnames_and_dns_are_absent_at_layout_and_read_and_proposed_at_addresses() {
+    use fathom_server::ai_reading::{
+        needed_tier_edge, needed_tier_node, reading, settable_edge_field, settable_edge_kind,
+        settable_node_field, settable_node_kind, shows_edge_kind, shows_node_kind, why_hidden,
+        why_hidden_edge, Hidden, Tier,
+    };
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers = |t: &[Tier]| -> BTreeSet<Tier> { t.iter().copied().collect() };
+    let read = |t: &[Tier]| {
+        let out = reading(&g, &tiers(t)).expect("a reading");
+        String::from_utf8(out.document.to_canonical_bytes()).expect("utf-8")
+    };
+    let layout_tiers = tiers(&[Tier::Layout]);
+    let addresses_tiers = tiers(&[Tier::Layout, Tier::Addresses]);
+    let kinds = [
+        NodeKind::WifiNetwork,
+        NodeKind::Hostname,
+        NodeKind::DnsServer,
+        NodeKind::DnsZone,
+    ];
+    let edges = [
+        EdgeKind::HasWifiNetwork,
+        EdgeKind::Broadcasts,
+        EdgeKind::HasHostname,
+        EdgeKind::ServedBy,
+        EdgeKind::RoutedVia,
+        EdgeKind::HasDnsServer,
+        EdgeKind::HasDnsZone,
+        EdgeKind::Serves,
+        EdgeKind::Forwards,
+    ];
+    for kind in kinds {
+        assert!(!shows_node_kind(&layout_tiers, kind), "{kind:?} at layout");
+        assert!(shows_node_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(needed_tier_node(kind), Some(Tier::Addresses), "{kind:?}");
+        assert!(!settable_node_kind(&layout_tiers, kind), "{kind:?}");
+        assert!(settable_node_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(
+            why_hidden(kind, &layout_tiers),
+            Some(Hidden::NeedsLevel(Tier::Addresses))
+        );
+        assert_eq!(why_hidden(kind, &addresses_tiers), None);
+    }
+    for kind in edges {
+        assert!(!shows_edge_kind(&layout_tiers, kind), "{kind:?} at layout");
+        assert!(shows_edge_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(needed_tier_edge(kind), Some(Tier::Addresses), "{kind:?}");
+        assert!(!settable_edge_kind(&layout_tiers, kind), "{kind:?}");
+        assert!(settable_edge_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(why_hidden_edge(kind, &addresses_tiers), None);
+    }
+    assert!(settable_edge_field(&addresses_tiers, EdgeKind::RoutedVia, "tls").is_some());
+    assert!(settable_edge_field(&addresses_tiers, EdgeKind::Forwards, "domain").is_some());
+    assert!(settable_node_field(&addresses_tiers, NodeKind::WifiNetwork, "ssid").is_some());
+    assert!(settable_node_field(&addresses_tiers, NodeKind::DnsServer, "forwarders").is_some());
+    assert!(settable_node_field(&addresses_tiers, NodeKind::DnsServer, "note").is_none());
+
+    // At layout, nothing of the four reaches the reading, and it says what is waiting.
+    let layout = read(&[Tier::Layout]);
+    for word in [
+        "HomeNet",
+        "files.example.org",
+        "home.arpa",
+        "9.9.9.9",
+        "unbound",
+        "wpa3_personal",
+        "corp.example.org",
+        "\"Broadcasts\"",
+        "\"Forwards\"",
+        "\"RoutedVia\"",
+        "\"Serves\"",
+    ] {
+        assert!(!layout.contains(word), "{word} must wait: {layout}");
+    }
+    assert!(
+        layout.contains(
+            "\"needsLevel\":{\"addresses\":{\"DnsServer\":2,\"DnsZone\":1,\"Hostname\":1,\"WifiNetwork\":1}}"
+        ),
+        "{layout}"
+    );
+    assert!(
+        layout.contains("ap-hall") && layout.contains("caddy"),
+        "{layout}"
+    );
+
+    // At addresses, every kind, every listed field and every edge, never a note.
+    let addresses = read(&[Tier::Layout, Tier::Addresses]);
+    for word in [
+        "HomeNet",
+        "\"bands\":[\"ghz5\",\"ghz6\"]",
+        "\"vlan_id\":\"30\"",
+        "\"security\":\"wpa3_personal\"",
+        "\"hidden\":true",
+        "files.example.org",
+        "\"public\":true",
+        "\"software\":\"unbound\"",
+        "\"role\":\"resolver\"",
+        "9.9.9.9",
+        "\"software\":\"pihole\"",
+        "home.arpa",
+        "corp.example.org",
+        "\"tls\":\"terminates\"",
+        "\"HasWifiNetwork\"",
+        "\"Broadcasts\"",
+        "\"HasHostname\"",
+        "\"ServedBy\"",
+        "\"RoutedVia\"",
+        "\"HasDnsServer\"",
+        "\"HasDnsZone\"",
+        "\"Serves\"",
+        "\"Forwards\"",
+    ] {
+        assert!(addresses.contains(word), "{word} missing: {addresses}");
+    }
+    for marker in [
+        "wifi-note-marker",
+        "hostname-note-marker",
+        "dns-note-marker",
+        "zone-note-marker",
+    ] {
+        assert!(
+            !addresses.contains(marker),
+            "{marker} is notes: {addresses}"
+        );
+    }
+
+    // At notes, the notes too.
+    let notes = read(&[Tier::Layout, Tier::Addresses, Tier::Notes]);
+    for marker in [
+        "wifi-note-marker",
+        "hostname-note-marker",
+        "dns-note-marker",
+        "zone-note-marker",
+    ] {
+        assert!(notes.contains(marker), "{marker} missing: {notes}");
+    }
+}
+
+/// MOD-10: a Wi-Fi network has no passphrase, key, secret or password field, in the schema and
+/// on every list an AI is shown or may set from (ADR-0042: that belongs in the vault).
+#[test]
+fn a_wifi_network_has_no_passphrase_like_field_on_any_list() {
+    use fathom_ir::generated::ir_types::WifiNetworkField;
+    use fathom_server::ai_reading::{reading, settable_node_field, Tier};
+    use std::collections::BTreeSet;
+
+    let banned = [
+        "pass",
+        "psk",
+        "key",
+        "secret",
+        "pwd",
+        "credential",
+        "token",
+        "shared",
+    ];
+    let declared: Vec<&str> = WifiNetworkField::ALL.iter().map(|f| f.name()).collect();
+    assert_eq!(
+        declared,
+        ["ssid", "bands", "vlan_id", "security", "hidden", "note"],
+        "the fields WifiNetwork declares: a new one is a decision, not an addition"
+    );
+    for name in &declared {
+        for word in banned {
+            assert!(!name.contains(word), "{name} looks like a secret ({word})");
+        }
+    }
+
+    let g = wifi_names_and_dns_graph();
+    let all: BTreeSet<Tier> = Tier::ALL.into_iter().collect();
+    let out = reading(&g, &all).expect("a reading");
+    let Json::Obj(doc) = out.document else {
+        panic!("a reading is an object")
+    };
+    let Some(Json::Arr(nodes)) = doc.get("nodes") else {
+        panic!("a reading lists nodes")
+    };
+    let mut seen = 0;
+    for node in nodes {
+        let Json::Obj(node) = node else { continue };
+        if !matches!(node.get("kind"), Some(Json::Str(k)) if k == "WifiNetwork") {
+            continue;
+        }
+        seen += 1;
+        let Some(Json::Obj(fields)) = node.get("fields") else {
+            panic!("a node lists its fields")
+        };
+        for name in fields.keys() {
+            assert!(
+                declared.contains(&name.as_str()),
+                "a Wi-Fi network listed {name}"
+            );
+        }
+        assert_eq!(fields.len(), declared.len(), "{fields:?}");
+    }
+    assert_eq!(seen, 1, "the fixture's one Wi-Fi network");
+
+    for guess in [
+        "passphrase",
+        "password",
+        "psk",
+        "pre_shared_key",
+        "key",
+        "secret",
+        "radius_secret",
+    ] {
+        assert!(
+            settable_node_field(&all, NodeKind::WifiNetwork, guess).is_none(),
+            "an AI may not set {guess}"
+        );
+    }
+}
+
+/// The guards (`fathom_workspace::guard_change`) hold an AI's idea too: a change that sets an
+/// ssid over 32 octets is refused when it is built, so it is refused when sent and again on
+/// accept, with the guard's own words. 16 x "é" is 32 octets and is built.
+#[test]
+fn an_ai_idea_with_an_ssid_over_32_octets_is_refused_with_the_guards_words() {
+    use fathom_server::ai::AiError;
+    use fathom_server::ai_change::{build, Ask, Asked};
+    use fathom_server::ai_reading::Tier;
+    use fathom_server::ai_work::Rules;
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+    let mut next = 5_000u128;
+    let mut try_ssid = |ssid: &str| {
+        let asked = Asked {
+            version: 1,
+            summary: "A guest network".to_owned(),
+            ops: vec![Ask::AddNode {
+                kind: "WifiNetwork".to_owned(),
+                name: Some("guest".to_owned()),
+                fields: vec![("ssid".to_owned(), Json::Str(ssid.to_owned()))],
+            }],
+        };
+        build(
+            &g,
+            &tiers,
+            &Rules::open(),
+            "AI idea: ",
+            &asked,
+            Ulid(7),
+            0,
+            || {
+                next += 1;
+                Ulid(next)
+            },
+        )
+        .map(|_| ())
+    };
+    match try_ssid(&"a".repeat(33)) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("at most 32 octets"), "{why}")
+        }
+        other => panic!("a 33-octet ssid must be refused by the guard: {other:?}"),
+    }
+    match try_ssid(&"é".repeat(17)) {
+        Err(AiError::ChangeRefused(_)) => {}
+        other => panic!("a 34-octet ssid must be refused: {other:?}"),
+    }
+    try_ssid(&"é".repeat(16)).expect("32 octets of two-octet letters is built");
+}
+
+/// MOD-12: a DNS server and what it forwards to read back as structure, not words: the server's
+/// software, role and outside forwarders, the `Forwards` edge to the other server with its domain,
+/// the zone it `Serves`, and the box that runs it. The notes wait for the notes level.
+#[test]
+fn a_dns_server_and_its_forwards_read_back_as_structure_at_the_addresses_level() {
+    use fathom_server::ai_reading::{reading, Tier};
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+    let out = reading(&g, &tiers).expect("a reading");
+    let Json::Obj(doc) = out.document else {
+        panic!("a reading is an object")
+    };
+    let (Some(Json::Arr(nodes)), Some(Json::Arr(edges))) = (doc.get("nodes"), doc.get("edges"))
+    else {
+        panic!("a reading lists nodes and edges")
+    };
+    let text = |j: Option<&Json>| match j {
+        Some(Json::Str(s)) => s.clone(),
+        other => panic!("expected text, got {other:?}"),
+    };
+    let object = |j: &Json| match j {
+        Json::Obj(m) => m.clone(),
+        other => panic!("expected an object, got {other:?}"),
+    };
+    // The two servers, by software.
+    let mut by_software = std::collections::BTreeMap::new();
+    for n in nodes.iter().map(object) {
+        if text(n.get("kind")) != "DnsServer" {
+            continue;
+        }
+        let fields = object(n.get("fields").expect("fields"));
+        by_software.insert(text(fields.get("software")), (text(n.get("id")), fields));
+    }
+    let (unbound_id, unbound) = by_software.get("unbound").expect("the Unbound").clone();
+    let (pihole_id, pihole) = by_software.get("pihole").expect("the Pi-hole").clone();
+    assert_eq!(text(unbound.get("role")), "resolver");
+    assert_eq!(
+        unbound.get("forwarders"),
+        Some(&Json::Arr(vec![Json::Str("9.9.9.9".into())]))
+    );
+    assert_eq!(text(pihole.get("role")), "both");
+    assert!(!pihole.contains_key("forwarders"), "{pihole:?}");
+    assert!(
+        !unbound.contains_key("note"),
+        "a note waits for the notes level: {unbound:?}"
+    );
+
+    let edge_of = |kind: &str| -> Vec<std::collections::BTreeMap<String, Json>> {
+        edges
+            .iter()
+            .map(object)
+            .filter(|e| text(e.get("kind")) == kind)
+            .collect()
+    };
+    // "Unbound forwards corp.example.org to the Pi-hole": one edge, with its domain.
+    let forwards = edge_of("Forwards");
+    assert_eq!(forwards.len(), 1);
+    assert_eq!(text(forwards[0].get("from")), unbound_id);
+    assert_eq!(text(forwards[0].get("to")), pihole_id);
+    assert_eq!(
+        object(forwards[0].get("fields").expect("fields")).get("domain"),
+        Some(&Json::Str("corp.example.org".into()))
+    );
+    // It serves a zone, and a device runs it, a container runs the other.
+    let serves = edge_of("Serves");
+    assert_eq!(serves.len(), 1);
+    assert_eq!(text(serves[0].get("from")), unbound_id);
+    assert!(text(serves[0].get("to")).starts_with("dns-zone:"));
+    let runs: Vec<(String, String)> = edge_of("HasDnsServer")
+        .iter()
+        .map(|e| (text(e.get("from")), text(e.get("to"))))
+        .collect();
+    assert!(runs
+        .iter()
+        .any(|(from, to)| from.starts_with("device:") && *to == unbound_id));
+    assert!(runs
+        .iter()
+        .any(|(from, to)| from.starts_with("container:") && *to == pihole_id));
+}
+
+/// MOD-12: the guards hold an AI's idea of a DNS server as they hold a person's: a second server of
+/// the same software on one box, and a server that forwards to itself, are refused with the
+/// guards' own words; a forward to the other server for one domain is built.
+#[test]
+fn an_ai_idea_of_dns_is_held_to_the_guards() {
+    use fathom_graph::NodeId;
+    use fathom_server::ai::AiError;
+    use fathom_server::ai_change::{build, Ask, Asked};
+    use fathom_server::ai_reading::Tier;
+    use fathom_server::ai_work::Rules;
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+    let id = |kind: NodeKind, n: u128| {
+        NodeId {
+            kind,
+            ulid: Ulid(n),
+        }
+        .to_string()
+    };
+    let (ap, unbound, pihole) = (
+        id(NodeKind::Device, 92),
+        id(NodeKind::DnsServer, 96),
+        id(NodeKind::DnsServer, 97),
+    );
+    let mut next = 7_000u128;
+    let mut try_ops = |ops: Vec<Ask>| {
+        let asked = Asked {
+            version: 1,
+            summary: "DNS".to_owned(),
+            ops,
+        };
+        build(
+            &g,
+            &tiers,
+            &Rules::open(),
+            "AI idea: ",
+            &asked,
+            Ulid(7),
+            0,
+            || {
+                next += 1;
+                Ulid(next)
+            },
+        )
+        .map(|_| ())
+    };
+    let server = |software: &str| Ask::AddNode {
+        kind: "DnsServer".to_owned(),
+        name: Some("second".to_owned()),
+        fields: vec![
+            ("software".to_owned(), Json::Str(software.to_owned())),
+            ("role".to_owned(), Json::Str("resolver".to_owned())),
+        ],
+    };
+    let runs = |owner: &str| Ask::AddEdge {
+        kind: "HasDnsServer".to_owned(),
+        from: owner.to_owned(),
+        to: "second".to_owned(),
+        name: None,
+        fields: vec![],
+    };
+    // The access point already runs Unbound.
+    match try_ops(vec![server("unbound"), runs(&ap)]) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("This device already runs Unbound"), "{why}")
+        }
+        other => panic!("a second Unbound on one device must be refused: {other:?}"),
+    }
+    try_ops(vec![server("dnsmasq"), runs(&ap)]).expect("another software is built");
+
+    let forward = |from: &str, to: &str, domain: Option<&str>| Ask::AddEdge {
+        kind: "Forwards".to_owned(),
+        from: from.to_owned(),
+        to: to.to_owned(),
+        name: None,
+        fields: domain
+            .map(|d| vec![("domain".to_owned(), Json::Str(d.to_owned()))])
+            .unwrap_or_default(),
+    };
+    match try_ops(vec![forward(&unbound, &unbound, None)]) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("cannot forward to itself"), "{why}")
+        }
+        other => panic!("a self-forward must be refused: {other:?}"),
+    }
+    // The Pi-hole forwarding one domain back is another fact; the same forward twice is not.
+    try_ops(vec![forward(&pihole, &unbound, Some("lab.internal"))]).expect("a forward is built");
+    match try_ops(vec![forward(&unbound, &pihole, Some("corp.example.org"))]) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("already forwards"), "{why}")
+        }
+        other => panic!("a repeated forward must be refused: {other:?}"),
+    }
+    // A domain that is not a name is not built: the AI path reads its value before a guard could.
+    assert!(
+        try_ops(vec![forward(&pihole, &unbound, Some("Lab.Internal"))]).is_err(),
+        "a domain with capitals must not be built"
+    );
 }
 
 /// #50, ASVS 5.0.0 7.4.2 (OWASP ASVS v5.0.0, 0x16-V7-Session-Management.md, read 2026-12-11:

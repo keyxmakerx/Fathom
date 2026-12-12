@@ -19,7 +19,7 @@ use crate::crypto;
 use crate::designs::DesignError;
 use crate::grants::{self, Authority, AuthorityError};
 use crate::keys;
-use crate::repo::ScopeId;
+use crate::repo::{DesignId, ScopeId};
 
 const AAD_FIELD_DEF: &[u8] = b"fathom/field-definition/v1";
 
@@ -67,16 +67,9 @@ fn bad(why: &'static str) -> DesignError {
 }
 
 /// Control, line/paragraph separator and invisible or bidi-override characters,
-/// which could make a name display as something else.
-pub(crate) fn is_unsafe_char(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{0600}'..='\u{0605}'
-            | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
-            | '\u{E000}'..='\u{F8FF}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
-            | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{10FFFF}')
-}
+/// which could make a name display as something else. One set, kept beside the
+/// credential checks that read text as if these were absent.
+pub(crate) use fathom_ingest::redact::is_unsafe_char;
 
 /// The one cleaner for a line of text a person typed (`.context/conventions.md`, one copy of
 /// each rule): control and invisible characters ([`is_unsafe_char`]) refused, runs of white
@@ -273,11 +266,13 @@ pub async fn list(
 /// templates, shared views)? Its maker while they still hold `draw`, or a Steward. `maker` is
 /// the row's `created_by`, `None` when no such row: refused the same way as someone else's
 /// row, so a non-Steward cannot tell which ids are real. `Ok(true)` when it may and the row
-/// exists, `Ok(false)` when a Steward asked about a row that does not exist.
+/// exists, `Ok(false)` when a Steward asked about a row that does not exist. `on_design`: the
+/// row is shared with one design (d48), so its maker needs `draw` on that design, not anywhere.
 pub(crate) async fn may_change_shared(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     maker: Option<&str>,
+    on_design: Option<DesignId>,
 ) -> Result<bool, DesignError> {
     let steward = grants::is_steward(tx, auth)
         .await
@@ -287,7 +282,12 @@ pub(crate) async fn may_change_shared(
         return Err(DesignError::Authority(AuthorityError::NotAuthorised));
     }
     if !steward {
-        require_draw(tx, auth).await?;
+        match on_design {
+            Some(design) => {
+                crate::corrections::authorise(tx, auth, design, Capability::Draw).await?
+            }
+            None => require_draw(tx, auth).await?,
+        }
     }
     Ok(maker.is_some())
 }

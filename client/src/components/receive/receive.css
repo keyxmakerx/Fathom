@@ -21,23 +21,14 @@
   flex-wrap: wrap;
   gap: var(--s2);
 }
-.receive-sheet button:not(.verify-sheet__go),
-.unsorted-page button,
-.unsorted-sort button {
-  min-height: 44px;
-  padding: 0 var(--s3);
-  border: var(--rule-hair) solid var(--ink);
-  background: var(--page);
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
-}
-.receive-sheet button:disabled,
-.unsorted-page button:disabled,
-.unsorted-sort button:disabled {
-  border-color: var(--hairline);
-  color: var(--muted);
-  cursor: default;
+/* The shared buttons (btn, btn-main, btn-quiet: styles/base.css) at a thumb's height on a phone. */
+@media (max-width: 760px) {
+  .receive-sheet :where(button.btn),
+  .unsorted-page :where(button.btn),
+  .unsorted-sort :where(button.btn) {
+    min-height: 44px;
+    padding: 0 var(--s3);
+  }
 }
 .receive-sheet__nolabel {
   align-self: flex-start;
@@ -82,17 +73,6 @@
   align-items: center;
   gap: var(--s2);
   margin: var(--s2) 0 var(--s3);
-}
-.unsorted-page__toolbar .unsorted-page__go,
-.unsorted-sort .unsorted-page__go {
-  background: var(--ink);
-  color: var(--page);
-  font-weight: 700;
-}
-.unsorted-page__toolbar .unsorted-page__go:disabled,
-.unsorted-sort .unsorted-page__go:disabled {
-  background: var(--surface);
-  color: var(--muted);
 }
 .unsorted-list {
   margin: 0;

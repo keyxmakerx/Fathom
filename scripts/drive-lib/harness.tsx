@@ -14,6 +14,9 @@ import { viewOf } from './document/view';
 import { newUlid } from './document/ulid';
 import { notesOf } from './document/notes';
 import { Engine } from './engine/engine';
+// The tree's dictionaries stand in for `GET /engines/dictionaries` (ADR-0044 Phase 5): what a new
+// server serves. This file is copied into the client only while a drive runs.
+import { treeDictionaries } from './engine/treeDictionaries';
 import { Mirror } from './engine/mirror';
 import { setSession } from './state/sessionState';
 import {
@@ -21,9 +24,12 @@ import {
   seedCanvasScene,
   seedSuggestScene,
   seedHostsScene,
+  seedDockerPasteScene,
   seedFolderScene,
   seedLookScene,
   seedWorkScene,
+  seedShipmentsScene,
+  seedDocsScene,
   seedCableGroupsScene,
   seedCableGroupsSpeedScene,
   seedShowScene,
@@ -43,6 +49,7 @@ import {
   seedEmptyDesign,
   seedFreestanding,
   seedFirmwareScene,
+  seedSpareFirmwareScene,
   COST_CENTRE,
   seedInventoryScene,
   seedIpamScene,
@@ -63,6 +70,7 @@ import {
   seedUnplacedDevice,
   seedVerifyScene,
 } from './drive-seed';
+import { buildSample, sample } from './components/home/sampleNetwork';
 
 const ORG_ID = 'org-drive';
 const SCOPE_ID = 'scope-drive';
@@ -186,7 +194,7 @@ set security policies from-zone trust to-zone untrust policy allow-web then perm
 async function seedTraceScene(catalogue: ReturnType<typeof catalogueFrom>) {
   const base = seedCanvasScene(catalogue, ME);
   const fw = viewOf(base, catalogue).racks.flatMap((r) => r.chassis).find((c) => c.hostname === 'fw-01')!;
-  const mirror = new Mirror(await Engine.init());
+  const mirror = new Mirror(await Engine.init(undefined, treeDictionaries()));
   mirror.load(base);
   return mirror.pasteInto(fw.deviceId, TRACE_CONFIG).doc;
 }
@@ -205,9 +213,12 @@ async function main() {
   else if (scene === 'canvas') doc = seedCanvasScene(catalogue, ME);
   else if (scene === 'suggest') doc = seedSuggestScene(ME);
   else if (scene === 'hosts') doc = seedHostsScene(ME);
+  else if (scene === 'docker-paste') doc = seedDockerPasteScene(ME);
   else if (scene === 'folder') doc = seedFolderScene(ME);
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
   else if (scene === 'work') doc = seedWorkScene(catalogue, ME, COLLEAGUE);
+  else if (scene === 'shipments') doc = seedShipmentsScene(catalogue, ME);
+  else if (scene === 'docs') doc = seedDocsScene(catalogue, ME, COLLEAGUE);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
@@ -223,9 +234,12 @@ async function main() {
   else if (scene === 'note' || scene === 'typed') doc = seedSingleDevice(catalogue, ME);
   else if (scene === 'freestanding') doc = seedFreestanding(catalogue, ME);
   else if (scene === 'firmware') doc = seedFirmwareScene(catalogue, ME);
+  else if (scene === 'spare-firmware') doc = seedSpareFirmwareScene(catalogue, ME);
   else if (scene === 'networks' || scene === 'networks-010') doc = seedNetworksScene(catalogue, ME);
   else if (scene === 'tags') doc = seedTagsScene(catalogue, ME);
   else if (scene === 'inventory') doc = seedInventoryScene(catalogue, ME);
+  // The full-screen relational filter (d48): the home lab sample, with its VLANs, addresses and two switches.
+  else if (scene === 'relate') doc = buildSample(sample('home-lab'), new Map()).doc;
   else if (scene === 'ipam') doc = seedIpamScene(catalogue, ME);
   else if (scene === 'docker') doc = seedDockerScene(catalogue, ME);
   else if (scene === 'unplaced') doc = seedUnplacedDevice(ME);
@@ -248,7 +262,7 @@ async function main() {
 
   const faceplateTemplates: Array<{ id: string; name: string; role: string | null; ports: unknown[]; createdBy: string }> = [];
   // Shared Inventory views (INV-1, migration 0105): one a colleague shared, which this person may open but not change.
-  type MockView = { id: string; name: string; kind: string; q: string; sorts: Array<{ key: string; dir: string }>; createdBy: string };
+  type MockView = { id: string; name: string; kind: string; q: string; sorts: Array<{ key: string; dir: string }>; createdBy: string; design?: string };
   const sharedViews: MockView[] = [{ id: '01JVIEW0000000000000000001', name: 'Servers', kind: 'devices', q: 'role:server', sorts: [], createdBy: COLLEAGUE }];
   const viewJson = (v: MockView) => ({ ...v, mayChange: v.createdBy === ME });
   // Every saved version of DESIGN_ID, for the History panel: `log[v - 1]`.
@@ -299,7 +313,7 @@ async function main() {
   const driveFiles: Record<string, Uint8Array> = {};
   let verifyEngine: Engine | null = null;
   try {
-    verifyEngine = await Engine.init();
+    verifyEngine = await Engine.init(undefined, treeDictionaries());
   } catch (e) {
     window.__saveLoadFailures__.push(`the verifying engine itself failed to boot: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -391,7 +405,7 @@ async function main() {
     // "Could not get ..." alerts off the page, so a drive that counts alerts counts only its own.
     if (method === 'POST' && p.startsWith(`${org}/designs/`) && p.endsWith('/work')) {
       // INV-2's scene names the colleague its fw-01 upgrade is assigned to.
-      return json({ numbers: {}, people: scene === 'work' ? { [COLLEAGUE]: 'Sam Rivera' } : {} });
+      return json({ numbers: {}, people: scene === 'docs' ? { [COLLEAGUE]: 'Sam Rivera', [ME]: 'Key Maker' } : scene === 'work' ? { [COLLEAGUE]: 'Sam Rivera' } : {} });
     }
     // Faceplate templates ("Your models") live on the server, one list for the organisation (migration 0076).
     if (p === `${org}/faceplate-templates` && method === 'GET') return json(faceplateTemplates);
@@ -407,10 +421,13 @@ async function main() {
       for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === id) faceplateTemplates.splice(i, 1);
       return new Response(null, { status: 204 });
     }
-    if (p === `${org}/shared-views` && method === 'GET') return json(sharedViews.map(viewJson));
-    if (p === `${org}/shared-views` && method === 'POST') {
+    // A view shared with one design (d48): listed only on that design, as the server's 0200 rows are.
+    const designViews = p.match(new RegExp(`^${org}/designs/([^/]+)/shared-views$`));
+    if (p === `${org}/shared-views` && method === 'GET') return json(sharedViews.filter((v) => !v.design).map(viewJson));
+    if (designViews && method === 'GET') return json(sharedViews.filter((v) => v.design === decodeURIComponent(designViews[1]!)).map(viewJson));
+    if ((p === `${org}/shared-views` || designViews) && method === 'POST') {
       const sent = JSON.parse(new TextDecoder().decode(requestBody)) as Omit<MockView, 'id' | 'createdBy'>;
-      const made = { id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name, kind: sent.kind, q: sent.q ?? '', sorts: sent.sorts ?? [], createdBy: ME };
+      const made: MockView = { id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name, kind: sent.kind, q: sent.q ?? '', sorts: sent.sorts ?? [], createdBy: ME, ...(designViews ? { design: decodeURIComponent(designViews[1]!) } : {}) };
       sharedViews.push(made);
       return json(viewJson(made));
     }
@@ -432,6 +449,17 @@ async function main() {
     }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });
+    }
+    if (method === 'GET' && p === '/engines/dictionaries') {
+      return json({ engines: [], dictionaries: treeDictionaries().map((d) => ({ ...d, engine: 'tree', floor: false })) });
+    }
+    // The same for an open design (ADR-0044 Rule 4): the tree is the image's own dictionary, so nothing is pinned.
+    if (method === 'GET' && /^\/organisations\/[^/]+\/designs\/[^/]+\/engines$/.test(p)) {
+      return json({ engines: [], dictionaries: treeDictionaries().map((d) => ({ ...d, engine: 'tree', floor: true })), steward: false, stamp: 'tree' });
+    }
+    // The tab checks this before each paste; the tree never changes under it.
+    if (method === 'GET' && /^\/organisations\/[^/]+\/designs\/[^/]+\/engines\/stamp$/.test(p)) {
+      return json({ stamp: 'tree' });
     }
     if (method === 'GET' && p === '/organisations') {
       // `orgs=many` (sign-off ui-r1-narrow): two more organisations and a practice space, for Home's list and picker.

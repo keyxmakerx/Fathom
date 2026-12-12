@@ -13,10 +13,12 @@
 //! allows is the narrowest working form; there is no `unsafe` block to allow.
 #![deny(unsafe_code)]
 
+pub mod barcode;
 pub mod checks;
 pub mod dictframe;
 pub mod plan;
 pub mod protocol;
+mod reqbytes;
 pub mod shell;
 pub mod vaultkdf;
 pub mod wasmbin;
@@ -427,6 +429,31 @@ pub const OP_VAULT_KDF: u32 = 37;
 /// each hold that lands on the plan's devices. An id that is not a live plan or device, or another
 /// mode, answers with no rows. Never writes.
 pub const OP_WORK_CLASHES: u32 = 38;
+
+/// A Docker paste read (MOD-8): `docker ps --format json` lines or a compose file, in; the
+/// containers, networks and published ports out, by `fathom_ingest::docker`. Request: the raw
+/// UTF-8 text, no frame. Reply: one `FACE_DOCKER_HEAD` (source, then the counts of what the reader
+/// destroyed unread), one `FACE_DOCKER_NETWORK` per network, one `FACE_DOCKER_CONTAINER` per
+/// container, one `FACE_DOCKER_NOTE` per item left out or kept on an assumption. Needs no estate
+/// and no dictionary, writes nothing, keeps nothing. Environment values, labels and commands are
+/// never in the reply, not even their names; an input that is neither shape is `ERR_INGEST_REFUSED`.
+pub const OP_DOCKER_READ: u32 = 39;
+
+/// The guards (`fathom_workspace::guard_change`), run on a proposed change before it is sent:
+/// the same function the server runs where it accepts one, so a rule exists once. Request: one
+/// change document (`fathom-change 1`, as the server receives it after the schema prefix of
+/// `POST .../changes`). Reply: one `FACE_GUARD` per refusal, every refusal and not the first, none
+/// for a change no guard objects to. It is judged against the held estate (an empty design when
+/// none is loaded). Writes nothing, keeps nothing; a document that does not read is `ERR_BAD_FRAME`.
+pub const OP_GUARD_CHECK: u32 = 40;
+
+/// Read a striped barcode (Code 128, Code 39, EAN-13, UPC-A) from one camera frame, for a browser
+/// with no barcode reader of its own (VER-R, #400). Request: `u32_le(width) ‖ u32_le(height) ‖
+/// layout u8 (0 grey, 1 RGBA) ‖ pixels`, at most 2048 a side and 2,000,000 pixels. Reply: no rows
+/// when nothing was read, or one `FACE_BARCODE` row. A frame of the wrong size or shape is
+/// `ERR_BAD_FRAME`. Needs no estate, writes nothing, keeps nothing: the frame lives only for the
+/// call, and every loop and the work one frame may cost are bounded (`fathom-barcode`'s doc).
+pub const OP_BARCODE: u32 = 41;
 
 // There is deliberately no OP_RACK_LIST. A rack is inventory -- it has a
 // label, a capacity and a count of what is in it -- so it is an `InvKind` and

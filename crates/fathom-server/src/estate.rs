@@ -103,7 +103,7 @@ fn row_aad(organisation: &str, design: &str, element: &str, kind: &str) -> Vec<u
 pub struct Row {
     /// The node's id; for an optic, the port's.
     pub element: String,
-    /// `device`, `card`, `optic`, `power_supply` or `spare`.
+    /// `device`, `card`, `optic`, `power_supply`, `spare`, `plan`, `issue` or `wifi`.
     pub kind: &'static str,
     /// What opening the row shows, as a label's link names it (ADR-0075): a device's,
     /// card's or power supply's chassis, an optic's port, a spare's store.
@@ -123,6 +123,8 @@ pub struct Row {
     pub ports: Vec<Port>,
     /// What the Work tab shows of a plan, an issue or a spare that is out (sign-off r74).
     pub work: Option<Work>,
+    /// What the IP plan's Wi-Fi tab shows of a Wi-Fi network (MOD-10).
+    pub wifi: Option<crate::estate_wifi::Wifi>,
 }
 
 /// A plan is still going on until it is recorded, or called off before any work (schema 0.37).
@@ -134,10 +136,10 @@ fn plan_is_open(stage: &str) -> bool {
 /// said twice"): a plan's stage, an issue's stage, a spare's state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Work {
-    /// Still going on: a plan planned or doing, an open issue, a spare on order, away or lent.
+    /// Still going on: a plan planned or doing, an open issue, a spare on order, in transit, away or lent.
     pub open: bool,
     /// The kind's own status word: `planned`, `doing`, `recorded`, `called_off`, `open`, `closed`,
-    /// `on_order`, `in_repair` or `lent`.
+    /// `on_order`, `in_transit`, `in_repair` or `lent`.
     pub state: String,
     /// When: a plan's window start, an issue's or a spare's due date, as typed.
     pub when: String,
@@ -174,7 +176,7 @@ pub struct Port {
 }
 
 impl Row {
-    fn to_json(&self) -> Json {
+    pub(crate) fn to_json(&self) -> Json {
         let mut m = BTreeMap::new();
         let s = |v: &str| Json::Str(v.to_string());
         m.insert("element".into(), s(&self.element));
@@ -219,6 +221,9 @@ impl Row {
             o.insert("comments".into(), Json::Int(w.comments));
             m.insert("work".into(), Json::Obj(o));
         }
+        if let Some(w) = &self.wifi {
+            w.put(&mut m);
+        }
         Json::Obj(m)
     }
 
@@ -235,7 +240,7 @@ impl Row {
     }
 }
 
-fn text(value: &Option<Json>) -> String {
+pub(crate) fn text(value: &Option<Json>) -> String {
     match value {
         Some(Json::Str(s)) => s.clone(),
         Some(Json::Int(n)) => n.to_string(),
@@ -424,6 +429,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             addresses,
             ports,
             work: None,
+            wifi: None,
         });
     }
 
@@ -459,6 +465,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                wifi: None,
             });
         }
         let mut ports = targets(EdgeKind::HasPort, id);
@@ -476,6 +483,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                wifi: None,
             });
         }
         ports.sort();
@@ -506,6 +514,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                wifi: None,
             });
         }
     }
@@ -526,7 +535,10 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             name = field(id, StockItemField::Part.key());
         }
         let state = field(id, StockItemField::State.key());
-        let out = matches!(state.as_str(), "on_order" | "in_repair" | "lent");
+        let out = matches!(
+            state.as_str(),
+            "on_order" | "in_transit" | "in_repair" | "lent"
+        );
         let work = out.then(|| Work {
             open: true,
             state: state.clone(),
@@ -552,6 +564,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             addresses: Vec::new(),
             ports: Vec::new(),
             work,
+            wifi: None,
         });
     }
 
@@ -608,6 +621,7 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         steps_differently: differently,
                         comments: targets(EdgeKind::HasNote, id).len() as i64,
                     }),
+                    wifi: None,
                 });
             }
             NodeKind::Issue => {
@@ -633,11 +647,13 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         comments: targets(EdgeKind::HasNote, id).len() as i64,
                         ..Work::default()
                     }),
+                    wifi: None,
                 });
             }
             _ => {}
         }
     }
+    rows.extend(crate::estate_wifi::rows(snap));
     rows
 }
 
@@ -1285,6 +1301,7 @@ mod tests {
             addresses: vec!["10.20.0.1".into()],
             ports: Vec::new(),
             work: None,
+            wifi: None,
         }
     }
 

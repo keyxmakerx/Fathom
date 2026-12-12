@@ -34,7 +34,9 @@ import {
   type FieldEntry,
   type Op,
 } from './model';
+import { dnsServerDrops } from './dns';
 import { resolve, resolveOrCreateUnit, type Actor, type NetworkAttachTarget } from './networks';
+import { truncateUtf8 } from './undo';
 import { newUlid } from './ulid';
 import type { CanonValue } from './canon';
 
@@ -287,7 +289,7 @@ export function addContainerNetwork(doc: Document, opts: AddContainerNetworkOpti
     ops.push({ type: 'add_edge', edge: puId, from: cnId, to: resolved.unitId, prov: puProv.id });
   }
 
-  const label = `add Docker network ${opts.name}`;
+  const label = truncateUtf8(`add Docker network ${opts.name}`);
   return withBatch(working, { id: newUlid(now), label, ops });
 }
 
@@ -383,11 +385,12 @@ export function addContainer(doc: Document, opts: AddContainerOptions, actorOpts
   const { actor, now } = resolve(actorOpts);
   const ops: Op[] = [];
   const created = writeNewContainer(doc, now, actor, ops, opts.hostDeviceId, opts.name);
-  return withBatch(created.working, { id: newUlid(now), label: `add container ${opts.name}`, ops });
+  return withBatch(created.working, { id: newUlid(now), label: truncateUtf8(`add container ${opts.name}`), ops });
 }
 
 /** Removes a container and everything it owns: its `AttachedTo` edges, its
- * `PublishedPort`s and their `HasPublishedPort` edges. The host is untouched. */
+ * `PublishedPort`s and their `HasPublishedPort` edges, and a DNS server it runs
+ * with its forwards. The host is untouched. */
 export function removeContainer(doc: Document, containerId: string, actorOpts?: Actor): Document {
   requireLiveOfKind(doc, containerId, 'Container');
   const { actor, now } = resolve(actorOpts);
@@ -403,6 +406,10 @@ export function removeContainer(doc: Document, containerId: string, actorOpts?: 
     edgeIds.add(hpp.id);
     nodeIds.add(hpp.to);
   }
+  // A DNS server the container runs goes with it, and the forwards and zones that pointed at it (MOD-12).
+  const servers = dnsServerDrops(doc, edgesOut(doc, containerId, 'HasDnsServer').filter((e) => e.absentSince === undefined).map((e) => e.to));
+  for (const id of servers.nodes) nodeIds.add(id);
+  for (const id of servers.edges) edgeIds.add(id);
   const working: Document = {
     ...doc,
     nodes: doc.nodes.map((n) => (nodeIds.has(n.id) ? { ...n, absentSince: now } : n)),
@@ -627,7 +634,7 @@ export function addPublishedPort(doc: Document, opts: AddPublishedPortOptions, a
   working = withEdge(working, { id: hppId, from: opts.containerId, to: ppId, prov: hppProv.id, fields: {} });
   ops.push({ type: 'add_edge', edge: hppId, from: opts.containerId, to: ppId, prov: hppProv.id });
 
-  const label = `publish ${opts.hostPort ?? ''}${opts.hostPort ? ':' : ''}${opts.containerPort}/${opts.protocol}`;
+  const label = truncateUtf8(`publish ${opts.hostPort ?? ''}${opts.hostPort ? ':' : ''}${opts.containerPort}/${opts.protocol}`);
   return withBatch(working, { id: newUlid(now), label, ops });
 }
 

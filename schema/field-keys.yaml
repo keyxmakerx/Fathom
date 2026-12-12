@@ -708,3 +708,31 @@ fields:
   LbPool.name: 655
   LbPoolMember.address: 656
   LbPoolMember.port: 657
+  # 0.47: Wi-Fi networks (MOD-10)
+  WifiNetwork.ssid: 680
+  WifiNetwork.bands: 681
+  WifiNetwork.vlan_id: 682
+  WifiNetwork.security: 683
+  WifiNetwork.hidden: 684
+  WifiNetwork.note: 685
+  # 0.47: public hostnames (MOD-11)
+  Hostname.name: 686
+  Hostname.public: 687
+  Hostname.note: 688
+  RoutedVia.tls: 689
+  # 0.47: DNS (MOD-12)
+  DnsServer.software: 690
+  DnsServer.role: 691
+  DnsServer.forwarders: 692
+  DnsServer.note: 693
+  DnsZone.name: 694
+  DnsZone.note: 695
+  Forwards.domain: 696
+  # 0.45: shipments on spares (INV-3, #376; this thread's range 770 to 779)
+  StockItem.carrier: 770
+  StockItem.tracking: 771
+  # 0.45: the firmware a spare carries (INV-4, #377)
+  StockItem.version: 772
+  StockItem.platform: 773
+  # 0.46: a doc's kind (#59); keys 780-789 were set aside for this build
+  Doc.kind: 780

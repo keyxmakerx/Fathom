@@ -32,6 +32,8 @@ export interface EntryView {
   /** What was read off its label; empty for a box with none, and once discarded. */
   read: string;
   note: string;
+  /** The order it came in against (VER-6): a `stock-item:` id, or null. */
+  order: string | null;
 }
 
 /** Photos on one entry, and one photo's bytes once the phone has made it smaller. */
@@ -74,6 +76,7 @@ function parseEntry(raw: unknown): EntryView {
     photos: typeof o.photos === 'number' ? o.photos : 0,
     read: typeof o.read === 'string' ? o.read : '',
     note: typeof o.note === 'string' ? o.note : '',
+    order: name(o.order),
   };
 }
 
@@ -100,7 +103,7 @@ export async function fetchUnsorted(organisationId: string, designId: string): P
 export async function addEntry(
   organisationId: string,
   designId: string,
-  entry: { read: string; note?: string; place?: string },
+  entry: { read: string; note?: string; place?: string; order?: string },
 ): Promise<EntryView> {
   return parseEntry(parse(await signedFetch('POST', base(organisationId, designId), body(entry))));
 }

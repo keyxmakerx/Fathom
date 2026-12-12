@@ -113,6 +113,7 @@ const STATE_WORD: Record<string, string> = {
   open: 'Open',
   closed: 'Closed',
   on_order: 'On order',
+  in_transit: 'In transit',
   in_repair: 'Away for repair',
   lent: 'Lent',
 };

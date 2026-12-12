@@ -144,7 +144,7 @@ export function applyFolder(
     if (t === undefined) continue;
     if (row.outcome === 'attach' && row.deviceId !== null) {
       mirror.load(working);
-      working = mirror.pasteInto(row.deviceId, t, devicePlatform(working, row.deviceId) ?? row.hint).doc;
+      working = mirror.pasteInto(row.deviceId, t, devicePlatform(working, row.deviceId) ?? row.hint, opts?.actor).doc;
     } else if (row.outcome === 'add') {
       const p = previewPaste(mirror, working, t, at[adds.indexOf(row)] ?? { x: 0, y: 0 }, opts, row.hint);
       working = p.addDoc;

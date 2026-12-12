@@ -28,7 +28,7 @@ import { SHEATH_VAR, needsHairlineOutline, sheathsFor } from './sheath';
 import type { FixtureView, Placement, RackView } from '../../document/view';
 import { FIELD_TYPES, FIELD_TYPE_LABEL, type FieldType } from '../../document/fields';
 import { TagChips } from '../TagChips';
-import { DocsSection } from '../docs/DocsSection';
+import { DocsSection, DocsTabLabel } from '../docs/DocsSection';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { FirmwareChip, FirmwareSection } from '../firmware/FirmwareSection';
 import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, ReadingsTabLabel, useReadingShown } from '../reading/Reading';
@@ -57,6 +57,10 @@ import {
 import { findDevice, findFixture, findOccupant, findRack, findShelf, locatePort } from './lookup';
 import { connectorName, describePorts, faceplateLayoutFor } from './faceplate';
 import { EmptyState } from '../ui/EmptyState';
+import { ContainersSection } from './ContainersSection';
+import { DnsSection } from './DnsSection';
+import { HostnamesSection } from './HostnamesSection';
+import { WifiSection } from './WifiSection';
 import { DeviceSections } from './DeviceSections';
 import { Fold } from './Fold';
 import { CardsSection, OpticSection } from './Parts';
@@ -2557,6 +2561,10 @@ function panelFor(
                       connections: <ConnectionsSection chassis={chassis} view={view} actions={actions} />,
                       power: <PowerSection id={chassis.deviceId} />,
                       virtual: <VirtualAddressesSection deviceId={chassis.deviceId} role={chassis.role} />,
+                      containers: <ContainersSection deviceId={chassis.deviceId} actions={actions} />,
+                      hostnames: <HostnamesSection deviceId={chassis.deviceId} actions={actions} />,
+                      dns: <DnsSection deviceId={chassis.deviceId} actions={actions} />,
+                      wifi: <WifiSection deviceId={chassis.deviceId} actions={actions} />,
                       management: (
                         <Fold title="Management" summary={chassis.managementAddress || 'no address'} testId="management-fold">
                           <div className="drawing-editor__field">
@@ -2694,13 +2702,18 @@ function panelFor(
                       `chassis.deviceId`, not `chassis.id`. */}
                   <NotesSection ownerId={chassis.deviceId} actions={actions} />
                   <TagsSection ownerId={chassis.deviceId} actions={actions} />
-                  <DocsSection ownerId={chassis.deviceId} model={chassis.model} />
 
                 </>
               ),
             },
             {
-              // UI review r1 (ui-r1-editor-lens): History here too, so the panel and Inventory's page have the same five.
+              // #59: the device's own page and every doc on it or naming it.
+              id: 'docs',
+              label: <DocsTabLabel ownerId={chassis.deviceId} model={chassis.model} />,
+              body: <DocsSection ownerId={chassis.deviceId} model={chassis.model} />,
+            },
+            {
+              // UI review r1 (ui-r1-editor-lens): History here too, so the panel and Inventory's page have the same tabs.
               id: 'history',
               label: 'History',
               needs: 'history',
@@ -2841,6 +2854,9 @@ function panelFor(
         ) : null}
 
         <PowerSection id={fixture.id} />
+        {fixture.kind === 'chassis' ? <HostnamesSection deviceId={fixture.id} actions={actions} /> : null}
+        {fixture.kind === 'chassis' ? <DnsSection deviceId={fixture.id} actions={actions} /> : null}
+        {fixture.kind === 'chassis' ? <WifiSection deviceId={fixture.id} actions={actions} /> : null}
 
         <PlacedOnControl itemId={fixture.id} placement={placement} view={view} actions={actions} />
 

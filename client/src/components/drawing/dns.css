@@ -1,0 +1,95 @@
+/* MOD-12: DNS servers under a container and in a device's DNS fold. Ink and weight; the buttons are base.css's. */
+.dns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: var(--s1);
+  min-width: 0;
+}
+.dns__server {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+.dns__server + .dns__server {
+  padding-top: var(--s2);
+  border-top: var(--rule-hair) solid var(--hairline);
+}
+.dns__title {
+  font-weight: 600;
+}
+.dns__role,
+.dns__note,
+.dns__answers,
+.dns__outside-note {
+  color: var(--muted);
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+.dns__lines {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 var(--s3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  border-left: var(--rule-hair) solid var(--hairline);
+}
+.dns__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dns__line code,
+.dns__addr {
+  font-family: var(--mono);
+}
+.dns__line strong {
+  font-weight: 600;
+}
+.dns__answers {
+  margin: 0;
+}
+.dns__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  width: 100%;
+  min-width: 0;
+}
+.dns__label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dns__label input,
+.dns__label select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.dns__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.dns__refusal {
+  color: var(--caution);
+  overflow-wrap: anywhere;
+}
+.dns__confirm p {
+  margin: var(--s1) 0;
+}
+.dns__footnote {
+  margin: var(--s1) 0 0;
+  font-size: var(--t-micro);
+  color: var(--muted);
+}
+.dns .dns__add,
+.dns__start {
+  align-self: flex-start;
+}

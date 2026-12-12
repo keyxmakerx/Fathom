@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { captureOf } from '../../document/capture';
+import { changesOf } from '../../document/change';
 import { createFreeBox } from '../../document/freeform';
 import { edgesIn, emptyDocument, findNode, parseNodeId } from '../../document/model';
 import { tiePlan } from '../../document/portTies';
@@ -15,6 +16,7 @@ import { Engine } from '../../engine/engine';
 import { Mirror } from '../../engine/mirror';
 import { fileLoader } from '../../engine/wasm';
 import { devicePlatform, interfacesOf, platformChoices, previewPaste, sameNamed, worthReading } from './pasteConfig';
+import { treeDictionaries } from '../../engine/treeDictionaries';
 
 const WASM_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../public/engine/fathom_wasm.wasm');
 if (!existsSync(WASM_PATH)) throw new Error(`${WASM_PATH} missing: run \`bash scripts/build-wasm.sh\` first.`);
@@ -51,7 +53,7 @@ function bytesInclude(hay: Uint8Array, needle: string): boolean {
 
 let mirror: Mirror;
 beforeAll(async () => {
-  mirror = new Mirror(await Engine.init(fileLoader(WASM_PATH)));
+  mirror = new Mirror(await Engine.init(fileLoader(WASM_PATH), treeDictionaries()));
 });
 
 describe('previewPaste', () => {
@@ -135,6 +137,54 @@ describe('previewPaste', () => {
 
   it('refuses text the dictionary reads nothing from', () => {
     expect(() => previewPaste(mirror, emptyDocument(), 'hello\nworld\nthis is not a config\n', { x: 0, y: 0 })).toThrow();
+  });
+});
+
+// The server refuses a change whose provenance names anyone but the signed-in account (`WrongAuthor`,
+// `fathom-workspace`'s `check_shape`). The module stamps a paste `UserId::LOCAL`; `previewPaste` is handed the
+// account (`opts.actor`) and must hand back documents that carry it, on every record and op the paste added.
+describe('previewPaste: who the paste names (ADR-0053)', () => {
+  const ME = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+
+  /** What the server's change check reads: every record a change carries, and every authored op in it. */
+  function authorsOfChange(before: ReturnType<typeof emptyDocument>, after: ReturnType<typeof emptyDocument>): string[] {
+    const named: string[] = [];
+    for (const c of changesOf(before, after)) {
+      for (const r of c.provenance) named.push(r.assertedBy);
+      for (const op of c.batch.ops) if (op.type === 'tombstone' || op.type === 'revive') named.push(op.by);
+    }
+    return named;
+  }
+
+  it('Add as a new device: every record the change carries names the signed-in account', () => {
+    const base = emptyDocument();
+    const p = previewPaste(mirror, base, CONFIG('srx-who'), { x: 0, y: 0 }, { actor: ME });
+    const named = authorsOfChange(base, p.addDoc);
+    expect(named.length).toBeGreaterThan(10);
+    expect(new Set(named)).toEqual(new Set([ME]));
+  });
+
+  it('Attach: the same, and the design it was attached to is not rewritten', () => {
+    const base = createFreeBox(emptyDocument(), { x: 0, y: 0, hostname: 'srx-who', actor: ME }).doc;
+    const p = previewPaste(mirror, base, CONFIG('srx-who'), { x: 200, y: 0 }, { actor: ME });
+    expect(p.attachDoc).not.toBeNull();
+    const named = authorsOfChange(base, p.attachDoc!);
+    expect(named.length).toBeGreaterThan(10);
+    expect(new Set(named)).toEqual(new Set([ME]));
+    expect(p.attachDoc!.provenance.slice(0, base.provenance.length)).toEqual(base.provenance);
+  });
+
+  it('leaves records that were already in the design as they were, whoever they name', () => {
+    const base = createFreeBox(emptyDocument(), { x: 0, y: 0, hostname: 'srx-old' }).doc;
+    expect(new Set(base.provenance.map((r) => r.assertedBy))).toEqual(new Set(['00000000000000000000000000']));
+    const p = previewPaste(mirror, base, CONFIG('srx-old'), { x: 200, y: 0 }, { actor: ME });
+    expect(p.attachDoc!.provenance.slice(0, base.provenance.length)).toEqual(base.provenance);
+    expect(authorsOfChange(base, p.attachDoc!).every((a) => a === ME)).toBe(true);
+  });
+
+  it('with no account (a local, signed-out use) the module\'s own author stands', () => {
+    const p = previewPaste(mirror, emptyDocument(), CONFIG('srx-local'), { x: 0, y: 0 });
+    expect(new Set(authorsOfChange(emptyDocument(), p.addDoc))).toEqual(new Set(['00000000000000000000000000']));
   });
 });
 

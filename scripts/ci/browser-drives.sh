@@ -14,6 +14,8 @@
 # the network answered in the page (scripts/drive-lib/harness.tsx), the way the client's own tests do:
 # the sample, Inventory, opening a device, a paste through the redaction gate, a maintenance plan.
 #
+# `name@part` runs scripts/drive-name.mjs with FATHOM_DRIVE_PART=part (one drive file, several proofs).
+#
 # Flaky drives are fixed, never dropped from this list. Add a drive here only after it has passed twice
 # in a row on a loaded machine (scripts/drive-lib/cpuThrottle.mjs slows the browser for that).
 set -uo pipefail
@@ -30,6 +32,10 @@ DRIVES=(
   first-design      # a saved design, two browsers editing it live
   add-equipment     # opening the sample and the equipment list against the real server
   two-custodies     # one person with two custodies: account and operator sign-ins
+  people            # add people, a Steward invited and confirmed, remove access (ADR-0065)
+  people@50         # whole-organisation Remove, Signed-in browsers, make a Steward, Share invite (#50)
+  people@50b        # view links and AI and API (#50 part two)
+  paste-real        # config pastes saved by the real server: every paste door, OPNsense config.xml through the after-gate backstop
 )
 [ "$#" -gt 0 ] && DRIVES=("$@")
 
@@ -38,7 +44,10 @@ total_start=$(date +%s)
 for d in "${DRIVES[@]}"; do
   echo "::group::drive-$d"
   start=$(date +%s)
-  if node "scripts/drive-$d.mjs"; then result=passed; else result=FAILED; failed+=("$d"); fi
+  name="${d%%@*}"
+  part=""
+  [ "$name" != "$d" ] && part="${d#*@}"
+  if FATHOM_DRIVE_PART="$part" node "scripts/drive-$name.mjs"; then result=passed; else result=FAILED; failed+=("$d"); fi
   echo "::endgroup::"
   echo "drive-$d $result in $(( $(date +%s) - start ))s"
 done

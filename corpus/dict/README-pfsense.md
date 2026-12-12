@@ -56,6 +56,7 @@ anything is stored.
 The hostname; interface assignments (the port in `<if>`, its description, `enable`); VLANs (the
 `vlanif` interface, its tag, parent port and description). `ipaddr` and `subnet` are kept
 readable but not bound: they are two elements, and an `Address` needs them as one value.
+(The XML front end joins an address and its prefix length into one statement for OPNsense's addresses, MOD-9; this dictionary keeps that statement readable with an entry of its own and binds nothing more.)
 
 ## Not bound yet
 

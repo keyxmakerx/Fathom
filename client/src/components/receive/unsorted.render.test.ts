@@ -27,6 +27,7 @@ const entry = (over: Partial<EntryView> = {}): EntryView => ({
   photos: 0,
   read: 'FOC2145X0AB',
   note: 'dented box',
+  order: null,
   ...over,
 });
 const refused = async () => ({ refused: 'no' });

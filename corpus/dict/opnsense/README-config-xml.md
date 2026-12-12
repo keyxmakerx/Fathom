@@ -7,6 +7,12 @@
 > is destroyed, so §3's list only names what was destroyed. Bound: the hostname, interface
 > assignments (port, description, `enable`), VLANs. Sources for that build are §5.
 >
+> **2026-12-12, MOD-9 (#413):** the reader now also binds interface addresses (v4 and v6), static
+> routes with the gateway they go through, port forwards, outbound NAT, and filter rules (the
+> legacy `<filter>` and the MVC `//OPNsense/Firewall/Filter`), and destroys with a label the
+> credentials listed in `secrets-xml.yaml`. What it reads, from what, and what it does not read
+> are in section 8.
+>
 > **Written 2026-09-19, data not code (ADR-0044 §2 rule 1).** This file exists so the
 > next session can build an XML framer without repeating this survey. Nothing here is a
 > dictionary entry — there is no XML reader yet (§4), so nothing here can be tested against a
@@ -172,6 +178,109 @@ that it does not have to re-derive it:
 The commit was not recorded: the GitHub API was not reachable from the session, only the raw
 files on `master`. WireGuard's and OpenVPN's tags are still not established (§1); their values are
 destroyed by the allowlist either way, and `crates/fathom-ingest/tests/opnsense_xml.rs` shows it.
+
+## 8. MOD-9: the rest of the file, 2026-12-12
+
+Every OPNsense fact below was read from `opnsense/core` master at commit
+`218c59f0984fc8adeffa9ed6ba746ea4c5360700` (2026-12-11), read 2026-12-12, in a shallow clone;
+the net-snmp plugin from `opnsense/plugins` master `4a2ea01` (2026-12-08), read the same day.
+Paths are below `src/opnsense/mvc/app/models/OPNsense/` unless they start `src/etc/` or
+`src/www/`. Each credential entry in `secrets-xml.yaml` carries its own file and date.
+
+### 8.1 What binds
+
+| Section | Source read | Binds |
+|---|---|---|
+| `interfaces/<role>`: `ipaddr`+`subnet`, `ipaddrv6`+`subnetv6` | `src/etc/inc/interfaces.inc`: a static v4 address is configured only when `ipaddr` is an IPv4 literal and `subnet` is set (line 2198); `dhcp` at 2428; the v6 methods `slaac`, `dhcp6`, `linklocal`, `6rd`, `6to4`, `idassoc6`, `track6`, `none` at 2439-2480 | an `Address` (`value` as `a.b.c.d/len`, `family`) on unit 0 of the interface. **`dhcp`, `dhcp6`, `track6` and the other methods are not addresses and bind nothing**; the interface stays, with no unit |
+| `staticroutes/route` | `Routes/Route.xml` (`network`, `gateway`, `descr`, `enabled`; the old `disabled` flag migrated by `M1_0_1`); `Routing/Gateways.xml` (`gateway_item`: `name`, `gateway`, `interface`, `ipprotocol`); `Routing/Migrations/M1_0_0.php` moves the old `<gateways><gateway_item>` into the model | a `StaticRoute` (`destination`, `next_hop` the gateway's address) in one default `RoutingInstance`, read together from the route, its gateway's name and that gateway's address (xml.rs, `Builder::join`). A route that is off, or goes through a gateway with no address (`dynamic` is empty), or whose network does not parse, binds nothing |
+| `nat/rule` (port forwards) | `Firewall/DNat.xml` (mount `/nat/rule+`: `disabled`, `nordr`, `target`, `local-port`, `destination/port`) | set `port-forward` (destination); a `NatRule` per forward with its destination port, a `NatPool` (target address, local port) and `then: Pool`; `nordr` is `Off`. A disabled forward is not read |
+| `nat/outbound/rule` | `src/etc/inc/filter.inc` and `src/opnsense/scripts/filter/list_legacy_outbound_nat.php` still process it; the migration assistant is the only way off it (`Firewall/Menu/Menu.php`) | set `outbound` (source): a `NatRule` with a `NatPool` for `target`, or `Off` for `nonat`. A disabled rule is not read |
+| `OPNsense/Firewall/Filter/snatrules`, `onetoone`, `npt` | `Firewall/Filter.xml` | one set each (`snatrules` source; `onetoone` and `npt` static: an NPTv6 rule maps a prefix onto a prefix); `nonat` is `Off`, `target` a pool, `external` and the NPT `destination_net` the static translation |
+| `filter/rule` (legacy) | `src/etc/inc/filter.inc:89-98` gives a rule its `uuid` when sorted; `scripts/filter/list_legacy_rules.php`: `'enabled' => empty($rule['disabled'])`, so an empty `<disabled/>` means enabled | a `SecurityPolicy` in one `PolicySet`: `action` from `type`, `enabled`, `description` from `descr`, `source` and `destination` when `any`, `ordinal` by position |
+| `OPNsense/Firewall/Filter/rules/rule` | `Firewall/Filter.xml` (`enabled`, `sequence`, `action` pass/block/reject/match, `source_net`, `destination_net`) | a `SecurityPolicy` in a second `PolicySet`; `sequence` is the `ordinal`; `match` is not mapped (see 8.2) |
+
+A record is named by its `uuid` attribute where the model keeps one (the XML front end puts it
+after the tag, as it puts a `name` or `vlanif` there). A legacy rule or outbound NAT rule that has
+no `uuid` has no name to bind under; it is read by no entry and its values are destroyed and
+counted, never kept. The two filter sets are separate on purpose: a legacy rule and a model rule
+are not one list on the box.
+
+### 8.2 What has no kind, and is not read
+
+Not invented, and reported as not read: the **gateways** themselves (no kind: a gateway's name and
+address are kept readable in the capture and used once, as a route's next hop); the
+**DHCP and SLAAC methods** (no kind for "this unit gets its address from DHCP"); a NAT rule set's
+**`from`** (OPNsense names an interface assignment, not a unit this reader makes, so the set is
+unscoped and a path trace through it stops with "could not establish"); a rule's **interface,
+protocol, ports and networks** beyond `any` and a NAT rule's destination port (kept readable in
+the capture, not bound); `log`, `quick`, `direction`, `category`; a rule's or route's `descr`
+where no field holds it (destroyed); the `match` action (no `PolicyAction` for it); aliases.
+**Unbound and dnsmasq host overrides and domains are not read.** MOD-12 (section 9) reads the two servers and
+Unbound's forwarders for every name; the rest is destroyed and counted like any value no entry describes.
+
+### 8.3 What the front end and binder gained, because the dictionary alone could not say it
+
+- `xml.rs`: a record with a `uuid` attribute and no leaf identity is named by it (and is
+  `<disabled>` or `<enabled>0` aware for NAT), and two **joined statements** built from real spans
+  of the file: an address with the prefix length beside it (only when the first parses as an
+  address and the second is a length that fits its family), and a route with its network, its
+  gateway's name and its gateway's address. The arrangement is synthesised; every segment is bytes
+  of the paste with its own span, as in the CSV front end (section 4, item 1).
+- `dict.rs` and `bind.rs`: `interface_address: { addr, len }` (one `InterfaceAddress` from two
+  captures, each checked alone) and `HostPrefix` (a bare address as `/32` or `/128`).
+- pfSense shares the front end: `corpus/dict/pfsense/config.yaml` gained one keep-readable entry for
+  the joined `ipaddr`+`subnet` statement, so its prefix length stays readable as before. pfSense
+  binds nothing more.
+
+### 8.4 Credentials
+
+`secrets-xml.yaml` names: user password hashes, API keys and secrets (the model's `apikeys` blob
+and the older `<item>` form), TOTP seeds, certificate and CA private keys, OpenVPN static and
+TLS-auth keys (model and older `tls`, `shared_key`, `auth_pass`, `proxy_passwd`),
+`auth-gen-token-secret`, WireGuard private and pre-shared keys, IPsec pre-shared keys (model and
+older), IPsec key pairs, CARP/VHID passwords, the high-availability sync password, the net-snmp
+community and SNMPv3 passwords, LDAP bind and RADIUS secrets. The labels are the five the gate has
+(`psk`, `cert-key`, `snmp-community`, `tacacs-key`, `password`): a RADIUS, LDAP, CARP or API secret
+is a `password`; adding labels is the owner's. Every value no entry describes is destroyed anyway.
+`tests/opnsense_xml_full.rs` runs the sample `samples/config-xml-full.xml` (secrets at the lengths a
+box writes: an 80-character API key, a 2048-bit OpenVPN key block, a 44-character WireGuard key, a
+base64 PEM key, an 8-character pre-shared key) and asserts no byte of one is in the capture, the
+fragment, the ledger, the residue or the drop counts.
+
+## 9. MOD-12: the DNS servers, 2026-12-12
+
+Read from `opnsense/core` master at commit `218c59f0984fc8adeffa9ed6ba746ea4c5360700` (2026-12-11), read
+2026-12-12, under `src/opnsense/mvc/app/models/OPNsense/` unless it starts `src/`: `Unbound/Unbound.xml`
+(mount `//OPNsense/unboundplus`; `general/enabled` a `BooleanField`; `dots/dot` rows with `enabled`, `type`
+`dot` or `forward`, `domain`, `server`, `port`, `verify`, `forward_tcp_upstream`, `forward_first`,
+`description`), `Unbound/Migrations/M1_0_5.php` (the old `<unbound><enable>` becomes `general/enabled` by
+`isset`, so the tag's presence counts) and `M1_0_2.php` (the old `<forwarding>`),
+`src/opnsense/service/templates/OPNsense/Unbound/core/dot.conf` (rows are grouped by `domain`, default `"."`: an
+empty domain is every name), `Dnsmasq/Dnsmasq.xml` (mount `/dnsmasq`; `enable`; `domainoverrides` with `domain`,
+`ipset`, `srcip`, `port`, `ip`, `descr`) and `src/opnsense/service/templates/OPNsense/Dnsmasq/dnsmasq.conf`.
+
+| Section | Binds |
+|---|---|
+| `OPNsense/unboundplus/general/enabled` = 1, or a present `unbound/enable` when the model says nothing | a `DnsServer` (`software` unbound, `role` resolver) on the device; the model's flag wins over the old one |
+| `dots/dot` that is enabled, has no domain, a `type` of `forward` or `dot` and a `server` that is an address | that address in the server's `forwarders`, only while Unbound is on. The transport (`dot`), the port and `verify` are not kept |
+| `dnsmasq/enable` = 1 | a `DnsServer` (`software` dnsmasq, `role` resolver); no forwarders: OPNsense's dnsmasq takes its upstreams from System: General, which this reader does not read |
+
+Not read, and destroyed and counted: a forwarder with a **domain** (Unbound `dot` with a domain, dnsmasq
+`domainoverrides`), because it is a forward for one name to an address outside the design and the schema's
+`Forwards.domain` is an edge between two servers; a disabled row; the DoT `verify` hostname; `<forwarding>`
+(Unbound forwards to the system DNS servers: `src/etc/inc/plugins.inc.d/unbound.inc` near line 298, not read
+by this build); dnsmasq `no_resolv`; an Unbound forward to dnsmasq on `127.0.0.1#53053`; the
+`<system><dnsserver>` list. **Correction:** the MOD-9 sample used `srcip` as a domain override's target. The
+template renders `server=/{{domain}}/{{ip}}#{{port}}@{{srcip}}`, so `srcip` is the source address and the target is
+`ip`; the sample now uses `ip`.
+
+No password, key or token field is in either model (the only hits for `key` are `prefetchkey`, a flag, and the
+DHCP option store). Unbound's DoT carries none: `verify` is a hostname. Nothing is added to `secrets-xml.yaml`.
+
+`dict.rs` and `bind.rs` gained `key_const` (a fixed key text for a fragment node, so two `DnsServer`s on one
+device are told apart: `unbound`, `dnsmasq`), the `DnsServerSoftware` and `DnsServerRole` constants and an
+`IpAddr` list for `append_scalar`; `xml.rs` gained one joined statement (a global forwarder with its type and
+address, emitted only while Unbound is on). `tests/opnsense_xml_full.rs` runs the sample.
 
 ## Sources consulted
 

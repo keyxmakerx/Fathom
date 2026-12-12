@@ -57,6 +57,11 @@
   gap: var(--s1);
 }
 
+/* INV-6: above the list it sat hard against the Where bar's rule; give it the list head's breathing room. */
+.inv-list > .parts-switch {
+  margin-top: var(--s2);
+}
+
 .stock__chip,
 .stock__way,
 .parts-switch__btn {
@@ -322,4 +327,17 @@
   .stock__input {
     height: 44px;
   }
+}
+
+/* INV-4: a spare's firmware under its name. Behind reads as the firmware pages read it. */
+.stock__fw {
+  display: block;
+  font-weight: 400;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.stock__fw--behind {
+  color: var(--caution);
+  font-weight: 700;
 }

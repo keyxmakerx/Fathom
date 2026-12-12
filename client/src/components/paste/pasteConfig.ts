@@ -16,6 +16,7 @@ import { PASTE_PLATFORMS, type PastePlatform } from '../../engine/frames';
 import type { Mirror } from '../../engine/mirror';
 import { captureOf } from '../../document/capture';
 import { PHYSICAL_NAME, tiePlan, tiePorts } from '../../document/portTies';
+import { readingOf, type PasteReading } from './pasteReading';
 
 export interface PasteInterface {
   name: string;
@@ -39,6 +40,8 @@ export interface PastePreview {
   osVersion: string | null;
   lineCount: number;
   interfaces: PasteInterface[];
+  /** Static routes, firewall rules and NAT rules the paste bound (MOD-9). */
+  reading: PasteReading;
   /** What the gate destroyed: how many values of each kind, never the values. */
   destroyed: { label: string; count: number }[];
   match: PasteMatch | null;
@@ -117,10 +120,22 @@ export function interfacesOf(doc: Document, deviceId: string): PasteInterface[] 
   return result;
 }
 
+/** What the gate's `unknown` label is called on the paste card: a value the allowlist destroyed because no entry
+ * describes it. It was never recognised as a secret, so the card does not call it one; it says the value was not read. */
+export const OTHER_VALUES_LABEL = 'other values not read';
+
 function countByLabel(labels: readonly string[]): { label: string; count: number }[] {
   const counts = new Map<string, number>();
-  for (const l of labels) counts.set(l === 'unknown' ? 'unrecognised secret' : l, (counts.get(l === 'unknown' ? 'unrecognised secret' : l) ?? 0) + 1);
+  for (const l of labels) {
+    const label = l === 'unknown' ? OTHER_VALUES_LABEL : l;
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
   return [...counts].map(([label, count]) => ({ label, count })).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** One entry of the paste card's gate line: `psk ×3`, and for the values no entry describes, `191 other values not read`. */
+export function destroyedText(d: { label: string; count: number }): string {
+  return d.label === OTHER_VALUES_LABEL ? `${d.count} other ${d.count === 1 ? 'value' : 'values'} not read` : `${d.label} ×${d.count}`;
 }
 
 function deviceNodes(doc: Document): GraphNode[] {
@@ -174,9 +189,10 @@ export function previewPaste(
   const made = createFreeBox(doc, { ...opts, x: at.x, y: at.y });
   const device = made.deviceId;
   mirror.load(made.doc);
-  const { doc: parsed, result } = mirror.pasteInto(device, text, platform);
+  const { doc: parsed, result } = mirror.pasteInto(device, text, platform, opts?.actor);
 
   const interfaces = interfacesOf(parsed, device);
+  const reading = readingOf(parsed, made.doc);
   const node = findNode(parsed, device);
   const hostname = (node && str(node, 'Device.hostname')) ?? result.summary.hostname;
   let addDoc = parsed;
@@ -191,7 +207,7 @@ export function previewPaste(
   if (match !== null && !match.hasCapture && !match.ambiguous) {
     mirror.load(doc);
     // A paste into a device reads as that device's own platform when it has one.
-    attachDoc = mirror.pasteInto(match.deviceId, text, devicePlatform(doc, match.deviceId) ?? platform).doc;
+    attachDoc = mirror.pasteInto(match.deviceId, text, devicePlatform(doc, match.deviceId) ?? platform, opts?.actor).doc;
   }
 
   return {
@@ -200,6 +216,7 @@ export function previewPaste(
     osVersion: node ? str(node, 'Device.os_version') : null,
     lineCount: result.lines.length,
     interfaces,
+    reading,
     destroyed: countByLabel(result.drops.map((d) => d.label)),
     match,
     addChassisId: made.chassisId,

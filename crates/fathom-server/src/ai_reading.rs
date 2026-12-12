@@ -17,8 +17,9 @@
 //! * `addresses`: what pasted configs set and an AI needs to reason about a
 //!   network: IP addresses, VLANs, logical units, interface descriptions, a
 //!   device's management address and domain, overlay networks (a NetBird or
-//!   Tailscale network and its members, MOD-4), and the organisation's IP plan
-//!   (`ai_ipam`, MOD-3).
+//!   Tailscale network and its members, MOD-4), Wi-Fi networks, public hostnames and
+//!   DNS servers and zones (MOD-10 to MOD-12; never a passphrase), and the
+//!   organisation's IP plan (`ai_ipam`, MOD-3).
 //! * `notes`: shared notes, free-text labels and the notes fields on ports,
 //!   cables and premises; what a plan's steps say before and after, what was
 //!   typed while doing a plan or answering an issue, and where an issue pointed;
@@ -48,18 +49,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fathom_canon::Json;
-use fathom_graph::Graph;
+use fathom_graph::{EdgeSnap, FieldSnap, Graph, NodeSnap, Snapshot};
 use fathom_ir::bag::FieldKey;
 use fathom_ir::generated::ir_types::{
     AddressField, AggregateInterfaceField, CableField, CableRunField, CableTieField, CardField,
-    ChassisField, ContainerField, ContainerNetworkField, DeviceField, EdgeKind, ExternalPeerField,
-    FieldValueField, FixedToField, InterfaceField, IssueField, IssueStepField, LabelField,
-    LbPoolField, LbPoolMemberField, LineEndField, LineField, LogicalUnitField,
-    MaintenancePlanField, MountedInField, NodeKind, NoteField, OccupiesField, OverlayMemberField,
-    OverlayNetworkField, PassiveNodeField, PhysicalPortField, PlanStepField, PowerSupplyField,
-    PremisesField, PublishedPortField, RackField, SiteField, SitsOnField, StockItemField,
-    StockLevelField, StoreField, SurfaceField, TagField, TerminatesField, VirtualServerField,
-    VlanField, VlanMemberField,
+    ChassisField, ContainerField, ContainerNetworkField, DeviceField, DnsServerField, DnsZoneField,
+    EdgeKind, ExternalPeerField, FieldValueField, FixedToField, ForwardsField, HostnameField,
+    InterfaceField, IssueField, IssueStepField, LabelField, LbPoolField, LbPoolMemberField,
+    LineEndField, LineField, LogicalUnitField, MaintenancePlanField, MountedInField, NodeKind,
+    NoteField, OccupiesField, OverlayMemberField, OverlayNetworkField, PassiveNodeField,
+    PhysicalPortField, PlanStepField, PowerSupplyField, PremisesField, PublishedPortField,
+    RackField, RoutedViaField, SiteField, SitsOnField, StockItemField, StockLevelField, StoreField,
+    SurfaceField, TagField, TerminatesField, VirtualServerField, VlanField, VlanMemberField,
+    WifiNetworkField,
 };
 
 /// The three things a key may be allowed to see.
@@ -150,7 +152,9 @@ const NODES: &[NodeRow] = &[
         kind: NodeKind::Card,
         fields: fields!(CardField: Slot, Name, Model),
     },
-    // Spares on hand (ADR-0076). Never the serial, the RMA number or who it is lent to.
+    // Spares on hand (ADR-0076). Never the serial, the RMA number or who it is lent to; never a
+    // shipment's carrier or tracking number (ADR-0096). Its firmware version and scheme read as a
+    // device's do (INV-4).
     NodeRow {
         tier: Tier::Layout,
         kind: NodeKind::Store,
@@ -159,7 +163,9 @@ const NODES: &[NodeRow] = &[
     NodeRow {
         tier: Tier::Layout,
         kind: NodeKind::StockItem,
-        fields: fields!(StockItemField: Part, Model, Name, Count, State, Bin, Optic, Due, CameFrom),
+        fields: fields!(
+            StockItemField: Part, Model, Name, Count, State, Bin, Optic, Due, CameFrom, Version, Platform
+        ),
     },
     NodeRow {
         tier: Tier::Layout,
@@ -311,6 +317,29 @@ const NODES: &[NodeRow] = &[
         kind: NodeKind::OverlayNetwork,
         fields: fields!(OverlayNetworkField: Name, Provider, Range),
     },
+    // Wi-Fi networks, public hostnames and DNS (MOD-10 to MOD-12, schema 0.47), beside the
+    // VLANs and overlay networks. WifiNetwork has no passphrase field and may never gain one
+    // (ADR-0042): a test holds that. A hostname is text and is never resolved.
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::WifiNetwork,
+        fields: fields!(WifiNetworkField: Ssid, Bands, VlanId, Security, Hidden),
+    },
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::Hostname,
+        fields: fields!(HostnameField: Name, Public),
+    },
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::DnsServer,
+        fields: fields!(DnsServerField: Software, Role, Forwarders),
+    },
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::DnsZone,
+        fields: fields!(DnsZoneField: Name),
+    },
     // ---- layout: maintenance plans and "It's down" issues (ADR-0061) ----
     NodeRow {
         tier: Tier::Layout,
@@ -378,6 +407,26 @@ const NODES: &[NodeRow] = &[
         tier: Tier::Notes,
         kind: NodeKind::OverlayNetwork,
         fields: fields!(OverlayNetworkField: Note),
+    },
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::WifiNetwork,
+        fields: fields!(WifiNetworkField: Note),
+    },
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::Hostname,
+        fields: fields!(HostnameField: Note),
+    },
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::DnsServer,
+        fields: fields!(DnsServerField: Note),
+    },
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::DnsZone,
+        fields: fields!(DnsZoneField: Note),
     },
     NodeRow {
         tier: Tier::Notes,
@@ -636,6 +685,53 @@ const EDGES: &[EdgeRow] = &[
         kind: EdgeKind::OverlayMember,
         fields: fields!(OverlayMemberField: Address, ExitNode, Routes),
     },
+    // MOD-10 to MOD-12 (schema 0.47): who broadcasts a Wi-Fi network, what answers a name and
+    // what sits in front of it, and which DNS server answers and forwards for what.
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::HasWifiNetwork,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::Broadcasts,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::HasHostname,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::ServedBy,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::RoutedVia,
+        fields: fields!(RoutedViaField: Tls),
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::HasDnsServer,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::HasDnsZone,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::Serves,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::Forwards,
+        fields: fields!(ForwardsField: Domain),
+    },
     EdgeRow {
         tier: Tier::Layout,
         kind: EdgeKind::InStore,
@@ -664,6 +760,16 @@ pub struct Reading {
     pub document: Json,
     /// String values the credential check replaced with `null`.
     pub withheld: usize,
+}
+
+/// Whether a node field is one an AI reading at `Layout` and `Addresses` may show: the vetted
+/// list log shipping's `values` level also sends from (sign-off d49). Notes, serial numbers,
+/// street addresses, contacts and every kind kept from AI are not on it.
+pub(crate) fn layout_or_address_field(kind: NodeKind, key: FieldKey) -> bool {
+    NODES
+        .iter()
+        .filter(|r| matches!(r.tier, Tier::Layout | Tier::Addresses) && r.kind == kind)
+        .any(|r| r.fields.iter().any(|(k, _)| *k == key))
 }
 
 fn allowed_nodes(tiers: &BTreeSet<Tier>) -> BTreeMap<NodeKind, BTreeMap<FieldKey, &'static str>> {
@@ -753,12 +859,13 @@ pub fn tier_opens(tier: Tier) -> &'static str {
         Tier::Addresses => {
             "VLANs and VLAN membership, interface addresses and logical units, management \
              addresses and domains, virtual addresses and pool member addresses, overlay networks such as NetBird or Tailscale and their \
-             members, and the IP plan (prefixes, ranges, addresses, reservations, VRFs, VLAN \
+             members, Wi-Fi networks (the name, bands, VLAN and security mode, never a \
+             passphrase), public hostnames, DNS servers and zones, and the IP plan (prefixes, ranges, addresses, reservations, VRFs, VLAN \
              groups and ASNs)"
         }
         Tier::Notes => {
-            "shared notes, free-text labels, the notes on ports, cables, premises and overlay \
-             networks, what a plan's steps say, and a spare's price and supplier"
+            "shared notes, free-text labels, the notes on ports, cables, premises, overlay \
+             networks, Wi-Fi networks, hostnames and DNS, what a plan's steps say, and a spare's price and supplier"
         }
     }
 }
@@ -1056,19 +1163,56 @@ fn screened(value: &Json, withheld: &mut usize) -> Json {
     }
 }
 
-/// Build the reading of `graph` for a key that sees `tiers`. `layout` is always
-/// included whatever `tiers` says.
-///
-/// `Err` only when the graph cannot be snapshotted (an open batch), which a
-/// stored design never has.
-pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'static str> {
-    let mut tiers = tiers.clone();
-    tiers.insert(Tier::Layout);
-    let node_rows = allowed_nodes(&tiers);
-    let edge_rows = allowed_edges(&tiers);
-    let snap = graph
-        .to_snapshot()
-        .map_err(|_| "the design could not be read")?;
+/// One listed field as it may leave: its snapshot, the name the allowlist gives it, its value
+/// with every string screened, and how many strings that screening withheld.
+struct ShownField<'s> {
+    snap: &'s FieldSnap,
+    name: &'static str,
+    value: Json,
+    withheld: usize,
+}
+
+/// What the allowlist lets out of one snapshot at `tiers`: the live nodes and edges it lists,
+/// each with only its listed fields, screened. The one selection [`reading`] (an AI key) and
+/// [`public_snapshot`] (a view link, #50) both stand on, so the two can never let out different
+/// things at the same tiers.
+struct Shown<'s> {
+    nodes: Vec<(&'s NodeSnap, Vec<ShownField<'s>>)>,
+    edges: Vec<(&'s EdgeSnap, Vec<ShownField<'s>>)>,
+    hidden: BTreeMap<String, BTreeMap<&'static str, i64>>,
+}
+
+fn shown_fields<'s>(
+    fields: &'s [FieldSnap],
+    allowed: &BTreeMap<FieldKey, &'static str>,
+) -> Vec<ShownField<'s>> {
+    let mut out = Vec::new();
+    for field in fields {
+        if let (Some(name), Some(value)) = (allowed.get(&field.key), &field.value) {
+            let mut withheld = 0usize;
+            let mut value = screened(value, &mut withheld);
+            // An optic's serial is a serial number (ADR-0073): the rest of it may leave.
+            if field.key == PhysicalPortField::Transceiver.key()
+                || field.key == StockItemField::Optic.key()
+            {
+                if let Json::Obj(m) = &mut value {
+                    m.remove("serial");
+                }
+            }
+            out.push(ShownField {
+                snap: field,
+                name,
+                value,
+                withheld,
+            });
+        }
+    }
+    out
+}
+
+fn shown<'s>(snap: &'s Snapshot, tiers: &BTreeSet<Tier>) -> Shown<'s> {
+    let node_rows = allowed_nodes(tiers);
+    let edge_rows = allowed_edges(tiers);
 
     // A custom-field value leaves only when it is on a spare (a price, a supplier).
     let spare_values: BTreeSet<String> = snap
@@ -1082,9 +1226,8 @@ pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'stati
         .map(|e| e.to.to_string())
         .collect();
 
-    let mut withheld = 0usize;
     let mut hidden: BTreeMap<String, BTreeMap<&'static str, i64>> = BTreeMap::new();
-    let mut shown = BTreeSet::new();
+    let mut shown_ids = BTreeSet::new();
     let mut nodes = Vec::new();
     for node in &snap.nodes {
         if node.absent_since.is_some() {
@@ -1094,7 +1237,7 @@ pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'stati
             continue;
         }
         let Some(allowed) = node_rows.get(&node.id.kind) else {
-            if let Some(why) = why_hidden(node.id.kind, &tiers) {
+            if let Some(why) = why_hidden(node.id.kind, tiers) {
                 *hidden
                     .entry(why_key(why))
                     .or_default()
@@ -1103,31 +1246,8 @@ pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'stati
             }
             continue;
         };
-        let mut fields = BTreeMap::new();
-        for field in &node.fields {
-            if let (Some(name), Some(value)) = (allowed.get(&field.key), &field.value) {
-                let mut value = screened(value, &mut withheld);
-                // An optic's serial is a serial number (ADR-0073): the rest of it may leave.
-                if field.key == PhysicalPortField::Transceiver.key()
-                    || field.key == StockItemField::Optic.key()
-                {
-                    if let Json::Obj(m) = &mut value {
-                        m.remove("serial");
-                    }
-                }
-                fields.insert((*name).to_string(), value);
-            }
-        }
-        let id = node.id.to_string();
-        shown.insert(id.clone());
-        let mut m = BTreeMap::new();
-        m.insert("id".to_string(), Json::Str(id));
-        m.insert(
-            "kind".to_string(),
-            Json::Str(node.id.kind.name().to_string()),
-        );
-        m.insert("fields".to_string(), Json::Obj(fields));
-        nodes.push(Json::Obj(m));
+        shown_ids.insert(node.id);
+        nodes.push((node, shown_fields(&node.fields, allowed)));
     }
 
     let mut edges = Vec::new();
@@ -1138,25 +1258,66 @@ pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'stati
         let Some(allowed) = edge_rows.get(&edge.id.kind) else {
             continue;
         };
-        let (from, to) = (edge.from.to_string(), edge.to.to_string());
-        if !shown.contains(&from) || !shown.contains(&to) {
+        if !shown_ids.contains(&edge.from) || !shown_ids.contains(&edge.to) {
             continue;
         }
-        let mut fields = BTreeMap::new();
-        for field in &edge.fields {
-            if let (Some(name), Some(value)) = (allowed.get(&field.key), &field.value) {
-                fields.insert((*name).to_string(), screened(value, &mut withheld));
-            }
+        edges.push((edge, shown_fields(&edge.fields, allowed)));
+    }
+    Shown {
+        nodes,
+        edges,
+        hidden,
+    }
+}
+
+/// Build the reading of `graph` for a key that sees `tiers`. `layout` is always
+/// included whatever `tiers` says.
+///
+/// `Err` only when the graph cannot be snapshotted (an open batch), which a
+/// stored design never has.
+pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'static str> {
+    let mut tiers = tiers.clone();
+    tiers.insert(Tier::Layout);
+    let snap = graph
+        .to_snapshot()
+        .map_err(|_| "the design could not be read")?;
+    let Shown {
+        nodes: shown_nodes,
+        edges: shown_edges,
+        hidden,
+    } = shown(&snap, &tiers);
+
+    let mut withheld = 0usize;
+    let fields_of = |fields: Vec<ShownField<'_>>, withheld: &mut usize| {
+        let mut out = BTreeMap::new();
+        for f in fields {
+            *withheld += f.withheld;
+            out.insert(f.name.to_string(), f.value);
         }
+        Json::Obj(out)
+    };
+    let mut nodes = Vec::new();
+    for (node, fields) in shown_nodes {
+        let mut m = BTreeMap::new();
+        m.insert("id".to_string(), Json::Str(node.id.to_string()));
+        m.insert(
+            "kind".to_string(),
+            Json::Str(node.id.kind.name().to_string()),
+        );
+        m.insert("fields".to_string(), fields_of(fields, &mut withheld));
+        nodes.push(Json::Obj(m));
+    }
+    let mut edges = Vec::new();
+    for (edge, fields) in shown_edges {
         let mut m = BTreeMap::new();
         m.insert("id".to_string(), Json::Str(edge.id.to_string()));
         m.insert(
             "kind".to_string(),
             Json::Str(edge.id.kind.name().to_string()),
         );
-        m.insert("from".to_string(), Json::Str(from));
-        m.insert("to".to_string(), Json::Str(to));
-        m.insert("fields".to_string(), Json::Obj(fields));
+        m.insert("from".to_string(), Json::Str(edge.from.to_string()));
+        m.insert("to".to_string(), Json::Str(edge.to.to_string()));
+        m.insert("fields".to_string(), fields_of(fields, &mut withheld));
         edges.push(Json::Obj(m));
     }
 
@@ -1177,6 +1338,130 @@ pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'stati
     Ok(Reading {
         document: Json::Obj(doc),
         withheld,
+    })
+}
+
+/// What a view link holds (#50, Sign-offs pick A): the same selection as an AI key's
+/// [`reading`] at the same tiers, kept in the design's own form so the canvas can draw it.
+pub struct PublicSnapshot {
+    /// The design as a graph again: only the listed nodes, edges and fields; no history, no
+    /// batch log, and one provenance record naming nobody, so who made what and when does not
+    /// leave either.
+    pub graph: Graph,
+    /// Fields left out because a string in them read as a credential. A view link drops the
+    /// whole field rather than blank part of it, so what it shows is always a valid design.
+    pub withheld: usize,
+    /// Every catalogue model the snapshot names (a device's or a passive part's `model`), so
+    /// the viewer can be handed those faceplates without a sign-in.
+    pub models: BTreeSet<String>,
+}
+
+/// Layout fields that are sentences a person typed rather than the name of a thing: a cable's
+/// or a run's printed label, a drawn line's caption, a plan's or an issue's own words. An AI key
+/// reads them at layout, but a view link is read by someone with no account, and the screening
+/// below recognises a password only in the forms it knows (the attack round of 2026-12-11 got
+/// `pw Winter2026!` through as a cable label). So a view link carries them only when its maker
+/// ticks Notes, which the Share form names as "notes and labels" and warns about.
+const WRITTEN_TEXT: &[(NodeKind, FieldKey)] = &[
+    (NodeKind::Cable, CableField::Label.key()),
+    (NodeKind::CableRun, CableRunField::Label.key()),
+    (NodeKind::Line, LineField::Label.key()),
+    (NodeKind::MaintenancePlan, MaintenancePlanField::Title.key()),
+    (NodeKind::PlanStep, PlanStepField::Change.key()),
+    (NodeKind::PlanStep, PlanStepField::IfWhen.key()),
+    (NodeKind::PlanStep, PlanStepField::IfTaken.key()),
+    (NodeKind::Issue, IssueField::Title.key()),
+    (NodeKind::IssueStep, IssueStepField::Topic.key()),
+    (NodeKind::IssueStep, IssueStepField::Question.key()),
+    (NodeKind::IssueStep, IssueStepField::Answer.key()),
+    (NodeKind::StockItem, StockItemField::Name.key()),
+    (NodeKind::StockItem, StockItemField::CameFrom.key()),
+];
+
+/// Build a view link's snapshot of `graph` at `tiers` (`layout` always), stamped `at_ms`.
+pub fn public_snapshot(
+    graph: &Graph,
+    tiers: &BTreeSet<Tier>,
+    at_ms: u64,
+) -> Result<PublicSnapshot, &'static str> {
+    use fathom_graph::{
+        Actor, Confidence, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
+    };
+    let mut tiers = tiers.clone();
+    tiers.insert(Tier::Layout);
+    let snap = graph
+        .to_snapshot()
+        .map_err(|_| "the design could not be read")?;
+    let selection = shown(&snap, &tiers);
+
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(fathom_id::Ulid(1)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(at_ms),
+        asserted_by: Actor::User(UserId::LOCAL),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut withheld = 0usize;
+    let mut models = BTreeSet::new();
+    let with_notes = tiers.contains(&Tier::Notes);
+    let mut keep = |kind: NodeKind, fields: Vec<ShownField<'_>>, withheld: &mut usize| {
+        let mut out = Vec::new();
+        for f in fields {
+            if !with_notes && WRITTEN_TEXT.contains(&(kind, f.snap.key)) {
+                continue;
+            }
+            if f.withheld > 0 {
+                *withheld += 1;
+                continue;
+            }
+            if f.name == "model" {
+                if let Json::Str(m) = &f.value {
+                    models.insert(m.clone());
+                }
+            }
+            out.push(FieldSnap {
+                key: f.snap.key,
+                presence: f.snap.presence,
+                value: Some(f.value),
+                prov: prov.id,
+            });
+        }
+        out
+    };
+    let mut nodes = Vec::new();
+    for (node, fields) in selection.nodes {
+        nodes.push(NodeSnap {
+            id: node.id,
+            existence: prov.id,
+            absent_since: None,
+            fields: keep(node.id.kind, fields, &mut withheld),
+        });
+    }
+    let mut edges = Vec::new();
+    for (edge, fields) in selection.edges {
+        // No edge field is written text; the node kind only selects from WRITTEN_TEXT.
+        edges.push(EdgeSnap {
+            id: edge.id,
+            from: edge.from,
+            to: edge.to,
+            prov: prov.id,
+            absent_since: None,
+            fields: keep(edge.from.kind, fields, &mut withheld),
+        });
+    }
+    let out = Snapshot {
+        nodes,
+        edges,
+        provenance: vec![prov],
+        history: Vec::new(),
+        batches: Vec::new(),
+    };
+    let graph = Graph::from_snapshot(&out).map_err(|_| "the design could not be narrowed")?;
+    Ok(PublicSnapshot {
+        graph,
+        withheld,
+        models,
     })
 }
 
@@ -1422,6 +1707,9 @@ mod tests {
             StockItemField::Serial.key(),
             StockItemField::Rma.key(),
             StockItemField::LentTo.key(),
+            // ADR-0096: a shipment's tracking number is an RMA number's kin; the carrier is not needed.
+            StockItemField::Tracking.key(),
+            StockItemField::Carrier.key(),
             MaintenancePlanField::Author.key(),
             IssueField::Author.key(),
             PlanStepField::Edit.key(),
@@ -1582,6 +1870,99 @@ mod tests {
         assert!(!text.contains("FOC2231X0QZ"), "{text}");
     }
 
+    /// #50 attack round, 2026-12-11: the screening missed these real-device lines typed as a
+    /// cable's label, and a layout-only view link carried them to someone with no account. A
+    /// view link now carries a cable's label only when its maker ticks Notes.
+    #[test]
+    fn a_layout_only_view_link_carries_no_cable_label_whatever_it_says() {
+        use fathom_graph::BatchId;
+        use fathom_ir::scalar;
+        let lines = [
+            "pw Winter2026!",
+            "vrrp 1 authentication text vrrpPW",
+            "standby 1 authentication hsrpPW",
+            "C-0142",
+        ];
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(90)), "view link cable fixture")
+            .expect("open batch");
+        for (n, line) in lines.iter().enumerate() {
+            let cable = g
+                .insert_node(NodeKind::Cable, fathom_id::Ulid(91 + n as u128), prov(9))
+                .expect("cable");
+            g.set_field(
+                cable.into(),
+                CableField::Label.key(),
+                scalar::Text((*line).into()),
+                prov(9),
+            )
+            .expect("label");
+        }
+        g.end_batch().expect("close batch");
+
+        let canon = |out: &PublicSnapshot| {
+            String::from_utf8(fathom_workspace::write_plain(&out.graph).expect("plain")).unwrap()
+        };
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let out = public_snapshot(&g, &layout, 1).expect("a snapshot");
+        let text = canon(&out);
+        for line in lines {
+            assert!(!text.contains(line), "{line} left at layout: {text}");
+        }
+        assert_eq!(out.graph.to_snapshot().unwrap().nodes.len(), lines.len());
+
+        // Ticked, the label that is only a label leaves; what the screening knows stays out.
+        let notes: BTreeSet<Tier> = [Tier::Layout, Tier::Notes].into_iter().collect();
+        let text = canon(&public_snapshot(&g, &notes, 1).expect("a snapshot"));
+        assert!(text.contains("C-0142"), "{text}");
+
+        // An AI key's reading is unchanged by this: it still reads a cable's label at layout.
+        let read = reading(&g, &layout).expect("a reading");
+        let read = String::from_utf8(read.document.to_canonical_bytes()).unwrap();
+        assert!(read.contains("C-0142"), "{read}");
+    }
+
+    /// Every text field any tier lists goes through the same screening in a view link as in an
+    /// AI key's reading, so whatever the shared detector learns to recognise, a view link
+    /// leaves out too. Each listed field of each listed kind is given a line the detector
+    /// knows; none of them may reach the snapshot, at every tier at once.
+    #[test]
+    fn every_listed_field_of_a_view_link_is_screened_like_an_ai_reading() {
+        use fathom_graph::BatchId;
+        use fathom_ir::scalar;
+        const LINE: &str = "snmp-server community s3cr3tR0 RO";
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(700)), "every listed field")
+            .expect("open batch");
+        let mut set = 0usize;
+        for (n, row) in NODES.iter().enumerate() {
+            let Ok(node) = g.insert_node(row.kind, fathom_id::Ulid(701 + n as u128), prov(7))
+            else {
+                continue;
+            };
+            for (key, _) in row.fields {
+                if g.set_field(node.into(), *key, scalar::Text(LINE.into()), prov(7))
+                    .is_ok()
+                {
+                    set += 1;
+                }
+            }
+        }
+        g.end_batch().expect("close batch");
+        assert!(set >= 40, "only {set} text fields could be set");
+
+        let every: BTreeSet<Tier> = Tier::ALL.into_iter().collect();
+        let out = public_snapshot(&g, &every, 1).expect("a snapshot");
+        let text =
+            String::from_utf8(fathom_workspace::write_plain(&out.graph).expect("plain")).unwrap();
+        assert!(!text.contains("s3cr3tR0"), "{text}");
+        assert!(
+            out.withheld >= set - WRITTEN_TEXT.len(),
+            "{} of {set}",
+            out.withheld
+        );
+    }
+
     /// ADR-0076: a spare reaches an AI by sort, model and state, never by serial; its price
     /// (a custom-field value) only at the notes tier, and no other owner's custom field at all.
     #[test]
@@ -1725,6 +2106,78 @@ mod tests {
         assert!(notes.contains("41.50"), "{notes}");
         assert!(!notes.contains("AVP19230XYZ"), "{notes}");
         assert!(!notes.contains("cost-centre-77"), "{notes}");
+    }
+
+    /// ADR-0096: a spare in transit reaches an AI by its state and when it is due, at every tier,
+    /// and its tracking number and carrier never do.
+    #[test]
+    fn a_shipment_shows_its_state_and_due_but_never_its_tracking_number() {
+        use fathom_graph::BatchId;
+        use fathom_ir::generated::ir_types::{StockItemPart, StockItemState};
+        use fathom_ir::scalar;
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(90)), "ai_reading shipment")
+            .expect("open batch");
+        let item = g
+            .insert_node(NodeKind::StockItem, fathom_id::Ulid(91), prov(9))
+            .expect("item");
+        g.set_field(
+            item.into(),
+            StockItemField::Part.key(),
+            StockItemPart::from_token("optic"),
+            prov(9),
+        )
+        .expect("part");
+        g.set_field(
+            item.into(),
+            StockItemField::State.key(),
+            StockItemState::from_token("in_transit"),
+            prov(9),
+        )
+        .expect("state");
+        g.set_field(
+            item.into(),
+            StockItemField::Model.key(),
+            scalar::Identifier("SFP-10G-LR".into()),
+            prov(9),
+        )
+        .expect("model");
+        g.set_field(
+            item.into(),
+            StockItemField::Due.key(),
+            scalar::Text("2026-12-18".into()),
+            prov(9),
+        )
+        .expect("due");
+        g.set_field(
+            item.into(),
+            StockItemField::Carrier.key(),
+            scalar::Text("Speedy Couriers".into()),
+            prov(9),
+        )
+        .expect("carrier");
+        g.set_field(
+            item.into(),
+            StockItemField::Tracking.key(),
+            scalar::Text("1Z999AA10123456784".into()),
+            prov(9),
+        )
+        .expect("tracking");
+        g.end_batch().expect("close batch");
+        let tiers: BTreeSet<Tier> = Tier::ALL.into_iter().collect();
+        let all = String::from_utf8(
+            reading(&g, &tiers)
+                .expect("a reading")
+                .document
+                .to_canonical_bytes(),
+        )
+        .unwrap();
+        assert!(
+            all.contains("in_transit") && all.contains("2026-12-18"),
+            "{all}"
+        );
+        assert!(!all.contains("1Z999AA10123456784"), "{all}");
+        assert!(!all.contains("Speedy Couriers"), "{all}");
     }
 
     /// A plan and its steps are read at `layout`; what a step says before and after only at

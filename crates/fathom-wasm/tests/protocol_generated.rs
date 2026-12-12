@@ -166,6 +166,18 @@ fn opcodes() -> Vec<Entry> {
             name: "OP_WORK_CLASHES",
             code: m::OP_WORK_CLASHES,
         },
+        Entry {
+            name: "OP_DOCKER_READ",
+            code: m::OP_DOCKER_READ,
+        },
+        Entry {
+            name: "OP_GUARD_CHECK",
+            code: m::OP_GUARD_CHECK,
+        },
+        Entry {
+            name: "OP_BARCODE",
+            code: m::OP_BARCODE,
+        },
     ]
 }
 
@@ -692,6 +704,47 @@ fn faces() -> Vec<FaceEntry> {
             name: "FACE_RUNNING",
             code: p::FACE_RUNNING as u32,
             columns: &["plan", "steps", "", "", "", "", "", ""],
+        },
+        FaceEntry {
+            name: "FACE_DOCKER_HEAD",
+            code: p::FACE_DOCKER_HEAD as u32,
+            columns: &[
+                "source",
+                "environment",
+                "labels",
+                "command",
+                "other",
+                "credential_names",
+                "exposed_only",
+                "",
+            ],
+        },
+        FaceEntry {
+            name: "FACE_DOCKER_NETWORK",
+            code: p::FACE_DOCKER_NETWORK as u32,
+            columns: &[
+                "name", "driver", "assumed", "subnets", "gateways", "", "", "",
+            ],
+        },
+        FaceEntry {
+            name: "FACE_DOCKER_CONTAINER",
+            code: p::FACE_DOCKER_CONTAINER as u32,
+            columns: &["name", "networks", "ports", "", "", "", "", ""],
+        },
+        FaceEntry {
+            name: "FACE_DOCKER_NOTE",
+            code: p::FACE_DOCKER_NOTE as u32,
+            columns: &["kind", "what", "why", "", "", "", "", ""],
+        },
+        FaceEntry {
+            name: "FACE_GUARD",
+            code: p::FACE_GUARD as u32,
+            columns: &["code", "element", "field", "words", "", "", "", ""],
+        },
+        FaceEntry {
+            name: "FACE_BARCODE",
+            code: p::FACE_BARCODE as u32,
+            columns: &["format", "text", "", "", "", "", "", ""],
         },
     ]
 }

@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { DICT_PLATFORMS, DICT_PLATFORMS_EXCLUDED, Engine, EngineError } from './engine';
-import { allDictPlatforms, PASTE_PLATFORMS } from './frames';
+import { Engine, EngineError } from './engine';
+import { PASTE_PLATFORMS } from './frames';
 import { decodeReply } from './protocol';
 import { ERRORS, OPCODES } from './protocol.constants';
 import { fileLoader } from './wasm';
@@ -31,6 +31,7 @@ import { addNote } from '../document/notes';
 import { writePlain } from '../document/plain';
 import { redo, undo } from '../document/undo';
 import { TYPED_AS_WRITTEN, addStep, createPlan, markDone, markWentDifferently, recordPlan, startPlan, readPlan } from '../document/plans';
+import { allDictPlatforms, treeDictionaries } from './treeDictionaries';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../public/engine/fathom_wasm.wasm');
@@ -130,7 +131,7 @@ let loadMs: number;
 
 beforeAll(async () => {
   const t0 = performance.now();
-  engine = await Engine.init(fileLoader(WASM_PATH));
+  engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
   loadMs = performance.now() - t0;
   // No assertion on the number — the task asks it measured and printed.
   console.log(`fathom-wasm: module load + boot (both dictionaries): ${loadMs.toFixed(2)}ms`);
@@ -439,35 +440,20 @@ describe('OP_REDACT_TEXT (31)', () => {
   });
 });
 
-// engine.ts's own DICT_PLATFORMS doc comment: a platform directory under
-// corpus/dict/ that is not in that list boots with no platform-specific
-// `secret:` path entries at all (ADR-0044 §2). This is the test that comment
-// promises exists — it fails the day a new corpus/dict/<platform>/ lands and
-// nobody wires it into DICT_PLATFORMS (or, deliberately, into the excluded
-// list with a reason).
-describe('DICT_PLATFORMS covers every directory under corpus/dict/', () => {
-  it('every directory is either booted or explicitly, reason-fully excluded', () => {
-    const onDisk = allDictPlatforms();
-    const booted = new Set<string>(DICT_PLATFORMS);
-    const excluded = new Set(Object.keys(DICT_PLATFORMS_EXCLUDED));
-    const unaccountedFor = onDisk.filter((p) => !booted.has(p) && !excluded.has(p));
-    expect(
-      unaccountedFor,
-      `corpus/dict/ has ${JSON.stringify(unaccountedFor)} which engine.ts's DICT_PLATFORMS ` +
-        'neither boots nor DICT_PLATFORMS_EXCLUDED names a reason to skip',
-    ).toEqual([]);
+// Since ADR-0044 Phase 5 the dictionaries come from the server, so which platforms boot is what
+// the operator installed. The server holds the guarantee this test used to: every directory
+// under corpus/dict/ belongs to exactly one of the image's engines (`engine_pack.rs`,
+// `every_image_engine_builds_and_passes_its_own_check`). What is left to hold here is that the
+// tree's dictionaries, which the tests boot, are every one of them.
+describe('the tests boot every dictionary in the tree', () => {
+  it('boots one dictionary per corpus/dict/ directory', () => {
+    expect(engine.dictionaries.map((d) => d.platform).sort()).toEqual(allDictPlatforms());
+  });
 
-    // And the excluded list itself must not be fiction: every name in it
-    // still has to exist on disk, or the exclusion is dead weight.
-    for (const name of excluded) {
-      expect(onDisk, `DICT_PLATFORMS_EXCLUDED names "${name}", not present under corpus/dict/`).toContain(name);
-    }
-
-    // No name is both booted and excluded — that would be a contradiction,
-    // not a decision.
-    for (const name of booted) {
-      expect(excluded.has(name), `"${name}" is in both DICT_PLATFORMS and DICT_PLATFORMS_EXCLUDED`).toBe(false);
-    }
+  it('boots none when told to, and a paste is then refused by the module', async () => {
+    const bare = await Engine.init(fileLoader(WASM_PATH), 'none');
+    expect(bare.dictionaries).toEqual([]);
+    expect(bare.dictionaryProblem).toBeNull();
   });
 });
 

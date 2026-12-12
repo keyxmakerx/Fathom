@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.44";
+    pub const SCHEMA_VERSION: &str = "0.47";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -559,12 +559,39 @@ mod body {
         LbPool,
         /// One server in a pool, by address (ADR-0093). The trace finds the device that holds it by address.
         LbPoolMember,
+        /// A Wi-Fi network (an SSID) a site offers, as the access points are configured to
+        /// broadcast it (MOD-10; ADR-0083 decision 2: the drawing holds what is configured). Owned
+        /// by the Site through HasWifiNetwork; the access points that broadcast it are Broadcasts
+        /// edges from Devices, so one network on ten access points is one node and ten edges.
+        /// NO PASSPHRASE FIELD, EVER. A pre-shared key, an enterprise password or a RADIUS secret
+        /// belongs in the vault (ADR-0042), never in the design (CLAUDE.md rule 4); nothing here
+        /// may gain one. NOTHING PARSES ONE YET: it is entered by hand.
+        WifiNetwork,
+        /// A name a service answers to (MOD-11): app.example.org, nas.home.arpa. Owned by the Site
+        /// through HasHostname. ServedBy points at what answers it (a Container, a PublishedPort or
+        /// a Device); RoutedVia at the reverse proxy in front (a Container or a Device). The name is
+        /// text the design keeps: Fathom never resolves it and never opens a connection to it
+        /// (invariant 2).
+        Hostname,
+        /// A DNS server a device or container runs (MOD-12): Unbound on the router, Pi-hole in a
+        /// container. Owned by that Device or Container through HasDnsServer. Serves says which
+        /// zones it answers; Forwards says where it sends the rest. What the config SAYS, never an
+        /// observation: Fathom does not query it.
+        /// Identity is the owner and the software: one Unbound on one box is one server, and the
+        /// second reading of the same box finds it again. Two servers of the SAME software on one
+        /// owner are not told apart by re-identification; a design that holds that shape adds the
+        /// second by hand.
+        DnsServer,
+        /// A DNS zone the design's servers answer for (MOD-12): home.arpa, example.org. Owned by
+        /// the Site through HasDnsZone; a Serves edge from each DnsServer that answers it. The
+        /// records inside a zone are not modelled.
+        DnsZone,
     }
 
     impl NodeKind {
-        pub const COUNT: usize = 98;
+        pub const COUNT: usize = 102;
         /// Every kind, declaration order.
-        pub const ALL: [NodeKind; 98] = [
+        pub const ALL: [NodeKind; 102] = [
             NodeKind::Site,
             NodeKind::Device,
             NodeKind::Chassis,
@@ -663,6 +690,10 @@ mod body {
             NodeKind::VirtualServer,
             NodeKind::LbPool,
             NodeKind::LbPoolMember,
+            NodeKind::WifiNetwork,
+            NodeKind::Hostname,
+            NodeKind::DnsServer,
+            NodeKind::DnsZone,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -767,6 +798,10 @@ mod body {
                 NodeKind::VirtualServer => "VirtualServer",
                 NodeKind::LbPool => "LbPool",
                 NodeKind::LbPoolMember => "LbPoolMember",
+                NodeKind::WifiNetwork => "WifiNetwork",
+                NodeKind::Hostname => "Hostname",
+                NodeKind::DnsServer => "DnsServer",
+                NodeKind::DnsZone => "DnsZone",
             }
         }
         pub fn from_name(name: &str) -> Option<NodeKind> {
@@ -869,6 +904,10 @@ mod body {
                 "VirtualServer" => Some(NodeKind::VirtualServer),
                 "LbPool" => Some(NodeKind::LbPool),
                 "LbPoolMember" => Some(NodeKind::LbPoolMember),
+                "WifiNetwork" => Some(NodeKind::WifiNetwork),
+                "Hostname" => Some(NodeKind::Hostname),
+                "DnsServer" => Some(NodeKind::DnsServer),
+                "DnsZone" => Some(NodeKind::DnsZone),
                 _ => None,
             }
         }
@@ -977,6 +1016,10 @@ mod body {
                 NodeKind::VirtualServer => &[&["owner(Device)", "name"]],
                 NodeKind::LbPool => &[&["owner(Device)", "name"]],
                 NodeKind::LbPoolMember => &[&["owner(LbPool)", "address", "port"]],
+                NodeKind::WifiNetwork => &[&["owner(Site)", "ssid"]],
+                NodeKind::Hostname => &[&["owner(Site)", "name"]],
+                NodeKind::DnsServer => &[&["owner(DnsHost)", "software"]],
+                NodeKind::DnsZone => &[&["owner(Site)", "name"]],
             }
         }
         /// The kind's layer (62 §4.2).
@@ -1080,6 +1123,10 @@ mod body {
                 NodeKind::VirtualServer => Layer::Config,
                 NodeKind::LbPool => Layer::Config,
                 NodeKind::LbPoolMember => Layer::Config,
+                NodeKind::WifiNetwork => Layer::Config,
+                NodeKind::Hostname => Layer::Config,
+                NodeKind::DnsServer => Layer::Config,
+                NodeKind::DnsZone => Layer::Config,
             }
         }
         /// Whether the kind participates in emit at all (62 §4.2); `false`
@@ -1184,6 +1231,10 @@ mod body {
                 NodeKind::VirtualServer => false,
                 NodeKind::LbPool => false,
                 NodeKind::LbPoolMember => false,
+                NodeKind::WifiNetwork => false,
+                NodeKind::Hostname => false,
+                NodeKind::DnsServer => false,
+                NodeKind::DnsZone => false,
             }
         }
         /// The schema minor that first declared the kind (`since:`); `None`
@@ -1289,6 +1340,10 @@ mod body {
                 NodeKind::VirtualServer => Some(43),
                 NodeKind::LbPool => Some(43),
                 NodeKind::LbPoolMember => Some(43),
+                NodeKind::WifiNetwork => Some(47),
+                NodeKind::Hostname => Some(47),
+                NodeKind::DnsServer => Some(47),
+                NodeKind::DnsZone => Some(47),
             }
         }
         /// The kind's declared field keys, declaration order (62 §4.3). A key
@@ -1358,7 +1413,7 @@ mod body {
                 NodeKind::Tag => &[crate::bag::FieldKey(343)],
                 NodeKind::Label => &[crate::bag::FieldKey(344), crate::bag::FieldKey(345), crate::bag::FieldKey(346), crate::bag::FieldKey(347)],
                 NodeKind::Line => &[crate::bag::FieldKey(348)],
-                NodeKind::Doc => &[crate::bag::FieldKey(351), crate::bag::FieldKey(352), crate::bag::FieldKey(353), crate::bag::FieldKey(354)],
+                NodeKind::Doc => &[crate::bag::FieldKey(351), crate::bag::FieldKey(352), crate::bag::FieldKey(353), crate::bag::FieldKey(354), crate::bag::FieldKey(780)],
                 NodeKind::DocLink => &[crate::bag::FieldKey(355), crate::bag::FieldKey(356)],
                 NodeKind::DocFile => &[crate::bag::FieldKey(357), crate::bag::FieldKey(358), crate::bag::FieldKey(359), crate::bag::FieldKey(360), crate::bag::FieldKey(361), crate::bag::FieldKey(362), crate::bag::FieldKey(363)],
                 NodeKind::MaintenancePlan => &[crate::bag::FieldKey(364), crate::bag::FieldKey(365), crate::bag::FieldKey(366), crate::bag::FieldKey(367), crate::bag::FieldKey(368), crate::bag::FieldKey(369), crate::bag::FieldKey(370), crate::bag::FieldKey(545), crate::bag::FieldKey(546), crate::bag::FieldKey(555), crate::bag::FieldKey(556), crate::bag::FieldKey(637)],
@@ -1377,7 +1432,7 @@ mod body {
                 NodeKind::Room => &[crate::bag::FieldKey(519), crate::bag::FieldKey(520)],
                 NodeKind::RoomCorner => &[crate::bag::FieldKey(521), crate::bag::FieldKey(522), crate::bag::FieldKey(523)],
                 NodeKind::Store => &[crate::bag::FieldKey(524), crate::bag::FieldKey(525), crate::bag::FieldKey(526)],
-                NodeKind::StockItem => &[crate::bag::FieldKey(527), crate::bag::FieldKey(528), crate::bag::FieldKey(529), crate::bag::FieldKey(530), crate::bag::FieldKey(531), crate::bag::FieldKey(532), crate::bag::FieldKey(533), crate::bag::FieldKey(534), crate::bag::FieldKey(535), crate::bag::FieldKey(536), crate::bag::FieldKey(537), crate::bag::FieldKey(538), crate::bag::FieldKey(539), crate::bag::FieldKey(560), crate::bag::FieldKey(561)],
+                NodeKind::StockItem => &[crate::bag::FieldKey(527), crate::bag::FieldKey(528), crate::bag::FieldKey(529), crate::bag::FieldKey(530), crate::bag::FieldKey(531), crate::bag::FieldKey(532), crate::bag::FieldKey(533), crate::bag::FieldKey(534), crate::bag::FieldKey(535), crate::bag::FieldKey(536), crate::bag::FieldKey(537), crate::bag::FieldKey(538), crate::bag::FieldKey(539), crate::bag::FieldKey(560), crate::bag::FieldKey(561), crate::bag::FieldKey(770), crate::bag::FieldKey(771), crate::bag::FieldKey(772), crate::bag::FieldKey(773)],
                 NodeKind::StockLevel => &[crate::bag::FieldKey(540), crate::bag::FieldKey(541)],
                 NodeKind::IpamVrf => &[crate::bag::FieldKey(562), crate::bag::FieldKey(563), crate::bag::FieldKey(564), crate::bag::FieldKey(565), crate::bag::FieldKey(566), crate::bag::FieldKey(567)],
                 NodeKind::IpamRouteTarget => &[crate::bag::FieldKey(568), crate::bag::FieldKey(569)],
@@ -1394,6 +1449,10 @@ mod body {
                 NodeKind::VirtualServer => &[crate::bag::FieldKey(649), crate::bag::FieldKey(650), crate::bag::FieldKey(651), crate::bag::FieldKey(652), crate::bag::FieldKey(653), crate::bag::FieldKey(654)],
                 NodeKind::LbPool => &[crate::bag::FieldKey(655)],
                 NodeKind::LbPoolMember => &[crate::bag::FieldKey(656), crate::bag::FieldKey(657)],
+                NodeKind::WifiNetwork => &[crate::bag::FieldKey(680), crate::bag::FieldKey(681), crate::bag::FieldKey(682), crate::bag::FieldKey(683), crate::bag::FieldKey(684), crate::bag::FieldKey(685)],
+                NodeKind::Hostname => &[crate::bag::FieldKey(686), crate::bag::FieldKey(687), crate::bag::FieldKey(688)],
+                NodeKind::DnsServer => &[crate::bag::FieldKey(690), crate::bag::FieldKey(691), crate::bag::FieldKey(692), crate::bag::FieldKey(693)],
+                NodeKind::DnsZone => &[crate::bag::FieldKey(694), crate::bag::FieldKey(695)],
             }
         }
     }
@@ -1820,12 +1879,36 @@ mod body {
         UsesPool,
         /// The source NAT pool a virtual server translates from when source_translation is snat_pool (ADR-0093).
         SnatFrom,
+        /// The site that offers the Wi-Fi network. HasDevice's shape.
+        HasWifiNetwork,
+        /// An access point (any Device) broadcasts the network (MOD-10). A REFERENCE EDGE because the
+        /// network has its containment parent in the site. Removing the device drops it from the
+        /// network; the network stays.
+        Broadcasts,
+        /// The site that owns the hostname. HasDevice's shape.
+        HasHostname,
+        /// What answers the name (MOD-11): the container, the published port on its host, or the
+        /// device. At most one: a name with two answers is two names, or a load balancer that is
+        /// the answer.
+        ServedBy,
+        /// The reverse proxy in front of the name (MOD-11): HAProxy, Caddy or Traefik, as a
+        /// container or as a device. ServedBy still says what answers behind it.
+        RoutedVia,
+        /// The device or container that runs the DNS server. HasDhcpServer's shape; the class is expanded at codegen (62 §6.2).
+        HasDnsServer,
+        /// The site that owns the zone. HasDevice's shape.
+        HasDnsZone,
+        /// The zones this server answers for (MOD-12).
+        Serves,
+        /// This server sends queries it cannot answer to that one (MOD-12): "Unbound forwards to Ruby"
+        /// is one edge. A forwarder outside the design is the `forwarders` field of the server.
+        Forwards,
     }
 
     impl EdgeKind {
-        pub const COUNT: usize = 139;
+        pub const COUNT: usize = 148;
         /// Every kind, declaration order.
-        pub const ALL: [EdgeKind; 139] = [
+        pub const ALL: [EdgeKind; 148] = [
             EdgeKind::HasDevice,
             EdgeKind::HasChassis,
             EdgeKind::HasRedundancyGroup,
@@ -1965,6 +2048,15 @@ mod body {
             EdgeKind::HasPoolMember,
             EdgeKind::UsesPool,
             EdgeKind::SnatFrom,
+            EdgeKind::HasWifiNetwork,
+            EdgeKind::Broadcasts,
+            EdgeKind::HasHostname,
+            EdgeKind::ServedBy,
+            EdgeKind::RoutedVia,
+            EdgeKind::HasDnsServer,
+            EdgeKind::HasDnsZone,
+            EdgeKind::Serves,
+            EdgeKind::Forwards,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -2110,6 +2202,15 @@ mod body {
                 EdgeKind::HasPoolMember => "HasPoolMember",
                 EdgeKind::UsesPool => "UsesPool",
                 EdgeKind::SnatFrom => "SnatFrom",
+                EdgeKind::HasWifiNetwork => "HasWifiNetwork",
+                EdgeKind::Broadcasts => "Broadcasts",
+                EdgeKind::HasHostname => "HasHostname",
+                EdgeKind::ServedBy => "ServedBy",
+                EdgeKind::RoutedVia => "RoutedVia",
+                EdgeKind::HasDnsServer => "HasDnsServer",
+                EdgeKind::HasDnsZone => "HasDnsZone",
+                EdgeKind::Serves => "Serves",
+                EdgeKind::Forwards => "Forwards",
             }
         }
         pub fn from_name(name: &str) -> Option<EdgeKind> {
@@ -2253,6 +2354,15 @@ mod body {
                 "HasPoolMember" => Some(EdgeKind::HasPoolMember),
                 "UsesPool" => Some(EdgeKind::UsesPool),
                 "SnatFrom" => Some(EdgeKind::SnatFrom),
+                "HasWifiNetwork" => Some(EdgeKind::HasWifiNetwork),
+                "Broadcasts" => Some(EdgeKind::Broadcasts),
+                "HasHostname" => Some(EdgeKind::HasHostname),
+                "ServedBy" => Some(EdgeKind::ServedBy),
+                "RoutedVia" => Some(EdgeKind::RoutedVia),
+                "HasDnsServer" => Some(EdgeKind::HasDnsServer),
+                "HasDnsZone" => Some(EdgeKind::HasDnsZone),
+                "Serves" => Some(EdgeKind::Serves),
+                "Forwards" => Some(EdgeKind::Forwards),
                 _ => None,
             }
         }
@@ -2398,6 +2508,15 @@ mod body {
                 EdgeKind::HasPoolMember => EdgeClass::Containment,
                 EdgeKind::UsesPool => EdgeClass::Reference,
                 EdgeKind::SnatFrom => EdgeClass::Reference,
+                EdgeKind::HasWifiNetwork => EdgeClass::Containment,
+                EdgeKind::Broadcasts => EdgeClass::Reference,
+                EdgeKind::HasHostname => EdgeClass::Containment,
+                EdgeKind::ServedBy => EdgeClass::Reference,
+                EdgeKind::RoutedVia => EdgeClass::Reference,
+                EdgeKind::HasDnsServer => EdgeClass::Containment,
+                EdgeKind::HasDnsZone => EdgeClass::Containment,
+                EdgeKind::Serves => EdgeClass::Reference,
+                EdgeKind::Forwards => EdgeClass::Reference,
             }
         }
     }
@@ -2576,7 +2695,7 @@ mod body {
                 EdgeKind::EntersAt => &[NodeKind::PathSegment],
                 EdgeKind::ExitsAt => &[NodeKind::PathSegment],
                 EdgeKind::MustTraverse => &[NodeKind::PathSegment],
-                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue, NodeKind::DhcpServer, NodeKind::VirtualServer, NodeKind::LbPool, NodeKind::LbPoolMember],
+                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue, NodeKind::DhcpServer, NodeKind::VirtualServer, NodeKind::LbPool, NodeKind::LbPoolMember, NodeKind::WifiNetwork, NodeKind::Hostname, NodeKind::DnsServer, NodeKind::DnsZone],
                 EdgeKind::HasRack => &[NodeKind::Premises],
                 EdgeKind::MountedIn => &[NodeKind::Chassis, NodeKind::PassiveNode],
                 EdgeKind::HasDhcpRelay => &[NodeKind::Device],
@@ -2633,6 +2752,15 @@ mod body {
                 EdgeKind::HasPoolMember => &[NodeKind::LbPool],
                 EdgeKind::UsesPool => &[NodeKind::VirtualServer],
                 EdgeKind::SnatFrom => &[NodeKind::VirtualServer],
+                EdgeKind::HasWifiNetwork => &[NodeKind::Site],
+                EdgeKind::Broadcasts => &[NodeKind::Device],
+                EdgeKind::HasHostname => &[NodeKind::Site],
+                EdgeKind::ServedBy => &[NodeKind::Hostname],
+                EdgeKind::RoutedVia => &[NodeKind::Hostname],
+                EdgeKind::HasDnsServer => &[NodeKind::Device, NodeKind::Container],
+                EdgeKind::HasDnsZone => &[NodeKind::Site],
+                EdgeKind::Serves => &[NodeKind::DnsServer],
+                EdgeKind::Forwards => &[NodeKind::DnsServer],
             }
         }
         /// The declared `to:` kind set, class names expanded (62 §6.2).
@@ -2777,6 +2905,15 @@ mod body {
                 EdgeKind::HasPoolMember => &[NodeKind::LbPoolMember],
                 EdgeKind::UsesPool => &[NodeKind::LbPool],
                 EdgeKind::SnatFrom => &[NodeKind::NatPool],
+                EdgeKind::HasWifiNetwork => &[NodeKind::WifiNetwork],
+                EdgeKind::Broadcasts => &[NodeKind::WifiNetwork],
+                EdgeKind::HasHostname => &[NodeKind::Hostname],
+                EdgeKind::ServedBy => &[NodeKind::Container, NodeKind::PublishedPort, NodeKind::Device],
+                EdgeKind::RoutedVia => &[NodeKind::Container, NodeKind::Device],
+                EdgeKind::HasDnsServer => &[NodeKind::DnsServer],
+                EdgeKind::HasDnsZone => &[NodeKind::DnsZone],
+                EdgeKind::Serves => &[NodeKind::DnsZone],
+                EdgeKind::Forwards => &[NodeKind::DnsServer],
             }
         }
         /// The `out:` bound at L0 — edges leaving a `from` node (11 §7.1).
@@ -2921,6 +3058,15 @@ mod body {
                 EdgeKind::HasPoolMember => EdgeCardBound { min: 0, max: None },
                 EdgeKind::UsesPool => EdgeCardBound { min: 0, max: Some(1) },
                 EdgeKind::SnatFrom => EdgeCardBound { min: 0, max: Some(1) },
+                EdgeKind::HasWifiNetwork => EdgeCardBound { min: 0, max: None },
+                EdgeKind::Broadcasts => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasHostname => EdgeCardBound { min: 0, max: None },
+                EdgeKind::ServedBy => EdgeCardBound { min: 0, max: Some(1) },
+                EdgeKind::RoutedVia => EdgeCardBound { min: 0, max: Some(1) },
+                EdgeKind::HasDnsServer => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasDnsZone => EdgeCardBound { min: 0, max: None },
+                EdgeKind::Serves => EdgeCardBound { min: 0, max: None },
+                EdgeKind::Forwards => EdgeCardBound { min: 0, max: None },
             }
         }
         /// The `in:` bound at L0 — edges arriving at a `to` node (11 §7.1).
@@ -3065,6 +3211,15 @@ mod body {
                 EdgeKind::HasPoolMember => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::UsesPool => EdgeCardBound { min: 0, max: None },
                 EdgeKind::SnatFrom => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasWifiNetwork => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::Broadcasts => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasHostname => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::ServedBy => EdgeCardBound { min: 0, max: None },
+                EdgeKind::RoutedVia => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasDnsServer => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::HasDnsZone => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::Serves => EdgeCardBound { min: 0, max: None },
+                EdgeKind::Forwards => EdgeCardBound { min: 0, max: None },
             }
         }
         /// As `NodeKind::since_minor`.
@@ -3209,6 +3364,15 @@ mod body {
                 EdgeKind::HasPoolMember => Some(43),
                 EdgeKind::UsesPool => Some(43),
                 EdgeKind::SnatFrom => Some(43),
+                EdgeKind::HasWifiNetwork => Some(47),
+                EdgeKind::Broadcasts => Some(47),
+                EdgeKind::HasHostname => Some(47),
+                EdgeKind::ServedBy => Some(47),
+                EdgeKind::RoutedVia => Some(47),
+                EdgeKind::HasDnsServer => Some(47),
+                EdgeKind::HasDnsZone => Some(47),
+                EdgeKind::Serves => Some(47),
+                EdgeKind::Forwards => Some(47),
             }
         }
         /// `retired: true`: still read wherever history names it, but no new
@@ -3354,6 +3518,15 @@ mod body {
                 EdgeKind::HasPoolMember => false,
                 EdgeKind::UsesPool => false,
                 EdgeKind::SnatFrom => false,
+                EdgeKind::HasWifiNetwork => false,
+                EdgeKind::Broadcasts => false,
+                EdgeKind::HasHostname => false,
+                EdgeKind::ServedBy => false,
+                EdgeKind::RoutedVia => false,
+                EdgeKind::HasDnsServer => false,
+                EdgeKind::HasDnsZone => false,
+                EdgeKind::Serves => false,
+                EdgeKind::Forwards => false,
             }
         }
         /// `true` means `(a,b)` and `(b,a)` are the same edge: one stored
@@ -3499,6 +3672,15 @@ mod body {
                 EdgeKind::HasPoolMember => false,
                 EdgeKind::UsesPool => false,
                 EdgeKind::SnatFrom => false,
+                EdgeKind::HasWifiNetwork => false,
+                EdgeKind::Broadcasts => false,
+                EdgeKind::HasHostname => false,
+                EdgeKind::ServedBy => false,
+                EdgeKind::RoutedVia => false,
+                EdgeKind::HasDnsServer => false,
+                EdgeKind::HasDnsZone => false,
+                EdgeKind::Serves => false,
+                EdgeKind::Forwards => false,
             }
         }
         /// `from: [root]` — containment by the workspace root (11 §7.2).
@@ -3643,6 +3825,15 @@ mod body {
                 EdgeKind::HasPoolMember => false,
                 EdgeKind::UsesPool => false,
                 EdgeKind::SnatFrom => false,
+                EdgeKind::HasWifiNetwork => false,
+                EdgeKind::Broadcasts => false,
+                EdgeKind::HasHostname => false,
+                EdgeKind::ServedBy => false,
+                EdgeKind::RoutedVia => false,
+                EdgeKind::HasDnsServer => false,
+                EdgeKind::HasDnsZone => false,
+                EdgeKind::Serves => false,
+                EdgeKind::Forwards => false,
             }
         }
         /// The edge's declared field keys, declaration order (62 §6.2).
@@ -3787,6 +3978,15 @@ mod body {
                 EdgeKind::HasPoolMember => &[],
                 EdgeKind::UsesPool => &[],
                 EdgeKind::SnatFrom => &[],
+                EdgeKind::HasWifiNetwork => &[],
+                EdgeKind::Broadcasts => &[],
+                EdgeKind::HasHostname => &[],
+                EdgeKind::ServedBy => &[],
+                EdgeKind::RoutedVia => &[crate::bag::FieldKey(689)],
+                EdgeKind::HasDnsServer => &[],
+                EdgeKind::HasDnsZone => &[],
+                EdgeKind::Serves => &[],
+                EdgeKind::Forwards => &[crate::bag::FieldKey(696)],
             }
         }
     }
@@ -5996,6 +6196,53 @@ mod body {
         }
     }
 
+    /// Inline enum on `Doc.kind` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum DocKind {
+        DevicePage,
+        Runbook,
+        Incident,
+        Overview,
+        Note,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl DocKind {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 5] = [
+            "device_page",
+            "runbook",
+            "incident",
+            "overview",
+            "note",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> DocKind {
+            match token {
+                "device_page" => DocKind::DevicePage,
+                "runbook" => DocKind::Runbook,
+                "incident" => DocKind::Incident,
+                "overview" => DocKind::Overview,
+                "note" => DocKind::Note,
+                other => DocKind::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                DocKind::DevicePage => "device_page",
+                DocKind::Runbook => "runbook",
+                DocKind::Incident => "incident",
+                DocKind::Overview => "overview",
+                DocKind::Note => "note",
+                DocKind::Unknown(t) => t,
+            }
+        }
+    }
+
     /// Inline enum on `DocFile.media` (62 §7 rule 4; codegen-named).
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum DocFileMedia {
@@ -6690,6 +6937,7 @@ mod body {
         Spare,
         Reserved,
         OnOrder,
+        InTransit,
         InRepair,
         Lent,
         Retired,
@@ -6701,10 +6949,11 @@ mod body {
 
     impl StockItemState {
         /// Declared tokens, declaration order.
-        pub const DECLARED: [&'static str; 6] = [
+        pub const DECLARED: [&'static str; 7] = [
             "spare",
             "reserved",
             "on_order",
+            "in_transit",
             "in_repair",
             "lent",
             "retired",
@@ -6715,6 +6964,7 @@ mod body {
                 "spare" => StockItemState::Spare,
                 "reserved" => StockItemState::Reserved,
                 "on_order" => StockItemState::OnOrder,
+                "in_transit" => StockItemState::InTransit,
                 "in_repair" => StockItemState::InRepair,
                 "lent" => StockItemState::Lent,
                 "retired" => StockItemState::Retired,
@@ -6727,6 +6977,7 @@ mod body {
                 StockItemState::Spare => "spare",
                 StockItemState::Reserved => "reserved",
                 StockItemState::OnOrder => "on_order",
+                StockItemState::InTransit => "in_transit",
                 StockItemState::InRepair => "in_repair",
                 StockItemState::Lent => "lent",
                 StockItemState::Retired => "retired",
@@ -7001,6 +7252,206 @@ mod body {
         }
     }
 
+    /// Inline enum on `WifiNetwork.bands` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WifiNetworkBands {
+        Ghz24,
+        Ghz5,
+        Ghz6,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl WifiNetworkBands {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 3] = [
+            "ghz24",
+            "ghz5",
+            "ghz6",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> WifiNetworkBands {
+            match token {
+                "ghz24" => WifiNetworkBands::Ghz24,
+                "ghz5" => WifiNetworkBands::Ghz5,
+                "ghz6" => WifiNetworkBands::Ghz6,
+                other => WifiNetworkBands::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                WifiNetworkBands::Ghz24 => "ghz24",
+                WifiNetworkBands::Ghz5 => "ghz5",
+                WifiNetworkBands::Ghz6 => "ghz6",
+                WifiNetworkBands::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `WifiNetwork.security` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WifiNetworkSecurity {
+        Open,
+        Owe,
+        Wpa2Personal,
+        Wpa3Personal,
+        Wpa2Wpa3Personal,
+        Wpa2Enterprise,
+        Wpa3Enterprise,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl WifiNetworkSecurity {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 7] = [
+            "open",
+            "owe",
+            "wpa2_personal",
+            "wpa3_personal",
+            "wpa2_wpa3_personal",
+            "wpa2_enterprise",
+            "wpa3_enterprise",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> WifiNetworkSecurity {
+            match token {
+                "open" => WifiNetworkSecurity::Open,
+                "owe" => WifiNetworkSecurity::Owe,
+                "wpa2_personal" => WifiNetworkSecurity::Wpa2Personal,
+                "wpa3_personal" => WifiNetworkSecurity::Wpa3Personal,
+                "wpa2_wpa3_personal" => WifiNetworkSecurity::Wpa2Wpa3Personal,
+                "wpa2_enterprise" => WifiNetworkSecurity::Wpa2Enterprise,
+                "wpa3_enterprise" => WifiNetworkSecurity::Wpa3Enterprise,
+                other => WifiNetworkSecurity::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                WifiNetworkSecurity::Open => "open",
+                WifiNetworkSecurity::Owe => "owe",
+                WifiNetworkSecurity::Wpa2Personal => "wpa2_personal",
+                WifiNetworkSecurity::Wpa3Personal => "wpa3_personal",
+                WifiNetworkSecurity::Wpa2Wpa3Personal => "wpa2_wpa3_personal",
+                WifiNetworkSecurity::Wpa2Enterprise => "wpa2_enterprise",
+                WifiNetworkSecurity::Wpa3Enterprise => "wpa3_enterprise",
+                WifiNetworkSecurity::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `DnsServer.software` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum DnsServerSoftware {
+        Unbound,
+        Dnsmasq,
+        Bind,
+        Pihole,
+        AdguardHome,
+        Coredns,
+        Powerdns,
+        Technitium,
+        Windows,
+        Other,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl DnsServerSoftware {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 10] = [
+            "unbound",
+            "dnsmasq",
+            "bind",
+            "pihole",
+            "adguard_home",
+            "coredns",
+            "powerdns",
+            "technitium",
+            "windows",
+            "other",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> DnsServerSoftware {
+            match token {
+                "unbound" => DnsServerSoftware::Unbound,
+                "dnsmasq" => DnsServerSoftware::Dnsmasq,
+                "bind" => DnsServerSoftware::Bind,
+                "pihole" => DnsServerSoftware::Pihole,
+                "adguard_home" => DnsServerSoftware::AdguardHome,
+                "coredns" => DnsServerSoftware::Coredns,
+                "powerdns" => DnsServerSoftware::Powerdns,
+                "technitium" => DnsServerSoftware::Technitium,
+                "windows" => DnsServerSoftware::Windows,
+                "other" => DnsServerSoftware::Other,
+                other => DnsServerSoftware::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                DnsServerSoftware::Unbound => "unbound",
+                DnsServerSoftware::Dnsmasq => "dnsmasq",
+                DnsServerSoftware::Bind => "bind",
+                DnsServerSoftware::Pihole => "pihole",
+                DnsServerSoftware::AdguardHome => "adguard_home",
+                DnsServerSoftware::Coredns => "coredns",
+                DnsServerSoftware::Powerdns => "powerdns",
+                DnsServerSoftware::Technitium => "technitium",
+                DnsServerSoftware::Windows => "windows",
+                DnsServerSoftware::Other => "other",
+                DnsServerSoftware::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `DnsServer.role` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum DnsServerRole {
+        Resolver,
+        Authoritative,
+        Both,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl DnsServerRole {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 3] = [
+            "resolver",
+            "authoritative",
+            "both",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> DnsServerRole {
+            match token {
+                "resolver" => DnsServerRole::Resolver,
+                "authoritative" => DnsServerRole::Authoritative,
+                "both" => DnsServerRole::Both,
+                other => DnsServerRole::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                DnsServerRole::Resolver => "resolver",
+                DnsServerRole::Authoritative => "authoritative",
+                DnsServerRole::Both => "both",
+                DnsServerRole::Unknown(t) => t,
+            }
+        }
+    }
+
     /// Inline enum on `TunnelEndpoint.side` (62 §7 rule 4; codegen-named).
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum TunnelEndpointSide {
@@ -7191,6 +7642,41 @@ mod body {
                 MountedInFace::Front => "front",
                 MountedInFace::Rear => "rear",
                 MountedInFace::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `RoutedVia.tls` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum RoutedViaTls {
+        Terminates,
+        PassesThrough,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl RoutedViaTls {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 2] = [
+            "terminates",
+            "passes_through",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> RoutedViaTls {
+            match token {
+                "terminates" => RoutedViaTls::Terminates,
+                "passes_through" => RoutedViaTls::PassesThrough,
+                other => RoutedViaTls::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                RoutedViaTls::Terminates => "terminates",
+                RoutedViaTls::PassesThrough => "passes_through",
+                RoutedViaTls::Unknown(t) => t,
             }
         }
     }
@@ -7792,6 +8278,18 @@ mod body {
         }
     }
 
+    impl crate::canon::CanonicalValue for DocKind {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(DocKind::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
     impl crate::canon::CanonicalValue for DocFileMedia {
         fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
             Ok(fathom_canon::Json::Str(self.token().to_owned()))
@@ -8068,6 +8566,54 @@ mod body {
         }
     }
 
+    impl crate::canon::CanonicalValue for WifiNetworkBands {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(WifiNetworkBands::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for WifiNetworkSecurity {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(WifiNetworkSecurity::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for DnsServerSoftware {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(DnsServerSoftware::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for DnsServerRole {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(DnsServerRole::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
     impl crate::canon::CanonicalValue for TunnelEndpointSide {
         fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
             Ok(fathom_canon::Json::Str(self.token().to_owned()))
@@ -8123,6 +8669,18 @@ mod body {
         fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
             match j {
                 fathom_canon::Json::Str(t) => Ok(MountedInFace::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for RoutedViaTls {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(RoutedViaTls::from_token(t)),
                 _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
             }
         }
@@ -10987,16 +11545,18 @@ mod body {
         Body,
         How,
         Model,
+        Kind,
     }
 
     impl DocField {
-        pub const COUNT: usize = 4;
+        pub const COUNT: usize = 5;
         /// Every field, declaration order.
-        pub const ALL: [DocField; 4] = [
+        pub const ALL: [DocField; 5] = [
             DocField::Title,
             DocField::Body,
             DocField::How,
             DocField::Model,
+            DocField::Kind,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -11007,6 +11567,7 @@ mod body {
                 DocField::Body => "body",
                 DocField::How => "how",
                 DocField::Model => "model",
+                DocField::Kind => "kind",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -11016,6 +11577,7 @@ mod body {
                 DocField::Body => crate::bag::FieldKey(352),
                 DocField::How => crate::bag::FieldKey(353),
                 DocField::Model => crate::bag::FieldKey(354),
+                DocField::Kind => crate::bag::FieldKey(780),
             }
         }
     }
@@ -11922,12 +12484,16 @@ mod body {
         Note,
         AssignedTo,
         Ticket,
+        Carrier,
+        Tracking,
+        Version,
+        Platform,
     }
 
     impl StockItemField {
-        pub const COUNT: usize = 15;
+        pub const COUNT: usize = 19;
         /// Every field, declaration order.
-        pub const ALL: [StockItemField; 15] = [
+        pub const ALL: [StockItemField; 19] = [
             StockItemField::Part,
             StockItemField::Model,
             StockItemField::Name,
@@ -11943,6 +12509,10 @@ mod body {
             StockItemField::Note,
             StockItemField::AssignedTo,
             StockItemField::Ticket,
+            StockItemField::Carrier,
+            StockItemField::Tracking,
+            StockItemField::Version,
+            StockItemField::Platform,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -11964,6 +12534,10 @@ mod body {
                 StockItemField::Note => "note",
                 StockItemField::AssignedTo => "assigned_to",
                 StockItemField::Ticket => "ticket",
+                StockItemField::Carrier => "carrier",
+                StockItemField::Tracking => "tracking",
+                StockItemField::Version => "version",
+                StockItemField::Platform => "platform",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -11984,6 +12558,10 @@ mod body {
                 StockItemField::Note => crate::bag::FieldKey(539),
                 StockItemField::AssignedTo => crate::bag::FieldKey(560),
                 StockItemField::Ticket => crate::bag::FieldKey(561),
+                StockItemField::Carrier => crate::bag::FieldKey(770),
+                StockItemField::Tracking => crate::bag::FieldKey(771),
+                StockItemField::Version => crate::bag::FieldKey(772),
+                StockItemField::Platform => crate::bag::FieldKey(773),
             }
         }
     }
@@ -12720,6 +13298,162 @@ mod body {
         }
     }
 
+    /// Fields of kind `WifiNetwork`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WifiNetworkField {
+        Ssid,
+        Bands,
+        VlanId,
+        Security,
+        Hidden,
+        Note,
+    }
+
+    impl WifiNetworkField {
+        pub const COUNT: usize = 6;
+        /// Every field, declaration order.
+        pub const ALL: [WifiNetworkField; 6] = [
+            WifiNetworkField::Ssid,
+            WifiNetworkField::Bands,
+            WifiNetworkField::VlanId,
+            WifiNetworkField::Security,
+            WifiNetworkField::Hidden,
+            WifiNetworkField::Note,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                WifiNetworkField::Ssid => "ssid",
+                WifiNetworkField::Bands => "bands",
+                WifiNetworkField::VlanId => "vlan_id",
+                WifiNetworkField::Security => "security",
+                WifiNetworkField::Hidden => "hidden",
+                WifiNetworkField::Note => "note",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                WifiNetworkField::Ssid => crate::bag::FieldKey(680),
+                WifiNetworkField::Bands => crate::bag::FieldKey(681),
+                WifiNetworkField::VlanId => crate::bag::FieldKey(682),
+                WifiNetworkField::Security => crate::bag::FieldKey(683),
+                WifiNetworkField::Hidden => crate::bag::FieldKey(684),
+                WifiNetworkField::Note => crate::bag::FieldKey(685),
+            }
+        }
+    }
+
+    /// Fields of kind `Hostname`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum HostnameField {
+        Name,
+        Public,
+        Note,
+    }
+
+    impl HostnameField {
+        pub const COUNT: usize = 3;
+        /// Every field, declaration order.
+        pub const ALL: [HostnameField; 3] = [
+            HostnameField::Name,
+            HostnameField::Public,
+            HostnameField::Note,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                HostnameField::Name => "name",
+                HostnameField::Public => "public",
+                HostnameField::Note => "note",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                HostnameField::Name => crate::bag::FieldKey(686),
+                HostnameField::Public => crate::bag::FieldKey(687),
+                HostnameField::Note => crate::bag::FieldKey(688),
+            }
+        }
+    }
+
+    /// Fields of kind `DnsServer`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum DnsServerField {
+        Software,
+        Role,
+        Forwarders,
+        Note,
+    }
+
+    impl DnsServerField {
+        pub const COUNT: usize = 4;
+        /// Every field, declaration order.
+        pub const ALL: [DnsServerField; 4] = [
+            DnsServerField::Software,
+            DnsServerField::Role,
+            DnsServerField::Forwarders,
+            DnsServerField::Note,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                DnsServerField::Software => "software",
+                DnsServerField::Role => "role",
+                DnsServerField::Forwarders => "forwarders",
+                DnsServerField::Note => "note",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                DnsServerField::Software => crate::bag::FieldKey(690),
+                DnsServerField::Role => crate::bag::FieldKey(691),
+                DnsServerField::Forwarders => crate::bag::FieldKey(692),
+                DnsServerField::Note => crate::bag::FieldKey(693),
+            }
+        }
+    }
+
+    /// Fields of kind `DnsZone`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum DnsZoneField {
+        Name,
+        Note,
+    }
+
+    impl DnsZoneField {
+        pub const COUNT: usize = 2;
+        /// Every field, declaration order.
+        pub const ALL: [DnsZoneField; 2] = [
+            DnsZoneField::Name,
+            DnsZoneField::Note,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                DnsZoneField::Name => "name",
+                DnsZoneField::Note => "note",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                DnsZoneField::Name => crate::bag::FieldKey(694),
+                DnsZoneField::Note => crate::bag::FieldKey(695),
+            }
+        }
+    }
+
     /// Fields of edge `UsesProposal`, declaration order, keyed by the wire registry.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum UsesProposalField {
@@ -13220,6 +13954,62 @@ mod body {
         }
     }
 
+    /// Fields of edge `RoutedVia`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum RoutedViaField {
+        Tls,
+    }
+
+    impl RoutedViaField {
+        pub const COUNT: usize = 1;
+        /// Every field, declaration order.
+        pub const ALL: [RoutedViaField; 1] = [
+            RoutedViaField::Tls,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                RoutedViaField::Tls => "tls",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                RoutedViaField::Tls => crate::bag::FieldKey(689),
+            }
+        }
+    }
+
+    /// Fields of edge `Forwards`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ForwardsField {
+        Domain,
+    }
+
+    impl ForwardsField {
+        pub const COUNT: usize = 1;
+        /// Every field, declaration order.
+        pub const ALL: [ForwardsField; 1] = [
+            ForwardsField::Domain,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                ForwardsField::Domain => "domain",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                ForwardsField::Domain => crate::bag::FieldKey(696),
+            }
+        }
+    }
+
     /// Fields of edge `Cabled`, declaration order, keyed by the wire registry.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum CabledField {
@@ -13283,7 +14073,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 592] = [
+    pub const FIELD_KEYS: [(&str, u32); 614] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -13876,18 +14666,41 @@ mod body {
         ("LbPool.name", 655),
         ("LbPoolMember.address", 656),
         ("LbPoolMember.port", 657),
+        ("WifiNetwork.ssid", 680),
+        ("WifiNetwork.bands", 681),
+        ("WifiNetwork.vlan_id", 682),
+        ("WifiNetwork.security", 683),
+        ("WifiNetwork.hidden", 684),
+        ("WifiNetwork.note", 685),
+        ("Hostname.name", 686),
+        ("Hostname.public", 687),
+        ("Hostname.note", 688),
+        ("RoutedVia.tls", 689),
+        ("DnsServer.software", 690),
+        ("DnsServer.role", 691),
+        ("DnsServer.forwarders", 692),
+        ("DnsServer.note", 693),
+        ("DnsZone.name", 694),
+        ("DnsZone.note", 695),
+        ("Forwards.domain", 696),
+        ("StockItem.carrier", 770),
+        ("StockItem.tracking", 771),
+        ("StockItem.version", 772),
+        ("StockItem.platform", 773),
+        ("Doc.kind", 780),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 83] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 98] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01, 0x86, 0x01,
+        0x01, 0x86, 0x01, 0x00, 0x00, 0x41, 0x4c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

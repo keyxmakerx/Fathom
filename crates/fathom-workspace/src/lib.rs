@@ -43,9 +43,16 @@
 
 mod change;
 mod compact;
+mod doc_text;
+mod guards;
 mod retire;
 pub use change::*;
 pub use compact::*;
+pub use guards::{
+    guard_change, guard_save, guards_apply_to, refusal_words, EdgeAdd, EdgeFieldGuard, EdgeGuard,
+    FieldGuard, FieldWrite, NodeGuard, Refusal, Watch, EDGE_FIELD_GUARDS, EDGE_GUARDS,
+    FIELD_GUARDS, NODE_GUARDS,
+};
 pub use retire::{links_to_cables, live_links, refuse_retired_kinds, LINKS_TO_CABLES_LABEL};
 
 use std::collections::BTreeMap;
@@ -437,14 +444,16 @@ fn presence_token(p: StoredPresence) -> &'static str {
     }
 }
 
-fn field_name(key: FieldKey) -> Option<&'static str> {
+/// A field's registry wire name ("Device.hostname"), or `None` for a key the registry lacks.
+pub fn field_name(key: FieldKey) -> Option<&'static str> {
     FIELD_KEYS
         .iter()
         .find(|(_, k)| *k == key.0)
         .map(|(n, _)| *n)
 }
 
-fn field_key(name: &str) -> Option<FieldKey> {
+/// The key for a registry wire name ("Device.hostname").
+pub fn field_key(name: &str) -> Option<FieldKey> {
     FIELD_KEYS
         .iter()
         .find(|(n, _)| *n == name)

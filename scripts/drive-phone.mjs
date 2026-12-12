@@ -278,6 +278,17 @@ try {
       await tp.waitForTimeout(800);
       f = await fitsBar(tp);
       check(`${width}px: the bar fits the screen`, f.bar <= f.width + 1 && f.page <= f.width + 1, JSON.stringify(f));
+      // The director's INV-6 drive, 2026-12-12: at 768 Checks opened by itself beside the canvas and left the
+      // drawing 500px wide. At a tablet's width Checks waits on its tab, count showing, and the canvas fills its pane.
+      await tp.waitForFunction(() => /Checks\s*\d/.test(document.querySelector('.dock-strip')?.textContent ?? ''), null, { timeout: 30_000 }).catch(() => {});
+      await tp.waitForTimeout(500);
+      const pane = await tp.evaluate(() => {
+        const w = (q) => Math.round(document.querySelector(q)?.getBoundingClientRect().width ?? -1);
+        return { tab: (document.querySelector('.dock-strip')?.textContent ?? '').replace(/\s+/g, ' ').trim(), body: w('.shell__body'), strip: w('.dock-strip'), drawing: w('.drawing .react-flow'), panel: document.querySelector('.dock-right .dock-slot')?.getBoundingClientRect().width ?? 0 };
+      });
+      check(`${width}px: Checks has findings and waits on its tab`, /Checks\s*[1-9]/.test(pane.tab) && pane.panel === 0, JSON.stringify(pane));
+      check(`${width}px: the canvas fills its pane, beside only the tab strip`, pane.drawing >= pane.body - pane.strip - 1, JSON.stringify(pane));
+      if (width === 768) await tp.screenshot({ path: SHOTS + 'tablet-03-canvas-fills.png' });
       check(`${width}px: the account is on the screen`, await tp.evaluate(() => document.querySelector('.shell-account').getBoundingClientRect().right <= window.innerWidth));
       if (width === 768) {
         const menu = tp.locator('[data-testid=views-menu]');

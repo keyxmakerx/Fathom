@@ -523,7 +523,7 @@ export function Home({
         ? undefined
         : (doc, deviceId, text, platform) => {
             mirror.load(doc);
-            return mirror.pasteInto(deviceId, text, platform).doc;
+            return mirror.pasteInto(deviceId, text, platform, actor?.actor).doc;
           };
     const built = buildSample(spec, await modelsFor(sampleModels(spec)), actor, paste);
     const design = await createDesign(organisation.organisationId, scope.scopeId, writePlain(built.doc));

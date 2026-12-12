@@ -23,6 +23,7 @@ demo-estate = ["fathom-inventory/demo-estate"]
 inspect = []
 
 [dependencies]
+fathom-barcode = { path = "../fathom-barcode" }
 fathom-corpus = { path = "../fathom-corpus" }
 fathom-find = { path = "../fathom-find" }
 fathom-graph = { path = "../fathom-graph" }
@@ -49,3 +50,4 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 [dev-dependencies]
 fathom-wasm = { path = ".", features = ["demo-estate", "inspect"] }
 fathom-schema = { path = "../fathom-schema" }
+fathom-canon = { path = "../fathom-canon" }

@@ -9,6 +9,7 @@ import { STATE_WORD, ownTargetLines } from '../../document/firmware';
 import { listPlans } from '../../document/plans';
 import type { FirmwareApi } from './context';
 import { CopyButton } from './parts';
+import { SparesBehindLine } from './SpareRows';
 import { BADGE_WORD, VENDOR_TABS, behindByModel, behindQuery, filterImageRows, imageRows, runningQuery, type FwImageRow, type Vendor } from './images';
 import './firmware.css';
 
@@ -239,6 +240,7 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
           </span>
         ) : null}
       </div>
+      <SparesBehindLine doc={api.doc} onOpenModel={onOpenModel} />
     </div>
   );
 }

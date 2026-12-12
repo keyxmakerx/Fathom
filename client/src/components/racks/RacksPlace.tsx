@@ -1,3 +1,4 @@
+import type { TrailShow } from './trailFilter';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useAiPreview } from '../ai/aiPreview';
@@ -47,10 +48,16 @@ import { tiePlan } from '../../document/portTies';
 import { viewOf, type ChassisView, type ClosetView } from '../../document/view';
 import { refusalSentence } from '../../engine/mirror';
 import { useDesignEngine, useMirrorFor, type DesignEngine } from '../design/useDesignEngine';
+import { useDnsActions } from '../design/useDnsActions';
+import { useHostnameActions } from '../design/useHostnameActions';
+import { useWifiActions } from '../design/useWifiActions';
 import { JotView } from '../jot/JotView';
 import { ShelfRoom } from './ShelfRoom';
 import { deviceChassis, jotPlates, jotSpot, originOf } from '../jot/jotLayout';
 import { PasteCard, type PasteState } from '../paste/PasteCard';
+import { DockerCard } from '../paste/DockerCard';
+import { appliedNotice, containerViews, looksLikeDocker } from '../paste/dockerPaste';
+import { readingLine } from '../engines/ReadingEnginesSheet';
 import { SuggestCard } from '../suggest/SuggestCard';
 import { FolderCard } from '../paste/FolderCard';
 import { applyFolder, dragHasFiles, filesFromDrop, planFolder, type FolderFile, type FolderRow } from '../paste/configFolder';
@@ -107,6 +114,7 @@ import { routingMarks, tableLit, tableNames } from '../drawing/routingLens';
 import { linksMarks } from '../drawing/linksLens';
 import { RoutingContext, type RoutingApi } from '../drawing/RoutingTab';
 import { PowerLensContext } from '../drawing/powerFade';
+import { FilterChip, type FilterLit } from '../inventory/FilterOnCanvas';
 import { powerLensKeys } from '../../document/powerChain';
 import { TracePanel } from '../trace/TracePanel';
 import { useTraceElsewhere } from '../trace/traceElsewhere';
@@ -174,6 +182,7 @@ import { EMPTY_HINT, autoOpenEquipment } from './emptyHints';
 import { cameraStopAt } from '../drawing/geometry';
 import { cameraForStop } from './zoomAim';
 import { siteLinkTouching } from '../../document/siteLinks';
+import { useAddressLinkFindings } from '../checks/addressLinks';
 import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
 import { fetchOrderHolds } from '../../api/orders';
@@ -298,6 +307,8 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
    * the place component, never the session: nothing reloads, no queued
    * save is lost. */
   session: DesignSession;
+  /** Sign-off d49: the Trail's Show on canvas, drawn as tracked changes while no plan is open. */
+  trailShow?: TrailShow | null;
   /** The camera's continuous zoom, kept in agreement with the bar's
    * stepped `zoom`/`onZoomIn`/`onZoomOut` by the caller (`App.tsx`) — the
    * same single number, two ways to move it. */
@@ -319,6 +330,9 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   selectRequest?: { selection: Selection } | null;
   /** A saved issue to open on arrival ("Show on canvas" on an Inventory issue page); a fresh object per ask. */
   initialIssue?: { id: string } | null;
+  /** A relational filter shown on the canvas (d48): its results lit, the rest faded, a chip to clear it. */
+  filterLit?: FilterLit | null;
+  onClearFilterLit?: () => void;
   /** A firmware upgrade plan to make on arrival (a Firmware page asked); cleared by `onRequestsHandled` once made. */
   initialUpgrade?: { template: UpgradeTemplate } | null;
   /** A plan to open on arrival (a link on the Firmware pages). */
@@ -410,6 +424,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     onOpenAiIdeas,
     selectRequest,
     initialIssue,
+    filterLit,
+    onClearFilterLit,
     initialUpgrade,
     initialPlan,
     initialIdeaPlan,
@@ -428,6 +444,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     onDeviceOpened,
     loadFirstSave,
     engine,
+    trailShow = null,
     ...shellProps
   } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, applyDocChange, handleEdit, reloadDesign } = session;
@@ -562,10 +579,14 @@ export function RacksPlace(props: RacksPlaceProps) {
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
   const { mirrorRef, engineRef, mirrorLoadedDocRef, discardTrapped, ensureMirror, loadInto, loadCostMs } = designEngine;
-  const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
+  const { withMirror, mirrorNow, readFresh } = useMirrorFor(designEngine, doc);
+  const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror, organisationId: session.organisationId });
+  const hostnames = useHostnameActions({ doc, canDraw, accountId, applyDocChange, withMirror });
+  const dns = useDnsActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
-  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
+  const addressFindings = useAddressLinkFindings(doc, canDraw ? applyDocChange : undefined, accountId ?? undefined);
+  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings, ...addressFindings], [linkFindings, planChecks.findings, addressFindings]);
   const planAside = useMemo(
     () =>
       planChecks.ignored > 0
@@ -598,6 +619,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     // ADR-0084 decision 18: what open orders hold shows beside the plan's other work.
     loadHolds: loadOrderHolds,
     designId: session.designId,
+    trailShow,
   });
   // "It's down" (ADR-0061 troubleshooting): the draft stays in memory; Plan a fix opens the plan in the plans surface.
   const trouble = useTroubleController({
@@ -708,22 +730,21 @@ export function RacksPlace(props: RacksPlaceProps) {
     (deviceId: string, text: string, platform?: PastePlatform) => {
       setPasteRefusal(null);
       setDrawerAsk(null);
-      withMirror()
-        .then((mirror) => {
+      // Read with what the server serves this design now (`readFresh`); kept only once that is settled.
+      readFresh((mirror) => mirror.pasteInto(deviceId, text, platform ?? (doc ? devicePlatform(doc, deviceId) : null) ?? undefined, accountId ?? undefined).doc)
+        .then((nextDoc) => {
           // Door three, ADR-0052 §4: "the human answer ADR-0010 asks for" —
           // `pasteInto`'s own reply already carries `PasteResult`, but the
           // drawer's own gutter (built/kept/destroyed) is derived from the
           // saved document's own provenance on reopen (`document/capture.ts`'s
           // `captureOf`, ADR-0052 §3) rather than kept from this reply, so
           // only the `Document` it returns is used here.
-          const { doc: nextDoc } = mirror.pasteInto(deviceId, text, platform ?? (doc ? devicePlatform(doc, deviceId) : null) ?? undefined);
-          // The module already holds exactly this document — its own
-          // `OP_EXPORT_PLAIN` is what `nextDoc` was read back from
-          // (`mirror.ts`'s `pasteInto`) — so the next call to reach for the
-          // mirror (a hover, a second paste, the inside stop) must not pay
-          // `writePlain`/`loadPlain` again for a round-trip that already
-          // happened.
-          mirrorLoadedDocRef.current = nextDoc;
+          // The module holds exactly this document only when the paste was left as `LOCAL`'s: its own
+          // `OP_EXPORT_PLAIN` is what `nextDoc` was read back from (`mirror.ts`'s `pasteInto`), so the next
+          // call to reach for the mirror need not pay `writePlain`/`loadPlain` again. Once `nextDoc` names
+          // the signed-in account on what the paste wrote, the module's copy still says `LOCAL`, so the next
+          // call loads this one in first.
+          mirrorLoadedDocRef.current = accountId == null ? nextDoc : null;
           applyDocChange(nextDoc);
           const pasted = captureOf(nextDoc, deviceId);
           if (pasted != null) setPastedNote(pastedNotice(countsOfCapture(pasted)));
@@ -740,7 +761,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           else setPasteRefusal(refusalSentence(error));
         });
     },
-    [withMirror, applyDocChange, doc, mirrorLoadedDocRef],
+    [readFresh, applyDocChange, doc, mirrorLoadedDocRef, accountId],
   );
 
   // ADR-0052 §5 — "when a chassis is selected
@@ -1359,7 +1380,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   const [suggest, setSuggest] = useState<{ deviceId: string | null; text?: string } | null>(null);
   const suggestStore = useMemo(createSuggestStore, []);
   const selectedChassis = selection?.kind === 'chassis' ? selection.id : null;
-  const startPaste = useCallback(
+  const startConfigPaste = useCallback(
     (text: string, platform?: PastePlatform) => {
       if (doc == null || !canDraw) return;
       pendingPasteRef.current = null;
@@ -1371,14 +1392,16 @@ export function RacksPlace(props: RacksPlaceProps) {
         return;
       }
       setPasteState({ kind: 'reading' });
-      withMirror()
-        .then((mirror) => {
-          const at = openSpot();
-          const preview = previewPaste(mirror, doc, text, at, actorOpts(accountId), platform);
-          // The module now holds the scratch design the preview was read from.
-          mirrorLoadedDocRef.current = null;
-          setPasteState({ kind: 'card', preview, base: doc });
-        })
+      readFresh((mirror) => {
+        const at = openSpot();
+        // Said from what the design read with before this paste; the pin it sets lands after.
+        const engine = engineRef.current;
+        const preview = previewPaste(mirror, doc, text, at, actorOpts(accountId), platform);
+        // The module now holds the scratch design the preview was read from.
+        mirrorLoadedDocRef.current = null;
+        return { preview, reading: engine == null ? null : readingLine(engine.dictionaries, engine.designEngines, preview.platform) };
+      })
+        .then(({ preview, reading }) => setPasteState({ kind: 'card', preview, base: doc, reading }))
         .catch((error: unknown) => {
           mirrorLoadedDocRef.current = null;
           const candidates = platformChoices(error);
@@ -1390,7 +1413,22 @@ export function RacksPlace(props: RacksPlaceProps) {
           setPasteState({ kind: 'refused', message: tidySentence(refusalFor(error)?.refused ?? refusalSentence(error)) });
         });
     },
-    [doc, canDraw, withMirror, openSpot, accountId, selectedChassis, mirrorLoadedDocRef],
+    [doc, canDraw, readFresh, openSpot, accountId, selectedChassis, mirrorLoadedDocRef, engineRef],
+  );
+  const dockerActor = useMemo(() => actorOpts(accountId), [accountId]);
+  // MOD-8: Docker output (`docker ps --format json` lines or a compose file) is read before any config platform is
+  // tried. The Rust reader decides; text it refuses falls through to the ordinary paste.
+  const startPaste = useCallback(
+    (text: string, platform?: PastePlatform) => {
+      if (doc == null || !canDraw) return;
+      if (platform !== undefined || !looksLikeDocker(text)) return startConfigPaste(text, platform);
+      pendingPasteRef.current = null;
+      setPasteState({ kind: 'reading' });
+      withMirror()
+        .then((mirror) => setPasteState({ kind: 'docker', read: mirror.dockerRead(text) }))
+        .catch(() => startConfigPaste(text));
+    },
+    [doc, canDraw, withMirror, startConfigPaste],
   );
   // A folder of configs dropped on the canvas (r29-pull A): each file read as a paste, matched by hostname. One file
   // dropped is a paste. The texts are held only while the card is open.
@@ -1401,27 +1439,29 @@ export function RacksPlace(props: RacksPlaceProps) {
       const only = files.length === 1 ? files[0]! : null;
       if (only !== null && only.tooLarge !== true && worthReading(only.text)) return startPaste(only.text);
       setPasteState(null);
-      withMirror()
-        .then((mirror) => {
-          const rows = planFolder(mirror, doc, files);
-          mirrorLoadedDocRef.current = null;
-          setFolder({ files, rows, base: doc });
-        })
+      readFresh((mirror) => {
+        const rows = planFolder(mirror, doc, files);
+        mirrorLoadedDocRef.current = null;
+        return rows;
+      })
+        .then((rows) => setFolder({ files, rows, base: doc }))
         .catch((error: unknown) => {
           mirrorLoadedDocRef.current = null;
           setPasteState({ kind: 'refused', message: tidySentence(refusalFor(error)?.refused ?? refusalSentence(error)) });
         });
     },
-    [doc, canDraw, withMirror, startPaste, mirrorLoadedDocRef],
+    [doc, canDraw, readFresh, startPaste, mirrorLoadedDocRef],
   );
   const handleFolderAdd = useCallback(
     (rows: FolderRow[]) => {
       if (folder == null || doc == null) return;
       if (folder.base !== doc) return setFolder({ ...folder, refusal: 'The design changed while this was open. Drop the folder again.' });
-      withMirror()
-        .then((mirror) => {
-          const next = applyFolder(mirror, doc, folder.files, rows, openSpots, actorOpts(accountId));
-          mirrorLoadedDocRef.current = null;
+      readFresh((mirror) => {
+        const next = applyFolder(mirror, doc, folder.files, rows, openSpots, actorOpts(accountId));
+        mirrorLoadedDocRef.current = null;
+        return next;
+      })
+        .then((next) => {
           if (next !== doc) applyDocChange(next);
           setFolder(null);
         })
@@ -1430,7 +1470,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           setFolder({ ...folder, refusal: tidySentence(refusalFor(error)?.refused ?? refusalSentence(error)) });
         });
     },
-    [folder, doc, withMirror, openSpots, accountId, applyDocChange, mirrorLoadedDocRef],
+    [folder, doc, readFresh, openSpots, accountId, applyDocChange, mirrorLoadedDocRef],
   );
   useEffect(() => {
     if (!canDraw || doc == null) return;
@@ -2072,6 +2112,11 @@ export function RacksPlace(props: RacksPlaceProps) {
             // ADR-0053 §5/§6 — every reader may read a Notes section; only a
             // writer may add or remove one.
             notesOf: notesActions.notesOf,
+            // MOD-8: a host's Docker containers, read-only.
+            containersOf: (deviceId) => (doc == null ? [] : containerViews(doc, deviceId)),
+            wifi,
+            hostnames,
+            dns,
             onAddNote: canDraw ? notesActions.onAddNote : undefined,
             onRemoveNote: canDraw ? notesActions.onRemoveNote : undefined,
             // ADR-0059 — every reader may read
@@ -2282,7 +2327,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         : shelfPath;
 
   return (
-    <PowerLensContext.Provider value={powerKeys}>
+    <PowerLensContext.Provider value={powerKeys ?? filterLit?.keys ?? null}>
     <SelectThing.Provider value={selectThing}>
     <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
@@ -2296,6 +2341,10 @@ export function RacksPlace(props: RacksPlaceProps) {
       {historyView?.banner != null ? (
         <InSideSlot id="canvas-note">
           <SaveBanner {...historyView.banner} />
+        </InSideSlot>
+      ) : filterLit != null && onClearFilterLit != null ? (
+        <InSideSlot id="canvas-note">
+          <FilterChip lit={filterLit} onClear={onClearFilterLit} />
         </InSideSlot>
       ) : null}
       <CheckMarksContext.Provider value={layerOn(layers, 'checks')}>
@@ -2464,7 +2513,8 @@ export function RacksPlace(props: RacksPlaceProps) {
         </InSideSlot>
       ) : null}
       {doc != null ? <PortPeek doc={doc} view={displayView} /> : null}
-      <QuickCard view={displayView} doc={doc} />
+      {/* The peek card sits above a paste card; the Docker card is wide enough to meet it, so it waits. */}
+      {pasteState?.kind === 'docker' ? null : <QuickCard view={displayView} doc={doc} />}
       {deviceLabels != null ? <LabelsPreview items={deviceLabels} onClose={() => setDeviceLabels(null)} /> : null}
       {drawerAsk != null && pasteState == null ? (
         <PasteCard
@@ -2475,7 +2525,22 @@ export function RacksPlace(props: RacksPlaceProps) {
           onCancel={() => setDrawerAsk(null)}
         />
       ) : null}
-      {pasteState != null ? (
+      {pasteState?.kind === 'docker' && doc != null ? (
+        <DockerCard
+          read={pasteState.read}
+          doc={doc}
+          selectedChassisId={selectedChassis}
+          actor={dockerActor}
+          onApply={(applied, host) => {
+            applyDocChange(applied.doc);
+            if (host.chassisId !== null) setSelection({ kind: 'chassis', id: host.chassisId });
+            setPasteState(null);
+            setPastedNote(appliedNotice(applied));
+          }}
+          onCancel={() => setPasteState(null)}
+        />
+      ) : null}
+      {pasteState != null && pasteState.kind !== 'docker' ? (
         <PasteCard
           state={pasteState}
           onText={(t) => startPaste(t)}

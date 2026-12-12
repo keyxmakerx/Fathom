@@ -1,6 +1,7 @@
 // Small pieces the vault screens share.
 
 import { useEffect, useState } from 'react';
+import { printOnly } from '../../print/printOnly';
 
 import { KIND_LABELS, type VaultEntry, type VaultOverview } from '../../api/vault';
 import { fingerprintText } from '../../vault/crypto';
@@ -71,15 +72,7 @@ export function KitSheet({ kind, organisationName, code, fingerprint }: { kind: 
     // Through the one download helper: this copy revoked its URL at once, which can save an empty file.
     downloadBytes(kind === 'kit' ? 'Fathom Emergency Kit.txt' : 'Fathom vault recovery sheet.txt', `${lines.join('\n')}\n`, 'text/plain');
   };
-  const print = () => {
-    document.body.classList.add('vault-printing');
-    const done = () => {
-      document.body.classList.remove('vault-printing');
-      window.removeEventListener('afterprint', done);
-    };
-    window.addEventListener('afterprint', done);
-    window.print();
-  };
+  const print = () => printOnly('vault-printing');
   return (
     <div className={kind === 'kit' ? 'vault-kit' : 'vault-kit vault-kit--sheet'} data-testid={kind === 'kit' ? 'vault-kit-sheet' : 'vault-recovery-sheet'}>
       <div className="vault-kit__head">

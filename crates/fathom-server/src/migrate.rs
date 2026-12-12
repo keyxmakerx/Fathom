@@ -521,6 +521,11 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0090_session_organisations.sql"),
     },
     Migration {
+        version: 91,
+        name: "0091_view_links.sql",
+        sql: include_str!("../migrations/0091_view_links.sql"),
+    },
+    Migration {
         version: 100,
         name: "0100_passkeys.sql",
         sql: include_str!("../migrations/0100_passkeys.sql"),
@@ -540,6 +545,39 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // Wi-Fi networks become rows of the estate index (MOD-10). Numbered 0125, the range MODEL-GAPS
+    // gives the model-gap work, so a parallel branch's migration never takes the same number.
+    Migration {
+        version: 125,
+        name: "0125_estate_wifi_rows.sql",
+        sql: include_str!("../migrations/0125_estate_wifi_rows.sql"),
+    },
+    // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
+    // d49). Numbered 0150: the director gave this build 0150 to 0159.
+    Migration {
+        version: 150,
+        name: "0150_log_shipping.sql",
+        sql: include_str!("../migrations/0150_log_shipping.sql"),
+    },
+    // Engines as signed data packs and the operator's trusted author keys (ADR-0044 Phase 5,
+    // card research-engines-pastes). Numbered from the range 0170 to 0179 this work was given.
+    Migration {
+        version: 170,
+        name: "0170_engines.sql",
+        sql: include_str!("../migrations/0170_engines.sql"),
+    },
+    // Every version of an engine kept, and the version each design reads with (ADR-0044 Rule 4,
+    // second half).
+    Migration {
+        version: 171,
+        name: "0171_engine_versions.sql",
+        sql: include_str!("../migrations/0171_engine_versions.sql"),
+    },
+    Migration {
+        version: 172,
+        name: "0172_design_engine_pins.sql",
+        sql: include_str!("../migrations/0172_design_engine_pins.sql"),
+    },
     // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
     // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
     // 0189 were given to this work by the director thread.
@@ -547,6 +585,26 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 180,
         name: "0180_discovery_status.sql",
         sql: include_str!("../migrations/0180_discovery_status.sql"),
+    },
+    // Every chain entry type in one list, applied after every migration that redefines it
+    // (combined PR 4): 0100 and 0180 each held 0075's list plus their own.
+    Migration {
+        version: 190,
+        name: "0190_entry_types_union.sql",
+        sql: include_str!("../migrations/0190_entry_types_union.sql"),
+    },
+    // A view shared with one design (d48): an index for its list. 0200 to 0209 are this build's.
+    Migration {
+        version: 200,
+        name: "0200_design_shared_views.sql",
+        sql: include_str!("../migrations/0200_design_shared_views.sql"),
+    },
+    // 0190's chain entry types plus `design_engine_pinned` (0172's pins), run after 0190 so the
+    // union does not drop it on a new server.
+    Migration {
+        version: 300,
+        name: "0300_entry_types_pins.sql",
+        sql: include_str!("../migrations/0300_entry_types_pins.sql"),
     },
 ];
 
