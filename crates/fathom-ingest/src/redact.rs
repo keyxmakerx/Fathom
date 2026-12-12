@@ -1615,6 +1615,7 @@ fn gate_unshaped(
 }
 
 /// [`gate_unshaped`] over tokens whose text the caller has already read.
+#[allow(clippy::too_many_arguments)]
 fn gate_unshaped_texts(
     capture: &str,
     dict: &Dictionary,
