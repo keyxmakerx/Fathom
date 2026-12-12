@@ -70,9 +70,11 @@ impl Spot {
     }
 }
 
-/// One folder as the list answers it, read in `tx`: [`scope_json`] plus its [`Spot`].
+/// One folder as the list answers it, read in `tx`: [`scope_json`] plus its [`Spot`]. A hub the caller
+/// may not read is left out, as the list leaves it out, so the answer never names a folder they cannot see.
 pub(super) async fn scope_answer(
     tx: &Transaction<'_>,
+    auth: &Authority<'_>,
     tenant: OrganisationId,
     scope: ScopeId,
     capability: Capability,
@@ -104,7 +106,19 @@ pub(super) async fn scope_answer(
         place_role: row.get(6),
     };
     let mut json = scope_json(&folder, capability);
-    Spot::from_columns(row.get(7), row.get(8), row.get(9)).add_to(&mut json);
+    let mut spot = Spot::from_columns(row.get(7), row.get(8), row.get(9));
+    if let Some(hub) = spot.served_by.as_deref() {
+        let readable = match hub.parse::<ScopeId>() {
+            Ok(hub) => grants::authorise_account(tx, auth, Some(hub), Capability::Read)
+                .await
+                .is_ok(),
+            Err(_) => false,
+        };
+        if !readable {
+            spot.served_by = None;
+        }
+    }
+    spot.add_to(&mut json);
     Ok(json)
 }
 
@@ -122,7 +136,12 @@ fn read_change(body: &[u8]) -> Result<Change, SessionError> {
         None => {}
         Some(Json::Null) => change.at = Some(None),
         Some(Json::Arr(pair)) => match pair.as_slice() {
-            [Json::Int(x), Json::Int(y)] if x.abs() <= SPOT_LIMIT && y.abs() <= SPOT_LIMIT => {
+            // `unsigned_abs`, not `abs`: `i64::MIN.abs()` overflows, and a panic on a body nobody
+            // has signed yet is a crash anyone can ask for.
+            [Json::Int(x), Json::Int(y)]
+                if x.unsigned_abs() <= SPOT_LIMIT.unsigned_abs()
+                    && y.unsigned_abs() <= SPOT_LIMIT.unsigned_abs() =>
+            {
                 change.at = Some(Some((*x as i32, *y as i32)));
             }
             _ => return Err(SessionError::Malformed("at")),
@@ -144,7 +163,6 @@ async fn overview_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let scope_id = parse_scope(&scope)?;
-    let change = read_change(&signed.body)?;
     let mut client = state
         .sessions
         .pool()
@@ -153,6 +171,8 @@ async fn overview_handler(
         .map_err(SessionError::Pool)?;
     let (tx, ctx, tenant_key, _session) =
         begin_org_keep(&state, &signed, &mut client, &organisation).await?;
+    // The body is read only once its signature is checked: nothing an unsigned caller sends is parsed.
+    let change = read_change(&signed.body)?;
     let tenant = ctx.tenant();
     let auth = Authority {
         ring: &state.ring,
@@ -220,7 +240,7 @@ async fn overview_handler(
         .await
         .map_err(SessionError::Db)?;
     }
-    let json = scope_answer(&tx, tenant, scope_id, answer.capability).await?;
+    let json = scope_answer(&tx, &auth, tenant, scope_id, answer.capability).await?;
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(json))
 }
@@ -243,6 +263,17 @@ mod tests {
     #[test]
     fn a_change_refuses_what_the_column_cannot_hold() {
         assert!(read_change(concat!(r#"{"at":[100001,0]}"#, "\n").as_bytes()).is_err());
+        // The furthest an i64 goes either way is refused, never a panic (overflow checks are on).
+        for at in [
+            "-9223372036854775808,0",
+            "0,-9223372036854775808",
+            "9223372036854775807,0",
+            "-100001,0",
+        ] {
+            let body = format!("{{\"at\":[{at}]}}\n");
+            assert!(read_change(body.as_bytes()).is_err(), "{at}");
+        }
+        assert!(read_change(concat!(r#"{"at":[-100000,100000]}"#, "\n").as_bytes()).is_ok());
         assert!(read_change(concat!(r#"{"at":[1]}"#, "\n").as_bytes()).is_err());
         assert!(read_change(concat!(r#"{"at":"1,2"}"#, "\n").as_bytes()).is_err());
         assert!(read_change(concat!(r#"{"servedBy":"not-a-scope"}"#, "\n").as_bytes()).is_err());

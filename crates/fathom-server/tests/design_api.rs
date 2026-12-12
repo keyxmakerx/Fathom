@@ -10794,50 +10794,50 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         "version 2's rows replaced"
     );
     tx.rollback().await.expect("rollback");
+}
 
-    /// **A new design is held to the guards: all it holds is new (an import, or a copy built in
-    /// the browser).** A 40-octet SSID is refused and no design is made; 32 octets is kept.
-    #[tokio::test]
-    async fn a_new_design_with_a_refused_value_is_not_created() {
-        let _site = support::lock_the_site_chain().await;
-        let pool = support::migrated_pool().await;
-        let ring = ring();
-        let estate = bootstrap(&pool, &ring).await;
-        let scope = repo::create_scope(
-            &pool,
-            estate.organisation,
-            estate.steward.account,
-            None,
-            ScopeKind::Network,
-            &unique("net"),
-        )
-        .await
-        .expect("scope");
-        let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
-        let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
-        let path = format!(
-            "/organisations/{}/scopes/{}/designs",
-            estate.organisation, scope.id
-        );
-        let long = save_body(
-            CURRENT_SCHEMA_WIRE_VERSION,
-            &a_payload_with_a_wifi_network(44, &"w".repeat(40)),
-        );
-        let (status, resp) = call(addr, &drawer, "POST", &path, &long).await;
-        let resp = String::from_utf8_lossy(&resp).into_owned();
-        assert_eq!(status, "422", "{resp}");
-        assert!(resp.contains("at most 32 octets"), "{resp}");
-        // The guard runs before the row is inserted, in the same transaction: nothing is made.
+/// **A new design is held to the guards: all it holds is new (an import, or a copy built in
+/// the browser).** A 40-octet SSID is refused and no design is made; 32 octets is kept.
+#[tokio::test]
+async fn a_new_design_with_a_refused_value_is_not_created() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let scope = repo::create_scope(
+        &pool,
+        estate.organisation,
+        estate.steward.account,
+        None,
+        ScopeKind::Network,
+        &unique("net"),
+    )
+    .await
+    .expect("scope");
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = format!(
+        "/organisations/{}/scopes/{}/designs",
+        estate.organisation, scope.id
+    );
+    let long = save_body(
+        CURRENT_SCHEMA_WIRE_VERSION,
+        &a_payload_with_a_wifi_network(44, &"w".repeat(40)),
+    );
+    let (status, resp) = call(addr, &drawer, "POST", &path, &long).await;
+    let resp = String::from_utf8_lossy(&resp).into_owned();
+    assert_eq!(status, "422", "{resp}");
+    assert!(resp.contains("at most 32 octets"), "{resp}");
+    // The guard runs before the row is inserted, in the same transaction: nothing is made.
 
-        let fits = save_body(
-            CURRENT_SCHEMA_WIRE_VERSION,
-            &a_payload_with_a_wifi_network(45, &"w".repeat(32)),
-        );
-        let (status, resp) = call(addr, &drawer, "POST", &path, &fits).await;
-        let resp = String::from_utf8_lossy(&resp).into_owned();
-        assert_eq!(status, "200", "{resp}");
-        assert!(resp.contains("\"latest_version\":1"), "{resp}");
-    }
+    let fits = save_body(
+        CURRENT_SCHEMA_WIRE_VERSION,
+        &a_payload_with_a_wifi_network(45, &"w".repeat(32)),
+    );
+    let (status, resp) = call(addr, &drawer, "POST", &path, &fits).await;
+    let resp = String::from_utf8_lossy(&resp).into_owned();
+    assert_eq!(status, "200", "{resp}");
+    assert!(resp.contains("\"latest_version\":1"), "{resp}");
 }
 
 // ---------------------------------------------------------------------------
@@ -11095,6 +11095,28 @@ async fn a_steward_places_a_folder_and_names_the_hub_serving_a_customer() {
     )
     .await;
     assert_eq!(status, "400");
+    // The furthest an i64 goes is refused, never a panic. Badly signed, it is refused before its body is
+    // read, and the server still answers after both.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &overview(building_a),
+        &at(i64::MIN, 0),
+    )
+    .await;
+    assert_eq!(status, "400");
+    let (status, _) = call_badly_signed(
+        addr,
+        &estate.steward,
+        "POST",
+        &overview(building_a),
+        &at(i64::MIN, 0),
+    )
+    .await;
+    assert_eq!(status, "401");
+    let (status, _) = call(addr, &estate.steward, "GET", &scopes, b"").await;
+    assert_eq!(status, "200", "the server still answers");
 
     let served = |hub: ScopeId| canon(vec![("servedBy", jstr(&hub.to_string()))]);
     let (status, _) = call(
@@ -11144,6 +11166,28 @@ async fn a_steward_places_a_folder_and_names_the_hub_serving_a_customer() {
     .await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&reply));
     assert!(String::from_utf8_lossy(&reply).contains(&format!("\"served_by\":\"{building_b}\"")));
+
+    // Someone who may read the customer folder but not its hub is never told the hub's id.
+    let reader = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "near reader",
+        building_a,
+        Capability::Read,
+    )
+    .await;
+    let (status, reply) = call(addr, &reader, "GET", &scopes, b"").await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&reply);
+    assert!(!text.contains(&building_b.to_string()), "{text}");
+    assert!(text.contains("\"served_by\":null"), "{text}");
+    let (status, reply) = call(addr, &estate.steward, "GET", &scopes, b"").await;
+    assert_eq!(status, "200");
+    assert!(
+        String::from_utf8_lossy(&reply).contains(&format!("\"served_by\":\"{building_b}\"")),
+        "a steward of both still sees it"
+    );
 
     let (status, reply) = call(
         addr,

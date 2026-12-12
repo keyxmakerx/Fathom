@@ -1328,6 +1328,7 @@ async fn list_scopes_handler(
         .map_err(SessionError::Db)?;
 
     let mut out = Vec::new();
+    let mut readable = std::collections::HashSet::new();
     for row in rows {
         let id_text: String = row.get(0);
         let parent_text: Option<String> = row.get(1);
@@ -1359,7 +1360,7 @@ async fn list_scopes_handler(
             Err(other) => return Err(SessionError::Authority(other).into()),
         };
 
-        let mut json = scope_json(
+        let json = scope_json(
             &repo::Scope {
                 id: scope,
                 organisation_id: tenant,
@@ -1376,9 +1377,25 @@ async fn list_scopes_handler(
             },
             capability,
         );
-        spot.add_to(&mut json);
-        out.push(json);
+        readable.insert(scope.to_string());
+        out.push((json, spot));
     }
+    // A Customer folder's hub is named only to someone who may read the hub: to anyone else the list
+    // has no such folder, so naming it would say it exists.
+    let out = out
+        .into_iter()
+        .map(|(mut json, mut spot)| {
+            if spot
+                .served_by
+                .as_ref()
+                .is_some_and(|hub| !readable.contains(hub))
+            {
+                spot.served_by = None;
+            }
+            spot.add_to(&mut json);
+            json
+        })
+        .collect();
 
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(Json::Arr(out)))
@@ -1540,7 +1557,8 @@ async fn set_scope_place_handler(
     repo::set_scope_place_in_tx(&tx, tenant, scope_id, form.as_deref(), role.as_deref())
         .await
         .map_err(SessionError::from)?;
-    let json = overview_routes::scope_answer(&tx, tenant, scope_id, answer.capability).await?;
+    let json =
+        overview_routes::scope_answer(&tx, &auth, tenant, scope_id, answer.capability).await?;
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(json))
 }

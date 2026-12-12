@@ -10,6 +10,7 @@ import { placeRoleLabel } from '../organisation/place';
 import { ConnectionPoints } from './ConnectionPoints';
 import { Diamond } from './Diamond';
 import { DIAMOND, bundleWords, overview, type OverviewFilter, type Pt } from './overview';
+import { Segmented } from '../shell/Segmented';
 import { PlaceBox } from './PlacesMap';
 import type { MapBox } from './placesMap';
 
@@ -36,11 +37,8 @@ const DRAG_PX = 4;
 /** Spots land on this grid, as boxes do on the canvas. */
 const SNAP = 4;
 
-const FILTERS: { id: OverviewFilter; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'ours', label: 'Our sites' },
-  { id: 'customers', label: 'Customers' },
-];
+const FILTERS: readonly OverviewFilter[] = ['all', 'ours', 'customers'];
+const FILTER_WORD: Record<OverviewFilter, string> = { all: 'All', ours: 'Our sites', customers: 'Customers' };
 
 export function EstateOverview({ boxes, scopes, data, onOpen }: EstateOverviewProps) {
   const [filter, setFilter] = useState<OverviewFilter>('all');
@@ -122,13 +120,7 @@ export function EstateOverview({ boxes, scopes, data, onOpen }: EstateOverviewPr
   return (
     <div className="estate-overview" data-testid="estate-overview">
       <div className="estate-overview__bar">
-        <div className="shell-bar__lenses" role="group" aria-label="Show">
-          {FILTERS.map((f) => (
-            <button key={f.id} type="button" aria-pressed={filter === f.id} className={filter === f.id ? 'shell-lens shell-lens--on' : 'shell-lens'} onClick={() => setFilter(f.id)} data-testid={`overview-filter-${f.id}`}>
-              {f.label}
-            </button>
-          ))}
-        </div>
+        <Segmented label="Show" testId="overview-filter" options={FILTERS} words={FILTER_WORD} value={filter} onChange={setFilter} />
         <span className="estate-overview__gap" />
         <button type="button" className="btn btn-small" disabled={answer == null} onClick={() => setListOpen(true)} data-testid="connection-points-button">
           Connection points{answer != null ? ` ${answer.points.length}${answer.more ? '+' : ''}` : ''}
