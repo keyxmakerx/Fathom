@@ -30,7 +30,7 @@ import { doorScan, doorScanNotice } from './components/places/doorScan';
 import { TermixOrganisation } from './components/termix/useTermix';
 import { TypeItYourself } from './components/typing/typeItYourself';
 import { Enrol, invitationFromLocation } from './components/Enrol';
-import { FirstRun } from './components/FirstRun';
+import { FirstRun, setupCodeFromLocation } from './components/FirstRun';
 import { InviteWhileSignedIn } from './components/InviteWhileSignedIn';
 import { Reset, tokenFromLocation } from './components/Reset';
 import type { HomeTab } from './components/home';
@@ -227,6 +227,16 @@ export default function App() {
   const [invitationToken] = useState<string | null>(() =>
     typeof window === 'undefined' ? null : invitationFromLocation(window.location),
   );
+  // ADR-0108: a new admin opens the setup code a colleague handed them at `/setup#op_…`. Read
+  // once and cleared from the address bar, as the invitation is.
+  const [setupCode, setSetupCode] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : setupCodeFromLocation(window.location),
+  );
+  useEffect(() => {
+    if (setupCode !== null && typeof window !== 'undefined' && window.location.pathname.startsWith('/setup')) {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [setupCode]);
   // ADR-0072 decision 15: an AI app sends the person to `/oauth/authorize?…` to sign in
   // and choose what it may read. Read once, before sign-in can change the address; the
   // page shows after sign-in, in place of Home.
@@ -820,12 +830,17 @@ export default function App() {
   // this branch and the server can agree about which screen a deployment is
   // on. The bit read at boot still says `pending` in this page's memory, so
   // something has to carry the newer answer, and this is it.
-  if (firstRun) {
+  if (firstRun || (setupCode !== null && !session)) {
     return (
       <FirstRun
-        onDone={() => setFirstRunDone(true)}
+        initialCode={setupCode ?? undefined}
+        onDone={() => {
+          setFirstRunDone(true);
+          setSetupCode(null);
+        }}
         onUseTheDoor={(address, notice) => {
           setFirstRunDone(true);
+          setSetupCode(null);
           setSignInAddress(address);
           setSignInNotice(notice);
           setDoor('sign-in');

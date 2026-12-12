@@ -57,6 +57,13 @@ use crate::keys::KeyRing;
 use crate::repo::{AccountId, OrganisationId, RepoError};
 use crate::sessions::{Assurance, PrincipalKind, VerifiedSession};
 
+mod health;
+mod requests;
+pub use health::{AdminCheck, HealthFacts, ADMIN_CHECKS, FLAG_DECISIONS};
+pub use requests::{
+    ConsolePending, PendingOperatorRequest, PendingSettingChange, SeatAwaitingSetup, SpentSetup,
+};
+
 // ---------------------------------------------------------------------------
 // The labels
 // ---------------------------------------------------------------------------
@@ -6284,12 +6291,14 @@ impl OperatorStore {
         &self,
         tx: &Transaction<'_>,
         token: &[u8],
-    ) -> Result<String, OperatorError> {
+    ) -> Result<SpentSetup, OperatorError> {
         let row = self.spend_token(tx, token, Purpose::Setup).await?;
         let operator = row
             .operator_id
             .clone()
             .ok_or(OperatorError::Corrupt("enrolment token subject"))?;
+        // ADR-0108: a code another admin issued only ever sets a first password.
+        let first_setup_only = row.issued_by != operator;
 
         let redeemed = chains::append_site(
             tx,
@@ -6307,7 +6316,10 @@ impl OperatorStore {
         )
         .await?;
         self.mark_redeemed(tx, &row, redeemed.seq).await?;
-        Ok(operator)
+        Ok(SpentSetup {
+            operator,
+            first_setup_only,
+        })
     }
 
     /// **Is this a live `purpose = 'setup'` token?** Says which operator it is for,

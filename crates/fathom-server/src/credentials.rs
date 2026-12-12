@@ -2698,13 +2698,17 @@ impl CredentialStore {
         tx.execute("SELECT set_config('app.reset_custody', 'yes', true)", &[])
             .await?;
 
-        let operator = match operators.spend_setup_token(&tx, token).await {
-            Ok(operator) => operator,
+        let spent = match operators.spend_setup_token(&tx, token).await {
+            Ok(spent) => spent,
             // The one real refusal. Anything else (a database error, a deadlock abort)
             // surfaces as an error rather than being told apart from a wrong token.
             Err(OperatorError::EnrolmentRefused) => return Err(CredentialError::TokenRefused),
             Err(e) => return Err(e.into()),
         };
+        let operator = spent.operator;
+        // ADR-0108: a code another admin handed over sets a first password and nothing more,
+        // so it can never take over an account whose owner already chose one.
+        let require_pending = require_pending || spent.first_setup_only;
         // Whichever token this was, no OTHER live `purpose = 'setup'` token
         // for this operator survives its spend — see the doc above.
         operators

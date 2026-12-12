@@ -9138,3 +9138,352 @@ async fn an_operator_disabling_an_account_ends_its_sessions_and_re_enabling_revi
     }
     an_account_key_sign_in(&sessions_store, &account_id, &key).await;
 }
+
+// ---------------------------------------------------------------------------
+// ADR-0108: the console's pending list, cancel, and a new admin's setup code
+// ---------------------------------------------------------------------------
+
+/// Ask for a colleague as `by`, the way the console does.
+async fn ask_for_a_colleague(
+    operators: &OperatorStore,
+    sessions_store: &SessionStore,
+    by: &Operator,
+) -> (String, String, String) {
+    let name = unique("Colleague");
+    let address = unique("colleague@example.org");
+    let acting = by
+        .session_for(sessions_store, "POST", "/admin/operators", b"")
+        .await;
+    let message =
+        operators::operator_request_bytes(operators.deployment(), &by.id, &name, &address);
+    let pending = operators
+        .request_operator(&acting, &name, &address, &by.key.sign(&message))
+        .await
+        .expect("an admin may ask for a colleague");
+    (pending.id, name, address)
+}
+
+#[tokio::test]
+async fn a_request_is_listed_until_an_admin_cancels_it_and_then_never_applies() {
+    const TAG: &str = "ops_console_cancel";
+    let (_pool, operators, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    let (request, name, address) = ask_for_a_colleague(&operators, &sessions_store, &admin).await;
+
+    let listed = operators
+        .pending_for_console(
+            &admin
+                .session_for(&sessions_store, "GET", "/admin/pending", b"")
+                .await,
+        )
+        .await
+        .expect("the console reads what is pending");
+    let row = listed
+        .operators
+        .iter()
+        .find(|r| r.id == request)
+        .expect("the request is listed");
+    assert_eq!(
+        (row.display_name.as_str(), row.address.as_str()),
+        (name.as_str(), address.as_str())
+    );
+    assert!(
+        !row.needs_second,
+        "a sole admin's request needs no second signature"
+    );
+    assert!(
+        !row.caller_may_sign,
+        "and nobody may sign their own request"
+    );
+
+    operators
+        .cancel_operator_request(
+            &admin
+                .session_for(&sessions_store, "POST", "/admin/operators/x/cancel", b"")
+                .await,
+            &request,
+        )
+        .await
+        .expect("an admin may cancel a request during its delay");
+    let again = operators
+        .cancel_operator_request(
+            &admin
+                .session_for(&sessions_store, "POST", "/admin/operators/x/cancel", b"")
+                .await,
+            &request,
+        )
+        .await;
+    assert!(
+        matches!(again, Err(OperatorError::NotYetEffective)),
+        "a cancelled request cannot be cancelled twice: {again:?}"
+    );
+
+    let listed = operators
+        .pending_for_console(
+            &admin
+                .session_for(&sessions_store, "GET", "/admin/pending", b"")
+                .await,
+        )
+        .await
+        .expect("read again");
+    assert!(
+        listed.operators.iter().all(|r| r.id != request),
+        "gone from the list"
+    );
+
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let issued = operators
+        .apply_due_operator_requests()
+        .await
+        .expect("the sweep runs");
+    assert!(
+        issued.is_empty(),
+        "a cancelled request never makes an admin"
+    );
+    let su = support::superuser_on_isolated(TAG).await;
+    let cancelled: i64 = su
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE chain_kind = 'site' \
+               AND entry_type = 'operator_request_cancelled'",
+            &[],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(cancelled, 1, "one sealed entry records the cancel");
+}
+
+#[tokio::test]
+async fn the_admin_who_asked_hands_over_one_setup_code_and_it_sets_a_first_password_only() {
+    const TAG: &str = "ops_console_handover";
+    let (pool, operators, sessions_store, ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    let (_request, _name, _address) =
+        ask_for_a_colleague(&operators, &sessions_store, &admin).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let issued = operators
+        .apply_due_operator_requests()
+        .await
+        .expect("the delay elapsed");
+    let minted_at_apply = issued
+        .into_iter()
+        .find(|i| i.purpose == Purpose::Setup)
+        .expect("the apply mints a setup code, which nobody sees");
+    let seat = minted_at_apply.subject.clone();
+
+    let listed = operators
+        .pending_for_console(
+            &admin
+                .session_for(&sessions_store, "GET", "/admin/pending", b"")
+                .await,
+        )
+        .await
+        .expect("read");
+    let waiting = listed
+        .seats
+        .iter()
+        .find(|s| s.operator_id == seat)
+        .expect("the new seat waits for its setup code");
+    assert!(
+        waiting.caller_may_hand_over,
+        "the admin who asked may hand it over"
+    );
+
+    let handed = operators
+        .hand_over_setup_code(
+            &admin
+                .session_for(
+                    &sessions_store,
+                    "POST",
+                    "/admin/operators/x/setup-code",
+                    b"",
+                )
+                .await,
+            &seat,
+        )
+        .await
+        .expect("the admin who asked gets the code once");
+    assert_eq!(handed.purpose, Purpose::Setup);
+    assert_eq!(handed.subject, seat);
+
+    let creds = CredentialStore::new(
+        pool.clone(),
+        Arc::clone(&ring),
+        operators.deployment().to_string(),
+    );
+    let stale = creds
+        .redeem_setup(
+            &operators,
+            None,
+            &support::recovery_code_text(&minted_at_apply.token),
+            A_REAL_CREDENTIAL,
+            "198.51.100.1",
+        )
+        .await;
+    assert!(
+        matches!(stale, Err(CredentialError::TokenRefused)),
+        "handing over a code stops every earlier one: {stale:?}"
+    );
+    creds
+        .redeem_setup(
+            &operators,
+            None,
+            &support::recovery_code_text(&handed.token),
+            A_REAL_CREDENTIAL,
+            "198.51.100.1",
+        )
+        .await
+        .expect("the handed-over code sets the new admin's first password");
+
+    let after = operators
+        .hand_over_setup_code(
+            &admin
+                .session_for(
+                    &sessions_store,
+                    "POST",
+                    "/admin/operators/x/setup-code",
+                    b"",
+                )
+                .await,
+            &seat,
+        )
+        .await;
+    assert!(
+        matches!(after, Err(OperatorError::NotFound(_))),
+        "once a password is set there is nothing left to hand over: {after:?}"
+    );
+}
+
+/// The line that keeps a hand-over from being an account takeover: a code another admin
+/// issued never replaces a password the account's owner chose.
+#[tokio::test]
+async fn a_colleague_issued_code_never_replaces_a_password_already_set() {
+    const TAG: &str = "ops_console_first_only";
+    let (pool, operators, sessions_store, ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    ask_for_a_colleague(&operators, &sessions_store, &admin).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let minted = operators
+        .apply_due_operator_requests()
+        .await
+        .expect("the delay elapsed")
+        .into_iter()
+        .find(|i| i.purpose == Purpose::Setup)
+        .expect("a setup code");
+    let account = account_of_operator(&operators, &minted.subject).await;
+    write_fixture_password(&pool, &ring, &account, Some("owner-chose-this-passphrase")).await;
+
+    let creds = CredentialStore::new(
+        pool.clone(),
+        Arc::clone(&ring),
+        operators.deployment().to_string(),
+    );
+    let refused = creds
+        .redeem_setup(
+            &operators,
+            None,
+            &support::recovery_code_text(&minted.token),
+            A_REAL_CREDENTIAL,
+            "198.51.100.1",
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(CredentialError::TokenRefused)),
+        "a code from a colleague does not overwrite the owner's password: {refused:?}"
+    );
+
+    let handover = operators
+        .hand_over_setup_code(
+            &admin
+                .session_for(
+                    &sessions_store,
+                    "POST",
+                    "/admin/operators/x/setup-code",
+                    b"",
+                )
+                .await,
+            &minted.subject,
+        )
+        .await;
+    assert!(
+        matches!(handover, Err(OperatorError::NotFound(_))),
+        "and no code is handed over for an account that already has a password: {handover:?}"
+    );
+}
+
+/// Health's database facts: a key-file tick is sealed, read back with who made it, and the save
+/// history's walk says it is intact. Security reads the same entries and an admin's word on a
+/// flag goes into the history beside them.
+#[tokio::test]
+async fn health_reads_a_key_file_tick_back_and_the_save_history_walks_intact() {
+    const TAG: &str = "ops_console_health";
+    let (_pool, operators, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    let session = admin
+        .session_for(&sessions_store, "GET", "/admin/health", b"")
+        .await;
+
+    let before = operators
+        .health_facts(&session, true)
+        .await
+        .expect("health reads");
+    assert!(
+        before.key_file_checked.is_none(),
+        "nobody has ticked the key file yet"
+    );
+    assert!(before.database_bytes > 0);
+    let walked = before.history.expect("the walk was asked for");
+    assert!(
+        matches!(
+            walked.outcome,
+            fathom_server::chain::Outcome::Verified { .. }
+        ),
+        "{walked}"
+    );
+
+    assert!(
+        matches!(
+            operators
+                .record_admin_check(&session, "backups_everywhere")
+                .await,
+            Err(OperatorError::NotFound(_))
+        ),
+        "only a named check is recorded"
+    );
+    operators
+        .record_admin_check(&session, "key_file")
+        .await
+        .expect("an admin ticks the key file");
+    let after = operators
+        .health_facts(&session, false)
+        .await
+        .expect("health reads");
+    let tick = after.key_file_checked.expect("the tick is read back");
+    assert_eq!(tick.by, admin.id);
+    assert!(after.history.is_none(), "no walk unless asked");
+
+    operators
+        .decide_security_flag(&session, "new_admin:3", "new_admin", "looks_fine")
+        .await
+        .expect("an admin's word on a flag");
+    assert!(matches!(
+        operators
+            .decide_security_flag(&session, "new_admin:3", "new_admin", "ignore forever")
+            .await,
+        Err(OperatorError::NotFound(_))
+    ));
+    let entries = operators
+        .security_entries(&session, 2000)
+        .await
+        .expect("security reads the history");
+    let read: Vec<&str> = entries.iter().map(|e| e.entry_type.as_str()).collect();
+    assert!(read.contains(&"security_flag_decided") && read.contains(&"admin_check_recorded"));
+    assert!(
+        entries.iter().all(|e| e.metadata.is_some()),
+        "every entry verifies"
+    );
+}
