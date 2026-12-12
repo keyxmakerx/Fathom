@@ -178,6 +178,10 @@
 .quick-card__copy,
 .quick-card__details {
   font: inherit;
+  /* The card sits inside the drawing, which keeps its own look, so it restates the house button label. */
+  font-size: var(--t-micro);
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
   padding: 0 var(--s2);
   border: var(--rule-hair, 1px) solid var(--ink);
   background: var(--page);
@@ -366,8 +370,6 @@
   padding: 0 var(--s3);
   border-radius: var(--radius-control, 0);
   font-size: var(--t-micro);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   white-space: nowrap;
   max-width: 220px;
   overflow: hidden;

@@ -1,5 +1,6 @@
 // What a sample offers once open: "Try a question" (card nu-vlan A), the questions it was made to answer, each one
 // click from a trace; and on the practice lab (card nu-why A), a note that sends the person to Checks.
+import { CloseButton } from "../ui/NavButtons";
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
@@ -53,27 +54,19 @@ export function ReadyQuestions({
       aria-label="Try a question"
       data-testid="ready-questions"
     >
+      {/* UI review polish: folded, the card showed Show and Hide side by side, and Hide meant gone for good. The title
+          now folds and unfolds the card; the × puts it away. */}
       <div className="trace-panel__head">
-        <span className="trace-questions__title">Try a question</span>
-        <span className="trace-questions__actions">
-          {open ? null : (
-            <button
-              type="button"
-              className="trace-link"
-              onClick={() => setOpen(true)}
-              data-testid="ready-questions-show"
-            >
-              Show
-            </button>
-          )}
-          <button
-            type="button"
-            className="trace-link"
-            onClick={() => setHidden(true)}
-          >
-            Hide
-          </button>
-        </span>
+        <button
+          type="button"
+          className="trace-questions__fold"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          data-testid={open ? undefined : "ready-questions-show"}
+        >
+          <span aria-hidden="true">{open ? "▾" : "▸"}</span> Try a question
+        </button>
+        <CloseButton what="Try a question" title="Put these questions away" onClick={() => setHidden(true)} />
       </div>
       {open ? (
         <>
@@ -119,13 +112,7 @@ export function PracticeNote({
     >
       <div className="trace-panel__head">
         <span className="trace-questions__title">Practice home lab</span>
-        <button
-          type="button"
-          className="trace-link"
-          onClick={() => setHidden(true)}
-        >
-          Hide
-        </button>
+        <CloseButton what="Practice home lab" title="Put this note away" onClick={() => setHidden(true)} />
       </div>
       <p className="trace-questions__hint trace-questions__lead">
         {count === 1 ? "One mistake is" : `${count} mistakes are`} hidden in

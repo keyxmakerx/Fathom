@@ -185,22 +185,22 @@ export function PlanApprovalSection({ state, canEdit, onEmergencyStarted }: { st
       {form == null ? (
         <p className="plans-step__actions">
           {entry?.mayApprove && state.inStep && (
-            <button type="button" className="plans-btn btn-main" disabled={state.busy} onClick={() => void state.sign('before')} data-testid="plans-approve">
+            <button type="button" className="btn btn-main" disabled={state.busy} onClick={() => void state.sign('before')} data-testid="plans-approve">
               Approve
             </button>
           )}
           {entry?.maySendBack && state.inStep && (
-            <button type="button" className="plans-btn" disabled={state.busy} onClick={() => setForm('send_back')}>
+            <button type="button" className="btn" disabled={state.busy} onClick={() => setForm('send_back')}>
               Send back…
             </button>
           )}
           {canEdit && !approved && !entry?.mayApprove && (
-            <button type="button" className="plans-btn" disabled={state.busy || !state.inStep} onClick={() => setForm('ask')} data-testid="plans-ask">
+            <button type="button" className="btn" disabled={state.busy || !state.inStep} onClick={() => setForm('ask')} data-testid="plans-ask">
               Ask for approval
             </button>
           )}
           {entry?.mayEmergency && state.inStep && !approved && (
-            <button type="button" className="plans-btn plans-btn--warn" disabled={state.busy} onClick={() => setForm('emergency')} data-testid="plans-emergency">
+            <button type="button" className="btn btn-danger" disabled={state.busy} onClick={() => setForm('emergency')} data-testid="plans-emergency">
               Emergency start…
             </button>
           )}
@@ -232,10 +232,10 @@ export function PlanApprovalSection({ state, canEdit, onEmergencyStarted }: { st
             <p className="plans-note">The work starts now. The plan stays flagged until a lead, a supervisor or a Steward approves it after.</p>
           )}
           <p className="plans-step__actions">
-            <button type="submit" className={`plans-btn${form === 'emergency' ? ' plans-btn--warn' : ' btn-main'}`} disabled={state.busy || (need && text.trim() === '')}>
+            <button type="submit" className={`btn${form === 'emergency' ? ' btn-danger' : ' btn-main'}`} disabled={state.busy || (need && text.trim() === '')}>
               {form === 'emergency' ? 'Start now' : form === 'send_back' ? 'Send back' : 'Ask'}
             </button>
-            <button type="button" className="plans-btn" onClick={close}>
+            <button type="button" className="btn" onClick={close}>
               Cancel
             </button>
           </p>
@@ -258,7 +258,7 @@ function ApprovalUnread({ state, inline = false }: { state: PlanApprovalState; i
   const line = (
     <p className="plans-notice" role="alert" data-testid="plans-approval-unread">
       {state.loadError}{' '}
-      <button type="button" className="plans-btn" onClick={state.retry}>
+      <button type="button" className="btn" onClick={state.retry}>
         Try again
       </button>
     </p>
@@ -283,7 +283,7 @@ export function EmergencyFlag({ state }: { state: PlanApprovalState | null }) {
       {start && start.reason !== '' && <q className="plans-approval__quote">{start.reason}</q>}
       {state.entry.mayApproveAfter && (
         <p className="plans-step__actions">
-          <button type="button" className="plans-btn btn-main" disabled={state.busy} onClick={() => void state.sign('after')} data-testid="plans-approve-after">
+          <button type="button" className="btn btn-main" disabled={state.busy} onClick={() => void state.sign('after')} data-testid="plans-approve-after">
             Approve after the fact
           </button>
         </p>

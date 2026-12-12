@@ -338,3 +338,9 @@
 .device-photo__confirm {
   margin-top: var(--s1);
 }
+
+/* UI review r1 (polish): "+ Add a doc" in a panel is the same quiet button as "+ Add a field", at the left. */
+.docs-section__add {
+  align-self: flex-start;
+  text-align: left;
+}

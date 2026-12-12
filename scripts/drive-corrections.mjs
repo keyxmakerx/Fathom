@@ -214,14 +214,14 @@ try {
     check('draw: the label is now PP1-04', (await page.locator('.inv-page__title').innerText()) === 'PP1-04', await page.locator('.inv-page__title').innerText());
     await r.shot('corrections-06-draw-accepted.png');
     await page.getByRole('tab', { name: 'History' }).click();
-    check("draw: History says \"Accepted Ann Floor's correction\"", (await page.locator('.inv-page__list').innerText()).includes("Accepted Ann Floor's correction"), await page.locator('.inv-page__list').innerText());
+    check("draw: History says \"Accepted Ann Floor's correction\"", (await page.locator('.history-list').innerText()).includes("Accepted Ann Floor's correction"), await page.locator('.history-list').innerText());
     await r.shot('corrections-07-draw-history.png');
-    await page.getByRole('tab', { name: 'Overview' }).click();
+    await page.getByRole('tab', { name: 'Details' }).click();
 
     await sect.locator('li', { hasText: 'traced this cable' }).getByRole('button', { name: 'Dismiss' }).click();
     await page.waitForFunction(() => !document.querySelector('.inv-corr'), null, { timeout: 5_000 });
     await page.getByRole('tab', { name: 'History' }).click();
-    check("draw: History says \"Dismissed Ann Floor's correction\"", (await page.locator('.inv-page__list').innerText()).includes("Dismissed Ann Floor's correction"), await page.locator('.inv-page__list').innerText());
+    check("draw: History says \"Dismissed Ann Floor's correction\"", (await page.locator('.history-list').innerText()).includes("Dismissed Ann Floor's correction"), await page.locator('.history-list').innerText());
     check('draw: the rail count fell to 1', /Corrections waiting\s*1\b/.test(await rail.innerText()), await rail.innerText());
     const dismissedSaves = await r.saves();
     check('draw: dismissing wrote nothing to the design', dismissedSaves === before + 1, `${dismissedSaves} vs ${before + 1}`);

@@ -404,6 +404,15 @@ async function main() {
       return json({ steward: false, teams: [] });
     }
     if (method === 'GET' && p === '/organisations') {
+      // `orgs=many` (sign-off ui-r1-narrow): two more organisations and a practice space, for Home's list and picker.
+      if (params.get('orgs') === 'many') {
+        return json([
+          { organisation_id: ORG_ID, display_name: 'Drive Org' },
+          { organisation_id: 'org-drive-2', display_name: 'Riverside clinic' },
+          { organisation_id: 'org-drive-3', display_name: 'Harbour office' },
+          { organisation_id: 'org-drive-practice', display_name: 'Practice space', practice: true },
+        ]);
+      }
       return json([{ organisation_id: ORG_ID, display_name: 'Drive Org' }]);
     }
     if (method === 'GET' && p === `${org}/scopes`) {

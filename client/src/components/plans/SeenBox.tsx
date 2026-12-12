@@ -75,7 +75,7 @@ export function SeenBox({ controller, plan, step, devices }: { controller: Plans
       </p>
       {controller.canEdit && <FetchFromTermix commands={commands} devices={withPlatform} onFetched={setText} />}
       <p className="plans-step__actions">
-        <button type="button" className="plans-btn" disabled={busy || text.trim() === '' || !controller.canEdit} onClick={keep}>
+        <button type="button" className="btn" disabled={busy || text.trim() === '' || !controller.canEdit} onClick={keep}>
           {step.seen === '' ? 'Keep and compare' : 'Replace and compare'}
         </button>
       </p>

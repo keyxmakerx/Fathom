@@ -8667,6 +8667,26 @@ async fn an_operator_act_is_sealed_with_the_real_address_and_activity_shows_it()
     .await;
     assert_eq!(status, "200");
 
+    // UI review r1: Admin › Accounts lists every account, so it offers a picker
+    // instead of a typed id. The system account is never on it.
+    let (status, _, listed) =
+        get_signed_full(addr, "/admin/accounts", &operator, &sessions_store).await;
+    assert_eq!(status, "200");
+    let listed = String::from_utf8(listed).unwrap();
+    let row = listed
+        .lines()
+        .find(|l| l.ends_with(&format!("\t{display}")))
+        .unwrap_or_else(|| panic!("the new account is listed: {listed}"));
+    let cols: Vec<&str> = row.split('\t').collect();
+    assert_eq!(cols.len(), 4, "{row}");
+    assert_eq!(cols[0].len(), 26, "an account id: {row}");
+    assert!(cols[1].starts_with("seen@example.org"), "{row}");
+    assert_eq!(cols[2], "0", "not turned off: {row}");
+    assert!(
+        !listed.contains(fathom_server::system_account::SYSTEM_ACCOUNT_ID),
+        "{listed}"
+    );
+
     let (status, _, answer) =
         get_signed_full(addr, "/admin/activity", &operator, &sessions_store).await;
     assert_eq!(status, "200");
@@ -8688,7 +8708,20 @@ async fn an_operator_act_is_sealed_with_the_real_address_and_activity_shows_it()
         "the client, from the trusted proxy's header"
     );
     assert_eq!(fields[7], "127.0.0.1", "the proxy it came through");
-    assert_eq!(fields.len(), 9, "{created}");
+    assert_eq!(fields.len(), 10, "{created}");
+    // UI review r1: the Who column is a name, never only an id.
+    assert_eq!(fields[5], display, "the account's display name: {created}");
+    assert_eq!(fields[9], "", "an account's own entry is not an admin act");
+    // An act on the console (the read of the accounts list above) names the
+    // server admin who made it, marked so.
+    let read = lines
+        .iter()
+        .find(|l| l.split('\t').nth(2) == Some("operator_read"))
+        .unwrap_or_else(|| panic!("the operator's read is on the page: {lines:#?}"));
+    let fields: Vec<&str> = read.split('\t').collect();
+    assert_eq!(fields[9], "admin", "{read}");
+    assert!(!fields[4].is_empty(), "who made it: {read}");
+    assert!(!fields[5].is_empty(), "a name, not an id alone: {read}");
 }
 
 /// Sign-off r71: the admin sets the server's firmware values and one organisation's ceiling
