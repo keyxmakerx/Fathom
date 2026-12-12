@@ -1,9 +1,10 @@
 // Receive, on a phone (ADR-0094 decision 10; VER-5): a count with nothing expected. The Scan sheet stays
 // open and every read becomes an Unsorted entry, at once, with where it is if the person chose a place.
 // Each row then takes a photo or two and a note. A box with no label is kept by a photo alone. On an
-// iPhone, where the browser has no barcode reader, the serial is typed (the Research answer of
-// 11 Dec 2026: BarcodeDetector is still off in Safari). Nothing is kept on the phone: a read that cannot
-// be sent says so (decision 12).
+// iPhone, where the browser has no barcode reader (BarcodeDetector is still off in Safari, the
+// Research answer of 11 Dec 2026), the Scan sheet reads with Fathom's own reader instead (VER-R,
+// fathom-barcode); a serial can still be typed. Nothing is kept on the phone: a read that cannot be
+// sent says so (decision 12).
 
 import { useRef, useState } from 'react';
 
@@ -129,7 +130,7 @@ export function ReceiveSheet({ store, place, order = null, onClose }: ReceiveShe
             <div className="receive-sheet__buttons">
               <button
                 type="button"
-                className="verify-sheet__go"
+                className="btn btn-main"
                 onClick={() => {
                   const id = asking;
                   setPhotoOk(true);
@@ -140,7 +141,7 @@ export function ReceiveSheet({ store, place, order = null, onClose }: ReceiveShe
               >
                 Take the photo
               </button>
-              <button type="button" onClick={() => setAsking(null)}>
+              <button type="button" className="btn" onClick={() => setAsking(null)}>
                 Not now
               </button>
             </div>
@@ -164,17 +165,18 @@ export function ReceiveSheet({ store, place, order = null, onClose }: ReceiveShe
                     }}
                   >
                     <input value={note} onChange={(e) => setNote(e.target.value)} aria-label={`Note on ${r.read || 'this box'}`} maxLength={500} autoFocus />
-                    <button type="submit" disabled={busy === r.id}>
+                    <button type="submit" className="btn" disabled={busy === r.id}>
                       Save
                     </button>
                   </form>
                 ) : (
                   <span className="receive-row__buttons">
-                    <button type="button" disabled={busy === r.id || r.photos >= MAX_PHOTOS} onClick={() => pickPhoto(r.id)}>
+                    <button type="button" className="btn" disabled={busy === r.id || r.photos >= MAX_PHOTOS} onClick={() => pickPhoto(r.id)}>
                       {busy === r.id ? 'Sending…' : r.photos === 0 ? 'Add photo' : r.photos < MAX_PHOTOS ? 'Another photo' : 'Two photos'}
                     </button>
                     <button
                       type="button"
+                      className="btn"
                       disabled={busy === r.id}
                       onClick={() => {
                         setNoteFor(r.id);
@@ -193,10 +195,10 @@ export function ReceiveSheet({ store, place, order = null, onClose }: ReceiveShe
             {order ? `Scan the serial on each box of ${order.label} as it comes off. Each one is kept as you scan it, to sort into the order at a desk.` : `Scan the serial or label on each box${place ? ` going into ${place.label}` : ''}. Each one is kept as you scan it, to sort later at a desk.`}
           </p>
         )}
-        <button type="button" className="receive-sheet__nolabel" onClick={() => void noLabel()}>
+        <button type="button" className="btn btn-quiet receive-sheet__nolabel" onClick={() => void noLabel()}>
           No label? Keep it by a photo
         </button>
-        <button type="button" className="verify-sheet__go" onClick={onClose}>
+        <button type="button" className="btn btn-main" onClick={onClose}>
           Done
         </button>
       </div>

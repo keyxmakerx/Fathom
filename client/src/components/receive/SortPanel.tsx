@@ -189,10 +189,10 @@ export function SortPanel({ doc, entries, busy, onSort, onCancel }: SortPanelPro
         </ul>
       </div>
       <div className="unsorted-sort__actions">
-        <button type="submit" className="unsorted-page__go" disabled={busy || (used.has('device') && name.trim() === '')}>
+        <button type="submit" className="btn btn-main" disabled={busy || (used.has('device') && name.trim() === '')}>
           {busy ? 'Sorting…' : sortWords(entries.map((e) => kinds.get(e.id) ?? 'spare'))}
         </button>
-        <button type="button" onClick={onCancel} disabled={busy}>
+        <button type="button" className="btn" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
       </div>

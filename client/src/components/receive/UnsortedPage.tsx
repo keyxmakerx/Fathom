@@ -13,6 +13,7 @@ import { listStock } from '../../document/stock';
 import { imageDataUrl } from '../docs/sniff';
 import { scopeLabel, type CountScope } from '../verify/classify';
 import { isRefused } from '../verify/useCounts';
+import { PageHeader } from '../ui/PageHeader';
 import { orderLabel } from './receiveOrder';
 import { SortPanel, sortWords, type SortChoice } from './SortPanel';
 import { sortInto } from './sort';
@@ -158,40 +159,44 @@ export function UnsortedPage(props: UnsortedPageProps) {
 
   return (
     <section className="inv-corr inv-corr--page unsorted-page" aria-label="Unsorted">
-      <h3 className="inv-path__head">Unsorted ({waiting.length} waiting)</h3>
-      <p className="inv-page__muted">
-        Things received on a phone, and what a count found that Fathom did not know. {canDraw ? 'Tick some to turn into a device, a spare or a part.' : 'Someone who can draw sorts them.'}
-      </p>
+      <PageHeader
+        title={`Unsorted (${waiting.length} waiting)`}
+        actions={
+          onReceive ? (
+            <button type="button" className="btn btn-main" onClick={onReceive}>
+              {receiveInto ? `Receive into ${receiveInto}` : 'Receive'}
+            </button>
+          ) : null
+        }
+        lede={`Things received on a phone, and what a count found that Fathom did not know. ${canDraw ? 'Tick some to turn into a device, a spare or a part.' : 'Someone who can draw sorts them.'}`}
+        testId="unsorted-head"
+      />
       <div className="unsorted-page__toolbar">
-        {onReceive ? (
-          <button type="button" className="unsorted-page__go" onClick={onReceive}>
-            {receiveInto ? `Receive into ${receiveInto}` : 'Receive'}
-          </button>
-        ) : null}
         {canDraw && waiting.length > 0 ? (
           <>
             <button
               type="button"
+              className="btn"
               disabled={busy}
               onClick={() => setTicked(ticked.size === waiting.length ? new Set() : new Set(waiting.slice(0, MAX_PER_DECISION).map((e) => e.id)))}
             >
               {ticked.size === waiting.length ? 'Untick all' : 'Tick all'}
             </button>
-            <button type="button" className="unsorted-page__go" disabled={busy || chosen.length === 0 || chosen.length > MAX_PER_DECISION} onClick={() => setSorting(true)}>
+            <button type="button" className="btn btn-main" disabled={busy || chosen.length === 0 || chosen.length > MAX_PER_DECISION} onClick={() => setSorting(true)}>
               Sort ticked ({chosen.length})
             </button>
             {confirmDiscard ? (
               <>
                 <span className="inv-page__muted">Discard {plural(chosen.length, 'entry', 'entries')} and remove what was read?</span>
-                <button type="button" disabled={busy} onClick={() => void discard()}>
+                <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void discard()}>
                   Yes, discard
                 </button>
-                <button type="button" onClick={() => setConfirmDiscard(false)}>
+                <button type="button" className="btn" onClick={() => setConfirmDiscard(false)}>
                   Cancel
                 </button>
               </>
             ) : (
-              <button type="button" disabled={busy || chosen.length === 0} onClick={() => setConfirmDiscard(true)}>
+              <button type="button" className="btn" disabled={busy || chosen.length === 0} onClick={() => setConfirmDiscard(true)}>
                 Discard ticked
               </button>
             )}
