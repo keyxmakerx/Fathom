@@ -123,7 +123,7 @@ describe('the engine finds the clashes the page shows', () => {
     const a = plan(l.doc, 'Move uplinks', [{ t: 'cable', a: l.p2, b: l.p3 }], '2026-11-04T22:00', '2026-11-05T02:00');
     const hold = (over: Partial<OrderHold>): OrderHold => ({
       order: 'ord-1', number: 12, code: 'DIA', name: 'Dedicated internet', job: 'patch', jobName: 'Patch the port', team: 'team-9',
-      field: 'edge_port', design: 'here', device: l.sw1, port: l.p2, ...over,
+      field: 'edge_port', design: 'here', device: l.sw1, port: l.p2, meets: [], ...over,
     });
     const holds = [
       hold({}),

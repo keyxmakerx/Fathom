@@ -46,12 +46,17 @@
 .order-board__lane-start { font-size: var(--t-micro); color: var(--muted); }
 .order-board__stages { display: grid; gap: var(--s2); }
 .order-board__stage { display: flex; flex-direction: column; gap: var(--s1); background: var(--page); border: 1px solid var(--hairline); padding: var(--s2); }
-.order-board__stage-head { display: flex; justify-content: space-between; gap: var(--s1); font-size: var(--t-micro); letter-spacing: var(--track-label); text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.order-board__stage-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s1); font-size: var(--t-micro); letter-spacing: var(--track-label); text-transform: uppercase; color: var(--muted); font-weight: 700; }
 .order-board__signoff { color: var(--ink); border: 1px solid var(--ink); padding: 0 4px; white-space: nowrap; }
+.order-board__signoff--toggle { font: inherit; line-height: inherit; letter-spacing: inherit; text-transform: inherit; background: none; color: var(--muted); border-style: dashed; border-color: var(--hairline); padding: 0 4px; cursor: pointer; }
+.order-board__signoff--toggle.is-on { color: var(--ink); border-style: solid; border-color: var(--ink); }
+.order-board__signoff--toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .order-board__job { display: flex; flex-direction: column; gap: 2px; text-align: left; font: inherit; font-size: var(--t-small); padding: var(--s1) var(--s2); border: 1.2px solid var(--ink); background: var(--page); color: var(--ink); cursor: pointer; box-shadow: none; }
 .order-board__job:disabled { cursor: default; }
 .order-board__job:not(:disabled):hover { border-width: 2px; padding: calc(var(--s1) - 1px) calc(var(--s2) - 1px); }
 .order-board__job-name { font-weight: 700; }
+/* A job card is a card, not a command: it keeps its own case under the caps-by-default buttons. */
+.order-board__job { text-transform: none; letter-spacing: normal; }
 .order-board__job-team { font-size: var(--t-micro); letter-spacing: var(--track-label); text-transform: uppercase; color: var(--muted); }
 .order-board__job-facts, .order-board__job-waits, .order-board__job-back { font-size: var(--t-micro); color: var(--muted); }
 .order-board__job-waits { color: var(--ink); }
@@ -118,11 +123,15 @@
 .order-track__stage--now { border-top-color: var(--ink); color: var(--ink); font-weight: 700; }
 
 .order-signoff { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); border: 2px solid var(--ink); padding: var(--s2) var(--s3); }
+.order-signoff__actions { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.order-signoff__form { display: flex; flex-direction: column; gap: var(--s1); flex-basis: 100%; }
+.order-signoff__form input { font: inherit; max-width: 32rem; }
 
 .order-lane { display: flex; flex-direction: column; gap: var(--s2); }
 .order-stage { display: flex; flex-direction: column; }
 .order-stage__head { display: flex; gap: var(--s2); align-items: baseline; border-bottom: 2px solid var(--ink); padding-bottom: 2px; }
 .order-stage__name { font-weight: 700; }
+.order-stage__back { margin: var(--s1) 0 0; border-left: 3px solid var(--ink); padding-left: var(--s2); font-size: var(--t-small); }
 .order-stage--not_started .order-stage__head { border-bottom-color: var(--hairline); color: var(--muted); }
 
 .order-job { border-bottom: 1px solid var(--hairline); }
@@ -165,3 +174,9 @@
   .order-job__body { padding-left: 0; }
   .order-file__box { height: 20rem; }
 }
+
+/* Two open orders holding the same thing (decision 18): a warning, never a stop. */
+.order-page__shared { margin: 0; border-left: 3px solid var(--ink); padding: var(--s1) var(--s2); font-weight: 600; }
+.order-holds__shared { display: block; padding-left: var(--s3); font-weight: 600; }
+.orders__shared { display: block; font-size: var(--t-small); font-weight: 600; }
+.order-ref__held { flex-basis: 100%; font-size: var(--t-small); font-weight: 600; }

@@ -306,6 +306,8 @@ async fn seed_for_the_orders_drive() {
         .map(|(k, v)| (k.to_string(), Json::Str(v.to_string())))
         .collect();
     let w4 = open(saved["outage"].clone(), outage).await;
+    // A 100M order (no port job) whose Design waits for a sign-off: Ann sends it back instead.
+    let w5 = open(saved["dia"].clone(), answers("Pier Cafe", &[("bandwidth", "100M")])).await;
 
     // W1: the order desk checks it; Design is under way, and Ann's team has a job.
     finish_job(&pool, &ring, organisation, members["order-desk"], &w1, "check", 3).await;
@@ -314,6 +316,8 @@ async fn seed_for_the_orders_drive() {
     finish_job(&pool, &ring, organisation, members["order-desk"], &w2, "check", 3).await;
     finish_job(&pool, &ring, organisation, members["ip-design"], &w2, "addresses", 0).await;
     finish_job(&pool, &ring, organisation, members["network-design"], &w2, "port", 1).await;
+    finish_job(&pool, &ring, organisation, members["order-desk"], &w5, "check", 3).await;
+    finish_job(&pool, &ring, organisation, members["ip-design"], &w5, "addresses", 0).await;
 
     let plan = text(4);
     let json = format!("{{\"steward\": \"{steward_address}\", \"w1\": \"{w1}\", \"w2\": \"{w2}\", \"w4\": \"{w4}\", \"design\": \"{design}\", \"plan\": \"{plan}\"}}\n");

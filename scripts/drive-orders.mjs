@@ -1,8 +1,8 @@
 // Drives the REAL built client against the REAL server through Orders (ADR-0084 pieces 4 and 5):
 // Ann, a Steward, opens Steward › Order types (the list, the board, the file with a problem, the
 // questions), then the Work tab's orders: an order with a job for her team, which she picks up,
-// ticks and finishes; an order waiting for a sign-off, which she gives; and the form that opens
-// a new order. Takes screenshots for the Sign-offs card, light and dark, and at phone width.
+// ticks and finishes, picking a port another order holds; an order waiting for a sign-off, which
+// she gives, and another she sends back; and the form that opens a new order. Takes screenshots for the Sign-offs card, light and dark, and at phone width.
 //
 //   node scripts/drive-orders.mjs
 //
@@ -274,8 +274,14 @@ async function runProof(browser, ctxA, seed) {
   await A.getByTestId('board-note').waitFor({ timeout: 5000 }).catch(() => undefined);
   check('D4. moving the only job out of a stage is refused, saying why', /only job in Installation/.test(await A.getByTestId('board-note').innerText().catch(() => '')));
   await shot('d2-board-refused');
+  await A.getByTestId('board-signoff-install').click();
+  await A.waitForFunction(() => document.querySelector('[data-testid=board-signoff-install]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 15000 }).catch(() => undefined);
+  await A.getByTestId('order-type-status').getByText('Checks out').waitFor({ timeout: 15000 }).catch(() => undefined);
+  check('B1. + Sign-off on a stage marks it as needing a sign-off, and the file still checks out', (await A.getByTestId('board-signoff-install').getAttribute('aria-pressed')) === 'true' && /Checks out/.test(await A.getByTestId('order-type-status').innerText()));
+  await shot('b1-board-signoff');
   await A.getByRole('tab', { name: /^File/ }).click();
   const moved = await A.locator('.order-file__text').inputValue();
+  check('B1. the file gains one line under the stage’s name', /- id: install\n    name: Installation\n    approval: approve_plans\n    jobs:/.test(moved), moved.slice(0, 400));
   check('D5. the file was rewritten to match, its comment kept', /- id: install[\s\S]*- id: provision/.test(moved) && moved.includes('# the port stays held for this order until it closes') && moved.includes('{ id: job-1, name: New job, team: provisioning }'));
   await shot('d3-file-rewritten');
   await A.getByTestId('order-type-editor').getByRole('button', { name: 'Order types' }).click();
@@ -288,6 +294,7 @@ async function runProof(browser, ctxA, seed) {
   const rows = await A.getByTestId('orders-section').innerText();
   check('W1. the Work tab lists the three open orders with where each is', /Design/.test(rows) && /W-\d+ · DIA/.test(rows), rows.slice(0, 300));
   check('W1. it says which one has a job for Ann', /Pick the edge port/.test(rows));
+  check('F1. a stage waiting for Ann’s sign-off is in her For you column', /Sign off Design/.test(rows), rows.slice(0, 600));
   await shot('w1-work-orders');
 
   await A.getByRole('button', { name: /Riverside Council/ }).click();
@@ -300,9 +307,54 @@ async function runProof(browser, ctxA, seed) {
   await port.getByRole('checkbox').first().click();
   await port.getByText(/picked up by Ann Alder · 1 of 1 steps/).waitFor({ timeout: 15000 });
   await shot('w3-picked-and-ticked');
+  // Decision 18: the edge port Ann picks is one Harbour Clinic's order already holds.
+  await port.getByRole('button', { name: 'Answer' }).click();
+  // The first search queues the seeded design for the estate index (5 s quiet); search again until it is in.
+  const search = port.getByLabel('Edge port: search devices');
+  for (let i = 0; i < 6 && (await port.getByRole('button', { name: /edge-rt1/ }).count()) === 0; i += 1) {
+    await search.fill(i % 2 === 0 ? 'edge-rt1' : 'edge-rt');
+    await A.waitForTimeout(2500);
+  }
+  await search.fill('edge-rt1');
+  await port.getByRole('button', { name: /edge-rt1/ }).first().click({ timeout: 15000 });
+  const pick = port.getByLabel('Edge port: port');
+  await A.waitForFunction(() => [...document.querySelectorAll('[data-testid=job-port] select option')].some((o) => /held by W-\d+/.test(o.textContent ?? '')), null, { timeout: 15000 }).catch(() => undefined);
+  const options = await pick.locator('option').allInnerTexts();
+  check('K1. the port picker marks Et49 as held by another order', options.some((o) => /^Et49 · held by W-\d+ · DIA$/.test(o)) && options.some((o) => o !== 'Choose a port…' && !/held by/.test(o)), JSON.stringify(options));
+  await shot('k1-port-picker-held');
+  const et49 = await pick.locator('option').evaluateAll((os) => os.find((o) => (o.textContent ?? '').startsWith('Et49'))?.value ?? '');
+  await pick.selectOption(et49);
+  await port.getByTestId('ref-held').waitFor({ timeout: 15000 });
+  check('K1. once picked, it says which order holds it too, and that it only warns', /Also held by W-\d+ · DIA Dedicated Internet Access: Pick the edge port\. Fathom warns/.test(await port.getByTestId('ref-held').innerText()));
+  await port.screenshot({ path: `${SHOTS}k1b-port-picked-held.png` });
+  await port.getByRole('button', { name: 'Save' }).click();
+  await A.getByTestId('order-shared').waitFor({ timeout: 15000 });
+  check('K2. the order page says it holds the same port as Harbour Clinic’s order', /Holds the same port as W-\d+ · DIA/.test(await A.getByTestId('order-shared').innerText()));
+  check('K2. its held list names the other order and job', /Also held by W-\d+ · DIA Dedicated Internet Access: Pick the edge port/.test(await A.getByTestId('order-hold-shared').first().innerText()));
+  await shot('k2-order-shares-a-port');
+  await A.locator('.order-holds').screenshot({ path: `${SHOTS}k2b-held-list.png` });
   await port.getByRole('button', { name: 'Done' }).click();
   await port.getByText(/^Done by Ann Alder/).waitFor({ timeout: 15000 });
   check('W2. Ann picks up, ticks and finishes her team’s job', true);
+  await A.getByRole('button', { name: /All work/ }).click();
+  await A.getByTestId('order-row-shared').nth(1).waitFor({ timeout: 15000 }).catch(() => undefined);
+  check('K3. the Work tab marks both orders that hold the same port', (await A.getByTestId('order-row-shared').count()) === 2, await A.getByTestId('orders-section').innerText());
+  await shot('k3-work-rows-shared');
+
+  // A stage sent back in place of its sign-off, to an earlier stage, with a reason.
+  await A.getByRole('button', { name: /Pier Cafe/ }).click();
+  await A.getByTestId('signoff-design').waitFor({ timeout: 15000 });
+  await A.getByTestId('signoff-design').getByRole('button', { name: 'Send back…' }).click();
+  await A.getByLabel('Send it back to').selectOption({ label: 'Order Management' });
+  await A.getByLabel('What needs changing').fill('The contract is not signed yet');
+  await shot('s1-send-back-form');
+  await A.getByTestId('signoff-design').getByRole('button', { name: 'Send back', exact: true }).click();
+  await A.getByTestId('signoff-design').waitFor({ state: 'detached', timeout: 15000 });
+  await A.getByRole('button', { name: 'Show the history', exact: false }).click().catch(() => undefined);
+  const sent = await A.getByTestId('order-page').innerText();
+  check('S1. Order Management says why it is back, for whoever redoes it', /Sent back from Design by Ann Alder, .*: “The contract is not signed yet”/.test(await A.getByTestId('sent-back-order').innerText().catch(() => '')));
+  check('S1. Ann sends Design back to Order Management; it starts again from there', /sent Design back to Order Management instead of signing it off: “The contract is not signed yet”/.test(sent) && /Check the order/.test(sent), sent.slice(0, 1500));
+  await shot('s2-sent-back');
   await A.getByRole('button', { name: /All work/ }).click();
 
   await A.getByRole('button', { name: /Harbour Clinic/ }).click();

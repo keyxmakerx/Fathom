@@ -27,12 +27,14 @@ import {
   orderNumber,
   overdueRuleWords,
   personWords,
-  signOff,
+  sentBackTo,
   stageOf,
   teamWords,
   whenWords,
 } from './orderModel';
 import { isRef, useRefNames, type Ref } from './RefPicker';
+import { SignOffBox } from './SignOffBox';
+import { heldByWords, sharedHolds, sharedRowWords, sharedWith, useOrderHolds } from './holdClashes';
 
 /** How often an order in view asks again: the work moves while it is open. */
 export const ORDER_REFRESH_MS = 5000;
@@ -87,6 +89,9 @@ export function OrderPage({ organisationId, orderId, initial, onBack }: { organi
     return out;
   }, [order]);
   const names = useRefNames(organisationId, refs);
+  // Asked again when this order's holds change, and every half minute for other orders'.
+  const holdsKey = `${order?.holds.map((h) => `${h.design}/${h.device}/${h.port ?? ''}`).join('|') ?? ''}#${Math.floor(now / 30)}`;
+  const allHolds = useOrderHolds(organisationId, holdsKey);
 
   if (!order) {
     return (
@@ -99,6 +104,7 @@ export function OrderPage({ organisationId, orderId, initial, onBack }: { organi
 
   const customer = order.definition.fields.find((f) => f.kind === 'text' && typeof order.answers[f.key] === 'string');
   const title = customer ? `${order.name} · ${String(order.answers[customer.key])}` : order.name;
+  const sharedLine = sharedRowWords(sharedWith(allHolds, order.id));
   const waitingSignOff = order.lanes.flatMap((l) => l.stages).filter((s) => s.status === 'awaiting_sign_off');
 
   return (
@@ -115,31 +121,22 @@ export function OrderPage({ organisationId, orderId, initial, onBack }: { organi
       {error ? <p className="work__muted">Could not refresh: {error}</p> : null}
 
       <Track order={order} />
+      {sharedLine !== null ? (
+        <p className="order-page__shared" role="note" data-testid="order-shared">
+          {sharedLine}. Fathom warns and doesn’t stop either; see Held for this order.
+        </p>
+      ) : null}
 
-      {waitingSignOff.map((stage) => {
-        const so = signOff(order, stage);
-        return (
-          <div key={stage.id} className="order-signoff" data-testid={`signoff-${stage.id}`}>
-            <span>
-              <b>{stage.name}</b> is done and waiting for a sign-off.
-            </span>
-            {so.may ? (
-              <button type="button" className="btn-main" disabled={busy} onClick={() => act(`stage:${stage.id}`, { action: 'approve', stage: stage.id })}>
-                Sign off {stage.name}
-              </button>
-            ) : (
-              <span className="org-sub">{so.why}</span>
-            )}
-            {refusal?.where === `stage:${stage.id}` ? <span className="work-fields__error">{refusal.words}</span> : null}
-          </div>
-        );
-      })}
+      {waitingSignOff.map((stage) => (
+        <SignOffBox key={stage.id} order={order} stage={stage} busy={busy} refusal={refusal?.where === `stage:${stage.id}` ? refusal.words : null} act={(a) => act(`stage:${stage.id}`, a)} />
+      ))}
 
       {order.lanes.map((lane) => (
         <div key={lane.id} className="order-lane">
           {order.lanes.length > 1 ? <div className="work__label">Lane · {lane.name}</div> : null}
           {lane.stages.map((stage) => {
             const shown = stage.jobs.filter((j) => j.status !== 'left_out' || stage.status !== 'not_started');
+            const back = sentBackTo(order, stage.id);
             return (
               <div key={stage.id} className={`order-stage order-stage--${stage.status}`}>
                 <div className="order-stage__head">
@@ -148,6 +145,12 @@ export function OrderPage({ organisationId, orderId, initial, onBack }: { organi
                     {stage.status === 'done' ? (stage.approvedBy ? `Signed off by ${personWords(order.people, stage.approvedBy)}` : 'Done') : stage.status === 'running' ? 'Under way' : stage.status === 'awaiting_sign_off' ? 'Waiting for a sign-off' : 'Not started'}
                   </span>
                 </div>
+                {back ? (
+                  <p className="order-stage__back" data-testid={`sent-back-${stage.id}`}>
+                    Sent back {back.from ? `from ${back.from} ` : ''}by {personWords(order.people, back.by)}, {whenWords(back.at, now)}
+                    {back.reason ? `: “${back.reason}”` : ''}
+                  </p>
+                ) : null}
                 {shown.map((job) => (
                   <JobCard key={job.id} organisationId={organisationId} order={order} job={job} now={now} busy={busy} refusal={refusal?.where === `job:${job.id}` ? refusal.words : null} act={(a) => act(`job:${job.id}`, a)} names={names} />
                 ))}
@@ -163,11 +166,19 @@ export function OrderPage({ organisationId, orderId, initial, onBack }: { organi
         <div className="order-holds">
           <div className="work__label">Held for this order</div>
           <ul>
-            {order.holds.map((h, i) => (
-              <li key={i}>
-                {order.definition.fields.find((f) => f.key === h.field)?.label ?? h.field}: {names[`${h.design}/${h.port ?? h.device}`] ?? 'a port in another design'}, from {jobName(order, h.job)} until the order closes
-              </li>
-            ))}
+            {order.holds.map((h, i) => {
+              const shared = sharedHolds(allHolds, order.id).find((x) => x.hold.job === h.job && x.hold.field === h.field);
+              return (
+                <li key={i}>
+                  {order.definition.fields.find((f) => f.key === h.field)?.label ?? h.field}: {names[`${h.design}/${h.port ?? h.device}`] ?? 'a port in another design'}, from {jobName(order, h.job)} until the order closes
+                  {shared?.others.map((o) => (
+                    <span key={`${o.order}/${o.job}/${o.field}`} className="order-holds__shared" data-testid="order-hold-shared">
+                      Also held by {heldByWords(o)}
+                    </span>
+                  ))}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : null}
@@ -405,7 +416,7 @@ function AskRow({
       </span>
       {editing ? (
         <span className="order-ask__edit">
-          <FieldInput organisationId={organisationId} field={field} id={`ask-${field.key}`} value={draft as AnswerValue} onChange={(v) => setDraft(v ?? '')} />
+          <FieldInput organisationId={organisationId} orderId={order.id} field={field} id={`ask-${field.key}`} value={draft as AnswerValue} onChange={(v) => setDraft(v ?? '')} />
           <button type="button" className="btn-small" disabled={busy} onClick={save}>
             Save
           </button>
@@ -526,7 +537,7 @@ function Answers({
             <dd>
               {editing?.key === f.key ? (
                 <span className="order-ask__edit">
-                  <FieldInput organisationId={organisationId} field={f} id={`answer-${f.key}`} value={editing.draft as AnswerValue} onChange={(v) => setEditing({ ...editing, draft: v ?? '' })} />
+                  <FieldInput organisationId={organisationId} orderId={order.id} field={f} id={`answer-${f.key}`} value={editing.draft as AnswerValue} onChange={(v) => setEditing({ ...editing, draft: v ?? '' })} />
                   <input aria-label="Why it changes (needed once its stage is done)" placeholder="Why it changes" value={editing.reason} onChange={(e) => setEditing({ ...editing, reason: e.currentTarget.value })} />
                   <button
                     type="button"
