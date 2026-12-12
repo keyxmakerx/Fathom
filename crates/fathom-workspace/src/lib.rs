@@ -48,8 +48,8 @@ mod retire;
 pub use change::*;
 pub use compact::*;
 pub use guards::{
-    guard_change, refusal_words, EdgeAdd, EdgeGuard, FieldGuard, FieldWrite, Refusal, EDGE_GUARDS,
-    FIELD_GUARDS,
+    guard_change, guard_save, guards_apply_to, refusal_words, EdgeAdd, EdgeGuard, FieldGuard,
+    FieldWrite, Refusal, EDGE_GUARDS, FIELD_GUARDS,
 };
 pub use retire::{links_to_cables, live_links, refuse_retired_kinds, LINKS_TO_CABLES_LABEL};
 

@@ -855,6 +855,7 @@ pub async fn write_version_in_tx(
         .await
         .map_err(DesignError::Authority)?;
     refuse_unapproved_starts_in_version(tx, auth, design, scope, payload).await?;
+    refuse_guarded_values_in_version(tx, auth, design, payload).await?;
     write_version_locked(
         tx,
         auth.ring,
@@ -918,6 +919,51 @@ async fn refuse_unapproved_starts_in_version(
     {
         None => Ok(()),
         Some(why) => Err(DesignError::ChangeRefused(why.to_string())),
+    }
+}
+
+/// A whole version saved over the head is held to the guards (`fathom_workspace::guard_save`)
+/// on what it writes that the head does not already hold, as a change is (`change_guards`).
+/// A value the head already holds passes, so a design saved before a guard existed keeps
+/// saving. The head is read only when the payload holds a guarded kind at all.
+async fn refuse_guarded_values_in_version(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: DesignId,
+    payload: &[u8],
+) -> Result<(), DesignError> {
+    // A graph is not `Send`: each is built, used and dropped before the next await.
+    let applies = {
+        let after =
+            fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
+        fathom_workspace::guards_apply_to(&after)
+    };
+    if !applies {
+        return Ok(());
+    }
+    let tenant = auth.ctx.tenant().to_string();
+    lock_design(tx, &design.to_string(), &tenant).await?;
+    let current = match read_version_locked(tx, auth.ring, auth.ctx, design, None, None).await {
+        Ok(current) => Some(current.payload),
+        Err(DesignError::NoSuchVersion) => None,
+        Err(e) => return Err(e),
+    };
+    let refusals = {
+        let after =
+            fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
+        let before = match &current {
+            Some(bytes) => fathom_workspace::read_plain(bytes)
+                .map_err(|_| DesignError::Corrupt("design head"))?,
+            None => fathom_graph::Graph::new(),
+        };
+        fathom_workspace::guard_save(&before, &after)
+    };
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(DesignError::ChangeRefused(fathom_workspace::refusal_words(
+            &refusals,
+        )))
     }
 }
 

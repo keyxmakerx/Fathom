@@ -971,8 +971,12 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   on an AI idea's change when it is built, and by the browser through `OP_GUARD_CHECK` (40, face 48) and
   `document/guards.ts`. First three: a Wi-Fi ssid is 1 to 32 octets and not blank, a DNS server may not forward
   to itself, a hostname needs its domain. Only what a change writes is judged, so a design saved before a guard
-  existed still opens and saves. A whole-design save (`versions?base=`) is not guarded. The Wi-Fi section is the
-  first editor use; `docker.ts`'s and `networks.ts`'s rules are the next to move.
+  existed still opens and saves. A whole-design save (`versions?base=`, used by the floor plan and the live
+  fallback) is held to the same rows over what it writes that the head does not already hold (`guard_save`, in
+  `designs.rs`); the head is read only when the save holds a guarded kind. A new design created with a payload is
+  not guarded, so a copy of an old design still saves. In the browser every command that writes a guarded kind goes
+  through `checkedDocument` (`document/guards.ts`); the Wi-Fi section is the first, and the only one so far.
+  `docker.ts`'s and `networks.ts`'s rules are the next to move.
 - **Wi-Fi networks** (MOD-10, #414; schema 0.44). A network lives in the design on its Site (a design with none gets
   one when the first network is added) and is linked from each access point that broadcasts it. A device's panel has
   a Wi-Fi section (`WifiSection.tsx`; open for an access point, router or firewall or when it broadcasts one):

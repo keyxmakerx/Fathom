@@ -12,7 +12,8 @@ use fathom_ir::generated::ir_types::{
 };
 use fathom_ir::scalar::{Fqdn, Text};
 use fathom_workspace::{
-    apply_change, guard_change, read_plain, refusal_words, write_plain, Change, Refusal,
+    apply_change, guard_change, guard_save, guards_apply_to, read_plain, refusal_words,
+    write_plain, Change, Refusal,
 };
 
 const AT: u64 = 1_700_000_000_000;
@@ -269,4 +270,53 @@ fn old_data_still_loads_and_an_unrelated_change_still_saves() {
     again.end_batch().unwrap();
     let r = guard_change(&base, &change_of(&again, vec![s(&"w".repeat(40))]));
     assert_eq!(codes(&r), ["ssid-too-long"]);
+}
+
+#[test]
+fn a_whole_save_is_held_to_the_guards_on_what_is_new_or_different_only() {
+    // New over an empty design: refused, as a change would be.
+    let (old, net) = with_network(&"w".repeat(40));
+    assert_eq!(codes(&guard_save(&Graph::new(), &old)), ["ssid-too-long"]);
+    assert!(guards_apply_to(&old));
+    assert!(!guards_apply_to(&Graph::new()));
+
+    // Saved again with another field edited: the stored value is not this save's.
+    let mut noted = old.clone();
+    noted.begin_batch(BatchId(ulid(9)), "note").unwrap();
+    noted
+        .set_field(
+            net.into(),
+            WifiNetworkField::Note.key(),
+            Text("guest side".into()),
+            prov(23),
+        )
+        .unwrap();
+    noted.end_batch().unwrap();
+    assert!(guard_save(&old, &noted).is_empty());
+
+    // A different bad value is new: refused.
+    let mut renamed = noted.clone();
+    renamed.begin_batch(BatchId(ulid(10)), "ssid").unwrap();
+    renamed
+        .set_field(
+            net.into(),
+            WifiNetworkField::Ssid.key(),
+            Text("v".repeat(33)),
+            prov(24),
+        )
+        .unwrap();
+    renamed.end_batch().unwrap();
+    assert_eq!(codes(&guard_save(&noted, &renamed)), ["ssid-too-long"]);
+
+    // An edge: a new self-forward is refused; one already stored is not.
+    let mut dns = Graph::new();
+    dns.begin_batch(BatchId(ulid(11)), "dns").unwrap();
+    let a = dns
+        .insert_node(NodeKind::DnsServer, ulid(40), prov(25))
+        .unwrap();
+    dns.insert_edge(EdgeKind::Forwards, ulid(41), a, a, prov(26))
+        .unwrap();
+    dns.end_batch().unwrap();
+    assert_eq!(codes(&guard_save(&Graph::new(), &dns)), ["forwards-itself"]);
+    assert!(guard_save(&dns, &dns.clone()).is_empty());
 }

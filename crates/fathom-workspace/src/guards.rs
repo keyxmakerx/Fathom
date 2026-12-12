@@ -22,12 +22,18 @@
 //!
 //! Every guard answers every time: [`guard_change`] returns all the refusals of a change, not the
 //! first, so a person fixes them in one go.
+//!
+//! **A whole saved design is held to the same rows.** A save of the whole design (the version
+//! route, which the floor plan and the live fallback use) carries no change, so
+//! [`guard_save`] compares it with the version it replaces and runs each row on what is new or
+//! different: a guarded field whose value is not the one already stored, a guarded edge that
+//! was not there. An unchanged old value passes, as it does for a change.
 
 use std::any::Any;
 
 use fathom_graph::{EdgeId, ElementId, Graph, NodeId, Op, StoredPresence};
 use fathom_ir::bag::FieldKey;
-use fathom_ir::generated::accessors::slot_from_canon;
+use fathom_ir::generated::accessors::{slot_from_canon, slot_to_canon};
 use fathom_ir::generated::ir_types::{EdgeKind, HostnameField, NodeKind, WifiNetworkField};
 use fathom_ir::scalar::{Fqdn, Text};
 
@@ -179,6 +185,67 @@ pub fn guard_change(before: &Graph, change: &Change) -> Vec<Refusal> {
                 }
             }
             _ => {}
+        }
+    }
+    refusals
+}
+
+/// Does `after` hold anything a guard looks at? When not, a save need not read the version it
+/// replaces to run [`guard_save`]: it would find nothing.
+pub fn guards_apply_to(after: &Graph) -> bool {
+    FIELD_GUARDS
+        .iter()
+        .any(|r| after.nodes_of_kind(r.kind).next().is_some())
+        || EDGE_GUARDS
+            .iter()
+            .any(|r| after.edges_of_kind(r.kind).next().is_some())
+}
+
+/// Every refusal a whole saved design `after` earns against `before`, the version it replaces
+/// (an empty graph for a first version). Each row runs on a live node or edge of its kind whose
+/// guarded value is new or differs from the one `before` holds; a value `before` already holds
+/// is never looked at, so an old design saved again with no edit to that value passes.
+pub fn guard_save(before: &Graph, after: &Graph) -> Vec<Refusal> {
+    let mut refusals = Vec::new();
+    for row in FIELD_GUARDS {
+        for node in after.nodes_of_kind(row.kind) {
+            if node.absent_since.is_some() {
+                continue;
+            }
+            let Some(value) = fathom_ir::bag::FieldBag::field(node, row.key) else {
+                continue;
+            };
+            let was = before
+                .node(node.id)
+                .and_then(|n| fathom_ir::bag::FieldBag::field(n, row.key));
+            if let Some(was) = was {
+                // Same canonical value: stored before, not this save's to answer for.
+                if let (Ok(a), Ok(b)) = (slot_to_canon(row.key, value), slot_to_canon(row.key, was))
+                {
+                    if a == b {
+                        continue;
+                    }
+                }
+            }
+            let write = FieldWrite {
+                element: ElementId::Node(node.id),
+                field: row.name,
+                value,
+            };
+            refusals.extend((row.guard)(&write));
+        }
+    }
+    for row in EDGE_GUARDS {
+        for edge in after.edges_of_kind(row.kind) {
+            if edge.absent_since.is_some() || before.edge(edge.id).is_some() {
+                continue;
+            }
+            let add = EdgeAdd {
+                edge: edge.id,
+                from: edge.from,
+                to: edge.to,
+            };
+            refusals.extend((row.guard)(before, &add));
         }
     }
     refusals

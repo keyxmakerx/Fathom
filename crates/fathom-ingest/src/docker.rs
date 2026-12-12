@@ -777,11 +777,10 @@ fn read_compose(root: &Yv, acc: &mut Acc) {
     let mut default_unattached = 0u32;
     let mut unnamed = 0u32;
     for (svc, def) in services {
+        // Not a map: often a service's `environment:` dedented to service level, so the key is
+        // a variable's name (`PGPASSWORD`), and a name never leaves (module doc). Not echoed.
         let Yv::Map(fields) = def else {
-            acc.skip(
-                format!("service {}", echo(svc)),
-                "it is not a map of settings",
-            );
+            acc.skip("a service", "it is not a map of settings");
             continue;
         };
         let mut c = DockerContainer {
@@ -2621,6 +2620,24 @@ volumes:
         );
         assert!(r.containers.iter().all(|c| !c.name.contains(' ')));
         assert!(r.networks.iter().all(|n| !n.name.contains(' ')));
+    }
+
+    #[test]
+    fn an_environment_dedented_to_service_level_names_no_variable() {
+        // `environment:` lost its indent, so its variables read as services with a scalar value.
+        let r = read("services:\n  db:\n    image: postgres\n    environment:\n  PGPASSWORD: hunter22\n  POSTGRES_USER: app\n");
+        let all = format!("{r:?}");
+        assert!(
+            !all.contains("PGPASSWORD")
+                && !all.contains("POSTGRES_USER")
+                && !all.contains("hunter22"),
+            "{all}"
+        );
+        assert!(r
+            .skipped
+            .iter()
+            .any(|s| s.why.contains("not a map of settings")));
+        assert_eq!(container(&r, "db").name, "db");
     }
 
     #[test]

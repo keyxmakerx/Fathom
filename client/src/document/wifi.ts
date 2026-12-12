@@ -4,9 +4,8 @@
 // WRITE (the SSID's 32 octets and not blank) are Rust guards, reached through `checkedWifiChange`; none is repeated
 // here. What this file refuses is only what no guard can see: a command with nothing to act on.
 
-import { changeOf } from './change';
 import { setFieldEntry } from './edit';
-import { guardRefusals, guardWords, type GuardChecker } from './guards';
+import { checkedDocument, type GuardChecker } from './guards';
 import {
   asNumber,
   asString,
@@ -368,6 +367,5 @@ export function checkedWifiChange(engine: GuardChecker, doc: Document, change: W
     if (e instanceof WifiRefusalError) return { refused: e.message };
     throw e;
   }
-  const refusals = guardRefusals(engine, changeOf(doc, next));
-  return refusals.length === 0 ? { doc: next } : { refused: guardWords(refusals) };
+  return checkedDocument(engine, doc, next);
 }
