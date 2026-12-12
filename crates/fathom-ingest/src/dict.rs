@@ -265,7 +265,10 @@ impl Dictionary {
     /// the deeper or first terminal wins). `Err` says which statement and what happened to it.
     pub fn keeps_secret(&self, shape: &SecretShape) -> Result<(), String> {
         const MOST: usize = 4096;
-        const ELSEWHERE: &str = "fathom-sample-word";
+        // The stand-in for "a word this dictionary spells nowhere", made per dictionary so no
+        // pack can spell it: not a literal on any trie edge, not a `where:` token anywhere.
+        let unspelled = self.unspelled_word();
+        let elsewhere = unspelled.as_str();
         let n = shape.path.len();
         let at = shape
             .path
@@ -321,7 +324,7 @@ impl Dictionary {
                 (None, None) => {
                     let mut w: Vec<&str> =
                         spelled.get(pos).into_iter().flatten().copied().collect();
-                    w.push(ELSEWHERE);
+                    w.push(elsewhere);
                     w
                 }
             };
@@ -343,7 +346,7 @@ impl Dictionary {
             segs.clear();
             let mut rest = k;
             for c in &choices {
-                segs.push(c.get(rest % c.len()).copied().unwrap_or(ELSEWHERE));
+                segs.push(c.get(rest % c.len()).copied().unwrap_or(elsewhere));
                 rest /= c.len().max(1);
             }
             let (m, _) = self.lookup(&segs);
@@ -370,6 +373,25 @@ impl Dictionary {
             }
         }
         Ok(())
+    }
+
+    /// A word that is no literal on any edge of this dictionary's trie and no `where:` token of
+    /// any entry, so a statement carrying it takes the capture edge wherever it can.
+    fn unspelled_word(&self) -> String {
+        let spelled: BTreeSet<&str> = self
+            .trie
+            .iter()
+            .flat_map(|n| n.literal.iter().map(|(w, _)| w.as_str()))
+            .chain(self.entries.iter().flat_map(|e| {
+                e.constraints
+                    .iter()
+                    .flat_map(|(_, t)| t.iter().map(String::as_str))
+            }))
+            .collect();
+        (0usize..)
+            .map(|n| format!("fathom-sample-word-{n}"))
+            .find(|w| !spelled.contains(w.as_str()))
+            .unwrap_or_default()
     }
 
     /// Words in this dictionary that [`SecretShape::text`] could not write back unambiguously,
@@ -3192,6 +3214,43 @@ mod tests {
             .shape_hazards()
             .iter()
             .any(|h| h.contains("plain word")));
+    }
+
+    /// The fifth independent check (12 Dec 2026): a pack that spells the stand-in word itself, as
+    /// a path literal (a) or a `where:` token (b), must not take the stand-in's edge away from
+    /// real words. The stand-in is made per dictionary, so it never can.
+    #[test]
+    fn a_pack_cannot_spell_the_stand_in_word() {
+        let pin = shapes_of("routeros")
+            .into_iter()
+            .find(|s| {
+                s.path.iter().flatten().any(|w| w == "pin")
+                    && s.path.iter().flatten().any(|w| w == "lte")
+            })
+            .expect("the shipped LTE PIN");
+        let shipped = shipped_with("routeros", "").unwrap();
+        let words = [
+            "fathom-sample-word",
+            "fathom-sample-word-0",
+            "fathom-sample-word-1",
+        ];
+        for word in words {
+            let lit = replace_in(
+                "routeros",
+                "secrets.yaml",
+                "path: [interface, lte, \"$k\", \"$i\", pin, \"$v\"]",
+                &format!("path: [interface, lte, \"$k\", {word}, pin, \"$v\"]"),
+            );
+            assert!(lit.keeps_secret(&pin).is_err(), "(a) with {word}");
+            let limited = replace_in(
+                "routeros",
+                "secrets.yaml",
+                "path: [interface, lte, \"$k\", \"$i\", pin, \"$v\"]",
+                &format!("path: [interface, lte, \"$k\", \"$i\", pin, \"$v\"]\n    where: {{ i: [{word}] }}"),
+            );
+            assert!(limited.keeps_secret(&pin).is_err(), "(b) with {word}");
+        }
+        assert_eq!(shipped.keeps_secret(&pin), Ok(()));
     }
 
     /// `versions:` is read for presence only, and the matcher never reads it, so it cannot
