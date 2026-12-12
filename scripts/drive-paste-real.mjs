@@ -6,8 +6,7 @@
 // A steward pastes, on the canvas, (1) a config into a device's own Config drawer (the paste-onto-an-existing-device door), (2) a small Junos config and
 // (3) the corpus's OPNsense config.xml, each "Add as new device", and (4) a Junos config whose hostname is a device she
 // already drew, "Attach". For each: the device appears, no refusal is shown, and after a
-// reload (read back from the server) the device is still there with its config. The OPNsense paste is one KNOWN-OPEN
-// exception (see step 3): it passes the author check and meets the server's credential backstop instead.
+// reload (read back from the server) the device is still there with its config.
 //
 //   node scripts/drive-paste-real.mjs
 //
@@ -94,9 +93,6 @@ async function runProof(ctx) {
     const body = await A.locator('body').innerText();
     return { shown: note !== '' || /someone other than the signed-in account/.test(body), note };
   };
-  const dismissNotes = async () => {
-    for (let n = 0; n < 5 && (await A.locator('.live-notice__close').count()) > 0; n += 1) await A.locator('.live-notice__close').first().dispatchEvent('click');
-  };
   const addDevice = async (name) => {
     await goInventory();
     await A.getByRole('button', { name: '+ Device' }).click();
@@ -114,8 +110,7 @@ async function runProof(ctx) {
   await goCanvas();
 
   let refused;
-  let opnsenseAccepted = true;
-  const HOSTS = () => ['onto-fw', 'edge-fw', 'attach-fw', ...(opnsenseAccepted ? [OPNSENSE_HOST] : [])];
+  const HOSTS = () => ['onto-fw', 'edge-fw', 'attach-fw', OPNSENSE_HOST];
 
   // --- 1. paste onto an existing device, in its own Config drawer --------------------------------------------------------
   await addDevice('onto-fw');
@@ -143,10 +138,9 @@ async function runProof(ctx) {
   check('P4. no refusal is shown for a Junos config added as a new device', !refused.shown, refused.note);
 
   // --- 3. the OPNsense config.xml, Add as a new device ------------------------------------------------------------------
-  // KNOWN OPEN, and not this drive's to fix: past the author check the server's own credential backstop refuses this
-  // paste's Capture text at the line `<preSharedKey uuid="<REDACTED:unknown>">` (nothing but a redaction marker on it).
-  // That refusal is reported as KNOWN, so the drive stays green; a refusal of any OTHER kind, above all the author's,
-  // fails it. When the server accepts the paste this check passes as written and the device is looked for below.
+  // Required: the server's credential backstop reads the gate's own redaction markers as the secrets they replaced
+  // (`looks_like_credential_after_gate`, #476), so a line such as `<preSharedKey uuid="<REDACTED:unknown>">` is no
+  // longer refused and the paste is stored. Any refusal fails this step, the backstop's included.
   await goCanvas();
   await paste(OPNSENSE);
   const card3 = A.getByTestId('paste-card');
@@ -154,14 +148,7 @@ async function runProof(ctx) {
   await card3.getByRole('button', { name: 'Add', exact: true }).click();
   await settle(A, 2000);
   refused = await refusalShown();
-  const credentialBackstop = /still carries something that looks like a credential/.test(refused.note);
-  if (credentialBackstop) {
-    console.log('KNOWN  P5. the server refuses the OPNsense paste at its own credential backstop, not for its author  [' + refused.note.replace(/\s+/g, ' ') + ']');
-    await dismissNotes();
-  } else {
-    check('P5. no refusal is shown for an OPNsense config.xml added as a new device', !refused.shown && (await A.getByTestId('paste-card').count()) === 0, refused.note);
-  }
-  opnsenseAccepted = !refused.shown && !credentialBackstop;
+  check('P5. no refusal is shown for an OPNsense config.xml added as a new device', !refused.shown && (await A.getByTestId('paste-card').count()) === 0, refused.note);
   check('P5b. the OPNsense paste is never refused for its author', !/someone other than the signed-in account/.test(refused.note) && !/someone other than the signed-in account/.test(stack.log));
 
   // --- 4. Attach: a device already drawn, then a config that names it ----------------------------------------------------
