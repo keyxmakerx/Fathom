@@ -42,6 +42,13 @@ fn a_typed_password_in_a_description_is_not_stored() {
             ("wlan: Wq3zKEY", "Wq3zKEY"),
             ("psk Gw4k for the guest SSID", "Gw4k"),
             ("console pass: calvin", "calvin"),
+            // The attack round's (2026-12-12): lower case, another separator, a login pair.
+            ("WAN pppoe pw gw4k", "gw4k"),
+            ("WAN pppoe pw hunter2", "hunter2"),
+            ("guest wifi pw is Gw4k", "Gw4k"),
+            ("guest wifi pw - Gw4k", "Gw4k"),
+            ("iDRAC root/calvin", "calvin"),
+            ("console admin/Cm4z", "Cm4z"),
         ] {
             let text = stored(platform, "", descr);
             assert!(!text.contains(secret), "{platform} {descr:?}:\n{text}");
@@ -55,12 +62,37 @@ fn a_typed_password_in_a_description_is_not_stored() {
 }
 
 #[test]
+fn a_comment_beside_an_element_is_read_too() {
+    let dict = Dictionary::load_platform(&repo_root(), "pfsense").expect("dictionary loads");
+    for line in [
+        "<if>em0</if> <!-- old root pw Cm4z -->",
+        "<if>em0</if><!-- root password hunter2 -->",
+    ] {
+        let xml = format!(
+            "<?xml version=\"1.0\"?>\n<pfsense>\n<interfaces>\n<wan>\n{line}\n\
+             <descr>WAN</descr>\n</wan>\n</interfaces>\n</pfsense>\n"
+        );
+        let out = fathom_ingest::xml::ingest_xml(xml.as_bytes(), &dict).expect("within the caps");
+        let text = out.capture.text();
+        assert!(
+            !text.contains("Cm4z") && !text.contains("hunter2"),
+            "{line}:\n{text}"
+        );
+        // The element beside it is still read.
+        assert!(text.contains("<if>em0</if>"), "{line}:\n{text}");
+    }
+}
+
+#[test]
 fn a_typed_password_in_an_xml_comment_is_not_stored() {
     for platform in ["pfsense", "opnsense"] {
         for (comment, secret) in [
             ("<!-- old root pw Cm4z -->", "Cm4z"),
             ("<!-- cpwd Ab12cd35 -->", "Ab12cd35"),
             ("<!-- admin/Winter2026! -->", "Winter2026!"),
+            ("<!-- admin/Cm4z -->", "Cm4z"),
+            ("<!-- WAN pppoe pw Pp4q-->", "Pp4q"),
+            ("<!-- old root pw is Cm4z -->", "Cm4z"),
         ] {
             let text = stored(platform, comment, "WAN");
             assert!(!text.contains(secret), "{platform} {comment:?}:\n{text}");

@@ -793,8 +793,8 @@ fn vendor_length_grounded_credentials_do_not_survive_the_gate() {
 /// survived verbatim with `drops == 0`: no shape detector reads short prose, and the delimiter rule
 /// that would (`looks_like_credential`) ran only in the UI hint.
 ///
-/// `gate_statement` now reads any value an entry binds as free text (`Text`) with that same prose
-/// check, so the value is destroyed and the rest of the rule still binds. The pfSense and OPNsense
+/// `gate_statement` now reads any value a pfSense or OPNsense entry binds as free text (`Text`) with
+/// the bare check, so the value is destroyed and the rest of the rule still binds. The pfSense and OPNsense
 /// `descr` forms that reopened this (`WAN pppoe pw Pp4q`, `wifi:Wq3zKEY`) are in
 /// `tests/free_text_credentials.rs`.
 #[test]
@@ -810,15 +810,16 @@ fn a_credential_typed_into_a_free_text_description_is_caught_by_the_gate() {
         out.capture.text()
     );
     assert_eq!(out.drops.entries.len(), 1, "{:?}", out.drops.entries);
-    // A description with no credential in it is kept as written.
+    // A description with no credential in it is kept as written. (One with `key` or `password`
+    // before any word is not: the check is the bare one, which reads `key switch` as a key.)
     let paste = b"@uuid;action;description\n\
-                  8f1d0d3e-1c6a-4a4e-9a2f-19f7b0c6d4a1;pass;allow the key switch to reach NTP\n"
+                  8f1d0d3e-1c6a-4a4e-9a2f-19f7b0c6d4a1;pass;allow the core switch to reach NTP\n"
         .to_vec();
     let out = ingest_csv(&paste, &d).expect("within the caps");
     assert!(
         out.capture
             .text()
-            .contains("allow the key switch to reach NTP"),
+            .contains("allow the core switch to reach NTP"),
         "{}",
         out.capture.text()
     );
