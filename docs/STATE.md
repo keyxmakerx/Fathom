@@ -405,8 +405,16 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   account whose sign-in is an email address, and an invitation link a Steward ticks to mail (link only,
   never the sign-in name). Links come from `FATHOM_PUBLIC_URL` only. The console's test send is real.
   Steward › Mail (`GET /organisations/{o}/mail`, `MailPage.tsx`) lists the organisation's mail with the
-  relay's reply. Not built: the other security mails, work and order notices, the digest, each person's
-  choices.
+  relay's reply.
+- **Mail, part two: notices (ADR-0106, migration 0136, 2026-12-12).** Work notices to the assignee from
+  the estate rebuild (assigned, not to plan, started, done, due tomorrow; never about their own change),
+  order receipt and finished, and security mails (a new place signed in, an AI key stopped by someone
+  else, a changed notice address). Each person chooses per kind at once, daily digest or off, and may
+  add an address confirmed by link (Your account › Mail, `account/MailSettings.tsx`, `/mail/me`). Work
+  and order mails thread by `References` and carry one-click `List-Unsubscribe`. A root Steward turns
+  titles out of notices on Steward › Mail. `mail/people.rs`, `mail/notices.rs`, `design_api/mail_routes.rs`.
+  Reset by mail is refused for an account without a password and a confirmed app code. Not built:
+  device approval by mail, team and mention notices, the order's "IPs added".
 - **Passkeys (ADR-0100, migration 0100, 2026-12-11).** A passkey beside the app code, as the
   phishing-resistant second factor NIST SP 800-63B-4 asks AAL2 to offer. WebAuthn is hand-written
   (`src/webauthn.rs`: ES256 only, COSE key and DER parsed by hand and fuzzed, high-S normalised);

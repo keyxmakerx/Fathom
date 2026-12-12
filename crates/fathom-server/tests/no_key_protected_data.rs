@@ -736,6 +736,48 @@ const TABLES: &[TableClaim] = &[
               fails. In the clear: the kind (reset or invitation), the state, the tries, the \
               times, and the mail server's own reply, which is what Steward › Mail shows.",
     },
+    // ---- ADR-0106: notices by mail (`0136`) -------------------------------
+    TableClaim {
+        name: "mail_people",
+        protection: Protection::KeyProtected {
+            columns: &["address_ct", "pending_ct"],
+            under: "a subkey of the site chain key (`fathom/mail/people/v1`), never in \
+                    PostgreSQL; the AAD names the account and the part.",
+        },
+        why: "where a person's notices go when their sign-in is not that address: a confirmed \
+              address and one waiting for its link, both sealed. In the clear: the account, the \
+              SHA-256 of the waiting link's token (a hash of a random token, not a secret's \
+              stand-in), when it was sent and expires, the digest hour and when the last digest \
+              went.",
+    },
+    TableClaim {
+        name: "mail_choices",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "per account and notice kind, `now`, `digest` or `off`. Settings, not content.",
+    },
+    TableClaim {
+        name: "mail_waiting",
+        protection: Protection::KeyProtected {
+            columns: &["line_ct"],
+            under: "a subkey of the site chain key (`fathom/mail/waiting/v1`), never in \
+                    PostgreSQL; the AAD names the row.",
+        },
+        why: "notices waiting for a person's digest: one sealed sentence each, which may name a \
+              work item's title. In the clear: the account, the organisation, the kind, when.",
+    },
+    TableClaim {
+        name: "mail_places",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "a keyed hash (HMAC under the people subkey) of an account and the network a \
+              sign-in came from, so a sign-in from a new place is mailed once. The network \
+              itself is not kept, and the hash cannot be reversed without the key.",
+    },
+    TableClaim {
+        name: "mail_organisations",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "per organisation: whether work titles go in notices, the last day due-tomorrow \
+              mails were checked, and which Steward last changed the switch.",
+    },
     TableClaim {
         name: "operator_requests",
         protection: Protection::NoKeyProtectedMaterial,
