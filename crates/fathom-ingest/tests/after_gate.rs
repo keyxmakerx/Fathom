@@ -172,6 +172,26 @@ fn a_password_typed_beside_a_marker_is_still_refused() {
         "<password><REDACTED:password></password> Pp4q",
         "key: <REDACTED:password> Pp4q",
         "wifi: <REDACTED:psk> Gw4k",
+        // The director's check of #476 (2026-12-12): a number only where the form takes one, an
+        // argument word only with the argument its form takes, judged as a secret, and an
+        // unnamed marker that leaves every later word where it stands.
+        "enable secret <REDACTED:password> 12345678",
+        "psk <REDACTED:psk> 87654321",
+        "pre-shared-key <REDACTED:psk> 0 12345678",
+        "pre-shared-key <REDACTED:psk> deadbeef:cafe1234",
+        "snmp-server community <REDACTED:snmp-community> 12345678",
+        "snmp-server community <REDACTED:snmp-community> RO P@ssword",
+        "snmp-server community <REDACTED:snmp-community> RO hunter2",
+        "snmp-server community <REDACTED:snmp-community> view hunter2 RO",
+        "crypto isakmp key <REDACTED:psk> hostname hunter2",
+        "crypto isakmp key <REDACTED:psk> vrf hunter2",
+        "crypto isakmp key <REDACTED:psk> address 192.0.2.1 hunter2",
+        "ntp authentication-key 1 md5 <REDACTED:password> 12345678",
+        "tacacs-server host 192.0.2.6 key <REDACTED:tacacs-key> timeout 12345678",
+        "snmp-server host <REDACTED:unknown> version 2c Pub1ic",
+        "snmp-server host <REDACTED:unknown> Pub1ic",
+        // `<REDACTED>` is a marker of the same grammar: a value typed beside it is still read.
+        "enable secret <REDACTED> Pp4q",
     ] {
         assert!(looks_like_credential_after_gate(line), "{line}");
     }
@@ -213,7 +233,28 @@ fn the_three_forms_and_an_attribute_read_clean() {
         " pre-shared-key local <REDACTED:psk>",
         "<user name=\"admin\" password=\"<REDACTED:password>\"/>",
         "\"password\": \"<REDACTED:password>\",",
+        "snmp-server community <REDACTED:snmp-community> RO SNMP-ACL",
+        "snmp-server community <REDACTED:snmp-community> RW 1300",
+        "set snmp community <REDACTED:snmp-community> clients 192.0.2.0/24",
+        "crypto isakmp key 6 <REDACTED:psk> address 192.0.2.1 255.255.255.255 no-xauth",
+        "crypto isakmp key <REDACTED:psk> ipv6 2001:db8::1/128",
+        "tacacs-server host 192.0.2.6 key <REDACTED:tacacs-key> timeout 5",
+        "username <REDACTED:unknown> privilege 15 secret 9 <REDACTED:password>",
+        "snmp-server host <REDACTED:unknown> version 2c <REDACTED:snmp-community>",
+        "enable secret <REDACTED>",
+        "set system root-authentication encrypted-password \"<REDACTED>\"",
     ] {
         assert!(!looks_like_credential_after_gate(line), "{line}");
     }
+}
+
+#[test]
+fn an_unnamed_marker_leaves_the_words_after_it_where_they_stand() {
+    // The line without the marker is refused, so the line with it must be.
+    assert!(looks_like_credential_bare(
+        "snmp-server host 192.0.2.1 version 2c Pub1ic"
+    ));
+    assert!(looks_like_credential_after_gate(
+        "snmp-server host <REDACTED:unknown> version 2c Pub1ic"
+    ));
 }

@@ -83,6 +83,30 @@ impl RedactLabel {
         })
     }
 
+    /// Every label, in [`Self::position`] order: the exact set a marker may carry
+    /// ([`marker_len`]).
+    pub const ALL: [RedactLabel; 6] = [
+        RedactLabel::Psk,
+        RedactLabel::CertKey,
+        RedactLabel::SnmpCommunity,
+        RedactLabel::TacacsKey,
+        RedactLabel::Password,
+        RedactLabel::Unknown,
+    ];
+
+    /// Where this label sits in [`Self::ALL`]. The match is exhaustive, so a new label does not
+    /// compile until it has a place, and a test checks the place holds it.
+    pub const fn position(self) -> usize {
+        match self {
+            RedactLabel::Psk => 0,
+            RedactLabel::CertKey => 1,
+            RedactLabel::SnmpCommunity => 2,
+            RedactLabel::TacacsKey => 3,
+            RedactLabel::Password => 4,
+            RedactLabel::Unknown => 5,
+        }
+    }
+
     /// The marker token: psk, cert-key, snmp-community, tacacs-key,
     /// password, unknown.
     pub fn token(self) -> &'static str {
@@ -277,103 +301,149 @@ pub const SECRET_WORD_LIST: [&str; 30] = [
 /// The marker written into the capture — unquoted, so the stored capture
 /// cannot be pasted back into a box as working config (`14` §14.3).
 fn marker(label: RedactLabel) -> String {
-    format!("<REDACTED:{}>", label.token())
+    format!("{MARKER_OPEN}:{}>", label.token())
 }
 
-/// Every label the gate writes into a marker, so [`without_markers`] knows the exact set.
-const MARKER_LABELS: [RedactLabel; 6] = [
-    RedactLabel::Psk,
-    RedactLabel::CertKey,
-    RedactLabel::SnmpCommunity,
-    RedactLabel::TacacsKey,
-    RedactLabel::Password,
-    RedactLabel::Unknown,
-];
+/// What opens every marker the gate writes ([`marker`]) and the placeholder pasted text may
+/// already carry (`<REDACTED>`).
+const MARKER_OPEN: &str = "<REDACTED";
 
-/// [`looks_like_credential_bare`] over a line the gate has already been through (a stored
-/// capture, a device reading), reading the gate's own markers as the secrets they replaced.
-///
-/// An exact marker ([`without_markers`]) is a filled value. When a word names it (`secret`,
-/// `key 7`, `auth sha`, `password=`, `<Key>`) and what follows is what a device writes after a
-/// value ([`AFTER_A_VALUE`], a number, an address, another marker) up to the line's end, the next
-/// secret's name or the next `name=value`, the name and the marker leave the reading: `enable
-/// secret <REDACTED:password>`, `snmp-server community <REDACTED:snmp-community> RO`, `crypto
-/// isakmp key <REDACTED:psk> address 192.0.2.1`, `add name=admin password=<REDACTED:password>
-/// group=full` read clean. When anything else follows, that word is read as the named value:
-/// `enable secret <REDACTED:password> RO Pp4q` reads `enable secret Pp4q`. A marker no word names
-/// (`username <REDACTED:unknown> privilege 15`) leaves the reading with the device's words after
-/// it, and the rest of the line is read as it is.
-///
-/// A look-alike marker (`<REDACTED:Hunter2>`, `<redacted:password>`) is text, and so is a marker
-/// with text glued to it (`<REDACTED:password>Pp4q` reads `Pp4q`). Linear in the line's length:
-/// one pass from the right finds where each value's slot ends, one pass from the left reads.
-pub fn looks_like_credential_after_gate(line: &str) -> bool {
-    let words: Vec<AfterGate<'_>> = line.split_whitespace().map(after_gate_word).collect();
-    let n = words.len();
-    // `stop[i]`: the first word at or after `i` that a device does not write after a value.
-    let mut stop = vec![n; n + 1];
-    for i in (0..n).rev() {
-        let end = match after_a_value(&words, i) {
-            0 => i,
-            k => stop.get(i + k).copied().unwrap_or(n),
-        };
-        if let Some(slot) = stop.get_mut(i) {
-            *slot = end;
+/// The length of the marker `text` starts with, if it starts with one. The one grammar for a
+/// marker, used by the gate ([`pre_redacted`]) and by every check that runs again over gated text
+/// ([`looks_like_credential_after_gate`]): the gate's own `<REDACTED:label>` for a label in
+/// [`RedactLabel::ALL`] ([`marker`] writes nothing else), or `<REDACTED>`, a placeholder pasted
+/// text already carried (`14` §9.6). A look-alike (`<REDACTED:Hunter2>`, `<redacted:password>`,
+/// `<REDACTED:password >`) is not one.
+fn marker_len(text: &str) -> Option<usize> {
+    let rest = text.strip_prefix(MARKER_OPEN)?;
+    if rest.starts_with('>') {
+        return Some(MARKER_OPEN.len() + 1);
+    }
+    let rest = rest.strip_prefix(':')?;
+    RedactLabel::ALL.iter().find_map(|l| {
+        rest.strip_prefix(l.token())?
+            .starts_with('>')
+            .then_some(MARKER_OPEN.len() + 1 + l.token().len() + 1)
+    })
+}
+
+/// Where the first marker in `text` starts ([`marker_len`]), if there is one.
+fn first_marker(text: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(at) = text.get(from..).and_then(|t| t.find(MARKER_OPEN)) {
+        let start = from + at;
+        if text.get(start..).and_then(marker_len).is_some() {
+            return Some(start);
+        }
+        from = start + MARKER_OPEN.len();
+    }
+    None
+}
+
+/// `text` with its markers ([`marker_len`]) taken out to nothing, so what is glued to one is read
+/// as the word it is: `<REDACTED:password>Pp4q` reads `Pp4q`. Linear in the text's length.
+fn without_markers(text: &str) -> std::borrow::Cow<'_, str> {
+    if first_marker(text).is_none() {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(MARKER_OPEN) {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        match marker_len(from) {
+            Some(len) => rest = from.get(len..).unwrap_or(""),
+            None => {
+                out.push_str(MARKER_OPEN);
+                rest = from.get(MARKER_OPEN.len()..).unwrap_or("");
+            }
         }
     }
-    let stop_at = |i: usize| stop.get(i).copied().unwrap_or(n);
-    let mut out: Vec<&str> = Vec::with_capacity(n);
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+/// [`looks_like_credential_bare`] over a line the gate has already been through: a `Capture` and a
+/// device reading, and nothing else (typed fields read a marker as text). The gate's markers
+/// ([`marker_len`]) are read as the secrets they replaced.
+///
+/// - **A named value.** When words name the marker (`secret`, `key 7`, `auth sha`,
+///   `authentication md5 key-string 7`, `password=`, `<Key>`) and only what that statement's
+///   device writes after a value follows ([`after_a_value`]), up to the line's end, the next
+///   secret's name, a `name=value` pair, a tag or a comment, the names and the marker leave the
+///   reading: `enable secret <REDACTED:password>`, `snmp-server community
+///   <REDACTED:snmp-community> RO 10`, `crypto isakmp key <REDACTED:psk> address 192.0.2.1`, `add
+///   name=admin password=<REDACTED:password> group=full` read clean. Anything else after it is read
+///   as the named value: `enable secret <REDACTED:password> 12345678` reads `enable secret
+///   12345678`, `… RO P@ssword` reads `… community P@ssword`.
+/// - **An unnamed value** (`username <REDACTED:unknown> privilege 15`, `snmp-server host
+///   <REDACTED:unknown> version 2c Pub1ic`) is a filled slot: it reads as `none`, a word the bare
+///   check never takes for a secret, so every word after it is read where it stands, as in the
+///   same line without the marker.
+/// - **An attribute's value** under a name that names no secret (`uuid="<REDACTED:unknown>"`), or
+///   a pair the gate redacted both sides of, leaves the reading.
+///
+/// Text glued to a marker is text (`<REDACTED:password>Pp4q` reads `Pp4q`). Linear in the line's
+/// length: each value looks ahead at most [`AFTER_A_VALUE_WORDS`] words.
+pub fn looks_like_credential_after_gate(line: &str) -> bool {
+    let words: Vec<AfterGate<'_>> = line.split_whitespace().map(after_gate_word).collect();
+    let mut out: Vec<&str> = Vec::with_capacity(words.len());
     let mut i = 0;
     while let Some(word) = words.get(i) {
-        let name = match word {
+        let slot = match word {
             AfterGate::Text(t, _) => {
                 out.push(t);
                 i += 1;
                 continue;
             }
-            AfterGate::Filled { name } => *name,
+            AfterGate::Filled(slot) => *slot,
         };
-        // The words that name this value: in the marker's own word, or before it.
-        let (named, chain) = if name.chars().any(char::is_alphanumeric) {
-            (names_a_value(name), 0)
-        } else {
-            // Back over at most six words a device writes before a value, to the first that
-            // names it: `key 7`, `auth sha`, `authentication md5 key-string 7`,
-            // `message-digest-key 1 md5 7`.
-            let mut chain = 0;
-            for (back, w) in out.iter().rev().take(6).enumerate() {
-                if names_a_value(unwrapped(w)) {
-                    chain = back + 1;
-                } else if !between_name_and_value(w) {
-                    break;
+        let (own, chain) = match slot {
+            Slot::Pair => {
+                i += 1;
+                continue;
+            }
+            Slot::Own(name) if !names_a_value(name) => {
+                i += 1;
+                continue;
+            }
+            Slot::Own(name) => (Some(name), 0),
+            Slot::Bare => {
+                // Back over at most six words a device writes before a value, to the first that
+                // names it: `key 7`, `auth sha`, `authentication md5 key-string 7`,
+                // `message-digest-key 1 md5 7`.
+                let mut chain = 0;
+                for (back, w) in out.iter().rev().take(6).enumerate() {
+                    if names_a_value(unwrapped(w)) {
+                        chain = back + 1;
+                    } else if !between_name_and_value(w) {
+                        break;
+                    }
                 }
+                if chain == 0 {
+                    out.push("none");
+                    i += 1;
+                    continue;
+                }
+                (None, chain)
             }
-            (chain > 0, chain)
         };
-        if !named {
-            // A value in a slot no word names (`uuid="<REDACTED:unknown>"`, `version 2c
-            // <REDACTED:snmp-community> udp-port 162`) leaves with its name and what the device
-            // wrote after it, so the next word is not read as the value.
-            i = stop_at(i + 1);
-            continue;
-        }
-        let next = stop_at(i + 1);
-        if words.get(next).is_none_or(ends_a_value) {
-            out.truncate(
-                out.len()
-                    - if name.chars().any(char::is_alphanumeric) {
-                        0
-                    } else {
-                        chain
-                    },
-            );
-            i += 1;
-        } else {
-            // A word typed beside the marker is read as the value its name names.
-            if name.chars().any(char::is_alphanumeric) {
-                out.push(name);
+        let names: Vec<String> = out
+            .iter()
+            .rev()
+            .take(chain)
+            .map(|w| unwrapped(w).to_lowercase())
+            .collect();
+        match typed_after_value(&words, i + 1, &names) {
+            None => {
+                out.truncate(out.len().saturating_sub(chain));
+                i += 1;
             }
-            i = next;
+            Some(typed) => {
+                // A word typed beside the marker is read as the value its name names.
+                out.extend(own);
+                i = typed;
+            }
         }
     }
     looks_like_credential_bare(&out.join(" "))
@@ -381,14 +451,23 @@ pub fn looks_like_credential_after_gate(line: &str) -> bool {
 
 /// One word of a line the gate has been through.
 enum AfterGate<'a> {
-    /// A word that is an exact marker and what a device writes around a value: a quote, a
-    /// closing tag, a `;`. `name` is the value's name when the word carries it (`password=`,
-    /// `uuid="`, `<Key>`), or empty. A `name=value` pair the gate redacted both sides of
-    /// (`<REDACTED:unknown>=<REDACTED:unknown>`) is one too, with no name.
-    Filled { name: &'a str },
-    /// Any other word, with exact markers taken out to nothing. `true` when it is a `name=value`
-    /// pair whose name the gate redacted (RouterOS `<REDACTED:unknown>=private`).
+    /// A word that is a marker ([`marker_len`]) and what a device writes around a value: a quote,
+    /// a closing tag, a `;`.
+    Filled(Slot<'a>),
+    /// Any other word, with markers taken out to nothing. `true` when it is a `name=value` pair
+    /// whose name the gate redacted (RouterOS `<REDACTED:unknown>=private`).
     Text(std::borrow::Cow<'a, str>, bool),
+}
+
+/// What names a filled value in its own word.
+#[derive(Clone, Copy)]
+enum Slot<'a> {
+    /// Nothing: the words before it may (`secret <REDACTED:password>`).
+    Bare,
+    /// `password=`, `uuid="`, `<Key>`.
+    Own(&'a str),
+    /// A `name=value` pair the gate redacted both sides of (`<REDACTED:unknown>=<REDACTED:unknown>`).
+    Pair,
 }
 
 fn after_gate_word(word: &str) -> AfterGate<'_> {
@@ -396,9 +475,9 @@ fn after_gate_word(word: &str) -> AfterGate<'_> {
         return AfterGate::Text(std::borrow::Cow::Borrowed(word), false);
     };
     let stripped = without_markers(word);
-    let prefix = &word[..first];
+    let prefix = word.get(..first).unwrap_or("");
     // The text before the first marker is kept as it is, so what follows it is the rest.
-    let tail = stripped.get(first..).unwrap_or("").to_owned();
+    let tail = stripped.get(first..).unwrap_or("");
     let name = if prefix.is_empty() || matches!(prefix, "\"" | "'" | "(" | "[") {
         Some("")
     } else if let Some(tag) = prefix
@@ -421,7 +500,7 @@ fn after_gate_word(word: &str) -> AfterGate<'_> {
     };
     // After the marker, only what closes a value: a quote, `>`, `;`, or the element's own end tag.
     let closes = |t: &str| t.chars().all(|c| "\"'>/),;]".contains(c));
-    let tail_ok = closes(&tail)
+    let tail_ok = closes(tail)
         || name.is_some_and(|n| {
             prefix.starts_with('<')
                 && tail
@@ -430,78 +509,186 @@ fn after_gate_word(word: &str) -> AfterGate<'_> {
                     .is_some_and(closes)
         });
     match name {
-        Some(name) if tail_ok => AfterGate::Filled { name },
+        Some("") if tail_ok => AfterGate::Filled(Slot::Bare),
+        Some(name) if tail_ok => AfterGate::Filled(Slot::Own(name)),
         _ => {
             let pair = prefix.is_empty() && tail.starts_with('=');
-            if pair && closes(&tail[1..]) {
-                return AfterGate::Filled { name: "" };
+            if pair && closes(tail.get(1..).unwrap_or("")) {
+                return AfterGate::Filled(Slot::Pair);
             }
             AfterGate::Text(stripped, pair)
         }
     }
 }
 
-/// Where the first exact marker in `text` starts, if there is one.
-fn first_marker(text: &str) -> Option<usize> {
-    const OPEN: &str = "<REDACTED:";
-    let mut from = 0;
-    while let Some(at) = text[from..].find(OPEN) {
-        let after = &text[from + at + OPEN.len()..];
-        if MARKER_LABELS.iter().any(|l| {
-            after
-                .strip_prefix(l.token())
-                .is_some_and(|t| t.starts_with('>'))
-        }) {
-            return Some(from + at);
+/// How far [`typed_after_value`] looks past a value. The longest run a device writes there is
+/// four words (`address 192.0.2.1 255.255.255.0 no-xauth`, `view V1 RO 10`); past eight, the
+/// next word is read as the value.
+const AFTER_A_VALUE_WORDS: usize = 8;
+
+/// The first word from `at` that is typed beside a filled value, or `None` when only what the
+/// device writes after one follows ([`after_a_value`]) before the line ends or something else
+/// starts ([`ends_a_value`]). Another bare marker is passed over. `names` are the words that named
+/// the value, nearest first.
+fn typed_after_value(words: &[AfterGate<'_>], at: usize, names: &[String]) -> Option<usize> {
+    let mut j = at;
+    while j < at + AFTER_A_VALUE_WORDS {
+        let word = words.get(j)?;
+        if ends_a_value(word) {
+            return None;
         }
-        from += at + OPEN.len();
+        let take = match word {
+            AfterGate::Filled(Slot::Bare) => 1,
+            AfterGate::Filled(_) => return None,
+            AfterGate::Text(..) => after_a_value(words, j, j == at, names),
+        };
+        if take == 0 {
+            return Some(j);
+        }
+        j += take;
     }
-    None
+    Some(j)
 }
 
-/// How many words from `at` a device writes after a value: a marker, a number or address, a word
-/// of [`AFTER_A_VALUE`] (with its argument, for the words that take one), punctuation. Zero for
-/// any other word.
-fn after_a_value(words: &[AfterGate<'_>], at: usize) -> usize {
-    let word = match words.get(at) {
-        Some(word) => word,
-        None => return 0,
+/// How many words from `at` a device writes after a value, as each statement's own syntax puts
+/// them, or 0. Each word takes only the argument its statement gives it, and the argument is
+/// judged: a number only where a number goes, a name only when it is not shaped like a password.
+///
+/// - `snmp-server community STRING [view NAME] {ro|rw} [ACL]`: "Cisco IOS in a Nutshell", 2nd ed.,
+///   `snmp-server community` (O'Reilly), read 2026-12-12. A standard IP access list is numbered
+///   1–99 or 1300–1999 (Cisco, "IP Access List Overview", IOS XE 15.2S configuration guide, read
+///   2026-12-12). Junos's `set snmp community NAME authorization read-only|read-write` and
+///   `clients PREFIX`.
+/// - `crypto isakmp key [0|6] KEY {address ADDR [MASK] | ipv6 ADDR/PREFIX | hostname FQDN}
+///   [no-xauth]`: Cisco IOS Security Command Reference, Commands A to C, `crypto isakmp key`, read
+///   2026-12-12 (the host name is the peer's fully qualified domain name).
+/// - `ntp authentication-key N md5 KEY [encryption-type]`: Cisco Community, "NTP encryption",
+///   quoting the command's syntax, read 2026-12-12. Only after `authentication-key … md5`, and
+///   only one or two digits (the types IOS writes are 0, 6 and 7).
+/// - `snmp-server host … COMMUNITY udp-port N`, `tacacs-server host … port N timeout N`,
+///   `username NAME privilege N`, `… level N`, `snmp-server … version 1|2c|3`, `informs`,
+///   `traps`, `encrypted`, `su`; `snmp-server community … ipv6 NACL` and `snmp-server user … priv
+///   aes 128 KEY access ACL`.
+fn after_a_value(words: &[AfterGate<'_>], at: usize, first: bool, names: &[String]) -> usize {
+    let arg = |k: usize| match words.get(at + k) {
+        Some(AfterGate::Text(t, false)) => Some(unwrapped(t)),
+        _ => None,
     };
-    let text = match word {
-        AfterGate::Filled { .. } => return 1,
-        AfterGate::Text(t, _) => t,
-    };
-    if ends_a_value(word) {
+    let Some(w) = arg(0) else {
         return 0;
-    }
-    let w = unwrapped(text);
-    let lower = w.to_lowercase();
-    if !w.chars().any(char::is_alphanumeric) || is_number_or_address(&lower) {
+    };
+    if !w.chars().any(char::is_alphanumeric) {
         return 1;
     }
-    if !AFTER_A_VALUE.contains(&lower.as_str()) {
-        return 0;
+    let lower = w.to_lowercase();
+    let number_in = |k: usize, lo: u64, hi: u64| {
+        arg(k).is_some_and(|a| {
+            a.len() <= 10
+                && a.chars().all(|c| c.is_ascii_digit())
+                && a.parse::<u64>().is_ok_and(|n| (lo..=hi).contains(&n))
+        })
+    };
+    let with = |ok: bool| if ok { 2 } else { 0 };
+    match lower.as_str() {
+        "read-only" | "read-write" | "su" | "encrypted" | "informs" | "traps" | "no-xauth" => 1,
+        "ro" | "rw" | "access" => {
+            if number_in(1, 1, 99) || number_in(1, 1300, 1999) || arg(1).is_some_and(a_device_name)
+            {
+                2
+            } else {
+                1
+            }
+        }
+        "view" => with(arg(1).is_some_and(a_device_name)),
+        "authorization" => with(
+            arg(1).is_some_and(|a| matches!(a.to_lowercase().as_str(), "read-only" | "read-write")),
+        ),
+        "version" => {
+            with(arg(1).is_some_and(|a| matches!(a.to_lowercase().as_str(), "1" | "2c" | "3")))
+        }
+        "hostname" => with(arg(1).is_some_and(a_domain_name)),
+        "port" | "udp-port" | "auth-port" | "acct-port" => with(number_in(1, 1, 65_535)),
+        "timeout" | "retransmit" => with(number_in(1, 1, 1_000)),
+        "level" | "privilege" => with(number_in(1, 0, 15)),
+        "mask" => with(arg(1).is_some_and(an_ipv4_address)),
+        "clients" => with(arg(1).is_some_and(|a| an_ipv4_address(a) || an_ipv6_address(a))),
+        "address" => {
+            if arg(1).is_some_and(|a| a.eq_ignore_ascii_case("ipv6"))
+                && arg(2).is_some_and(an_ipv6_address)
+            {
+                3
+            } else if arg(1).is_some_and(an_ipv4_address) {
+                if arg(2).is_some_and(an_ipv4_address) {
+                    3
+                } else {
+                    2
+                }
+            } else {
+                0
+            }
+        }
+        "ipv6" => with(arg(1).is_some_and(|a| an_ipv6_address(a) || a_device_name(a))),
+        _ if first
+            && w.len() <= 2
+            && w.chars().all(|c| c.is_ascii_digit())
+            && names.iter().any(|n| n == "md5")
+            && names.iter().any(|n| n == "authentication-key") =>
+        {
+            1
+        }
+        _ => 0,
     }
-    // A view, ACL, VRF or host name after its word, unless it is shaped like a typed password.
-    let argument = matches!(
-        lower.as_str(),
-        "ro" | "rw"
-            | "read-only"
-            | "read-write"
-            | "view"
-            | "hostname"
-            | "vrf"
-            | "version"
-            | "authorization"
-    ) && words.get(at + 1).is_some_and(|next| match next {
-        AfterGate::Text(t, _) => !ends_a_value(next) && !shaped_like_a_typed_password(unwrapped(t)),
-        AfterGate::Filled { .. } => false,
-    });
-    if argument {
-        2
-    } else {
-        1
-    }
+}
+
+/// A view, access list or host name a device takes after its word, and not shaped like a
+/// password: letters, digits, `-` and `_`, and never lower case beside a digit (`hunter2`,
+/// `acl10`), a symbol (`P@ssword`) or [`shaped_like_a_typed_password`].
+fn a_device_name(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        && (!word.chars().any(|c| c.is_ascii_digit()) || !word.chars().any(char::is_lowercase))
+        && !shaped_like_a_typed_password(word)
+}
+
+/// A fully qualified domain name: two or more labels of letters, digits and `-`, the last all
+/// letters (`peer.example.com`).
+fn a_domain_name(word: &str) -> bool {
+    let labels: Vec<&str> = word.trim_end_matches('.').split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && labels
+            .last()
+            .is_some_and(|l| l.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// Four numbers 0–255 with dots, and an optional `/0`–`/32`.
+fn an_ipv4_address(word: &str) -> bool {
+    let (addr, len) = word
+        .split_once('/')
+        .map_or((word, None), |(a, l)| (a, Some(l)));
+    let octets: Vec<&str> = addr.split('.').collect();
+    octets.len() == 4
+        && octets
+            .iter()
+            .all(|o| (1..=3).contains(&o.len()) && o.parse::<u8>().is_ok())
+        && len.is_none_or(|l| l.len() <= 2 && l.parse::<u8>().is_ok_and(|n| n <= 32))
+}
+
+/// Groups of one to four hex digits with colons, at least two colons, and an optional
+/// `/0`–`/128` (`2001:db8::1/128`). `deadbeef:cafe1234` is not one.
+fn an_ipv6_address(word: &str) -> bool {
+    let (addr, len) = word
+        .split_once('/')
+        .map_or((word, None), |(a, l)| (a, Some(l)));
+    addr.matches(':').count() >= 2
+        && addr
+            .split(':')
+            .all(|g| g.len() <= 4 && g.chars().all(|c| c.is_ascii_hexdigit()))
+        && len.is_none_or(|l| l.len() <= 3 && l.parse::<u8>().is_ok_and(|n| n <= 128))
 }
 
 /// A word after a value's slot that starts something else: the next secret's name, a
@@ -531,18 +718,6 @@ fn ends_a_value(word: &AfterGate<'_>) -> bool {
     names_a_value(unwrapped(t))
 }
 
-/// A number or an address: `10`, `162`, `192.0.2.1`, `2001:db8::1`, `192.0.2.0/24`.
-fn is_number_or_address(lower: &str) -> bool {
-    lower.chars().any(|c| c.is_ascii_digit())
-        && lower
-            .chars()
-            .all(|c| c.is_ascii_digit() || ".:/".contains(c))
-        || (lower.contains(':')
-            && lower
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || ".:/".contains(c)))
-}
-
 /// A word shaped like something a person typed as a password: [`strong_shaped`], or a short one
 /// with a digit, a capital or symbol, and a letter after the digit or a symbol (`Pp4q`, `Cm4!`).
 fn shaped_like_a_typed_password(word: &str) -> bool {
@@ -559,10 +734,10 @@ fn shaped_like_a_typed_password(word: &str) -> bool {
             && !names_an_algorithm(&lower))
 }
 
-/// Words a device writes between a secret's name and the secret: an algorithm, a key type.
+/// Words a device writes between a secret's name and the secret: a key type or id, an
+/// algorithm, an encoding.
 fn between_name_and_value(word: &&str) -> bool {
     let w = word.to_lowercase();
-    // A key type or key id: `7`, `1`, `128`.
     (w.len() <= 3 && w.chars().all(|c| c.is_ascii_digit()))
         || matches!(
             w.as_str(),
@@ -571,9 +746,6 @@ fn between_name_and_value(word: &&str) -> bool {
                 | "des"
                 | "aes"
                 | "3des"
-                | "128"
-                | "192"
-                | "256"
                 | "simple"
                 | "plain"
                 | "text"
@@ -590,13 +762,13 @@ fn between_name_and_value(word: &&str) -> bool {
         || names_an_algorithm(&w)
 }
 
-/// A word whose value is a secret: a [`SECRET_WORD_LIST`] word, a typed one (`pw`), an SNMPv3 key
+/// A word whose value is a secret: a [`SECRET_WORD_LIST`] word, a typed one (`pw`, `wifi:`), an SNMPv3 key
 /// word, or a word [`Statement`] reads a secret after.
 fn names_a_value(word: &str) -> bool {
     let w = word.to_lowercase();
     let w = w.trim_end_matches([':', '=']);
     dict::is_secret_word(w)
-        || typed_secret_word(w).is_some_and(|t| !matches!(t, Typed::Wifi))
+        || typed_secret_word(w).is_some()
         || snmp_key_word(w)
         || matches!(
             w,
@@ -617,79 +789,6 @@ fn names_a_value(word: &str) -> bool {
                 | "authentication-key"
                 | "wpa-psk"
         )
-}
-
-/// Words a device writes after a secret's value: an SNMP community's access and view, an ISAKMP
-/// key's peer, a server's port. Read after a marker, they are the device's, not a typed password.
-const AFTER_A_VALUE: [&str; 27] = [
-    "authorization",
-    "clients",
-    "ipv6",
-    "ro",
-    "rw",
-    "su",
-    "read-only",
-    "read-write",
-    "view",
-    "address",
-    "hostname",
-    "udp-port",
-    "port",
-    "version",
-    "level",
-    "privilege",
-    "encrypted",
-    "vrf",
-    "informs",
-    "traps",
-    "timeout",
-    "retransmit",
-    "acct-port",
-    "auth-port",
-    "key-id",
-    "no-xauth",
-    "mask",
-];
-
-/// `text` with the gate's own markers taken out, for a check that runs again over text the gate
-/// has already been through: a stored capture, a device reading. A marker says a secret was
-/// there and is gone, so a check that read it as text refused every redacted paste on every
-/// platform (`enable secret <REDACTED:password>`, `<preSharedKey uuid="<REDACTED:unknown>">`).
-///
-/// Only an exact marker the gate writes is taken out, `<REDACTED:` then one of
-/// [`MARKER_LABELS`]' tokens then `>`, wherever it sits: a look-alike (`<REDACTED:Hunter2>`,
-/// `<redacted:password>`, `<REDACTED:password>x` read as a whole word) stays and is judged as
-/// text. It is taken out to nothing, not to a space, so whatever follows it is next to the word
-/// before it: `enable secret <REDACTED:password> Pp4q` still reads `secret Pp4q`. Linear in the
-/// text's length.
-pub fn without_markers(text: &str) -> std::borrow::Cow<'_, str> {
-    const OPEN: &str = "<REDACTED:";
-    if !text.contains(OPEN) {
-        return std::borrow::Cow::Borrowed(text);
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(OPEN) {
-        let after = &rest[at + OPEN.len()..];
-        let exact = MARKER_LABELS.iter().find_map(|l| {
-            after
-                .strip_prefix(l.token())
-                .and_then(|t| t.strip_prefix('>'))
-                .map(|tail| after.len() - tail.len())
-        });
-        match exact {
-            Some(len) => {
-                out.push_str(&rest[..at]);
-                rest = &after[len..];
-            }
-            None => {
-                out.push_str(&rest[..at + OPEN.len()]);
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    std::borrow::Cow::Owned(out)
 }
 
 #[derive(Debug, Clone)]
@@ -1889,7 +1988,7 @@ fn bare(text: &str) -> bool {
         let wrapped_secret = dict::is_secret_word(unwrapped(token));
         // A secret word inside punctuation (`(password`, `**Password**`, `password,`) counts when a
         // password follows it, not before any word: `the key, and` is a sentence.
-        let secret = dict::is_secret_word(token)
+        let secret = (dict::is_secret_word(token) && !pfs_group(&words, at))
             || (wrapped_secret && next.is_some_and(|v| strong_shaped(v) || is_factory_password(v)));
         let typed = typed_secret_word(token);
         // `pw` and `pass` name it only as the last word (`Winter2026! (console pw)`); before that
@@ -1930,6 +2029,26 @@ fn bare(text: &str) -> bool {
     }
     // `Winter2026! (console pw)`: the name comes last, so no rule above saw a word after it.
     named_after || login_pair(&tokens, &words)
+}
+
+/// Junos's `perfect-forward-secrecy keys groupN`: the word after `keys` names a Diffie-Hellman
+/// group, not a key ("perfect-forward-secrecy (Security)", juniper.net, Junos 13.1 reference,
+/// syntax `perfect-forward-secrecy { keys (group1 | group2); }`, read 2026-12-12; later releases add
+/// higher group numbers). Only `group` and one or two digits, and only right after that statement.
+fn pfs_group(words: &[&str], at: usize) -> bool {
+    let word = |i: usize| words.get(i).copied().unwrap_or("");
+    let statement = at
+        .checked_sub(1)
+        .map(word)
+        .is_some_and(|p| p == "perfect-forward-secrecy")
+        || (at.checked_sub(1).map(word) == Some("{")
+            && at.checked_sub(2).map(word) == Some("perfect-forward-secrecy"));
+    let group = word(at + 1).trim_end_matches(';');
+    word(at) == "keys"
+        && statement
+        && group
+            .strip_prefix("group")
+            .is_some_and(|n| (1..=2).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Command-line tools that take a password or community as a flag's value, as an order-type step or
@@ -3023,15 +3142,11 @@ fn pre_redacted(text: &str) -> bool {
     if text == "<PSK>" {
         return true;
     }
-    // The gate's own marker (`<REDACTED:label>`): a later pass over already-gated
-    // text (`OP_REDACT_TEXT` runs one pass per dictionary) must not redact it again.
-    if let Some(label) = text
-        .strip_prefix("<REDACTED:")
-        .and_then(|t| t.strip_suffix('>'))
-    {
-        if !label.is_empty() && label.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
-            return true;
-        }
+    // A marker ([`marker_len`]), the gate's own or `<REDACTED>`: a later pass over already-gated
+    // text (`OP_REDACT_TEXT` runs one pass per dictionary) must not redact it again. A look-alike
+    // (`<REDACTED:Hunter2>`) is not one, and is redacted.
+    if marker_len(text) == Some(text.len()) {
+        return true;
     }
     let inner = text.strip_prefix('<').and_then(|t| t.strip_suffix('>'));
     match inner {
@@ -3142,6 +3257,40 @@ mod tests {
         assert!(pre_redacted("********"));
         assert!(!pre_redacted("$9$EXAMPLEnotARealKey01234"));
         assert!(!pre_redacted("aes-256-cbc"));
+        // The gate's own markers, by the one grammar; a look-alike is redacted.
+        for label in RedactLabel::ALL {
+            assert!(pre_redacted(&marker(label)), "{label:?}");
+        }
+        assert!(!pre_redacted("<REDACTED:hunter-two>"));
+        assert!(!pre_redacted("<REDACTED:password >"));
+    }
+
+    #[test]
+    fn a_pfs_group_is_not_a_key_but_a_word_typed_there_is() {
+        for line in [
+            "set security ipsec policy P perfect-forward-secrecy keys group14",
+            "perfect-forward-secrecy { keys group2; }",
+        ] {
+            assert!(!looks_like_credential_bare(line), "{line}");
+        }
+        for line in [
+            "set security ipsec policy P perfect-forward-secrecy keys Pp4q",
+            "set security ipsec policy P perfect-forward-secrecy keys Group14x",
+            "keys group14",
+        ] {
+            assert!(looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn every_label_sits_at_its_place_in_the_list_a_marker_is_read_by() {
+        for (at, label) in RedactLabel::ALL.iter().enumerate() {
+            assert_eq!(label.position(), at, "{label:?}");
+            assert_eq!(marker_len(&marker(*label)), Some(marker(*label).len()));
+        }
+        assert_eq!(marker_len("<REDACTED>x"), Some(10));
+        assert_eq!(marker_len("<REDACTED:Hunter2>"), None);
+        assert_eq!(marker_len("<redacted:password>"), None);
     }
 
     #[test]
