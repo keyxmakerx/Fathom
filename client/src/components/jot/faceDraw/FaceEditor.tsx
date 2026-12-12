@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import type { PortFace } from '../../../document/compat';
 import { faceWords } from '../../../document/compat';
-import { markBounds, type FaceEdit, type FaceMarkView, type MarkPlace, type NewMark, type Pt } from '../../../document/faceMarks';
+import { OUTLINE_SHAPES, markBounds, type FaceEdit, type FaceMarkView, type MarkPlace, type NewMark, type Pt } from '../../../document/faceMarks';
 import type { ChassisView } from '../../../document/view';
 import { portKindFor } from '../../drawing/portGlyph';
 import type { FaceplateLayout, PortBox } from '../../drawing/faceplate';
@@ -18,6 +18,7 @@ import { FacePalette, FaceRuler } from './FacePalette';
 import {
   EDITOR_FACES,
   FACE_DRAG_MIME,
+  FACE_NAMES,
   boxKindOf,
   faceOffered,
   faceSizeOf,
@@ -215,9 +216,13 @@ export function FaceEditor(props: FaceEditorProps): JSX.Element {
         const label = nextLabel(new Set(chassis.ports.map((p) => p.label)), g.thing.prefix);
         const port = { label, connector: g.thing.connector, x: g.x + g.w / 2, y: g.y + g.h / 2, ...(g.thing.service ? { service: g.thing.service } : {}) };
         edit({ addPorts: [port] });
+      } else if (kind === 'free' && (g.thing.shape === 'rect' || g.thing.shape === 'rounded') && !marks.some((m) => OUTLINE_SHAPES.includes(m.mark.shape))) {
+        // A free-standing face's first outline is the face itself: it starts the size the face is now,
+        // and its corner handle then sizes the box.
+        edit({ addMarks: [{ face, shape: g.thing.shape, x: 0, y: 0, w: size.w, h: size.h }] });
       } else edit({ addMarks: [newMark(g.thing, face, g.x, g.y)] });
     },
-    [chassis.ports, edit, face],
+    [chassis.ports, edit, face, kind, marks, size.w, size.h],
   );
 
   const pickUp = (key: string) => {
@@ -426,7 +431,7 @@ export function FaceEditor(props: FaceEditorProps): JSX.Element {
         <span className="btn-group" role="group" aria-label="Face">
           {EDITOR_FACES.map((f) => (
             <button key={f} type="button" aria-pressed={face === f} disabled={!faceOffered(kind, f)} onClick={() => setFace(f)}>
-              {faceWords(f)}
+              {FACE_NAMES[f]}
             </button>
           ))}
         </span>
@@ -461,7 +466,7 @@ export function FaceEditor(props: FaceEditorProps): JSX.Element {
       <div className="face-editor__stage" ref={stageRef} onPointerMove={onStagePointerMove} onPointerDown={onStagePointerDown} onPointerLeave={() => hand && setGhost(null)} onDragOver={onDragOver} onDrop={onDrop} onDragLeave={(e) => e.currentTarget === e.target && setGhost(null)}>
         <div className="face-editor__holder" style={{ width: size.w * k, height: size.h * k }}>
           <FaceRuler mm={size.w} k={k} />
-          <div ref={faceRef} className={'face-editor__face' + (kind === 'free' ? ' face-editor__face--free' : '') + (hand ? ' face-editor__face--hand' : '')} style={{ width: size.w * k, height: size.h * k }} data-testid="face-editor-face" data-face={face}>
+          <div ref={faceRef} className={'face-editor__face' + (kind === 'free' ? ' face-editor__face--free' : '') + (hand ? ' face-editor__face--hand' : '') + (moving ? ' face-editor__face--moving' : '')} style={{ width: size.w * k, height: size.h * k }} data-testid="face-editor-face" data-face={face}>
             <Plate
               plate={plate}
               selected={false}

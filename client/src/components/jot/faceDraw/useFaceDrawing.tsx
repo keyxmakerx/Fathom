@@ -61,6 +61,17 @@ export function useFaceDrawing(args: { doc: Document | null; write: Write; organ
         onSign: async () => {
           if (current) await models.sign(current.id, current.version);
         },
+        choices: [...models.models.values()].map((vs) => vs[vs.length - 1]!).map((v) => ({ id: v.id, name: v.drawing.name, version: v.version })),
+        onUse: (modelId: string, removeGone?: boolean) => {
+          const vs = models.models.get(modelId) ?? [];
+          const v = vs[vs.length - 1];
+          const now = latest.current.doc;
+          if (!v || !now) return null;
+          const removed = planUpdate(now, device.id, v.drawing).removed;
+          if (removed.length > 0 && removeGone === undefined) return removed.map((r) => r.label);
+          latest.current.write((d, o) => ({ doc: applyDrawingAll(d, [device.id], v.drawing, { id: v.id, version: v.version }, removeGone, o), out: null }));
+          return null;
+        },
       };
     },
     [models, organisationId, accountId],

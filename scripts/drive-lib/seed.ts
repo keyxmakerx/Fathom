@@ -1463,3 +1463,28 @@ function findDevice(doc: Document, chassisId: string): string {
   if (!e) throw new Error(`no device holds ${chassisId}`);
   return e.from;
 }
+
+/** d62's drive: a hand-typed 1U firewall in a rack with its ports typed in, two empty hand-typed boxes
+ * under it to draw from the saved model, and a free-standing tower on a desk. The "faces" scene. */
+export function seedFacesScene(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId, premisesId } = oneRack(catalogue, me, 24);
+  let working = doc;
+  const racked = (name: string, u: number) => {
+    const t = newSketchDevice(working, name, me);
+    working = movePlacement(t.doc, t.chassisId, { kind: 'rack', rackId, positionU: u, face: 'front' }, { actor: me });
+    return t.chassisId;
+  };
+  const fw = racked('fw-01', 20);
+  for (let i = 0; i < 8; i += 1) working = addSketchPort(working, fw, { label: `igc${i}`, connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  for (let i = 0; i < 4; i += 1) working = addSketchPort(working, fw, { label: `xe${i}`, connector: 'sfp_plus', service: 'ethernet', face: 'front' }, { actor: me });
+  working = addSketchPort(working, fw, { label: 'psu1', connector: 'c14', service: 'power', face: 'rear' }, { actor: me });
+  racked('fw-02', 18);
+  racked('fw-03', 16);
+  const desk = newSurface(working, premisesId, { label: 'Desk 1', form: 'desk', actor: me });
+  working = desk.doc;
+  const tower = newSketchDevice(working, 'tower-01', me);
+  working = fixTo(tower.doc, tower.chassisId, desk.surfaceId, { xMm: 300, yMm: 100 }, { actor: me });
+  working = addSketchPort(working, tower.chassisId, { label: 'eth0', connector: 'rj45', service: 'ethernet', face: 'rear' }, { actor: me });
+  working = addSketchPort(working, tower.chassisId, { label: 'psu', connector: 'c14', service: 'power', face: 'rear' }, { actor: me });
+  return working;
+}

@@ -74,6 +74,9 @@ export function boxKindOf(chassis: Pick<ChassisView, 'placement'>): BoxKind {
 /** The faces the editor offers. Rack gear has a front and a rear only. */
 export const EDITOR_FACES: readonly PortFace[] = ['front', 'rear', 'left', 'right'];
 
+/** The face switcher's names. */
+export const FACE_NAMES: Record<PortFace, string> = { front: 'Front', rear: 'Rear', left: 'Left', right: 'Right', top: 'Top' };
+
 export function faceOffered(kind: BoxKind, face: PortFace): boolean {
   return kind === 'free' || face === 'front' || face === 'rear';
 }

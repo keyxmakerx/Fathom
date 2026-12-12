@@ -3,11 +3,11 @@
 // from, with Save as a model and, for a Steward, Sign.
 import { useState, type JSX } from 'react';
 
-import { faceWords, type PortFace } from '../../../document/compat';
+import type { PortFace } from '../../../document/compat';
 import { BAY_SHAPES, type BoxKind, type FaceMarkView, type MarkPlace, type MarkShape } from '../../../document/faceMarks';
 import type { ChassisView } from '../../../document/view';
 import { connectorName } from '../../drawing/faceplate';
-import { EDITOR_FACES, faceOffered, faceSummary, type PortRect } from './faceItems';
+import { EDITOR_FACES, FACE_NAMES, faceOffered, faceSummary, type PortRect } from './faceItems';
 import { PRESETS, layOut, type PresetName } from './facePresets';
 
 export interface SaveMeta {
@@ -30,6 +30,11 @@ export interface FacePanelModel {
   /** Saves the box's drawing; resolves to the words to show. */
   onSave: (meta: SaveMeta, asNewVersion: boolean) => Promise<string>;
   onSign: () => Promise<void>;
+  /** The newest version of every model in the catalogue, to draw this box from. */
+  choices: Array<{ id: string; name: string; version: number }>;
+  /** Draws this box from a model. Answers the ports the drawing has not got when no choice was made
+   * (nothing changed), else null. */
+  onUse: (modelId: string, removeGone?: boolean) => string[] | null;
 }
 
 const MARK_WORDS: Record<MarkShape, string> = {
@@ -176,7 +181,7 @@ export function FacePanel(props: {
 function FaceRow({ face, current, words }: { face: PortFace; current: boolean; words: string }): JSX.Element {
   return (
     <>
-      <dt className={current ? 'face-panel__current' : undefined}>{faceWords(face)}</dt>
+      <dt className={current ? 'face-panel__current' : undefined}>{FACE_NAMES[face]}</dt>
       <dd>{words}</dd>
     </>
   );
@@ -267,6 +272,7 @@ function ModelSection({ chassis, model }: { chassis: ChassisView; model: FacePan
           {failed}
         </p>
       )}
+      {model.available && model.choices.length > 0 && <UseModel model={model} />}
       {!model.available ? (
         <p className="face-panel__quiet">This design is in no organisation, so there is no catalogue to keep a model in.</p>
       ) : !open ? (
@@ -324,5 +330,47 @@ function ModelSection({ chassis, model }: { chassis: ChassisView; model: FacePan
         </form>
       )}
     </section>
+  );
+}
+
+function UseModel({ model }: { model: FacePanelModel }): JSX.Element {
+  const [pick, setPick] = useState(model.choices[0]?.id ?? '');
+  const [gone, setGone] = useState<string[] | null>(null);
+  const use = (removeGone?: boolean) => setGone(model.onUse(pick, removeGone));
+  return (
+    <div className="face-panel__use">
+      <label className="face-panel__field">
+        <span>Draw this box from a saved model</span>
+        <select value={pick} onChange={(e) => (setPick(e.target.value), setGone(null))} data-testid="face-use-model">
+          {model.choices.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name} · version {c.version}
+            </option>
+          ))}
+        </select>
+      </label>
+      {gone === null ? (
+        <button type="button" className="btn btn-small" onClick={() => use()} disabled={pick === ''}>
+          Use it
+        </button>
+      ) : (
+        <div className="face-panel__ask" role="group" aria-label="Ports the model does not have">
+          <p className="face-panel__quiet">
+            The model has no {gone.join(', ')}. Keep {gone.length === 1 ? 'it' : 'them'} on this box, or take {gone.length === 1 ? 'it' : 'them'} off?
+          </p>
+          <div className="face-panel__row">
+            <button type="button" className="btn btn-small btn-main" onClick={() => use(false)}>
+              Keep
+            </button>
+            <button type="button" className="btn btn-small btn-danger" onClick={() => use(true)}>
+              Take off
+            </button>
+            <button type="button" className="btn btn-small btn-quiet" onClick={() => setGone(null)}>
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

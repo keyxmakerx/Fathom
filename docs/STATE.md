@@ -299,6 +299,11 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   most 200. `cable_views.rs`: each person's own Cables list per design, sealed, 64 KB at most, read
   only by its owner. Neither is a design field or writes a chain entry. The browser sends up what it
   kept before, once, and clears its copy; with no organisation it keeps them as before.
+- **Drawn equipment faces (ADR-0101; schema 0.43, migration 0240; 2026-12-12, draft).** Draw faces on a
+  hand-typed box in jot mode: one face at a time at scale, palette of connectors, bays, marks and outline
+  shapes, guides then a 1 mm grid, layout presets, the selection panel. `drawn_models.rs` keeps every
+  version of a model sealed under the organisation content key, signed by a root Steward who did not save
+  it; a box keeps the version it was drawn from and offers Update this box, Update all and See what changes.
 - **Orders on the server (ADR-0084 piece 2's server half; migration 0075; 2026-11-03).**
   `orders.rs` keeps order types (a Steward's, each save a new version, slugs matched to standing
   teams) and orders (any member opens one; W- numbers from the shared work counter). An order's

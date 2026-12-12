@@ -163,14 +163,20 @@
 .face-editor .jot-plate__face {
   display: none;
 }
+/* A free-standing face is as large as its outline: the plate's own edge is only a faint dashed
+   frame, drawn outside so nothing shifts (the plate keeps no border). */
 .face-editor__face--free .jot-plate {
-  border-style: dashed;
-  border-color: var(--hairline);
+  box-shadow: none;
+  outline: 1px dashed var(--hairline);
   background: transparent;
 }
 .face-editor .jot-port {
   z-index: 2;
   cursor: move;
+}
+/* A port follows the pointer at once while it is dragged; only a preset's lay-out glides. */
+.face-editor__face--moving .jot-port.jot-port--movable {
+  transition: none;
 }
 .face-editor .jot-port > svg {
   display: block;
@@ -199,17 +205,17 @@
   stroke-dasharray: 3 2;
 }
 .face-editor__guide {
-  stroke: var(--plan-tone);
+  stroke: var(--m-plan);
   stroke-width: 1;
   stroke-dasharray: 3 2;
 }
 .face-editor__gap line {
-  stroke: var(--plan-tone);
+  stroke: var(--m-plan);
   stroke-width: 1;
 }
 .face-editor__ghost {
   fill: none;
-  stroke: var(--plan-tone);
+  stroke: var(--m-plan);
   stroke-width: 1;
   stroke-dasharray: 3 2;
 }
@@ -343,7 +349,7 @@
   font-size: var(--t-micro);
 }
 .face-panel__field--wash {
-  background: var(--wash);
+  background: var(--caution-wash);
   padding: var(--s1);
 }
 .face-panel__field small {
@@ -380,8 +386,8 @@
 .model-banner {
   padding: var(--s2) var(--s3);
   background: var(--page);
-  border: var(--rule-hair) solid var(--plan-tone);
-  box-shadow: inset 3px 0 0 var(--plan-tone);
+  border: var(--rule-hair) solid var(--m-plan);
+  box-shadow: inset 3px 0 0 var(--m-plan);
   font-size: var(--t-small);
 }
 .model-banner__head {

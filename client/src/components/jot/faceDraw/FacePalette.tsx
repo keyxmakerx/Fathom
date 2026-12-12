@@ -129,7 +129,7 @@ export function FaceRuler({ mm, k }: { mm: number; k: number }): JSX.Element {
         <line key={at} x1={at * k + 0.5} x2={at * k + 0.5} y1={big ? 13 : 17} y2={22} className="face-ruler__tick" />
       ))}
       {ticks
-        .filter((t) => t.big && t.at > 0 && (mm - t.at) * k > 60)
+        .filter((t) => t.big && t.at > 0 && (mm - t.at) * k > 90)
         .map(({ at }) => (
           <text key={at} x={at * k} y={10} className="face-ruler__num" textAnchor="middle">
             {at}
