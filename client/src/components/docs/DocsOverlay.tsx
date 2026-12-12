@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import {
+  docAbout,
   MAX_BODY,
   MAX_FILES,
   MAX_LINKS,
@@ -28,9 +29,7 @@ function when(ms: number): string {
 }
 
 function about(api: DocsApi, d: DocView): string {
-  if (d.model) return `Model ${d.model}`;
-  if (d.ownerId) return d.ownerGone ? 'A removed item' : api.label(d.ownerId);
-  return 'The design';
+  return docAbout(d, api.label);
 }
 
 /** The docs list and one doc's page, over the design. Esc or Close goes back to the drawing. */

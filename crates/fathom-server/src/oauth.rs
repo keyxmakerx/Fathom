@@ -44,6 +44,7 @@ use crate::crypto;
 use crate::grants::Authority;
 use crate::keys::KeyRing;
 use crate::repo;
+use crate::wire::obj;
 
 /// Hash tag of an authorization code as stored.
 const TAG_CODE: &[u8] = b"fathom/ai/oauth/code/v1";
@@ -176,7 +177,7 @@ impl Connector {
 
     /// RFC 9728.
     pub fn protected_resource(&self) -> Json {
-        obj(&[
+        obj([
             ("resource", Json::Str(self.resource())),
             (
                 "authorization_servers",
@@ -194,7 +195,7 @@ impl Connector {
     /// RFC 8414. The sign-in page may be on another address than the rest ("split metadata").
     pub fn authorization_server(&self) -> Json {
         let strs = |v: &[&str]| Json::Arr(v.iter().map(|s| Json::Str((*s).into())).collect());
-        obj(&[
+        obj([
             ("issuer", Json::Str(self.public_url.clone())),
             (
                 "authorization_endpoint",
@@ -272,15 +273,6 @@ impl Connector {
             }
         }
     }
-}
-
-fn obj(fields: &[(&str, Json)]) -> Json {
-    Json::Obj(
-        fields
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), v.clone()))
-            .collect(),
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -559,7 +551,7 @@ impl OAuthError {
     }
 
     pub fn to_json(&self) -> Json {
-        obj(&[
+        obj([
             ("error", Json::Str(self.error.into())),
             ("error_description", Json::Str(self.description.into())),
         ])
@@ -663,7 +655,7 @@ pub async fn register(pool: &Pool, body: &[u8]) -> Result<Json, Refusal> {
     .await?;
     tx.commit().await?;
     let strs = |v: &[&str]| Json::Arr(v.iter().map(|s| Json::Str((*s).into())).collect());
-    Ok(obj(&[
+    Ok(obj([
         ("client_id", Json::Str(id)),
         ("client_name", Json::Str(name)),
         (
@@ -732,7 +724,7 @@ pub struct AuthProblem {
 
 impl AuthProblem {
     pub fn to_json(&self) -> Json {
-        obj(&[
+        obj([
             ("error", Json::Str(self.error.into())),
             ("description", Json::Str(self.description.into())),
             (
@@ -947,7 +939,7 @@ async fn issue(
         )
         .await?;
     }
-    Ok(obj(&[
+    Ok(obj([
         ("access_token", Json::Str(access)),
         ("token_type", Json::Str("Bearer".into())),
         ("expires_in", Json::Int((access_ends - now).max(0))),

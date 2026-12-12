@@ -2,6 +2,7 @@ import { ViewportPortal } from '@xyflow/react';
 
 import { PROVIDER_LABEL, PROVIDER_NOUN, type OverlayView } from '../../document/overlays';
 import { HUB_H, HUB_W, type OverlayShape } from './overlayDraw';
+import { CloseButton } from '../ui/NavButtons';
 
 /** The VPNs layer on the Diagram look: dashed spokes from each VPN's badge, or one dashed line for
  * a two-member tunnel. Drawn in the canvas's own coordinates, over the boxes. */
@@ -58,9 +59,7 @@ export function OverlayCard({ overlay, onClose }: { overlay: OverlayView; onClos
         <span className="drawing-vpn-card__kind">
           {PROVIDER_NOUN[overlay.provider]} · {PROVIDER_LABEL[overlay.provider]}
         </span>
-        <button type="button" className="drawing-vpn-card__close" onClick={onClose} aria-label="Close">
-          ×
-        </button>
+        <CloseButton className="drawing-vpn-card__close" onClick={onClose} />
       </div>
       <h3 className="drawing-vpn-card__name">{overlay.name}</h3>
       <dl className="drawing-vpn-card__rows">

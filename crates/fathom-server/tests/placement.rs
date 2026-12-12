@@ -357,13 +357,13 @@ async fn fresh_endorsing_session(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let code = fresh_totp_code(&secret, last_step).await;
     let signed_in = store
         .sign_in_with_credentials(&sessions::SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             // No key evidence: a signature present would win A1 over A0T,
@@ -527,13 +527,13 @@ async fn an_account_session(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &key.sign(&digest),

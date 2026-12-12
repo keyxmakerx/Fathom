@@ -14,6 +14,9 @@
 //     that device, one undo step; the count is accepted on the server and still listed as decided
 //     after a reload; one Undo removes the note;
 //   - Last verified (VER-4): the found device shows today and who, `verified:never` lists the other.
+//   - Receive and Unsorted (VER-5): the count's stranger waits in Unsorted; at 390 px three boxes are
+//     received with a photo each and a note; at a desk they become one device and two spares in one
+//     step, with their serials and photos, and one Undo takes all three back.
 // The database is also read as the superuser, to say what state the count is in on the server.
 //
 // Needs what drive-people.mjs needs: PostgreSQL on 127.0.0.1 with the `fathom_test` and
@@ -23,7 +26,8 @@
 // drive-lib/seed_people.rs (Ann the steward), copied under crates/fathom-server/tests for the run
 // and deleted. This drive was modelled on drive-folder-place.mjs, and its setup is the same.
 //
-// Screenshots: FATHOM_SHOTS (default docs/80-review/evidence/, as 2026-11-30-verify-server-*.png).
+// Screenshots: FATHOM_SHOTS (default docs/80-review/evidence/, as 2026-11-30-verify-server-*.png
+// and 2026-12-11-receive-*.png).
 // The server is killed BY PORT, never by name.
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -31,7 +35,8 @@ import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
-import { check, fails } from './drive-lib/kit.mjs';
+import { check, fails, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -45,7 +50,7 @@ const WORK = process.env.FATHOM_DRIVE_DIR ?? join(process.env.TMPDIR ?? '/tmp', 
 mkdirSync(SHOTS, { recursive: true });
 mkdirSync(WORK, { recursive: true });
 
-const PORT = 18197;
+const PORT = await freePort();
 const URL_ = `http://127.0.0.1:${PORT}`;
 const DB_NAME = 'fathom_test';
 const MIGRATE_URL = migrateUrl(DB_NAME);
@@ -62,18 +67,6 @@ const STEWARD_PASSWORD = 'people-steward-passphrase-kept-for-this-proof-only';
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', ...opts });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitForHttp(url, timeoutMs = 60000) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      return await fetch(url);
-    } catch (e) {
-      if (Date.now() > end) throw e;
-      await sleep(300);
-    }
-  }
-}
 
 function resetSchema() {
   sh('psql', [MIGRATE_URL, '-qc', 'DROP SCHEMA IF EXISTS vault CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;']);
@@ -399,8 +392,150 @@ async function runProof(browser, ctxA, seed) {
   await line.press('?');
   const help = (await A.locator('.inv-fhelp__cols').innerText()).replace(/\s+/g, ' ');
   check('V6. the ? field list has verified, with a date example and verified:never', /verified/.test(help) && /verified<2026-06-01/.test(help) && /verified:never/.test(help), help.slice(0, 400));
+  await line.fill('');
+  await A.keyboard.press('Escape');
 
+  await receiveAndSort(browser, A, db, settle, inv);
   check('Z1. no page errors', errors.length === 0, errors.join(' | '));
+}
+
+// ---- Receive and Unsorted (VER-5) -------------------------------------------------------------
+// The done-when: three boxes received on a phone become one device to place and two spares at a
+// desk, in one undo step, with their serials and photos.
+const BOXES = ['RCV-DEV-0001', 'RCV-SPR-0002', 'RCV-SPR-0003'];
+async function receiveAndSort(browser, A, db, settle, inv) {
+  const rshot = (name) => A.screenshot({ path: `${SHOTS}2026-12-11-receive-${name}.png` });
+  // The rail at a desk; the Kind menu at phone width.
+  const openUnsorted = async () => {
+    if (A.viewportSize().width <= 760) await A.getByLabel('Kind', { exact: true }).selectOption('unsorted');
+    else await A.locator('.inventory-place__rail button', { hasText: /^Unsorted/ }).click();
+    await A.locator('.unsorted-page').waitFor({ timeout: 10000 });
+  };
+
+  // A photo of a box's label, made by the browser itself so it is a real image.
+  const maker = await browser.newPage({ viewport: { width: 640, height: 400 } });
+  await maker.setContent('<body style="margin:0;background:#c8a26b;display:grid;place-items:center;height:100vh;font:600 34px monospace"><div style="background:#fff;padding:24px 32px;border:2px solid #333">S/N RCV-DEV-0001<br><span style="font-size:22px">MODEL EX2300-24P</span></div></body>');
+  const photo = await maker.screenshot({ type: 'png' });
+  await maker.close();
+
+  // The count's stranger already waits in Unsorted, moved there when the count was accepted.
+  await openUnsorted();
+  const before = await A.locator('[data-testid=unsorted-list] li').allInnerTexts();
+  check('R1. Unsorted lists what the accepted count found that Fathom did not know', before.length === 1 && before[0].includes(STRANGER) && /Not in Fathom in a count/.test(before[0]), before.join(' || '));
+
+  // ---- At phone width: Receive three boxes, one with a photo and a note ---------------------
+  await A.setViewportSize(PHONE);
+  await settle(600);
+  await openUnsorted();
+  const go = A.locator('.unsorted-page__toolbar button', { hasText: /^Receive/ });
+  check('R2. at 390 px, Unsorted offers Receive into the site', /Receive into site/i.test(await go.innerText()), await go.innerText());
+  await go.click();
+  await A.getByRole('dialog', { name: /Receiving/ }).waitFor({ timeout: 10000 });
+  for (const [i, serial] of BOXES.entries()) {
+    await A.getByLabel('Or type the label or serial').fill(serial);
+    await A.getByRole('button', { name: 'Go', exact: true }).click();
+    await A.waitForFunction((n) => document.querySelectorAll('[data-testid=receive-rows] li').length === n, i + 1, { timeout: 8000 }).catch(() => {});
+  }
+  check('R3. three reads, three rows, and the tally says 3 things received', (await A.locator('[data-testid=receive-rows] li').count()) === 3 && /3 things received/.test(await A.getByTestId('receive-tally').innerText()), await A.getByTestId('receive-tally').innerText());
+  const rowOf = (serial) => A.locator('[data-testid=receive-rows] li', { hasText: serial });
+
+  // The first photo asks first; then the camera (a file chooser here) opens.
+  await rowOf(BOXES[0]).getByRole('button', { name: 'Add photo' }).click();
+  const ask = A.getByRole('group', { name: 'Before the first photo' });
+  await ask.waitFor({ timeout: 5000 });
+  check('R4. before the first photo, the sheet says photos are not checked for passwords', /not checked for passwords/.test(await ask.innerText()));
+  await rshot('phone-ask');
+  const firstChooser = A.waitForEvent('filechooser', { timeout: 10000 });
+  await ask.getByRole('button', { name: 'Take the photo' }).click();
+  await (await firstChooser).setFiles({ name: 'box.png', mimeType: 'image/png', buffer: photo });
+  await rowOf(BOXES[0]).getByText('1 photo').waitFor({ timeout: 15000 });
+  for (const serial of BOXES.slice(1)) {
+    const chooser = A.waitForEvent('filechooser', { timeout: 10000 });
+    await rowOf(serial).getByRole('button', { name: 'Add photo' }).click();
+    await (await chooser).setFiles({ name: 'box.png', mimeType: 'image/png', buffer: photo });
+    await rowOf(serial).getByText('1 photo').waitFor({ timeout: 15000 });
+  }
+  await rowOf(BOXES[0]).getByRole('button', { name: 'Add note' }).click();
+  await A.getByLabel(`Note on ${BOXES[0]}`).fill('dented corner');
+  await A.getByRole('button', { name: 'Save', exact: true }).click();
+  await rowOf(BOXES[0]).getByText('dented corner').waitFor({ timeout: 8000 });
+  check('R5. each box has a photo, and the first a note', (await A.locator('[data-testid=receive-rows] li', { hasText: '1 photo' }).count()) === 3);
+  const order = (await A.locator('[data-testid=receive-rows] li .receive-row__read').allInnerTexts()).join();
+  check('R5b. the newest read is on top, and a photo or note leaves a row where it was', order === [...BOXES].reverse().join(), order);
+  check('R6. nothing scrolls sideways at 390 px', await A.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await rshot('phone-receiving');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await settle(300);
+  await rshot('phone-receiving-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+
+  const rows = db("select state || ':' || coalesce(place, '-') || ':' || photos from unsorted_entries where scan_id is null order by created_at");
+  check('R7. the server holds three entries, waiting, in the site, one photo each', rows.length === 3 && rows.every((r) => /^waiting:premises:[0-9A-Z]{26}:1$/.test(r)), rows.join(' | '));
+  const clear = (text) => db(`select (select count(*) from unsorted_entries where position(convert_to('${text}', 'UTF8') in ciphertext) > 0) + (select count(*) from unsorted_photos where position(convert_to('${text}', 'UTF8') in ciphertext) > 0)`)[0];
+  check('R8. no serial and no note is in the clear at rest', BOXES.every((s) => clear(s) === '0') && clear('dented corner') === '0');
+  const jpeg = db("select count(*) from unsorted_photos where bytes > 0 and bytes <= 1000000")[0];
+  check('R9. the server holds three photos, each shrunk under 1 MB', jpeg === '3', jpeg);
+  await A.getByRole('button', { name: 'Done', exact: true }).click();
+  await settle(500);
+  const listed = await A.locator('[data-testid=unsorted-list] li').allInnerTexts();
+  check('R10. Unsorted lists the stranger and the three boxes, received by the steward', listed.length === 4 && BOXES.every((s) => listed.some((t) => t.includes(s) && /Received by/.test(t))), listed.join(' || '));
+  await rshot('phone-unsorted');
+
+  // ---- At a desk: one device and two spares, in one step ---------------------------------------
+  await A.setViewportSize(VIEWPORT);
+  await settle(600);
+  await openUnsorted();
+  for (const serial of BOXES) await A.getByLabel(`Choose ${serial}`).check();
+  await A.getByRole('button', { name: 'Sort ticked (3)' }).click();
+  const panel = A.getByTestId('unsorted-sort');
+  await panel.waitFor({ timeout: 5000 });
+  check('R11. the sort starts with all three as spares, serials filled from what was read', /Add 3 spares/i.test(await panel.innerText()) && (await Promise.all(BOXES.map((s) => A.getByLabel(`Serial for ${s}`).inputValue()))).join() === BOXES.join(), await panel.innerText());
+  await A.getByLabel(`What ${BOXES[0]} becomes`).selectOption('device');
+  await panel.getByLabel('Device name').fill('edge-sw');
+  await panel.getByLabel("Spare's model").fill('EX2300-24P');
+  check('R12. a mix says Make 1 device and add 2 spares', (await panel.locator('button[type=submit]').innerText()).trim().toLowerCase() === 'make 1 device and add 2 spares', await panel.locator('button[type=submit]').innerText());
+  await rshot('desk-sort');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await settle(300);
+  await rshot('desk-sort-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  await panel.locator('button[type=submit]').click();
+  await A.getByTestId('unsorted-said').waitFor({ timeout: 20000 });
+  const said = await A.getByTestId('unsorted-said').innerText();
+  check('R13. the page says one device was made and two spares added, in one Undo', /Made 1 device and added 2 spares, with serials and photos\. One Undo takes them all back\./.test(said), said);
+  await settle(1500);
+  const sorted = db("select state || ':' || split_part(became, ':', 1) || ':' || photos from unsorted_entries where scan_id is null order by created_at");
+  check('R14. the server holds the three sorted: one into a device, two into stock items', sorted.length === 3 && sorted[0] === 'sorted:device:0' && sorted.slice(1).every((r) => r === 'sorted:stock-item:0'), sorted.join(' | '));
+  const left = db('select count(*) from unsorted_photos where bytes > 0')[0];
+  check('R15. once copied into the design, the waiting photos are emptied', left === '0', left);
+  await rshot('desk-sorted');
+
+  // The device has its serial and photo; the spares are on hand with theirs.
+  await inv(/^Devices/).click();
+  await A.locator('.inv-table__row', { hasText: 'edge-sw' }).first().waitFor({ timeout: 10000 });
+  check('R16. Devices lists edge-sw with the serial read on the phone', /RCV-DEV-0001/.test(await A.locator('.inv-table__row', { hasText: 'edge-sw' }).first().innerText()) || (await A.locator('.inv-table__row').count()) === 3, await A.locator('.inv-table__row', { hasText: 'edge-sw' }).first().innerText());
+  await A.locator('.inv-table__row', { hasText: 'edge-sw' }).first().getByText('edge-sw', { exact: true }).click();
+  const devPage = (await A.locator('.inv-page').first().innerText()).replace(/\s+/g, ' ');
+  check('R17. edge-sw carries the serial, the photo and the note from the phone', /Serial RCV-DEV-0001/i.test(devPage) && /Photo one on file/i.test(devPage) && /Notes 1/i.test(devPage), devPage.slice(0, 600));
+  const onHand = async () => {
+    await inv(/^Parts/).click();
+    await A.getByTestId('parts-switch').getByRole('button', { name: 'On hand' }).click();
+    await A.getByTestId('stock-panel').waitFor({ timeout: 10000 });
+    await settle(400);
+    return (await A.getByTestId('stock-panel').innerText()).replace(/\s+/g, ' ');
+  };
+  const stock = await onHand();
+  check('R18. On hand has the two spares with their serials', BOXES.slice(1).every((s) => stock.includes(s)) && /EX2300-24P/.test(stock), stock.slice(0, 600));
+  await rshot('desk-on-hand');
+
+  // ---- One Undo takes back the device and both spares -------------------------------------------
+  await A.getByTestId('bar-undo').click();
+  await settle(2000);
+  const after = await onHand();
+  await inv(/^Devices/).click();
+  await settle(500);
+  const devices = await A.locator('.inv-table__row').allInnerTexts();
+  check('R19. one Undo removes the device and both spares', !devices.some((t) => t.includes('edge-sw')) && !BOXES.slice(1).some((s) => after.includes(s)), `${devices.join(' || ')} :: ${after.slice(0, 300)}`);
 }
 
 async function cleanup() {

@@ -36,6 +36,7 @@ import { sessionChallenge } from '../crypto/session';
 import { graceTokenFor } from '../state/graceToken';
 import { getSession, type ActiveSession } from '../state/sessionState';
 import { parseSignInAnswer } from './auth';
+import { requestChallenge as challenge } from './challenge';
 import { keySlot, PRINCIPAL_KIND_OPERATOR } from './constants';
 import { ApiRefusal, refusalFrom } from './errors';
 import { signedFetch } from './signedFetch';
@@ -244,22 +245,6 @@ async function readDeploymentId(operatorId: string): Promise<string> {
   const pubkey = await exportPublicKeyRaw(throwaway.publicKey);
   const { deploymentId: id } = await challenge(PRINCIPAL_KIND_OPERATOR, operatorId, pubkey);
   return id;
-}
-
-async function challenge(
-  kind: string,
-  principal: string,
-  sessionPubkey: Uint8Array,
-): Promise<{ nonce: Uint8Array; deploymentId: string }> {
-  const body = concatBytes(lp(utf8(kind)), lp(utf8(principal)), lp(sessionPubkey));
-  const response = await fetch('/session/challenge', { method: 'POST', body: body as BodyInit });
-  if (!response.ok) {
-    throw await refusalFrom(response);
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  const { value: nonce, rest } = readLp(bytes);
-  const { value: deployment } = readLp(rest);
-  return { nonce, deploymentId: new TextDecoder().decode(deployment) };
 }
 
 /**

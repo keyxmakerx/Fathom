@@ -15,7 +15,8 @@ import { pageReader, readPath } from './pathBoxes';
 import { PATH_MIN_ZOOM, around, pathCamera, sameCamera, type PathRoom } from './pathFrame';
 import { pathKeys } from './traceModel';
 import { revealedResult } from './tracePlayback';
-import { TraceContext, useTraceFrame, useTraceRevealed, useTraceResult } from './traceStore';
+import { TraceContext, useTraceFocus, useTraceFrame, useTraceRevealed, useTraceResult } from './traceStore';
+import type { TraceResult } from '../../engine/engine';
 import './tracePlay.css';
 
 const identity: Canon = (id) => id;
@@ -63,6 +64,12 @@ function pathAway(state: ReactFlowState, keys: ReadonlySet<string>, edges: reado
     return node != null && node.hidden !== true && node.internals.handleBounds == null;
   };
   return edges.some((e) => cableIdsOf(e).some((c) => keys.has(c)) && (unmeasured(e.source) || unmeasured(e.target)));
+}
+
+/** The result with only the hop at `focus` when stepping through (and that hop is there), else the result whole. */
+export function focusedHops(result: TraceResult, focus: number | null | undefined): TraceResult {
+  const hop = focus == null ? undefined : result.hops[focus];
+  return hop == null ? result : { ...result, hops: [hop] };
 }
 
 /** How many animation frames the camera waits for the pane's size to be known before it moves anyway. */
@@ -114,7 +121,9 @@ export function TraceCanvasBridge({ room }: { room: () => PathRoom | null }) {
       const page = root == null ? null : pageReader(root);
       if (root == null || space == null || result == null || page == null) return arrived();
       const canon = canonNow();
-      const drawn = readPath(root, page, pathKeys(result, canon), canon, rf.getEdges());
+      // Stepping through frames the one hop the card is on; otherwise the whole path.
+      const framing = focusedHops(result, store.get().focus);
+      const drawn = readPath(root, page, pathKeys(framing, canon), canon, rf.getEdges());
       const path = around([...drawn.devices.values(), ...drawn.edges.values()]);
       if (path == null) return arrived();
       // Room for the marks as well. They stand out from what they number by an amount that depends on the zoom,
@@ -122,7 +131,7 @@ export function TraceCanvasBridge({ room }: { room: () => PathRoom | null }) {
       let to = pathCamera(path, space);
       for (let pass = 0; pass < 2; pass += 1) {
         const grow = markGrow(to.zoom);
-        const marks = placeMarks(result.hops, canon, drawn, grow).map((s) => markBox(s, grow));
+        const marks = placeMarks(framing.hops, canon, drawn, grow).map((s) => markBox(s, grow));
         to = pathCamera(around([path, ...marks]) ?? path, space);
       }
       const now = rf.getViewport();
@@ -218,6 +227,9 @@ function Badges() {
     return undefined;
   }, [result, unlit, checks, rf, flow, nodes, grow, look]);
   const lit = useMemo(() => (revealed == null ? null : new Set(revealedResult(result, revealed).hops.map((h) => h.n))), [result, revealed]);
+  // Stepping through: the mark of the hop the card is on stands out.
+  const focus = useTraceFocus();
+  const now = focus == null ? null : (result.hops[focus]?.n ?? null);
   // Further out than a path is ever framed, the marks would be all there is to see: they wait.
   const cls = zoom < PATH_MIN_ZOOM ? 'trace-dot trace-dot--steady trace-dot--far' : 'trace-dot trace-dot--steady';
   return (
@@ -229,7 +241,7 @@ function Badges() {
         return (
           <span
             key={text}
-            className={cls}
+            className={now != null && s.ns.includes(now) ? `${cls} trace-dot--now` : cls}
             data-testid="trace-dot"
             style={{ transform: `translate(${s.x}px, ${s.y}px) translate(-50%, -50%) scale(${grow})`, '--trace-x': `${s.x}px`, '--trace-y': `${s.y}px`, '--trace-grow': grow } as CSSProperties}
           >

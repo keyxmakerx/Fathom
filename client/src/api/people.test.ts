@@ -96,9 +96,10 @@ describe('removeAccess', () => {
     ...over,
   });
 
-  it('says so, and sends nothing, for access given to the whole organisation', async () => {
-    await expect(removeAccess('ORG', row({ scopeId: null }))).rejects.toThrow(/whole organisation/);
-    expect(sent).toHaveLength(0);
+  it('takes back access given to the whole organisation on the organisation’s own path (#50)', async () => {
+    // An answer that is not a revocation is refused before anything is signed.
+    await expect(removeAccess('ORG', row({ scopeId: null }))).rejects.toThrow();
+    expect(sent.map((s) => `${s.method} ${s.path}`)).toEqual([`GET /organisations/ORG/grants/${row({}).grant}/revoke`]);
   });
 });
 

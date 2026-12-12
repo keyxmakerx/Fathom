@@ -5,12 +5,21 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { fetchHistory, fetchVerify, verifyWords, type HistoryEntry } from '../../api/history';
+import { fetchHistory, fetchVerify, verifyWords, type HistoryEntry, type VerifyOutcome } from '../../api/history';
 import { openDesign } from '../../api/payload';
 import { describeSave, outlineIds, type SaveChange } from '../../document/historyDiff';
 import type { Batch, Document } from '../../document/model';
 import { readPlain } from '../../document/plain';
 import { historyWordsOf } from '../design/changeToast';
+
+const NEWEST_UNLISTED = "The newest saves couldn't be listed just now.";
+
+/** The history check's line for one answer: its words, or that it could not be checked. Never the
+ * line from an earlier check: in a history meant to show tampering, "could not check" must never
+ * look like "checked". */
+export function checkLine(asked: Promise<VerifyOutcome>): Promise<string> {
+  return asked.then(verifyWords, () => "Couldn't be checked just now");
+}
 
 /** What one save changed. A save that drew nothing different is said by its changes, in History's words and in the
  * lower case the rest of the line is written in ("address changed · switch-2"). */
@@ -146,9 +155,7 @@ export function useHistory(organisationId: string, designId: string, active: boo
     fetchHistory(organisationId, designId, { newest: FETCH })
       .then((page) => live && setFetched(withNewest(null, page)))
       .catch(() => live && setError("The saves couldn't be listed just now."));
-    fetchVerify(organisationId, designId)
-      .then((outcome) => live && setVerifyLine(verifyWords(outcome)))
-      .catch(() => live && setVerifyLine("Couldn't be checked just now"));
+    void checkLine(fetchVerify(organisationId, designId)).then((line) => live && setVerifyLine(line));
     return () => {
       live = false;
     };
@@ -162,13 +169,19 @@ export function useHistory(organisationId: string, designId: string, active: boo
     }
     seen.current = edits;
     let live = true;
+    // A save landed: the earlier check no longer covers it, so it says "Checking…" until the new
+    // one answers, and "Couldn't be checked" if it fails. A failed check never leaves the old
+    // result on screen looking like a check of the new save.
+    setVerifyLine('Checking…');
     const t = setTimeout(() => {
       fetchHistory(organisationId, designId, { newest: FETCH })
-        .then((page) => live && setFetched((held) => withNewest(held, page)))
-        .catch(() => undefined);
-      fetchVerify(organisationId, designId)
-        .then((outcome) => live && setVerifyLine(verifyWords(outcome)))
-        .catch(() => undefined);
+        .then((page) => {
+          if (!live) return;
+          setFetched((held) => withNewest(held, page));
+          setError((e) => (e === NEWEST_UNLISTED ? null : e));
+        })
+        .catch(() => live && setError(NEWEST_UNLISTED));
+      void checkLine(fetchVerify(organisationId, designId)).then((line) => live && setVerifyLine(line));
     }, 1500);
     return () => {
       live = false;

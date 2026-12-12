@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import {
   Background,
@@ -29,6 +29,8 @@ import './plans-canvas.css';
 import { compatible } from '../../document/compat';
 import { ChecksCanvasBridge, useChecksFade } from '../checks/fade';
 import { usePowerFade } from './powerFade';
+import { applyStatus } from './statusMarks';
+import { StatusDotsContext } from '../found/useFound';
 import { CollabLayer } from '../collab/CollabLayer';
 import { TraceBadges, TraceCanvasBridge, useTraceFade } from '../trace/fade';
 import type { PathRoom } from '../trace/pathFrame';
@@ -153,6 +155,8 @@ import { CanvasMiniMap } from './CanvasMiniMap';
 import { LooseCableNode, looseCableNodeId, type LooseCableNodeData, type LooseCableNodeType } from './LooseCableNode';
 import { looseRect, LOOSE_NODE_W, LOOSE_RUN_PX } from './looseEnd';
 import { isLoosePort } from './missingLinks';
+import { BackButton } from '../ui/NavButtons';
+import { isTabletNow } from '../phone/usePhone';
 
 const NODE_TYPES = {
   rack: RackNode,
@@ -389,7 +393,7 @@ export interface DrawingProps extends DrawingActions {
   fitWholeOnOpen?: boolean;
   /** What floats over the pane now: the tool row, the zoom buttons, and on a sample its question card. The opening
    * fit and Fit to view keep what they frame clear of all three. */
-  covers?: () => { tools: Element | null; zoom: Element | null; card: Element | null };
+  covers?: () => { tools: Element | null; zoom: Element | null; card: Element | null; hint?: Element | null };
   /** Called with the camera when a pan or zoom ends. */
   onViewportSettled?: (vp: Viewport) => void;
   /** The place's handle on the camera, for the Views menu. */
@@ -960,11 +964,14 @@ function DrawingInner({
     const tools = boxOf(over.tools);
     const zoomButtons = boxOf(over.zoom);
     const card = boxOf(over.card);
+    // An empty design's note sits above the zoom buttons: a fit keeps the rack's foot clear of it too (UI review polish).
+    const hintBox = boxOf(over.hint ?? null);
+    const footTop = Math.min(zoomButtons?.top ?? Infinity, hintBox?.top ?? Infinity);
     return {
       pane: { width: pane.clientWidth, height: pane.clientHeight },
       reach: {
         top: tools != null ? tools.bottom - paneBox.top : 0,
-        bottom: zoomButtons != null ? paneBox.bottom - zoomButtons.top : 0,
+        bottom: Number.isFinite(footTop) ? paneBox.bottom - footTop : 0,
         corner: card != null && card.right > paneBox.left && card.bottom > paneBox.top ? { width: card.right - paneBox.left, height: card.bottom - paneBox.top } : null,
       },
     };
@@ -1012,6 +1019,10 @@ function DrawingInner({
     const isFirstRun = !hasFitOnceRef.current;
     hasFitOnceRef.current = true;
     if (!lookSwitched && !shouldFitOnMount(isFirstRun, selected, showRequest != null && showRequest !== handledShowRef.current)) return; // a pending focus wins outright, once
+    // Sign-off ui-r1-narrow: opened on a phone or at a tablet's width, the drawing fits whole. A camera kept from a
+    // wide screen showed a phone nothing, and the racks at their stop left the walls and desks off screen.
+    const narrowOpen = isFirstRun && isTabletNow();
+    if (narrowOpen) restoredCameraRef.current = false;
     if (isFirstRun && restoredCameraRef.current && initialViewport != null) {
       // The camera was restored: that replaces the fit, unless it no longer shows anything that is drawn. A wall,
       // a desk and a box on the open canvas count as a rack does: a design left zoomed in on its desk reopens there.
@@ -1029,13 +1040,13 @@ function DrawingInner({
       }
       restoredCameraRef.current = false;
     }
-    const whole = isFirstRun && fitWholeOnOpen;
+    const whole = isFirstRun && (fitWholeOnOpen || narrowOpen);
     const raf = requestAnimationFrame(() => {
       const wholeOptions = clearOfCovers(closetFitViewOptions(view.racks, view.surfaces ?? [], alsoFramed()));
       const pane = containerRef.current;
       // The whole closet only when its names can still be read; otherwise the racks, at their own stop.
       let useWhole = whole;
-      if (whole && pane != null && pane.clientWidth > 0 && pane.clientHeight > 0) {
+      if (whole && !narrowOpen && pane != null && pane.clientWidth > 0 && pane.clientHeight > 0) {
         const bounds = rf.getNodesBounds(wholeOptions.nodes.map((n) => n.id));
         const fit = getViewportForBounds(bounds, pane.clientWidth, pane.clientHeight, wholeOptions.minZoom, wholeOptions.maxZoom, wholeOptions.padding);
         useWhole = openingFit(fit.zoom) === 'whole';
@@ -2307,7 +2318,11 @@ function DrawingInner({
   // The Power lens with a device selected: its power chain stays lit (MOD-7).
   const powered = usePowerFade(troubled.nodes, troubled.edges);
   const faded = useChecksFade(powered.nodes, powered.edges);
-  const shown = useTraceFade(faded.nodes, faded.edges);
+  const traced = useTraceFade(faded.nodes, faded.edges);
+  // The monitor's up or down, a dot on each box it knows; nothing when the design reads no source.
+  const dots = useContext(StatusDotsContext);
+  const dotted = useMemo(() => applyStatus(traced.nodes, dots), [traced.nodes, dots]);
+  const shown = useMemo(() => (dotted === traced.nodes ? traced : { nodes: dotted, edges: traced.edges }), [dotted, traced]);
   // Last, so it sees each node as React Flow will: one that has only moved keeps its measured size, and its
   // cables stay on the page while it moves (`movedNodes.ts`).
   const shownNodes = useMovedNodes(shown.nodes);
@@ -2498,9 +2513,9 @@ function DrawingInner({
       {insideStopContent != null && (
         <div className="drawing-inside-stop" role="region" aria-label="Inside">
           {/* The way back out to the faceplate; Esc does the same. */}
-          <button type="button" className="inside-back" title="Back out to the faceplate (Esc)" onClick={() => setOpened(null)}>
-            ← Back out
-          </button>
+          <InSideSlot id="jump-trail">
+            <BackButton className="inside-back" title="Back out to the faceplate (Esc)" onClick={() => setOpened(null)} />
+          </InSideSlot>
           {insideStopContent}
         </div>
       )}

@@ -1,6 +1,7 @@
 import type { OverwritePart } from '../../document/liveDoc';
 import type { LiveStatus } from './useDesignSession';
 import './liveNotices.css';
+import { CloseButton } from '../ui/NavButtons';
 
 interface Props {
   live: LiveStatus;
@@ -99,9 +100,7 @@ export function LiveNotices({ live, onKeepTheirs, onPutMineBack, onDismissNote }
       {live.note != null && (
         <div className="live-notice" data-testid="live-note">
           <span className="live-notice__text">{live.note}</span>
-          <button type="button" className="live-notice__close" aria-label="Dismiss" onClick={onDismissNote}>
-            ×
-          </button>
+          <CloseButton className="live-notice__close" what="this notice" onClick={onDismissNote} />
         </div>
       )}
       {down && (

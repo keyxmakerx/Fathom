@@ -66,6 +66,7 @@ use crate::foreign_json;
 use crate::grants::{self, Authority, AuthorityError};
 use crate::vault::{entry_metadata, hex, is_steward, unhex, Meta, VaultError};
 use crate::vault_fathom::{wipe, wipe_string, FathomKey, UsedLogin, PURPOSES};
+use crate::wire::obj;
 
 use bitwarden::{BwKey, OpenError};
 use vaultwarden::{CheckLine, SyncAnswer};
@@ -950,15 +951,6 @@ pub struct ConnectionView {
 
 fn opt(v: &Option<String>) -> Json {
     v.as_ref().map_or(Json::Null, |s| Json::Str(s.clone()))
-}
-
-fn obj(fields: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        fields
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
 }
 
 impl ItemView {

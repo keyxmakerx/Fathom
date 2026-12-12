@@ -1,0 +1,11 @@
+[package]
+name = "fathom-http1"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "HTTP/1.1 framing for Fathom's two outbound clients: the server's to outside vaults and the device reader's to monitoring systems. No dependencies, no I/O."
+
+[dependencies]
+# None, on purpose: the device reader (helpers/reader) takes this crate by path, so anything named
+# here would enter its lockfile and its gates too.

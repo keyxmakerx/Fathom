@@ -184,8 +184,9 @@
 }
 
 .ai-seg__item--on {
-  background: var(--ink);
-  color: var(--page);
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 /* The way an app connects: the house button group, not a solid block. The lit one
@@ -811,9 +812,9 @@
 }
 
 .ai-seg__opt input:checked + span {
-  background: var(--ink);
-  color: var(--page);
-  font-weight: 700;
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 .ai-seg__opt input:focus-visible + span {

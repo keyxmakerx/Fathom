@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { WorkFields } from '../work/WorkFields';
 import { getSession } from '../../state/sessionState';
@@ -30,6 +30,7 @@ import { listIssues } from '../../document/issues';
 import { isNodeOfKind, type Document } from '../../document/model';
 import { restoreTo } from '../../document/restore';
 import { SampleChip } from '../home/SampleChip';
+import { withStartAgain } from '../shell/path';
 import { sampleOfDesign } from '../home/firstSteps';
 import { ToolRow } from './ToolRow';
 import { EverywherePanel } from './EverywherePanel';
@@ -44,7 +45,7 @@ import { imageRows } from '../firmware/images';
 import { modelKey, modelOfKey, modelTableRows } from '../firmware/rows';
 import { nextSorts, setSort, sortRows } from './sorting';
 import { ColumnMenu } from './ColumnMenu';
-import { fitColumns } from './fitColumns';
+import { phoneColumns } from './fitColumns';
 import { usePhone } from '../phone/usePhone';
 import { useWindowWidth } from '../shell/Dock';
 import { ListFoot } from './ListFoot';
@@ -58,8 +59,12 @@ import { listKey, loadMemory, saveMemory, type ListMemory } from './listView';
 import { parseHash, placeLabel, type ListState } from './listState';
 import { FindBox } from './FindBox';
 import { buildSearchIndex, type Hit } from './search';
+import { useWorkKinds } from './useWorkKinds';
 import { WhereBar } from './WhereBar';
 import { CountPage, CountsList } from '../verify/CountsPage';
+import { ReceiveSheet } from '../receive/ReceiveSheet';
+import { UnsortedPage } from '../receive/UnsortedPage';
+import { useUnsorted } from '../receive/useUnsorted';
 import type { VerifyApi } from '../verify/useVerify';
 import type { CountScope } from '../verify/classify';
 import { verifyScopeFromWhere } from '../verify/scope';
@@ -69,7 +74,9 @@ import { buildPlaceIndex, hasWhere, inWhere, NO_WHERE, whereOptions } from './pl
 import { FilterLine } from './FilterLine';
 import { ListHead } from './ListHead';
 import { SideList } from './SideList';
-import { PINNED_VIEWS, addMine, loadMine, removeMine, saveMine, updateMine, type SavedView } from './views';
+import { PINNED_VIEWS, addMine, loadMine, removeMine, renameMine, saveMine, updateMine, type SavedView } from './views';
+import { useSharedViews } from './useSharedViews';
+import type { ViewActions } from './ViewRow';
 import { NetworksPanel } from './NetworksPanel';
 import { AddPrefixForm, AddVlanForm, PrefixPage, VlanPage } from './IpamPages';
 import { PasteDialog, type CustomPaste } from './PasteDialog';
@@ -148,6 +155,8 @@ export interface InventoryPlaceProps extends Omit<ShellProps, 'editor' | 'rail' 
   onSelectedChange?: (id: string | null) => void;
   /** An Inventory issue page's "Show on canvas": the Canvas place with that issue open. */
   onShowIssue?: (issueId: string) => void;
+  /** A Maintenance row (#375): the Canvas place with that plan open in its panel. */
+  onOpenPlan?: (planId: string) => void;
   /** The table as shown (columns, filtered and sorted rows), for the print pack; `null` when no table is shown. */
   onPrintableChange?: (printable: InventoryPrintable | null) => void;
   notesActions: NotesActions;
@@ -221,12 +230,18 @@ function writeSession(key: string, value: string | null): void {
  * beside it. Every edit goes through the same document commands the canvas editor uses.
  */
 export function InventoryPlace(props: InventoryPlaceProps) {
-  const { session, onShowOnRack, onShowIssue, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
+  const { session, onShowOnRack, onShowIssue, onOpenPlan, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, handleEdit, applyDocChange, reloadDesign } = session;
 
   const { ls, go, back: stepBack, backLabel, moves } = useListState();
   // r31-bar A: the Sheet face, kept in this browser (`sheetPref.ts`).
-  const [sheet, setSheet] = useState(loadSheet);
+  const [sheetPref, setSheet] = useState(loadSheet);
+  // A phone draws the columns that fit its width; the table never scrolls sideways there (ADR-0075).
+  const phone = usePhone();
+  // Sign-off ui-r1-narrow: a phone has one tab bar, its own. Find is always the Inventory face there, with the
+  // kinds in the picker at its top; the Sheet's own tabs along the foot were a second bar above the phone's.
+  // The choice is kept for the desk.
+  const sheet = sheetPref && !phone;
   // ADR-0076: Parts shows what is fitted, or what is on hand (spares, on order, away for repair).
   // Kept for the session, like the rest of the list, so leaving for the canvas and coming back keeps it.
   const [onHand, setOnHandState] = useState(() => readSession(ON_HAND_KEY) === '1');
@@ -272,6 +287,12 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const [mine, setMine] = useState<SavedView[]>(loadMine);
 
   const corrections = useCorrections(organisationId, session.designId);
+  const shared = useSharedViews(organisationId);
+  // A refused share, rename or remove is said where the list's other notices are.
+  useEffect(() => {
+    if (shared.error) setNotice(shared.error);
+  }, [shared.error]);
+  const unsorted = useUnsorted(organisationId, verify ? (session.designId ?? undefined) : undefined);
   const firmware = useContext(FirmwareContext);
 
   const view = useMemo<ClosetView>(() => (doc ? viewOfAll(doc, catalogue) : EMPTY_VIEW), [doc, catalogue]);
@@ -331,7 +352,10 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   // person opens it (it would cover the list); a name in it opens that item's page.
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
-  const { mirrorNow } = useMirrorFor(designEngine, doc);
+  const { mirrorNow, withMirror } = useMirrorFor(designEngine, doc);
+  const cableName = useCallback((id: string) => rowsByKind.cables?.find((r) => r.ids.cableId === id)?.title, [rowsByKind]);
+  const workKinds = useWorkKinds({ doc, placeIdx, kind, withMirror, onOpenPlan, nameOf: cableName });
+  const { docs: docsList, maintenance: plansList } = workKinds;
   const linkFindings = useSiteLinkFindings(doc, organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, organisationId, session.designId);
   const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
@@ -379,8 +403,10 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     if (kind === 'prefixes') return prefixRows(ipam.prefixes).filter((r) => inWhere(r.places, where));
     if (kind === 'vlans') return vlanKindRows(ipam.vlans).filter((r) => inWhere(r.places, where));
     if (kind === 'models') return modelTableRows(modelRows(doc));
+    if (kind === 'docs') return docsList.filter((r) => inWhere(r.places, where));
+    if (kind === 'maintenance') return plansList.filter((r) => inWhere(r.places, where));
     return scoped[kind] ?? [];
-  }, [doc, kind, rowsByKind, scoped, networksDerived, ipam, where]);
+  }, [doc, kind, rowsByKind, scoped, networksDerived, ipam, where, docsList, plansList]);
   // In Termix (ADR-0080 decision 11): Termix's view laid over the rows, never written to the design.
   const baseRows = useMemo<InvRow[]>(
     () => (kind === 'devices' && termix.url ? docRows.map((r) => ({ ...r, cells: { ...r.cells, termix: presenceCell(presence.hosts, r.cells.mgmt ?? '') } })) : docRows),
@@ -445,8 +471,11 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     vlans: kind === 'vlans' ? baseRows.length : scopedCount(background?.vlans),
     addresses: kind === 'addresses' ? baseRows.length : (background?.addresses ?? null),
     issues: doc ? listIssues(doc).length : 0,
+    docs: scopedCount(docsList),
+    maintenance: scopedCount(plansList),
     tags: doc ? listTags(doc, { includeEmpty: true }).length : 0,
     counts: verify ? verify.store.list.filter((c) => c.state === 'finished').length : 0,
+    unsorted: verify ? unsorted.list.filter((e) => e.state === 'waiting').length : 0,
     models: modelCount,
     firmware: firmwareCount,
     passwords: vaultCount,
@@ -482,10 +511,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     return picked.length > 0 ? picked : columnsAll.slice(0, 4);
   }, [columnsAll, prefs, kind, lens]);
 
-  // A phone draws the columns that fit its width; the table never scrolls sideways there (ADR-0075).
-  const phone = usePhone();
+  // Sign-off ui-r1-narrow: on a phone, the name and where it is; the rest is on the row's page.
   const windowWidth = useWindowWidth();
-  const shownColumns = useMemo(() => (phone ? fitColumns(columns, windowWidth) : columns), [phone, columns, windowWidth]);
+  const shownColumns = useMemo(() => (phone ? phoneColumns(columns, windowWidth) : columns), [phone, columns, windowWidth]);
 
   const schema = useMemo(() => schemaFor(kindWord(kind), columnsAll, FACETS[kind] ?? []), [kind, columnsAll]);
   const filtered = useMemo(() => filterRows(baseRows, schema, q), [baseRows, schema, q]);
@@ -512,7 +540,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     };
   }, [kind, baseRows, q]); // eslint-disable-line react-hooks/exhaustive-deps -- `go` is a fresh closure each render.
 
-  const allViews = useMemo(() => [...PINNED_VIEWS, ...mine], [mine]);
+  const allViews = useMemo(() => [...PINNED_VIEWS, ...mine, ...shared.views], [mine, shared.views]);
   const currentView = ls.view ? allViews.find((v) => v.id === ls.view && v.kind === kind) : undefined;
   /** The place being left, as the next entry's Back label: the open item's name, else the saved view, else the kind. */
   const hereLabel = openKey ? placeLabel({ openTitle: openRow?.title, kindLabel }) : placeLabel({ viewName: currentView?.name, kindLabel });
@@ -538,14 +566,23 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     setNotice(null);
     setAdding(null);
   };
-  const onSaveAs = (name: string) => {
+  const onSaveAs = (name: string, everyone: boolean) => {
+    const clean = name.trim() || 'My view';
+    if (everyone) {
+      void shared.share({ kind, name: clean, q, sorts }).then((made) => {
+        if (!made) return;
+        go({ view: made.id });
+        setNotice(`Shared “${made.name}” with everyone in the organisation, under ${kindLabelOf(kind)}.`);
+      });
+      return;
+    }
     const id = `m${Date.now().toString(36)}`;
     const next = addMine(mine, kind, name, q, sorts, id);
     setMine(next);
     saveMine(next);
-    const made = next.find((v) => v.id === id) ?? next.find((v) => v.name === (name.trim() || 'My view'));
+    const made = next.find((v) => v.id === id) ?? next.find((v) => v.name === clean);
     go({ view: made?.id ?? id });
-    setNotice(`Saved “${name.trim() || 'My view'}” under ${kindLabelOf(kind)}.`);
+    setNotice(`Saved “${clean}” under ${kindLabelOf(kind)}.`);
   };
   const onUpdateView = () => {
     if (!currentView) return;
@@ -553,16 +590,48 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     setMine(next);
     saveMine(next);
   };
-  const onRemoveView = (v: SavedView) => {
-    const next = removeMine(mine, v.id);
-    setMine(next);
-    saveMine(next);
-    if (ls.view === v.id) go({ view: '' });
+  const savedViewActions: ViewActions = {
+    remove: (v) => {
+      if (v.who === 'Shared') {
+        void shared.remove(v).then((ok) => {
+          if (ok && ls.view === v.id) go({ view: '' });
+        });
+        return;
+      }
+      const next = removeMine(mine, v.id);
+      setMine(next);
+      saveMine(next);
+      if (ls.view === v.id) go({ view: '' });
+    },
+    rename: (v, name) => {
+      if (v.who === 'Shared') {
+        void shared.rename(v, name).then((made) => {
+          if (made && ls.view === v.id) go({ view: made.id });
+        });
+        return;
+      }
+      const next = renameMine(mine, v.id, name);
+      setMine(next);
+      saveMine(next);
+    },
+    // Sharing a view of mine moves it: it is the organisation's now, and not listed twice.
+    share: canDraw
+      ? (v) => {
+          void shared.share({ kind: v.kind, name: v.name, q: v.q, sorts: v.sorts }).then((made) => {
+            if (!made) return;
+            const next = removeMine(mine, v.id);
+            setMine(next);
+            saveMine(next);
+            if (ls.view === v.id) go({ view: made.id });
+            setNotice(`Shared “${made.name}” with everyone in the organisation.`);
+          });
+        }
+      : undefined,
   };
 
   useEffect(() => {
     if (!onPrintableChange) return undefined;
-    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'counts' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
+    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'counts' || kind === 'unsorted' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
       onPrintableChange(null);
       return undefined;
     }
@@ -785,6 +854,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     void verify.begin(scope).then((refused) => setVerifyMsg(refused));
   };
   const openCount = (id: string) => push({ kind: 'counts', q: '', sorts: [], view: '', open: id, tab: '' });
+  // Receive and Unsorted (ADR-0094 decision 10): kept beside Verify, and absent where Verify is.
+  const [receiving, setReceiving] = useState(false);
+  const receivePlace = verifyHere?.scope ? { id: verifyHere.scope.id, label: verifyHere.words } : null;
   const openCountedItem = (nodeId: string) => {
     const hash = doc ? scanHash(doc, nodeId) : null;
     const st = hash ? parseHash(hash) : null;
@@ -982,7 +1054,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const resetSample = async () => {
     if (loadFirstSave == null || accountId == null || doc == null) return;
     const first = await loadFirstSave();
-    applyDocChange(restoreTo(doc, first, 'Reset the sample', { actor: accountId, now: Date.now() }));
+    applyDocChange(restoreTo(doc, first, 'Started the sample again', { actor: accountId, now: Date.now() }));
   };
   // Back is the tool row's, first in it, only while there is a page to go back from.
   const framed = Boolean(adding || (openKey && (ipamPage || page || (kind === 'addresses' && openRow) || kind === 'counts')));
@@ -1003,15 +1075,17 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     <SelectThingHint.Provider value="Open its page">
     <Shell
       {...shellProps}
+      path={withStartAgain(shellProps.path, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)}
       sideTabs={sideTabs}
       lens={lens}
       editor={null}
       viewOnly={!canDraw}
       mainView={mainView}
-      designExtra={doc != null && isSample ? <SampleChip onReset={canDraw && loadFirstSave != null ? resetSample : undefined} /> : undefined}
+      designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined}
       doing={doc != null ? doing : undefined}
     >
       {labels ? <LabelsPreview items={labels.items} note={labels.note} cables={labels.cables} brotherRows={labels.brotherRows} onClose={() => setLabels(null)} /> : null}
+      {receiving && verify ? <ReceiveSheet store={unsorted} place={receivePlace} onClose={() => setReceiving(false)} /> : null}
       {doc == null ? (
         <div className="inventory-place__loading">{loadError ?? <SkeletonRows label="Opening the design…" rows={9} />}</div>
       ) : (
@@ -1055,7 +1129,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
             onList={!openKey && !adding}
             onKind={switchKind}
             onView={onView}
-            onRemoveView={onRemoveView}
+            viewActions={savedViewActions}
             waiting={canDraw ? { count: waitingCount, onOpen: openWaiting } : undefined}
           />
           )}
@@ -1078,6 +1152,27 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                 />
               ) : (
                 <CountsList api={verify} doc={doc} onOpen={openCount} />
+              )}
+            </div>
+          ) : kind === 'unsorted' ? (
+            <div className="inventory-place__main">
+              {!verify || !session.designId ? (
+                <p className="inventory-place__muted">Unsorted is kept with a saved design.</p>
+              ) : (
+                <UnsortedPage
+                  store={unsorted}
+                  doc={doc}
+                  getDoc={() => liveDoc.current}
+                  canDraw={canDraw}
+                  accountId={accountId ?? ''}
+                  actor={ctx.actor ?? undefined}
+                  organisationId={organisationId}
+                  designId={session.designId}
+                  premisesId={addTo}
+                  apply={(next) => session.applyAndConfirm(next)}
+                  onReceive={() => setReceiving(true)}
+                  receiveInto={receivePlace?.label ?? null}
+                />
               )}
             </div>
           ) : kind === 'networks' ? (
@@ -1179,6 +1274,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                 hasQuery={q.trim() !== ''}
                 onUpdate={onUpdateView}
                 onSaveAs={onSaveAs}
+                canShare={canDraw && organisationId !== ''}
               />
               <ListToolbar
                 kindLabel={kindLabel}
@@ -1258,7 +1354,13 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                   canEdit={canDraw}
                   onCommit={onCommit}
                   onFilterTag={(tag) => go({ q: joinUnits([...units(q), `tags:${quoteValue(tag)}`]) })}
-                  onOpen={openPage}
+                  onOpen={(row) => {
+                    // A doc or a plan opens where it lives (#375); the list keeps its place and marks the row.
+                    if (workKinds.open(kind, row)) {
+                      rememberList({ lastOpened: row.key });
+                      setLastOpened(row.key);
+                    } else openPage(row);
+                  }}
                   rowMenu={(row) => deviceMenuOf(row.selection) ?? []}
                   sheet={sheet}
                   onToggleChecked={toggleChecked}

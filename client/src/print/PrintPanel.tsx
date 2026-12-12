@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { useGhostRef } from '../components/shell/ghost';
+import { CloseButton } from '../components/ui/NavButtons';
 import { PageCounter } from './PrintPreview';
 import { PRINT_SECTIONS, type CablesOption, type PrintJob, type PrintOptions, type PrintSection, type RackScope } from './printJob';
 import type { PaperSize } from './paper';
@@ -74,11 +75,12 @@ export function PrintPanel({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const hungRef = useGhostRef(panelRef);
+  // Sign-off ui-r1-rules: Print is a centred dialog over a wash, not a panel hung from the bar.
+  const scrimRef = useGhostRef<HTMLDivElement>();
   // Focus enters the panel on open and returns to whatever opened it on close.
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
-    panelRef.current?.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled)')?.focus();
+    (panelRef.current?.querySelector<HTMLElement>('input:not(:disabled)') ?? panelRef.current?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus();
     return () => opener?.focus?.();
   }, []);
 
@@ -155,10 +157,12 @@ export function PrintPanel({
   }, [onCancel]);
 
   return (
-    <div className="print-panel" role="dialog" aria-labelledby="print-panel-title" data-testid="print-panel" ref={hungRef}>
+    <div ref={scrimRef} className="float-scrim" onPointerDown={(e) => e.target === e.currentTarget && onCancel()}>
+    <div className="print-panel" role="dialog" aria-modal="true" aria-labelledby="print-panel-title" data-testid="print-panel" ref={panelRef}>
       <PageCounter job={countJob} onCounts={setCounts} />
       <div className="print-panel__head">
         <span id="print-panel-title" className="print-panel__title">Print a pack · {designName}</span>
+        <CloseButton what="Print" onClick={onCancel} />
       </div>
 
       <table className="print-panel__pages" data-testid="print-pages">
@@ -302,6 +306,7 @@ export function PrintPanel({
           Cancel
         </button>
       </div>
+    </div>
     </div>
   );
 }

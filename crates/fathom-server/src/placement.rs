@@ -73,6 +73,7 @@ use crate::keys::KeyRing;
 use crate::operators::{self, OperatorError};
 use crate::secret::Secret;
 use crate::sessions::{PrincipalKind, SessionError, SessionStore, VerifiedSession};
+use crate::wire::{field_text, read_fields};
 
 // ---- The labels ----
 
@@ -1170,14 +1171,12 @@ pub struct PlacementState {
     pub client_address: ClientAddress,
 }
 
-impl axum::extract::FromRequest<PlacementState> for Signed {
-    type Rejection = Refusal;
-
-    async fn from_request(
-        request: Request,
-        state: &PlacementState,
-    ) -> Result<Self, Self::Rejection> {
-        Signed::from_request_for(request, &state.sessions, &state.client_address).await
+impl crate::signed::SignedRoutes for PlacementState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &ClientAddress {
+        &self.client_address
     }
 }
 
@@ -1251,9 +1250,9 @@ async fn request_placement(
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
     let fields = read_fields(&signed.body, 4)?;
-    let hosts = text(&fields[0], "placement hosts")?;
-    let sources = text(&fields[1], "placement sources")?;
-    let window = text(&fields[2], "placement window")?;
+    let hosts = field_text(&fields[0], "placement hosts")?;
+    let sources = field_text(&fields[1], "placement sources")?;
+    let window = field_text(&fields[2], "placement window")?;
     let window_seconds = if window.trim().is_empty() {
         DEFAULT_WINDOW_SECONDS
     } else {
@@ -1283,53 +1282,10 @@ async fn request_placement(
 }
 
 async fn verify(state: &PlacementState, signed: &Signed) -> Result<VerifiedSession, Refusal> {
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let result: Result<VerifiedSession, Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        // ADR-0057 decision 7: the ending delete a mismatch triggers must run on this
-        // transaction; the row just advanced is locked, so a separate connection's
-        // `DELETE` would wait forever.
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(session)
-    }
-    .await;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let session = result?;
+    // In a transaction of its own, committed whatever it decides (`Signed::verify_alone`).
+    let session = signed.verify_alone(state).await?;
     note_acting_operator(&session);
     Ok(session)
-}
-
-fn read_fields(body: &[u8], n: usize) -> Result<Vec<Vec<u8>>, Refusal> {
-    let mut rest = body;
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        let (field, remainder) =
-            crypto::read_lp(rest).ok_or(Refusal::from(SessionError::Malformed("request body")))?;
-        out.push(field.to_vec());
-        rest = remainder;
-    }
-    if !rest.is_empty() {
-        return Err(SessionError::Malformed("request body").into());
-    }
-    Ok(out)
-}
-
-fn text(field: &[u8], what: &'static str) -> Result<String, Refusal> {
-    String::from_utf8(field.to_vec()).map_err(|_| SessionError::Malformed(what).into())
 }
 
 // ---- The test-send's rate limit ----

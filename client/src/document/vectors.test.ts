@@ -29,10 +29,10 @@ function toHex(bytes: Uint8Array): string {
 const vectors = Object.entries(vectorModules).sort(([a], [b]) => a.localeCompare(b));
 
 describe('Rust-made vectors (client/src/document/vectors/*.plain)', () => {
-  if (vectors.length === 0) {
-    it.skip('no vectors present yet — the other builder has not landed client/src/document/vectors/ in this worktree; run again after merging', () => {});
-    return;
-  }
+  // Missing vectors fail, never skip: a suite that passes with nothing to check proves nothing.
+  it('finds the vectors under client/src/document/vectors/', () => {
+    expect(vectors.length, 'no *.plain vectors under client/src/document/vectors/').toBeGreaterThan(0);
+  });
 
   for (const [path, text] of vectors) {
     it(`${path}: reads and re-writes byte-identical`, () => {

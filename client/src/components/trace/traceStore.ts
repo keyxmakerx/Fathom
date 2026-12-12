@@ -13,6 +13,9 @@ export interface TraceState {
   frame?: number;
   /** The last `frame` the canvas has moved for. The hops wait for it. */
   framed?: number;
+  /** While stepping through: the place in `result.hops` of the hop the card is on. The canvas frames that hop
+   * alone at each new `frame`, and its mark stands out. Absent or null otherwise. */
+  focus?: number | null;
 }
 
 export interface TraceStore {
@@ -59,5 +62,12 @@ export function useTraceRevealed(): number | null {
 export function useTraceFrame(): number | null {
   const store = useContext(TraceContext);
   const get = (): number | null => store?.get().frame ?? null;
+  return useSyncExternalStore(store?.subscribe ?? NO_SUBSCRIBE, get, get);
+}
+
+/** The hop being stepped through, by its place in the drawn result's hops, or null when not stepping. */
+export function useTraceFocus(): number | null {
+  const store = useContext(TraceContext);
+  const get = (): number | null => store?.get().focus ?? null;
   return useSyncExternalStore(store?.subscribe ?? NO_SUBSCRIBE, get, get);
 }

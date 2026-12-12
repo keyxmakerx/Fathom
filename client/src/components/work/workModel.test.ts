@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parseDesignWork, parseWork, type WorkRow } from '../../api/work';
 import { DEVICE_WORDS } from '../drawing/contextMenuItems';
-import { NO_FILTERS, WORK_EMPTY, initialsOfName, loadFilters, saveFilters, isLate, numberOf, sections, sitesOf, stateLine, whereOf, whoOf } from './workModel';
+import { NO_FILTERS, WORK_EMPTY, initialsOfName, loadFilters, saveFilters, startFilters, isLate, numberOf, sections, sitesOf, stateLine, whereOf, whoOf } from './workModel';
 
 const enc = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
 
@@ -132,6 +132,31 @@ describe('the Work filters, kept for the session', () => {
     expect(loadFilters(s, 'org1')).toEqual(NO_FILTERS);
     s.setItem('fathom.work.filters.org1', JSON.stringify({ kind: 'nonsense', mine: 'yes', design: 4 }));
     expect(loadFilters(s, 'org1')).toEqual(NO_FILTERS);
+  });
+});
+
+describe('Work as the design\'s fifth view (UI review r1, ui-r1-work)', () => {
+  const memory = () => {
+    const m = new Map<string, string>();
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+  };
+
+  it('starts on the open design, and Home on every site', () => {
+    expect(loadFilters(memory(), 'org1', 'd1')).toEqual({ kind: 'all', mine: false, design: 'd1' });
+    expect(loadFilters(memory(), 'org1')).toEqual(NO_FILTERS);
+    expect(startFilters(null)).toEqual(NO_FILTERS);
+  });
+
+  it('keeps each design\'s filters apart from Home\'s, so "Every site" chosen in one is not forced on the other', () => {
+    const s = memory();
+    saveFilters(s, 'org1', { kind: 'plan', mine: false, design: '' }, 'd1');
+    expect(loadFilters(s, 'org1', 'd1')).toEqual({ kind: 'plan', mine: false, design: '' });
+    expect(loadFilters(s, 'org1')).toEqual(NO_FILTERS);
+    expect(loadFilters(s, 'org1', 'd2')).toEqual({ kind: 'all', mine: false, design: 'd2' });
+  });
+
+  it('names the open design in the site menu before it has any work', () => {
+    expect(sitesOf([], { id: 'd9', name: 'Closet B' })).toEqual([{ id: 'd9', name: 'Closet B' }]);
   });
 });
 

@@ -191,6 +191,30 @@ describe('LiveFeed (one tab, no Web Locks)', () => {
   });
 });
 
+describe('LiveFeed when its run loop itself fails', () => {
+  it('says down, with a reason, instead of going quiet while still looking live', async () => {
+    const said: { status: FeedStatus; why?: string }[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const feed = new LiveFeed({
+      organisationId: 'o1',
+      designId: 'd1',
+      since: () => 0,
+      events: { frame: () => {}, status: (status, why) => said.push({ status, why }) },
+      open: async () => {
+        throw new TypeError('network');
+      },
+      // The wait between tries fails: nothing inside the loop catches that.
+      delay: () => Promise.reject(new Error('timer gone')),
+    });
+    feed.start();
+    await vi.waitFor(() => expect(said.length).toBe(2));
+    feed.stop();
+    warn.mockRestore();
+    expect(said.map((s) => s.status)).toEqual(['down', 'down']);
+    expect(said[1]!.why).toMatch(/Live updates stopped/);
+  });
+});
+
 describe('liveChannelName', () => {
   it('differs by account and design, and not by tab, so one account shares one stream', () => {
     const a = liveChannelName('d1', 'acct1');

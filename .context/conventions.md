@@ -230,6 +230,26 @@ The override field is `risk_caption_override` (`61` §4.6).
 - No session history, brief items or "this task". Name the ADR or doc when the reason lives there.
 - When you edit code under a long comment, cut the comment down.
 
+## One copy of each rule (owner, 2026-12-11)
+
+As little copied code as possible: shared, but never looser.
+
+1. Before writing a helper, search for one. Reuse it, or move it into a shared module and call it
+   from both places. Never add a second copy.
+2. Security checks live in one place each: the `Signed` extractor (`signed.rs`),
+   `grants::is_steward`, `field_defs::is_unsafe_char`, the one outside-JSON parser, the Rust
+   redaction gate. Call them; never re-implement one, even "slightly different".
+3. Shared does not mean looser. The shared version takes the strictest of the copies it replaces,
+   with a test for the case the looser copy let through.
+4. **New graph rules go in the Rust engine**, reached from the client through WASM, not in client
+   TypeScript. A rule that already lives in `client/src/document/` moves to Rust when it is next
+   changed.
+5. New work goes in new modules or hooks. Do not grow `operators.rs`, `design_api.rs`,
+   `sessions.rs`, `grants.rs`, `RacksPlace.tsx`, `Drawing.tsx`, `App.tsx` or `Editor.tsx`, and add
+   no new `eslint-disable react-hooks/exhaustive-deps` without a one-line reason.
+6. Every pull request description has a line `Reused / shared:` naming what was reused or made
+   shared, or "nothing new to share".
+
 ## Length and depth
 
 Reference documents for an implementer, not summaries. A document that could be replaced by three

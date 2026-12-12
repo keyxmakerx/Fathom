@@ -396,6 +396,43 @@ FATHOM_DEVICE_READ=on docker compose --profile reader up -d
 - This part carries the switches and the socket only. The reader answers a ping and nothing else
   until SNMPv3 and SSH reads arrive in the parts after it.
 
+### Monitoring sources and sweeps (sign-off research-discovery-status)
+
+The organisation's Steward (a Steward at the organisation's root, not of one folder) may list a
+**monitoring source** (Zabbix 7.0 or later) under Steward › Device reading, and **sweep** a range for
+SNMPv3 agents. Both need device reading on, and both stay inside the listed ranges. Each design's Found
+list, the source it reads and its Read now are that Steward's too; anyone who can read a design sees its
+up or down dots.
+
+- **Only the reader talks to Zabbix.** The server never opens a connection to an address a Steward typed:
+  the reader does, over HTTPS (rustls, with the Mozilla roots from `webpki-roots`, or a private
+  authority's PEM the Steward pastes), and sends Zabbix two fixed calls with named fields:
+  `apiinfo.version` (without the token) and `host.get`, after `hostgroup.get` when a design names host
+  groups. Each string Zabbix answers passes the redaction gate's detector before it is kept.
+- **The token is a vault login.** Make an API token in Zabbix for a user that can only read, add it to
+  the vault as an API login, tick "This is a read-only account" and copy it for Fathom. Each read opens it
+  for that one job and files `vault_read`.
+- **Give that user as little as Zabbix allows.** From Zabbix's 7.0 source, read 2026-12-11
+  (`github.com/zabbix/zabbix`, branch `release/7.0`): `host.get` and `hostgroup.get` need user type
+  *User* (`ACCESS_RULES` in `ui/include/classes/api/services/CHostGeneral.php` and `CHostGroup.php`);
+  `apiinfo.version` needs no login (`CAPIInfo.php`); a user who is not a Super admin sees only hosts in
+  groups its user groups may read (`CHost.php`, the permission join; `PERM_READ` is 2 in
+  `ui/include/defines.inc.php`); and a role can limit the API to a list of methods (`api.mode`
+  `ZBX_ROLE_RULE_API_MODE_ALLOW`, `CRole.php`). So: a role of type User whose API access is an allow list
+  of `host.get`, `hostgroup.get` and `apiinfo.version`, and a user group with Read on the host groups the
+  designs need. Branch `release/6.0` has no `Authorization: Bearer` and no `selectHostGroups`, so Fathom
+  refuses a Zabbix older than 7.0.
+- **Status is never stored.** An open design asks for its source's up or down every three minutes while
+  the page is in view; the server holds the answer in memory for two minutes for everyone on that design,
+  then forgets it. Each read that reaches Zabbix files `vault_read`. Nothing alerts.
+- **A sweep sends no login.** It sends SNMPv3's discovery message (RFC 3414 §4), at most 256 addresses, a
+  /24 or narrower inside one listed range, twenty a second, and waits three seconds for answers. What
+  answers joins the approval list as any first contact does; nothing is read from it until a Steward
+  approves it. Each sweep is on the organisation's history as `device_read_swept`, each source added or
+  removed as `device_read_source_set`.
+- **Not a port scan.** Fathom never runs nmap or probes ports. A device that answers none of SNMPv3,
+  LLDP, the ARP and MAC tables and the monitor stays unfound.
+
 ### Termix's add-ons, and the way without each (ADR-0080)
 
 Fathom uses four of Termix's add-ons when they are there, and one switch of its own. Each works
@@ -598,6 +635,9 @@ Three things make it work:
    `https://fathom.example.org` (`https://`, or `http://` to a loopback host; no path). Every
    link in a mail is built from it and never from a request's `Host` header, which anyone can
    choose. Unset, no mail with a link is written and the server says so at startup.
+   **It also scopes passkeys** (ADR-0100): a passkey belongs to this address's host, so changing
+   the host makes every passkey unusable and people sign in with their authenticator app instead.
+   Passkeys need a domain name (not an IP address) and `https://`, except `http://localhost`.
 3. **`FATHOM_SMTP_CA`**, only if the relay's certificate comes from a private CA: a PEM file,
    mounted into the container, trusted beside Mozilla's roots. There is no switch to skip
    checking the certificate. `none` as the TLS mode is refused unless the relay is on the

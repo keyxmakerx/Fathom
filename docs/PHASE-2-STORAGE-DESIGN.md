@@ -718,6 +718,8 @@ three chain levels are the admin design's §7.1; the migration is `0009_chains_a
 | `fathom/site/setting/request/v1` | the bytes an operator signs to REQUEST a settings change (admin §5.3) | 0015 |
 | `fathom/site/setting/second/v1` | the bytes a DIFFERENT operator signs to second one (admin §5.5) | 0015 |
 | `fathom/site/operator/request/v1` | the bytes an operator signs to request a new operator (admin §5.5) | 0015 |
+| `fathom/webauthn/user-handle/v1` | an account's WebAuthn user handle: `H(LP(tag) ‖ LP(deployment) ‖ LP(account))`. Stable per account, so a password manager keeps one entry, and carries no address (ADR-0100) | 0100, `webauthn.rs` |
+| `fathom/webauthn/signin/v1` | the challenge a passkey signs at sign-in: `H(LP(tag) ‖ LP(session challenge))`, so the assertion is spent with the sign-in nonce and is worthless for any other session key (ADR-0100) | 0100, `webauthn.rs` |
 | `fathom/grant/challenge/v1`, `fathom/grant/second/challenge/v1` | **Reserved. Nothing writes them.** WebAuthn challenges, admin §15.4 | — |
 | `fathom/scope/move/v1`, `fathom/device/reparent/v1` | **Reserved. Nothing writes them.** Admin §3.6 | — |
 

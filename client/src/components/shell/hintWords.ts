@@ -13,7 +13,7 @@ export const VIEW_HINT: Record<MainView, string> = {
   inventory: 'Everything in this design as lists: devices, ports, cables, networks and addresses.',
   sheet: 'The same lists as one spreadsheet, a tab for each list.',
 };
-export const WORK_HINT = "Every site's work in one place: planned changes, things that are down, and orders.";
+export const WORK_HINT = "Planned changes, things that are down, and orders: this design's in a design, every site's on Home.";
 
 export const BAR_HINT = {
   home: 'Your designs, your work and your settings.',
@@ -57,6 +57,23 @@ export const LENS_HINT_INVENTORY: Record<Lens, string> = {
   owner: 'The lists show who looks after each thing.',
 };
 
+/** UI review r1 (ui-r1-editor-lens): every view shows the same five lenses; one that changes nothing there is
+ * greyed, and says why and where it does. */
+export const LENS_OFF_WHY: Record<'racks' | 'inventory', Partial<Record<Lens, string>>> = {
+  racks: {
+    owner: 'Nothing to draw on the canvas yet. Inventory and the Sheet show who looks after each thing.',
+  },
+  inventory: {
+    links: 'The lists have no link columns. Links colours the lines in the Diagram view.',
+  },
+};
+
+/** The same, short enough for a row of the phone's lens picker. */
+export const LENS_OFF_SHORT: Record<'racks' | 'inventory', Partial<Record<Lens, string>>> = {
+  racks: { owner: 'not drawn yet' },
+  inventory: { links: 'Diagram view only' },
+};
+
 export const TOOL_HINT = {
   select: 'Drag a box around things to select them. Drag a rack to move it.',
   pan: 'Drag the drawing to move around it.',
@@ -83,4 +100,5 @@ export const DOCK_HINT: Record<string, string> = {
   History: 'Every saved change to this design: who made it and when. Any version can be brought back.',
   Checks: 'Mistakes Fathom found in this design, each with why it matters and how to fix it.',
   Docs: 'Notes, links and files kept with this design.',
+  Found: 'What the reads already taken saw that this design does not have yet. Add, hide or ignore each.',
 };
