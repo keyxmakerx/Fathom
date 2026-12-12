@@ -69,7 +69,7 @@ describe('the upload buttons (r97)', () => {
     const { estate } = await import('../../document/firmwareFixture');
     const api = { doc: estate().doc } as unknown as Parameters<typeof UploadForm>[0]['api'];
     const out = renderToStaticMarkup(createElement(UploadForm, { api, onDone: () => {}, onCancel: () => {} }));
-    expect(out).toContain('class="fw-btn fw-file__pick"');
+    expect(out).toContain('class="btn fw-file__pick"');
     expect(out).not.toContain('fw-shine');
     expect(out).toContain('Choose file');
     expect(out).toContain('No file chosen');

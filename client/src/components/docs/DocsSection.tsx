@@ -2,7 +2,7 @@ import { useContext } from 'react';
 import { DocsContext } from './context';
 import './docs.css';
 
-/** The "Docs" line in a thing's panel: its own docs, then its model's, and "+ Add doc". */
+/** The "Docs" line in a thing's panel: its own docs, then its model's, and "+ Add a doc". */
 export function DocsSection({ ownerId, model }: { ownerId: string; model?: string | null }) {
   const api = useContext(DocsContext);
   if (!api) return null;
@@ -24,8 +24,8 @@ export function DocsSection({ ownerId, model }: { ownerId: string; model?: strin
         ))}
       </ul>
       {api.canEdit ? (
-        <button type="button" className="docs-link" onClick={() => api.open({ kind: 'new', ownerId, model })}>
-          + Add doc
+        <button type="button" className="btn-quiet docs-section__add" onClick={() => api.open({ kind: 'new', ownerId, model })}>
+          + Add a doc
         </button>
       ) : null}
     </div>

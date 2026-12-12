@@ -73,9 +73,13 @@
   cursor: pointer;
 }
 
+/* Disabled, it fades to its outline, not a grey slab (sign-off ui-r1-rules). */
 .signin__submit:disabled {
   cursor: not-allowed;
-  opacity: var(--phantom);
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--control-line);
+  opacity: 0.45;
 }
 
 .signin__refusal {
@@ -303,15 +307,23 @@
   gap: var(--s4);
 }
 
-.account__back {
-  padding: 0;
-  border: 0;
-  background: none;
+/* Your account, as a page under the bar (ui-r1-rules): it scrolls, its sections sit in two columns on a wide
+   window, and Back is first, at the top left. */
+.account-page {
+  height: 100%;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: var(--s5) var(--s6) var(--s6);
+  background: var(--page);
   color: var(--ink);
-  font: inherit;
-  font-size: var(--t-body);
-  text-decoration: underline;
-  cursor: pointer;
+}
+
+.account-page .account__card {
+  max-width: 980px;
+}
+
+.account__back {
+  margin-bottom: var(--s4);
 }
 
 /* Columns rather than a grid, so a short section (Appearance) does not leave
