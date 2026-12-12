@@ -18,7 +18,7 @@ import {
 } from '../../vault/session';
 import { describeError } from '../design/useDesignSession';
 import { VaultModal } from './Modal';
-import { ago } from './parts';
+import { daysAgo } from '../../time';
 
 export type FathomAct = 'on' | 'off' | 'countersign';
 
@@ -36,7 +36,7 @@ export function fathomUseText(entry: VaultEntry): string | null {
   if (!f || f.state === 'off') return null;
   if (f.reads === 0 || f.lastRead == null) return f.state === 'on' ? 'Fathom has not used it yet' : null;
   const purpose = f.lastPurpose === 'autopopulate' ? ', for Auto-populate' : f.lastPurpose === 'check' ? ', to check it still works' : '';
-  return `Fathom used it ${f.reads === 1 ? 'once' : `${f.reads} times`} · last ${ago(f.lastRead)}${purpose}`;
+  return `Fathom used it ${f.reads === 1 ? 'once' : `${f.reads} times`} · last ${daysAgo(f.lastRead)}${purpose}`;
 }
 
 /** The people besides its owner who hold it now, by name. */
@@ -86,10 +86,10 @@ export function FathomDialog({
         <p className="vault-note vault-note--caution">{FATHOM_OFF_TEXT}</p>
         {failed}
         <div className="vault-actions">
-          <button type="button" className="vault-btn btn-main" disabled={busy} onClick={() => run(() => stopFathomUse(organisation, entry.id))} data-testid="vault-fathom-off-go">
+          <button type="button" className="btn btn-main" disabled={busy} onClick={() => run(() => stopFathomUse(organisation, entry.id))} data-testid="vault-fathom-off-go">
             {busy ? 'Stopping…' : 'Stop Fathom using it'}
           </button>
-          <button type="button" className="vault-btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
         </div>
@@ -104,7 +104,7 @@ export function FathomDialog({
     return (
       <VaultModal title={`Sign for Fathom to use ${entry.name}`} onClose={onClose} testId="vault-fathom-countersign">
         <p>
-          {f?.consentedByName ?? 'Its owner'} asked {f ? ago(f.consentAt * 1000) : ''} for Fathom to keep a copy of this login it can open
+          {f?.consentedByName ?? 'Its owner'} asked {f ? daysAgo(f.consentAt * 1000) : ''} for Fathom to keep a copy of this login it can open
           itself. Other people hold it too, so a second admin signs before Fathom uses it.
         </p>
         <div className="vault-note vault-note--caution">
@@ -118,10 +118,10 @@ export function FathomDialog({
         </label>
         {failed}
         <div className="vault-actions">
-          <button type="button" className="vault-btn btn-main" disabled={busy || !read || changed} onClick={() => run(() => countersignFathomUse(organisation, entry))} data-testid="vault-fathom-countersign-go">
+          <button type="button" className="btn btn-main" disabled={busy || !read || changed} onClick={() => run(() => countersignFathomUse(organisation, entry))} data-testid="vault-fathom-countersign-go">
             {busy ? 'Signing…' : 'Sign'}
           </button>
-          <button type="button" className="vault-btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
         </div>
@@ -155,10 +155,10 @@ export function FathomDialog({
       </label>
       {failed}
       <div className="vault-actions">
-        <button type="button" className="vault-btn btn-main" disabled={busy || !read || overview.fathomKeyId == null} onClick={() => run(() => letFathomUse(organisation, overview, entry))} data-testid="vault-fathom-on-go">
+        <button type="button" className="btn btn-main" disabled={busy || !read || overview.fathomKeyId == null} onClick={() => run(() => letFathomUse(organisation, overview, entry))} data-testid="vault-fathom-on-go">
           {busy ? 'Signing…' : 'Let Fathom use it'}
         </button>
-        <button type="button" className="vault-btn" onClick={onClose}>
+        <button type="button" className="btn" onClick={onClose}>
           Cancel
         </button>
       </div>

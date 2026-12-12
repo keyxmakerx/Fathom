@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.40";
+    pub const SCHEMA_VERSION: &str = "0.44";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -544,12 +544,27 @@ mod body {
         IpamAsnRange,
         /// One ASN in the plan, from a range or on its own (ADR-0083 decision 4).
         IpamAsn,
+        /// A device's own DHCP server, as its config states it: one node per server the device
+        /// runs (a Junos dhcp-local-server group, an EOS interface with `dhcp server ipv4`), and
+        /// the units it answers on by ServesDhcpOn. DhcpRelay's sibling: a relay forwards to a
+        /// server, this is the server. Fathom never observes a lease or a pool; this is what the
+        /// config SAYS, and a finding must never imply it watched a packet.
+        DhcpServer,
+        /// An address a load balancer answers on and hands to a pool (ADR-0093). BIG-IP writes
+        /// `ltm virtual NAME { destination 10.1.1.10:443 ip-protocol tcp pool web }`; destination
+        /// defaults to any:any, ip-protocol to any, and a virtual server is enabled unless disabled
+        /// (F5, tmsh reference v15, ltm virtual, read 2026-12-11).
+        VirtualServer,
+        /// The servers a virtual server hands flows to (ADR-0093). BIG-IP's `ltm pool NAME { members { ... } }`.
+        LbPool,
+        /// One server in a pool, by address (ADR-0093). The trace finds the device that holds it by address.
+        LbPoolMember,
     }
 
     impl NodeKind {
-        pub const COUNT: usize = 94;
+        pub const COUNT: usize = 98;
         /// Every kind, declaration order.
-        pub const ALL: [NodeKind; 94] = [
+        pub const ALL: [NodeKind; 98] = [
             NodeKind::Site,
             NodeKind::Device,
             NodeKind::Chassis,
@@ -644,6 +659,10 @@ mod body {
             NodeKind::IpamVlan,
             NodeKind::IpamAsnRange,
             NodeKind::IpamAsn,
+            NodeKind::DhcpServer,
+            NodeKind::VirtualServer,
+            NodeKind::LbPool,
+            NodeKind::LbPoolMember,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -744,6 +763,10 @@ mod body {
                 NodeKind::IpamVlan => "IpamVlan",
                 NodeKind::IpamAsnRange => "IpamAsnRange",
                 NodeKind::IpamAsn => "IpamAsn",
+                NodeKind::DhcpServer => "DhcpServer",
+                NodeKind::VirtualServer => "VirtualServer",
+                NodeKind::LbPool => "LbPool",
+                NodeKind::LbPoolMember => "LbPoolMember",
             }
         }
         pub fn from_name(name: &str) -> Option<NodeKind> {
@@ -842,6 +865,10 @@ mod body {
                 "IpamVlan" => Some(NodeKind::IpamVlan),
                 "IpamAsnRange" => Some(NodeKind::IpamAsnRange),
                 "IpamAsn" => Some(NodeKind::IpamAsn),
+                "DhcpServer" => Some(NodeKind::DhcpServer),
+                "VirtualServer" => Some(NodeKind::VirtualServer),
+                "LbPool" => Some(NodeKind::LbPool),
+                "LbPoolMember" => Some(NodeKind::LbPoolMember),
                 _ => None,
             }
         }
@@ -946,6 +973,10 @@ mod body {
                 NodeKind::IpamVlan => &[],
                 NodeKind::IpamAsnRange => &[&["name"]],
                 NodeKind::IpamAsn => &[&["asn"]],
+                NodeKind::DhcpServer => &[],
+                NodeKind::VirtualServer => &[&["owner(Device)", "name"]],
+                NodeKind::LbPool => &[&["owner(Device)", "name"]],
+                NodeKind::LbPoolMember => &[&["owner(LbPool)", "address", "port"]],
             }
         }
         /// The kind's layer (62 §4.2).
@@ -1045,6 +1076,10 @@ mod body {
                 NodeKind::IpamVlan => Layer::Plan,
                 NodeKind::IpamAsnRange => Layer::Plan,
                 NodeKind::IpamAsn => Layer::Plan,
+                NodeKind::DhcpServer => Layer::Config,
+                NodeKind::VirtualServer => Layer::Config,
+                NodeKind::LbPool => Layer::Config,
+                NodeKind::LbPoolMember => Layer::Config,
             }
         }
         /// Whether the kind participates in emit at all (62 §4.2); `false`
@@ -1145,6 +1180,10 @@ mod body {
                 NodeKind::IpamVlan => false,
                 NodeKind::IpamAsnRange => false,
                 NodeKind::IpamAsn => false,
+                NodeKind::DhcpServer => true,
+                NodeKind::VirtualServer => false,
+                NodeKind::LbPool => false,
+                NodeKind::LbPoolMember => false,
             }
         }
         /// The schema minor that first declared the kind (`since:`); `None`
@@ -1246,6 +1285,10 @@ mod body {
                 NodeKind::IpamVlan => Some(36),
                 NodeKind::IpamAsnRange => Some(36),
                 NodeKind::IpamAsn => Some(36),
+                NodeKind::DhcpServer => Some(41),
+                NodeKind::VirtualServer => Some(43),
+                NodeKind::LbPool => Some(43),
+                NodeKind::LbPoolMember => Some(43),
             }
         }
         /// The kind's declared field keys, declaration order (62 §4.3). A key
@@ -1289,7 +1332,7 @@ mod body {
                 NodeKind::TrafficSelector => &[crate::bag::FieldKey(183), crate::bag::FieldKey(184), crate::bag::FieldKey(185), crate::bag::FieldKey(186), crate::bag::FieldKey(187), crate::bag::FieldKey(188)],
                 NodeKind::Tunnel => &[crate::bag::FieldKey(189), crate::bag::FieldKey(190), crate::bag::FieldKey(191), crate::bag::FieldKey(192)],
                 NodeKind::SecurityFlowSettings => &[crate::bag::FieldKey(193), crate::bag::FieldKey(194), crate::bag::FieldKey(195), crate::bag::FieldKey(196), crate::bag::FieldKey(197)],
-                NodeKind::SystemSettings => &[crate::bag::FieldKey(198), crate::bag::FieldKey(199), crate::bag::FieldKey(200)],
+                NodeKind::SystemSettings => &[crate::bag::FieldKey(198), crate::bag::FieldKey(199), crate::bag::FieldKey(200), crate::bag::FieldKey(646), crate::bag::FieldKey(647)],
                 NodeKind::NtpServer => &[crate::bag::FieldKey(201), crate::bag::FieldKey(202), crate::bag::FieldKey(203)],
                 NodeKind::SyslogTarget => &[crate::bag::FieldKey(204), crate::bag::FieldKey(205), crate::bag::FieldKey(206), crate::bag::FieldKey(207)],
                 NodeKind::PhysicalPort => &[crate::bag::FieldKey(208), crate::bag::FieldKey(209), crate::bag::FieldKey(210), crate::bag::FieldKey(211), crate::bag::FieldKey(325), crate::bag::FieldKey(412), crate::bag::FieldKey(413), crate::bag::FieldKey(462), crate::bag::FieldKey(553), crate::bag::FieldKey(212), crate::bag::FieldKey(213), crate::bag::FieldKey(214), crate::bag::FieldKey(215)],
@@ -1347,6 +1390,10 @@ mod body {
                 NodeKind::IpamVlan => &[crate::bag::FieldKey(618), crate::bag::FieldKey(619), crate::bag::FieldKey(620), crate::bag::FieldKey(621), crate::bag::FieldKey(622), crate::bag::FieldKey(623), crate::bag::FieldKey(624)],
                 NodeKind::IpamAsnRange => &[crate::bag::FieldKey(625), crate::bag::FieldKey(626), crate::bag::FieldKey(627), crate::bag::FieldKey(628), crate::bag::FieldKey(629), crate::bag::FieldKey(630)],
                 NodeKind::IpamAsn => &[crate::bag::FieldKey(631), crate::bag::FieldKey(632), crate::bag::FieldKey(633), crate::bag::FieldKey(634), crate::bag::FieldKey(635), crate::bag::FieldKey(636)],
+                NodeKind::DhcpServer => &[crate::bag::FieldKey(648)],
+                NodeKind::VirtualServer => &[crate::bag::FieldKey(649), crate::bag::FieldKey(650), crate::bag::FieldKey(651), crate::bag::FieldKey(652), crate::bag::FieldKey(653), crate::bag::FieldKey(654)],
+                NodeKind::LbPool => &[crate::bag::FieldKey(655)],
+                NodeKind::LbPoolMember => &[crate::bag::FieldKey(656), crate::bag::FieldKey(657)],
             }
         }
     }
@@ -1758,12 +1805,27 @@ mod body {
         ReservedFor,
         /// ADR-0076. The issue a part went away for repair under.
         ForIssue,
+        /// The device that runs the DHCP server. HasDhcpRelay's shape.
+        HasDhcpServer,
+        /// The units whose clients this server answers (sign-off r145). The VLAN is reached on
+        /// from the unit by L3Interface, so "which VLANs does a server answer" is two hops.
+        ServesDhcpOn,
+        /// A load balancer's virtual servers (ADR-0093).
+        HasVirtualServer,
+        /// A load balancer's pools (ADR-0093).
+        HasLbPool,
+        /// A pool's members (ADR-0093).
+        HasPoolMember,
+        /// tmsh `ltm virtual V { pool P }` (ADR-0093). None means the design does not say where it sends a flow.
+        UsesPool,
+        /// The source NAT pool a virtual server translates from when source_translation is snat_pool (ADR-0093).
+        SnatFrom,
     }
 
     impl EdgeKind {
-        pub const COUNT: usize = 132;
+        pub const COUNT: usize = 139;
         /// Every kind, declaration order.
-        pub const ALL: [EdgeKind; 132] = [
+        pub const ALL: [EdgeKind; 139] = [
             EdgeKind::HasDevice,
             EdgeKind::HasChassis,
             EdgeKind::HasRedundancyGroup,
@@ -1896,6 +1958,13 @@ mod body {
             EdgeKind::InStore,
             EdgeKind::ReservedFor,
             EdgeKind::ForIssue,
+            EdgeKind::HasDhcpServer,
+            EdgeKind::ServesDhcpOn,
+            EdgeKind::HasVirtualServer,
+            EdgeKind::HasLbPool,
+            EdgeKind::HasPoolMember,
+            EdgeKind::UsesPool,
+            EdgeKind::SnatFrom,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -2034,6 +2103,13 @@ mod body {
                 EdgeKind::InStore => "InStore",
                 EdgeKind::ReservedFor => "ReservedFor",
                 EdgeKind::ForIssue => "ForIssue",
+                EdgeKind::HasDhcpServer => "HasDhcpServer",
+                EdgeKind::ServesDhcpOn => "ServesDhcpOn",
+                EdgeKind::HasVirtualServer => "HasVirtualServer",
+                EdgeKind::HasLbPool => "HasLbPool",
+                EdgeKind::HasPoolMember => "HasPoolMember",
+                EdgeKind::UsesPool => "UsesPool",
+                EdgeKind::SnatFrom => "SnatFrom",
             }
         }
         pub fn from_name(name: &str) -> Option<EdgeKind> {
@@ -2170,6 +2246,13 @@ mod body {
                 "InStore" => Some(EdgeKind::InStore),
                 "ReservedFor" => Some(EdgeKind::ReservedFor),
                 "ForIssue" => Some(EdgeKind::ForIssue),
+                "HasDhcpServer" => Some(EdgeKind::HasDhcpServer),
+                "ServesDhcpOn" => Some(EdgeKind::ServesDhcpOn),
+                "HasVirtualServer" => Some(EdgeKind::HasVirtualServer),
+                "HasLbPool" => Some(EdgeKind::HasLbPool),
+                "HasPoolMember" => Some(EdgeKind::HasPoolMember),
+                "UsesPool" => Some(EdgeKind::UsesPool),
+                "SnatFrom" => Some(EdgeKind::SnatFrom),
                 _ => None,
             }
         }
@@ -2308,6 +2391,13 @@ mod body {
                 EdgeKind::InStore => EdgeClass::Reference,
                 EdgeKind::ReservedFor => EdgeClass::Reference,
                 EdgeKind::ForIssue => EdgeClass::Reference,
+                EdgeKind::HasDhcpServer => EdgeClass::Containment,
+                EdgeKind::ServesDhcpOn => EdgeClass::Reference,
+                EdgeKind::HasVirtualServer => EdgeClass::Containment,
+                EdgeKind::HasLbPool => EdgeClass::Containment,
+                EdgeKind::HasPoolMember => EdgeClass::Containment,
+                EdgeKind::UsesPool => EdgeClass::Reference,
+                EdgeKind::SnatFrom => EdgeClass::Reference,
             }
         }
     }
@@ -2486,7 +2576,7 @@ mod body {
                 EdgeKind::EntersAt => &[NodeKind::PathSegment],
                 EdgeKind::ExitsAt => &[NodeKind::PathSegment],
                 EdgeKind::MustTraverse => &[NodeKind::PathSegment],
-                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue],
+                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue, NodeKind::DhcpServer, NodeKind::VirtualServer, NodeKind::LbPool, NodeKind::LbPoolMember],
                 EdgeKind::HasRack => &[NodeKind::Premises],
                 EdgeKind::MountedIn => &[NodeKind::Chassis, NodeKind::PassiveNode],
                 EdgeKind::HasDhcpRelay => &[NodeKind::Device],
@@ -2536,6 +2626,13 @@ mod body {
                 EdgeKind::InStore => &[NodeKind::StockItem],
                 EdgeKind::ReservedFor => &[NodeKind::StockItem],
                 EdgeKind::ForIssue => &[NodeKind::StockItem],
+                EdgeKind::HasDhcpServer => &[NodeKind::Device],
+                EdgeKind::ServesDhcpOn => &[NodeKind::DhcpServer],
+                EdgeKind::HasVirtualServer => &[NodeKind::Device],
+                EdgeKind::HasLbPool => &[NodeKind::Device],
+                EdgeKind::HasPoolMember => &[NodeKind::LbPool],
+                EdgeKind::UsesPool => &[NodeKind::VirtualServer],
+                EdgeKind::SnatFrom => &[NodeKind::VirtualServer],
             }
         }
         /// The declared `to:` kind set, class names expanded (62 §6.2).
@@ -2650,7 +2747,7 @@ mod body {
                 EdgeKind::HasIssue => &[NodeKind::Issue],
                 EdgeKind::HasIssueStep => &[NodeKind::IssueStep],
                 EdgeKind::HasDoc => &[NodeKind::Doc],
-                EdgeKind::DocOn => &[NodeKind::Device, NodeKind::PassiveNode, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::Rack],
+                EdgeKind::DocOn => &[NodeKind::Device, NodeKind::PassiveNode, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::Rack, NodeKind::StockItem],
                 EdgeKind::HasDocLink => &[NodeKind::DocLink],
                 EdgeKind::HasDocFile => &[NodeKind::DocFile],
                 EdgeKind::HasFieldValue => &[NodeKind::FieldValue],
@@ -2673,6 +2770,13 @@ mod body {
                 EdgeKind::InStore => &[NodeKind::Store],
                 EdgeKind::ReservedFor => &[NodeKind::PlanStep],
                 EdgeKind::ForIssue => &[NodeKind::Issue],
+                EdgeKind::HasDhcpServer => &[NodeKind::DhcpServer],
+                EdgeKind::ServesDhcpOn => &[NodeKind::LogicalUnit],
+                EdgeKind::HasVirtualServer => &[NodeKind::VirtualServer],
+                EdgeKind::HasLbPool => &[NodeKind::LbPool],
+                EdgeKind::HasPoolMember => &[NodeKind::LbPoolMember],
+                EdgeKind::UsesPool => &[NodeKind::LbPool],
+                EdgeKind::SnatFrom => &[NodeKind::NatPool],
             }
         }
         /// The `out:` bound at L0 — edges leaving a `from` node (11 §7.1).
@@ -2810,6 +2914,13 @@ mod body {
                 EdgeKind::InStore => EdgeCardBound { min: 0, max: Some(1) },
                 EdgeKind::ReservedFor => EdgeCardBound { min: 0, max: Some(1) },
                 EdgeKind::ForIssue => EdgeCardBound { min: 0, max: Some(1) },
+                EdgeKind::HasDhcpServer => EdgeCardBound { min: 0, max: None },
+                EdgeKind::ServesDhcpOn => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasVirtualServer => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasLbPool => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasPoolMember => EdgeCardBound { min: 0, max: None },
+                EdgeKind::UsesPool => EdgeCardBound { min: 0, max: Some(1) },
+                EdgeKind::SnatFrom => EdgeCardBound { min: 0, max: Some(1) },
             }
         }
         /// The `in:` bound at L0 — edges arriving at a `to` node (11 §7.1).
@@ -2947,6 +3058,13 @@ mod body {
                 EdgeKind::InStore => EdgeCardBound { min: 0, max: None },
                 EdgeKind::ReservedFor => EdgeCardBound { min: 0, max: None },
                 EdgeKind::ForIssue => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasDhcpServer => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::ServesDhcpOn => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasVirtualServer => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::HasLbPool => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::HasPoolMember => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::UsesPool => EdgeCardBound { min: 0, max: None },
+                EdgeKind::SnatFrom => EdgeCardBound { min: 0, max: None },
             }
         }
         /// As `NodeKind::since_minor`.
@@ -3084,6 +3202,13 @@ mod body {
                 EdgeKind::InStore => Some(30),
                 EdgeKind::ReservedFor => Some(30),
                 EdgeKind::ForIssue => Some(30),
+                EdgeKind::HasDhcpServer => Some(41),
+                EdgeKind::ServesDhcpOn => Some(41),
+                EdgeKind::HasVirtualServer => Some(43),
+                EdgeKind::HasLbPool => Some(43),
+                EdgeKind::HasPoolMember => Some(43),
+                EdgeKind::UsesPool => Some(43),
+                EdgeKind::SnatFrom => Some(43),
             }
         }
         /// `retired: true`: still read wherever history names it, but no new
@@ -3222,6 +3347,13 @@ mod body {
                 EdgeKind::InStore => false,
                 EdgeKind::ReservedFor => false,
                 EdgeKind::ForIssue => false,
+                EdgeKind::HasDhcpServer => false,
+                EdgeKind::ServesDhcpOn => false,
+                EdgeKind::HasVirtualServer => false,
+                EdgeKind::HasLbPool => false,
+                EdgeKind::HasPoolMember => false,
+                EdgeKind::UsesPool => false,
+                EdgeKind::SnatFrom => false,
             }
         }
         /// `true` means `(a,b)` and `(b,a)` are the same edge: one stored
@@ -3360,6 +3492,13 @@ mod body {
                 EdgeKind::InStore => false,
                 EdgeKind::ReservedFor => false,
                 EdgeKind::ForIssue => false,
+                EdgeKind::HasDhcpServer => false,
+                EdgeKind::ServesDhcpOn => false,
+                EdgeKind::HasVirtualServer => false,
+                EdgeKind::HasLbPool => false,
+                EdgeKind::HasPoolMember => false,
+                EdgeKind::UsesPool => false,
+                EdgeKind::SnatFrom => false,
             }
         }
         /// `from: [root]` — containment by the workspace root (11 §7.2).
@@ -3497,6 +3636,13 @@ mod body {
                 EdgeKind::InStore => false,
                 EdgeKind::ReservedFor => false,
                 EdgeKind::ForIssue => false,
+                EdgeKind::HasDhcpServer => false,
+                EdgeKind::ServesDhcpOn => false,
+                EdgeKind::HasVirtualServer => false,
+                EdgeKind::HasLbPool => false,
+                EdgeKind::HasPoolMember => false,
+                EdgeKind::UsesPool => false,
+                EdgeKind::SnatFrom => false,
             }
         }
         /// The edge's declared field keys, declaration order (62 §6.2).
@@ -3634,6 +3780,13 @@ mod body {
                 EdgeKind::InStore => &[],
                 EdgeKind::ReservedFor => &[],
                 EdgeKind::ForIssue => &[],
+                EdgeKind::HasDhcpServer => &[],
+                EdgeKind::ServesDhcpOn => &[],
+                EdgeKind::HasVirtualServer => &[],
+                EdgeKind::HasLbPool => &[],
+                EdgeKind::HasPoolMember => &[],
+                EdgeKind::UsesPool => &[],
+                EdgeKind::SnatFrom => &[],
             }
         }
     }
@@ -4122,6 +4275,8 @@ mod body {
         LoadBalancer,
         Server,
         AccessPoint,
+        Ups,
+        Pdu,
         Other,
         /// The generated unknown arm (62 §7 rule 2) — carries the
         /// unrecognised token verbatim; what makes a new variant a minor
@@ -4131,13 +4286,15 @@ mod body {
 
     impl DeviceRole {
         /// Declared tokens, declaration order.
-        pub const DECLARED: [&'static str; 7] = [
+        pub const DECLARED: [&'static str; 9] = [
             "firewall",
             "router",
             "switch",
             "load_balancer",
             "server",
             "access_point",
+            "ups",
+            "pdu",
             "other",
         ];
         /// Neutral token → variant; anything undeclared lands in `Unknown`.
@@ -4149,6 +4306,8 @@ mod body {
                 "load_balancer" => DeviceRole::LoadBalancer,
                 "server" => DeviceRole::Server,
                 "access_point" => DeviceRole::AccessPoint,
+                "ups" => DeviceRole::Ups,
+                "pdu" => DeviceRole::Pdu,
                 "other" => DeviceRole::Other,
                 other => DeviceRole::Unknown(other.to_owned()),
             }
@@ -4162,6 +4321,8 @@ mod body {
                 DeviceRole::LoadBalancer => "load_balancer",
                 DeviceRole::Server => "server",
                 DeviceRole::AccessPoint => "access_point",
+                DeviceRole::Ups => "ups",
+                DeviceRole::Pdu => "pdu",
                 DeviceRole::Other => "other",
                 DeviceRole::Unknown(t) => t,
             }
@@ -6801,6 +6962,45 @@ mod body {
         }
     }
 
+    /// Inline enum on `VirtualServer.source_translation` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum VirtualServerSourceTranslation {
+        None,
+        Automap,
+        SnatPool,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl VirtualServerSourceTranslation {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 3] = [
+            "none",
+            "automap",
+            "snat_pool",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> VirtualServerSourceTranslation {
+            match token {
+                "none" => VirtualServerSourceTranslation::None,
+                "automap" => VirtualServerSourceTranslation::Automap,
+                "snat_pool" => VirtualServerSourceTranslation::SnatPool,
+                other => VirtualServerSourceTranslation::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                VirtualServerSourceTranslation::None => "none",
+                VirtualServerSourceTranslation::Automap => "automap",
+                VirtualServerSourceTranslation::SnatPool => "snat_pool",
+                VirtualServerSourceTranslation::Unknown(t) => t,
+            }
+        }
+    }
+
     /// Inline enum on `TunnelEndpoint.side` (62 §7 rule 4; codegen-named).
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum TunnelEndpointSide {
@@ -7851,6 +8051,18 @@ mod body {
         fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
             match j {
                 fathom_canon::Json::Str(t) => Ok(IpamVlanStatus::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for VirtualServerSourceTranslation {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(VirtualServerSourceTranslation::from_token(t)),
                 _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
             }
         }
@@ -9618,15 +9830,19 @@ mod body {
         TimeZone,
         RootAuthenticationSet,
         NameServers,
+        TelnetEnabled,
+        HttpEnabled,
     }
 
     impl SystemSettingsField {
-        pub const COUNT: usize = 3;
+        pub const COUNT: usize = 5;
         /// Every field, declaration order.
-        pub const ALL: [SystemSettingsField; 3] = [
+        pub const ALL: [SystemSettingsField; 5] = [
             SystemSettingsField::TimeZone,
             SystemSettingsField::RootAuthenticationSet,
             SystemSettingsField::NameServers,
+            SystemSettingsField::TelnetEnabled,
+            SystemSettingsField::HttpEnabled,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -9636,6 +9852,8 @@ mod body {
                 SystemSettingsField::TimeZone => "time_zone",
                 SystemSettingsField::RootAuthenticationSet => "root_authentication_set",
                 SystemSettingsField::NameServers => "name_servers",
+                SystemSettingsField::TelnetEnabled => "telnet_enabled",
+                SystemSettingsField::HttpEnabled => "http_enabled",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -9644,6 +9862,8 @@ mod body {
                 SystemSettingsField::TimeZone => crate::bag::FieldKey(198),
                 SystemSettingsField::RootAuthenticationSet => crate::bag::FieldKey(199),
                 SystemSettingsField::NameServers => crate::bag::FieldKey(200),
+                SystemSettingsField::TelnetEnabled => crate::bag::FieldKey(646),
+                SystemSettingsField::HttpEnabled => crate::bag::FieldKey(647),
             }
         }
     }
@@ -12364,6 +12584,142 @@ mod body {
         }
     }
 
+    /// Fields of kind `DhcpServer`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum DhcpServerField {
+        GroupName,
+    }
+
+    impl DhcpServerField {
+        pub const COUNT: usize = 1;
+        /// Every field, declaration order.
+        pub const ALL: [DhcpServerField; 1] = [
+            DhcpServerField::GroupName,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                DhcpServerField::GroupName => "group_name",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                DhcpServerField::GroupName => crate::bag::FieldKey(648),
+            }
+        }
+    }
+
+    /// Fields of kind `VirtualServer`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum VirtualServerField {
+        Name,
+        Destination,
+        Port,
+        Protocol,
+        Enabled,
+        SourceTranslation,
+    }
+
+    impl VirtualServerField {
+        pub const COUNT: usize = 6;
+        /// Every field, declaration order.
+        pub const ALL: [VirtualServerField; 6] = [
+            VirtualServerField::Name,
+            VirtualServerField::Destination,
+            VirtualServerField::Port,
+            VirtualServerField::Protocol,
+            VirtualServerField::Enabled,
+            VirtualServerField::SourceTranslation,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                VirtualServerField::Name => "name",
+                VirtualServerField::Destination => "destination",
+                VirtualServerField::Port => "port",
+                VirtualServerField::Protocol => "protocol",
+                VirtualServerField::Enabled => "enabled",
+                VirtualServerField::SourceTranslation => "source_translation",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                VirtualServerField::Name => crate::bag::FieldKey(649),
+                VirtualServerField::Destination => crate::bag::FieldKey(650),
+                VirtualServerField::Port => crate::bag::FieldKey(651),
+                VirtualServerField::Protocol => crate::bag::FieldKey(652),
+                VirtualServerField::Enabled => crate::bag::FieldKey(653),
+                VirtualServerField::SourceTranslation => crate::bag::FieldKey(654),
+            }
+        }
+    }
+
+    /// Fields of kind `LbPool`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum LbPoolField {
+        Name,
+    }
+
+    impl LbPoolField {
+        pub const COUNT: usize = 1;
+        /// Every field, declaration order.
+        pub const ALL: [LbPoolField; 1] = [
+            LbPoolField::Name,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                LbPoolField::Name => "name",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                LbPoolField::Name => crate::bag::FieldKey(655),
+            }
+        }
+    }
+
+    /// Fields of kind `LbPoolMember`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum LbPoolMemberField {
+        Address,
+        Port,
+    }
+
+    impl LbPoolMemberField {
+        pub const COUNT: usize = 2;
+        /// Every field, declaration order.
+        pub const ALL: [LbPoolMemberField; 2] = [
+            LbPoolMemberField::Address,
+            LbPoolMemberField::Port,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                LbPoolMemberField::Address => "address",
+                LbPoolMemberField::Port => "port",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                LbPoolMemberField::Address => crate::bag::FieldKey(656),
+                LbPoolMemberField::Port => crate::bag::FieldKey(657),
+            }
+        }
+    }
+
     /// Fields of edge `UsesProposal`, declaration order, keyed by the wire registry.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum UsesProposalField {
@@ -12927,7 +13283,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 580] = [
+    pub const FIELD_KEYS: [(&str, u32); 592] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -13508,18 +13864,30 @@ mod body {
         ("NatPool.port", 643),
         ("SitsOn.x_mm", 644),
         ("SitsOn.y_mm", 645),
+        ("SystemSettings.telnet_enabled", 646),
+        ("SystemSettings.http_enabled", 647),
+        ("DhcpServer.group_name", 648),
+        ("VirtualServer.name", 649),
+        ("VirtualServer.destination", 650),
+        ("VirtualServer.port", 651),
+        ("VirtualServer.protocol", 652),
+        ("VirtualServer.enabled", 653),
+        ("VirtualServer.source_translation", 654),
+        ("LbPool.name", 655),
+        ("LbPoolMember.address", 656),
+        ("LbPoolMember.port", 657),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 81] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 83] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01,
+        0x01, 0x86, 0x01,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

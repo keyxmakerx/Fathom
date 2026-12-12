@@ -135,6 +135,20 @@
   font-size: var(--t-small);
 }
 
+/* MOD-1: under each tick, what it opens to the AI app; under the ticks, what none opens. */
+.ai-tick__opens {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.ai-ticks__kept {
+  margin: var(--s1) 0 0;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
 .ai-switch {
   display: flex;
   gap: var(--s2);
@@ -170,8 +184,9 @@
 }
 
 .ai-seg__item--on {
-  background: var(--ink);
-  color: var(--page);
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 /* The way an app connects: the house button group, not a solid block. The lit one
@@ -561,6 +576,11 @@
   gap: var(--s3);
 }
 
+/* In the side panel, the body sits under the head's own inset; the phone sheet pads itself. */
+.dock-side > .ai-ideas {
+  padding: var(--s3) var(--s4);
+}
+
 .ai-idea {
   border: var(--rule-hair) solid var(--hairline);
   border-left: var(--rule-accent) solid var(--sheath-purple);
@@ -792,9 +812,9 @@
 }
 
 .ai-seg__opt input:checked + span {
-  background: var(--ink);
-  color: var(--page);
-  font-weight: 700;
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 .ai-seg__opt input:focus-visible + span {

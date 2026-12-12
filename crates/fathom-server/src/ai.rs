@@ -49,6 +49,8 @@ use crate::grants::{self, Authority, AuthorityError};
 use crate::heads::HeadStore;
 use crate::keys::{self, KeyRing, KeyStoreError};
 use crate::repo::{self, AccountId, DesignId, OrganisationId, RepoError, ScopeId};
+use crate::wire::int_or_null;
+use crate::wire::str_or_null;
 
 /// In-signature tag of an AI request ([`request_bytes`]).
 const TAG_AI_REQUEST: &[u8] = b"fathom/ai/req/v1";
@@ -308,15 +310,6 @@ fn strs(items: &[String]) -> Json {
     Json::Arr(items.iter().map(|s| Json::Str(s.clone())).collect())
 }
 
-fn opt_str(v: &Option<String>) -> Json {
-    v.as_deref()
-        .map_or(Json::Null, |s| Json::Str(s.to_string()))
-}
-
-fn opt_int(v: Option<i64>) -> Json {
-    v.map_or(Json::Null, Json::Int)
-}
-
 fn metadata(entry_type: EntryType, fields: &[(&str, Json)]) -> Vec<u8> {
     let mut map = BTreeMap::new();
     map.insert(
@@ -570,7 +563,7 @@ impl Policy {
                 m.insert(name.into(), Json::Int(value as i64));
             }
         }
-        m.insert("changed_by".into(), opt_str(&self.changed_by));
+        m.insert("changed_by".into(), str_or_null(self.changed_by.as_deref()));
         Json::Obj(m).to_canonical_bytes()
     }
 
@@ -607,8 +600,8 @@ impl Policy {
         m.insert("perMinute".into(), Json::Int(self.per_minute as i64));
         m.insert("perDay".into(), Json::Int(self.per_day as i64));
         m.insert("maxRemovals".into(), Json::Int(self.max_removals as i64));
-        m.insert("changedBy".into(), opt_str(&self.changed_by));
-        m.insert("changedAt".into(), opt_int(self.changed_unix));
+        m.insert("changedBy".into(), str_or_null(self.changed_by.as_deref()));
+        m.insert("changedAt".into(), int_or_null(self.changed_unix));
         m.insert("version".into(), Json::Int(self.version as i64));
         Json::Obj(m)
     }
@@ -691,12 +684,12 @@ impl Switch {
     fn state(&self) -> Vec<u8> {
         let mut m = BTreeMap::new();
         m.insert("allowed".into(), Json::Bool(self.allowed));
-        m.insert("reason".into(), opt_str(&self.reason));
+        m.insert("reason".into(), str_or_null(self.reason.as_deref()));
         // Only when set, so a row written before migration 0057 still verifies.
         if !self.work.is_empty() {
             m.insert("work".into(), strs(&self.work));
         }
-        m.insert("changed_by".into(), opt_str(&self.changed_by));
+        m.insert("changed_by".into(), str_or_null(self.changed_by.as_deref()));
         Json::Obj(m).to_canonical_bytes()
     }
 
@@ -723,9 +716,9 @@ impl Switch {
     pub fn to_json(&self) -> Json {
         let mut m = BTreeMap::new();
         m.insert("allowed".into(), Json::Bool(self.allowed));
-        m.insert("reason".into(), opt_str(&self.reason));
+        m.insert("reason".into(), str_or_null(self.reason.as_deref()));
         m.insert("work".into(), self.levels().to_json());
-        m.insert("changedAt".into(), opt_int(self.changed_unix));
+        m.insert("changedAt".into(), int_or_null(self.changed_unix));
         m.insert("version".into(), Json::Int(self.version as i64));
         Json::Obj(m)
     }
@@ -856,7 +849,7 @@ impl AiKey {
                 None => Json::Null,
             },
         );
-        m.insert("client_id".into(), opt_str(&self.client_id));
+        m.insert("client_id".into(), str_or_null(self.client_id.as_deref()));
         m.insert("label".into(), Json::Str(self.label.clone()));
         m.insert("scopes".into(), strs(&self.scopes));
         m.insert("sees".into(), strs(&self.sees));
@@ -865,10 +858,19 @@ impl AiKey {
         m.insert("created_seq".into(), Json::Int(self.created_seq));
         m.insert("expires".into(), Json::Int(self.expires_unix));
         m.insert("state".into(), Json::Str(self.state.clone()));
-        m.insert("disabled".into(), opt_int(self.disabled_unix));
-        m.insert("disabled_by".into(), opt_str(&self.disabled_by));
-        m.insert("disabled_by_kind".into(), opt_str(&self.disabled_by_kind));
-        m.insert("disabled_reason".into(), opt_str(&self.disabled_reason));
+        m.insert("disabled".into(), int_or_null(self.disabled_unix));
+        m.insert(
+            "disabled_by".into(),
+            str_or_null(self.disabled_by.as_deref()),
+        );
+        m.insert(
+            "disabled_by_kind".into(),
+            str_or_null(self.disabled_by_kind.as_deref()),
+        );
+        m.insert(
+            "disabled_reason".into(),
+            str_or_null(self.disabled_reason.as_deref()),
+        );
         // Only when given, so a row made before migration 0049 still verifies.
         if let Some(account) = &self.ai_account {
             m.insert("ai_account".into(), Json::Str(account.clone()));
@@ -922,7 +924,7 @@ impl AiKey {
         m.insert("owner".into(), Json::Str(self.owner.clone()));
         m.insert("ownerName".into(), Json::Str(self.owner_name.clone()));
         m.insert("ownerEmail".into(), Json::Str(self.owner_email.clone()));
-        m.insert("aiAccount".into(), opt_str(&self.ai_account));
+        m.insert("aiAccount".into(), str_or_null(self.ai_account.as_deref()));
         m.insert("kind".into(), Json::Str(self.kind.clone()));
         m.insert("app".into(), Json::Str(self.app().to_string()));
         m.insert("label".into(), Json::Str(self.label.clone()));
@@ -939,10 +941,16 @@ impl AiKey {
             self.state.as_str()
         };
         m.insert("state".into(), Json::Str(state.to_string()));
-        m.insert("stoppedAt".into(), opt_int(self.disabled_unix));
-        m.insert("stoppedBy".into(), opt_str(&self.disabled_by));
-        m.insert("stoppedByKind".into(), opt_str(&self.disabled_by_kind));
-        m.insert("stoppedReason".into(), opt_str(&self.disabled_reason));
+        m.insert("stoppedAt".into(), int_or_null(self.disabled_unix));
+        m.insert("stoppedBy".into(), str_or_null(self.disabled_by.as_deref()));
+        m.insert(
+            "stoppedByKind".into(),
+            str_or_null(self.disabled_by_kind.as_deref()),
+        );
+        m.insert(
+            "stoppedReason".into(),
+            str_or_null(self.disabled_reason.as_deref()),
+        );
         m.insert("version".into(), Json::Int(self.version as i64));
         Json::Obj(m)
     }
@@ -1132,7 +1140,7 @@ pub async fn overview(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Json
         let last: Option<std::time::SystemTime> = row.get(KEY_COLUMN_COUNT);
         m.insert(
             "lastUsedAt".into(),
-            opt_int(last.and_then(|t| {
+            int_or_null(last.and_then(|t| {
                 t.duration_since(std::time::UNIX_EPOCH)
                     .ok()
                     .map(|d| d.as_secs() as i64)
@@ -1140,7 +1148,10 @@ pub async fn overview(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Json
         );
         m.insert(
             "lastUsedFrom".into(),
-            opt_str(&row.get(KEY_COLUMN_COUNT + 1)),
+            str_or_null(
+                row.get::<_, Option<String>>(KEY_COLUMN_COUNT + 1)
+                    .as_deref(),
+            ),
         );
         m.insert(
             "requestsToday".into(),
@@ -1662,7 +1673,7 @@ async fn register(
                 ("key", Json::Str(id.clone())),
                 ("owner", Json::Str(me.clone())),
                 ("kind", Json::Str(input.kind.to_string())),
-                ("client", opt_str(&input.client_id)),
+                ("client", str_or_null(input.client_id.as_deref())),
                 ("scopes", strs(&scopes)),
                 ("sees", strs(&sees)),
                 ("may_recommend", Json::Bool(input.may_recommend)),
@@ -2092,7 +2103,7 @@ pub(crate) async fn operator_overview(
             "verifies".into(),
             Json::Bool(crypto::ct_eq(&key.seal(ring), &stored)),
         );
-        m.insert("lastUsedAt".into(), opt_int(row.get(KEY_COLUMN_COUNT)));
+        m.insert("lastUsedAt".into(), int_or_null(row.get(KEY_COLUMN_COUNT)));
         keys.push(Json::Obj(m));
     }
     let mut m = BTreeMap::new();
@@ -2135,7 +2146,7 @@ pub(crate) async fn operator_set_switch(
             &[
                 ("allowed", Json::Bool(allowed)),
                 ("operator", Json::Str(operator.to_string())),
-                ("reason", opt_str(&reason)),
+                ("reason", str_or_null(reason.as_deref())),
                 (
                     "work",
                     strs(&work.map_or_else(|| current.work.clone(), |l| l.to_strs())),
@@ -2517,6 +2528,60 @@ async fn rules_now(
     Ok((tiers, rules_for(levels, &policy)))
 }
 
+/// #50, ASVS 5.0.0 7.4.2: disabling an account ends its AI app connections as it ends its
+/// browsers (`sessions::end_every_session_of_disabled_account` calls this in the same
+/// transaction). Every live OAuth token of a key the account owns, in every organisation, ends
+/// now, moved earlier as `oauth::end_grant_tokens` moves a grant's. Its access keys stay, as its
+/// passkeys do; [`open`] refuses them while the account is disabled. Nothing that ended comes
+/// back when the account is enabled again: the app connects anew. Restores the custody and
+/// tenant it set. Returns how many tokens ended.
+pub async fn end_connections_of_disabled_account(
+    tx: &Transaction<'_>,
+    account: &str,
+) -> Result<u64, tokio_postgres::Error> {
+    let prior = tx
+        .query_one(
+            "SELECT coalesce(current_setting('app.tenant_id', true), ''), \
+                    coalesce(current_setting('app.ai_custody', true), '')",
+            &[],
+        )
+        .await?;
+    let (prior_tenant, prior_custody): (String, String) = (prior.get(0), prior.get(1));
+    tx.execute("SELECT set_config('app.ai_custody', 'yes', true)", &[])
+        .await?;
+    let organisations = tx
+        .query(
+            "SELECT DISTINCT organisation_id FROM ai_oauth_tokens WHERE expires_at > now()",
+            &[],
+        )
+        .await?;
+    let mut ended = 0;
+    for row in &organisations {
+        let organisation: String = row.get(0);
+        // `ai_keys` is read per organisation, under its tenant, as `verify_request` reads it.
+        tx.execute(
+            "SELECT set_config('app.tenant_id', $1, true)",
+            &[&organisation],
+        )
+        .await?;
+        ended += tx
+            .execute(
+                "UPDATE ai_oauth_tokens SET expires_at = now() \
+                  WHERE organisation_id = $1 AND expires_at > now() \
+                    AND key_id IN (SELECT id FROM ai_keys \
+                                    WHERE organisation_id = $1 AND owner = $2)",
+                &[&organisation, &account],
+            )
+            .await?;
+    }
+    tx.execute(
+        "SELECT set_config('app.tenant_id', $1, true), set_config('app.ai_custody', $2, true)",
+        &[&prior_tenant, &prior_custody],
+    )
+    .await?;
+    Ok(ended)
+}
+
 /// Open the owner's tenant context for a verified request, re-reading everything that
 /// could have changed since [`verify_request`] committed, and count the use.
 pub async fn open(
@@ -2546,6 +2611,11 @@ pub async fn open(
         Err(RepoError::NotAMember) => return Err(AiError::Refused),
         Err(e) => return Err(e.into()),
     };
+    // #50: a disabled owner's connection stops here, as their browsers stop at
+    // `sessions::verify_*`: the same question, asked of the same row.
+    if repo::account_disabled(tx, &verified.owner).await? != Some(false) {
+        return Err(AiError::Refused);
+    }
     let key = read_key(tx, ring, &verified.organisation, &verified.key_id, false)
         .await?
         .ok_or(AiError::Refused)?;
@@ -2639,6 +2709,15 @@ pub fn whoami(session: &AiSession) -> Json {
                 .collect(),
         ),
     );
+    // MOD-1: each level, whether this connection has it, and what it opens; MOD-2: what no
+    // level opens. So an AI can tell a missing tick from a policy from a missing feature.
+    let has = tiers(&session.key, &session.policy);
+    let ceiling = &session.policy.ceiling;
+    m.insert(
+        "levels".into(),
+        ai_reading::levels_report(&has, |t| ceiling.iter().any(|c| c == t.as_str())),
+    );
+    m.insert("keptFromAI".into(), ai_reading::kept_report());
     m.insert("scopes".into(), strs(&session.key.scopes));
     m.insert("mayRecommend".into(), Json::Bool(session.key.may_recommend));
     // mayChange: it may propose changes, which wait for a person. An AI never writes to a
@@ -2976,8 +3055,8 @@ impl Idea {
         );
         m.insert("createdAt".into(), Json::Int(self.created_unix));
         m.insert("state".into(), Json::Str(self.state.clone()));
-        m.insert("decidedBy".into(), opt_str(&self.decided_by));
-        m.insert("decidedAt".into(), opt_int(self.decided_unix));
+        m.insert("decidedBy".into(), str_or_null(self.decided_by.as_deref()));
+        m.insert("decidedAt".into(), int_or_null(self.decided_unix));
         m.insert("version".into(), Json::Int(self.version));
         Json::Obj(m)
     }
@@ -2986,7 +3065,7 @@ impl Idea {
 fn step_json(s: &Step) -> Json {
     let mut m = BTreeMap::new();
     m.insert("action".into(), Json::Str(s.action.clone()));
-    m.insert("target".into(), opt_str(&s.target));
+    m.insert("target".into(), str_or_null(s.target.as_deref()));
     m.insert("text".into(), Json::Str(s.text.clone()));
     Json::Obj(m)
 }

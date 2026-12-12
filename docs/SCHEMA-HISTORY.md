@@ -149,3 +149,19 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.40
 
 0.40 is where a thing sits on a shelf (sign-off shelf-view, 2026-11-12 and 2026-11-13): two optional fields, SitsOn.x_mm, millimetres from the shelf's inside left edge, and SitsOn.y_mm, millimetres back from its front lip, set by dragging a device in the shelf view's front view and its strip seen from above (field keys 644 and 645). The slot stays the left-to-right order. Nothing removed, retyped or reordered. 62 §16.2: a new optional field is minor, twice. Whole change = MINOR. The reader still opens 0.10 to 0.39.
+
+## 0.41
+
+0.41 is plaintext management services (sign-off r137, 2026-11-14): two optional fields on SystemSettings, telnet_enabled and http_enabled, set when a device's own config turns on a telnet server or unencrypted HTTP for managing it (field keys 646 and 647). They feed the check `sec.mgmt.plaintext`. Absent means the reader found nothing, never that the service is off. Nothing removed, retyped or reordered. 62 §16.2: a new optional field is minor, twice. It also holds DHCP servers (sign-off r145, 2026-11-14): one node kind, DhcpServer (DhcpRelay's sibling, joining Placeable), with one optional field, group_name (key 648); a containment edge, HasDhcpServer (Device to DhcpServer, HasDhcpRelay's shape); and a reference edge, ServesDhcpOn (DhcpServer to LogicalUnit, 0..n at both ends). They feed the check `ip.dhcp.two-servers-one-vlan`. All additive, all `since: "0.41"`. Nothing removed, retyped or reordered. 62 §16.2: a new kind, a new edge and a new optional field are each minor. Whole change = MINOR. The reader still opens 0.10 to 0.40.
+
+## 0.42
+
+0.42 is UPS and PDU as roles (MOD-7, sign-off r-model-gaps, approved 2026-12-09): two enum variants, `ups` and `pdu`, on Device.role, declared before `other` as `server` and `access_point` were. It reopens the schema's own note that they would stay `other` "until someone wants power in the elevation": the owner now does. The device panel's Power section and the Power lens follow power cables from a device to the UPS it is on. Nothing removed, retyped or reordered on the wire; no field key. 62 §16.2: a new variant on a closed enum is minor. Whole change = MINOR. The reader still opens 0.10 to 0.41. (Built as 0.41 on its own branch, #421; renumbered 0.42 when it was combined after plaintext management and DHCP servers took 0.41.)
+
+## 0.43
+
+0.43 is load balancers (ADR-0093, sign-off r163, 2026-11-30; built 2026-12-11): three new kinds, VirtualServer (an address a load balancer answers on, its port and protocol, enabled, and source translation none, automap or a SNAT pool), LbPool and LbPoolMember (address and port); three containment edges (HasVirtualServer, HasLbPool, HasPoolMember) and two references (UsesPool, SnatFrom, the latter to 0.39's NatPool). Nine field keys (649-657). 62 §16.2: new node kinds and edge kinds are minor, and every field is on a new declarer. Whole change = MINOR. The reader still opens 0.10 to 0.42.
+
+## 0.44
+
+0.44 is a spare that holds docs (VER-5, ADR-0094 decision 10, Verify plan approved 2026-11-30): StockItem joins the Docable class, so a DocOn edge may point at a spare. Turning an Unsorted entry into a spare keeps the photo of its box on the spare's own "Photo" doc, as a device's photo is kept. Nothing removed, retyped or reordered; no field key. 62 §16.2: widening a reference edge's target class is minor. Whole change = MINOR. The reader still opens 0.10 to 0.43. (Built at 0.43 and renumbered to 0.44 in combined PR 3, after load balancers took 0.43.)

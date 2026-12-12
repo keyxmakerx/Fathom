@@ -1,6 +1,6 @@
 // Drives the first ten minutes (r115 thread 4): the sample opens at a zoom its names can be read at; Diagram draws
 // every one of the sample's devices, not only the racked ones; nothing stacks on an empty design (the hint clears
-// the zoom pill). Screenshots land in FATHOM_SHOTS. Usage: bash scripts/build-wasm.sh (once), then
+// the zoom pill and the rack); an opened device that has its ports carries no leftover Equipment hint. Screenshots land in FATHOM_SHOTS. Usage: bash scripts/build-wasm.sh (once), then
 // node scripts/drive-first-ten.mjs. Overrides: FATHOM_ROOT, PW_CHROMIUM, PW_PLAYWRIGHT.
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -20,15 +21,16 @@ const CHROME = process.env.PW_CHROMIUM
   || '/opt/pw-browsers/chromium';
 const CLIENT = ROOT + '/client';
 const DRIVE_LIB = ROOT + '/scripts/drive-lib';
-const PORT = 5352;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 
-const PREVIEW_HTML = CLIENT + '/drive.html';
-const PREVIEW_TSX = CLIENT + '/src/drive.tsx';
-const PREVIEW_SEED = CLIENT + '/src/drive-seed.ts';
-const PREVIEW_CATALOGUE = CLIENT + '/public/drive-catalogue.json';
+const HARNESS = harnessFiles(CLIENT);
+const PREVIEW_HTML = HARNESS.html;
+const PREVIEW_TSX = HARNESS.tsx;
+const PREVIEW_SEED = HARNESS.seed;
+const PREVIEW_CATALOGUE = HARNESS.catalogue;
 
 // Step 0: the wasm artefact.
 const WASM_ARTIFACT = CLIENT + '/public/engine/fathom_wasm.wasm';
@@ -57,13 +59,13 @@ writeFileSync(
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/drive.tsx"></script>
+    <script type="module" src="${HARNESS.script}"></script>
   </body>
 </html>
 `,
 );
 mkdirSync(CLIENT + '/public', { recursive: true });
-copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
+copyHarness(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX, HARNESS);
 copyFileSync(DRIVE_LIB + '/seed.ts', PREVIEW_SEED);
 copyFileSync(DRIVE_LIB + '/catalogue.json', PREVIEW_CATALOGUE);
 check('drive.html written', existsSync(PREVIEW_HTML));
@@ -84,7 +86,7 @@ try {
   viteProc.stdout.on('data', (d) => { viteLog += d.toString(); });
   viteProc.stderr.on('data', (d) => { viteLog += d.toString(); });
 
-  const up = await waitForServer(`${BASE}/drive.html`, 30_000);
+  const up = await waitForServer(`${BASE}/${HARNESS.page}`, 30_000);
   check('client dev server answers /drive.html', up, up ? '' : viteLog.slice(-2000));
   if (!up) throw new Error('dev server did not come up');
 
@@ -96,7 +98,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=${scene}`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=${scene}`);
     await page.waitForSelector('.react-flow__pane', { timeout: 15_000 });
     await page.waitForTimeout(600);
     return { context, page, pageErrors };
@@ -114,7 +116,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -140,6 +142,16 @@ try {
     }
     check('no device in Diagram is under the Try a question card', covered.length === 0, covered.join(', '));
     await shot(page, 'FT-02-diagram');
+
+    // 2b. An opened device that already has its ports carries no leftover "drag an item here" hint.
+    await page.locator('[aria-label="Views"]').getByText('Canvas', { exact: true }).click();
+    await page.waitForSelector('[data-device-chassis]', { timeout: 15_000 });
+    await page.waitForTimeout(800);
+    await page.locator('[data-device-chassis]').first().dblclick();
+    await page.waitForSelector('.jot', { timeout: 15_000 });
+    await page.waitForTimeout(800);
+    check('an opened device with ports shows no Equipment hint', (await page.locator('.jot__hint').count()) === 0);
+    await shot(page, 'FT-02b-opened-device');
     check('no uncaught page errors (sample)', pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
   }
@@ -155,6 +167,11 @@ try {
     check('the empty-design hint ends above the zoom pill', hint != null && pill != null && hint.y + hint.height <= pill.y, JSON.stringify({ hint, pill }));
     const add = await page.getByTestId('add-equipment').boundingBox();
     check('Add equipment is whole and clear of the zoom pill', add != null && pill != null && add.y + add.height <= pill.y);
+    // The stand-in rack is fitted above the note, so the note covers none of its units.
+    await page.waitForTimeout(800);
+    const rack = await page.locator('.react-flow__node-rack').first().boundingBox();
+    check('no stray "row" label beside the lone stand-in rack', (await page.locator('.drawing-row-label').count()) === 0);
+    check('the empty-design hint covers no part of the rack', hint != null && rack != null && rack.y + rack.height <= hint.y, JSON.stringify({ rack, hint }));
     await shot(page, 'FT-03-empty-design');
     check('no uncaught page errors (empty)', pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();

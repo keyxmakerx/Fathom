@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { KIND_LABELS, LOGIN_KINDS, setBreachPolicy, type BreachLevel, type BreachPolicy, type LoginKind, type VaultEntry } from '../../api/vault';
 import { CRITICAL_INTERVAL_DAYS, DEFAULT_INTERVAL_DAYS, checkDue, effectivePolicy } from '../../vault/breach';
 import { describeError } from '../design/useDesignSession';
-import { ago } from './parts';
+import { daysAgo } from '../../time';
 
 const INTERVALS = [1, 7, 30, 90];
 
@@ -17,7 +17,7 @@ export function breachText(entry: VaultEntry, policy: BreachPolicy): { text: str
   if (entry.breach?.found) return { text: 'Found in a breach', tone: 'danger' };
   if (!level.enabled) return { text: 'Checks off', tone: 'muted' };
   if (!entry.breach) return { text: 'Not checked yet', tone: 'muted' };
-  return { text: `Not found · ${ago(entry.breach.checkedAt)}${checkDue(entry, policy) ? ', due again' : ''}`, tone: 'plain' };
+  return { text: `Not found · ${daysAgo(entry.breach.checkedAt)}${checkDue(entry, policy) ? ', due again' : ''}`, tone: 'plain' };
 }
 
 function LevelEditor({ level, onChange, testId }: { level: BreachLevel; onChange: (l: BreachLevel) => void; testId: string }) {
@@ -112,7 +112,7 @@ export function BreachPolicyCard({ organisation, policy, onSaved }: { organisati
         </p>
       )}
       <div className="vault-actions">
-        <button type="button" className="vault-btn btn-main" disabled={busy} onClick={save} data-testid="vault-policy-save">
+        <button type="button" className="btn btn-main" disabled={busy} onClick={save} data-testid="vault-policy-save">
           {busy ? 'Saving…' : 'Save the policy'}
         </button>
       </div>

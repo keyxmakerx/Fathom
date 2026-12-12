@@ -196,8 +196,8 @@ export interface ShellProps {
   /** r31-bar A: the four views as the bar's tabs. With no design open (Home, Admin) `value` is `null`
    * and the tabs go back to the design last open, `backTo`; without `mainView` there they are only named. */
   mainView?: { value: MainView | null; onChange: (view: MainView) => void; backTo?: string };
-  /** Sign-off r74: the Work tab, every site's work in one list. A view of the organisation, not
-   * of a design, so it sits after the four; `on` while it is in view. */
+  /** Sign-off r74, UI review r1 (ui-r1-work): the Work tab, after the four views. In a design it is the design's
+   * fifth view and lists that design's work; on Home it opens Home's Work tab, every site's. `on` while in view. */
   work?: { on: boolean; onOpen: () => void };
   /** Right after the design's name in the bar: the Sample chip. */
   designExtra?: ReactNode;

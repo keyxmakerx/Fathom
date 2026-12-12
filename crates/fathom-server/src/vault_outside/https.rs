@@ -4,7 +4,8 @@
 //! **C7's one exception lives here.** rustls's `ring` provider carries C and assembly; the owner
 //! allowed it on 2026-10-26 (sign-off card r34-vault-ring, A) only underneath `rustls` and only
 //! for this. `deny.toml` keeps `ring` banned for every other parent, and nothing outside this
-//! module names `rustls` or `tokio_rustls`.
+//! module names `rustls` or `tokio_rustls`. The second use, SMTP to the operator's relay
+//! (approved 2026-11-02), reaches rustls through `lettre` in `mail/smtp.rs`.
 //!
 //! What it does, so a reviewer need not read rustls to know:
 //! - **Certificates are checked** against Mozilla's roots (`webpki-roots`), plus the operator's
@@ -172,23 +173,17 @@ impl Https {
             tracing::info!(error = %e, "outside vault TLS failed");
             say("the vault's certificate was not one Fathom trusts, or TLS failed; a vault with a private CA needs FATHOM_OUTSIDE_VAULT_CA")
         })?;
-        let mut head = format!(
-            "{} {}{} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Fathom\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
+        let headers: Vec<(&str, &str)> =
+            req.headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let path = format!("{}{}", req.url.prefix, req.path);
+        let mut out = fathom_http1::request(
             req.method,
-            req.url.prefix,
-            req.path,
-            req.url.host_header(),
-            req.body.len()
-        );
-        for (k, v) in &req.headers {
-            if v.contains(['\r', '\n']) {
-                return Err(say("a header carried a line break"));
-            }
-            head.push_str(&format!("{k}: {v}\r\n"));
-        }
-        head.push_str("\r\n");
-        let mut out = head.into_bytes();
-        out.extend_from_slice(&req.body);
+            &req.url.host_header(),
+            &path,
+            &headers,
+            &req.body,
+        )
+        .map_err(|_| say("a header carried a line break"))?;
         tls.write_all(&out)
             .await
             .map_err(|_| say("the vault closed the connection"))?;
@@ -224,102 +219,29 @@ impl Net for Https {
     }
 }
 
-/// One HTTP/1.1 answer: status, headers, then a body framed by chunks, a length, or the close.
+/// One HTTP/1.1 answer, framed by `fathom-http1`, in the vault's words.
 pub fn parse_answer(raw: &[u8]) -> Result<HttpAnswer, NetError> {
-    let say = |s: &str| NetError(s.to_string());
-    let end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| say("the vault's answer was cut short"))?;
-    let head =
-        std::str::from_utf8(&raw[..end]).map_err(|_| say("the vault's answer was not HTTP"))?;
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let mut parts = status_line.splitn(3, ' ');
-    let (Some(version), Some(code)) = (parts.next(), parts.next()) else {
-        return Err(say("the vault's answer was not HTTP"));
-    };
-    if !version.starts_with("HTTP/1.") {
-        return Err(say("the vault's answer was not HTTP/1.1"));
-    }
-    let status: u16 = code
-        .parse()
-        .ok()
-        .filter(|c| (100..600).contains(c))
-        .ok_or_else(|| say("the vault's answer was not HTTP"))?;
-    if (300..400).contains(&status) {
-        return Err(say(
-            "the vault's address redirects; give Fathom the address it redirects to",
-        ));
-    }
-    let mut length: Option<usize> = None;
-    let mut chunked = false;
-    for line in lines {
-        let Some((k, v)) = line.split_once(':') else {
-            return Err(say("the vault's answer was not HTTP"));
-        };
-        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        if k == "content-length" {
-            let n: usize = v
-                .parse()
-                .map_err(|_| say("the vault's answer was not HTTP"))?;
-            if length.is_some_and(|l| l != n) {
-                return Err(say("the vault's answer was not HTTP"));
-            }
-            length = Some(n);
-        } else if k == "transfer-encoding" {
-            if !v.eq_ignore_ascii_case("chunked") {
-                return Err(say(
-                    "the vault's answer used an encoding Fathom does not read",
-                ));
-            }
-            chunked = true;
-        }
-    }
-    let rest = &raw[end + 4..];
-    let body = if chunked {
-        let mut body = Vec::new();
-        let mut at = 0;
-        loop {
-            let nl = rest[at..]
-                .windows(2)
-                .position(|w| w == b"\r\n")
-                .ok_or_else(|| say("the vault's answer was cut short"))?;
-            let size_text = std::str::from_utf8(&rest[at..at + nl])
-                .map_err(|_| say("the vault's answer was not HTTP"))?;
-            let size_text = size_text.split(';').next().unwrap_or("").trim();
-            let size = usize::from_str_radix(size_text, 16)
-                .map_err(|_| say("the vault's answer was not HTTP"))?;
-            at += nl + 2;
-            if size == 0 {
-                break;
-            }
-            if size > MAX_ANSWER_BYTES || at + size + 2 > rest.len() {
-                return Err(say("the vault's answer was cut short"));
-            }
-            body.extend_from_slice(&rest[at..at + size]);
-            if body.len() > MAX_ANSWER_BYTES {
-                return Err(say("the vault's answer was larger than Fathom reads"));
-            }
-            at += size;
-            if &rest[at..at + 2] != b"\r\n" {
-                return Err(say("the vault's answer was not HTTP"));
-            }
-            at += 2;
-        }
-        body
-    } else if let Some(n) = length {
-        if rest.len() < n {
-            return Err(say("the vault's answer was cut short"));
-        }
-        rest[..n].to_vec()
-    } else {
-        rest.to_vec()
-    };
-    if body.len() > MAX_ANSWER_BYTES {
-        return Err(say("the vault's answer was larger than Fathom reads"));
-    }
-    Ok(HttpAnswer { status, body })
+    use fathom_http1::Refusal;
+    fathom_http1::parse_answer(raw, MAX_ANSWER_BYTES)
+        .map(|a| HttpAnswer {
+            status: a.status,
+            body: a.body,
+        })
+        .map_err(|r| {
+            NetError(
+                match r {
+                    Refusal::CutShort => "the vault's answer was cut short",
+                    Refusal::NotHttp | Refusal::LineBreak => "the vault's answer was not HTTP",
+                    Refusal::NotHttp11 => "the vault's answer was not HTTP/1.1",
+                    Refusal::Redirect => {
+                        "the vault's address redirects; give Fathom the address it redirects to"
+                    }
+                    Refusal::Encoding => "the vault's answer used an encoding Fathom does not read",
+                    Refusal::TooLarge => "the vault's answer was larger than Fathom reads",
+                }
+                .to_string(),
+            )
+        })
 }
 
 #[cfg(test)]

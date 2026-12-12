@@ -243,13 +243,19 @@ pub const FACE_TR_HOP: u8 = 36;
 /// One policy of the hop before it: hop number · display id · ordinal · name · configured action
 /// · `matches`, `doesn't match` or `can't tell` · reason · `placed` or `unplaced`.
 pub const FACE_TR_POL: u8 = 37;
+/// One pool member's walk from a load balancer (ADR-0093), after the trace's own hops: member
+/// number · label (`10.50.0.21:443 · web-1`) · `to` (the walk to it) or `back` (the reply) · why
+/// that walk stopped short, empty when it arrived · where the reply goes and why (`back` only) ·
+/// hop count. That walk's `FACE_TR_HOP` and `FACE_TR_POL` rows follow it.
+pub const FACE_TR_MEMBER: u8 = 43;
 /// `OP_VAULT_KDF`'s one row: the derived 32 bytes as 64 lowercase hex characters.
 pub const FACE_VAULT_KEY: u8 = 38;
 /// `OP_WORK_CLASHES` on a plan, record 0: the earliest window at or after the plan's own, of the
 /// same length, that meets no other open plan on its devices: `<start> <end>`, both empty when
 /// there is none to offer.
 pub const FACE_CLASH_HEAD: u8 = 39;
-/// One clash: `<plan or issue> <display id> <title> <stage> <devices: display id TAB name, one per
+/// One clash: `<plan, issue or order> <display id, or for an order the hold's index as asked>
+/// <title> <stage> <devices: display id TAB name, one per
 /// line> <ports, the same> <window start> <window end>`.
 pub const FACE_CLASH: u8 = 40;
 /// Who has the clash before it, and what the plan's owner can offer them: `<team id>
@@ -1687,7 +1693,10 @@ pub struct RedactReply<'a> {
 }
 
 /// `OP_WORK_CLASHES` on a plan.
-pub fn encode_clashes_reply(c: &fathom_inventory::PlanClashes) -> Vec<u8> {
+pub fn encode_clashes_reply(
+    c: &fathom_inventory::PlanClashes,
+    held: &[fathom_inventory::HeldClash],
+) -> Vec<u8> {
     let mut blob = Blob::default();
     let mut records: Vec<u8> = Vec::new();
     let pair = |p: &Option<(String, String)>| p.clone().unwrap_or_default();
@@ -1727,6 +1736,22 @@ pub fn encode_clashes_reply(c: &fathom_inventory::PlanClashes) -> Vec<u8> {
             5,
             &[&x.team, &x.assigned_to, &x.author, &ts, &te],
         );
+        write_face_record(&mut records, &rec);
+        count += 2;
+    }
+    // What open orders hold here (mode 2): kind `order`, the hold's index as asked for its id, and
+    // the devices and ports both touch. The page names the order from its own list.
+    for h in held {
+        let index = h.index.to_string();
+        let (devices, ports) = (joined(&h.devices), joined(&h.ports));
+        let rec = face_slots(
+            &mut blob,
+            FACE_CLASH,
+            8,
+            &["order", &index, "", "open", &devices, &ports, "", ""],
+        );
+        write_face_record(&mut records, &rec);
+        let rec = face_slots(&mut blob, FACE_CLASH_WHO, 5, &["", "", "", "", ""]);
         write_face_record(&mut records, &rec);
         count += 2;
     }
@@ -1972,8 +1997,41 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
         ],
     );
     write_face_record(&mut records, &rec);
-    let mut count = 1usize;
-    for (i, h) in t.hops.iter().enumerate() {
+    let mut count = 1 + trace_hop_records(&mut blob, &mut records, &t.hops);
+    // ADR-0093: a walk that ended on a virtual address carries one walk per pool member, each
+    // a `FACE_TR_MEMBER` head and its hops, then its reply's head and hops.
+    for (i, m) in t.members.iter().enumerate() {
+        let index = (i + 1).to_string();
+        for (part, walk, note) in [("to", &m.to, ""), ("back", &m.back, m.back_note.as_str())] {
+            let hops = walk.hops.len().to_string();
+            let rec = face_slots(
+                &mut blob,
+                FACE_TR_MEMBER,
+                6,
+                &[
+                    index.as_str(),
+                    m.label.as_str(),
+                    part,
+                    walk.stopped.as_str(),
+                    note,
+                    hops.as_str(),
+                ],
+            );
+            write_face_record(&mut records, &rec);
+            count += 1 + trace_hop_records(&mut blob, &mut records, &walk.hops);
+        }
+    }
+    face_reply(records, count, blob)
+}
+
+/// Each hop's `FACE_TR_HOP` and its `FACE_TR_POL` rows; the number of records written.
+fn trace_hop_records(
+    blob: &mut Blob,
+    records: &mut Vec<u8>,
+    hops: &[fathom_inventory::Hop],
+) -> usize {
+    let mut count = 0usize;
+    for (i, h) in hops.iter().enumerate() {
         let n = (i + 1).to_string();
         let one = |v: &[String]| {
             v.iter()
@@ -1989,7 +2047,7 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
             h.unplaced_why.replace(['\r', '\n'], " ")
         );
         let rec = face_slots(
-            &mut blob,
+            blob,
             FACE_TR_HOP,
             8,
             &[
@@ -2003,7 +2061,7 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
                 scope.as_str(),
             ],
         );
-        write_face_record(&mut records, &rec);
+        write_face_record(records, &rec);
         count += 1;
         for (placed, p) in h
             .policies
@@ -2012,7 +2070,7 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
             .chain(h.unplaced.iter().map(|p| ("unplaced", p)))
         {
             let rec = face_slots(
-                &mut blob,
+                blob,
                 FACE_TR_POL,
                 8,
                 &[
@@ -2026,9 +2084,9 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
                     placed,
                 ],
             );
-            write_face_record(&mut records, &rec);
+            write_face_record(records, &rec);
             count += 1;
         }
     }
-    face_reply(records, count, blob)
+    count
 }

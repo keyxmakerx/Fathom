@@ -16,6 +16,8 @@
 // The reader takes an unencrypted Ed25519 or ECDSA key and refuses RSA (r87, third tick), so the
 // same is refused here before it is ever stored.
 
+import { concatBytes, fromBase64, toBase64 } from '../crypto/bytes';
+
 const ARMOUR_BEGIN = '-----BEGIN OPENSSH PRIVATE KEY-----';
 const ARMOUR_END = '-----END OPENSSH PRIVATE KEY-----';
 const MAGIC = 'openssh-key-v1\0';
@@ -32,19 +34,10 @@ export type ParsedKey = { ok: true; type: string; publicLine: string } | { ok: f
 
 function b64decode(text: string): Uint8Array | null {
   try {
-    const bin = atob(text);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
+    return fromBase64(text);
   } catch {
     return null;
   }
-}
-
-function b64encode(bytes: Uint8Array): string {
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin);
 }
 
 class Reader {
@@ -120,7 +113,7 @@ export function parseOpenSshKey(text: string, comment = ''): ParsedKey {
         why: 'That key has a passphrase. Fathom needs one without, because it signs in on its own; the vault keeps it locked instead.',
       };
     }
-    const line = `${type} ${b64encode(pub)}`;
+    const line = `${type} ${toBase64(pub)}`;
     return {
       ok: true,
       type,
@@ -137,31 +130,22 @@ function u32(n: number): Uint8Array {
 
 function sshString(v: Uint8Array | string): Uint8Array {
   const b = typeof v === 'string' ? new TextEncoder().encode(v) : v;
-  return concat(u32(b.length), b);
+  return concatBytes(u32(b.length), b);
 }
 
-function concat(...parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.length;
-  }
-  return out;
-}
 
 /** Writes an unencrypted OpenSSH Ed25519 private key from its 32-byte seed and public key. */
 export function openSshEd25519(seed: Uint8Array, publicKey: Uint8Array, comment: string, checkint: number): string {
   if (seed.length !== 32 || publicKey.length !== 32) throw new Error('an Ed25519 seed and public key are 32 bytes each');
-  const pub = concat(sshString('ssh-ed25519'), sshString(publicKey));
-  let priv = concat(u32(checkint), u32(checkint), sshString('ssh-ed25519'), sshString(publicKey), sshString(concat(seed, publicKey)), sshString(comment));
+  const pub = concatBytes(sshString('ssh-ed25519'), sshString(publicKey));
+  let priv = concatBytes(u32(checkint), u32(checkint), sshString('ssh-ed25519'), sshString(publicKey), sshString(concatBytes(seed, publicKey)), sshString(comment));
   const pad = (8 - (priv.length % 8)) % 8;
-  priv = concat(
+  priv = concatBytes(
     priv,
     Uint8Array.from({ length: pad }, (_, i) => i + 1),
   );
-  const blob = concat(new TextEncoder().encode(MAGIC), sshString('none'), sshString('none'), sshString(''), u32(1), sshString(pub), sshString(priv));
-  const b64 = b64encode(blob);
+  const blob = concatBytes(new TextEncoder().encode(MAGIC), sshString('none'), sshString('none'), sshString(''), u32(1), sshString(pub), sshString(priv));
+  const b64 = toBase64(blob);
   const lines = b64.match(/.{1,70}/g) ?? [];
   return `${ARMOUR_BEGIN}\n${lines.join('\n')}\n${ARMOUR_END}\n`;
 }

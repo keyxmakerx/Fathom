@@ -6,6 +6,12 @@ import { fieldForOwner, fieldsOf as fieldsOfDoc, setFieldValue, type FieldType }
 import { useFieldDefinitions } from './useFieldDefinitions';
 import { asString, fieldValue, findNode, isNodeOfKind, type Document } from '../../document/model';
 import { WorkPlaceContext, type WorkPlace } from '../work/WorkFields';
+import { WorkPage } from '../work/WorkPage';
+import type { WorkAnswer } from '../../api/work';
+import { saveLook } from '../drawing/look';
+import { saveSheet } from '../inventory/sheetPref';
+import { Shell } from '../Shell';
+import { ElementHistoryContext } from '../drawing/HistoryList';
 import { listTags, renameTag, tagObject, tagsOf as tagsOfDoc, untagObject } from '../../document/tags';
 import { pressAgainSentence, skippedSentence } from '../../document/liveDoc';
 import { whoWord } from '../collab/changesSince';
@@ -18,6 +24,9 @@ import { Engine } from '../../engine/engine';
 import { refusalSentence } from '../../engine/mirror';
 import { buildCsv } from '../../print/csv';
 import { AiIdeasPanel, aiIdeasTab, useAiIdeas } from '../ai/AiIdeas';
+import { FoundPanel, foundTab, waitingCount } from '../found/FoundPanel';
+import { dotsByChassis } from '../found/status';
+import { StatusDotsContext, useFound, useStatus } from '../found/useFound';
 import { AiPreviewContext, createAiPreviewStore, drawnPreview } from '../ai/aiPreview';
 import { decideIdea, fetchIdeaChange, type AiIdea } from '../../api/ai';
 import { readChange, type Change } from '../../document/change';
@@ -35,7 +44,7 @@ import { buildPrintJob, type PrintJob, type PrintOptions, type PrintSection } fr
 import { captureViewPng, downloadDataUrl } from '../../print/viewImage';
 import { buildXlsx } from '../../print/xlsx';
 import { getSession } from '../../state/sessionState';
-import { rememberSelfMark } from '../../selfMark';
+import { rememberOwnName } from '../../ownName';
 import type { Selection } from '../drawing';
 import { DocsOverlay } from '../docs/DocsOverlay';
 import { DocsContext, useDocsApi } from '../docs/useDocsApi';
@@ -57,6 +66,7 @@ import { Trail } from '../racks/Trail';
 import { useGhostRef } from '../shell/ghost';
 import type { PaletteAction } from '../shell/palette';
 import { PaletteRegistryContext, createPaletteRegistry } from '../shell/paletteRegistry';
+import { AboutSheet } from '../about/AboutSheet';
 import { ShortcutsSheet } from '../shell/ShortcutsSheet';
 import { EDITS_OFF } from '../shell/hintWords';
 import { isTypingTarget, matches, shortcutText } from '../shell/shortcuts';
@@ -83,28 +93,16 @@ import { createDesign, renameDesign } from '../../api/designs';
 import { writePlain } from '../../document/plain';
 import type { SideTab } from '../shell/sideSlot';
 import { VaultPlaceContext, type VaultPlace } from '../vault/useVault';
-import { ReadingContext, type ReadingPlace } from '../reading/store';
+import { ReadingContext, useReadSettings, type ReadingPlace } from '../reading/store';
 import { usePhone } from '../phone/usePhone';
 import { PhoneTabs } from '../phone/PhoneTabs';
+import { downloadBytes } from '../../print/download';
 import { ScanSheet } from '../phone/ScanSheet';
 import { VerifyOffer } from '../verify/VerifyOffer';
 import { VerifySheet } from '../verify/VerifySheet';
 import { offerFor, offerForCloset, useVerify } from '../verify/useVerify';
 import { canvasSelectionOf, parseScannedText, scanHash, type ScanTarget } from '../phone/scan';
-
-/** A download with no server round trip. The object URL is revoked a few
- * seconds later, not straight away — read too soon, a browser saves an empty file. */
-function downloadBytes(filename: string, bytes: Uint8Array, mime: string) {
-  const blob = new Blob([new Uint8Array(bytes)], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
+import { CloseButton } from '../ui/NavButtons';
 
 export interface DesignPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'children' | 'place'> {
   place: Place;
@@ -284,6 +282,8 @@ export function DesignPlace(props: DesignPlaceProps) {
 
   // "?" opens the list of keyboard shortcuts, anywhere but in a field.
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  // r135: "About" in Ctrl K opens the same sheet as the account menu's row.
+  const [aboutOpen, setAboutOpen] = useState(false);
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!matches(event, 'shortcuts') || isTypingTarget(event.target)) return;
@@ -857,6 +857,17 @@ export function DesignPlace(props: DesignPlaceProps) {
         : null,
     [organisationId, designId, session.doc, session.canDraw, session.handleEdit],
   );
+  // Found and the monitor's up or down (sign-off research-discovery-status): only on a saved design in an
+  // organisation that reads devices. The Found tab is the organisation's Steward's alone (the server refuses
+  // anyone else); status is asked by anyone who can read the design, while it is open, and never stored.
+  const readSettings = useReadSettings(designId ? organisationId : null);
+  const readingOn = readSettings?.status === 'ready' && readSettings.value.server && readSettings.value.on && doc != null && !!designId;
+  const [foundOpen, setFoundOpen] = useState(false);
+  const found = useFound(organisationId, designId, readingOn);
+  const statusOn =
+    readingOn && (found.load?.status === 'refused' || (found.load?.status === 'ready' && found.load.value.choices.source !== null));
+  const status = useStatus(organisationId, designId, statusOn);
+  const statusDots = useMemo(() => (statusOn && doc != null ? dotsByChassis(doc, status.answer, status.now) : null), [statusOn, doc, status.answer, status.now]);
   const firmwareApi = useFirmwareApi({
     organisationId,
     scopeId,
@@ -936,6 +947,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         : []),
       ...(doc != null && pickedSave == null ? [{ id: 'docs', label: 'Open Docs', keywords: ['documentation', 'notes'], run: () => docs.setView({ kind: 'list' }) }] : []),
       { id: 'shortcuts', label: 'Show keyboard shortcuts', hint: shortcutText('shortcuts'), keywords: ['keys', 'help'], run: () => setShortcutsOpen(true) },
+      { id: 'about', label: 'About this Fathom', keywords: ['about', 'version', 'build', 'connections', 'self-test', 'check'], run: () => setAboutOpen(true) },
       {
         id: 'theme',
         label: 'Toggle theme',
@@ -1024,12 +1036,12 @@ export function DesignPlace(props: DesignPlaceProps) {
     session.live.mode === 'live' && session.live.self != null
       ? { ...shellProps.account, initials: session.live.self.initials }
       : shellProps.account;
-  const liveMark = session.live.mode === 'live' ? (session.live.self?.initials ?? null) : null;
+  const liveName = session.live.mode === 'live' ? (session.live.self?.name ?? null) : null;
   const selfAddress = shellProps.account.address;
   useEffect(() => {
-    // Home has no live session: it shows what the canvas heard, so one person wears one mark.
-    if (liveMark != null) rememberSelfMark(selfAddress, liveMark);
-  }, [selfAddress, liveMark]);
+    // The live session says the name the server holds now: every other screen's letters follow it (one source, H7).
+    if (liveName != null) rememberOwnName(selfAddress, liveName);
+  }, [selfAddress, liveName]);
 
   const sharedShellProps = {
     ...shellProps,
@@ -1106,7 +1118,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   useEffect(() => {
     if (phone && historyOpen) setHistoryOpen(false);
   }, [phone, historyOpen]);
-  // The sample as it was made: its first save (r30-small's Reset sample).
+  // The sample as it was made: its first save (r30-small; Start again in the design's menu, ui-r1-sample A).
   const loadFirstSave = async () => {
     const saves = await fetchHistory(organisationId, designId);
     if (saves.length === 0) throw new Error('This design has no saves to go back to.');
@@ -1229,12 +1241,72 @@ export function DesignPlace(props: DesignPlaceProps) {
     ) : null;
   // On a phone the ideas are a bottom tab and a full-screen sheet instead (ADR-0075).
   const aiTab = phone ? null : aiIdeasTab(aiIdeas, aiIdeasOpen, setAiIdeasOpen, aiIdeasContent);
-  const designSideTabs = [...(docsTab != null ? [docsTab] : []), ...(aiTab != null ? [aiTab] : [])];
+  const foundContent =
+    foundOpen && doc != null ? (
+      <FoundPanel
+        organisation={organisationId}
+        designId={designId}
+        doc={doc}
+        load={found.load}
+        reload={found.reload}
+        canDraw={session.canDraw && pickedSave == null}
+        actor={accountId ?? undefined}
+        onApply={(next) => {
+          if (next !== doc) session.applyDocChange(next);
+        }}
+      />
+    ) : null;
+  const foundCount = useMemo(() => (doc != null ? waitingCount(doc, found.load) : 0), [doc, found.load]);
+  const foundMine = found.load != null && found.load.status !== 'loading' && found.load.status !== 'refused';
+  const foundSide = phone || !readingOn || !foundMine ? null : foundTab(foundCount, foundOpen, setFoundOpen, foundContent);
+  const designSideTabs = [...(docsTab != null ? [docsTab] : []), ...(aiTab != null ? [aiTab] : []), ...(foundSide != null ? [foundSide] : [])];
+
+  // UI review r1 (ui-r1-work, pick A): Work is the design's fifth view. Pressing it keeps the design open, with the
+  // bar, path and side panels as they were, and lists this design's work; "Every site" gives the whole list. Home
+  // keeps its own Work tab. A new design, a scanned label or a row opened from the list goes back to the views.
+  const [workOpen, setWorkOpen] = useState(false);
+  const [workFor, setWorkFor] = useState(designId);
+  if (workFor !== designId) {
+    setWorkFor(designId);
+    setWorkOpen(false);
+  }
+  useEffect(() => {
+    if (scanRequest != null) setWorkOpen(false);
+  }, [scanRequest]);
+  const workMemory = useRef(new Map<string, WorkAnswer>());
+  const workTab: ShellProps['work'] = shellProps.work != null ? { on: workOpen, onOpen: () => setWorkOpen(true) } : undefined;
+  const workMainView: NonNullable<ShellProps['mainView']> = {
+    value: null,
+    onChange: (next) => {
+      const target: Place = next === 'diagram' || next === 'canvas' ? 'racks' : 'inventory';
+      if (target === 'racks') saveLook(accountId, designId, next === 'diagram' ? 'diagram' : 'rack');
+      else saveSheet(next === 'sheet');
+      setWorkOpen(false);
+      if (target !== props.place) onPlaceChange(target);
+    },
+  };
 
   const place =
-    props.place === 'racks' ? (
+    workOpen && workTab != null ? (
+      <Shell
+        {...sharedShellProps}
+        place="inventory"
+        onPlaceChange={switchPlace}
+        work={workTab}
+        mainView={workMainView}
+        editor={null}
+        history={historyView?.panel}
+        sideTabs={designSideTabs.length > 0 ? designSideTabs : undefined}
+        viewOnly={!session.canDraw}
+      >
+        <div className="design-work" data-testid="design-work">
+          <WorkPage organisationId={organisationId} currentDesign={designId} designName={designLabel} scoped memory={workMemory.current} />
+        </div>
+      </Shell>
+    ) : props.place === 'racks' ? (
       <RacksPlace
         {...sharedShellProps}
+        work={workTab}
         engine={designEngine}
         sideTabs={designSideTabs.length > 0 ? designSideTabs : undefined}
         historyView={historyView}
@@ -1271,6 +1343,7 @@ export function DesignPlace(props: DesignPlaceProps) {
     ) : (
       <InventoryPlace
         {...sharedShellProps}
+        work={workTab}
         history={historyView?.panel}
         engine={designEngine}
         sideTabs={designSideTabs.length > 0 ? designSideTabs : undefined}
@@ -1279,6 +1352,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         session={session}
         onShowOnRack={showOnRack}
         onShowIssue={showIssue}
+        onOpenPlan={requestPlan}
         onSelectedChange={setSelectedId}
         onPrintableChange={setInventoryPrintable}
         notesActions={notesActions}
@@ -1294,6 +1368,8 @@ export function DesignPlace(props: DesignPlaceProps) {
       />
     );
 
+  // UI review r1 (ui-r1-editor-lens): the device panel's History tab, the same on the canvas and on Inventory's page.
+  const elementHistory = useMemo(() => (session.doc != null ? { doc: session.doc, accountId, designId } : null), [session.doc, accountId, designId]);
   // Sign-off r74: the Work tab's parts on this design's plans, issues and spares.
   const workPlace = useMemo<WorkPlace>(
     () => ({ organisationId, designId, accountId, doc: session.doc, canDraw: session.canDraw, applyDocChange: session.applyDocChange, redact }),
@@ -1312,7 +1388,11 @@ export function DesignPlace(props: DesignPlaceProps) {
             <DocsContext.Provider value={docs.api}>
               <LearnContext.Provider value={learn.api}>
                 <CollabContext.Provider value={collab}>
-                  <WorkPlaceContext.Provider value={workPlace}>{place}</WorkPlaceContext.Provider>
+                  <WorkPlaceContext.Provider value={workPlace}>
+                    <ElementHistoryContext.Provider value={elementHistory}>
+                      <StatusDotsContext.Provider value={statusDots}>{place}</StatusDotsContext.Provider>
+                    </ElementHistoryContext.Provider>
+                  </WorkPlaceContext.Provider>
                 </CollabContext.Provider>
               </LearnContext.Provider>
             </DocsContext.Provider>
@@ -1369,12 +1449,14 @@ export function DesignPlace(props: DesignPlaceProps) {
       )}
       {printMode === 'preview' && printJob && <PrintPreview job={printJob} onClose={closePrint} />}
       {shortcutsOpen && <ShortcutsSheet onClose={() => setShortcutsOpen(false)} />}
+      {aboutOpen && <AboutSheet onClose={() => setAboutOpen(false)} />}
       {phone && printMode === 'closed' && (
         <PhoneTabs
           place={props.place}
           onPlaceChange={(next) => {
             setScanning(false);
             setAiIdeasOpen(false);
+            setWorkOpen(false);
             onPlaceChange(next);
           }}
           onScan={() => {
@@ -1383,6 +1465,16 @@ export function DesignPlace(props: DesignPlaceProps) {
             setScanning(true);
           }}
           scanning={scanning}
+          work={
+            workTab && {
+              on: workTab.on,
+              onOpen: () => {
+                setScanning(false);
+                setAiIdeasOpen(false);
+                workTab.onOpen();
+              },
+            }
+          }
           ideas={aiIdeas.open.length}
           ideasOpen={aiIdeasOpen}
           onIdeas={() => {
@@ -1395,9 +1487,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         <div className="phone-scan" role="dialog" aria-modal="true" aria-label="AI ideas" ref={ideasSheetRef}>
           <div className="phone-scan__head">
             <span className="phone-scan__title">AI ideas</span>
-            <button type="button" className="phone-scan__close" onClick={() => setAiIdeasOpen(false)}>
-              Close
-            </button>
+            <CloseButton className="phone-scan__close" what="AI ideas" onClick={() => setAiIdeasOpen(false)} />
           </div>
           {aiIdeasContent}
         </div>

@@ -10,14 +10,23 @@
 //!   With `id`, a new version of that type. Answers the saved type as `GET` below does.
 //!   Refusals a Steward can act on are JSON: `{"error": "problems", "problems": [{line,
 //!   message}]}`, `{"error": "unmatched_teams", "slugs": [..]}`, `{"error": "looks_secret"}`.
+//! - `POST /organisations/{o}/order-types/check`: body `{"source", "field_sets"?}`. A Steward's.
+//!   Saves nothing: `{"problems": [{line, message}], "definition": {..} | null, "slugs": [..],
+//!   "teams": {id: {slug, name}}}`, what the board draws and the File tab marks as it is typed.
 //! - `GET  /organisations/{o}/order-types/{t}`: `{id, version, name, code, file_id, saved_by,
-//!   saved_at, source, field_sets, teams}`.
+//!   saved_at, source, field_sets, teams, definition, live_teams}`.
 //! - `GET  /organisations/{o}/orders` (open) and `.../orders/finished`: `{"orders": [{id, number,
-//!   type, type_version, opened_by, opened_at, status, updated_at}]}`, newest first.
+//!   type, type_version, opened_by, opened_at, status, updated_at}], "people": {id: name}}`,
+//!   newest first.
+//! - `GET  /organisations/{o}/orders/holds`: `{"holds": [{order, number, code, name, job,
+//!   job_name, team, field, design, device, port}]}`, what the open orders
+//!   hold (decision 18), for the work-clash check beside a plan.
 //! - `POST /organisations/{o}/orders`: body `{"type", "answers"}`, answers keyed by field.
 //!   Answers the order as `GET` below does.
 //! - `GET  /organisations/{o}/orders/{id}`: the order as it stands: answers, lanes with their
-//!   stages and jobs, holds, and its history.
+//!   stages and jobs, holds, its history, its definition as asked, the caller's standing on its
+//!   teams (`you`), and the names of its people and teams. A `makes: plan` job whose plan is now
+//!   recorded is finished by the engine first.
 //! - `POST /organisations/{o}/orders/{id}/act`: body `{"action", ..}` with the action's own
 //!   keys (`job`, `step`, `done`, `field`, `value`, `reason`, `stage`, `design`, `plan`).
 //!   Answers the order. The engine's refusal is `409 {"error": "refused", "message"}`.
@@ -31,6 +40,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use fathom_canon::Json;
 
+use super::body::malformed;
 use super::{
     authority_refusal_response, begin_org, design_error_response, json_response, object_body,
     DesignApiState, RouteError, Signed,
@@ -38,12 +48,17 @@ use super::{
 use crate::grants::{self, Authority};
 use crate::orders::{self, OrderError, OrderType, TypeRequest};
 use crate::sessions::SessionError;
+use crate::wire::obj;
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
         .route(
             "/organisations/{organisation}/order-types",
             get(types_handler).post(save_type_handler),
+        )
+        .route(
+            "/organisations/{organisation}/order-types/check",
+            post(check_type_handler),
         )
         .route(
             "/organisations/{organisation}/order-types/{id}",
@@ -56,6 +71,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/orders/finished",
             get(finished_orders_handler),
+        )
+        .route(
+            "/organisations/{organisation}/orders/holds",
+            get(holds_handler),
         )
         .route(
             "/organisations/{organisation}/orders/{id}",
@@ -77,15 +96,6 @@ fn json_status(status: StatusCode, j: Json) -> Response {
         j.to_canonical_bytes(),
     )
         .into_response()
-}
-
-fn obj(entries: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        entries
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
 }
 
 /// An order act's refusal.
@@ -148,10 +158,6 @@ pub(super) fn order_error_response(e: OrderError) -> Response {
     }
 }
 
-fn malformed() -> RouteError {
-    SessionError::Malformed("request body").into()
-}
-
 fn strings(j: Option<Json>) -> Result<Vec<String>, RouteError> {
     match j {
         None | Some(Json::Null) => Ok(Vec::new()),
@@ -159,10 +165,10 @@ fn strings(j: Option<Json>) -> Result<Vec<String>, RouteError> {
             .into_iter()
             .map(|i| match i {
                 Json::Str(s) => Ok(s),
-                _ => Err(malformed()),
+                _ => Err(malformed("request body")),
             })
             .collect(),
-        Some(_) => Err(malformed()),
+        Some(_) => Err(malformed("request body")),
     }
 }
 
@@ -201,32 +207,6 @@ fn type_json(t: &OrderType, with_source: bool) -> Json {
     obj(entries)
 }
 
-/// Opens the organisation's transaction and runs `f` in it, committing only on success.
-macro_rules! in_org {
-    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr) => {{
-        let mut client = $state
-            .sessions
-            .pool()
-            .get()
-            .await
-            .map_err(SessionError::Pool)?;
-        let ($tx, ctx, tenant_key) =
-            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
-        let $auth = Authority {
-            ring: &$state.ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &$state.watch,
-        };
-        let out = match $body {
-            Ok(v) => v,
-            Err(e) => return Ok(order_error_response(e)),
-        };
-        $tx.commit().await.map_err(SessionError::Db)?;
-        out
-    }};
-}
-
 async fn types_handler(
     State(state): State<DesignApiState>,
     PathExtractor(organisation): PathExtractor<String>,
@@ -236,7 +216,7 @@ async fn types_handler(
         let steward = grants::is_steward(&tx, &auth).await?;
         Ok::<_, OrderError>((steward, orders::list_types(&tx, &auth).await?))
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(obj(vec![
         ("steward", Json::Bool(steward)),
         (
@@ -255,10 +235,10 @@ async fn save_type_handler(
     let id = match m.remove("id") {
         None | Some(Json::Null) => None,
         Some(Json::Str(s)) => Some(s),
-        Some(_) => return Err(malformed()),
+        Some(_) => return Err(malformed("request body")),
     };
     let Some(Json::Str(source)) = m.remove("source") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let field_sets = strings(m.remove("field_sets"))?;
     let teams = match m.remove("teams") {
@@ -267,10 +247,10 @@ async fn save_type_handler(
             .into_iter()
             .map(|(k, v)| match v {
                 Json::Str(v) => Ok((k, v)),
-                _ => Err(malformed()),
+                _ => Err(malformed("request body")),
             })
             .collect::<Result<_, _>>()?,
-        Some(_) => return Err(malformed()),
+        Some(_) => return Err(malformed("request body")),
     };
     let req = TypeRequest {
         id,
@@ -281,7 +261,7 @@ async fn save_type_handler(
     let saved = in_org!(state, signed, organisation, |tx, auth| orders::save_type(
         &tx, &auth, req
     )
-    .await);
+    .await, or order_error_response);
     Ok(json_response(type_json(&saved, true)))
 }
 
@@ -290,11 +270,38 @@ async fn type_handler(
     PathExtractor((organisation, id)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let ty = in_org!(state, signed, organisation, |tx, auth| orders::get_type(
-        &tx, &auth, &id, None
+    let (ty, teams) = in_org!(state, signed, organisation, |tx, auth| async {
+        let ty = orders::get_type(&tx, &auth, &id, None).await?;
+        let teams = orders::live_teams(&tx, &auth).await?;
+        Ok::<_, OrderError>((ty, teams))
+    }
+    .await, or order_error_response);
+    let Json::Obj(mut m) = type_json(&ty, true) else {
+        unreachable!("an order type is an object")
+    };
+    m.insert("definition".into(), orders::definition_json(&ty.definition));
+    m.insert("live_teams".into(), teams);
+    Ok(json_response(Json::Obj(m)))
+}
+
+async fn check_type_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut m = object_body(&signed.body, &["source", "field_sets"])?;
+    let Some(Json::Str(source)) = m.remove("source") else {
+        return Err(malformed("request body"));
+    };
+    let field_sets = strings(m.remove("field_sets"))?;
+    let answer = in_org!(state, signed, organisation, |tx, auth| orders::check_type(
+        &tx,
+        &auth,
+        &source,
+        &field_sets
     )
-    .await);
-    Ok(json_response(type_json(&ty, true)))
+    .await, or order_error_response);
+    Ok(json_response(answer))
 }
 
 async fn list(
@@ -303,30 +310,38 @@ async fn list(
     signed: Signed,
     done: bool,
 ) -> Result<Response, RouteError> {
-    let lines = in_org!(state, signed, organisation, |tx, auth| orders::list_orders(
-        &tx, &auth, done, 200
-    )
-    .await);
-    Ok(json_response(obj(vec![(
-        "orders",
-        Json::Arr(
-            lines
-                .into_iter()
-                .map(|l| {
-                    obj(vec![
-                        ("id", Json::Str(l.id)),
-                        ("number", Json::Int(l.number)),
-                        ("type", Json::Str(l.type_id)),
-                        ("type_version", Json::Int(i64::from(l.type_version))),
-                        ("opened_by", Json::Str(l.opened_by)),
-                        ("opened_at", Json::Int(l.opened_at)),
-                        ("status", Json::Str(l.status)),
-                        ("updated_at", Json::Int(l.updated_at)),
-                    ])
-                })
-                .collect(),
+    let (lines, names) = in_org!(state, signed, organisation, |tx, auth| async {
+        let lines = orders::list_orders(&tx, &auth, done, 200).await?;
+        let names = orders::opener_names(&tx, &auth, &lines).await?;
+        Ok::<_, OrderError>((lines, names))
+    }
+    .await, or order_error_response);
+    Ok(json_response(obj(vec![
+        (
+            "people",
+            Json::Obj(names.into_iter().map(|(k, v)| (k, Json::Str(v))).collect()),
         ),
-    )])))
+        (
+            "orders",
+            Json::Arr(
+                lines
+                    .into_iter()
+                    .map(|l| {
+                        obj(vec![
+                            ("id", Json::Str(l.id)),
+                            ("number", Json::Int(l.number)),
+                            ("type", Json::Str(l.type_id)),
+                            ("type_version", Json::Int(i64::from(l.type_version))),
+                            ("opened_by", Json::Str(l.opened_by)),
+                            ("opened_at", Json::Int(l.opened_at)),
+                            ("status", Json::Str(l.status)),
+                            ("updated_at", Json::Int(l.updated_at)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])))
 }
 
 async fn open_orders_handler(
@@ -345,6 +360,40 @@ async fn finished_orders_handler(
     list(state, organisation, signed, true).await
 }
 
+async fn holds_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let held = in_org!(state, signed, organisation, |tx, auth| orders::held(
+        &tx, &auth
+    )
+    .await, or order_error_response);
+    let opt = |v: Option<String>| v.map_or(Json::Null, Json::Str);
+    Ok(json_response(obj(vec![(
+        "holds",
+        Json::Arr(
+            held.into_iter()
+                .map(|h| {
+                    obj(vec![
+                        ("order", Json::Str(h.order)),
+                        ("number", Json::Int(h.number)),
+                        ("code", opt(h.code)),
+                        ("name", Json::Str(h.name)),
+                        ("job", Json::Str(h.job)),
+                        ("job_name", Json::Str(h.job_name)),
+                        ("team", Json::Str(h.team)),
+                        ("field", Json::Str(h.field)),
+                        ("design", Json::Str(h.design)),
+                        ("device", Json::Str(h.device)),
+                        ("port", opt(h.port)),
+                    ])
+                })
+                .collect(),
+        ),
+    )])))
+}
+
 async fn open_order_handler(
     State(state): State<DesignApiState>,
     PathExtractor(organisation): PathExtractor<String>,
@@ -352,18 +401,19 @@ async fn open_order_handler(
 ) -> Result<Response, RouteError> {
     let mut m = object_body(&signed.body, &["type", "answers"])?;
     let Some(Json::Str(type_id)) = m.remove("type") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let answers = match m.remove("answers") {
         None | Some(Json::Null) => BTreeMap::new(),
         Some(Json::Obj(a)) => a,
-        Some(_) => return Err(malformed()),
+        Some(_) => return Err(malformed("request body")),
     };
-    let view = in_org!(state, signed, organisation, |tx, auth| orders::open_order(
-        &tx, &auth, &type_id, answers
-    )
-    .await);
-    Ok(json_response(view.to_json()))
+    let view = in_org!(state, signed, organisation, |tx, auth| async {
+        let view = orders::open_order(&tx, &auth, &type_id, answers).await?;
+        orders::describe(&tx, &auth, &view).await
+    }
+    .await, or order_error_response);
+    Ok(json_response(view))
 }
 
 async fn order_handler(
@@ -371,11 +421,12 @@ async fn order_handler(
     PathExtractor((organisation, id)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let view = in_org!(state, signed, organisation, |tx, auth| orders::get_order(
-        &tx, &auth, &id
-    )
-    .await);
-    Ok(json_response(view.to_json()))
+    let view = in_org!(state, signed, organisation, |tx, auth| async {
+        let view = orders::get_order(&tx, &auth, &id).await?;
+        orders::describe(&tx, &auth, &view).await
+    }
+    .await, or order_error_response);
+    Ok(json_response(view))
 }
 
 async fn act_handler(
@@ -390,11 +441,12 @@ async fn act_handler(
         ],
     )?;
     let Some(Json::Str(word)) = m.remove("action") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
-    let view = in_org!(state, signed, organisation, |tx, auth| orders::act(
-        &tx, &auth, &id, &word, m
-    )
-    .await);
-    Ok(json_response(view.to_json()))
+    let view = in_org!(state, signed, organisation, |tx, auth| async {
+        let view = orders::act(&tx, &auth, &id, &word, m).await?;
+        orders::describe(&tx, &auth, &view).await
+    }
+    .await, or order_error_response);
+    Ok(json_response(view))
 }

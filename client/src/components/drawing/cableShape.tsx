@@ -15,6 +15,7 @@ import {
 import type { CableStyle } from './cableStyle';
 import type { CableKind } from './contract';
 import { CABLE_SLACK, cableSwings, hangCable } from './cablePhysics';
+import { RACK_INNER_PX } from './geometry';
 import { prefersReducedMotion } from './motion';
 
 const ZERO: Pt = { x: 0, y: 0 };
@@ -85,8 +86,13 @@ export function cableShape({ style, id, kind, ends, source, target, tied, waypoi
     // drops from the port's bottom edge across the row beneath, as a real one does, never hooking up and over.
     // Every kind carries the same slack, so no cable keeps a lane apart from another.
     // The port labels and far-end stubs still sit by the port's row (`leads`), where they were placed.
+    // Within one rack's width (a shelf down to a switch, one switch to the next), two plugs that point at each
+    // other draw as a stiff S instead of a hung rope, which would sag below the lower port and hook back up
+    // into it (r132, `plugToPlug`). Runs between places hang as before.
     const hang = hasEnds ? leadsFor(rowless(ends[0]), rowless(ends[1]), source, target) : null;
-    const hung = hangCable({ a: hang != null ? hang.a : source, b: hang != null ? hang.b : target, slack: CABLE_SLACK, sway });
+    const near = (box: PortPoint | null, fb: Pt) => (box != null ? box.x + box.w / 2 : fb.x);
+    const inOneRack = hasEnds && Math.abs(near(ends[0], source) - near(ends[1], target)) <= RACK_INNER_PX;
+    const hung = hangCable({ a: hang != null ? hang.a : source, b: hang != null ? hang.b : target, slack: CABLE_SLACK, sway, stiffDrop: inOneRack });
     return { d: hung.d, points: hung.points, leads };
   }
   const square = leads ?? leadsFor(null, null, source, target);

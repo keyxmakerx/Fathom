@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import {
   Background,
@@ -28,6 +28,9 @@ import './plans-canvas.css';
 
 import { compatible } from '../../document/compat';
 import { ChecksCanvasBridge, useChecksFade } from '../checks/fade';
+import { usePowerFade } from './powerFade';
+import { applyStatus } from './statusMarks';
+import { StatusDotsContext } from '../found/useFound';
 import { CollabLayer } from '../collab/CollabLayer';
 import { TraceBadges, TraceCanvasBridge, useTraceFade } from '../trace/fade';
 import type { PathRoom } from '../trace/pathFrame';
@@ -83,6 +86,7 @@ import { BundleEdge, type BundleEdgeData, type BundleEdgeType } from './BundleEd
 import { CableEdge, type CableEdgeData, type CableEdgeType } from './CableEdge';
 import { CableCrossingKeys, CableFocus, CableOverlayEdge, CableTopLayer, CABLE_OVERLAY_EDGE_ID, type CableOverlayEdgeType } from './CableOverlayEdge';
 import { CablesYield } from './CablesYield';
+import { cableMeant } from './cableMeant';
 import { passToWallThing } from './cableYield';
 import { planTies, type TieInput, type Waypoint } from './cableRoute';
 import { CableRunActionsContext, type CableRunActions } from './CableRunMarks';
@@ -106,6 +110,8 @@ import { SHOW_DETAILS_EVENT } from '../shell/useRightTab';
 import { CableRunAsk, RackSizeAsk } from './AskCard';
 import { menuItemsFor, type MenuActions, type MenuTarget } from './contextMenuItems';
 import { doubleClickAnswer, holderDoubleClick } from './doubleClick';
+import { dragLost, pointerAt } from './dragLost';
+import { useOwnDoubleClick } from './ownDoubleClick';
 import { cableEndsOf, portFactsOf } from './menuFacts';
 import { holderOf } from './editorChanges';
 import { createLiveStore, EMPTY_STRING_SET, LiveStoreProvider, useLive, type LiveStore } from './liveStore';
@@ -149,6 +155,8 @@ import { CanvasMiniMap } from './CanvasMiniMap';
 import { LooseCableNode, looseCableNodeId, type LooseCableNodeData, type LooseCableNodeType } from './LooseCableNode';
 import { looseRect, LOOSE_NODE_W, LOOSE_RUN_PX } from './looseEnd';
 import { isLoosePort } from './missingLinks';
+import { BackButton } from '../ui/NavButtons';
+import { isTabletNow } from '../phone/usePhone';
 
 const NODE_TYPES = {
   rack: RackNode,
@@ -385,7 +393,7 @@ export interface DrawingProps extends DrawingActions {
   fitWholeOnOpen?: boolean;
   /** What floats over the pane now: the tool row, the zoom buttons, and on a sample its question card. The opening
    * fit and Fit to view keep what they frame clear of all three. */
-  covers?: () => { tools: Element | null; zoom: Element | null; card: Element | null };
+  covers?: () => { tools: Element | null; zoom: Element | null; card: Element | null; hint?: Element | null };
   /** Called with the camera when a pan or zoom ends. */
   onViewportSettled?: (vp: Viewport) => void;
   /** The place's handle on the camera, for the Views menu. */
@@ -582,6 +590,8 @@ function DrawingInner({
   // it into the page coordinates the colour picker's `position: fixed`
   // overlay actually needs.
   const containerRef = useRef<HTMLDivElement>(null);
+  // A double-click on a thing is the thing's own, and never the canvas's zoom (`ownDoubleClick.ts`).
+  useOwnDoubleClick(containerRef);
   // r159: G takes the keyboard to the drawing.
   useToDrawingKey(containerRef, selected);
   // What a plain left-drag on empty canvas does. Pan by default; Shift+drag draws a selection box either way.
@@ -954,11 +964,14 @@ function DrawingInner({
     const tools = boxOf(over.tools);
     const zoomButtons = boxOf(over.zoom);
     const card = boxOf(over.card);
+    // An empty design's note sits above the zoom buttons: a fit keeps the rack's foot clear of it too (UI review polish).
+    const hintBox = boxOf(over.hint ?? null);
+    const footTop = Math.min(zoomButtons?.top ?? Infinity, hintBox?.top ?? Infinity);
     return {
       pane: { width: pane.clientWidth, height: pane.clientHeight },
       reach: {
         top: tools != null ? tools.bottom - paneBox.top : 0,
-        bottom: zoomButtons != null ? paneBox.bottom - zoomButtons.top : 0,
+        bottom: Number.isFinite(footTop) ? paneBox.bottom - footTop : 0,
         corner: card != null && card.right > paneBox.left && card.bottom > paneBox.top ? { width: card.right - paneBox.left, height: card.bottom - paneBox.top } : null,
       },
     };
@@ -969,10 +982,12 @@ function DrawingInner({
   useKeepWalkInView(containerRef, rf, () => coversNow()?.reach ?? null);
 
   // A fit with room left for what floats over the pane; unchanged where nothing does.
-  const clearOfCovers = <T extends { nodes: { id: string }[]; maxZoom: number; padding: number | FitSides }>(options: T): T => {
+  // `bottomReach`: something else over the pane's foot to keep clear of too, such as an empty design's note.
+  const clearOfCovers = <T extends { nodes: { id: string }[]; maxZoom: number; padding: number | FitSides }>(options: T, bottomReach = 0): T => {
     const now = coversNow();
     if (now == null) return options;
-    const sides = paddingClearOf(now.reach, rf.getNodesBounds(options.nodes.map((n) => n.id)), now.pane, options.maxZoom);
+    const reach = bottomReach > now.reach.bottom ? { ...now.reach, bottom: bottomReach } : now.reach;
+    const sides = paddingClearOf(reach, rf.getNodesBounds(options.nodes.map((n) => n.id)), now.pane, options.maxZoom);
     return sides == null ? options : { ...options, padding: sides };
   };
 
@@ -1004,6 +1019,10 @@ function DrawingInner({
     const isFirstRun = !hasFitOnceRef.current;
     hasFitOnceRef.current = true;
     if (!lookSwitched && !shouldFitOnMount(isFirstRun, selected, showRequest != null && showRequest !== handledShowRef.current)) return; // a pending focus wins outright, once
+    // Sign-off ui-r1-narrow: opened on a phone or at a tablet's width, the drawing fits whole. A camera kept from a
+    // wide screen showed a phone nothing, and the racks at their stop left the walls and desks off screen.
+    const narrowOpen = isFirstRun && isTabletNow();
+    if (narrowOpen) restoredCameraRef.current = false;
     if (isFirstRun && restoredCameraRef.current && initialViewport != null) {
       // The camera was restored: that replaces the fit, unless it no longer shows anything that is drawn. A wall,
       // a desk and a box on the open canvas count as a rack does: a design left zoomed in on its desk reopens there.
@@ -1021,18 +1040,23 @@ function DrawingInner({
       }
       restoredCameraRef.current = false;
     }
-    const whole = isFirstRun && fitWholeOnOpen;
+    const whole = isFirstRun && (fitWholeOnOpen || narrowOpen);
     const raf = requestAnimationFrame(() => {
       const wholeOptions = clearOfCovers(closetFitViewOptions(view.racks, view.surfaces ?? [], alsoFramed()));
       const pane = containerRef.current;
       // The whole closet only when its names can still be read; otherwise the racks, at their own stop.
       let useWhole = whole;
-      if (whole && pane != null && pane.clientWidth > 0 && pane.clientHeight > 0) {
+      if (whole && !narrowOpen && pane != null && pane.clientWidth > 0 && pane.clientHeight > 0) {
         const bounds = rf.getNodesBounds(wholeOptions.nodes.map((n) => n.id));
         const fit = getViewportForBounds(bounds, pane.clientWidth, pane.clientHeight, wholeOptions.minZoom, wholeOptions.maxZoom, wholeOptions.padding);
         useWhole = openingFit(fit.zoom) === 'whole';
       }
-      void rf.fitView(useWhole ? wholeOptions : clearOfCovers(rackFitViewOptions(view.racks, alsoFramed())));
+      // An empty design's note sits low on the pane: fit the stand-in rack into the room above it, as well as
+      // clear of the tool row and the zoom buttons (whichever reaches higher wins).
+      const note = pane?.querySelector<HTMLElement>('.drawing-empty-hint')?.getBoundingClientRect();
+      const paneBox = pane?.getBoundingClientRect();
+      const noteReach = note != null && paneBox != null && note.height > 0 && note.top > paneBox.top ? Math.max(0, paneBox.bottom - note.top) : 0;
+      void rf.fitView(useWhole ? wholeOptions : clearOfCovers(rackFitViewOptions(view.racks, alsoFramed()), noteReach));
     });
     return () => cancelAnimationFrame(raf);
     // `view.racks` itself is deliberately not a dependency: `rackIdsKey` is
@@ -1321,6 +1345,7 @@ function DrawingInner({
       cameraStop,
       elevationFor,
       canDraw,
+      racksStay: tool === 'pan',
       portSheath,
       dragOverride,
       selectedChassisId: selectedChassis?.id ?? null,
@@ -1849,10 +1874,11 @@ function DrawingInner({
     (event: ReactMouseEvent) => {
       // Over a port or a device on a wall the double-click is that thing's (`cableYield.ts`).
       if (passToWallThing(event.nativeEvent)) return;
-      const cableId = (event.target as Element | null)?.closest?.('[data-cable-id]')?.getAttribute('data-cable-id');
-      if (cableId && doubleClickAnswer('cable') === 'panel') openPanelFor({ kind: 'cable', id: cableId });
+      const landed = (event.target as Element | null)?.closest?.('[data-cable-id]')?.getAttribute('data-cable-id');
+      // Where cables cross, Details opens on the one the pointer picked, as a press shows that one's card.
+      if (landed && doubleClickAnswer('cable') === 'panel') openPanelFor({ kind: 'cable', id: cableMeant(liveStore, landed) });
     },
-    [openPanelFor],
+    [openPanelFor, liveStore],
   );
 
   const handleNodeDoubleClick: NodeMouseHandler = useCallback(
@@ -1882,12 +1908,16 @@ function DrawingInner({
   const chassisHeightUFor = (node: FlowNode): number =>
     node.type === 'chassis' ? (node.data as ChassisNodeData).chassis.heightU : 1;
 
+  // Where the pointer last went down, and how far it had gone when React Flow began the drag (`dragLost.ts`).
+  const pressAtRef = useRef<{ x: number; y: number } | null>(null);
+  const dragLostRef = useRef({ x: 0, y: 0 });
   const handleNodeDragStart: OnNodeDrag = useCallback(
-    (_event, node, dragged) => {
+    (event, node, dragged) => {
+      dragLostRef.current = dragLost(pressAtRef.current, pointerAt(event), rf.getZoom());
       setNodeDragging(true);
       free.onNodeDragStart(node, dragged);
     },
-    [free.onNodeDragStart],
+    [free.onNodeDragStart, rf],
   );
 
   const settleView = settled.settle;
@@ -1899,23 +1929,25 @@ function DrawingInner({
       settleView(rf.getViewport());
       if (free.onNodeDrag(node, dragged)) return;
       const parsed = parseNodeId(node.id);
+      // Under the pointer as it was picked up, not a first step behind it (`dragLost.ts`).
+      const position = { x: node.position.x + dragLostRef.current.x, y: node.position.y + dragLostRef.current.y };
       if (parsed?.kind === 'rack') {
-        setRackDrag({ id: parsed.id, position: node.position });
+        setRackDrag({ id: parsed.id, position });
         return;
       }
       if (parsed?.kind !== 'chassis') return;
 
-      setDragOverride({ id: node.id, position: node.position });
+      setDragOverride({ id: node.id, position });
 
       const heightU = chassisHeightUFor(node as FlowNode);
-      const centre = { x: node.position.x + RACK_INNER_PX / 2, y: node.position.y + (heightU * U_PX) / 2 };
+      const centre = { x: position.x + RACK_INNER_PX / 2, y: position.y + (heightU * U_PX) / 2 };
       const rack = rackAtPoint<RackView>(view.racks, rackPositions, centre, RACK_NODE_WIDTH);
       if (rack == null) {
         setDropPreview({});
         return;
       }
       const rackPos = rackPositions[rack.id];
-      const offsetFromTop = node.position.y - rackPos.y - RACK_HEADER_PX;
+      const offsetFromTop = position.y - rackPos.y - RACK_HEADER_PX;
       const positionU = snapDropToU(rack.heightU, offsetFromTop, heightU);
       const valid = !overlapsRack(rack, { id: parsed.id, positionU, heightU });
       setDropPreview({ [rack.id]: { fromU: positionU, toU: positionU + heightU - 1, valid } });
@@ -1929,21 +1961,23 @@ function DrawingInner({
       if (free.onNodeDragStop(node)) return;
       const parsed = parseNodeId(node.id);
       if (parsed == null) return;
+      // Where it was drawn as it was let go (`dragLost.ts`).
+      const position = { x: node.position.x + dragLostRef.current.x, y: node.position.y + dragLostRef.current.y };
 
       if (parsed.kind === 'rack') {
-        setRackPositions((prev) => ({ ...prev, [parsed.id]: node.position }));
+        setRackPositions((prev) => ({ ...prev, [parsed.id]: position }));
         setRackDrag(null);
         // Saved as seen from the front, so a row shown from the rear stores
         // the mirror of where the rack was dropped. Read-only viewers have no
         // `onMoveFree`, and their drag lasts only this session.
         const layout = rowLayouts.find((l) => l.racks.some((r) => r.id === parsed.id));
         const frontX = layout?.elevation === 'rear'
-          ? mirroredRackX(node.position.x, layout.racks.length, RACK_NODE_WIDTH, RACK_GAP_PX)
-          : node.position.x;
+          ? mirroredRackX(position.x, layout.racks.length, RACK_NODE_WIDTH, RACK_GAP_PX)
+          : position.x;
         if (onMoveFree) {
           // Saved: the pin now speaks for this rack, and undoing the move
           // returns it to its bay slot.
-          onMoveFree([{ id: parsed.id, x: frontX, y: node.position.y }]);
+          onMoveFree([{ id: parsed.id, x: frontX, y: position.y }]);
           return;
         }
         // s6f #3: once a person has placed this rack by hand, the row-flip
@@ -1954,7 +1988,7 @@ function DrawingInner({
       }
 
       const heightU = chassisHeightUFor(node as FlowNode);
-      const centre = { x: node.position.x + RACK_INNER_PX / 2, y: node.position.y + (heightU * U_PX) / 2 };
+      const centre = { x: position.x + RACK_INNER_PX / 2, y: position.y + (heightU * U_PX) / 2 };
       const rack = rackAtPoint<RackView>(view.racks, rackPositions, centre, RACK_NODE_WIDTH);
 
       setDropPreview({});
@@ -1965,7 +1999,7 @@ function DrawingInner({
         return;
       }
       const rackPos = rackPositions[rack.id];
-      const offsetFromTop = node.position.y - rackPos.y - RACK_HEADER_PX;
+      const offsetFromTop = position.y - rackPos.y - RACK_HEADER_PX;
       const positionU = snapDropToU(rack.heightU, offsetFromTop, heightU);
       if (overlapsRack(rack, { id: parsed.id, positionU, heightU })) {
         triggerShake(rackNodeId(rack.id));
@@ -2281,8 +2315,14 @@ function DrawingInner({
   // An open suggestions card's ticked cables, dashed, under the same fades as everything else.
   const suggestedEdges = useSuggestGhosts(planned.nodes, planned.edges, resolvePlanPort);
   const troubled = useTroubleFade(planned.nodes, suggestedEdges);
-  const faded = useChecksFade(troubled.nodes, troubled.edges);
-  const shown = useTraceFade(faded.nodes, faded.edges);
+  // The Power lens with a device selected: its power chain stays lit (MOD-7).
+  const powered = usePowerFade(troubled.nodes, troubled.edges);
+  const faded = useChecksFade(powered.nodes, powered.edges);
+  const traced = useTraceFade(faded.nodes, faded.edges);
+  // The monitor's up or down, a dot on each box it knows; nothing when the design reads no source.
+  const dots = useContext(StatusDotsContext);
+  const dotted = useMemo(() => applyStatus(traced.nodes, dots), [traced.nodes, dots]);
+  const shown = useMemo(() => (dotted === traced.nodes ? traced : { nodes: dotted, edges: traced.edges }), [dotted, traced]);
   // Last, so it sees each node as React Flow will: one that has only moved keeps its measured size, and its
   // cables stay on the page while it moves (`movedNodes.ts`).
   const shownNodes = useMovedNodes(shown.nodes);
@@ -2317,11 +2357,15 @@ function DrawingInner({
       ref={containerRef}
       data-camera-stop={cameraStop}
       data-zoom-band={zoomBand}
+      data-canvas-tool={tool}
       data-node-drag={nodeDragging ? '' : undefined}
       onDrop={handleDrop}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDoubleClick={handleCableDoubleClick}
+      onPointerDownCapture={(event) => {
+        pressAtRef.current = { x: event.clientX, y: event.clientY };
+      }}
       onKeyDown={handleCanvasKey}
       {...free.containerProps}
     >
@@ -2469,9 +2513,9 @@ function DrawingInner({
       {insideStopContent != null && (
         <div className="drawing-inside-stop" role="region" aria-label="Inside">
           {/* The way back out to the faceplate; Esc does the same. */}
-          <button type="button" className="inside-back" title="Back out to the faceplate (Esc)" onClick={() => setOpened(null)}>
-            ← Back out
-          </button>
+          <InSideSlot id="jump-trail">
+            <BackButton className="inside-back" title="Back out to the faceplate (Esc)" onClick={() => setOpened(null)} />
+          </InSideSlot>
           {insideStopContent}
         </div>
       )}

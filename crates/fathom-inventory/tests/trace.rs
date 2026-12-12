@@ -2539,3 +2539,450 @@ mod nat {
         assert_eq!(t.hops.last().unwrap().title, "fw-1");
     }
 }
+
+// ---- two load balancers, one internal and one DMZ, to one server (2026-11-30) ----
+
+/// A device with the load_balancer role and one addressed port.
+fn lb(b: &mut B, name: &str, addr: &str, len: u8) -> (NodeId, NodeId) {
+    let d = b.device(name);
+    b.set(
+        d,
+        "Device.role",
+        fathom_ir::generated::ir_types::DeviceRole::LoadBalancer,
+    );
+    let c = b.chassis(d);
+    let p = b.port(c, "1.1");
+    b.unit(d, p, "1.1", Some((ip(addr), len)), None);
+    (d, p)
+}
+
+/// One server address, two separate routes to it:
+/// f5-int --- sw-srv --- srv (10.50.0.20)            (same subnet, direct)
+/// f5-dmz --- rtr-dmz --- sw-srv                     (172.16.0.0/24, routed in)
+#[test]
+fn two_load_balancers_reach_one_server_address_by_separate_routes() {
+    let mut b = B::new();
+    let sw = b.vlan10_switch("sw-srv", 3);
+    let (srv, sp) = b.host("srv", "10.50.0.20");
+    b.cable(sw[2], sp);
+    let (f5i, ip_) = lb(&mut b, "f5-int", "10.50.0.5", 24);
+    b.cable(ip_, sw[0]);
+    let (f5d, dp) = lb(&mut b, "f5-dmz", "172.16.0.5", 24);
+    let r = b.device("rtr-dmz");
+    let rc = b.chassis(r);
+    let rd = b.port(rc, "dmz");
+    let ri = b.port(rc, "in");
+    b.unit(r, rd, "dmz", Some((ip("172.16.0.1"), 24)), None);
+    b.unit(r, ri, "in", Some((ip("10.50.0.1"), 24)), None);
+    b.cable(dp, rd);
+    b.cable(ri, sw[1]);
+    b.route(f5d, (ip("10.50.0.0"), 24), via("172.16.0.1"));
+    let ti = trace(&b.g, &f5i.to_string(), &srv.to_string(), None);
+    let td = trace(&b.g, &f5d.to_string(), &srv.to_string(), None);
+    assert!(ti.stopped.is_empty(), "{}", ti.stopped);
+    assert!(td.stopped.is_empty(), "{}", td.stopped);
+    assert!(titles(&td).iter().any(|t| t.contains("rtr-dmz")));
+    assert!(!titles(&ti).iter().any(|t| t.contains("rtr-dmz")));
+}
+
+/// A dual-homed server: eth0 10.50.0.20 inside, eth1 172.16.0.20 in the DMZ.
+fn dual_homed() -> (B, NodeId, NodeId, NodeId, NodeId) {
+    let mut b = B::new();
+    let swi = b.vlan10_switch("sw-int", 2);
+    let swd = b.vlan10_switch("sw-dmz", 2);
+    let srv = b.device("srv");
+    let c = b.chassis(srv);
+    let e0 = b.port(c, "eth0");
+    let e1 = b.port(c, "eth1");
+    b.unit(srv, e0, "eth0", Some((ip("10.50.0.20"), 24)), None);
+    b.unit(srv, e1, "eth1", Some((ip("172.16.0.20"), 24)), None);
+    b.cable(swi[1], e0);
+    b.cable(swd[1], e1);
+    let (f5i, pi) = lb(&mut b, "f5-int", "10.50.0.5", 24);
+    let (f5d, pd) = lb(&mut b, "f5-dmz", "172.16.0.5", 24);
+    b.cable(pi, swi[0]);
+    b.cable(pd, swd[0]);
+    (b, srv, e1, f5i, f5d)
+}
+
+#[test]
+fn a_dual_homed_server_is_reached_by_each_address_from_its_own_side() {
+    let (b, _srv, _e1, f5i, f5d) = dual_homed();
+    let ti = trace(&b.g, &f5i.to_string(), "10.50.0.20", None);
+    let td = trace(&b.g, &f5d.to_string(), "172.16.0.20", None);
+    assert!(ti.stopped.is_empty(), "{}", ti.stopped);
+    assert!(td.stopped.is_empty(), "{}", td.stopped);
+}
+
+#[test]
+fn a_dual_homed_server_picked_by_its_dmz_port_is_reached() {
+    let (b, _srv, e1, _f5i, f5d) = dual_homed();
+    let td = trace(&b.g, &f5d.to_string(), &e1.to_string(), None);
+    assert!(td.stopped.is_empty(), "{}", td.stopped);
+}
+
+/// Picked by name, the far end holds two addresses; each load balancer is walked to the one it
+/// reaches, and the end hop names it. Before 2026-11-30 the lowest address was always taken,
+/// so the DMZ side stopped at "no route covers 10.50.0.20".
+#[test]
+fn a_dual_homed_server_picked_by_name_is_reached_from_both_sides() {
+    let (b, srv, _e1, f5i, f5d) = dual_homed();
+    let ti = trace(&b.g, &f5i.to_string(), &srv.to_string(), None);
+    let td = trace(&b.g, &f5d.to_string(), &srv.to_string(), None);
+    assert!(ti.stopped.is_empty(), "INT: {}", ti.stopped);
+    assert!(td.stopped.is_empty(), "DMZ: {}", td.stopped);
+    let end = |t: &Trace| t.hops.last().unwrap().detail.last().unwrap().clone();
+    assert_eq!(end(&ti), "holds 10.50.0.20");
+    assert_eq!(end(&td), "holds 172.16.0.20");
+    assert!(titles(&td).iter().any(|t| t == "sw-dmz"));
+}
+
+#[test]
+fn when_no_address_is_reached_the_walk_to_the_first_says_where_it_stopped() {
+    let (mut b, srv, _e1, _f5i, _f5d) = dual_homed();
+    // A third balancer on a network of its own, cabled to nothing.
+    let (f5x, _) = lb(&mut b, "f5-lab", "192.168.9.5", 24);
+    let t = trace(&b.g, &f5x.to_string(), &srv.to_string(), None);
+    assert!(t.stopped.contains("10.50.0.20"), "{}", t.stopped);
+}
+
+// ---- a virtual address and its pool (ADR-0093, F5-3) ----
+
+/// client (172.16.0.50) --- f5-dmz ext 172.16.0.5 | int 10.50.0.5 --- sw-srv --- web-1, web-2
+/// Virtual address 172.16.0.10 port 443 (tcp), pool web: 10.50.0.21:443 and 10.50.0.22:443.
+struct Lb {
+    b: B,
+    client: NodeId,
+    f5: NodeId,
+    vs: NodeId,
+    pool: NodeId,
+    webs: Vec<NodeId>,
+    sw: Vec<NodeId>,
+}
+
+fn vip_estate(translation: fathom_ir::generated::ir_types::VirtualServerSourceTranslation) -> Lb {
+    let mut b = B::new();
+    let sw = b.vlan10_switch("sw-srv", 4);
+    let (web1, p1) = b.host("web-1", "10.50.0.21");
+    let (web2, p2) = b.host("web-2", "10.50.0.22");
+    b.cable(sw[1], p1);
+    b.cable(sw[2], p2);
+    let f5 = b.device("f5-dmz");
+    b.set(
+        f5,
+        "Device.role",
+        fathom_ir::generated::ir_types::DeviceRole::LoadBalancer,
+    );
+    let c = b.chassis(f5);
+    let ext = b.port(c, "1.1");
+    let int = b.port(c, "1.2");
+    b.unit(f5, ext, "1.1", Some((ip("172.16.0.5"), 24)), None);
+    b.unit(f5, int, "1.2", Some((ip("10.50.0.5"), 24)), None);
+    b.cable(int, sw[0]);
+    let (client, cp) = b.host("client", "172.16.0.50");
+    b.cable(cp, ext);
+    let vs = b.node(NodeKind::VirtualServer);
+    b.set(
+        vs,
+        "VirtualServer.name",
+        scalar::Identifier("web-443".into()),
+    );
+    b.set(
+        vs,
+        "VirtualServer.destination",
+        scalar::IpAddr(ip("172.16.0.10")),
+    );
+    b.set(vs, "VirtualServer.port", scalar::L4Port(443));
+    b.set(vs, "VirtualServer.protocol", scalar::IpProtocol(6));
+    b.set(vs, "VirtualServer.source_translation", translation);
+    b.edge(EdgeKind::HasVirtualServer, f5, vs);
+    let pool = b.node(NodeKind::LbPool);
+    b.set(pool, "LbPool.name", scalar::Identifier("web".into()));
+    b.edge(EdgeKind::HasLbPool, f5, pool);
+    b.edge(EdgeKind::UsesPool, vs, pool);
+    let mut lb = Lb {
+        b,
+        client,
+        f5,
+        vs,
+        pool,
+        webs: vec![web1, web2],
+        sw,
+    };
+    lb.member("10.50.0.21");
+    lb.member("10.50.0.22");
+    lb
+}
+
+impl Lb {
+    fn member(&mut self, addr: &str) {
+        let m = self.b.node(NodeKind::LbPoolMember);
+        self.b
+            .set(m, "LbPoolMember.address", scalar::IpAddr(ip(addr)));
+        self.b.set(m, "LbPoolMember.port", scalar::L4Port(443));
+        self.b.edge(EdgeKind::HasPoolMember, self.pool, m);
+    }
+    fn trace(&self) -> Trace {
+        trace(
+            &self.b.g,
+            &self.client.to_string(),
+            "172.16.0.10",
+            Some(Flow {
+                protocol: 6,
+                port: 443,
+            }),
+        )
+    }
+}
+
+use fathom_ir::generated::ir_types::VirtualServerSourceTranslation as St;
+
+#[test]
+fn a_flow_to_a_virtual_address_walks_each_member_of_its_pool() {
+    let lb = vip_estate(St::Automap);
+    let t = lb.trace();
+    assert!(t.stopped.is_empty(), "{}", t.stopped);
+    let pool_hop = t.hops.last().unwrap();
+    assert_eq!(pool_hop.kind, "pool");
+    assert_eq!(pool_hop.title, "f5-dmz");
+    assert!(pool_hop
+        .detail
+        .contains(&"virtual address 172.16.0.10 port 443 (TCP)".to_owned()));
+    assert!(pool_hop.detail.contains(&"pool web (2 members)".to_owned()));
+    assert!(pool_hop
+        .detail
+        .contains(&fathom_inventory::NOT_RECORDED.to_owned()));
+    assert_eq!(t.members.len(), 2);
+    for (m, want) in t.members.iter().zip(["10.50.0.21", "10.50.0.22"]) {
+        assert!(m.to.stopped.is_empty(), "{}: {}", m.label, m.to.stopped);
+        assert!(
+            m.label.starts_with(&format!("{want}:443 · web-")),
+            "{}",
+            m.label
+        );
+        let end = m.to.hops.last().unwrap();
+        assert_eq!(end.detail.last().unwrap(), &format!("holds {want}"));
+        assert_eq!(m.to.hops[0].title, "f5-dmz");
+    }
+}
+
+#[test]
+fn with_automap_the_server_replies_to_the_load_balancers_own_address() {
+    let lb = vip_estate(St::Automap);
+    let t = lb.trace();
+    let m = &t.members[0];
+    assert_eq!(m.to.hops[0].detail, vec!["from 10.50.0.5".to_owned()]);
+    assert!(m.back.stopped.is_empty(), "{}", m.back.stopped);
+    assert_eq!(m.back.hops.last().unwrap().title, "f5-dmz");
+    assert_eq!(
+        m.back.hops.last().unwrap().detail.last().unwrap(),
+        "holds 10.50.0.5"
+    );
+    assert!(m.back_note.contains("automap"), "{}", m.back_note);
+}
+
+#[test]
+fn without_source_translation_and_no_way_back_through_the_balancer_the_reply_is_not_established() {
+    let lb = vip_estate(St::None);
+    let t = lb.trace();
+    let m = &t.members[0];
+    assert!(m.to.stopped.is_empty(), "{}", m.to.stopped);
+    assert_eq!(m.to.hops[0].detail, vec!["from 172.16.0.50".to_owned()]);
+    assert!(!m.back.stopped.is_empty());
+    assert_eq!(m.back.hops.last().unwrap().kind, "stop");
+}
+
+#[test]
+fn without_source_translation_a_route_back_through_the_balancer_arrives() {
+    let mut lb = vip_estate(St::None);
+    for w in lb.webs.clone() {
+        lb.b.route(w, (ip("0.0.0.0"), 0), via("10.50.0.5"));
+    }
+    let t = lb.trace();
+    for m in &t.members {
+        assert!(m.back.stopped.is_empty(), "{}: {}", m.label, m.back.stopped);
+        assert!(titles(&m.back).iter().any(|x| x == "f5-dmz"));
+        assert_eq!(m.back.hops.last().unwrap().title, "client");
+    }
+}
+
+#[test]
+fn a_reply_that_goes_round_the_balancer_says_so() {
+    // web-1's default route goes to a router that also reaches the client, not to the F5.
+    let mut lb = vip_estate(St::None);
+    let sw_port = lb.sw[3];
+    let r = lb.b.device("rtr");
+    let rc = lb.b.chassis(r);
+    let rin = lb.b.port(rc, "in");
+    let rout = lb.b.port(rc, "out");
+    lb.b.unit(r, rin, "in", Some((ip("10.50.0.1"), 24)), None);
+    lb.b.unit(r, rout, "out", Some((ip("172.16.0.1"), 24)), None);
+    lb.b.cable(rin, sw_port);
+    // The client sits on a second network port of its own towards the router.
+    let cc = lb.b.chassis(lb.client);
+    let c2 = lb.b.port(cc, "eth1");
+    lb.b.cable(c2, rout);
+    let web1 = lb.webs[0];
+    lb.b.route(web1, (ip("0.0.0.0"), 0), via("10.50.0.1"));
+    let t = lb.trace();
+    let m = &t.members[0];
+    assert!(
+        m.back.stopped.contains("does not pass through f5-dmz"),
+        "{}",
+        m.back.stopped
+    );
+}
+
+#[test]
+fn a_disabled_virtual_server_says_so_and_does_not_branch() {
+    let mut lb = vip_estate(St::Automap);
+    lb.b.set(lb.vs, "VirtualServer.enabled", false);
+    let t = lb.trace();
+    assert!(
+        t.stopped.contains("disabled in the design"),
+        "{}",
+        t.stopped
+    );
+    assert!(t.members.is_empty());
+}
+
+#[test]
+fn a_member_no_route_reaches_stops_and_the_others_still_arrive() {
+    let mut lb = vip_estate(St::Automap);
+    lb.member("10.99.0.9");
+    let t = lb.trace();
+    assert_eq!(t.members.len(), 3);
+    let lost = t
+        .members
+        .iter()
+        .find(|m| m.label.starts_with("10.99.0.9"))
+        .unwrap();
+    assert!(lost.to.stopped.contains("10.99.0.9"), "{}", lost.to.stopped);
+    for m in t
+        .members
+        .iter()
+        .filter(|m| !m.label.starts_with("10.99.0.9"))
+    {
+        assert!(m.to.stopped.is_empty(), "{}: {}", m.label, m.to.stopped);
+    }
+}
+
+#[test]
+fn a_flow_to_another_port_of_a_virtual_address_is_not_handed_to_the_pool() {
+    let lb = vip_estate(St::Automap);
+    let t = trace(
+        &lb.b.g,
+        &lb.client.to_string(),
+        "172.16.0.10",
+        Some(Flow {
+            protocol: 6,
+            port: 80,
+        }),
+    );
+    assert!(
+        t.stopped
+            .contains("none of its virtual servers there takes"),
+        "{}",
+        t.stopped
+    );
+    assert!(t.members.is_empty());
+}
+
+#[test]
+fn a_virtual_server_with_no_pool_says_where_it_stops() {
+    let mut lb = vip_estate(St::Automap);
+    let bare = lb.b.node(NodeKind::VirtualServer);
+    lb.b.set(
+        bare,
+        "VirtualServer.name",
+        scalar::Identifier("bare".into()),
+    );
+    lb.b.set(
+        bare,
+        "VirtualServer.destination",
+        scalar::IpAddr(ip("172.16.0.11")),
+    );
+    lb.b.edge(EdgeKind::HasVirtualServer, lb.f5, bare);
+    let t = trace(&lb.b.g, &lb.client.to_string(), "172.16.0.11", None);
+    assert!(t.stopped.contains("names no pool"), "{}", t.stopped);
+}
+
+#[test]
+fn a_load_balancer_behind_another_stops_its_member_walk_and_says_so() {
+    let mut lb = vip_estate(St::Automap);
+    // f5-inner on the server switch answers for 10.50.0.40:443 with a pool of its own.
+    let inner = lb.b.device("f5-inner");
+    lb.b.set(
+        inner,
+        "Device.role",
+        fathom_ir::generated::ir_types::DeviceRole::LoadBalancer,
+    );
+    let c = lb.b.chassis(inner);
+    let p = lb.b.port(c, "1.1");
+    lb.b.unit(inner, p, "1.1", Some((ip("10.50.0.30"), 24)), None);
+    lb.b.cable(p, lb.sw[3]);
+    let vs = lb.b.node(NodeKind::VirtualServer);
+    lb.b.set(
+        vs,
+        "VirtualServer.name",
+        scalar::Identifier("inner-443".into()),
+    );
+    lb.b.set(
+        vs,
+        "VirtualServer.destination",
+        scalar::IpAddr(ip("10.50.0.40")),
+    );
+    lb.b.set(vs, "VirtualServer.port", scalar::L4Port(443));
+    lb.b.edge(EdgeKind::HasVirtualServer, inner, vs);
+    let pool = lb.b.node(NodeKind::LbPool);
+    lb.b.set(pool, "LbPool.name", scalar::Identifier("inner".into()));
+    lb.b.edge(EdgeKind::HasLbPool, inner, pool);
+    lb.b.edge(EdgeKind::UsesPool, vs, pool);
+    let m = lb.b.node(NodeKind::LbPoolMember);
+    lb.b.set(m, "LbPoolMember.address", scalar::IpAddr(ip("10.50.0.22")));
+    lb.b.edge(EdgeKind::HasPoolMember, pool, m);
+    lb.member("10.50.0.40");
+
+    let t = lb.trace();
+    assert_eq!(t.members.len(), 3);
+    let chained = t
+        .members
+        .iter()
+        .find(|m| m.label.starts_with("10.50.0.40"))
+        .expect("the inner virtual address is a member");
+    assert!(
+        chained.to.stopped.contains("behind another"),
+        "{}",
+        chained.to.stopped
+    );
+    assert!(
+        chained.to.hops.iter().any(|h| h.title == "f5-inner"),
+        "the walk reaches f5-inner before it stops"
+    );
+    for m in &t.members {
+        assert!(
+            m.to.members.is_empty() && m.back.members.is_empty(),
+            "{}",
+            m.label
+        );
+    }
+}
+
+#[test]
+fn a_large_pool_walks_each_member_once() {
+    let mut lb = vip_estate(St::Automap);
+    for i in 1..=198u32 {
+        lb.member(&format!("10.60.{}.{}", i / 250, i % 250 + 1));
+    }
+    let t = lb.trace();
+    assert_eq!(t.members.len(), 200);
+    assert!(t
+        .members
+        .iter()
+        .all(|m| m.to.members.is_empty() && m.back.members.is_empty()));
+    let arrived = t.members.iter().filter(|m| m.to.stopped.is_empty()).count();
+    assert_eq!(
+        arrived, 2,
+        "web-1 and web-2 arrive; the rest are not in the design"
+    );
+}

@@ -1494,6 +1494,8 @@ pub struct CredentialStore {
     ring: Arc<KeyRing>,
     deployment: String,
     reset_lifetime: Duration,
+    /// ADR-0085: where reset links point. `None` writes no reset mail.
+    mail: Option<Arc<crate::mail::Mail>>,
 }
 
 /// Whether this deployment's first operator has finished setting up.
@@ -1693,7 +1695,16 @@ impl CredentialStore {
             ring,
             deployment,
             reset_lifetime,
+            mail: None,
         }
+    }
+
+    /// Write a reset mail with every reset token issued to an account whose sign-in is an
+    /// email address (ADR-0055 decision 7, ADR-0085). Without this, or without
+    /// `FATHOM_PUBLIC_URL`, the token is drawn and stored and no mail is written, as before.
+    pub fn with_mail(mut self, mail: Arc<crate::mail::Mail>) -> Self {
+        self.mail = Some(mail);
+        self
     }
 
     pub fn pool(&self) -> &Pool {
@@ -1710,7 +1721,7 @@ impl CredentialStore {
     /// unrepresentable in a membership, §2, `0004`), so it is refused rather than
     /// given somebody's credential to change.
     fn acting_account(&self, session: &VerifiedSession) -> Result<String, CredentialError> {
-        if session.kind() != PrincipalKind::Steward {
+        if session.kind() != PrincipalKind::Account {
             return Err(CredentialError::NotAnAccountSession);
         }
         Ok(session.principal_id())
@@ -2347,6 +2358,25 @@ impl CredentialStore {
                 ],
             )
             .await?;
+
+            // ADR-0085: the mail goes to the address of record, which is the address that
+            // matched, and is written in this transaction so it exists exactly when the token
+            // does. A sign-in name that is not an address (a Steward-invited person's) gets no
+            // mail; they ask a Steward, as before. The worker sends it later, so the request
+            // does not wait on the relay.
+            if let Some(link) = self.mail.as_ref().and_then(|m| m.reset_link(&token)) {
+                if crate::mail::message::plausible_address(address) {
+                    let draft = crate::mail::reset_draft(
+                        address,
+                        &link,
+                        expires,
+                        (self.reset_lifetime.as_secs() / 3600).max(1) as i64,
+                    );
+                    crate::mail::outbox::enqueue(&tx, &self.ring, &draft)
+                        .await
+                        .map_err(|_| CredentialError::Corrupt("reset mail"))?;
+                }
+            }
             issued = Some(token.to_vec());
         } else {
             // The other half of the equalisation: the same round trips, key and seal, over
@@ -3109,7 +3139,7 @@ impl CredentialStore {
         tx: &Transaction<'_>,
         account: &str,
     ) -> Result<(), CredentialError> {
-        self.end_sessions_of_principal(tx, account, PrincipalKind::Steward, account)
+        self.end_sessions_of_principal(tx, account, PrincipalKind::Account, account)
             .await?;
 
         // The operator bound to this account, if any (one row, `0019` §A's unique
@@ -3143,7 +3173,7 @@ impl CredentialStore {
         account: &str,
     ) -> Result<(), CredentialError> {
         let (kind_name, entry_type) = match kind {
-            PrincipalKind::Steward => ("steward", EntryType::AccountSignedOut),
+            PrincipalKind::Account => ("steward", EntryType::AccountSignedOut),
             PrincipalKind::Operator => ("operator", EntryType::OperatorSignedOut),
         };
         let rows = tx
@@ -3409,7 +3439,7 @@ fn set_setup_secret_refusals_for_test(deployment: &str, count: u32) {
 /// is set beside it because `accounts_readable`'s first branch and
 /// `account_keys`' policy want it; the value is always one read off a verified
 /// session, never one a caller supplied.
-async fn enter_credential_custody(
+pub(crate) async fn enter_credential_custody(
     tx: &Transaction<'_>,
     account: &str,
 ) -> Result<(), CredentialError> {
@@ -3457,7 +3487,7 @@ async fn holds_operator_custody_here(
 
 /// Ends `account`'s other sessions, and its operator plane's, in the SAME
 /// transaction as the change: not bound is a no-op, any OTHER lookup failure fails the whole change.
-async fn end_other_sessions_after_credential_change(
+pub(crate) async fn end_other_sessions_after_credential_change(
     tx: &Transaction<'_>,
     ring: &KeyRing,
     deployment: &str,
@@ -3468,7 +3498,7 @@ async fn end_other_sessions_after_credential_change(
         tx,
         ring,
         deployment,
-        PrincipalKind::Steward,
+        PrincipalKind::Account,
         account,
         except_session_id,
         None,
@@ -3515,7 +3545,7 @@ async fn enter_reset_custody(tx: &Transaction<'_>) -> Result<(), CredentialError
 
 /// Close every capability this module opens, before the transaction commits, so
 /// a connection handed back to the pool carries none of them.
-async fn leave_custody(tx: &Transaction<'_>) -> Result<(), CredentialError> {
+pub(crate) async fn leave_custody(tx: &Transaction<'_>) -> Result<(), CredentialError> {
     for setting in [
         "app.credential_custody",
         "app.reset_custody",

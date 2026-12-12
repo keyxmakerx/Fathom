@@ -1,4 +1,5 @@
 //! The binary. See `lib.rs` for what this server is and is not.
+#![forbid(unsafe_code)]
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -308,6 +309,29 @@ async fn main() -> ExitCode {
     // chain master (for the site-scoped row key a session MAC uses), the deployment
     // identity (in every challenge) and §13 item 7's limits. `EpochWatch` is the one
     // per-process value §3.4 step 3 asks for.
+    // ADR-0100: passkeys are scoped to FATHOM_PUBLIC_URL's host, the one address people open
+    // Fathom at (the same setting mail links use). Unset, or an address that cannot be an RP ID
+    // (an IP address), turns passkeys off and says why; the app code is unaffected.
+    let passkey_rp = match config.public_url.as_deref() {
+        None => {
+            tracing::warn!(
+                "FATHOM_PUBLIC_URL is not set, so passkeys are off: people sign in with the code \
+                 from their authenticator app. Set it to the address people open Fathom at."
+            );
+            None
+        }
+        Some(url) => match fathom_server::webauthn::RelyingParty::from_public_url(url) {
+            Ok(rp) => Some(rp),
+            Err(why) => {
+                tracing::warn!(
+                    reason = why,
+                    "FATHOM_PUBLIC_URL cannot scope a passkey, so passkeys are off; a passkey \
+                     needs https:// and a domain name, or http://localhost"
+                );
+                None
+            }
+        },
+    };
     let sessions = Arc::new(
         fathom_server::sessions::SessionStore::new(
             pool.clone(),
@@ -315,9 +339,14 @@ async fn main() -> ExitCode {
             deployment.clone(),
             config.sign_in_limits,
         )
-        .with_address_check(config.session_address_check),
+        .with_address_check(config.session_address_check)
+        .with_passkeys(passkey_rp.clone()),
     );
     let watch = Arc::new(fathom_server::grants::EpochWatch::new());
+    // ADR-0092: the overdue clock also runs on a timer, so an order's overdue rules are carried
+    // out when nobody is signed in. It reads only each order's plain next-due time, and opens an
+    // order as the system account once that time has passed.
+    fathom_server::orders::spawn_clock(pool.clone(), Arc::clone(&ring), Arc::clone(&watch));
     // One address policy for every route that counts one
     // (`src/client_address.rs`). Parsed from text the config already validated, so
     // the `expect` cannot fire.
@@ -465,6 +494,37 @@ async fn main() -> ExitCode {
         pool.clone(),
         Arc::clone(&ring),
         deployment.clone(),
+    ));
+
+    // ---- ADR-0085: mail ----
+    //
+    // The TLS settings for the relay (Mozilla's roots, plus `FATHOM_SMTP_CA`), where links
+    // point (`FATHOM_PUBLIC_URL`), and the worker that empties the outbox. A bad CA file stops
+    // the start, as `FATHOM_OUTSIDE_VAULT_CA` does: a mail relay Fathom cannot verify is one it
+    // will not send to.
+    let mail_tls = match fathom_server::mail::smtp::Tls::new(config.smtp_ca.as_deref()) {
+        Ok(t) => Arc::new(t),
+        Err(e) => {
+            tracing::error!(error = %e, "could not build the mail TLS settings; refusing to start");
+            return ExitCode::from(6);
+        }
+    };
+    let mail = Arc::new(
+        fathom_server::mail::Mail::new(config.public_url.clone(), Arc::clone(&mail_tls))
+            .with_operators(Arc::clone(&operators)),
+    );
+    fathom_server::mail::install(Arc::clone(&mail));
+    if config.public_url.is_none() {
+        tracing::warn!(
+            "FATHOM_PUBLIC_URL is not set, so no mail with a link is written: no password reset \
+             and no invitation by mail. Set it to the address people open Fathom at."
+        );
+    }
+    tokio::spawn(fathom_server::mail::run(
+        pool.clone(),
+        Arc::clone(&ring),
+        Arc::clone(&operators),
+        mail_tls,
     ));
 
     // ADR-0055 stream (c): where the console answers, as the console set it
@@ -981,11 +1041,17 @@ async fn main() -> ExitCode {
     let credential_api = fathom_server::api::CredentialApiState {
         sessions: Arc::clone(&sessions),
         // The same store the setup-secret check built: one pool, ring and deployment id.
-        credentials: Arc::new(credentials_for_setup),
+        credentials: Arc::new(credentials_for_setup.with_mail(Arc::clone(&mail))),
         operators: Arc::clone(&operators),
         setup_secret,
         client_address: client_address.clone(),
         watch: watch_for_credentials,
+        passkeys: Some(Arc::new(fathom_server::passkeys::PasskeyStore::new(
+            pool.clone(),
+            Arc::clone(&ring),
+            deployment.clone(),
+            passkey_rp,
+        ))),
     };
 
     // ---- ADR-0057 decision 5: the organisation claim ----
@@ -1125,6 +1191,31 @@ async fn main() -> ExitCode {
     // ADR-0072 decision 2. Account-plane, on every host; a separate router so its surface
     // is one file.
     .merge(fathom_server::ai_api::router(ai_api))
+    // Cards r134 and r135: `GET /about`, the build and which outside connections are on.
+    // Account-plane, on every host, so everyone signed in can see where their data may go.
+    .merge(fathom_server::about::router(
+        fathom_server::about::AboutState {
+            sessions: Arc::clone(&sessions),
+            client_address: client_address.clone(),
+            connections: fathom_server::about::Connections {
+                device_read: device_reader.is_some(),
+                outside_vaults: config
+                    .outside_vault_hosts
+                    .as_ref()
+                    .is_some_and(|h| !h.is_empty()),
+                passbolt: config.passbolt_helper.is_some(),
+                offsite_backup: false,
+                audit_syslog: config.audit_syslog.is_some(),
+                access_syslog: config.access_syslog.is_some(),
+                termix: config.termix.is_some(),
+            },
+            reader: device_reader.clone(),
+            backup_dir: std::env::var("FATHOM_BACKUP_DIR")
+                .ok()
+                .filter(|d| !d.trim().is_empty())
+                .map(std::path::PathBuf::from),
+        },
+    ))
     .merge(admin_router);
     if let Some(store) = firmware {
         app = app.merge(fathom_server::firmware::router(

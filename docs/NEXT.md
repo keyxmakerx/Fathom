@@ -8,6 +8,8 @@ work. It no longer says what to build: that lives in two places only.
   work bundled into one PR.
 - **The backlog:** GitHub issues. A new ask becomes an issue. Issues labelled `later` wait until
   ADR-0060 is done.
+- **The order of work:** issue #61 (Roadmap), kept current. A piece of work handed to an outside
+  agent gets a self-contained plan in `docs/plans/` (first: `docs/plans/INVENTORY.md`).
 - **Questions for the owner:** the sign-off page (ADR-0060, decision 9). It opens on the questions
   still waiting; answered ones move out of that view.
 

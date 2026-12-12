@@ -21,6 +21,7 @@ import { ALIGN_PX, PLATE_GRID, snapPort, toPlate, type SnappedPort } from './por
 import { JOT_HINT } from '../racks/emptyHints';
 import { plainKeyIsElsewhere } from '../shell/keyOwner';
 import './jot.css';
+import { BackButton } from '../ui/NavButtons';
 
 /** The port kinds the tray offers, dragged onto a plate or clicked. */
 const TRAY_CONNECTORS = ['rj45', 'sfp_plus', 'sfp28', 'qsfp28', 'lc'] as const;
@@ -349,9 +350,7 @@ export function JotView(props: JotViewProps): JSX.Element {
       {insideBody != null ? (
         <div className="jot__inside">
           {/* The way back out to the plate; the panel's Inside button and Esc do the same. */}
-          <button type="button" className="inside-back" title="Back out to the faceplate (Esc)" onClick={() => onInsideChange(false)}>
-            ← Back out
-          </button>
+          <BackButton className="inside-back" title="Back out to the faceplate (Esc)" onClick={() => onInsideChange(false)} />
           {insideBody}
         </div>
       ) : (
@@ -402,7 +401,8 @@ export function JotView(props: JotViewProps): JSX.Element {
               {wire && <line className="jot__wire" x1={wire.a.x} y1={wire.a.y} x2={wire.to.x} y2={wire.to.y} vectorEffect="non-scaling-stroke" />}
             </svg>
           </div>
-          {canDraw && shown.length === 1 && (
+          {/* Only for a box with nothing in it yet: a device that already has its ports needs no "drag an item here". */}
+          {canDraw && shown.length === 1 && device != null && device.ports.length === 0 && (
             <p className="jot__hint">{JOT_HINT}</p>
           )}
         </div>

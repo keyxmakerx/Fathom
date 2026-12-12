@@ -11,7 +11,7 @@ describe('device panel sections (sign-off r60)', () => {
 
   it('keeps a stored order, drops unknown ids and adds sections it did not know of at the end', () => {
     const p = parseSectionPrefs({ order: ['photo', 'nonsense', 'about', 'photo'], hidden: ['about', 'nope'] });
-    expect(p.order).toEqual(['photo', 'about', 'connections', 'management', 'firmware']);
+    expect(p.order).toEqual(['photo', 'about', 'connections', 'power', 'virtual', 'management', 'firmware']);
     expect(p.hidden).toEqual(['about']);
   });
 
@@ -27,7 +27,7 @@ describe('device panel sections (sign-off r60)', () => {
   });
 
   it('moves one place, and not past either end', () => {
-    expect(moveSection(DEFAULT_SECTIONS, 'firmware', -1).order).toEqual(['connections', 'firmware', 'management', 'about', 'photo']);
+    expect(moveSection(DEFAULT_SECTIONS, 'firmware', -1).order).toEqual(['connections', 'power', 'virtual', 'firmware', 'management', 'about', 'photo']);
     expect(moveSection(DEFAULT_SECTIONS, 'connections', -1)).toBe(DEFAULT_SECTIONS);
     expect(moveSection(DEFAULT_SECTIONS, 'photo', 1)).toBe(DEFAULT_SECTIONS);
   });

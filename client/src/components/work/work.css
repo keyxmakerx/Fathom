@@ -3,7 +3,7 @@
 .work__bar { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .work__kinds { display: flex; flex-wrap: wrap; gap: var(--s1); }
 .work__chip { font: inherit; font-size: var(--t-small); padding: 2px 10px; border: 1px solid var(--hairline); background: var(--page); color: var(--muted); cursor: pointer; }
-.work__chip--on { border-color: var(--ink); color: var(--ink); font-weight: 700; }
+.work__chip--on { background: var(--control-on); box-shadow: var(--control-on-mark); color: var(--ink); }
 .work__count { font-family: var(--mono); font-size: var(--t-micro); }
 .work__kinds-menu { display: none; }
 .work__mine { display: inline-flex; gap: var(--s1); align-items: center; font-size: var(--t-small); }
@@ -66,3 +66,15 @@
 .work-fields__add { display: flex; gap: var(--s1); align-items: flex-end; }
 .work-fields__add textarea { flex: 1; min-width: 0; font: inherit; }
 .work-fields__error { color: var(--danger, var(--ink)); margin: 0; }
+
+/* UI review r1 (ui-r1-work): Work as the design's fifth view fills the space the drawing or the lists would, with the
+   page's own margins, and scrolls on its own. */
+.design-work {
+  height: 100%;
+  overflow-y: auto;
+  padding: var(--s5, 24px) var(--s6, 32px);
+  box-sizing: border-box;
+}
+.design-work > .work {
+  max-width: 1100px;
+}

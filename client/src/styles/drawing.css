@@ -134,6 +134,15 @@
   user-select: none;
 }
 
+/* With the Pan tool a drag that starts on a rack moves the view (sign-off r167), so the pointer on the rack is
+   the one bare canvas shows. */
+.drawing[data-canvas-tool='pan'] .react-flow__node-rack:not(.draggable) {
+  cursor: grab;
+}
+.drawing[data-canvas-tool='pan']:has(.react-flow__pane.dragging) .react-flow__node-rack:not(.draggable) {
+  cursor: grabbing;
+}
+
 .drawing-rack__label {
   height: 16px;
   /* `font-size` comes from the counter-scale rule near the top of this
@@ -729,6 +738,63 @@
   display: none;
 }
 
+/* UI review r1 (ui-r1-editor-lens): five tabs (seven with Routing and Readings) on one line in a panel at its
+   316px default. Each tab keeps its word whole; a narrow panel spreads them across its width with less tracking,
+   and a tab that still does not fit is a sideways scroll away rather than wrapped onto a second line. */
+.drawing-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.drawing-tabs::-webkit-scrollbar {
+  display: none;
+}
+.drawing-tabs__tab {
+  flex: none;
+  white-space: nowrap;
+}
+.drawing-editor__panel--device {
+  container-type: inline-size;
+}
+@container (max-width: 340px) {
+  .drawing-tabs {
+    gap: var(--s1);
+    justify-content: space-between;
+  }
+  .drawing-tabs__tab {
+    letter-spacing: 0.04em;
+  }
+}
+
+/* A tab's count, as Inventory's lists show theirs (UI review r1, ui-r1-editor-lens). */
+.drawing-tabs__count {
+  font-family: var(--mono);
+  font-size: var(--t-micro);
+  letter-spacing: 0;
+}
+
+/* The History tab's lines: what changed, then who and when. */
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.history-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--s1) var(--s3);
+  padding: var(--s1) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.history-list li.history-list__none {
+  display: block;
+  color: var(--muted);
+}
+.history-list__who {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
 /* The panel's actions sit at its foot: the destructive one as red text on
    the left, the one main action filled on the right. */
 .drawing-editor__footer {
@@ -867,6 +933,17 @@
   display: flex;
   align-items: baseline;
   gap: var(--s2);
+}
+
+/* The one sentence a group says about all its rows, under its heading. */
+.drawing-palette__group-note {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--t-micro);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--muted);
 }
 
 .drawing-palette__vendor {
@@ -1055,11 +1132,12 @@
   opacity: 0.4;
 }
 
-/* Where cables cross under the pointer: how many, which one is lit, and the key that moves on. */
+/* Where cables cross under the pointer: how many, which one is lit, and the key that moves on. Above the zoom
+   pill, as the empty design's note is (`.drawing-empty-hint`): the pill lay over its middle (sign-off r167). */
 .drawing-cable-crossing {
   position: absolute;
   left: 50%;
-  bottom: var(--s2);
+  bottom: calc(var(--s3) + var(--control-h, 28px) + var(--s4));
   z-index: 6;
   transform: translateX(-50%);
   padding: 2px var(--s2);
@@ -1921,6 +1999,33 @@
 
 /* A port's speed where its line meets the box (r109): small mono ink, haloed by the page so a line under it
    stays readable. Never a box, never a colour. */
+/* A switch's port strip (sign-off r109): its data ports along the bottom of its box, a cabled one filled
+   ink. Its lines leave the box under their port. Ink only: a coloured box means a warning. */
+.drawing-diagram-box--strip {
+  position: relative;
+  padding-bottom: 20px;
+}
+.drawing-port-strip {
+  position: absolute;
+  inset: -2px;
+  pointer-events: none;
+}
+.drawing-port-strip__port {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--ink);
+  background: var(--page);
+  font-family: var(--mono);
+  font-size: 6px;
+  line-height: 5px;
+  text-align: center;
+  color: var(--ink);
+  overflow: hidden;
+}
+.drawing-port-strip__port--cabled {
+  background: var(--ink);
+  color: var(--page);
+}
 .drawing-speed-tag {
   font-family: var(--mono);
   font-size: 9px;
@@ -3002,4 +3107,67 @@
 /* A line's words fade with the line when a trace does not cross it. */
 .trace-faded-label {
   opacity: var(--phantom);
+}
+
+/* MOD-7: the device panel's Power section — what a device is powered by, and what a UPS or PDU feeds. */
+.power-section__summary {
+  margin: var(--s1) 0;
+  font-weight: 600;
+}
+.power-section__summary--caution {
+  color: var(--caution);
+}
+.power-section__none {
+  color: var(--muted);
+}
+.power-section__feeds {
+  margin-top: var(--s2);
+}
+.power-section__list {
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.power-section__list li {
+  padding: 2px 0;
+}
+.power-section__via {
+  color: var(--muted);
+}
+.power-section__hint {
+  margin: var(--s1) 0 0;
+  font-size: var(--t-micro);
+  color: var(--muted);
+}
+/* UI review r1 (polish): a quiet action beside the thing it changes sits at the left, its own width, not
+   stretched and centred across the panel. */
+.drawing-editor__panel .drawing-editor__side-action {
+  align-self: flex-start;
+  text-align: left;
+}
+/* The device panel's one "Stored as typed" line, at the foot of Details. */
+.drawing-editor__typed-foot {
+  margin-top: var(--s3);
+}
+/* Tags hold a label and one chip row, which the two-column rule above would catch: keep it a column with the
+   small capitals label every other group heading has. */
+.drawing-editor__panel--device .drawing-tabs__panel > .drawing-editor__field--tags:has(> .drawing-editor__field-label + :last-child) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.drawing-editor__panel--device .drawing-tabs__panel > .drawing-editor__field--tags:has(> .drawing-editor__field-label + :last-child) > .drawing-editor__field-label {
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+}
+/* A note's two buttons: each on one line; the quiet one goes under the main one when the panel is narrow. */
+.drawing-editor__note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+}
+.drawing-editor__note-actions > button {
+  white-space: nowrap;
 }

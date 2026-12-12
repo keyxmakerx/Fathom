@@ -40,7 +40,10 @@ use fathom_ir::value::{AddressValue, L4Spec, NextHop, PeerSpec, PolicyScope};
 
 use crate::element::{display_name, parse_display_id};
 
+mod lb;
 mod nat;
+
+pub use lb::{MemberWalk, NOT_RECORDED};
 
 /// The most hops one trace walks. A loop in the design ends here, said.
 const MAX_STEPS: usize = 24;
@@ -100,6 +103,9 @@ pub struct Trace {
     pub hops: Vec<Hop>,
     /// Why the trace stopped short; empty when it reached the far end.
     pub stopped: String,
+    /// When the walk ended on a load balancer's virtual address: one walk per pool member
+    /// (ADR-0093). Empty otherwise.
+    pub members: Vec<MemberWalk>,
 }
 
 /// Trace one flow. `from` and `to` are display ids (a device, port or
@@ -114,7 +120,37 @@ pub fn trace(g: &Graph, from: &str, to: &str, flow: Option<Flow>) -> Trace {
 /// on a device itself, not on one of its interfaces, and that device has VRFs.
 /// A start device with VRFs but no table of that name stops the walk and says so.
 pub fn trace_in(g: &Graph, from: &str, to: &str, flow: Option<Flow>, table: Option<&str>) -> Trace {
-    let mut w = Walk {
+    // A far end picked as a device (or port) holding several addresses: a dual-homed server,
+    // one NIC inside and one in a DMZ, is reached by a different address from each side. Each
+    // address is walked in turn and the first walk that reaches the device is the answer; its
+    // end hop names the address. Every hop is still only what the design states. When no
+    // address is reached, the walk to the first one says where it stopped, as before.
+    let addrs = walk_for(g, flow, table, from, to, None).end_addrs(to);
+    if addrs.len() > 1 {
+        let mut first = None;
+        for a in addrs {
+            let t = walk_for(g, flow, table, from, to, Some(a)).go(from, to);
+            if t.stopped.is_empty() {
+                return t;
+            }
+            first.get_or_insert(t);
+        }
+        if let Some(t) = first {
+            return t;
+        }
+    }
+    walk_for(g, flow, table, from, to, None).go(from, to)
+}
+
+fn walk_for<'a>(
+    g: &'a Graph,
+    flow: Option<Flow>,
+    table: Option<&str>,
+    from: &str,
+    to: &str,
+    dest: Option<IpAddr>,
+) -> Walk<'a> {
+    Walk {
         steps: std::cell::Cell::new(0),
         g,
         flow,
@@ -128,11 +164,40 @@ pub fn trace_in(g: &Graph, from: &str, to: &str, flow: Option<Flow>, table: Opti
                 .unwrap_or_default(),
             ..Trace::default()
         },
-    };
-    if let Err(why) = w.run(from, to) {
-        w.stop(&why);
+        dest_pick: dest,
+        depth: 0,
+        src_pick: None,
+        pool_stop: None,
     }
-    w.t
+}
+
+impl Walk<'_> {
+    fn go(mut self, from: &str, to: &str) -> Trace {
+        if let Err(why) = self.run(from, to) {
+            self.stop(&why);
+        }
+        if let Some(stop) = self.pool_stop.take() {
+            self.t.members = self.member_walks(&stop);
+        }
+        self.t
+    }
+
+    /// Every address the far end holds when it names a device, port or unit; empty otherwise.
+    fn end_addrs(&self, text: &str) -> Vec<IpAddr> {
+        let Some(ElementId::Node(n)) = parse_display_id(self.g, text) else {
+            return Vec::new();
+        };
+        match n.kind {
+            NodeKind::Device => self.device_addrs(n),
+            NodeKind::LogicalUnit => self.unit_addrs(n),
+            NodeKind::PhysicalPort => self
+                .units_on(n)
+                .into_iter()
+                .flat_map(|u| self.unit_addrs(u))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 struct Walk<'a> {
@@ -145,6 +210,14 @@ struct Walk<'a> {
     /// The device the walk starts on, once read.
     start_dev: Option<NodeId>,
     t: Trace,
+    /// Which of a far-end device's addresses this walk is for; see [`trace_in`].
+    dest_pick: Option<IpAddr>,
+    /// How many load balancers this walk is behind (a member walk is 1).
+    depth: u8,
+    /// The source address, when a load balancer's member walk sets it.
+    src_pick: Option<IpAddr>,
+    /// Set when the walk ended on a virtual address; see `lb.rs`.
+    pool_stop: Option<lb::PoolStop>,
 }
 
 /// A routing table on one device: `None` is its default table, `Some` a VRF.
@@ -189,8 +262,14 @@ impl Walk<'_> {
         let (mut dev, mut ingress, mut src) = self.start(from)?;
         self.start_dev = Some(dev);
         let (mut dest, mut dest_dev) = self.end(to)?;
+        if let Some(a) = self.dest_pick {
+            dest = a;
+        }
         // The address the flow was sent to, before any NAT on the way.
         let sent_to = dest;
+        if self.src_pick.is_some() {
+            src = self.src_pick;
+        }
         // A source address is set only when the person gave it (an address as the start), or the start
         // interface (else the start device) holds exactly one address of the destination's family.
         if src.is_none() {
@@ -247,12 +326,26 @@ impl Walk<'_> {
                     }
                 }
             }
+            // A load balancer's virtual address ends the walk; its pool's members are walked after.
+            match self.pool_at(dev, ingress, src, dest, &nat_lines) {
+                Ok(Some(hop)) => {
+                    self.t.hops.push(hop);
+                    return Ok(());
+                }
+                Ok(None) => {}
+                Err(stop) => {
+                    let (hop, why) = *stop;
+                    self.t.hops.push(hop);
+                    return Err(why);
+                }
+            }
             // The table the flow is in on this device: the one its entry unit is in.
             let table = self.flow_table(dev, ingress);
             let holds = match table {
                 Ok(t) => self.owns_in(dev, dest, t),
                 Err(_) => self.owns(dev, dest) && !self.has_vrfs(dev),
-            } || self.vpn_addrs(dev).contains(&dest);
+            } || self.vpn_addrs(dev).contains(&dest)
+                || self.answers_for(dev, dest);
             if holds || Some(dev) == dest_dev && ingress.is_some() {
                 let mut detail = nat_lines.clone();
                 detail.push(if dest == sent_to {
@@ -526,7 +619,7 @@ impl Walk<'_> {
     }
 
     fn owns(&self, dev: NodeId, ip: IpAddr) -> bool {
-        self.device_addrs(dev).contains(&ip)
+        self.device_addrs(dev).contains(&ip) || self.answers_for(dev, ip)
     }
 
     /// Every device that holds `ip`, with the first unit on it that does; one entry per device.

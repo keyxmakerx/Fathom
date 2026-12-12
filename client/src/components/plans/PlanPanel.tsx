@@ -251,20 +251,20 @@ function DoStep({ controller, plan, step }: { controller: PlansController; plan:
           />
           <TypedSentence />
           <p className="plans-step__actions">
-            <button type="submit" className="plans-btn btn-main" disabled={note.trim() === ''}>
+            <button type="submit" className="btn btn-main" disabled={note.trim() === ''}>
               Save, went differently
             </button>
-            <button type="button" className="plans-btn" onClick={closeForm}>
+            <button type="button" className="btn" onClick={closeForm}>
               Cancel
             </button>
           </p>
         </form>
       ) : (
         <p className="plans-step__actions">
-          <button type="button" className="plans-btn btn-main" onClick={() => void controller.done(step.id)}>
+          <button type="button" className="btn btn-main" onClick={() => void controller.done(step.id)}>
             Mark done
           </button>
-          <button ref={differentlyBtn} type="button" className="plans-btn" onClick={() => setDifferently(true)}>
+          <button ref={differentlyBtn} type="button" className="btn" onClick={() => setDifferently(true)}>
             Went differently
           </button>
         </p>
@@ -296,7 +296,7 @@ function BackOut({ controller, plan }: { controller: PlansController; plan: Plan
   if (!asking) {
     return (
       <p className="plans-backout">
-        <button type="button" className="plans-btn" onClick={() => setAsking(true)} data-testid="plans-back-out">
+        <button type="button" className="btn" onClick={() => setAsking(true)} data-testid="plans-back-out">
           Back out…
         </button>
       </p>
@@ -309,10 +309,10 @@ function BackOut({ controller, plan }: { controller: PlansController; plan: Plan
         {count === 1 ? 'one step' : `${count} steps`}, newest first. Change it, or add to it, before you start it.
       </p>
       <p className="plans-step__actions">
-        <button type="button" className="plans-btn btn-main" onClick={() => void controller.backOut().then(() => setAsking(false))}>
+        <button type="button" className="btn btn-main" onClick={() => void controller.backOut().then(() => setAsking(false))}>
           Make the plan back
         </button>
-        <button type="button" className="plans-btn" onClick={() => setAsking(false)}>
+        <button type="button" className="btn" onClick={() => setAsking(false)}>
           Cancel
         </button>
       </p>
@@ -385,14 +385,14 @@ function RecordMode({ controller, plan }: { controller: PlansController; plan: P
       {!recorded && <TypedSentence />}
       {recorded ? (
         <p>
-          <button type="button" className="plans-btn" aria-pressed={controller.showChanges} onClick={controller.toggleShowChanges} data-testid="plans-show-changes">
+          <button type="button" className="btn" aria-pressed={controller.showChanges} onClick={controller.toggleShowChanges} data-testid="plans-show-changes">
             Show these changes
           </button>
         </p>
       ) : (
         controller.canEdit && (
           <p>
-            <button type="button" className="plans-btn btn-main" disabled={outcome == null || left > 0} onClick={() => outcome != null && void controller.record(outcome, text, paste.pasted).then((ok) => (ok ? termixWindow.recorded() : undefined))}>
+            <button type="button" className="btn btn-main" disabled={outcome == null || left > 0} onClick={() => outcome != null && void controller.record(outcome, text, paste.pasted).then((ok) => (ok ? termixWindow.recorded() : undefined))}>
               Record
             </button>
             {left > 0 ? <span className="plans-note"> Answer the checks after the work first.</span> : outcome == null && <span className="plans-note"> Choose an outcome.</span>}

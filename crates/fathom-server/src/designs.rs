@@ -173,6 +173,10 @@ pub enum DesignError {
     NoSuchTemplate,
     /// A Cables list (migration `0076`) of the wrong shape or size.
     InvalidCableView(&'static str),
+    /// A shared Inventory view (migration `0105`) that fails the name, kind, line or sort rules.
+    InvalidSharedView(&'static str),
+    /// No such shared view in this organisation.
+    NoSuchSharedView,
     /// A cable correction that fails the kind, cable or text rules.
     InvalidCorrection(&'static str),
     /// Correction text the redaction gate's bare check reads as a credential.
@@ -197,6 +201,18 @@ pub enum DesignError {
     NoSuchCount,
     /// A count in another state than the call needs, or changed since the caller read it.
     CountConflict {
+        state: String,
+        version: i64,
+    },
+    /// An Unsorted entry or photo (migration `0120`) that fails the place, node, text or picture
+    /// rules.
+    InvalidUnsorted(&'static str),
+    /// Too much waiting in Unsorted, or too many photos.
+    UnsortedCap(&'static str),
+    /// No such Unsorted entry or photo on this design (or not one the caller may see).
+    NoSuchUnsorted,
+    /// An entry already sorted or discarded, or changed since the caller read it.
+    UnsortedConflict {
         state: String,
         version: i64,
     },
@@ -316,6 +332,8 @@ impl fmt::Display for DesignError {
             }
             Self::InvalidTemplate(why) | Self::InvalidCableView(why) => f.write_str(why),
             Self::NoSuchTemplate => f.write_str("no such faceplate template"),
+            Self::InvalidSharedView(why) => f.write_str(why),
+            Self::NoSuchSharedView => f.write_str("no such shared view"),
             Self::InvalidCorrection(why) | Self::CorrectionCap(why) => f.write_str(why),
             Self::CorrectionLooksSecret => f.write_str("correction text looks like a credential"),
             Self::NoSuchCorrection => f.write_str("no such correction"),
@@ -323,6 +341,11 @@ impl fmt::Display for DesignError {
                 f.write_str(why)
             }
             Self::NoSuchCount => f.write_str("no such count"),
+            Self::InvalidUnsorted(why) | Self::UnsortedCap(why) => f.write_str(why),
+            Self::NoSuchUnsorted => f.write_str("no such unsorted entry"),
+            Self::UnsortedConflict { state, version } => {
+                write!(f, "that entry is {state} at version {version}")
+            }
             Self::CountConflict { state, version } => {
                 write!(f, "that count is {state} at version {version}")
             }
@@ -595,14 +618,6 @@ fn name_aad(tenant: &str, design: &str, key_epoch: i32) -> Vec<u8> {
     aad
 }
 
-/// Control, line/paragraph separator and invisible or bidi-override characters,
-/// which could make a name display as something else.
-fn is_unsafe_name_char(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
-}
-
 /// Set a design's name; an empty (trimmed) name clears it back to untitled.
 /// Needs `draw` on the design's scope, the same as saving a version. The name
 /// is sealed under the organisation content key and never stored in the clear.
@@ -614,7 +629,8 @@ pub async fn rename_design_in_tx(
     name: &str,
 ) -> Result<(), DesignError> {
     let name = name.trim();
-    if name.chars().count() > MAX_NAME_CHARS || name.chars().any(is_unsafe_name_char) {
+    if name.chars().count() > MAX_NAME_CHARS || name.chars().any(crate::field_defs::is_unsafe_char)
+    {
         return Err(DesignError::InvalidName);
     }
     // Authorise before saying whether the design exists, so a missing design

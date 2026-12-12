@@ -136,7 +136,8 @@ export interface TracePolicy {
 
 export interface TraceHop {
   n: number;
-  kind: 'start' | 'device' | 'cable' | 'switch' | 'tunnel' | 'end' | 'stop';
+  /** `pool`: a load balancer's virtual address, where the walk hands over to its members (ADR-0093). */
+  kind: 'start' | 'device' | 'cable' | 'switch' | 'tunnel' | 'pool' | 'end' | 'stop';
   title: string;
   detail: string[];
   /** Display ids of the nodes to light on the canvas. */
@@ -151,6 +152,23 @@ export interface TraceHop {
   unplacedWhy: string;
 }
 
+/** One walk of a trace's own, or of a pool member's (its hops, and why it stopped short). */
+export interface TraceWalk {
+  /** Why the walk stopped short; empty when it got to the far end. */
+  stopped: string;
+  hops: TraceHop[];
+}
+
+/** One pool member after a walk that ended on a virtual address (ADR-0093): the walk to it, and the reply. */
+export interface TraceMember {
+  /** `10.50.0.21:443 · web-1`. */
+  label: string;
+  to: TraceWalk;
+  back: TraceWalk;
+  /** Where the reply goes, and why; empty when that is not established. */
+  backNote: string;
+}
+
 export interface TraceResult {
   from: string;
   to: string;
@@ -158,6 +176,8 @@ export interface TraceResult {
   /** Why the trace stopped short; empty when it reached the far end. */
   stopped: string;
   hops: TraceHop[];
+  /** Empty unless the walk ended on a load balancer's virtual address. */
+  members: TraceMember[];
 }
 
 function lines(s: string): string[] {
@@ -169,9 +189,22 @@ function readTraceReply(rows: FaceRow[]): TraceResult {
   if (!head || head.role !== FACES.FACE_TR_HEAD) {
     throw new Error(`OP_TRACE reply: record 0 is not the FACE_TR_HEAD (got role ${head?.role})`);
   }
-  const hops: TraceHop[] = [];
+  const ownHops: TraceHop[] = [];
+  let hops = ownHops;
+  const members: TraceMember[] = [];
   for (const row of rows.slice(1)) {
-    if (row.role === FACES.FACE_TR_HOP) {
+    if (row.role === FACES.FACE_TR_MEMBER) {
+      const walk: TraceWalk = { stopped: row.strings[3], hops: [] };
+      if (row.strings[2] === 'to') {
+        members.push({ label: row.strings[1], to: walk, back: { stopped: '', hops: [] }, backNote: '' });
+      } else {
+        const m = members[members.length - 1];
+        if (!m) throw new Error('OP_TRACE reply: a member reply arrived before its walk');
+        m.back = walk;
+        m.backNote = row.strings[4];
+      }
+      hops = walk.hops;
+    } else if (row.role === FACES.FACE_TR_HOP) {
       const [scope = '', unplacedWhy = ''] = row.strings[7].split('\n');
       hops.push({
         n: parseCount(row.strings[0], 'trace hop number'),
@@ -206,7 +239,7 @@ function readTraceReply(rows: FaceRow[]): TraceResult {
       throw new Error(`OP_TRACE reply: unexpected role ${row.role} (${row.roleName ?? 'unknown'})`);
     }
   }
-  return { from: head.strings[0], to: head.strings[1], flow: head.strings[2], stopped: head.strings[3], hops };
+  return { from: head.strings[0], to: head.strings[1], flow: head.strings[2], stopped: head.strings[3], hops: ownHops, members };
 }
 
 // --- OP_INSIDE (opcode 26), UI-SPEC "Inside a box" -------------------------
@@ -565,6 +598,14 @@ export interface CheckFinding {
   source: CheckSource;
   /** Anchor first. */
   elements: CheckElement[];
+  /** Buttons beside Why?, for a finding made in the browser (the IP plan's Adopt and Ignore). The
+   * engine never sets these. `run` resolves to a sentence to show, or nothing. */
+  actions?: readonly CheckAction[];
+}
+
+export interface CheckAction {
+  label: string;
+  run: () => Promise<string | void>;
 }
 
 /** `OP_CHECKS` decoded. `loadFailed` means no rule ran; `unfinished` counts rules that ran out of budget. */
@@ -664,8 +705,9 @@ export interface WindowText {
 
 /** `FACE_CLASH` and its `FACE_CLASH_WHO` (`OP_WORK_CLASHES`, sign-off r105). */
 export interface WorkClash {
-  kind: 'plan' | 'issue';
-  /** The other plan or issue. */
+  kind: 'plan' | 'issue' | 'order';
+  /** The other plan or issue. For an order, the engine gives the hold's index as asked; the page
+   * puts the order's own id here and fills `order` (`clashes.ts`, `withOrders`). */
   id: string;
   title: string;
   /** 'planned' or 'doing' for a plan; 'open' for an issue. */
@@ -682,6 +724,14 @@ export interface WorkClash {
   author: string;
   /** A window for the other plan from when this one ends, the same length: what this plan's owner can offer. */
   theirsAfterMine: WindowText | null;
+  /** The open order that holds these devices (ADR-0084 decision 18), filled by the page. */
+  order?: { id: string; number: number; code: string | null; name: string; job: string; jobName: string };
+}
+
+/** A device, or a port on it, that an open order holds: what mode 2 of `OP_WORK_CLASHES` is asked with. */
+export interface HeldThing {
+  device: string;
+  port: string | null;
 }
 
 /** `OP_WORK_CLASHES` on a plan, decoded. */
@@ -715,7 +765,7 @@ function readClashesReply(rows: FaceRow[]): PlanClashes {
     const s = c.strings;
     const w = who.strings;
     clashes.push({
-      kind: s[0] === 'issue' ? 'issue' : 'plan',
+      kind: s[0] === 'issue' || s[0] === 'order' ? s[0] : 'plan',
       id: s[1],
       title: s[2],
       stage: s[3],
@@ -740,7 +790,10 @@ function readRunningReply(rows: FaceRow[]): RunningHere[] {
   });
 }
 
-const workFrame = (mode: 0 | 1, id: string): Uint8Array => concatBytes(new Uint8Array([mode]), new TextEncoder().encode(id));
+const workFrame = (mode: 0 | 1 | 2, id: string, held: readonly HeldThing[] = []): Uint8Array => {
+  const tail = held.map((h) => `\n${h.device}\t${h.port ?? ''}`).join('');
+  return concatBytes(new Uint8Array([mode]), new TextEncoder().encode(id + tail));
+};
 
 function readChecksReply(rows: FaceRow[]): ChecksResult {
   const head = rows[0];
@@ -1018,8 +1071,9 @@ export class Engine {
   }
 
   /** `OP_WORK_CLASHES` on a plan: other open work on its devices at an overlapping time. Never writes. */
-  workClashes(planId: string): PlanClashes {
-    return readClashesReply(this.callFaces(OPCODES.OP_WORK_CLASHES, workFrame(0, planId)));
+  workClashes(planId: string, held: readonly HeldThing[] = []): PlanClashes {
+    const frame = held.length > 0 ? workFrame(2, planId, held) : workFrame(0, planId);
+    return readClashesReply(this.callFaces(OPCODES.OP_WORK_CLASHES, frame));
   }
 
   /** `OP_WORK_CLASHES` on a device (or a port on it): the plans under way there. Never writes. */

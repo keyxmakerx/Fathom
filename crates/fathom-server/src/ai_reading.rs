@@ -16,7 +16,9 @@
 //!   state, count and bin, and the levels kept.
 //! * `addresses`: what pasted configs set and an AI needs to reason about a
 //!   network: IP addresses, VLANs, logical units, interface descriptions, a
-//!   device's management address and domain.
+//!   device's management address and domain, overlay networks (a NetBird or
+//!   Tailscale network and its members, MOD-4), and the organisation's IP plan
+//!   (`ai_ipam`, MOD-3).
 //! * `notes`: shared notes, free-text labels and the notes fields on ports,
 //!   cables and premises; what a plan's steps say before and after, what was
 //!   typed while doing a plan or answering an issue, and where an issue pointed;
@@ -27,7 +29,12 @@
 //! serial numbers, street addresses and coordinates, contacts (who a spare is
 //! lent to), RMA numbers, custom-field values on anything but a spare, who wrote
 //! a plan or ran an issue, a plan step's stored edit, and every security, NAT,
-//! IKE and IPsec kind. A tombstoned element is not shown.
+//! IKE and IPsec kind ([`KEPT_FROM_AI`]). A tombstoned element is not shown.
+//!
+//! **Saying why something is missing** (MOD-1 and MOD-2, sign-off r-model-gaps). A reading's
+//! `hidden` names the kinds the design holds that it left out, in three piles: kept from AI
+//! apps on purpose, waiting on a level the key was not given, and not offered to AI apps yet.
+//! An AI that reports a gap can then tell a policy from a missing tick from a missing feature.
 //!
 //! **Belt and braces on text.** Every string value that leaves is run through
 //! the redaction gate's bare check (`fathom_ingest::redact::looks_like_credential_bare`),
@@ -47,11 +54,12 @@ use fathom_ir::generated::ir_types::{
     AddressField, AggregateInterfaceField, CableField, CableRunField, CableTieField, CardField,
     ChassisField, ContainerField, ContainerNetworkField, DeviceField, EdgeKind, ExternalPeerField,
     FieldValueField, FixedToField, InterfaceField, IssueField, IssueStepField, LabelField,
-    LineEndField, LineField, LogicalUnitField, MaintenancePlanField, MountedInField, NodeKind,
-    NoteField, OccupiesField, PassiveNodeField, PhysicalPortField, PlanStepField, PowerSupplyField,
+    LbPoolField, LbPoolMemberField, LineEndField, LineField, LogicalUnitField,
+    MaintenancePlanField, MountedInField, NodeKind, NoteField, OccupiesField, OverlayMemberField,
+    OverlayNetworkField, PassiveNodeField, PhysicalPortField, PlanStepField, PowerSupplyField,
     PremisesField, PublishedPortField, RackField, SiteField, SitsOnField, StockItemField,
-    StockLevelField, StoreField, SurfaceField, TagField, TerminatesField, VlanField,
-    VlanMemberField,
+    StockLevelField, StoreField, SurfaceField, TagField, TerminatesField, VirtualServerField,
+    VlanField, VlanMemberField,
 };
 
 /// The three things a key may be allowed to see.
@@ -223,7 +231,34 @@ const NODES: &[NodeRow] = &[
         kind: NodeKind::Line,
         fields: fields!(LineField: Label),
     },
+    // A load balancer's virtual servers and pools (ADR-0093): their shape at layout, every
+    // address at addresses. A SNAT pool is a NatPool, kept from AI with the rest of NAT.
+    NodeRow {
+        tier: Tier::Layout,
+        kind: NodeKind::VirtualServer,
+        fields: fields!(VirtualServerField: Name, Port, Protocol, Enabled),
+    },
+    NodeRow {
+        tier: Tier::Layout,
+        kind: NodeKind::LbPool,
+        fields: fields!(LbPoolField: Name),
+    },
+    NodeRow {
+        tier: Tier::Layout,
+        kind: NodeKind::LbPoolMember,
+        fields: fields!(LbPoolMemberField: Port),
+    },
     // ---- addresses, VLANs and what configs set ----
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::VirtualServer,
+        fields: fields!(VirtualServerField: Destination, SourceTranslation),
+    },
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::LbPoolMember,
+        fields: fields!(LbPoolMemberField: Address),
+    },
     NodeRow {
         tier: Tier::Addresses,
         kind: NodeKind::Device,
@@ -268,6 +303,13 @@ const NODES: &[NodeRow] = &[
         tier: Tier::Addresses,
         kind: NodeKind::PhysicalPort,
         fields: fields!(PhysicalPortField: Mac),
+    },
+    // A VPN and its members (MOD-4, sign-off r-model-gaps, 2026-12-09). The schema forbids it
+    // ever holding a key, token or preshared secret; security policy, NAT and IPsec stay hidden.
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::OverlayNetwork,
+        fields: fields!(OverlayNetworkField: Name, Provider, Range),
     },
     // ---- layout: maintenance plans and "It's down" issues (ADR-0061) ----
     NodeRow {
@@ -331,6 +373,11 @@ const NODES: &[NodeRow] = &[
         tier: Tier::Notes,
         kind: NodeKind::Note,
         fields: fields!(NoteField: Text),
+    },
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::OverlayNetwork,
+        fields: fields!(OverlayNetworkField: Note),
     },
     NodeRow {
         tier: Tier::Notes,
@@ -532,6 +579,27 @@ const EDGES: &[EdgeRow] = &[
         kind: EdgeKind::LineEnd,
         fields: fields!(LineEndField: End),
     },
+    // ---- layout: a load balancer's virtual servers and pools (ADR-0093) ----
+    EdgeRow {
+        tier: Tier::Layout,
+        kind: EdgeKind::HasVirtualServer,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Layout,
+        kind: EdgeKind::HasLbPool,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Layout,
+        kind: EdgeKind::HasPoolMember,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Layout,
+        kind: EdgeKind::UsesPool,
+        fields: NO_FIELDS,
+    },
     // ---- addresses ----
     EdgeRow {
         tier: Tier::Addresses,
@@ -557,6 +625,16 @@ const EDGES: &[EdgeRow] = &[
         tier: Tier::Addresses,
         kind: EdgeKind::AttachedTo,
         fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::HasOverlay,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Addresses,
+        kind: EdgeKind::OverlayMember,
+        fields: fields!(OverlayMemberField: Address, ExitNode, Routes),
     },
     EdgeRow {
         tier: Tier::Layout,
@@ -610,17 +688,219 @@ fn allowed_edges(tiers: &BTreeSet<Tier>) -> BTreeMap<EdgeKind, BTreeMap<FieldKey
     out
 }
 
-/// The tiers an AI change may set fields at (ADR-0077, build step 2): the key's own, cut to
-/// `layout` and `notes`. Addresses wait until the sweep has looked at what a changed address
-/// can break.
+/// The tiers an AI change may set fields at (ADR-0077 decision 4): the key's own. Step 2 of
+/// the build held addresses back until the sweep had looked at what a changed address can
+/// break; the sweep was done on 27 October 2026, and MOD-6 (sign-off r-model-gaps,
+/// 2026-12-09) needs an AI to offer a VLAN membership or an address back as a proposal. A
+/// person still accepts every one, and the work levels still apply.
 fn settable_tiers(tiers: &BTreeSet<Tier>) -> BTreeSet<Tier> {
-    let mut out: BTreeSet<Tier> = tiers
-        .iter()
-        .copied()
-        .filter(|t| matches!(t, Tier::Layout | Tier::Notes))
-        .collect();
+    let mut out = tiers.clone();
     out.insert(Tier::Layout);
     out
+}
+
+/// Kinds Fathom keeps from AI apps **on purpose**, at every tier and whatever a key says:
+/// firewall policy, NAT, IKE and IPsec (what an attacker most wants mapped), captured device
+/// output and attached files (they carry what the redaction gate has not seen), and a
+/// device's system settings (users, name servers, login banners). A test holds every
+/// allowlist row off these, and a refusal names them as a policy, not a missing tick (MOD-2).
+pub const KEPT_FROM_AI: &[NodeKind] = &[
+    NodeKind::SecurityPolicy,
+    NodeKind::PolicySet,
+    NodeKind::Zone,
+    NodeKind::NatRule,
+    NodeKind::NatRuleSet,
+    NodeKind::NatPool,
+    NodeKind::IkeGateway,
+    NodeKind::IkePolicy,
+    NodeKind::IkeProposal,
+    NodeKind::IpsecPolicy,
+    NodeKind::IpsecProposal,
+    NodeKind::IpsecVpn,
+    NodeKind::Capture,
+    NodeKind::DocFile,
+    NodeKind::SystemSettings,
+];
+
+/// The words a refusal or a reading gives for a kind kept on purpose.
+pub const KEPT_WHY: &str = "kept from AI apps on purpose: firewall policy, NAT, IKE and IPsec, \
+    captured device output, attached files and system settings never reach an AI, at any \
+    access level";
+
+/// The IP plan's kinds an addresses-level key reads through `read_ip_plan` (MOD-3). They live
+/// in the organisation's IP plan store, never in a design, so they have no allowlist row here.
+pub const IP_PLAN_KINDS: &[NodeKind] = &[
+    NodeKind::IpamVrf,
+    NodeKind::IpamPrefix,
+    NodeKind::IpamRange,
+    NodeKind::IpamAddress,
+    NodeKind::IpamReservation,
+    NodeKind::IpamVlanGroup,
+    NodeKind::IpamVlan,
+    NodeKind::IpamAsnRange,
+    NodeKind::IpamAsn,
+];
+
+/// What each level opens, in words a person and an AI both read (MOD-1). The key form in
+/// Settings › AI apps says the same under each tick (`client/src/components/ai/parts.tsx`, `TIER_OPENS`).
+pub fn tier_opens(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Layout => {
+            "places, racks, devices and their cards, power supplies and optics, ports, cables, \
+             tags, interfaces by name, containers, a load balancer's virtual servers and pools \
+             without their addresses, maintenance plans, issues and spares"
+        }
+        Tier::Addresses => {
+            "VLANs and VLAN membership, interface addresses and logical units, management \
+             addresses and domains, virtual addresses and pool member addresses, overlay networks such as NetBird or Tailscale and their \
+             members, and the IP plan (prefixes, ranges, addresses, reservations, VRFs, VLAN \
+             groups and ASNs)"
+        }
+        Tier::Notes => {
+            "shared notes, free-text labels, the notes on ports, cables, premises and overlay \
+             networks, what a plan's steps say, and a spare's price and supplier"
+        }
+    }
+}
+
+/// The lowest tier whose reading shows nodes of `kind`, or `None` if none does.
+pub fn needed_tier_node(kind: NodeKind) -> Option<Tier> {
+    NODES
+        .iter()
+        .filter(|r| r.kind == kind)
+        .map(|r| r.tier)
+        .min()
+}
+
+/// The lowest tier whose reading shows edges of `kind`, or `None` if none does.
+pub fn needed_tier_edge(kind: EdgeKind) -> Option<Tier> {
+    EDGES
+        .iter()
+        .filter(|r| r.kind == kind)
+        .map(|r| r.tier)
+        .min()
+}
+
+/// Why a reading left a kind out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hidden {
+    /// On [`KEPT_FROM_AI`]: a policy no key changes.
+    OnPurpose,
+    /// Shown at a level this key was not given.
+    NeedsLevel(Tier),
+    /// On no list yet: a kind nobody has offered to AI apps.
+    NotOffered,
+}
+
+/// Why a reading at `tiers` leaves out nodes of `kind`, or `None` when it shows them.
+pub fn why_hidden(kind: NodeKind, tiers: &BTreeSet<Tier>) -> Option<Hidden> {
+    if KEPT_FROM_AI.contains(&kind) {
+        return Some(Hidden::OnPurpose);
+    }
+    if shows_node_kind(tiers, kind) {
+        return None;
+    }
+    Some(match needed_tier_node(kind) {
+        Some(t) => Hidden::NeedsLevel(t),
+        None => Hidden::NotOffered,
+    })
+}
+
+/// [`why_hidden`] for an edge kind: kept on purpose when either end is.
+pub fn why_hidden_edge(kind: EdgeKind, tiers: &BTreeSet<Tier>) -> Option<Hidden> {
+    let kept =
+        |ends: &[NodeKind]| !ends.is_empty() && ends.iter().all(|k| KEPT_FROM_AI.contains(k));
+    if kept(kind.from_kinds()) || kept(kind.to_kinds()) {
+        return Some(Hidden::OnPurpose);
+    }
+    if shows_edge_kind(tiers, kind) {
+        return None;
+    }
+    Some(match needed_tier_edge(kind) {
+        Some(t) => Hidden::NeedsLevel(t),
+        None => Hidden::NotOffered,
+    })
+}
+
+/// The sentence a refused add gives, by why the kind is hidden (MOD-2).
+pub fn refusal_words(kind_name: &str, why: Option<Hidden>) -> String {
+    match why {
+        Some(Hidden::OnPurpose) => format!(
+            "adds a {kind_name}, which Fathom keeps from AI apps on purpose; no access level \
+             opens it, so describe it in an idea's steps instead"
+        ),
+        Some(Hidden::NeedsLevel(t)) => format!(
+            "adds a {kind_name}, which needs the {} access level; this connection was not \
+             given it (whoami lists what each level opens)",
+            t.as_str()
+        ),
+        Some(Hidden::NotOffered) => format!(
+            "adds a {kind_name}, which Fathom does not offer to AI apps yet; describe it in an \
+             idea's steps instead"
+        ),
+        None => format!("adds a {kind_name}, which this connection may not add"),
+    }
+}
+
+/// whoami's `levels` (MOD-1): each level, whether this connection has it, what it opens, and
+/// for one it lacks whether the organisation would allow it. `org_allows` says whether the
+/// organisation's ceiling lets a key have a level.
+pub fn levels_report(has: &BTreeSet<Tier>, org_allows: impl Fn(Tier) -> bool) -> Json {
+    let mut rows = Vec::new();
+    for tier in Tier::ALL {
+        let mut kinds: BTreeSet<&'static str> = NODES
+            .iter()
+            .filter(|r| r.tier == tier && needed_tier_node(r.kind) == Some(tier))
+            .map(|r| r.kind.name())
+            .collect();
+        if tier == Tier::Addresses {
+            kinds.extend(IP_PLAN_KINDS.iter().map(|k| k.name()));
+        }
+        let held = tier == Tier::Layout || has.contains(&tier);
+        let mut m = BTreeMap::new();
+        m.insert("level".to_string(), Json::Str(tier.as_str().to_string()));
+        m.insert("has".to_string(), Json::Bool(held));
+        m.insert("opens".to_string(), Json::Str(tier_opens(tier).to_string()));
+        m.insert(
+            "kinds".to_string(),
+            Json::Arr(
+                kinds
+                    .into_iter()
+                    .map(|k| Json::Str(k.to_string()))
+                    .collect(),
+            ),
+        );
+        if !held {
+            m.insert(
+                "toGetIt".to_string(),
+                Json::Str(if org_allows(tier) {
+                    "the person who signed in can sign in again with this level ticked".into()
+                } else {
+                    "the organisation does not allow this level; a Steward can change that in \
+                     Organisation › AI"
+                        .into()
+                }),
+            );
+        }
+        rows.push(Json::Obj(m));
+    }
+    Json::Arr(rows)
+}
+
+/// whoami's `keptFromAI` (MOD-2): the kinds no level opens, and why.
+pub fn kept_report() -> Json {
+    let mut m = BTreeMap::new();
+    m.insert(
+        "kinds".to_string(),
+        Json::Arr(
+            KEPT_FROM_AI
+                .iter()
+                .map(|k| Json::Str(k.name().to_string()))
+                .collect(),
+        ),
+    );
+    m.insert("why".to_string(), Json::Str(KEPT_WHY.to_string()));
+    Json::Obj(m)
 }
 
 /// Whether the reading at `tiers` shows nodes of `kind` at all.
@@ -710,6 +990,50 @@ pub fn settable_edge_field(tiers: &BTreeSet<Tier>, kind: EdgeKind, name: &str) -
         .map(|(k, _)| *k)
 }
 
+fn why_key(why: Hidden) -> String {
+    match why {
+        Hidden::OnPurpose => "keptFromAI".into(),
+        Hidden::NeedsLevel(t) => format!("needs:{}", t.as_str()),
+        Hidden::NotOffered => "notOfferedYet".into(),
+    }
+}
+
+/// A reading's `hidden` (MOD-2): what the design holds that the reading left out, counted by
+/// kind, in piles that say why. Counts and kind names only, never a value.
+fn hidden_report(piles: BTreeMap<String, BTreeMap<&'static str, i64>>) -> Json {
+    let mut out = BTreeMap::new();
+    let mut needs = BTreeMap::new();
+    for (key, kinds) in piles {
+        let counted = Json::Obj(
+            kinds
+                .into_iter()
+                .map(|(k, n)| (k.to_string(), Json::Int(n)))
+                .collect(),
+        );
+        match key.strip_prefix("needs:") {
+            Some(level) => {
+                needs.insert(level.to_string(), counted);
+            }
+            None => {
+                out.insert(key, counted);
+            }
+        }
+    }
+    if !needs.is_empty() {
+        out.insert("needsLevel".to_string(), Json::Obj(needs));
+    }
+    out.insert(
+        "about".to_string(),
+        Json::Str(format!(
+            "What this design holds that the reading left out, by kind. keptFromAI: {KEPT_WHY}. \
+             needsLevel: shown only at an access level this connection was not given; whoami \
+             says what each level opens. notOfferedYet: kinds Fathom has not offered to AI apps \
+             yet. None of these is missing from the design."
+        )),
+    );
+    Json::Obj(out)
+}
+
 /// A value as it may leave: every string inside it checked, a flagged one
 /// replaced by `null`.
 fn screened(value: &Json, withheld: &mut usize) -> Json {
@@ -759,6 +1083,7 @@ pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'stati
         .collect();
 
     let mut withheld = 0usize;
+    let mut hidden: BTreeMap<String, BTreeMap<&'static str, i64>> = BTreeMap::new();
     let mut shown = BTreeSet::new();
     let mut nodes = Vec::new();
     for node in &snap.nodes {
@@ -769,6 +1094,13 @@ pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'stati
             continue;
         }
         let Some(allowed) = node_rows.get(&node.id.kind) else {
+            if let Some(why) = why_hidden(node.id.kind, &tiers) {
+                *hidden
+                    .entry(why_key(why))
+                    .or_default()
+                    .entry(node.id.kind.name())
+                    .or_insert(0) += 1;
+            }
             continue;
         };
         let mut fields = BTreeMap::new();
@@ -841,6 +1173,7 @@ pub fn reading(graph: &Graph, tiers: &BTreeSet<Tier>) -> Result<Reading, &'stati
     doc.insert("nodes".to_string(), Json::Arr(nodes));
     doc.insert("edges".to_string(), Json::Arr(edges));
     doc.insert("withheld".to_string(), Json::Int(withheld as i64));
+    doc.insert("hidden".to_string(), hidden_report(hidden));
     Ok(Reading {
         document: Json::Obj(doc),
         withheld,
@@ -853,31 +1186,226 @@ mod tests {
 
     #[test]
     fn no_security_nat_or_vpn_kind_is_on_any_list() {
+        for kind in [
+            NodeKind::SecurityPolicy,
+            NodeKind::PolicySet,
+            NodeKind::Zone,
+            NodeKind::NatRule,
+            NodeKind::NatRuleSet,
+            NodeKind::NatPool,
+            NodeKind::IkeGateway,
+            NodeKind::IkePolicy,
+            NodeKind::IkeProposal,
+            NodeKind::IpsecPolicy,
+            NodeKind::IpsecProposal,
+            NodeKind::IpsecVpn,
+            NodeKind::Capture,
+            NodeKind::DocFile,
+            NodeKind::SystemSettings,
+        ] {
+            assert!(KEPT_FROM_AI.contains(&kind), "{} must be kept", kind.name());
+        }
         for row in NODES {
             assert!(
-                !matches!(
-                    row.kind,
-                    NodeKind::SecurityPolicy
-                        | NodeKind::PolicySet
-                        | NodeKind::Zone
-                        | NodeKind::NatRule
-                        | NodeKind::NatRuleSet
-                        | NodeKind::NatPool
-                        | NodeKind::IkeGateway
-                        | NodeKind::IkePolicy
-                        | NodeKind::IkeProposal
-                        | NodeKind::IpsecPolicy
-                        | NodeKind::IpsecProposal
-                        | NodeKind::IpsecVpn
-                        | NodeKind::Capture
-                        | NodeKind::DocFile
-                        | NodeKind::SystemSettings
-                        | NodeKind::OverlayNetwork
-                ),
+                !KEPT_FROM_AI.contains(&row.kind),
                 "{} must never reach an AI",
                 row.kind.name()
             );
         }
+        for row in EDGES {
+            for end in row.kind.from_kinds().iter().chain(row.kind.to_kinds()) {
+                assert!(
+                    !KEPT_FROM_AI.contains(end),
+                    "{} touches a kind kept from AI",
+                    row.kind.name()
+                );
+            }
+        }
+    }
+
+    /// MOD-4: a VPN reaches an AI at the addresses level, with its members; never at layout,
+    /// and the schema gives it no field that could hold a secret.
+    #[test]
+    fn an_overlay_network_is_read_at_addresses_only() {
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let addresses: BTreeSet<Tier> = [Tier::Addresses].into_iter().collect();
+        assert!(!shows_node_kind(&layout, NodeKind::OverlayNetwork));
+        assert!(shows_node_kind(&addresses, NodeKind::OverlayNetwork));
+        assert!(shows_edge_kind(&addresses, EdgeKind::OverlayMember));
+        assert_eq!(
+            needed_tier_node(NodeKind::OverlayNetwork),
+            Some(Tier::Addresses)
+        );
+        assert!(settable_edge_field(&addresses, EdgeKind::OverlayMember, "address").is_some());
+        assert!(settable_node_kind(&addresses, NodeKind::OverlayNetwork));
+        assert!(!settable_node_kind(&layout, NodeKind::OverlayNetwork));
+    }
+
+    /// ADR-0093: a virtual server, its pool and the pool's members leave at layout with their
+    /// names, ports and protocol only; the virtual address, each member's address and how the
+    /// source is translated wait for the addresses level, and a SNAT pool (NAT) never leaves.
+    #[test]
+    fn a_load_balancer_pool_leaves_its_addresses_behind_at_layout() {
+        use fathom_graph::BatchId;
+        use fathom_ir::scalar;
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(90)), "ai_reading pool fixture")
+            .expect("open batch");
+        let device = g
+            .insert_node(NodeKind::Device, fathom_id::Ulid(91), prov(9))
+            .expect("device");
+        let vs = g
+            .insert_node(NodeKind::VirtualServer, fathom_id::Ulid(92), prov(9))
+            .expect("virtual server");
+        g.set_field(
+            vs.into(),
+            VirtualServerField::Name.key(),
+            scalar::Identifier("web-vs".into()),
+            prov(9),
+        )
+        .expect("name");
+        g.set_field(
+            vs.into(),
+            VirtualServerField::Destination.key(),
+            scalar::IpAddr("172.16.0.10".parse().unwrap()),
+            prov(9),
+        )
+        .expect("destination");
+        g.set_field(
+            vs.into(),
+            VirtualServerField::Port.key(),
+            scalar::L4Port(443),
+            prov(9),
+        )
+        .expect("port");
+        let pool = g
+            .insert_node(NodeKind::LbPool, fathom_id::Ulid(93), prov(9))
+            .expect("pool");
+        g.set_field(
+            pool.into(),
+            LbPoolField::Name.key(),
+            scalar::Identifier("web-pool".into()),
+            prov(9),
+        )
+        .expect("pool name");
+        let member = g
+            .insert_node(NodeKind::LbPoolMember, fathom_id::Ulid(94), prov(9))
+            .expect("member");
+        g.set_field(
+            member.into(),
+            LbPoolMemberField::Address.key(),
+            scalar::IpAddr("10.50.0.21".parse().unwrap()),
+            prov(9),
+        )
+        .expect("member address");
+        g.set_field(
+            member.into(),
+            LbPoolMemberField::Port.key(),
+            scalar::L4Port(8443),
+            prov(9),
+        )
+        .expect("member port");
+        let snat = g
+            .insert_node(NodeKind::NatPool, fathom_id::Ulid(95), prov(9))
+            .expect("snat pool");
+        for (i, (kind, a, b)) in [
+            (EdgeKind::HasVirtualServer, device, vs),
+            (EdgeKind::HasLbPool, device, pool),
+            (EdgeKind::HasPoolMember, pool, member),
+            (EdgeKind::UsesPool, vs, pool),
+            (EdgeKind::SnatFrom, vs, snat),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            g.insert_edge(kind, fathom_id::Ulid(96 + i as u128), a, b, prov(9))
+                .expect("edge");
+        }
+        g.end_batch().expect("close batch");
+
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let text = String::from_utf8(
+            reading(&g, &layout)
+                .expect("a reading")
+                .document
+                .to_canonical_bytes(),
+        )
+        .unwrap();
+        for word in [
+            "web-vs",
+            "web-pool",
+            "443",
+            "8443",
+            "\"UsesPool\"",
+            "\"HasPoolMember\"",
+        ] {
+            assert!(text.contains(word), "{word} missing at layout: {text}");
+        }
+        for word in [
+            "172.16.0.10",
+            "10.50.0.21",
+            "destination",
+            "address",
+            "source_translation",
+            "SnatFrom",
+            "\"kind\":\"NatPool\"",
+        ] {
+            assert!(!text.contains(word), "{word} leaked at layout: {text}");
+        }
+
+        let both: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+        let text = String::from_utf8(
+            reading(&g, &both)
+                .expect("a reading")
+                .document
+                .to_canonical_bytes(),
+        )
+        .unwrap();
+        for word in ["172.16.0.10", "10.50.0.21"] {
+            assert!(text.contains(word), "{word} missing at addresses: {text}");
+        }
+        assert!(
+            !text.contains("SnatFrom") && !text.contains("\"kind\":\"NatPool\""),
+            "NAT leaked: {text}"
+        );
+    }
+
+    #[test]
+    fn a_kind_is_hidden_for_one_reason() {
+        assert_eq!(
+            why_hidden(NodeKind::Zone, &BTreeSet::new()),
+            Some(Hidden::OnPurpose)
+        );
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        assert_eq!(
+            why_hidden(NodeKind::Vlan, &layout),
+            Some(Hidden::NeedsLevel(Tier::Addresses))
+        );
+        assert_eq!(why_hidden(NodeKind::Device, &layout), None);
+        assert_eq!(
+            why_hidden(NodeKind::Lesson, &layout),
+            Some(Hidden::NotOffered)
+        );
+    }
+
+    /// MOD-1: whoami's levels say what each tick opens, and which the key lacks.
+    #[test]
+    fn the_levels_say_what_each_opens() {
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let doc = levels_report(&layout, |_| true);
+        let text = String::from_utf8(doc.to_canonical_bytes()).unwrap();
+        for word in [
+            "\"addresses\"",
+            "VLANs",
+            "IP plan",
+            "IpamPrefix",
+            "OverlayNetwork",
+            "\"notes\"",
+        ] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        let Json::Arr(rows) = doc else { panic!() };
+        assert_eq!(rows.len(), 3);
     }
 
     #[test]

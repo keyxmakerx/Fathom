@@ -10,6 +10,31 @@ organisations and designs, live co-editing.
 **Status:** see the top of `CLAUDE.md`, the one place it is kept. What exists is in `docs/STATE.md`;
 what is next is in GitHub issues and the roadmap below.
 
+## What the alpha is, and is not
+
+**The alpha is for trying Fathom and telling us what is rough.** The core loop works end to end: sign in,
+draw racks, devices, ports and cables, paste a config through the redaction gate, run checks that say why,
+plan and record a change, and keep it all with a tamper-evident history. It is not the beta the owner
+means by "usable", and it has not had that walkthrough yet. Expect rough edges and a layout that is still
+being settled.
+
+**Mail** sends: a password reset to an account whose sign-in is an email address, an invitation link a
+Steward ticks to mail, and the console's test send, through the organisation's own mail server. Steward,
+Work, Mail lists each mail and what the mail server answered. Work and order notices by mail are not
+built yet.
+
+The **IP plan** (Steward, Work, IP plan) is finished for the alpha: the address tree with each block's use
+and free space, VLANs, AS numbers and VRFs, next free and reservations, and NetBox files both ways.
+Checks compares each design with it: an address drawn with another length or in another VRF than
+planned, a network nothing plans (with Adopt to put it in the plan), an address planned for a device but
+not drawn on it (marked on the canvas too), and an address drawn in two designs.
+
+Orders work end to end: order types (built by dragging the board or written in the file), opening an order, jobs and sign-offs, a job's overdue rules carried out by Fathom, and what an open order holds shown beside plans on the same devices.
+
+Also not in the alpha: work and order notices by mail, signed equipment packs, and the scale and high-availability
+design. `docs/STATE.md` has the full list. Use the images tagged for the alpha, not `latest`, once a release
+is tagged.
+
 ![Planning a change: the planned cable and moves drawn dashed on the rack, with what it touches and the checks it would break listed beside it](docs/images/readme/plan.png)
 
 ## What it does
@@ -71,6 +96,15 @@ The server holds the keys that encrypt designs and says so (ADR-0040). `CLAUDE.m
 four sentences that stay forbidden until customer-held keys are real; `scripts/forbidden-claims.sh`
 enforces it.
 
+## Is it safe to point at my network?
+
+Fathom can read a device with a read-only login you chose; it never changes one. Reading is SNMPv3
+authPriv only, sends only Get requests, goes only to addresses a Steward listed, and is off until both
+the operator and a Steward turn it on. It never sweeps a network, and the server opens no connection
+the operator did not configure: no telemetry and no update check. **`docs/IS-IT-SAFE.md`** lists every
+connection Fathom can make, where credentials go, what it does not read (overlays, flow data, vendor
+APIs, SNMP v1 and v2c), and how to check that an image really came from this repository.
+
 ## Roadmap
 
 The full list is [issue #61](https://github.com/keyxmakerx/Fathom/issues/61) and the open issues.
@@ -79,13 +113,13 @@ The large pieces ahead:
 | | | |
 |---|---|---|
 | **Termix** | Built, proved against a real Termix | From a device or a plan, "Open in Termix" opens the device's terminal in a new tab; Inventory can send many devices at once and shows which are in Termix. In a plan, steps with commands go to Termix as snippets, Start the maintenance can open a maintenance window, and a check step compares what you paste, or, if a steward turns it on, fetches a read-only command through Termix. A Vaultwarden login goes only as a reference, never the password, and Fathom's server never calls Termix. Every part is optional and has a plain way beside it (ADR-0078, ADR-0080). |
-| **SNMP** | Planned | Read device state over SNMP (v3 first): what is up, interface status, what is plugged in. Today Fathom never touches a device; reading SNMP changes that rule, so it gets its own decision record before any code ([#58](https://github.com/keyxmakerx/Fathom/issues/58), [#56](https://github.com/keyxmakerx/Fathom/issues/56)). |
+| **SNMP** | Built, read-only | Read device state over SNMP (v3 first): what is up, interface status, what is plugged in. Fathom reads a device over SNMPv3 and SSH, read-only and started by a person (ADR-0082; device reading in `docs/STATE.md`); scheduled reads are not built ([#58](https://github.com/keyxmakerx/Fathom/issues/58), [#56](https://github.com/keyxmakerx/Fathom/issues/56)). |
 | **Discovery** | Planned | Scan a network and approve what it finds before any of it enters a design ([#56](https://github.com/keyxmakerx/Fathom/issues/56)). Same rule change as SNMP. |
 | **Plans that branch** | Partly built | A step can carry one If path ("if the port is already in use, do this instead"), and release notes or a change log can be pasted into a plan, with the lines that name what it touches marked. Next: showing on the canvas what each path would change. |
 | **Plan, maintain, troubleshoot, check** | Built, by hand | One loop: a plan becomes the night's work, a step that goes differently opens Troubleshoot, and every plan ends with checks after the work before it can be recorded. Next: checks answered by Fathom reading the device, which waits on SNMP. |
 | **Import from Docker and Proxmox** | Planned | [#57](https://github.com/keyxmakerx/Fathom/issues/57). |
 | **More platforms** | Ongoing | Arista EOS, Cisco, Calix, Nokia and others ([#47](https://github.com/keyxmakerx/Fathom/issues/47)). |
-| **Mail and passkeys** | Planned | Password reset and notices by mail; passkey sign-in ([#53](https://github.com/keyxmakerx/Fathom/issues/53)). |
+| **Mail and passkeys** | Partly built | Password reset by mail and a passkey as the second sign-in step are built; work and order notices by mail are not ([#53](https://github.com/keyxmakerx/Fathom/issues/53)). |
 
 ## Try it
 
@@ -105,6 +139,7 @@ tasks on what main supports: `docs/EXAMPLES.md`. To connect Termix, set `FATHOM_
 | `CLAUDE.md` | Rules that bind every session; the pointer page |
 | `docs/STATE.md` | What is built right now |
 | `docs/RUNNING-IT.md`, `docs/OPERATING.md` | Running it; keys, backups, restore, rekey |
+| `docs/IS-IT-SAFE.md` | What it reads, every connection it makes, what it does not read, checking a release |
 | `docs/EXAMPLES.md` | Short worked tasks on what main supports |
 | `docs/UPGRADING-A-JUNIPER.md`, `docs/UPGRADING-A-CISCO-OR-ARISTA.md` | Firmware upgrades by hand, the steps Fathom's plans carry |
 | `docs/UI-SPEC.md` | The interface, approved |

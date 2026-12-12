@@ -13,6 +13,8 @@ import { getSession } from '../../state/sessionState';
 import { describeError } from '../design/useDesignSession';
 import { VaultModal } from './Modal';
 import { KitSheet, VaultPassphraseName, rememberCheck } from './parts';
+import { KeySaveConfirm } from '../ui/KeySave';
+import { BackButton } from '../ui/NavButtons';
 
 export const MIN_PASSPHRASE = 12;
 
@@ -102,10 +104,10 @@ export function SetupDialog({ organisation, organisationName, overview, onDone, 
             </p>
           )}
           <div className="vault-actions">
-            <button type="button" className="vault-btn btn-main" onClick={() => setStep(2)} disabled={noKeyHere} data-testid="vault-setup-next">
+            <button type="button" className="btn btn-main" onClick={() => setStep(2)} disabled={noKeyHere} data-testid="vault-setup-next">
               Continue
             </button>
-            <button type="button" className="vault-btn" onClick={onClose}>
+            <button type="button" className="btn" onClick={onClose}>
               Not now
             </button>
           </div>
@@ -120,16 +122,9 @@ export function SetupDialog({ organisation, organisationName, overview, onDone, 
           </p>
           <KitSheet kind="kit" organisationName={organisationName} code={kit} />
           <p className="vault-small">Keep it where you keep other important passwords: your own password manager, or printed in a drawer. Not in an email to yourself.</p>
-          <label className="vault-check">
-            <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} data-testid="vault-kit-saved" /> I have saved my Emergency Kit
-          </label>
+          <KeySaveConfirm saved={saved} onSavedChange={setSaved} savedLabel="I have saved my Emergency Kit." onContinue={() => setStep(3)} tickTestId="vault-kit-saved" continueTestId="vault-setup-next" />
           <div className="vault-actions">
-            <button type="button" className="vault-btn btn-main" disabled={!saved} onClick={() => setStep(3)} data-testid="vault-setup-next">
-              Continue
-            </button>
-            <button type="button" className="vault-btn" onClick={() => setStep(1)}>
-              Back
-            </button>
+            <BackButton onClick={() => setStep(1)} />
           </div>
         </>
       )}
@@ -168,16 +163,16 @@ export function SetupDialog({ organisation, organisationName, overview, onDone, 
                 This browser&rsquo;s signing key is not one Fathom&rsquo;s server knows any more. That happens when the server&rsquo;s data
                 was restored or set up again, or the key was retired. Nothing was saved.
               </p>
-              <button type="button" className="vault-btn btn-main" onClick={() => void newKeyHere()} disabled={busy} data-testid="vault-new-key-here">
+              <button type="button" className="btn btn-main" onClick={() => void newKeyHere()} disabled={busy} data-testid="vault-new-key-here">
                 Make a new signing key for this browser and try again
               </button>
             </div>
           )}
           <div className="vault-actions">
-            <button type="submit" className="vault-btn btn-main" disabled={busy || a.length < MIN_PASSPHRASE || a !== b} data-testid="vault-setup-finish">
+            <button type="submit" className="btn btn-main" disabled={busy || a.length < MIN_PASSPHRASE || a !== b} data-testid="vault-setup-finish">
               {busy ? 'Locking your vault key…' : 'Set up my vault'}
             </button>
-            <button type="button" className="vault-btn" onClick={() => setStep(2)} disabled={busy}>
+            <button type="button" className="btn" onClick={() => setStep(2)} disabled={busy}>
               Back
             </button>
           </div>
@@ -190,7 +185,7 @@ export function SetupDialog({ organisation, organisationName, overview, onDone, 
           <div className="vault-actions">
             <button
               type="button"
-              className="vault-btn btn-main"
+              className="btn btn-main"
               onClick={() => {
                 onDone();
               }}

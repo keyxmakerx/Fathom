@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.40"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.44"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -45,6 +45,10 @@ schema:
                     # 0.38  a plan's team
                     # 0.39  NAT pools on firewalls
                     # 0.40  where a thing sits along a shelf
+                    # 0.41  plaintext management services (telnet, plain HTTP); DHCP servers
+                    # 0.42  Device.role ups and pdu (MOD-7)
+                    # 0.43  load balancers: virtual servers and pools (ADR-0093)
+                    # 0.44  a spare can hold docs and a photo (VER-5)
   oldest_readable: "0.10"   # The oldest header a reader opens. Kinds and edges added later say `since:`;
                             # schemagen derives the accepted versions and the kinds each may hold.
 
@@ -303,6 +307,12 @@ classes:
       - StockLevel
       # Custom-field values (0.16): joins Placeable as Tag does; the client draws no box.
       - FieldValue
+      # DHCP servers (0.41, sign-off r145): DhcpRelay's sibling, drawn the same way.
+      - DhcpServer
+      # Load balancers (0.43, ADR-0093): listed on the device panel; the client draws no box.
+      - VirtualServer
+      - LbPool
+      - LbPoolMember
     doc: |
       Anything a person can put somewhere on the diagram. ADR-0035.
   - class: Notable
@@ -325,10 +335,11 @@ classes:
       StockItem joined in 0.30 so a spare carries its price and supplier (ADR-0076).
 
   - class: Docable
-    members: [Device, PassiveNode, PhysicalPort, Cable, Rack]
+    members: [Device, PassiveNode, PhysicalPort, Cable, Rack, StockItem]
     doc: |
       The things a Doc can be about through DocOn (ADR-0061 round 7). A model's doc and a
-      design-wide doc have no DocOn edge.
+      design-wide doc have no DocOn edge. StockItem joined in 0.44 (VER-5, ADR-0094 decision 10)
+      so a spare sorted out of Unsorted keeps the photo of its box.
 
 kinds:
   # Identity tuples are transcribed only where 11 §10.3 or 19 states them. Kinds for which no
@@ -370,7 +381,7 @@ kinds:
       - { name: platform,   type: PlatformId, card: "1", emit: R, doc: "junos-srx, panos, ios-xe. Not \"vendor\". FK into schema/platforms.yaml." }
       - { name: os_version, type: OsVersion,  card: "0..1", emit: "—", doc: Drives every rule versions predicate (11 §4.7). }
       - name: role
-        type: "enum { firewall, router, switch, load_balancer, server, access_point, other }"
+        type: "enum { firewall, router, switch, load_balancer, server, access_point, ups, pdu, other }"
         card: "0..1"
         emit: "—"
         doc: |
@@ -399,14 +410,20 @@ kinds:
           undecided about an AP).
 
           Deliberately NOT variants, so the next person does not re-litigate them:
-          `storage`/`nas` and `hypervisor` (fold into `server`, above); `pdu` and `ups`
-          (rack furniture with a management address that carries no traffic — they stay
-          `other` until someone wants power in the elevation, and that is a rack
-          question, not a role question); `camera`, `printer`, `phone`, `workstation`
+          `storage`/`nas` and `hypervisor` (fold into `server`, above); `camera`, `printer`, `phone`, `workstation`
           (leaves, not infrastructure, and one of them opens the door to all of them);
           `wireless_controller` and `nms` (software on a `server`); `modem`/`ont` (a
           media converter is a `PassiveNode` with ports and no config — 19 §3.6 — and a
           carrier CPE that routes is a `router`).
+
+          `ups` and `pdu` were on this list until 0.42 (MOD-7, sign-off r-model-gaps,
+          2026-12-09). The note said they would stay `other` "until someone wants power in
+          the elevation"; the owner now does. They carry no traffic, but a power chain needs
+          to know which box is the source (a UPS) and which only spreads it (a PDU), so
+          "Powered by UPS-1 -> PDU-A outlet 3" and "what is on this UPS" can be answered
+          from the power cables. Declared before `other`, as `server` and `access_point`
+          were: a schema enum is stored as its token, not its place (62 §7), so `other`
+          keeps reading last.
 
           `other` stays load-bearing and is not a failure state: it is the honest
           answer for a box the taxonomy has not decided, and keeping it honest is
@@ -1038,6 +1055,20 @@ kinds:
       - { name: time_zone, type: TzName, card: "0..1", emit: O }
       - { name: root_authentication_set, type: bool, card: "0..1", emit: "—", doc: A fact about whether a credential exists. Never the credential (invariant 3). }
       - { name: name_servers, type: IpAddr, card: "0..n", emit: O, doc: Batfish DNS_Servers. }
+      - name: telnet_enabled
+        type: bool
+        card: "0..1"
+        emit: "—"
+        doc: |
+          0.41 (sign-off r137). The device's own config turns on a telnet server for managing
+          it. Absent means the config says nothing Fathom reads, not that telnet is off.
+      - name: http_enabled
+        type: bool
+        card: "0..1"
+        emit: "—"
+        doc: |
+          0.41 (sign-off r137). The device's own config turns on unencrypted HTTP for managing
+          it (Junos `system services web-management http`). Absent means not read, not off.
     identity: []    # VERIFY: no identity tuple stated in 11 §10.3 for SystemSettings.
 
   - kind: NtpServer
@@ -2375,6 +2406,62 @@ kinds:
       - { name: note, type: Text, card: "0..1", emit: "—" }
     identity:
       - [ asn ]
+
+  # Sign-off r145 (2026-11-14): the DHCP server half of "two DHCP servers on one VLAN".
+  - kind: DhcpServer
+    since: "0.41"
+    layer: config
+    emits: true
+    doc: |
+      A device's own DHCP server, as its config states it: one node per server the device
+      runs (a Junos dhcp-local-server group, an EOS interface with `dhcp server ipv4`), and
+      the units it answers on by ServesDhcpOn. DhcpRelay's sibling: a relay forwards to a
+      server, this is the server. Fathom never observes a lease or a pool; this is what the
+      config SAYS, and a finding must never imply it watched a packet.
+    fields:
+      - { name: group_name, type: Identifier, card: "0..1", emit: O, doc: "The Junos dhcp-local-server group. Absent on EOS, which turns the server on per interface." }
+    identity: []
+  # ADR-0093 (0.43): a load balancer's virtual servers and pools. Out of scope on purpose:
+  # monitors, balancing method, persistence, iRules, route domains, HA pairs (the ADR's list).
+  - kind: VirtualServer
+    since: "0.43"
+    layer: config
+    emits: false
+    doc: |
+      An address a load balancer answers on and hands to a pool (ADR-0093). BIG-IP writes
+      `ltm virtual NAME { destination 10.1.1.10:443 ip-protocol tcp pool web }`; destination
+      defaults to any:any, ip-protocol to any, and a virtual server is enabled unless disabled
+      (F5, tmsh reference v15, ltm virtual, read 2026-12-11).
+    fields:
+      - { name: name, type: Identifier, card: "1", emit: "—" }
+      - { name: destination, type: IpAddr, card: "1", emit: "—", doc: "The virtual address." }
+      - { name: port, type: L4Port, card: "0..1", emit: "—", doc: "Absent means any port." }
+      - { name: protocol, type: IpProtocol, card: "0..1", emit: "—", doc: "6 (tcp) or 17 (udp). Absent means any." }
+      - { name: enabled, type: bool, card: "0..1", emit: "—", doc: "Absent means enabled, tmsh's default." }
+      - { name: source_translation, type: "enum { none, automap, snat_pool }", card: "0..1", emit: "—", doc: "tmsh `source-address-translation { type automap }`. Absent means none. snat_pool names its pool by SnatFrom." }
+    identity:
+      - [ owner(Device), name ]
+
+  - kind: LbPool
+    since: "0.43"
+    layer: config
+    emits: false
+    doc: The servers a virtual server hands flows to (ADR-0093). BIG-IP's `ltm pool NAME { members { ... } }`.
+    fields:
+      - { name: name, type: Identifier, card: "1", emit: "—" }
+    identity:
+      - [ owner(Device), name ]
+
+  - kind: LbPoolMember
+    since: "0.43"
+    layer: config
+    emits: false
+    doc: One server in a pool, by address (ADR-0093). The trace finds the device that holds it by address.
+    fields:
+      - { name: address, type: IpAddr, card: "1", emit: "—" }
+      - { name: port, type: L4Port, card: "0..1", emit: "—", doc: "Absent means the flow's own port." }
+    identity:
+      - [ owner(LbPool), address, port ]
 
 edges:
   # reverse_index is true throughout: 12's DepKey::Adjacency and 19 §8.3's increment scope
@@ -4209,6 +4296,94 @@ edges:
     fields: []
     emit_dict: null
     doc: ADR-0076. The issue a part went away for repair under.
+  - edge: HasDhcpServer
+    since: "0.41"
+    class: containment
+    from: [Device]
+    to: [DhcpServer]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The device that runs the DHCP server. HasDhcpRelay's shape.
+  - edge: ServesDhcpOn
+    since: "0.41"
+    class: reference
+    from: [DhcpServer]
+    to: [LogicalUnit]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      The units whose clients this server answers (sign-off r145). The VLAN is reached on
+      from the unit by L3Interface, so "which VLANs does a server answer" is two hops.
+
+  # ADR-0093 (0.43): load balancers.
+  - edge: HasVirtualServer
+    since: "0.43"
+    class: containment
+    from: [Device]
+    to: [VirtualServer]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A load balancer's virtual servers (ADR-0093).
+  - edge: HasLbPool
+    since: "0.43"
+    class: containment
+    from: [Device]
+    to: [LbPool]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A load balancer's pools (ADR-0093).
+  - edge: HasPoolMember
+    since: "0.43"
+    class: containment
+    from: [LbPool]
+    to: [LbPoolMember]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A pool's members (ADR-0093).
+  - edge: UsesPool
+    since: "0.43"
+    class: reference
+    from: [VirtualServer]
+    to: [LbPool]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: tmsh `ltm virtual V { pool P }` (ADR-0093). None means the design does not say where it sends a flow.
+  - edge: SnatFrom
+    since: "0.43"
+    class: reference
+    from: [VirtualServer]
+    to: [NatPool]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The source NAT pool a virtual server translates from when source_translation is snat_pool (ADR-0093).
 
 derived_edges:
   # Contract: separate arena, never serialised, never merged, never edited; rebuilt on load

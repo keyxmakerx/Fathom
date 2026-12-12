@@ -48,6 +48,7 @@ use crate::crypto::now_unix;
 use crate::field_defs::is_unsafe_char;
 use crate::grants::{self, Authority, AuthorityError};
 use crate::keys::{self, KeyStoreError};
+use crate::wire::obj;
 
 /// `vault_alg = 1`: ECDH P-256 + HKDF-SHA256 + AES-256-GCM (§13.7).
 pub const ALG: i16 = 1;
@@ -588,10 +589,7 @@ impl MetaOpener<'_> {
 // Who the caller is
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn is_steward(
-    tx: &Transaction<'_>,
-    auth: &Authority<'_>,
-) -> Result<bool, VaultError> {
+pub async fn is_steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<bool, VaultError> {
     Ok(grants::is_steward(tx, auth).await?)
 }
 
@@ -1985,9 +1983,6 @@ pub async fn open_recovery(
 // JSON, as the API writes it. Bytes are lower-case hex.
 // ---------------------------------------------------------------------------
 
-fn obj(pairs: Vec<(&str, Json)>) -> Json {
-    Json::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
-}
 fn s(v: &str) -> Json {
     Json::Str(v.to_string())
 }

@@ -72,7 +72,7 @@ describe('paletteRows', () => {
   });
 
   it('carries the built-in rows even for an empty catalogue', () => {
-    expect(paletteRows([]).map((item) => item.label)).toEqual(['Router', 'Switch', 'Firewall', 'Server', 'Access point', 'Any device', 'Backboard']);
+    expect(paletteRows([]).map((item) => item.label)).toEqual(['Router', 'Switch', 'Firewall', 'Server', 'Access point', 'UPS', 'PDU', 'Any device', 'Backboard']);
   });
 
   it('gives each common device a role the schema knows, and makes it a sketch device', () => {

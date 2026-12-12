@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { SHEATH_VAR, needsHairlineOutline } from './sheath';
 import {
   Background,
   ConnectionMode,
@@ -44,9 +45,11 @@ import { OverlayCard, OverlayLayer } from './OverlayLayer';
 import type { RoutingMarks, RoutingWord } from './routingLens';
 import { speedText, speedWidth, TRUNK_MIN_W, type LinksLine, type LinksMarks } from './linksLens';
 import { enterOn, escapeClears, KEYS_SAID } from './nodeKey';
+import { useOwnDoubleClick } from './ownDoubleClick';
 import { useToDrawingKey } from './toDrawing';
 import { openAbove } from '../shell/clickAnswer';
 import { isTypingTarget } from '../shell/shortcuts';
+import { CELL_LABEL_W, diagramStrips, type StripCell } from './portStrip';
 
 /** The Routing lens's table picker: the tables to choose from, the lit one, and what it lights. */
 export interface TableChoice {
@@ -79,10 +82,30 @@ interface BoxData extends Record<string, unknown> {
   lens: RoutingWord[];
   /** A trace stopped short here: the box takes the caution edge. */
   stopped: boolean;
+  /** A switch's port strip (sign-off r109): its data ports along the bottom edge, where its lines leave. */
+  strip: StripCell[] | null;
+}
+
+function PortStrip({ cells }: { cells: StripCell[] }) {
+  return (
+    <span className="drawing-port-strip" data-testid="diagram-port-strip" aria-hidden="true">
+      {cells.map((c) => (
+        <span
+          key={c.portId}
+          className={c.cabled ? 'drawing-port-strip__port drawing-port-strip__port--cabled' : 'drawing-port-strip__port'}
+          style={{ left: c.x, top: c.y, width: c.w, height: c.h }}
+          title={c.label}
+          data-testid="diagram-strip-port"
+        >
+          {c.w >= CELL_LABEL_W ? c.label : null}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 function DiagramBoxNode({ data }: NodeProps<Node<BoxData, 'diagramBox'>>) {
-  const cls = ['drawing-diagram-box', data.icon != null && 'drawing-diagram-box--icon', data.selected && 'drawing-diagram-box--selected', data.stopped && 'drawing-diagram-box--stop'].filter(Boolean).join(' ');
+  const cls = ['drawing-diagram-box', data.icon != null && 'drawing-diagram-box--icon', data.strip != null && 'drawing-diagram-box--strip', data.selected && 'drawing-diagram-box--selected', data.stopped && 'drawing-diagram-box--stop'].filter(Boolean).join(' ');
   return (
     <div className={cls}>
       {data.icon != null && <DeviceIcon kind={data.icon} />}
@@ -95,6 +118,7 @@ function DiagramBoxNode({ data }: NodeProps<Node<BoxData, 'diagramBox'>>) {
         ))}
         {data.words.length > 0 && <span className="drawing-diagram-box__words">{data.words.join(' · ')}</span>}
       </span>
+      {data.strip != null && <PortStrip cells={data.strip} />}
       <CheckBadge id={data.deviceId} />
       <Handle type="source" position={Position.Right} className="drawing-diagram-box__handle" isConnectable={false} />
       <Handle type="target" position={Position.Left} className="drawing-diagram-box__handle" isConnectable={false} />
@@ -116,6 +140,8 @@ interface LineData extends Record<string, unknown> {
   dimmed: boolean;
   /** The Links lens, while it is lit: this line's VLAN colour, trunk and speed. */
   links?: LinksLine | null;
+  /** The Cables lens is lit: the line draws in its sheath colour. */
+  sheaths: boolean;
   /** Each end's port speed, a end first (sign-off r109): a small tag where the line meets the box. */
   speeds: [number | null, number | null];
   /** Which side of the line each tag sits: -1 when another line's tag already took the usual side. */
@@ -133,10 +159,13 @@ const WIDTH_VAR: Record<CableView['kind'], string> = { copper: 'var(--cable-copp
 
 function DiagramLineEdge({ data }: EdgeProps<Edge<LineData, 'diagramLine'>>) {
   if (!data) return null;
-  const { cable, route, stub, lit, dashed, onPath, dimmed, links, speeds, speedSides, onSelect, onHover, onPanTo } = data;
-  // Round 10: cables are plain ink on the canvas; sheath colours live in the Rack look only.
+  const { cable, route, stub, lit, dashed, onPath, dimmed, links, sheaths, speeds, speedSides, onSelect, onHover, onPanTo } = data;
+  // UI-SPEC "Colour": under the Cables lens a cable draws in its true sheath colour; under every other lens, ink.
+  // (Round 10 had the canvas in ink whatever the lens; UI review r1 brought it back to the spec.)
   // The Links lens (r109): an access line in its VLAN's colour, a trunk hollow, weight by speed.
-  const colour = links?.slot != null ? `var(--vlan-${links.slot})` : 'var(--ink)';
+  const sheath = sheaths && cable.sheath != null ? cable.sheath : null;
+  const colour = links?.slot != null ? `var(--vlan-${links.slot})` : sheath != null ? SHEATH_VAR[sheath] : 'var(--ink)';
+  const outlined = sheath != null && needsHairlineOutline(sheath);
   const linksW = links === undefined ? null : links === null ? speedWidth(null) : links.trunk ? Math.max(speedWidth(links.speedBps), TRUNK_MIN_W) : speedWidth(links.speedBps);
   const width = onPath ? '4px' : linksW != null ? `${linksW}px` : WIDTH_VAR[cable.kind];
   const hollow = links?.trunk === true && !onPath;
@@ -165,7 +194,8 @@ function DiagramLineEdge({ data }: EdgeProps<Edge<LineData, 'diagramLine'>>) {
       onMouseEnter={() => onHover(cable.id)}
       onMouseLeave={() => onHover(null)}
     >
-      <path d={route.d} fill="none" stroke={colour} strokeWidth={width} strokeLinejoin="miter" strokeLinecap="butt" strokeDasharray={dashed ? 'var(--cable-dash)' : undefined} />
+      {outlined && <path d={route.d} fill="none" stroke="var(--hairline)" style={{ strokeWidth: `calc(${width} + 2px)` }} strokeLinejoin="miter" strokeLinecap="butt" strokeDasharray={dashed ? 'var(--cable-dash)' : undefined} />}
+      <path d={route.d} fill="none" stroke={colour} strokeWidth={width} data-sheath={sheath ?? undefined} strokeLinejoin="miter" strokeLinecap="butt" strokeDasharray={dashed ? 'var(--cable-dash)' : undefined} />
       {hollow && <path d={route.d} fill="none" stroke="var(--page)" strokeWidth={`${linksW! * 0.4}px`} strokeLinejoin="miter" strokeLinecap="butt" strokeDasharray={dashed ? 'var(--cable-dash)' : undefined} data-testid="links-trunk-core" />}
       <path d={route.d} fill="none" stroke="transparent" strokeWidth={14} pointerEvents="stroke" />
       <CableCheckBadge id={cable.id} x={route.mid.x} y={route.mid.y} />
@@ -232,9 +262,11 @@ export interface DiagramDrawingProps {
   table?: TableChoice;
   /** The Links lens, while it is lit: VLAN colours, hollow trunks, weight by speed, and the Networks key. */
   links?: LinksMarks;
+  /** The Cables lens is lit: each line in its sheath colour (UI-SPEC "Colour"). */
+  sheaths?: boolean;
 }
 
-function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest, drawnCableIds, dashedCableIds: dashedIn, words: wordsIn, style = 'boxes', cameraHub, minimap, notes, overlays, routing, table, links }: DiagramDrawingProps) {
+function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest, drawnCableIds, dashedCableIds: dashedIn, words: wordsIn, style = 'boxes', cameraHub, minimap, notes, overlays, routing, table, links, sheaths = false }: DiagramDrawingProps) {
   const rf = useReactFlow();
   const learn = useLearn();
   // The Routing lens adds to what the Show menu writes: its word takes a line's middle, and a switched line is dashed.
@@ -249,6 +281,8 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
   const stubbedRef = useRef(new Set<string>());
   // r159: G takes the keyboard to the drawing, as on the Canvas.
   const rootRef = useRef<HTMLDivElement>(null);
+  // A box cannot be dragged here, so a double-click on one zoomed as bare canvas does (`ownDoubleClick.ts`).
+  useOwnDoubleClick(rootRef);
   useToDrawingKey(rootRef, selected);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [band, setBand] = useState(() => zoomBandAt(Math.max(zoom, 1)));
@@ -262,6 +296,8 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
     [view, style],
   );
   const selectedId = selected?.kind === 'chassis' ? selected.id : null;
+  // A switch drawn as a box shows its port strip; one drawn as an icon does not.
+  const strips = useMemo(() => diagramStrips(view, boxes.filter((b) => b.w === BOX_W && b.h === BOX_H)), [view, boxes]);
 
   // A path trace (r101): what the walk touches stays; the rest fades; each hop is numbered. While it plays,
   // only the hops lit so far count.
@@ -299,9 +335,9 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
         ariaLabel: looseDeviceSays(b.hostname, b.role, b.rackLabel ?? ''),
         domAttributes: SAID_AS.device,
         className: (trace != null && !trace.boxes.has(b.id)) || (table != null && !table.lit.chassis.has(b.id)) ? 'trace-faded' : undefined,
-        data: { deviceId: b.id, hostname: b.hostname, selected: b.id === selectedId, words: words?.devices.get(b.id) ?? [], icon: style === 'icons' ? iconForRole(b.role) : null, lens: routing?.devices.get(b.id) ?? [], stopped: trace?.stop?.boxId === b.id } satisfies BoxData,
+        data: { deviceId: b.id, hostname: b.hostname, selected: b.id === selectedId, words: words?.devices.get(b.id) ?? [], icon: style === 'icons' ? iconForRole(b.role) : null, lens: routing?.devices.get(b.id) ?? [], stopped: trace?.stop?.boxId === b.id, strip: strips.get(b.id) ?? null } satisfies BoxData,
       })),
-    [boxes, selectedId, words, style, routing, trace, table],
+    [boxes, selectedId, words, style, routing, trace, table, strips],
   );
 
   const litId = selectedCableId ?? hoverId;
@@ -312,7 +348,13 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
   }, [view]);
   // Every line's route, worked out together so no two share a run and none crosses a box; panning does not redo it.
   const lines = useMemo(() => diagramLines(view, new Set(boxes.map((b) => b.id))), [view, boxes]);
-  const routes = useMemo(() => routeDiagram(boxes, lines.map((l) => ({ id: l.cable.id, a: l.a, b: l.b }))), [boxes, lines]);
+  const routes = useMemo(() => {
+    const portOf = (l: (typeof lines)[number], i: 0 | 1) => {
+      const e = l.cable.ends.filter((x): x is { portId: string; chassisId: string; rackId: string | null } => 'portId' in x)[i];
+      return e?.portId;
+    };
+    return routeDiagram(boxes, lines.map((l) => ({ id: l.cable.id, a: l.a, b: l.b, portA: portOf(l, 0), portB: portOf(l, 1) })), strips);
+  }, [boxes, lines, strips]);
   const edges: Edge[] = useMemo(() => {
     const byId = new Map(boxes.map((b) => [b.id, b]));
     // Two lines meeting a box at one spot would print their speed tags over each other: the second goes on the other side.
@@ -349,10 +391,10 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
         domAttributes: SAID_AS.cable,
         selectable: false,
         className: [line.cable.id === selectedCableId && 'drawing-diagram-line--selected', ((trace != null && !trace.cables.has(line.cable.id)) || (table != null && !table.lit.cables.has(line.cable.id))) && 'trace-faded'].filter(Boolean).join(' ') || undefined,
-        data: { cable: line.cable, route, stub, lit, dashed: dashedCableIds?.has(line.cable.id) ?? false, onPath: trace?.cables.has(line.cable.id) ?? false, dimmed: litId != null && !lit, links: links == null ? undefined : (links.cables.get(line.cable.id) ?? null), speeds: endSpeeds(line.cable, portSpeeds), speedSides: [sideAt(route.a), sideAt(route.b)], onHover: setHoverId, onSelect: (id: string) => onSelect({ kind: 'cable', id }), onPanTo: panTo } satisfies LineData,
+        data: { cable: line.cable, route, stub, lit, dashed: dashedCableIds?.has(line.cable.id) ?? false, onPath: trace?.cables.has(line.cable.id) ?? false, dimmed: litId != null && !lit, links: links == null ? undefined : (links.cables.get(line.cable.id) ?? null), sheaths, speeds: endSpeeds(line.cable, portSpeeds), speedSides: [sideAt(route.a), sideAt(route.b)], onHover: setHoverId, onSelect: (id: string) => onSelect({ kind: 'cable', id }), onPanTo: panTo } satisfies LineData,
       } satisfies Edge<LineData, 'diagramLine'>;
     });
-  }, [view, boxes, lines, routes, drawnCableIds, dashedCableIds, litId, selectedCableId, settled.rect, settled.zoom, onSelect, panTo, trace, table, links, portSpeeds]);
+  }, [view, boxes, lines, routes, drawnCableIds, dashedCableIds, litId, selectedCableId, settled.rect, settled.zoom, onSelect, panTo, trace, table, links, sheaths, portSpeeds]);
 
   // The trace's numbers: on a box's top-left corner, or a line's middle; and the stop's caution box.
   const traceMarks = useMemo(() => {

@@ -66,7 +66,7 @@ describe('the side list', () => {
     expect(KIND_GROUPS[2]!.map((k) => k.key)).toContain('counts');
     const counts = Object.fromEntries(KIND_GROUPS.flat().map((k) => [k.key, 0])) as Record<Kind, number | null>;
     counts.counts = 2;
-    const html = renderToStaticMarkup(createElement(SideList, { kind: 'devices', viewId: '', counts, views: [], viewCounts: new Map(), onList: true, onKind: noop, onView: noop, onRemoveView: noop }));
+    const html = renderToStaticMarkup(createElement(SideList, { kind: 'devices', viewId: '', counts, views: [], viewCounts: new Map(), onList: true, onKind: noop, onView: noop, viewActions: { remove: noop, rename: noop } }));
     expect(html).toMatch(/<span>Counts<\/span><span class="inventory-place__count">2<\/span>/);
   });
 });
