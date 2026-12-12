@@ -13,16 +13,20 @@
 // - What a person typed on the phone (the entry's note) goes with it: a note on the device, the stock
 //   item's own note field.
 //
-// When INV-3 lands (shipments), its `arriveAsDevice` and `receiveStock` take over the two halves here.
+// - A row that came in against an order (VER-6: Shipments' "Scan serials as they come off") is that order
+//   arriving, through Shipments' own verbs (ADR-0096): `arriveAsDevice` for a device to place, `receiveStock`
+//   for a spare or part, one off the order with its serial, into the store and bin. The order's model and
+//   part go with it. A row whose order has already all arrived, or was removed, is made as any other row.
 
 import { foldIntoOneBatch } from '../../document/bulk';
 import { addDoc, addDocFile, PHOTO_TITLE } from '../../document/docs';
-import { setChassisField } from '../../document/edit';
+import { setChassisField, setDeviceField } from '../../document/edit';
 import { addNote } from '../../document/notes';
-import { addStock, type StockPart } from '../../document/stock';
+import { addStock, arriveAsDevice, listStock, receiveStock, setStockItem, stockItem, type StockPart } from '../../document/stock';
+import { viewOf } from '../../document/view';
 import type { Document } from '../../document/model';
 import { addThing } from '../inventory/kinds';
-import { pinOnCanvas } from '../racks/canvasSpots';
+import { openCanvasSpots, pinOnCanvas } from '../racks/canvasSpots';
 
 export type SortKind = 'device' | 'spare' | 'part';
 
@@ -50,6 +54,8 @@ export interface SortRow {
   serial: string;
   note: string;
   photos: readonly StoredPhoto[];
+  /** The order it came in against, a `stock-item:` id, or null. */
+  order?: string | null;
 }
 
 export class SortRefusal extends Error {
@@ -93,14 +99,33 @@ export function planSort(
   const became = new Map<string, string>();
   let next = doc;
 
+  // An order still waiting for this row: on order or in transit, with one left for it.
+  const ordered = (row: SortRow, device: boolean): string | null => {
+    if (!row.order) return null;
+    const item = stockItem(next, row.order);
+    if (!item || (item.state !== 'on_order' && item.state !== 'in_transit')) return null;
+    return device && item.part !== 'device' ? null : item.id;
+  };
+
   const devices = rows.filter((r) => r.kind === 'device');
   if (devices.length > 0) {
     if (targets.device.name.trim() === '') throw new SortRefusal('Give the device a name.');
     const chassis: string[] = [];
     devices.forEach((row, i) => {
-      const made = addThing(next, 'devices', nthName(targets.device.name, i, devices.length), premisesId, { catalogue: [], defs: [], ...actor });
-      next = made.doc;
-      const { deviceId, chassisId } = made.row.ids;
+      const name = nthName(targets.device.name, i, devices.length);
+      const order = ordered(row, true);
+      let deviceId: string | undefined;
+      let chassisId: string | undefined;
+      if (order) {
+        const spot = openCanvasSpots(viewOf(next, []), 1)[0] ?? { x: 0, y: 0 };
+        const arrived = arriveAsDevice(next, order, spot, actor);
+        next = setDeviceField(arrived.doc, arrived.deviceId, 'hostname', name, actor);
+        ({ deviceId, chassisId } = arrived);
+      } else {
+        const made = addThing(next, 'devices', name, premisesId, { catalogue: [], defs: [], ...actor });
+        next = made.doc;
+        ({ deviceId, chassisId } = made.row.ids);
+      }
       if (!deviceId || !chassisId) throw new SortRefusal('The device could not be made.');
       chassis.push(chassisId);
       if (row.serial.trim() !== '') next = setChassisField(next, chassisId, 'serial', row.serial.trim(), actor);
@@ -112,7 +137,20 @@ export function planSort(
     next = pinOnCanvas(next, chassis, actor);
   }
 
-  const stock = rows.filter((r) => r.kind !== 'device');
+  // Rows from an order arrive one at a time off it, with their serial; the rest are added below.
+  const fromOrder = rows.filter((r) => r.kind !== 'device' && ordered(r, false) !== null);
+  for (const row of fromOrder) {
+    const order = ordered(row, false);
+    if (!order) continue; // that order ran out on an earlier row
+    const had = new Set(listStock(next).map((i) => i.id));
+    next = receiveStock(next, order, { storeId: targets.storeId, bin: targets.bin.trim() || null, count: 1, ...(row.serial.trim() ? { serial: row.serial.trim() } : {}) }, actor);
+    const id = listStock(next).find((i) => !had.has(i.id))?.id ?? order;
+    if (row.note.trim() !== '') next = setStockItem(next, id, { note: row.note.trim() }, actor);
+    next = addPhotos(next, id, row.photos, actor);
+    became.set(row.entryId, id);
+  }
+
+  const stock = rows.filter((r) => r.kind !== 'device' && !became.has(r.entryId));
   if (stock.length > 0) {
     const made = addStock(
       next,

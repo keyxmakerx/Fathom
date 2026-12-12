@@ -81,6 +81,8 @@ pub struct Entry {
     pub photos: i16,
     pub read: String,
     pub note: String,
+    /// The order it came in against (VER-6): a `stock-item:` id, kept inside the sealed body.
+    pub order: Option<String>,
 }
 
 impl Entry {
@@ -108,6 +110,7 @@ impl Entry {
         m.insert("photos".to_string(), Json::Int(i64::from(self.photos)));
         m.insert("read".to_string(), s(&self.read));
         m.insert("note".to_string(), s(&self.note));
+        m.insert("order".to_string(), opt(&self.order));
         Json::Obj(m)
     }
 }
@@ -170,12 +173,28 @@ fn photo_aad(tenant: &str, entry: &str, slot: i16, added_by: &str, epoch: i32) -
     a
 }
 
-/// `{note, read}` as canonical JSON: the whole of an entry's sealed body.
-fn entry_body(read: &str, note: &str) -> Vec<u8> {
+/// `{note, read}`, and `order` when it came in against one, as canonical JSON: the whole of an
+/// entry's sealed body. A body without `order` (every entry before VER-6) opens as it did.
+fn entry_body(read: &str, note: &str, order: Option<&str>) -> Vec<u8> {
     let mut body = BTreeMap::new();
     body.insert("read".to_string(), Json::Str(read.to_string()));
     body.insert("note".to_string(), Json::Str(note.to_string()));
+    if let Some(o) = order {
+        body.insert("order".to_string(), Json::Str(o.to_string()));
+    }
     Json::Obj(body).to_canonical_bytes()
+}
+
+/// The order an entry came in against: a stock item's node id, in its canonical form.
+pub fn clean_order(order: &str) -> Result<String, DesignError> {
+    match NodeId::parse(order) {
+        Ok(id) if id.to_string() == order && order.starts_with("stock-item:") => {
+            Ok(order.to_string())
+        }
+        _ => Err(bad(
+            "the order is a stock item's node id (stock-item: and a ULID)",
+        )),
+    }
 }
 
 const ENTRY_COLUMNS: &str = "e.id, e.design_id, e.added_by, e.place, e.count_id, e.scan_id, \
@@ -236,6 +255,11 @@ impl<'a> Opener<'a> {
         };
         let read = text("read")?;
         let note = text("note")?;
+        let order = match m.remove("order") {
+            None => None,
+            Some(Json::Str(o)) => Some(o),
+            Some(_) => return Err(DesignError::Corrupt("unsorted entry")),
+        };
         Ok(Entry {
             id,
             design,
@@ -254,6 +278,7 @@ impl<'a> Opener<'a> {
             photos: row.get(10),
             read,
             note,
+            order,
         })
     }
 }
@@ -337,6 +362,7 @@ async fn insert_entry(
     source: Option<(&str, &str)>,
     read: &str,
     note: &str,
+    order: Option<&str>,
 ) -> Result<String, DesignError> {
     let id = crate::ids::new_ulid().to_string();
     let epoch = sealer.epoch();
@@ -346,7 +372,7 @@ async fn insert_entry(
             tx,
             tenant,
             &entry_aad(tenant, &id, design, added_by, place, count, scan, epoch),
-            &entry_body(read, note),
+            &entry_body(read, note, order),
         )
         .await?;
     tx.execute(
@@ -381,12 +407,14 @@ pub async fn add(
     read: &str,
     note: &str,
     place: Option<&str>,
+    order: Option<&str>,
 ) -> Result<Entry, DesignError> {
     authorise(tx, auth, design, Capability::Read).await?;
     require_design(tx, auth, design).await?;
     let read = clean_read_or_empty(read)?;
     let note = counts::clean_note(note)?;
     let place = place.map(counts::clean_any_scope).transpose()?;
+    let order = order.map(clean_order).transpose()?;
 
     let tenant = auth.ctx.tenant().to_string();
     let design_text = design.to_string();
@@ -403,6 +431,7 @@ pub async fn add(
         None,
         &read,
         &note,
+        order.as_deref(),
     )
     .await?;
     let row = entry_row(tx, &tenant, &id).await?;
@@ -546,7 +575,7 @@ pub async fn set_note(
                 e.scan.as_deref(),
                 epoch,
             ),
-            &entry_body(&e.read, &note),
+            &entry_body(&e.read, &note, e.order.as_deref()),
         )
         .await?;
     let changed = tx
@@ -757,7 +786,7 @@ pub async fn decide(
                             e.scan.as_deref(),
                             epoch,
                         ),
-                        &entry_body("", ""),
+                        &entry_body("", "", None),
                     )
                     .await?;
                 tx.execute(
@@ -817,6 +846,7 @@ pub(crate) async fn take_from_count(
             Some((count, scan)),
             read,
             "",
+            None,
         )
         .await?;
     }
@@ -867,7 +897,7 @@ mod tests {
 
     #[test]
     fn the_body_holds_both_texts_and_the_aad_binds_the_row() {
-        let b = entry_body("FOC2145X0AB", "dented box");
+        let b = entry_body("FOC2145X0AB", "dented box", None);
         assert_eq!(
             String::from_utf8(b).unwrap().trim_end(),
             r#"{"note":"dented box","read":"FOC2145X0AB"}"#

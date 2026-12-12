@@ -50,7 +50,7 @@ export async function sortInto(
       const ext = EXT[imageMime(bytes) ?? ''] ?? 'jpg';
       photos.push({ name: `received-${slot}.${ext}`, size: bytes.length, fileId: stored.fileId, sha256: stored.sha256 });
     }
-    rows.push({ entryId: entry.id, kind, serial, note: entry.note, photos });
+    rows.push({ entryId: entry.id, kind, serial, note: entry.note, photos, order: entry.order });
   }
 
   const doc = deps.getDoc();

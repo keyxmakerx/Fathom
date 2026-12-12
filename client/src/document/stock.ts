@@ -726,12 +726,28 @@ export function shipStock(doc: Document, id: string, input: { carrier?: string; 
   });
 }
 
-/** ADR-0096: it arrived, into a store and bin: a spare. Carrier and tracking go with the trip. One undo step. */
-export function receiveStock(doc: Document, id: string, input: { storeId?: string | null; bin?: string | null } = {}, opts?: Actor): Document {
+/** ADR-0096: it arrived, into a store and bin: a spare. Carrier and tracking go with the trip. One undo step.
+ * `count` takes that many off a counted order and leaves the rest on order (as reserve and lend split); `serial`
+ * names the one that arrived, as a box is scanned off the truck (VER-6), so it needs a count of one, and a serial
+ * already in stock is refused as `addStock` refuses it. */
+export function receiveStock(
+  doc: Document,
+  id: string,
+  input: { storeId?: string | null; bin?: string | null; count?: number; serial?: string } = {},
+  opts?: Actor,
+): Document {
+  const serial = input.serial?.trim() || undefined;
+  if (serial !== undefined) {
+    const item = requireItem(doc, id);
+    if ((input.count ?? item.count) !== 1) throw new StockRefusal('A thing with a serial is one item; receive one at a time.');
+    if (listStock(doc).some((i) => i.serial === serial && i.id !== id)) throw new StockRefusal(`${serial} is in stock already.`);
+  }
   return verb(doc, id, 'arrived', opts, (b, item) => {
     requireOrdered(item, 'can arrive');
-    moveTo(b, item, 'spare');
-    writeItem(b, item.id, { storeId: input.storeId, bin: input.bin });
+    const movingId = split(b, item, input.count);
+    const moving = requireItem(b.doc, movingId);
+    moveTo(b, moving, 'spare');
+    writeItem(b, moving.id, { storeId: input.storeId, bin: input.bin, ...(serial !== undefined ? { serial } : {}) });
   });
 }
 
