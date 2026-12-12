@@ -30,7 +30,7 @@
     "OP_TRACE": 36,
     "OP_VAULT_KDF": 37,
     "OP_WORK_CLASHES": 38,
-    "OP_BARCODE": 39
+    "OP_BARCODE": 41
   },
   "faces": {
     "FACE_HEADER": 0,
@@ -76,7 +76,7 @@
     "FACE_CLASH": 40,
     "FACE_CLASH_WHO": 41,
     "FACE_RUNNING": 42,
-    "FACE_BARCODE": 43
+    "FACE_BARCODE": 49
   },
   "faceColumns": {
     "FACE_HEADER": ["kind_label", "column_1", "column_2", "column_3", "column_4", "column_5", "column_6", "opinions"],

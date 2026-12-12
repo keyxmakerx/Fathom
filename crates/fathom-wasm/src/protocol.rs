@@ -262,7 +262,7 @@ pub const FACE_CLASH_WHO: u8 = 41;
 pub const FACE_RUNNING: u8 = 42;
 /// `OP_BARCODE`'s one row: the format, in the Barcode Detection API's words (`code_128`,
 /// `code_39`, `ean_13`, `upc_a`) · the text read, printable ASCII.
-pub const FACE_BARCODE: u8 = 43;
+pub const FACE_BARCODE: u8 = 49;
 
 // --- the shape reply (`49` §19 phase 0, item 3) ---
 

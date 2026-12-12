@@ -433,7 +433,7 @@ pub const OP_WORK_CLASHES: u32 = 38;
 /// when nothing was read, or one `FACE_BARCODE` row. A frame of the wrong size or shape is
 /// `ERR_BAD_FRAME`. Needs no estate, writes nothing, keeps nothing: the frame lives only for the
 /// call, and every loop and the work one frame may cost are bounded (`fathom-barcode`'s doc).
-pub const OP_BARCODE: u32 = 39;
+pub const OP_BARCODE: u32 = 41;
 
 // There is deliberately no OP_RACK_LIST. A rack is inventory -- it has a
 // label, a capacity and a count of what is in it -- so it is an `InvKind` and

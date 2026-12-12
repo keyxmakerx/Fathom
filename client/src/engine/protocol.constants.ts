@@ -57,7 +57,7 @@ export const OPCODES = {
   /** Sign-off r105: other open work on a plan's devices (mode 0), or plans under way on a device (mode 1). */
   OP_WORK_CLASHES: 38,
   /** VER-R (#400): read a striped barcode from one camera frame, where the browser has no reader. */
-  OP_BARCODE: 39,
+  OP_BARCODE: 41,
 } as const;
 
 /** `protocol.rs`'s face role bytes — one `KIND_FACE_ROW` (5) record kind,
@@ -116,7 +116,7 @@ export const FACES = {
   /** `OP_WORK_CLASHES` on a device: a plan under way there and its finished steps. */
   FACE_RUNNING: 42,
   /** `OP_BARCODE`'s one row: the format (`code_128`, `code_39`, `ean_13`, `upc_a`) and the text read. */
-  FACE_BARCODE: 43,
+  FACE_BARCODE: 49,
 } as const;
 
 /** `protocol.rs`'s `ERR_*` codes carried on a `KIND_ERROR` (0) reply. */
