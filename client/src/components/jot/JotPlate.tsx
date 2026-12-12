@@ -48,10 +48,16 @@ export function Plate(props: {
   onNudgePort: (e: React.KeyboardEvent, p: JotPlate, box: PortBox) => void;
   /** Overrides the plate's test id (the bench names its own). */
   testId?: string;
+  /** The name sits on the plate where its layout leaves room, as in a rack, rather than above it. */
+  inlineName?: boolean;
+  /** Muted words after the name: where a plate on the bench lives. */
+  nameNote?: string;
+  /** Names each face under its ports (default on); a plate in a rack, one face at a time, leaves it off. */
+  captions?: boolean;
   /** Drawn inside the plate after its ports: the bench's push-back control and where a plate came from. */
   children?: ReactNode;
 }): JSX.Element {
-  const { plate, selected, lit, canDraw, onStartMove, onStartWire, onMoveWire, onEndWire, onAddPort, onHoverPort, arranging, portDrag, onStartPortDrag, onNudgePort, testId, children } = props;
+  const { plate, selected, lit, canDraw, onStartMove, onStartWire, onMoveWire, onEndWire, onAddPort, onHoverPort, arranging, portDrag, onStartPortDrag, onNudgePort, testId, inlineName, nameNote, captions = true, children } = props;
   const byId = new Map(plate.ports.map((p) => [p.id, p]));
   const [over, setOver] = useState(false);
   const arrangeHere = arranging && plate.chassis.model === '';
@@ -77,8 +83,13 @@ export function Plate(props: {
         onAddPort(plate.chassis.id, e.dataTransfer.getData(PORT_DRAG_MIME));
       }}
     >
-      <span className="jot-plate__name" onPointerDown={(e) => onStartMove(e, plate)}>
+      <span
+        className={inlineName ? 'jot-plate__name jot-plate__name--inline' : 'jot-plate__name'}
+        style={inlineName && plate.layout.name.mode !== 'tab' ? { left: plate.layout.name.x, width: plate.layout.name.w } : undefined}
+        onPointerDown={(e) => onStartMove(e, plate)}
+      >
         {plate.chassis.hostname || 'unnamed'}
+        {nameNote ? <span className="jot-plate__note"> · {nameNote}</span> : null}
         {arrangeHere && plate.ports.length > 0 && (
           <span className="jot-plate__caption">
             {' · '}
@@ -122,7 +133,7 @@ export function Plate(props: {
           </button>
         );
       })}
-      {faceCaptions(plate).map((c) => (
+      {(captions ? faceCaptions(plate) : []).map((c) => (
         <span key={c.face} className="jot-plate__face" style={{ left: c.x, width: c.w }}>
           {faceWords(c.face)}
         </span>

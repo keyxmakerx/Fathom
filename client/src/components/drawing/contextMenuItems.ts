@@ -67,6 +67,7 @@ export interface MenuItem {
  */
 export const DEVICE_WORDS = {
   open: 'Open',
+  pullOut: 'Pull out',
   openInside: 'Open inside',
   trace: 'Trace from here',
   showInInventory: 'Show in Inventory',
@@ -109,6 +110,8 @@ export interface MenuActions {
   onOpenInside?(chassisId: string): void;
   /** Steps into a shelf's own view. */
   onOpenShelf?(shelfId: string): void;
+  /** Pulls a rack, shelf, wall or device out onto the bench (ADR-0102); nothing moves in the design. */
+  onPullOut?(target: { kind: 'rack' | 'shelf' | 'surface' | 'chassis'; id: string }): void;
   /** Starts a path trace from a device (ADR-0061 item 9). */
   onTraceFrom?(chassisId: string): void;
   onDuplicateDevice?(chassisId: string): void;
@@ -253,6 +256,7 @@ export function menuItemsFor(target: MenuTarget, actions: MenuActions): MenuItem
     case 'rack': {
       const { id } = target;
       const free = target.freeU;
+      if (actions.onPullOut) items.push({ group: 'go', label: DEVICE_WORDS.pullOut, onSelect: () => actions.onPullOut?.({ kind: 'rack', id }) });
       const a = RACK_GROUPS.add;
       if (free && actions.onAddInRack) items.push({ group: a, label: `Add a device here (U${free.u})`, onSelect: () => actions.onAddInRack?.(id, free.u, free) });
       else if (actions.onAddDevice) items.push({ group: a, label: 'Add a device', onSelect: () => actions.onAddDevice?.(id) });
@@ -268,7 +272,8 @@ export function menuItemsFor(target: MenuTarget, actions: MenuActions): MenuItem
       break;
     }
     case 'surface': {
-      items.push({ label: 'Details', onSelect: () => actions.onSelect({ kind: 'surface', id: target.id }) });
+      if (actions.onPullOut) items.push({ group: 'go', label: DEVICE_WORDS.pullOut, onSelect: () => actions.onPullOut?.({ kind: 'surface', id: target.id }) });
+      items.push({ group: 'go', label: 'Details', onSelect: () => actions.onSelect({ kind: 'surface', id: target.id }) });
       pushRunItems(items, target.id, actions);
       pushRemoveHolder(items, target.id, actions);
       break;
@@ -276,6 +281,7 @@ export function menuItemsFor(target: MenuTarget, actions: MenuActions): MenuItem
     case 'shelf': {
       const { id } = target;
       if (actions.onOpenShelf) items.push({ label: 'Open shelf', onSelect: () => actions.onOpenShelf?.(id) });
+      if (actions.onPullOut) items.push({ label: DEVICE_WORDS.pullOut, onSelect: () => actions.onPullOut?.({ kind: 'shelf', id }) });
       items.push({ label: 'Details', onSelect: () => actions.onSelect({ kind: 'shelf', id }) });
       pushRemoveHolder(items, id, actions);
       break;
@@ -427,6 +433,7 @@ export function deviceMenuItems(id: string, actions: MenuActions, where: DeviceM
   const racked = where.free !== true;
   const items: MenuItem[] = [];
   if (actions.onOpen) items.push({ group: look, label: w.open, onSelect: () => actions.onOpen?.(id) });
+  if (actions.onPullOut) items.push({ group: look, label: w.pullOut, onSelect: () => actions.onPullOut?.({ kind: 'chassis', id }) });
   if (long && actions.onOpenInside && racked) items.push({ group: look, label: w.openInside, onSelect: () => actions.onOpenInside?.(id) });
   if (actions.onTraceFrom) items.push({ group: look, label: w.trace, onSelect: () => actions.onTraceFrom?.(id) });
   if (actions.onShowInInventory) items.push({ group: look, label: w.showInInventory, onSelect: () => actions.onShowInInventory?.(id) });
