@@ -1804,6 +1804,7 @@ function DrawingInner({
       return { x: mean((b) => b.x), y: mean((b) => b.y), w: mean((b) => b.w), h: mean((b) => b.h) };
     };
     const sides: [PortPoint | null, PortPoint | null] = [side(bundle.chassisA), side(bundle.chassisB)];
+    const rackOf = (chassisId: string) => realEndsOf(bundle.members[0]!).find((e) => e.chassisId === chassisId)?.rackId;
     const stubbedHere = stubForBundle(bundle, sides[0], sides[1]);
     const bundleData: BundleEdgeData = {
       bundle,
@@ -1813,6 +1814,7 @@ function DrawingInner({
       stub: stubbedHere?.stub,
       onPanTo: edgeHandlers.panTo,
       onHoverChange: handleHoverCable,
+      oneRack: rackOf(bundle.chassisA) != null && rackOf(bundle.chassisA) === rackOf(bundle.chassisB),
     };
     const band: BundleEdgeType = {
       id: `bundle:${bundle.key}`,
@@ -1828,7 +1830,6 @@ function DrawingInner({
       data: bundleData,
     };
     // Stubs hang on their own devices (`stubEdges.ts`); a band drawn whole, on its racks' reaches (`rackReach.ts`).
-    const rackOf = (chassisId: string) => realEndsOf(bundle.members[0]!).find((e) => e.chassisId === chassisId)?.rackId;
     edges.push(...splitStubs(large ? onReach(band, [rackOf(bundle.chassisA), rackOf(bundle.chassisB)]) : band, [bundle.chassisA, bundle.chassisB]));
 
     if (fanned) {

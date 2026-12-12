@@ -1,6 +1,6 @@
 import type { Edge, EdgeProps } from '@xyflow/react';
 
-import type { Bundle } from './bundles';
+import { bandWidthPx, type Bundle } from './bundles';
 import { SHEATH_VAR } from './sheath';
 import type { PortPoint } from './cableEnds';
 import { pointAlong, polylineLength } from './cableRoute';
@@ -33,16 +33,11 @@ export interface BundleEdgeData extends Record<string, unknown> {
   onPanTo?: (chassisId: string) => void;
   /** Pointing at a stub's tag lights the band as pointing at one of its cables does, so it draws whole. */
   onHoverChange?: (cableId: string | null) => void;
+  /** Both ends in one rack: the band draws a single cable's width (`bandWidthPx`). */
+  oneRack?: boolean;
 }
 
 export type BundleEdgeType = Edge<BundleEdgeData, 'bundle'>;
-
-/** UI-SPEC "Keeping it readable at forty cables" #1: "one band whose width
- * grows with the count." A single member never reaches `BundleEdge` at all
- * (`Drawing.tsx` draws a bundle of one as a plain `CableEdge`), so the
- * smallest band here is already a two-cable band. */
-const BAND_BASE_WIDTH_PX = 4;
-const BAND_WIDTH_PER_MEMBER_PX = 1.4;
 
 /**
  * The collapsed band — `docs/UI-SPEC.md` #1: "cables sharing both ends draw
@@ -84,7 +79,7 @@ export function BundleEdge({ sourceX, sourceY, targetX, targetY, data }: EdgePro
   const sheaths = new Set(bundle.members.map((m) => m.sheath ?? 'grey'));
   const plain = colourMode === 'pointed' && !pointedAt && !bundleLit && data.troubleInk !== true;
   const bandColour = data.troubleInk === true ? 'var(--ink)' : plain ? 'var(--cable-plain)' : sheaths.size === 1 ? SHEATH_VAR[[...sheaths][0]!] : 'var(--sheath-grey)';
-  const width = BAND_BASE_WIDTH_PX + BAND_WIDTH_PER_MEMBER_PX * (count - 1);
+  const width = bandWidthPx(count, data.oneRack === true);
   const mid = pointAlong(shape.points, polylineLength(shape.points) / 2);
   const midX = mid.x;
   const midY = mid.y;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CableView } from './contract';
-import { bundleFor, fanOrder, groupBundles } from './bundles';
+import { bandWidthPx, bundleFor, fanOrder, groupBundles } from './bundles';
 
 function cable(overrides: Partial<CableView> & Pick<CableView, 'id'>): CableView {
   return {
@@ -118,5 +118,17 @@ describe('bundleFor', () => {
 
   it('returns undefined for a cable id in no bundle', () => {
     expect(bundleFor([], 'nope')).toBeUndefined();
+  });
+});
+
+describe('bandWidthPx (#72)', () => {
+  it('grows with the count between racks', () => {
+    expect(bandWidthPx(2, false)).toBeCloseTo(5.4);
+    expect(bandWidthPx(12, false)).toBeCloseTo(19.4);
+  });
+
+  it('stays the narrowest band inside one rack, whatever the count', () => {
+    expect(bandWidthPx(12, true)).toBe(bandWidthPx(2, true));
+    expect(bandWidthPx(12, true)).toBeLessThan(bandWidthPx(2, false));
   });
 });
