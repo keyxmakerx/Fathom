@@ -1834,7 +1834,8 @@ impl SessionStore {
         leave_session_custody(&tx).await?;
         tx.commit().await?;
 
-        let within = count <= self.limits.max_per_account;
+        // A third of a sign-in's budget (3 at the default 10): each one mails a real person.
+        let within = count <= (self.limits.max_per_account / 3).max(1);
         if !within {
             // The log line says a bucket closed and names no address: the keyed
             // hash is not a name to anybody holding the log either.

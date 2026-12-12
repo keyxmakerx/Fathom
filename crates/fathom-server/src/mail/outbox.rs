@@ -21,8 +21,9 @@ const AAD_MAIL_OUTBOX: &[u8] = b"fathom/mail/outbox/aad/v1";
 pub const RETRY_SECONDS: [i64; 5] = [60, 5 * 60, 30 * 60, 2 * 3600, 12 * 3600];
 /// The most tries one mail gets.
 pub const MAX_ATTEMPTS: i32 = 6;
-/// How long a claimed mail is held before another worker may try it.
-pub const LEASE_SECONDS: i64 = 15 * 60;
+/// How long a claimed mail is held before another worker may try it: longer than a whole
+/// batch at the relay's longest wait, so two servers never send one mail twice.
+pub const LEASE_SECONDS: i64 = 30 * 60;
 /// How long a finished row is kept for Admin › Mail.
 pub const KEEP_DAYS: i64 = 90;
 

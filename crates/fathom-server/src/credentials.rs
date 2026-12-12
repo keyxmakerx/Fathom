@@ -2242,10 +2242,9 @@ impl CredentialStore {
     /// (`api.rs`, `request_reset_handler`) therefore answers before it calls this,
     /// so a caller cannot time the difference.
     ///
-    /// **The token is not returned.** There is no mail path yet (ADR-0055 decision
-    /// 7's *"until SMTP is applied"*), so the only way to a token is the site chain
-    /// an operator reads. Returning it would make "forgot my password" a password
-    /// reset for anybody who knows an address.
+    /// **The token is not returned**: it goes only into the mail to the address of record
+    /// (ADR-0085). Returning it would make "forgot my password" a reset for anybody who
+    /// knows an address.
     pub async fn request_reset(&self, address: &str, source: &str) -> Result<(), CredentialError> {
         self.issue_reset_token(address, source).await?;
         Ok(())
@@ -2254,12 +2253,8 @@ impl CredentialStore {
     /// [`CredentialStore::request_reset`]'s whole body, handing back the token it
     /// drew, or `None` when the address belongs to no live account.
     ///
-    /// **This is where the mailed link's token comes from**, separate from
-    /// `request_reset` because there is no mail path in this build (ADR-0055
-    /// decision 7: *"the only recovery is `fathom-server recover-operator`"*), so
-    /// the ROUTE must discard the token: returning it would make "forgot my
-    /// password" a password reset for anybody who knows an address. A future mail
-    /// path calls this and posts what it gets; the route still discards.
+    /// **This is where the mailed link's token comes from.** The mail is written here, in
+    /// the same transaction; the route still discards what this answers.
     ///
     /// `pub` rather than `#[cfg(test)]` deliberately: a `cfg(test)`-only function
     /// is a second code path, and the test must drive the one the route does.
@@ -2283,8 +2278,12 @@ impl CredentialStore {
             .query_opt(
                 // The system account (`0074`) holds no password, so its address takes
                 // the unknown branch: same answer, and no token row it would refuse.
+                // A reset only replaces a password beside a confirmed app code (ADR-0055 d7,
+                // ADR-0085 "Keeps"): with no code, or no password to replace, the mailed link
+                // would be a way in by itself, so such an account takes the unknown branch.
                 "SELECT id FROM accounts WHERE email = $1 AND disabled_at IS NULL \
-                   AND id <> fathom_system_account_id()",
+                   AND id <> fathom_system_account_id() \
+                   AND password_hash IS NOT NULL AND totp_last_step IS NOT NULL",
                 &[&address],
             )
             .await?;
@@ -2527,6 +2526,15 @@ impl CredentialStore {
         };
         let address = row.address.clone();
         if address.is_empty() {
+            return Err(CredentialError::TokenRefused);
+        }
+        // Checked again on the sealed row: the code may have gone since the link was mailed.
+        if row.password_hash.is_none() || !row.totp_confirmed() {
+            return Err(CredentialError::TokenRefused);
+        }
+        // A credential change after this link was issued (a new password, a finished reset, a
+        // new app code) retires it, so an older link left in a mailbox stops working.
+        if issued_seq < row.credential_seq {
             return Err(CredentialError::TokenRefused);
         }
 
@@ -3157,6 +3165,8 @@ impl CredentialStore {
             self.end_sessions_of_principal(tx, &operator, PrincipalKind::Operator, account)
                 .await?;
         }
+        // An AI app's connection is a session an app holds; a reset ends those too.
+        crate::ai::end_connections_of_disabled_account(tx, account).await?;
         Ok(())
     }
 
@@ -3526,6 +3536,8 @@ pub(crate) async fn end_other_sessions_after_credential_change(
         Err(OperatorError::NotBoundToAnOperator) => {}
         Err(e) => return Err(e.into()),
     }
+    // And its AI app connections, as disabling the account ends them.
+    crate::ai::end_connections_of_disabled_account(tx, account).await?;
     Ok(())
 }
 

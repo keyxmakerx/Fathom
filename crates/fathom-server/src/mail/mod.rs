@@ -128,25 +128,42 @@ pub fn tls() -> Arc<smtp::Tls> {
     }
 }
 
-/// Check `FATHOM_PUBLIC_URL`'s shape. Refused values stop the server at startup.
+/// Check `FATHOM_PUBLIC_URL`'s shape: a scheme, a host of letters, digits, dots and hyphens (or
+/// `[::1]`), and an optional port. Refused values stop the server at startup.
 pub fn check_public_url(url: &str) -> Result<(), &'static str> {
     let url = url.trim_end_matches('/');
-    let rest = if let Some(r) = url.strip_prefix("https://") {
-        r
+    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
     } else if let Some(r) = url.strip_prefix("http://") {
-        let host = r.split(':').next().unwrap_or("");
-        if !(host == "localhost" || host == "127.0.0.1" || r.starts_with("[::1]")) {
-            return Err("FATHOM_PUBLIC_URL must be https://, or http:// to a loopback host");
-        }
-        r
+        (false, r)
     } else {
         return Err("FATHOM_PUBLIC_URL must be https://, or http:// to a loopback host");
     };
-    if rest.is_empty()
-        || rest.contains(['/', '?', '#', '@'])
-        || rest.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    let (host, port) = if let Some(after) = rest.strip_prefix("[::1]") {
+        ("[::1]", after)
+    } else {
+        match rest.find(':') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        }
+    };
+    let host_ok = host == "[::1]"
+        || (!host.is_empty()
+            && host.len() <= 253
+            && !host.starts_with(['.', '-'])
+            && !host.ends_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+    let port_ok = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|p| {
+            !p.is_empty() && p.len() <= 5 && p.chars().all(|c| c.is_ascii_digit())
+        });
+    if !host_ok || !port_ok {
         return Err("FATHOM_PUBLIC_URL is an origin: a scheme and a host, no path");
+    }
+    if !https && !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return Err("FATHOM_PUBLIC_URL must be https://, or http:// to a loopback host");
     }
     Ok(())
 }
@@ -336,12 +353,18 @@ mod tests {
         assert!(check_public_url("https://fathom.example.org").is_ok());
         assert!(check_public_url("https://fathom.example.org/").is_ok());
         assert!(check_public_url("http://localhost:8080").is_ok());
+        assert!(check_public_url("http://[::1]:8080").is_ok());
+        assert!(check_public_url("https://fathom.example.org:8443").is_ok());
         for bad in [
             "http://fathom.example.org",
             "https://fathom.example.org/app",
             "https://a@evil.example",
             "ftp://x",
             "https://",
+            "http://[::1].evil.example",
+            "http://localhost:80:evil",
+            "https://evil.example\\x",
+            "https://a b.example",
         ] {
             assert!(check_public_url(bad).is_err(), "{bad}");
         }

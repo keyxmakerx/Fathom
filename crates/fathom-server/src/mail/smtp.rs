@@ -262,20 +262,45 @@ fn explain(e: &lettre::transport::smtp::Error, signing_in: bool) -> SendError {
     SendError::ours("Fathom could not reach the mail server.", false)
 }
 
-/// Takes the password out of anything a relay said, in case it repeats it.
+/// Takes the password out of anything a relay said, in case it repeats it: as sent in the
+/// clear, and as AUTH PLAIN and LOGIN carry it in base64 (RFC 4616 §2, RFC 4954 §4).
 fn scrub(settings: &SmtpSettings, s: &str) -> String {
     let mut out = s.to_string();
+    let user = settings.user.as_str();
     let password = settings.password.expose();
-    if password.len() >= 4 {
-        out = out.replace(password, "(password)");
+    let b64 = |b: &[u8]| super::message::base64(b);
+    let plain = [
+        b"\0".as_slice(),
+        user.as_bytes(),
+        b"\0",
+        password.as_bytes(),
+    ]
+    .concat();
+    let forms = [
+        (b64(&plain), "(sign-in)"),
+        (b64(password.as_bytes()), "(password)"),
+        (password.to_string(), "(password)"),
+        (b64(user.as_bytes()), "(user)"),
+    ];
+    for (form, said) in forms {
+        if form.len() >= 4 {
+            out = out.replace(&form, said);
+        }
     }
     out
 }
 
-/// What a person may be shown of a reply: printable, one line, at most 300 characters.
+/// What a person may be shown of a reply: printable, one line, no invisible or bidi characters
+/// (`field_defs::is_unsafe_char`), at most 300 characters.
 pub fn clean(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if crate::field_defs::is_unsafe_char(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .take(300)
         .collect::<String>()
         .trim()
@@ -462,6 +487,20 @@ mod tests {
             "{}",
             err.reply
         );
+    }
+
+    #[test]
+    fn a_reply_is_scrubbed_of_the_sign_in_in_every_form_and_of_bidi_characters() {
+        let s = settings(25, TlsMode::None, "fathom");
+        let password = s.password.expose().to_string();
+        let plain = super::super::message::base64(format!("\0fathom\0{password}").as_bytes());
+        let pw64 = super::super::message::base64(password.as_bytes());
+        let reply = format!("501 5.5.2 cannot decode {plain} or {pw64} or {password} \u{202E}x");
+        let out = clean(&scrub(&s, &reply));
+        assert!(!out.contains(&plain), "{out}");
+        assert!(!out.contains(&pw64), "{out}");
+        assert!(!out.contains(&password), "{out}");
+        assert!(!out.contains('\u{202E}'), "{out}");
     }
 
     #[test]

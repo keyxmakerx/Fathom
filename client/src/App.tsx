@@ -259,12 +259,12 @@ export default function App() {
 
   // The fragment is cleared from the address bar as soon as it has been
   // read, so a reload, a bookmark or a pasted URL does not carry a live
-  // invitation token any further. `replaceState` leaves no history entry to
+  // invitation or reset token any further. `replaceState` leaves no history entry to
   // go back to.
   useEffect(() => {
-    if (invitationToken === null || typeof window === 'undefined') return;
+    if ((invitationToken === null && resetToken === null) || typeof window === 'undefined') return;
     window.history.replaceState(null, '', window.location.pathname);
-  }, [invitationToken]);
+  }, [invitationToken, resetToken]);
   // An invitation link opened by somebody already signed in (owner,
   // 2026-10-12: "i got lost when i tried to accept her invite"). The enrol
   // door only draws with no session, so without this the link landed on Home

@@ -25,6 +25,8 @@ use fathom_server::repo;
 
 const MASTER: [u8; 32] = [21; 32];
 const TAG: &str = "mail";
+/// A password the policy accepts, for the accounts a reset is tried on.
+const PASSWORD: &str = "correct horse battery staple mail";
 
 static DEPLOYMENT: tokio::sync::OnceCell<Pool> = tokio::sync::OnceCell::const_new();
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -99,9 +101,10 @@ async fn a_reset_writes_one_sealed_mail_and_the_worker_handles_its_answers() {
 
     // A sign-in name that is not an address: a token, and no mail.
     let name = unique("signin");
-    repo::create_account(&pool, &name, "No Address")
+    let named = repo::create_account(&pool, &name, "No Address")
         .await
         .expect("account");
+    support::give_password_and_app_code(&pool, &ring, &named.id.to_string(), Some(PASSWORD)).await;
     creds
         .issue_reset_token(&name, "198.51.100.1")
         .await
@@ -115,9 +118,10 @@ async fn a_reset_writes_one_sealed_mail_and_the_worker_handles_its_answers() {
 
     // An address: one mail, sealed.
     let address = format!("{}@example.org", unique("sam"));
-    repo::create_account(&pool, &address, "Sam")
+    let sam = repo::create_account(&pool, &address, "Sam")
         .await
         .expect("account");
+    support::give_password_and_app_code(&pool, &ring, &sam.id.to_string(), Some(PASSWORD)).await;
     let token = creds
         .issue_reset_token(&address, "198.51.100.1")
         .await

@@ -706,3 +706,60 @@ pub fn recovery_code_text(token: &[u8]) -> Vec<u8> {
     }
     out.into_bytes()
 }
+
+/// Put a password (when given) and a confirmed app code on `account`, the state a mailed
+/// reset needs (ADR-0055 decision 7). The code's secret is filler that nothing in a reset
+/// opens, so a test that signs in with a real code enrols one instead.
+#[allow(dead_code)]
+pub async fn give_password_and_app_code(
+    pool: &Pool,
+    ring: &fathom_server::keys::KeyRing,
+    account: &str,
+    password: Option<&str>,
+) {
+    use fathom_server::credentials;
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    tx.execute("SELECT set_config('app.reset_custody', 'yes', true)", &[])
+        .await
+        .expect("reset custody");
+    let mut next = credentials::read_credentials(&tx, ring, account)
+        .await
+        .expect("read")
+        .expect("the account exists");
+    if let Some(password) = password {
+        next.password_hash = Some(credentials::hash_password(password).expect("hash"));
+    }
+    let now = fathom_server::crypto::now_unix();
+    next.totp_secret_ct = Some(vec![0x5a; 36]);
+    next.totp_secret_nonce = Some(vec![0x01; 12]);
+    next.totp_secret_key_epoch = Some(1);
+    next.totp_enrolled = true;
+    next.totp_enrolled_at_unix = now;
+    next.totp_last_step = Some(now / 30);
+    let seal = credentials::seal_for_write(&tx, ring, account, &mut next, None)
+        .await
+        .expect("seal the credential columns");
+    tx.execute(
+        "UPDATE accounts SET password_hash = $2, totp_secret_ct = $3, totp_secret_nonce = $4, \
+                totp_secret_key_epoch = $5, totp_enrolled_at = to_timestamp($6::bigint), \
+                totp_last_step = $7, credential_seal = $8, credential_row_version = $9, \
+                credential_seq = $10 \
+          WHERE id = $1",
+        &[
+            &account,
+            &next.password_hash,
+            &next.totp_secret_ct,
+            &next.totp_secret_nonce,
+            &next.totp_secret_key_epoch,
+            &next.totp_enrolled_at_unix,
+            &next.totp_last_step,
+            &seal,
+            &next.credential_row_version,
+            &next.seq_column(),
+        ],
+    )
+    .await
+    .expect("give the account a password and an app code");
+    tx.commit().await.expect("commit");
+}
