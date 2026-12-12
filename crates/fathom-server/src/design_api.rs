@@ -395,11 +395,13 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
         .merge(orders_routes::routes())
+        .merge(drawn_model_routes::routes())
         .with_state(state)
 }
 
 mod ai_routes;
 mod device_read_routes;
+mod drawn_model_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;
 
@@ -791,6 +793,19 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         DesignError::NoSuchTemplate => {
             (StatusCode::NOT_FOUND, "no such faceplate template\n").into_response()
         }
+        DesignError::InvalidModel(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchModel => (
+            StatusCode::NOT_FOUND,
+            "no such model in the organisation's catalogue\n",
+        )
+            .into_response(),
+        DesignError::ModelConflict { current } => (
+            StatusCode::CONFLICT,
+            format!("that model is now at version {current}; reload and try again\n"),
+        )
+            .into_response(),
         DesignError::InvalidCorrection(why) => {
             (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
         }

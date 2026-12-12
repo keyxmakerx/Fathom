@@ -289,6 +289,27 @@ const TABLES: &[TableClaim] = &[
               sealed blob. In the clear: the template id, who made it and when, the key epoch.",
     },
     TableClaim {
+        name: "drawn_models",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "the organisation's drawn models (migration 0240, ADR-0101): name, vendor, kind, \
+              size, every face's ports and marks, citation and note, one sealed blob per \
+              version. In the clear: the model id, the version, who saved it and when, the key \
+              epoch.",
+    },
+    TableClaim {
+        name: "drawn_model_signatures",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "a Steward's signature on one drawn model version (migration 0240, ADR-0101): the \
+              sealed body names the signer and its associated data binds the version. In the \
+              clear: the model id, version, signer, when, the key epoch.",
+    },
+    TableClaim {
         name: "member_cable_views",
         protection: Protection::KeyProtected {
             columns: &["ciphertext"],
