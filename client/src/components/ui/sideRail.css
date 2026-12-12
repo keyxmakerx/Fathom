@@ -1,0 +1,115 @@
+/* The section list down the left of Steward and Admin (components/ui/SideRail.tsx). Ink and
+   weight, not colour, except the amber that marks something needing a look. Every size is a token. */
+
+.org {
+  display: flex;
+  gap: var(--s5);
+  align-items: flex-start;
+}
+
+.org-rail {
+  width: 168px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  border-right: var(--rule-hair) solid var(--hairline);
+  padding-right: var(--s3);
+}
+
+.org-rail__item {
+  text-align: left;
+  background: none;
+  border: none;
+  border-left: var(--rule-accent) solid transparent;
+  padding: var(--s1) var(--s2);
+  font-size: var(--t-body);
+  color: var(--ink);
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.org-rail__item--on {
+  border-left-color: var(--ink);
+  font-weight: 700;
+}
+
+.org__body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ADR-0088: the Steward list in quiet groups. A heading is a label, not a control. */
+.org-rail__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.org-rail__group + .org-rail__group {
+  margin-top: var(--s3);
+}
+
+.org-rail__heading {
+  padding: 0 var(--s2);
+  font-size: var(--t-small);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+
+/* The "Not finished" mark sits under the name in the rail, for all three alike. */
+.org-rail__item .not-finished {
+  display: block;
+  width: max-content;
+  margin: var(--s1) 0 0;
+}
+
+.side-rail__dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: var(--s2);
+  vertical-align: middle;
+  background: var(--caution);
+}
+
+.side-rail__count {
+  margin-left: var(--s2);
+  padding: 0 5px;
+  font-size: var(--t-micro);
+  font-weight: 700;
+  background: var(--caution);
+  color: var(--page);
+}
+
+/* On a phone the list is one picker at the top. */
+.side-rail__pick {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .org {
+    flex-direction: column;
+    gap: var(--s3);
+  }
+
+  .org-rail {
+    display: none;
+  }
+
+  .side-rail__pick {
+    display: flex;
+    width: 100%;
+  }
+
+  .side-rail__pick select {
+    flex: 1;
+    height: 34px;
+    padding: 0 var(--s2);
+    font-weight: 700;
+    border: var(--rule-hair) solid var(--ink);
+    background: var(--page);
+    color: var(--ink);
+  }
+}

@@ -352,6 +352,25 @@ pub async fn finish(
     Ok(())
 }
 
+/// How many mails wait to be sent, and how many failed in the last week, across every
+/// organisation: Admin › Health's Mail tile (ADR-0108). Counts only; nothing is opened.
+pub async fn counts(pool: &Pool) -> Result<(i64, i64), MailError> {
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    custody(&tx, true).await?;
+    let row = tx
+        .query_one(
+            "SELECT count(*) FILTER (WHERE state = 'queued'), \
+                    count(*) FILTER (WHERE state = 'failed' AND finished_at > now() - interval '7 days') \
+               FROM mail_outbox",
+            &[],
+        )
+        .await?;
+    custody(&tx, false).await?;
+    tx.commit().await?;
+    Ok((row.get(0), row.get(1)))
+}
+
 /// Forget finished mail older than [`KEEP_DAYS`].
 pub async fn prune(pool: &Pool) -> Result<u64, MailError> {
     let mut client = pool.get().await?;

@@ -1026,6 +1026,9 @@ async fn request_setting(
     if key == "smtp" {
         crate::placement::parse_smtp_value(&fields[1]).map_err(AdminRefusal)?;
     }
+    if key == "security_signals" {
+        crate::admin_health::parse_signals(&fields[1]).map_err(AdminRefusal)?;
+    }
     let pending = state
         .operators
         .request_setting(&session, &key, &fields[1], &fields[2])
@@ -1302,7 +1305,7 @@ fn source_of(
     state.client_address.of(headers, extensions)
 }
 
-fn invitation_response(invitation: &Invitation) -> Response {
+pub(crate) fn invitation_response(invitation: &Invitation) -> Response {
     let mut out = Vec::with_capacity(128);
     crypto::lp(&mut out, invitation.subject.as_bytes());
     crypto::lp(&mut out, &invitation.token);
@@ -1335,7 +1338,7 @@ fn bytes_response(body: Vec<u8>) -> Response {
         .into_response()
 }
 
-fn ok() -> Response {
+pub(crate) fn ok() -> Response {
     (
         StatusCode::OK,
         [(axum::http::header::CACHE_CONTROL, "no-store")],

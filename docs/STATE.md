@@ -433,9 +433,9 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   built from still reach the browser: this hides the trail, it does not keep authorship secret. A Steward on the
   design's folder may put back anyone's change as a new change naming whose it reverses
   (`fathom-workspace` `Reversal::AnyAuthor`); a drawer still puts back only their own.
-- **Not built:** the console UI for a second operator's own signature on a request that
-  needs one; a way for the console to hand a requested colleague their setup token (it is minted and
-  discarded; finish from the host with `recover-operator` once their account exists).
+- **Second admin and setup code (ADR-0108):** a second admin signs open requests from Health or Accounts
+  (`GET /admin/pending`), a request can be cancelled, and the admin who asked hands a new admin their setup code,
+  shown once with its `/setup#op_…` address, never mailed. A code another admin issued sets a first password only.
 
 ---
 
@@ -497,9 +497,10 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   (· Issued once this session has minted a token): account shells and invitations, organisation shells and
   claims, operators, console placement and the SMTP setting. The organisation claim signs the genesis grant in the
   browser, shows the recovery key once, then forgets it (ADR-0057). Not on the console: the two-person
-  verbs (no assertion by the enrolled key yet), the site trail, an account list. An Engines tab
-  (2026-12-11, `docs/ENGINES.md`) sits after Firmware. The rest of ADR-0068's Admin rework (Health
-  first, a left-hand section list) is decided, not built.
+  verbs (no assertion by the enrolled key yet), the site trail, an account list. ADR-0108 reworked it: Health
+  first (six tiles, amber when it needs you, the Admin pill counts), a left-hand section list shared with Steward,
+  Security's four switchable signals, History with filters and folded bursts, Engines under What it runs
+  (`docs/ENGINES.md`).
 - **First Home for the person who set the server up** (ADR-0069; sign-off r123): with no organisation yet, two
   cards side by side, under Home's tabs. **Open sample** makes the practice space and opens the sample home lab
   (r147: the card says what it opens; "practice lab" names only the sample with mistakes). **Start your own

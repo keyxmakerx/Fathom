@@ -145,6 +145,33 @@
   font-size: var(--t-small);
 }
 
+:where(.page-head__tip) {
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  margin-left: var(--s2);
+  border: var(--rule-hair) solid var(--hairline);
+  background: none;
+  color: var(--muted);
+  font-size: var(--t-small);
+  font-weight: 700;
+  vertical-align: 2px;
+  cursor: pointer;
+}
+:where(.page-head__tip[aria-expanded='true']) {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+:where(.page-head__tip-line) {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  max-width: 640px;
+  background: var(--surface);
+  border-left: 3px solid var(--ink);
+  font-size: var(--t-small);
+}
+
 /* Saving a secret shown once (components/ui/KeySave.tsx): Copy, Download, Print in a row; the tick and Continue
    under them. The tick's look is the sign-in card's (signin.css), so it reads the same in a dialog and on a card. */
 :where(.key-save__actions) {

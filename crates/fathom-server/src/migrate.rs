@@ -580,6 +580,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0200_design_shared_views.sql",
         sql: include_str!("../migrations/0200_design_shared_views.sql"),
     },
+    // The Admin console rework's three site entry types (ADR-0108), in the 0300 block where
+    // every entry-type redefinition now lives.
+    Migration {
+        version: 301,
+        name: "0301_admin_console_entry_types.sql",
+        sql: include_str!("../migrations/0301_admin_console_entry_types.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

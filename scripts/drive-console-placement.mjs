@@ -509,8 +509,8 @@ async function main() {
     /independent/.test(bannerText) && /recover-operator/.test(bannerText),
     bannerText.slice(0, 120).replace(/\n/g, ' '),
   );
-  // Admin is one section at a time (owner, 2026-10-12): the register is under Operators.
-  await page.click('[data-testid="console-tab-operators"]');
+  // Admin is one section at a time (owner, 2026-10-12): the register is under Accounts (ADR-0108).
+  await page.click('[data-testid="console-tab-accounts"]');
   const registerText = await page.locator('.console__table').last().innerText().catch(() => '');
   check(
     "the register carries the operator's address of record",
@@ -659,7 +659,7 @@ async function main() {
   await shot('04d-duplicate-tab-refused');
 
   // ---- step 2: the SMTP form ----------------------------------------------
-  await page.click('[data-testid="console-tab-settings"]');
+  await page.click('[data-testid="console-tab-mail"]');
   await page.fill('#smtp-host', 'smtp.example.test');
   await page.fill('#smtp-port', '587');
   await page.selectOption('#smtp-tls', 'starttls');
@@ -693,6 +693,7 @@ async function main() {
   await shot('06-smtp-test-send-503');
 
   // ---- step 3: the placement warning, save, countdown and redirect --------
+  await page.click('[data-testid="console-tab-server"]');
   await page.fill('#placement-hosts', 'localhost');
   await page.fill('#placement-window', '1');
   await page.locator('form:has(#placement-hosts) button[type=submit]').click();
@@ -820,7 +821,7 @@ async function main() {
   await page.click('[data-testid="console-entry"]');
   await page.waitForSelector('.console__section', { timeout: 20000 });
   await page.waitForTimeout(500);
-  await page.click('[data-testid="console-tab-settings"]');
+  await page.click('[data-testid="console-tab-server"]');
   check(
     'and the real console renders there again',
     (await page.locator('#placement-hosts').count()) === 1,

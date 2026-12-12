@@ -125,6 +125,7 @@ question was not in the register. *R* is the reversal cost from `73` §1.2 — R
 | **[0086](adr-0086-ai-and-the-new-work.md)** | What an AI connection may see and suggest in the new work | Accepted |  |  |
 | **[0087](adr-0087-the-work-tab.md)** | The Work tab: one list of work across designs, with Fathom numbers | Accepted |  |  |
 | **[0088](adr-0088-where-the-new-work-lives.md)** | Where the new work lives: one map of the app for seven features | Accepted |  |  |
+| **[0108](adr-0108-the-admin-console-rework.md)** | The Admin console rework: Health first, a section list, a second admin's signature, setup codes | Accepted |  |  |
 
 ## What is not reopened
 

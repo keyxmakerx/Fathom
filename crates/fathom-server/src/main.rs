@@ -1228,6 +1228,14 @@ async fn main() -> ExitCode {
                 reader: device_reader.clone(),
             },
         ))
+        // ADR-0108: what waits for a second admin, cancel, and a new admin's setup code.
+        .merge(fathom_server::admin_console::router(
+            fathom_server::admin_console::AdminConsoleState {
+                sessions: Arc::clone(&sessions),
+                operators: Arc::clone(&operators),
+                client_address: client_address.clone(),
+            },
+        ))
         // ADR-0044 Phase 5: Admin › Engines, inside the same gate.
         .merge(fathom_server::engines::admin_router(
             fathom_server::engines::EnginesAdminState {
