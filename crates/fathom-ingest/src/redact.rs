@@ -2931,29 +2931,36 @@ mod tests {
     #[test]
     fn the_credential_checks_cost_the_length_of_a_long_line_not_its_square() {
         // The second attack round: 160 KB took four seconds, and a 25 MiB line would have taken a
-        // day. Linear, these take about two seconds unoptimised; quadratic, minutes.
-        let started = std::time::Instant::now();
-        for text in [
-            "a=".repeat(50_000),
-            "a ".repeat(50_000),
-            format!("{}\u{200B}", "a ".repeat(50_000)),
-            "admin/x ".repeat(12_500),
-            "snmp-server host ".repeat(12_500),
-            "vrrp authentication ".repeat(12_500),
-            // The second round: each `auth` looked back over every `vrrp` before it.
-            "vrrp a a a auth ".repeat(12_500),
-            format!(
-                "\u{200B}\u{200B}\u{200B}\u{200B}{}",
-                "vrrp 1 auth not ".repeat(12_500)
-            ),
-        ] {
-            let _ = looks_like_credential_bare(&text);
-            let _ = looks_like_credential(&text);
-        }
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(15),
-            "{:?}",
+        // day. This times every shape at one length and at four times it. Linear cost grows about
+        // four times; quadratic, sixteen. Comparing the two keeps the test about the shape of the
+        // cost, not about how fast the machine running it is.
+        fn run(n: usize) -> std::time::Duration {
+            let started = std::time::Instant::now();
+            for text in [
+                "a=".repeat(4 * n),
+                "a ".repeat(4 * n),
+                format!("{}\u{200B}", "a ".repeat(4 * n)),
+                "admin/x ".repeat(n),
+                "snmp-server host ".repeat(n),
+                "vrrp authentication ".repeat(n),
+                // The second round: each `auth` looked back over every `vrrp` before it.
+                "vrrp a a a auth ".repeat(n),
+                format!(
+                    "\u{200B}\u{200B}\u{200B}\u{200B}{}",
+                    "vrrp 1 auth not ".repeat(n)
+                ),
+            ] {
+                let _ = looks_like_credential_bare(&text);
+                let _ = looks_like_credential(&text);
+            }
             started.elapsed()
+        }
+        let short = run(1_500);
+        let long = run(6_000);
+        assert!(
+            long < short * 8,
+            "four times the length took {:.1} times as long ({short:?}, then {long:?})",
+            long.as_secs_f64() / short.as_secs_f64()
         );
     }
 }
