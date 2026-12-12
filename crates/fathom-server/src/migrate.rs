@@ -560,6 +560,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0180_discovery_status.sql",
         sql: include_str!("../migrations/0180_discovery_status.sql"),
     },
+    // Every chain entry type in one list, applied after every migration that redefines it
+    // (combined PR 4): 0100 and 0180 each held 0075's list plus their own.
+    Migration {
+        version: 190,
+        name: "0190_entry_types_union.sql",
+        sql: include_str!("../migrations/0190_entry_types_union.sql"),
+    },
     // A view shared with one design (d48): an index for its list. 0200 to 0209 are this build's.
     Migration {
         version: 200,

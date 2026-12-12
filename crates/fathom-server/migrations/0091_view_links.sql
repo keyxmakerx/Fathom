@@ -157,6 +157,10 @@ CREATE TRIGGER view_link_settings_generation_climbs BEFORE UPDATE ON view_link_s
 -- ENTRY TYPES. 0075's list plus this file's four; mirrored by `EntryType::kinds()` in
 -- `src/chain.rs`. (0090 added none.)
 -- ---------------------------------------------------------------------------
+-- Combined PR 4: this list is the union of every list in the tree (0075, 0091, 0100, 0170, 0180),
+-- not 0075's plus this file's. A server that already ran combined PR 3 applies this file after
+-- 0100 and 0180, so a narrower list would refuse the passkey and discovery entries it holds
+-- (the CHECK is validated against every row) and drop their types. 0190 restates it last.
 ALTER TABLE chain_entries NO FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE chain_entries
@@ -203,7 +207,12 @@ ALTER TABLE chain_entries
                                 'account_renamed',
                                 -- 0062.
                                 'firmware_server_settings_changed',
-                                'firmware_ceiling_changed'))
+                                'firmware_ceiling_changed',
+                                -- 0100, passkeys.
+                                'passkey_added', 'passkey_removed',
+                                -- 0170, engines.
+                                'engine_installed', 'engine_set',
+                                'engine_author_key_set'))
      OR (chain_kind = 'org'
              AND entry_type IN ('org_genesis', 'rewrap',
                                 'account_key_enrolled', 'account_key_superseded',
@@ -259,9 +268,11 @@ ALTER TABLE chain_entries
                                 'device_read_dismissed',
                                 -- 0075.
                                 'order_type_saved', 'order_event',
-                                -- This file.
+                                -- 0091, view links.
                                 'view_links_allowed', 'view_link_made',
-                                'view_link_opened', 'view_link_ended'))
+                                'view_link_opened', 'view_link_ended',
+                                -- 0180, discovery.
+                                'device_read_source_set', 'device_read_swept'))
     );
 
 ALTER TABLE chain_entries FORCE ROW LEVEL SECURITY;
