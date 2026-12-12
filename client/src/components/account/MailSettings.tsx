@@ -88,7 +88,7 @@ export function MailSettingsView({ data, busy, note, refusal, onAdd, onForget, o
       </p>
       {data.pending !== null && (
         <p className="signin__note" data-testid="account-mail-pending">
-          A link went to <strong>{data.pending}</strong>. Open it in this browser to start using that address
+          A link went to <strong>{data.pending}</strong>. Open it while signed in to Fathom to start using that address
           {data.pendingUntilUnix !== null ? `; it works until ${untilLabel(data.pendingUntilUnix)}` : ''}.
         </p>
       )}
@@ -209,6 +209,8 @@ export function MailSettings({ confirmToken }: { confirmToken?: string }) {
       setNote(said(got));
     } catch (e) {
       setRefusal(describe(e));
+      // A choice is shown at once; when the server refused it, show what it holds instead.
+      fetchMyMail().then(setData, () => undefined);
     } finally {
       setBusy(false);
     }
@@ -236,10 +238,16 @@ export function MailSettings({ confirmToken }: { confirmToken?: string }) {
       busy={busy}
       note={note}
       refusal={refusal}
-      onAdd={(address) => act(() => addMailAddress(address), () => `A link is on its way to ${address}.`)}
-      onForget={() => act(forgetMailAddress, (m) => (m.address ? `Notices go to ${m.address} again.` : 'Nothing is mailed to you now.'))}
-      onChoose={(k, h) => act(() => setMailChoices({ [k]: h }), () => 'Saved.')}
-      onHour={(hour) => act(() => setMailChoices({}, hour), () => 'Saved.')}
+      onAdd={(address) => void act(() => addMailAddress(address), () => `A link is on its way to ${address}.`)}
+      onForget={() => void act(forgetMailAddress, (m) => (m.address ? `Notices go to ${m.address} again.` : 'Nothing is mailed to you now.'))}
+      onChoose={(k, h) => {
+        setData({ ...data, choices: { ...data.choices, [k]: h } });
+        void act(() => setMailChoices({ [k]: h }), () => 'Saved.');
+      }}
+      onHour={(hour) => {
+        setData({ ...data, digestHourUtc: hour });
+        void act(() => setMailChoices({}, hour), () => 'Saved.');
+      }}
     />
   );
 }

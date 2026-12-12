@@ -191,6 +191,8 @@ export function MailPage({ organisationId }: { organisationId: string }) {
   }
   const value = load.value;
   const onTitles = (titles: boolean) => {
+    // Shown at once; the server's answer, or what it still holds after a refusal, follows.
+    setLoad({ status: 'ready', value: { ...value, titles } });
     setBusy(true);
     setTitlesError(null);
     setMailTitles(organisationId, titles).then(
@@ -199,6 +201,7 @@ export function MailPage({ organisationId }: { organisationId: string }) {
         setBusy(false);
       },
       (e: unknown) => {
+        setLoad({ status: 'ready', value });
         setTitlesError(describeError(e));
         setBusy(false);
       },

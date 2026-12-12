@@ -153,19 +153,22 @@ async function main() {
     await A.getByTestId('account-mail').scrollIntoViewIfNeeded();
     await A.screenshot({ path: `${SHOTS}notices-account-mail.png` });
 
-    // 2. Daily for "Your work is done", and the digest hour can be chosen.
-    const hour = A.locator('#account-mail-hour');
-    check('N2. the digest hour waits until something goes in the digest', await hour.isDisabled());
-    await A.getByRole('radiogroup', { name: 'Your work is done' }).getByText('Daily').click();
+    // 2. "Work assigned to you" comes at once by default; Daily instead, and the digest an hour later.
+    const assigned = A.getByRole('radiogroup', { name: 'Work assigned to you' });
+    check('N2. assigned comes at once by default, done in the daily digest', (await assigned.locator('input[value="now"]').isChecked()) && (await A.getByRole('radiogroup', { name: 'Your work is done' }).locator('input[value="digest"]').isChecked()));
+    await assigned.locator('input[value="digest"]').check();
     await A.getByText('Saved.').waitFor({ timeout: 10000 });
-    check('N2. choosing Daily saves, and the hour can be chosen', !(await hour.isDisabled()));
+    const hour = A.locator('#account-mail-hour');
+    await hour.selectOption('8');
+    await A.getByText('Saved.').waitFor({ timeout: 10000 });
+    check('N2. choosing Daily and an hour each save', (await hour.inputValue()) === '8');
     await A.reload({ waitUntil: 'domcontentloaded' });
 
     // 3. Another address: a link goes there first.
     await A.goto(`${URL_}/#account-mail`, { waitUntil: 'domcontentloaded' });
     await A.getByTestId('account-mail-choices').waitFor({ timeout: 20000 });
-    const kept = await A.getByRole('radiogroup', { name: 'Your work is done' }).locator('input[value="digest"]').isChecked();
-    check('N3. the choice is kept by the server', kept);
+    const kept = await A.getByRole('radiogroup', { name: 'Work assigned to you' }).locator('input[value="digest"]').isChecked();
+    check('N3. the choice and the hour are kept by the server', kept && (await A.locator('#account-mail-hour').inputValue()) === '8');
     await A.locator('#account-mail-new').fill('ann.ops@northwind.example');
     await A.getByRole('button', { name: 'Mail a link' }).click();
     await A.getByTestId('account-mail-pending').waitFor({ timeout: 10000 });
@@ -195,7 +198,11 @@ async function main() {
 
     // 5. Steward › Mail: the notices listed, and titles switched off.
     await A.goto(`${URL_}/#work`, { waitUntil: 'domcontentloaded' });
-    await sleep(1500);
+    await A.reload({ waitUntil: 'domcontentloaded' });
+    const workTab = A.getByRole('tab', { name: 'Work', exact: true }).first();
+    await workTab.waitFor({ timeout: 20000 });
+    await sleep(800);
+    check('N4. a notice\'s #work link opens Home on the Work tab', (await workTab.getAttribute('aria-selected')) === 'true');
     await A.getByRole('tab', { name: 'Steward' }).click();
     await A.locator('.org-rail__item', { hasText: 'Mail' }).click();
     await A.getByTestId('steward-mail').waitFor({ timeout: 15000 });
