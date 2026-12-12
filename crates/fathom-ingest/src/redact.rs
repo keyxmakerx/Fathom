@@ -1178,6 +1178,13 @@ fn raw_walk(texts: &[String], at: usize) -> bool {
         .any(|t| dict::is_secret_word(t))
 }
 
+/// Whether `word` is one of [`SECRET_WORD_LIST`]'s words, read the way [`raw_walk`] reads a
+/// token (`dict::is_secret_word`). Public so a caller that must thin a line before handing it
+/// to [`looks_like_credential_bare`] can keep the secret words in it without a second list.
+pub fn names_a_secret(word: &str) -> bool {
+    dict::is_secret_word(word)
+}
+
 /// [`raw_walk`]'s own rule -- a [`SECRET_WORD_LIST`] word within the two
 /// whitespace tokens immediately before a value, with no `:`/`=` required --
 /// over a plain `&str` rather than `gate_unshaped`'s pre-collected

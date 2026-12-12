@@ -82,6 +82,7 @@ pub mod device_read;
 pub mod device_read_admin;
 pub mod device_reading;
 pub mod discovery;
+pub mod doc_rules;
 pub mod engine;
 pub mod engine_cli;
 pub mod engine_pack;

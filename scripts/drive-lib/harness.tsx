@@ -28,6 +28,7 @@ import {
   seedLookScene,
   seedWorkScene,
   seedShipmentsScene,
+  seedDocsScene,
   seedCableGroupsScene,
   seedCableGroupsSpeedScene,
   seedShowScene,
@@ -215,6 +216,7 @@ async function main() {
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
   else if (scene === 'work') doc = seedWorkScene(catalogue, ME, COLLEAGUE);
   else if (scene === 'shipments') doc = seedShipmentsScene(catalogue, ME);
+  else if (scene === 'docs') doc = seedDocsScene(catalogue, ME, COLLEAGUE);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
@@ -401,7 +403,7 @@ async function main() {
     // "Could not get ..." alerts off the page, so a drive that counts alerts counts only its own.
     if (method === 'POST' && p.startsWith(`${org}/designs/`) && p.endsWith('/work')) {
       // INV-2's scene names the colleague its fw-01 upgrade is assigned to.
-      return json({ numbers: {}, people: scene === 'work' ? { [COLLEAGUE]: 'Sam Rivera' } : {} });
+      return json({ numbers: {}, people: scene === 'docs' ? { [COLLEAGUE]: 'Sam Rivera', [ME]: 'Key Maker' } : scene === 'work' ? { [COLLEAGUE]: 'Sam Rivera' } : {} });
     }
     // Faceplate templates ("Your models") live on the server, one list for the organisation (migration 0076).
     if (p === `${org}/faceplate-templates` && method === 'GET') return json(faceplateTemplates);

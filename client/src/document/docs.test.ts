@@ -99,6 +99,14 @@ describe('docs', () => {
     expect(() => addDoc(doc, { kind: 'thing', id: chassisId }, input)).toThrow(/attach to/);
   });
 
+  it('takes out the invisible and direction-changing characters the server refuses (#59)', () => {
+    const { doc } = deviceDoc();
+    const made = addDoc(doc, { kind: 'design' }, { ...input, title: 'Swap\u202E fw\u200B-01', body: 'Reboot\u2066 fw-01.\r\nThen check.' }, { now: NOW });
+    const view = designDocs(made.doc)[0]!;
+    expect(view.title).toBe('Swap fw-01');
+    expect(view.body).toBe('Reboot fw-01.\nThen check.');
+  });
+
   it('edits title and body, a paste makes it pasted for good, no change writes nothing', () => {
     const { doc } = deviceDoc();
     const made = addDoc(doc, { kind: 'design' }, input, {

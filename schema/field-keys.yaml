@@ -714,3 +714,5 @@ fields:
   # 0.45: the firmware a spare carries (INV-4, #377)
   StockItem.version: 772
   StockItem.platform: 773
+  # 0.46: a doc's kind (#59); keys 780-789 were set aside for this build
+  Doc.kind: 780

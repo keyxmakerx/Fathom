@@ -93,6 +93,8 @@ function plainWords(label: string): string {
   if (field !== null) return FIELD_WORDS[field[1]!] ?? 'Changed';
   const ports = /^add (\d+) ports$/.exec(label);
   if (ports !== null) return ports[1] === '1' ? 'Port added' : `${ports[1]} ports added`;
+  const restored = /^restore doc version (\d+)$/.exec(label);
+  if (restored !== null) return `Doc version ${restored[1]} restored`;
   const container = /^add container (.+)$/.exec(label);
   if (container !== null) return `Container ${container[1]} added`;
   if (/^(add|attach to) (subnet|VLAN)/.test(label)) return sentence(label.replace(/^attach to /, 'added to '));

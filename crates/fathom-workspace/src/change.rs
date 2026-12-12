@@ -480,13 +480,17 @@ enum Read {
     /// 0.34 `assigned_to`: one account id, a bare ULID, which the shape detectors would read as
     /// a token. Anything else in it is read as prose.
     Account,
+    /// A doc's title and text (#59): prose, code and links to this design, each read its own
+    /// way ([`crate::doc_text`]).
+    Doc,
 }
 
 /// The text fields the credential check reads: kind, field, label, how to read it.
 ///
 /// `Capture` is never hand-typed, so it is always pasted device output and
-/// bare adjacency is the right aggression. Note, doc and plan text may be prose,
-/// so it stays on the delimiter-only check (ADR-0053 §5). A link's address is
+/// bare adjacency is the right aggression. Note and plan text may be prose,
+/// so it stays on the delimiter-only check (ADR-0053 §5). A doc's title and text are read
+/// line by line with the bare check over what could be a value ([`crate::doc_text`]). A link's address is
 /// stored as typed: ordinary ones carry long ids this check reads as secrets.
 fn gated_fields() -> Vec<(NodeKind, fathom_ir::bag::FieldKey, &'static str, Read)> {
     use fathom_ir::generated::ir_types::{
@@ -501,8 +505,8 @@ fn gated_fields() -> Vec<(NodeKind, fathom_ir::bag::FieldKey, &'static str, Read
             Read::Lines(true),
         ),
         (NodeKind::Note, NoteField::Text.key(), "Note", prose),
-        (NodeKind::Doc, DocField::Title.key(), "Doc", prose),
-        (NodeKind::Doc, DocField::Body.key(), "Doc", prose),
+        (NodeKind::Doc, DocField::Title.key(), "Doc", Read::Doc),
+        (NodeKind::Doc, DocField::Body.key(), "Doc", Read::Doc),
         (
             NodeKind::DocLink,
             DocLinkField::Title.key(),
@@ -661,7 +665,7 @@ fn credential_in_edge_text(
         .find(|(k, f, _, _)| *k == kind && *f == key)
         .and_then(|(_, _, label, read)| match read {
             Read::Lines(bare) => credential_line(text, bare).map(|l| (label, l)),
-            Read::Targets | Read::Edit | Read::Account => None,
+            Read::Targets | Read::Edit | Read::Account | Read::Doc => None,
         })
 }
 
@@ -766,6 +770,7 @@ pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
 fn read_line(graph: &Graph, text: &str, read: Read) -> Option<usize> {
     match read {
         Read::Lines(bare) => credential_line(text, bare),
+        Read::Doc => crate::doc_text::doc_credential_line(graph, text),
         Read::Targets => parts_credential_line(graph, text, '\n', None),
         Read::Account => {
             if fathom_id::Ulid::decode(text.trim()).is_ok() {

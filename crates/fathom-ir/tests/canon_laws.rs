@@ -241,7 +241,8 @@ fn schema_version_is_the_trees() {
     // 0.44 -> 0.45: shipments on spares (INV-3). `in_transit` on StockItem.state and two optional
     // fields (StockItem.carrier, StockItem.tracking), field keys 770 and 771; and a spare's firmware (INV-4),
     // StockItem.version and .platform, 772 and 773; MINOR.
-    assert_eq!(SCHEMA_VERSION, "0.45");
+    // 0.45 -> 0.46: a doc's kind. One optional field (Doc.kind), field key 780; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.46");
 }
 
 #[test]
@@ -799,7 +800,7 @@ fn dispatch_names_every_registry_key() {
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
     // 583 -> 592: load balancers (649-657, schema 0.43).
-    assert_eq!(FIELD_KEYS.len(), 596, "the registry grew or shrank");
+    assert_eq!(FIELD_KEYS.len(), 597, "the registry grew or shrank");
     // `()` is no slot type, so every key must reach an arm and refuse on the
     // type — which proves the arm exists. A missing arm would answer
     // `UnknownKey` instead.

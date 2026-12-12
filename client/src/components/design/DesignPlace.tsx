@@ -620,16 +620,6 @@ export function DesignPlace(props: DesignPlaceProps) {
   );
 
   // Docs on things, models and the design (ADR-0061 round 7): the panels read them through context.
-  const docs = useDocsApi({
-    organisationId,
-    designId,
-    doc: session.doc,
-    canDraw: session.canDraw,
-    accountId,
-    applyDocChange: session.applyDocChange,
-    ensureEngine,
-  });
-
   const tagsOfCallback = useCallback((ownerId: string) => (session.doc ? tagsOfDoc(session.doc, ownerId) : []), [session.doc]);
   const allTagsCallback = useCallback(() => (session.doc ? listTags(session.doc) : []), [session.doc]);
 
@@ -723,6 +713,27 @@ export function DesignPlace(props: DesignPlaceProps) {
     },
     [onPlaceChange],
   );
+
+  // #59: a link's chip and Show on canvas select the thing where it is drawn.
+  const showThing = useCallback(
+    (id: string): boolean => {
+      const selection = session.doc != null ? canvasSelectionOf(session.doc, id) : null;
+      if (selection == null) return false;
+      showOnRack(selection);
+      return true;
+    },
+    [session.doc, showOnRack],
+  );
+  const docs = useDocsApi({
+    organisationId,
+    designId,
+    doc: session.doc,
+    canDraw: session.canDraw,
+    accountId,
+    applyDocChange: session.applyDocChange,
+    ensureEngine,
+    show: showThing,
+  });
 
   const showIssue = useCallback(
     (id: string) => {

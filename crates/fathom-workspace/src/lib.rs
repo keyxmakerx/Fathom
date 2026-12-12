@@ -43,6 +43,7 @@
 
 mod change;
 mod compact;
+mod doc_text;
 mod retire;
 pub use change::*;
 pub use compact::*;

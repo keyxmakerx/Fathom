@@ -28,7 +28,7 @@ import { SHEATH_VAR, needsHairlineOutline, sheathsFor } from './sheath';
 import type { FixtureView, Placement, RackView } from '../../document/view';
 import { FIELD_TYPES, FIELD_TYPE_LABEL, type FieldType } from '../../document/fields';
 import { TagChips } from '../TagChips';
-import { DocsSection } from '../docs/DocsSection';
+import { DocsSection, DocsTabLabel } from '../docs/DocsSection';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { FirmwareChip, FirmwareSection } from '../firmware/FirmwareSection';
 import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, ReadingsTabLabel, useReadingShown } from '../reading/Reading';
@@ -2694,13 +2694,18 @@ function panelFor(
                       `chassis.deviceId`, not `chassis.id`. */}
                   <NotesSection ownerId={chassis.deviceId} actions={actions} />
                   <TagsSection ownerId={chassis.deviceId} actions={actions} />
-                  <DocsSection ownerId={chassis.deviceId} model={chassis.model} />
 
                 </>
               ),
             },
             {
-              // UI review r1 (ui-r1-editor-lens): History here too, so the panel and Inventory's page have the same five.
+              // #59: the device's own page and every doc on it or naming it.
+              id: 'docs',
+              label: <DocsTabLabel ownerId={chassis.deviceId} model={chassis.model} />,
+              body: <DocsSection ownerId={chassis.deviceId} model={chassis.model} />,
+            },
+            {
+              // UI review r1 (ui-r1-editor-lens): History here too, so the panel and Inventory's page have the same tabs.
               id: 'history',
               label: 'History',
               needs: 'history',

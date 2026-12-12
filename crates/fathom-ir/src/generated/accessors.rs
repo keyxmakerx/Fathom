@@ -1898,6 +1898,11 @@ mod body {
         pub fn model<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(354))
         }
+        /// `Doc.kind` — `enum { device_page, runbook, incident, overview, note }`, card `0..1`, emit `—`.
+        /// What sort of doc it is (#59, 0.46): a device's own page, a runbook, an incident, an overview or a note. Absent reads as a note. The body may name things by id as [[<node id>]] and hold live fact blocks as [[facts <node id>]] or [[facts:ports <node id>]]; both are drawn from the graph when the doc opens.
+        pub fn kind<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::DocKind, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(780))
+        }
     }
     /// Typed reads for `DocLink` fields.
     pub mod doc_link {
@@ -3642,6 +3647,7 @@ mod body {
             771 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             772 => Some((core::any::TypeId::of::<crate::scalar::OsVersion>(), "crate::scalar::OsVersion")),
             773 => Some((core::any::TypeId::of::<crate::scalar::PlatformId>(), "crate::scalar::PlatformId")),
+            780 => Some((core::any::TypeId::of::<crate::generated::ir_types::DocKind>(), "crate::generated::ir_types::DocKind")),
             _ => None,
         }
     }
@@ -4246,6 +4252,7 @@ mod body {
             771 => crate::canon::slot_to::<crate::scalar::Text>(771, "crate::scalar::Text", value),
             772 => crate::canon::slot_to::<crate::scalar::OsVersion>(772, "crate::scalar::OsVersion", value),
             773 => crate::canon::slot_to::<crate::scalar::PlatformId>(773, "crate::scalar::PlatformId", value),
+            780 => crate::canon::slot_to::<crate::generated::ir_types::DocKind>(780, "crate::generated::ir_types::DocKind", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4848,6 +4855,7 @@ mod body {
             771 => crate::canon::slot_from::<crate::scalar::Text>(j),
             772 => crate::canon::slot_from::<crate::scalar::OsVersion>(j),
             773 => crate::canon::slot_from::<crate::scalar::PlatformId>(j),
+            780 => crate::canon::slot_from::<crate::generated::ir_types::DocKind>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
