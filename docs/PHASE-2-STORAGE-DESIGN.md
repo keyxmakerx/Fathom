@@ -718,6 +718,7 @@ three chain levels are the admin design's §7.1; the migration is `0009_chains_a
 | `fathom/site/setting/request/v1` | the bytes an operator signs to REQUEST a settings change (admin §5.3) | 0015 |
 | `fathom/site/setting/second/v1` | the bytes a DIFFERENT operator signs to second one (admin §5.5) | 0015 |
 | `fathom/site/operator/request/v1` | the bytes an operator signs to request a new operator (admin §5.5) | 0015 |
+| `fathom/engine/v1` | the bytes an engine author signs: `LP(label) ‖ LP(body)`, the body being the pack's every file in path order (ES256, low-S, raw r‖s) — ADR-0044 Phase 5, `docs/ENGINES.md` | 0170, `engine_pack.rs` |
 | `fathom/grant/challenge/v1`, `fathom/grant/second/challenge/v1` | **Reserved. Nothing writes them.** WebAuthn challenges, admin §15.4 | — |
 | `fathom/scope/move/v1`, `fathom/device/reparent/v1` | **Reserved. Nothing writes them.** Admin §3.6 | — |
 

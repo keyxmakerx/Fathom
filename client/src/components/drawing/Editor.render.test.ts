@@ -301,7 +301,9 @@ describe('EditorFor', () => {
     expect(markup).toContain('core-01');
     expect(markup).toContain('EX4300-48P');
     expect(markup).toContain('U38');
-    expect(markup).toContain('0 of 1 cabled');
+    // UI review r1 (polish): the count is said once, under the faceplate, not again on the Ports tab.
+    expect(markup).toContain('<b>0</b> of 1 ports cabled');
+    expect(markup).not.toContain('0 of 1 cabled');
   });
 
   it('renders the editable role, management address and serial, each marked stored as typed', () => {
@@ -575,7 +577,7 @@ describe('EditorFor — the device panel as the r31 pictures', () => {
   it('says what and where in one line, and what the device carries under its name', () => {
     const markup = renderToStaticMarkup(EditorFor({ kind: 'chassis', id: 'chassis-1' }, CABLED, NOOP_ACTIONS) as never);
     expect(markup).toContain('switch · A-04, U38');
-    expect(markup).toContain('juniper EX4300-48P · 1 × RJ45');
+    expect(markup).toContain('Juniper EX4300-48P · 1 × RJ45');
     expect(markup).toContain('data-testid="device-face"');
   });
 

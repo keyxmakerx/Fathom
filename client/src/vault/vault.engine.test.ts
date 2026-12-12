@@ -11,6 +11,7 @@ import { toHex } from '../crypto/bytes';
 import { Engine } from '../engine/engine';
 import { fileLoader } from '../engine/wasm';
 import { KDF, WrongSecret, makePersonKey, newVaultSecret, openPersonKey } from './crypto';
+import { treeDictionaries } from '../engine/treeDictionaries';
 
 const WASM_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/engine/fathom_wasm.wasm');
 if (!existsSync(WASM_PATH)) throw new Error(`${WASM_PATH} does not exist. Run \`bash scripts/build-wasm.sh\` first.`);
@@ -20,7 +21,7 @@ const me = '01JACC0000000000000000000B';
 let engine: Engine;
 
 beforeAll(async () => {
-  engine = await Engine.init(fileLoader(WASM_PATH));
+  engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
 describe('OP_VAULT_KDF from the browser side', () => {

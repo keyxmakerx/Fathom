@@ -388,6 +388,21 @@ const TABLES: &[TableClaim] = &[
               the action word, the chain entry's sequence, the key epoch.",
     },
     TableClaim {
+        name: "engines",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "engine packs as an operator installed them (migration 0170, ADR-0044 Phase 5): \
+              each pack is the dictionary the browser's redaction gate loads, licensed for anyone \
+              to read, plus its id, version, state, digest, signer fingerprint and row seal. No \
+              design, no credential, no key.",
+    },
+    TableClaim {
+        name: "engine_author_keys",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "the operator's list of trusted engine author keys (migration 0170): public keys, \
+              their fingerprints, the name the operator gave each, who added it and the row \
+              seal. A public key is public.",
+    },
+    TableClaim {
         name: "member_termix",
         protection: Protection::NoKeyProtectedMaterial,
         why: "Termix switched off for one person (0056): ids, one boolean, who set it and when. \

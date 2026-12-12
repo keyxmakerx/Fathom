@@ -402,6 +402,24 @@ async fn main() -> ExitCode {
             return ExitCode::from(8);
         }
     };
+    // ADR-0044 Phase 5: the image's engines, built from the tree and checked once here. One the
+    // tree cannot build, or that fails its own check, would be an engine the image cannot serve,
+    // so it stops the start like a catalogue that will not load.
+    let engine_ctx = match fathom_server::engines::EngineContext::load(
+        &corpus_root,
+        engine.schema(),
+    ) {
+        Ok((ctx, warnings)) => {
+            for warning in warnings {
+                tracing::warn!(%warning, "an image engine's signature was left off");
+            }
+            Arc::new(ctx)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "the image's engines could not be built; refusing to start");
+            return ExitCode::from(8);
+        }
+    };
     let sessions_for_firmware = Arc::clone(&sessions);
     let watch_for_firmware = Arc::clone(&watch);
     let watch_for_credentials = Arc::clone(&watch);
@@ -568,6 +586,25 @@ async fn main() -> ExitCode {
                  and the way back is a restore"
             );
             return ExitCode::from(9);
+        }
+    }
+
+    // The image's engines, installed on a server that has never had them and kept in step while
+    // the image is what installed them (`engines::seed_from_image`). Sealed on the site chain as
+    // `image`. A failure here leaves the browser's gate without dictionaries, so it stops the start.
+    {
+        let seeded =
+            fathom_server::engines::seed_on_start(&pool, &ring, &deployment, &engine_ctx).await;
+        match seeded {
+            Ok(did) => {
+                for line in did {
+                    tracing::info!(%line, "engines from the image");
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "the image's engines could not be installed; refusing to start");
+                return ExitCode::from(8);
+            }
         }
     }
 
@@ -1036,7 +1073,7 @@ async fn main() -> ExitCode {
         // ADR-0055 stream (c): cloned, not moved; the placement router needs the same
         // session store.
         sessions: Arc::clone(&sessions),
-        operators,
+        operators: Arc::clone(&operators),
         ring: Arc::clone(&ring),
         client_address: client_address.clone(),
     };
@@ -1135,6 +1172,15 @@ async fn main() -> ExitCode {
                 reader: device_reader.clone(),
             },
         ))
+        // ADR-0044 Phase 5: Admin › Engines, inside the same gate.
+        .merge(fathom_server::engines::admin_router(
+            fathom_server::engines::EnginesAdminState {
+                sessions: Arc::clone(&sessions),
+                operators: Arc::clone(&operators),
+                client_address: client_address.clone(),
+                ctx: Arc::clone(&engine_ctx),
+            },
+        ))
         // The confirmation and the sweep: the first verified `/admin` request on the new
         // host inside the window confirms; an expired window writes its sealed revert.
         .layer(axum::middleware::from_fn_with_state(
@@ -1183,6 +1229,16 @@ async fn main() -> ExitCode {
                 .ok()
                 .filter(|d| !d.trim().is_empty())
                 .map(std::path::PathBuf::from),
+        },
+    ))
+    // ADR-0044 Phase 5: `GET /engines/dictionaries`, what the browser's redaction gate loads.
+    // Account-plane, on every host, like `/about`.
+    .merge(fathom_server::engines::router(
+        fathom_server::engines::EnginesState {
+            sessions: Arc::clone(&sessions),
+            client_address: client_address.clone(),
+            ring: Arc::clone(&ring),
+            ctx: Arc::clone(&engine_ctx),
         },
     ))
     .merge(admin_router);
@@ -1308,6 +1364,7 @@ async fn subcommand(args: &[String]) -> Option<ExitCode> {
     // configuration; `pg_dump` and `pg_restore` do the database's part.
     match args.first().map(String::as_str) {
         Some("backup") => return Some(fathom_server::backup_cli::backup(&args[1..])),
+        Some("engine") => return Some(fathom_server::engine_cli::run(&args[1..])),
         Some("keys-file") => return Some(fathom_server::backup_cli::keys_file(&args[1..])),
         Some("restore") => return Some(fathom_server::backup_cli::restore(&args[1..])),
         Some("dump-from") => return Some(fathom_server::backup_cli::dump_from(&args[1..])),
@@ -1317,8 +1374,9 @@ async fn subcommand(args: &[String]) -> Option<ExitCode> {
         eprintln!(
             "fathom-server: the subcommands are `healthcheck [--addr HOST:PORT]`, \
              `recover-operator <address>` (with `reissue-bootstrap-token` kept as a deprecated \
-             alias), `console-placement --reset`, and `backup`, `keys-file`, `restore` and \
-             `dump-from` (docs/OPERATING.md, Backups); with no arguments it runs the server"
+             alias), `console-placement --reset`, `backup`, `keys-file`, `restore` and \
+             `dump-from` (docs/OPERATING.md, Backups), and `engine` (docs/ENGINES.md); with no \
+             arguments it runs the server"
         );
         return Some(ExitCode::from(2));
     }

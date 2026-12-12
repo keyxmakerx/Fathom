@@ -275,6 +275,18 @@
   white-space: nowrap;
 }
 
+/* "Add a surface…" opened: a name, the kind, Add and Cancel on one wrapping line. */
+.canvas-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+.canvas-add-form > input {
+  flex: 1 1 8em;
+  min-width: 0;
+}
+
 .racks-trail__more {
   display: block;
   width: calc(100% - var(--s4) * 2);

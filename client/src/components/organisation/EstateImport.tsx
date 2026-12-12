@@ -118,7 +118,7 @@ export function EstateImport({ organisationId, scopes, designScopeIds, onImporte
     <section className="estate-import" aria-label="Import from NetBox" data-testid="estate-import">
       <div className="home__section-head">
         <div className="home__label">Import from NetBox</div>
-        <button type="button" className="home__btn btn-small" onClick={onClose} disabled={busy !== null}>
+        <button type="button" className="btn btn-small" onClick={onClose} disabled={busy !== null}>
           Close
         </button>
       </div>
@@ -171,13 +171,13 @@ export function EstateImport({ organisationId, scopes, designScopeIds, onImporte
           <div className="estate-import__actions">
             <button
               type="button"
-              className="home__btn"
+              className="btn"
               disabled={counts.sites + counts.buildings + counts.designs === 0}
               onClick={() => void accept(plan)}
             >
               Make {plural(counts.sites, 'site', 'sites')}, {plural(counts.buildings, 'building', 'buildings')} and {plural(counts.designs, 'design', 'designs')}
             </button>
-            <button type="button" className="home__btn" onClick={() => setPlan(null)}>
+            <button type="button" className="btn" onClick={() => setPlan(null)}>
               Choose another file
             </button>
           </div>

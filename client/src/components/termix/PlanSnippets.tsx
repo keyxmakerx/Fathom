@@ -59,7 +59,7 @@ export function PlanSnippets({ plan, devices }: { plan: Plan; devices: readonly 
 
   return (
     <div className="termix-snippets" data-testid="termix-snippets">
-      <button type="button" className="plans-btn" disabled={busy} onClick={() => (key ? void run(key) : setAsking(true))}>
+      <button type="button" className="btn" disabled={busy} onClick={() => (key ? void run(key) : setAsking(true))}>
         {busy ? 'Sending…' : `Send ${steps.length === 1 ? 'the step' : `${steps.length} steps`} to Termix as snippets`}
       </button>
       {asking ? (

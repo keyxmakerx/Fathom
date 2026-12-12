@@ -113,7 +113,7 @@ function Chooser({ api, model }: { api: FirmwareApi; model: string }) {
           }}
         >
           <input className="fw-input fw-input--mono" value={typed} placeholder="as the vendor writes it" aria-label="Version" autoFocus onChange={(e) => setTyped(e.currentTarget.value)} />
-          <button type="submit" className="fw-btn">
+          <button type="submit" className="btn">
             Set
           </button>
         </form>
@@ -168,7 +168,7 @@ function DeviceRow({ api, line, onOpenDevice }: { api: FirmwareApi; line: FwDevi
               device.hold !== null ? (
                 <button
                   type="button"
-                  className="fw-btn btn-quiet"
+                  className="btn btn-quiet"
                   onClick={() => {
                     const r = api.setHold(device.deviceId, null);
                     setError(r ? r.refused : null);
@@ -177,7 +177,7 @@ function DeviceRow({ api, line, onOpenDevice }: { api: FirmwareApi; line: FwDevi
                   Release
                 </button>
               ) : (
-                <button type="button" className="fw-btn btn-quiet" onClick={() => setHolding(true)}>
+                <button type="button" className="btn btn-quiet" onClick={() => setHolding(true)}>
                   Hold
                 </button>
               )
@@ -239,7 +239,7 @@ export function ModelPage({ api, model, onOpenDevice }: { api: FirmwareApi; mode
       <div className="fw-foot">
         <span>{behind.length === 0 ? 'No device is behind.' : `${behind.length} ${behind.length === 1 ? 'device is' : 'devices are'} behind the chosen version`}</span>
         {behind.length > 0 && api.canEdit ? (
-          <button type="button" className="fw-btn" onClick={() => api.planUpgrade(behind)}>
+          <button type="button" className="btn" onClick={() => api.planUpgrade(behind)}>
             Plan an upgrade for them
           </button>
         ) : null}

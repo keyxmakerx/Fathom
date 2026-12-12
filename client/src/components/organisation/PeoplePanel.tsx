@@ -4,6 +4,7 @@ import type { Asked } from '../../api/invitations';
 import type { AccessRow, People, Person } from '../../api/people';
 import type { Scope } from '../../api/scopes';
 import { accessDetail, accessWords, canDoWords, CAPABILITY_WORD, contactLine, removalWords, stateMark, stateWords, whyNotRemovable } from './model';
+import { PageHeader } from '../ui/PageHeader';
 
 export interface PeopleListProps {
   people: People;
@@ -24,12 +25,14 @@ export function PeopleList({ people, needsYou, onOpenPerson, onInvite, onOpenWai
   const waitingLines = needsYou.joined.length + needsYou.seconding.length;
   return (
     <section className="org-page">
-      <div className="home__section-head">
-        <div className="org-page__title">People</div>
-        <button type="button" className="org-btn btn-main" onClick={onInvite}>
-          Add someone
-        </button>
-      </div>
+      <PageHeader
+        title="People"
+        actions={
+          <button type="button" className="btn btn-main" onClick={onInvite}>
+            Add someone
+          </button>
+        }
+      />
 
       {waitingLines > 0 && (
         <div className="org-box" data-testid="people-waiting-box">
@@ -46,7 +49,7 @@ export function PeopleList({ people, needsYou, onOpenPerson, onInvite, onOpenWai
               </li>
             ))}
           </ul>
-          <button type="button" className="org-btn btn-main" onClick={onOpenWaiting}>
+          <button type="button" className="btn btn-main" onClick={onOpenWaiting}>
             See all ({waitingLines})
           </button>
         </div>
@@ -93,7 +96,7 @@ export function PeopleList({ people, needsYou, onOpenPerson, onInvite, onOpenWai
             This hides it in Fathom; taking Termix from someone is done in Termix, by revoking their key.
           </p>
           <div className="org-actions">
-            <button type="button" className="org-btn" disabled={busy} onClick={() => onSetTermixEveryone(!people.termixOff)}>
+            <button type="button" className="btn" disabled={busy} onClick={() => onSetTermixEveryone(!people.termixOff)}>
               {people.termixOff ? 'Turn on for everyone' : 'Turn off for everyone'}
             </button>
           </div>
@@ -106,7 +109,7 @@ export function PeopleList({ people, needsYou, onOpenPerson, onInvite, onOpenWai
                   : 'Off. A check step has its paste box only. Turned on, a check step also offers Fetch from Termix, which runs only commands that read (such as show) and never changes anything.'}
               </p>
               <div className="org-actions">
-                <button type="button" className="org-btn" disabled={busy} onClick={() => onSetTermixFetch(!people.termixFetch)}>
+                <button type="button" className="btn" disabled={busy} onClick={() => onSetTermixFetch(!people.termixFetch)}>
                   {people.termixFetch ? 'Turn Fetch from Termix off' : 'Turn Fetch from Termix on'}
                 </button>
               </div>
@@ -188,7 +191,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                   </div>
                   <div className="org-row__actions">
                     {blocked === null && !open && (
-                      <button type="button" className="org-btn" disabled={busy} onClick={() => setRemoving(row.grant)}>
+                      <button type="button" className="btn" disabled={busy} onClick={() => setRemoving(row.grant)}>
                         Remove
                       </button>
                     )}
@@ -196,7 +199,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                       <>
                         <button
                           type="button"
-                          className="org-btn btn-main"
+                          className="btn btn-main"
                           disabled={busy}
                           onClick={() => {
                             setRemoving(null);
@@ -205,7 +208,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                         >
                           {busy ? 'Signing…' : 'Sign and remove'}
                         </button>
-                        <button type="button" className="org-btn" onClick={() => setRemoving(null)}>
+                        <button type="button" className="btn" onClick={() => setRemoving(null)}>
                           Keep
                         </button>
                       </>
@@ -220,7 +223,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
 
           {!giving && folders.length > 0 && (
             <div className="org-actions">
-              <button type="button" className="org-btn" onClick={() => setGiving(true)}>
+              <button type="button" className="btn" onClick={() => setGiving(true)}>
                 Give more access
               </button>
             </div>
@@ -235,7 +238,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                 {person.you ? '' : 'They can turn it on for themselves, but only a steward turns it off.'}
               </p>
               <div className="org-actions">
-                <button type="button" className="org-btn" disabled={busy} onClick={() => onSetTyping(!person.typeItYourself)}>
+                <button type="button" className="btn" disabled={busy} onClick={() => onSetTyping(!person.typeItYourself)}>
                   {person.typeItYourself ? 'Turn off' : 'Turn on'}
                 </button>
               </div>
@@ -255,7 +258,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
               </p>
               {!termixOffForEveryone && (
                 <div className="org-actions">
-                  <button type="button" className="org-btn" disabled={busy} onClick={() => onSetTermix(!person.termixOff)}>
+                  <button type="button" className="btn" disabled={busy} onClick={() => onSetTermix(!person.termixOff)}>
                     {person.termixOff ? 'Turn on' : 'Turn off'}
                   </button>
                 </div>
@@ -296,10 +299,10 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
                 when you invite them.
               </p>
               <div className="org-actions">
-                <button type="submit" className="org-btn btn-main" disabled={busy || scope === ''}>
+                <button type="submit" className="btn btn-main" disabled={busy || scope === ''}>
                   Sign and give access
                 </button>
-                <button type="button" className="org-btn" onClick={() => setGiving(false)}>
+                <button type="button" className="btn" onClick={() => setGiving(false)}>
                   Cancel
                 </button>
               </div>
@@ -317,21 +320,21 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
           </p>
           <div className="org-actions">
             {person.state === 'waiting' && (
-              <button type="button" className="org-btn btn-main" onClick={onOpenWaiting}>
+              <button type="button" className="btn btn-main" onClick={onOpenWaiting}>
                 Go to Waiting for you
               </button>
             )}
             {withdrawing ? (
               <>
-                <button type="button" className="org-btn btn-main" disabled={busy} onClick={onWithdraw}>
+                <button type="button" className="btn btn-main" disabled={busy} onClick={onWithdraw}>
                   Withdraw it for {person.name}
                 </button>
-                <button type="button" className="org-btn" onClick={() => setWithdrawing(false)}>
+                <button type="button" className="btn" onClick={() => setWithdrawing(false)}>
                   Keep
                 </button>
               </>
             ) : (
-              <button type="button" className="org-btn" disabled={busy} onClick={() => setWithdrawing(true)}>
+              <button type="button" className="btn" disabled={busy} onClick={() => setWithdrawing(true)}>
                 Withdraw the invitation
               </button>
             )}

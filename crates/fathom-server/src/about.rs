@@ -139,15 +139,7 @@ async fn about(State(state): State<AboutState>, signed: Signed) -> Result<Respon
         .transaction()
         .await
         .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let verified: Result<(), Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(())
-    }
-    .await;
+    let verified: Result<(), Refusal> = signed.verify_with(&state.sessions, &tx).await.map(|_| ());
     tx.commit()
         .await
         .map_err(|e| Refusal::from(SessionError::Db(e)))?;

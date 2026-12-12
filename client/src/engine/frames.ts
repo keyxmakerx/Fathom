@@ -1,21 +1,21 @@
 // The two request frames this slice builds: `OP_DICT` (`dictframe.rs`) and
 // `OP_PASTE` (`shell.rs`'s `Shell::paste` doc comment, PREFIX = 25).
 //
-// The dictionary sources are read with `import.meta.glob(..., { query:
-// '?raw' })` — Vite's own file-discovery primitive, the precedent
-// `client/src/document/vectors.test.ts` already set for reading fixtures this
-// way rather than `node:fs`, so the client stays inside the toolchain it
-// already depends on. `corpus/dict/` and `schema/field-keys.yaml` sit outside
-// `client/`, three levels up from this file — the same distance
-// `client/src/document/model.ts` already crosses to reach
-// `schema/generated/ir_types.ts`.
+// The dictionaries themselves come from the server since ADR-0044 Phase 5
+// (`GET /engines/dictionaries`, `api/engines.ts`): what the redaction gate
+// knows is what the operator installed. Only `schema/field-keys.yaml` is still
+// compiled in, read with `import.meta.glob(..., { query: '?raw' })` as
+// `client/src/document/vectors.test.ts` reads fixtures. Tests that want the
+// tree's dictionaries without a server use `./treeDictionaries`.
 import { DICT_ROLE_FIELD_KEYS, DICT_ROLE_SOURCE } from './protocol.constants';
 
-const dictFiles = import.meta.glob('../../../corpus/dict/**/*.yaml', {
-  eager: true,
-  query: '?raw',
-  import: 'default',
-}) as Record<string, string>;
+/** One platform's dictionary as the server serves it: its `.yaml` files by name. */
+export interface PlatformDictionary {
+  platform: string;
+  /** The installed engine it came from, when the server said. */
+  engine?: string;
+  files: readonly { name: string; source: string }[];
+}
 
 const fieldKeysFiles = import.meta.glob('../../../schema/field-keys.yaml', {
   eager: true,
@@ -38,34 +38,6 @@ function fieldKeysText(): string {
     );
   }
   return entries[0];
-}
-
-/** `corpus/dict/<platform>/*.yaml`, sorted by file name — the same
- * enumeration `Dictionary::load` and `dictionary.rs`'s `sources_in` perform,
- * and it must stay the same one: `dictframe.rs` refuses a frame whose
- * sources are not sorted, because entry indices are positional and a
- * different order would hand the module a dictionary whose provenance names
- * the wrong entries. */
-/** Every platform directory name under `corpus/dict/` the glob above actually
- * found a `.yaml` file in — read by `engine.test.ts`'s coverage test so
- * `engine.ts`'s `DICT_PLATFORMS` (what boots) cannot silently drift from what
- * is really on disk (what could be booted). */
-export function allDictPlatforms(): string[] {
-  const names = new Set<string>();
-  for (const path of Object.keys(dictFiles)) {
-    const m = /\/corpus\/dict\/([^/]+)\//.exec(path);
-    if (m) names.add(m[1]);
-  }
-  return [...names].sort();
-}
-
-export function platformSources(platform: string): { name: string; source: string }[] {
-  const marker = `/corpus/dict/${platform}/`;
-  const matches = Object.entries(dictFiles)
-    .filter(([path]) => path.includes(marker))
-    .map(([path, source]) => ({ name: path.slice(path.lastIndexOf('/') + 1), source }));
-  matches.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return matches;
 }
 
 function u32le(n: number): Uint8Array {
@@ -91,12 +63,14 @@ function concatBytes(chunks: Uint8Array[]): Uint8Array {
  * `engine.ts`'s boot sends one of these per platform directory, the same way
  * the retired page sent `FATHOM_DICT_B64` and `FATHOM_DICT_CSV_B64`
  * separately. */
-export function packDict(platform: string): Uint8Array {
+export function packDict(dict: PlatformDictionary): Uint8Array {
   const encoder = new TextEncoder();
-  const sources = platformSources(platform);
-  if (sources.length === 0) {
-    throw new Error(`no dictionary .yaml files found under corpus/dict/${platform}/`);
+  if (dict.files.length === 0) {
+    throw new Error(`the ${dict.platform} dictionary has no files`);
   }
+  // `dictframe.rs` refuses a frame whose sources are not sorted by name: entry
+  // indices are positional, and another order would name the wrong entries.
+  const sources = [...dict.files].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
   const files: { role: number; name: string; source: string }[] = sources.map((s) => ({
     role: DICT_ROLE_SOURCE,

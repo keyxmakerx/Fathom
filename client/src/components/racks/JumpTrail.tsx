@@ -14,6 +14,7 @@ import { TOOL_HINT } from '../shell/hintWords';
 import { shortcutText } from '../shell/shortcuts';
 import { canGoBack, type Trail } from './jumpBack';
 import { KEEP_TOP, foldTrail, kindWord, nextFocus, type Level } from './jumpTree';
+import { BackButton } from '../ui/NavButtons';
 
 export interface JumpTrailProps {
   trail: Trail;
@@ -106,7 +107,20 @@ export function JumpTrail({ trail, backLabel, onBack, levels, onGo, defaultOpen 
     if (expanded) listRef.current?.querySelectorAll<HTMLButtonElement>('button')[KEEP_TOP]?.focus();
   }, [expanded]);
 
-  if (!canBack) return null;
+  // Sign-off ui-r1-rules, "a stable tool row": with nowhere to go back to, Back keeps its place, faded, so the tools
+  // beside it never move.
+  if (!canBack) {
+    return (
+      <nav className="jump-trail jump-trail--idle" aria-hidden="true" data-print-omit="">
+        <div className="jump-trail__bar">
+          <BackButton className="jump-trail__nav" disabled tabIndex={-1} title="Nothing to go back to yet" />
+          <button type="button" className="jump-trail__nav jump-trail__nav--icon" disabled tabIndex={-1}>
+            <span aria-hidden="true">▾</span>
+          </button>
+        </div>
+      </nav>
+    );
+  }
 
   const lines = foldTrail(levels, expanded);
   const onListKey = (e: KeyboardEvent<HTMLOListElement>) => {
@@ -121,9 +135,7 @@ export function JumpTrail({ trail, backLabel, onBack, levels, onGo, defaultOpen 
     <nav className="jump-trail" aria-label="Back and where you are" data-print-omit="" ref={navRef}>
       <div className="jump-trail__bar">
         {canBack && (
-          <button type="button" className="jump-trail__nav" onClick={onBack} {...hint('Back', `Go back to ${backLabel}.`, shortcutText('go-back'))} title={`Back to ${backLabel} (${shortcutText('go-back')})`} data-testid="jump-back">
-            <span aria-hidden="true">←</span> Back
-          </button>
+          <BackButton className="jump-trail__nav" onClick={onBack} {...hint('Back', `Go back to ${backLabel}.`, shortcutText('go-back'))} title={`Back to ${backLabel} (${shortcutText('go-back')})`} testId="jump-back" />
         )}
         {hasTree && (
           <button

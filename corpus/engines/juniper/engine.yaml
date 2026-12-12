@@ -1,0 +1,9 @@
+# The Juniper engine as the image ships it (ADR-0044). The dictionaries are corpus/dict/<platform>/;
+# fathom-server engine bundle builds the pack from them. Bump version when they change.
+engine: juniper
+name: Juniper
+vendor: juniper
+version: 1
+platforms: [junos-srx, junos-ex]
+author: Fathom
+licence: CC-BY-SA-4.0

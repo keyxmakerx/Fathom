@@ -8,6 +8,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import './phone.css';
 import { useGhostRef } from '../shell/ghost';
 import { useModal } from '../shell/useModal';
+import { CloseButton } from '../ui/NavButtons';
 
 /** The slice of the Barcode Detection API this uses (not in TypeScript's DOM library). */
 interface DetectedBarcode {
@@ -133,9 +134,7 @@ export function ScanSheet({ onResult, onClose, message, title = 'Scan', children
     <div className="phone-scan" role="dialog" aria-modal="true" aria-label={title === 'Scan' ? 'Scan a label' : title} ref={sheetRef}>
       <div className="phone-scan__head">
         <span className="phone-scan__title">{title}</span>
-        <button type="button" className="phone-scan__close" onClick={onClose}>
-          Close
-        </button>
+        <CloseButton className="phone-scan__close" what={title} onClick={onClose} />
       </div>
       {(state === 'starting' || state === 'looking') && (
         <div className="phone-scan__camera">

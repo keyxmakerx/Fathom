@@ -426,6 +426,16 @@ pub enum EntryType {
     FirmwareCeilingChanged,
     /// A Steward set their organisation's own firmware total (`0062`).
     FirmwareOrgSettingsChanged,
+    // ---- Engines (migration 0170, ADR-0044 Phase 5) --------------------------
+    /// An engine pack installed: `engine`, `version`, `kind` (`new`, `upgrade`, `downgrade`,
+    /// `reinstall`), `from` when it replaced one, the pack's `sha256`, the signer's `fingerprint`
+    /// (or none), and `by`: the operator, or `image` when the image installed it on start.
+    EngineInstalled,
+    /// An engine enabled, disabled or removed: `engine`, `version`, `state`, the operator.
+    EngineSet,
+    /// A key added to or removed from the trusted author list: `fingerprint`, `added` (true or
+    /// false), the operator or `image`. Never more of the key than its fingerprint.
+    EngineAuthorKeySet,
     // ---- Steward invitations (migration 0037) ------------------------------
     /// A steward invited someone. The entry names the invitation, the scope, the
     /// capability asked and who issued it; never the link and never an email.
@@ -700,6 +710,9 @@ impl EntryType {
             Self::FirmwareModelsChanged => "firmware_models_changed",
             Self::FirmwareRetired => "firmware_retired",
             Self::FirmwareServerSettingsChanged => "firmware_server_settings_changed",
+            Self::EngineInstalled => "engine_installed",
+            Self::EngineSet => "engine_set",
+            Self::EngineAuthorKeySet => "engine_author_key_set",
             Self::FirmwareCeilingChanged => "firmware_ceiling_changed",
             Self::FirmwareOrgSettingsChanged => "firmware_org_settings_changed",
             Self::InvitationIssued => "invitation_issued",
@@ -817,6 +830,9 @@ impl EntryType {
             "firmware_models_changed" => Some(Self::FirmwareModelsChanged),
             "firmware_retired" => Some(Self::FirmwareRetired),
             "firmware_server_settings_changed" => Some(Self::FirmwareServerSettingsChanged),
+            "engine_installed" => Some(Self::EngineInstalled),
+            "engine_set" => Some(Self::EngineSet),
+            "engine_author_key_set" => Some(Self::EngineAuthorKeySet),
             "firmware_ceiling_changed" => Some(Self::FirmwareCeilingChanged),
             "firmware_org_settings_changed" => Some(Self::FirmwareOrgSettingsChanged),
             "invitation_issued" => Some(Self::InvitationIssued),
@@ -937,6 +953,10 @@ impl EntryType {
             Self::AiKeyDisabled => &[ChainKind::Site, ChainKind::Org],
             // `0062`.
             Self::FirmwareServerSettingsChanged => &[ChainKind::Site],
+            // `0170`.
+            Self::EngineInstalled | Self::EngineSet | Self::EngineAuthorKeySet => {
+                &[ChainKind::Site]
+            }
             Self::FirmwareCeilingChanged => &[ChainKind::Site, ChainKind::Org],
             Self::FirmwareOrgSettingsChanged => &[ChainKind::Org],
             Self::OrgGenesis

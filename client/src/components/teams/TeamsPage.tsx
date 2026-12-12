@@ -37,6 +37,7 @@ import {
 import { getSession } from '../../state/sessionState';
 import { dateTimeLabel } from '../organisation/model';
 import '../organisation/organisation.css';
+import { PageHeader } from '../ui/PageHeader';
 
 export type TeamsWhere = 'steward' | 'home';
 
@@ -158,7 +159,7 @@ export function TeamsView(props: TeamsViewProps) {
   const tabs = mayMake && (
     <div className="org-tabs" role="tablist" aria-label="Teams and roles">
       <button type="button" role="tab" className="org-tab" aria-selected={tab === 'teams'} onClick={() => setTab('teams')}>
-        Teams
+        All teams
       </button>
       <button type="button" role="tab" className="org-tab" aria-selected={tab === 'roles'} onClick={() => setTab('roles')}>
         Roles
@@ -168,7 +169,7 @@ export function TeamsView(props: TeamsViewProps) {
   if (mayMake && tab === 'roles') {
     return (
       <section className="org-page" data-testid="teams-roles">
-        <div className="org-page__title">Teams</div>
+        <PageHeader title="Teams" />
         {tabs}
         {notes}
         <RolesView teams={teams} busy={busy} onDefine={props.onDefineRole} />
@@ -178,7 +179,7 @@ export function TeamsView(props: TeamsViewProps) {
   const mine = (t: Team) => rolesOf(teams).filter((d) => holders(t, d.role).some((s) => s.account === me));
   return (
     <section className="org-page" data-testid={`teams-${where}`}>
-      <div className="org-page__title">Teams</div>
+      <PageHeader title="Teams" />
       {tabs}
       <p className="org-field__hint">
         {where === 'steward'
@@ -234,7 +235,7 @@ function NewTeam({ busy, onMake }: { busy: boolean; onMake: (name: string, slug:
   if (!making) {
     return (
       <div className="org-actions">
-        <button type="button" className="org-btn btn-main" onClick={() => setMaking(true)}>
+        <button type="button" className="btn btn-main" onClick={() => setMaking(true)}>
           New team
         </button>
       </div>
@@ -274,10 +275,10 @@ function NewTeam({ busy, onMake }: { busy: boolean; onMake: (name: string, slug:
       </label>
       <p className="org-note">You sign this with this browser’s key. It is in the organisation’s history.</p>
       <div className="org-actions">
-        <button type="submit" className="org-btn btn-main" disabled={busy || !okName || !okSlug}>
+        <button type="submit" className="btn btn-main" disabled={busy || !okName || !okSlug}>
           {busy ? 'Signing…' : 'Sign and make the team'}
         </button>
-        <button type="button" className="org-btn" onClick={() => setMaking(false)}>
+        <button type="button" className="btn" onClick={() => setMaking(false)}>
           Cancel
         </button>
       </div>
@@ -341,7 +342,7 @@ function TeamPage({ team, teams, me, where, scopes, grantable, history, busy, on
               {mayTouch(s.account) && (
                 <button
                   type="button"
-                  className="org-btn"
+                  className="btn"
                   disabled={busy}
                   onClick={() => onAct({ ...base, act: 'member_remove', subject: s.account, undoes: s.act }, `Signed. ${Name(s.account)} has left ${team.name} and lost what it gives.`)}
                 >
@@ -384,7 +385,7 @@ function TeamPage({ team, teams, me, where, scopes, grantable, history, busy, on
               {steward && (
                 <button
                   type="button"
-                  className="org-btn"
+                  className="btn"
                   disabled={busy}
                   onClick={() => onAct({ ...base, act: 'grant_revoke', scope: g.scope, undoes: g.act }, `Signed. ${team.name}’s members no longer have that through the team.`)}
                 >
@@ -409,10 +410,10 @@ function TeamPage({ team, teams, me, where, scopes, grantable, history, busy, on
         <div className="org-box" data-testid="team-manage">
           {!renaming && !deleting && (
             <div className="org-actions">
-              <button type="button" className="org-btn" onClick={() => setRenaming(true)}>
+              <button type="button" className="btn" onClick={() => setRenaming(true)}>
                 Rename
               </button>
-              <button type="button" className="org-btn" onClick={() => setDeleting(true)}>
+              <button type="button" className="btn" onClick={() => setDeleting(true)}>
                 Delete the team
               </button>
             </div>
@@ -435,10 +436,10 @@ function TeamPage({ team, teams, me, where, scopes, grantable, history, busy, on
                 <input className="org-input org-mono" value={newSlug} maxLength={48} onChange={(e) => setNewSlug(e.target.value)} />
               </label>
               <div className="org-actions">
-                <button type="submit" className="org-btn btn-main" disabled={busy || newName.trim() === '' || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(newSlug)}>
+                <button type="submit" className="btn btn-main" disabled={busy || newName.trim() === '' || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(newSlug)}>
                   Save
                 </button>
-                <button type="button" className="org-btn" onClick={() => setRenaming(false)}>
+                <button type="button" className="btn" onClick={() => setRenaming(false)}>
                   Cancel
                 </button>
               </div>
@@ -452,7 +453,7 @@ function TeamPage({ team, teams, me, where, scopes, grantable, history, busy, on
               <div className="org-actions">
                 <button
                   type="button"
-                  className="org-btn btn-main"
+                  className="btn btn-main"
                   disabled={busy}
                   onClick={() => {
                     setDeleting(false);
@@ -461,7 +462,7 @@ function TeamPage({ team, teams, me, where, scopes, grantable, history, busy, on
                 >
                   {busy ? 'Signing…' : 'Sign and delete'}
                 </button>
-                <button type="button" className="org-btn" onClick={() => setDeleting(false)}>
+                <button type="button" className="btn" onClick={() => setDeleting(false)}>
                   Keep it
                 </button>
               </div>
@@ -531,7 +532,7 @@ function TeamRoles({
               {steward && (
                 <button
                   type="button"
-                  className="org-btn"
+                  className="btn"
                   disabled={busy}
                   onClick={() => onAct({ act: 'role_clear', subject: s.account, role: d.role, undoes: s.act }, `Signed. ${name(s.account)} is no longer ${roleWords(d.role, teams.roles)}.`)}
                 >
@@ -576,7 +577,7 @@ function TeamRoles({
               ))}
             </select>
           </label>
-          <button type="submit" className="org-btn" disabled={busy || account === ''}>
+          <button type="submit" className="btn" disabled={busy || account === ''}>
             Sign
           </button>
         </form>
@@ -624,7 +625,7 @@ export function RolesView({ teams, busy, onDefine, startEditing = null }: { team
                   ))}
                   <td>{holding(d.role)}</td>
                   <td>
-                    <button type="button" className="org-btn" disabled={busy} onClick={() => setEditing(d.role)}>
+                    <button type="button" className="btn" disabled={busy} onClick={() => setEditing(d.role)}>
                       Change
                     </button>
                   </td>
@@ -635,7 +636,7 @@ export function RolesView({ teams, busy, onDefine, startEditing = null }: { team
       </div>
       {current === null ? (
         <div className="org-actions">
-          <button type="button" className="org-btn btn-main" disabled={busy} onClick={() => setEditing(NEW_ROLE)}>
+          <button type="button" className="btn btn-main" disabled={busy} onClick={() => setEditing(NEW_ROLE)}>
             New role
           </button>
         </div>
@@ -710,14 +711,14 @@ function RoleForm({
         You sign this with this browser’s key. It is in the organisation’s history.
       </p>
       <div className="org-actions">
-        <button type="submit" className="org-btn btn-main" disabled={busy || !ok}>
+        <button type="submit" className="btn btn-main" disabled={busy || !ok}>
           {busy ? 'Signing…' : 'Sign and save'}
         </button>
-        <button type="button" className="org-btn" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onCancel}>
           Cancel
         </button>
         {def && !def.preset && !retiring && (
-          <button type="button" className="org-btn" onClick={() => setRetiring(true)}>
+          <button type="button" className="btn" onClick={() => setRetiring(true)}>
             Retire this role
           </button>
         )}
@@ -728,13 +729,13 @@ function RoleForm({
           <div className="org-actions">
             <button
               type="button"
-              className="org-btn btn-main"
+              className="btn btn-main"
               disabled={busy}
               onClick={() => onSave({ role: def.role, title: def.title, powers: def.powers, retired: true }, `Signed. ${def.title} is retired.`)}
             >
               Sign and retire
             </button>
-            <button type="button" className="org-btn" onClick={() => setRetiring(false)}>
+            <button type="button" className="btn" onClick={() => setRetiring(false)}>
               Keep it
             </button>
           </div>
@@ -769,7 +770,7 @@ function PickPerson({ label, button, busy, people, testId, onPick }: { label: st
           ))}
         </select>
       </label>
-      <button type="submit" className="org-btn" disabled={busy || account === ''}>
+      <button type="submit" className="btn" disabled={busy || account === ''}>
         {button}
       </button>
     </form>
@@ -806,7 +807,7 @@ function GiveFolder({ busy, grantable, onGive }: { busy: boolean; grantable: rea
           ))}
         </select>
       </label>
-      <button type="submit" className="org-btn" disabled={busy}>
+      <button type="submit" className="btn" disabled={busy}>
         Sign and give
       </button>
     </form>
@@ -864,7 +865,7 @@ export function TeamsPage({ organisation, where, scopes, grantable = [] }: { org
   if (teams.status === 'error') {
     return (
       <section className="org-page">
-        <div className="org-page__title">Teams</div>
+        <PageHeader title="Teams" />
         <p className="home__error" role="alert">
           {teams.message}
         </p>

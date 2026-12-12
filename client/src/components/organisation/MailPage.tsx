@@ -72,7 +72,7 @@ export function MailView({ data, onRefresh, busy }: { data: MailPageData; onRefr
       </table>
       <div className="org-mail__head">
         <div className="org-field__label">Sent for this organisation</div>
-        <button type="button" className="home__btn btn-small" disabled={busy} onClick={onRefresh} data-testid="steward-mail-refresh">
+        <button type="button" className="btn btn-small" disabled={busy} onClick={onRefresh} data-testid="steward-mail-refresh">
           {busy ? 'Checking…' : 'Check again'}
         </button>
       </div>

@@ -307,18 +307,18 @@ export function BuildingPlan({ organisationId, building, closets, designs, onDes
         )}
         {canDraw && mode.kind === 'view' && (
           <>
-            <label className="building-plan__btn">
+            <label className="btn">
               <input type="file" accept={PICTURE_TYPES} hidden data-testid="building-plan-picture" onChange={(e) => void takePicture(e.target.files?.[0])} />
               {plan?.fileId ? 'Replace the picture' : 'Add a plan picture'}
             </label>
             {plan?.fileId && (
-              <button type="button" className="building-plan__btn" onClick={() => setMode({ kind: 'scale', points: [] })}>
+              <button type="button" className="btn" onClick={() => setMode({ kind: 'scale', points: [] })}>
                 Set the scale
               </button>
             )}
             <button
               type="button"
-              className="building-plan__btn"
+              className="btn"
               disabled={unscaled}
               title={unscaled ? 'Set the scale first, so rooms come out the right size' : undefined}
               onClick={() => {
@@ -331,17 +331,17 @@ export function BuildingPlan({ organisationId, building, closets, designs, onDes
           </>
         )}
         {mode.kind !== 'view' && (
-          <button type="button" className="building-plan__btn" onClick={() => setMode({ kind: 'view' })}>
+          <button type="button" className="btn" onClick={() => setMode({ kind: 'view' })}>
             Cancel
           </button>
         )}
         {mode.kind === 'view' && designId != null && roomsHere.length > 0 && (
-          <button type="button" className="building-plan__btn" data-testid="building-plan-door-labels" onClick={() => setLabels(doorLabels(roomsHere))}>
+          <button type="button" className="btn" data-testid="building-plan-door-labels" onClick={() => setLabels(doorLabels(roomsHere))}>
             Print door labels
           </button>
         )}
         {plan?.fileId && (
-          <button type="button" className="building-plan__btn" aria-pressed={hidePicture} onClick={() => setHidePicture(!hidePicture)}>
+          <button type="button" className="btn" aria-pressed={hidePicture} onClick={() => setHidePicture(!hidePicture)}>
             {hidePicture ? 'Show the picture' : 'Hide the picture'}
           </button>
         )}
@@ -371,7 +371,7 @@ export function BuildingPlan({ organisationId, building, closets, designs, onDes
         <p className="places-map__error" role="alert">
           {error.message}{' '}
           {error.reload && (
-            <button type="button" className="building-plan__btn" onClick={() => void load()}>
+            <button type="button" className="btn" onClick={() => void load()}>
               Reload
             </button>
           )}
@@ -474,7 +474,7 @@ function DistanceForm({ onSave }: { onSave: (typed: string) => void }) {
         Distance on the ground{' '}
         <input autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="4.2 m" data-testid="building-plan-distance" />
       </label>
-      <button type="submit" className="building-plan__btn">
+      <button type="submit" className="btn">
         Save the scale
       </button>
     </form>
@@ -500,7 +500,7 @@ function RoomNameForm({ closets, onSave }: { closets: readonly Scope[]; onSave: 
           <option key={c.scopeId} value={c.displayName} />
         ))}
       </datalist>
-      <button type="submit" className="building-plan__btn">
+      <button type="submit" className="btn">
         Save the room
       </button>
     </form>
@@ -529,7 +529,7 @@ function RoomPanel({ room, closet, closetHasDesign, canDraw, onOpenCloset, onPri
     <aside className="building-plan__panel" aria-label={`Room ${room.label}`} data-testid="building-plan-panel">
       <div className="building-plan__panel-head">
         <span className="building-plan__panel-name">{room.label}</span>
-        <button type="button" className="building-plan__btn" onClick={onClose}>
+        <button type="button" className="btn" onClick={onClose}>
           Close
         </button>
       </div>
@@ -539,7 +539,7 @@ function RoomPanel({ room, closet, closetHasDesign, canDraw, onOpenCloset, onPri
       </p>
       {closet ? (
         closetHasDesign ? (
-          <button type="button" className="building-plan__btn" onClick={() => onOpenCloset(closet.scopeId)}>
+          <button type="button" className="btn" onClick={() => onOpenCloset(closet.scopeId)}>
             Open the closet {closet.displayName}
           </button>
         ) : (
@@ -549,7 +549,7 @@ function RoomPanel({ room, closet, closetHasDesign, canDraw, onOpenCloset, onPri
         <p className="places-map__note">No closet folder has this name. Name the room as a closet folder to open it from here.</p>
       )}
       {onPrintLabel && (
-        <button type="button" className="building-plan__btn" data-testid="building-plan-door-label" onClick={onPrintLabel}>
+        <button type="button" className="btn" data-testid="building-plan-door-label" onClick={onPrintLabel}>
           Print door label
         </button>
       )}
@@ -564,10 +564,10 @@ function RoomPanel({ room, closet, closetHasDesign, canDraw, onOpenCloset, onPri
           <label>
             Name <input value={label} onChange={(e) => setLabel(e.target.value)} />
           </label>
-          <button type="submit" className="building-plan__btn">
+          <button type="submit" className="btn">
             Rename
           </button>
-          <button type="button" className="building-plan__btn building-plan__btn--danger" onClick={onRemove}>
+          <button type="button" className="btn btn-danger" onClick={onRemove}>
             Remove the room
           </button>
         </form>
