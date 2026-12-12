@@ -183,32 +183,6 @@
   margin-right: var(--s2);
 }
 
-.building-plan__btn {
-  display: inline-flex;
-  align-items: center;
-  height: var(--control-h);
-  padding: 0 var(--s3);
-  border: var(--rule-hair) solid var(--control-line);
-  background: var(--control-bg);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--t-small);
-  cursor: pointer;
-}
-
-.building-plan__btn:hover:not(:disabled) {
-  background: var(--control-bg-hover);
-}
-
-.building-plan__btn:disabled {
-  color: var(--muted);
-  cursor: default;
-}
-
-.building-plan__btn--danger {
-  color: var(--danger);
-}
-
 .building-plan__hint {
   min-height: 1.4em;
   margin: var(--s2) 0;

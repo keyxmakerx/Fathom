@@ -83,7 +83,7 @@ export function HistoryPanel({ history, accountId, accountAddress, canDraw, rest
         <div className="history__actions">
           <button
             type="button"
-            className="history__btn"
+            className="btn"
             onClick={() => {
               setConfirming(false);
               history.back();
@@ -92,7 +92,7 @@ export function HistoryPanel({ history, accountId, accountAddress, canDraw, rest
             Back to now
           </button>
           {canDraw && picked.version !== latest && !confirming && (
-            <button type="button" className="history__btn history__btn--primary" onClick={() => setConfirming(true)}>
+            <button type="button" className="btn btn-main" onClick={() => setConfirming(true)}>
               Restore this version
             </button>
           )}
@@ -101,12 +101,12 @@ export function HistoryPanel({ history, accountId, accountAddress, canDraw, rest
               <p>
                 {restoreText} It is saved as a new version; both stay in this list.
               </p>
-              <button type="button" className="history__btn" onClick={() => setConfirming(false)}>
+              <button type="button" className="btn" onClick={() => setConfirming(false)}>
                 Cancel
               </button>
               <button
                 type="button"
-                className="history__btn history__btn--primary"
+                className="btn btn-main"
                 onClick={() => {
                   setConfirming(false);
                   onRestore();

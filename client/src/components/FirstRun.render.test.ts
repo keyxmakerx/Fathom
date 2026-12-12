@@ -398,12 +398,12 @@ describe('step 4, the recovery codes', () => {
     expect(stepFour).toContain(ADDRESS);
   });
 
-  it('keeps Done shut behind "I have saved these"', () => {
+  it('keeps Continue shut behind "I have saved these"', () => {
     // The server keeps only hashes of these, so this screen is the only time
     // they exist; the gate is a control that has to be pressed.
     expect(stepFour).toContain('I have saved these.');
     expect(stepFour).toContain('aria-checked="false"');
-    expect(stepFour).toMatch(/<button[^>]*disabled[^>]*>Done<\/button>/);
+    expect(stepFour).toMatch(/<button[^>]*disabled[^>]*>Continue<\/button>/);
   });
 });
 

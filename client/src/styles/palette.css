@@ -54,30 +54,7 @@
   text-transform: uppercase;
 }
 
-.float-sheet__close {
-  height: var(--control-h, 28px);
-  padding: 0 var(--s3);
-  border: var(--rule-hair) solid var(--control-line, var(--hairline));
-  border-radius: var(--radius-control, 0);
-  background: var(--control-bg, transparent);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--t-micro);
-  font-weight: 700;
-  letter-spacing: var(--track-label);
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: background var(--m-hover, 120ms) var(--m-ease, cubic-bezier(0.2, 0, 0, 1));
-}
-
-.float-sheet__close:hover {
-  background: var(--control-bg-hover, var(--surface));
-}
-
-.float-sheet__close:focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: 1px;
-}
+/* Its close is the one × (components/ui/NavButtons.tsx). */
 
 /* The palette */
 .palette__box {

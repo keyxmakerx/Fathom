@@ -1,4 +1,4 @@
-// Test harness for the drawing drives, copied into client/src/ as drive.tsx
+// Test harness for the drawing drives, copied into client/src/ under this run's name (`run.mjs`)
 // only while a drive runs. Mounts the real App signed in, with fetch answered
 // here; the redaction gate is the real wasm, never reimplemented.
 import { StrictMode } from 'react';
@@ -23,6 +23,7 @@ import {
   seedHostsScene,
   seedFolderScene,
   seedLookScene,
+  seedShipmentsScene,
   seedCableGroupsScene,
   seedCableGroupsSpeedScene,
   seedShowScene,
@@ -205,6 +206,7 @@ async function main() {
   else if (scene === 'hosts') doc = seedHostsScene(ME);
   else if (scene === 'folder') doc = seedFolderScene(ME);
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
+  else if (scene === 'shipments') doc = seedShipmentsScene(catalogue, ME);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
@@ -402,6 +404,15 @@ async function main() {
       return json({ steward: false, teams: [] });
     }
     if (method === 'GET' && p === '/organisations') {
+      // `orgs=many` (sign-off ui-r1-narrow): two more organisations and a practice space, for Home's list and picker.
+      if (params.get('orgs') === 'many') {
+        return json([
+          { organisation_id: ORG_ID, display_name: 'Drive Org' },
+          { organisation_id: 'org-drive-2', display_name: 'Riverside clinic' },
+          { organisation_id: 'org-drive-3', display_name: 'Harbour office' },
+          { organisation_id: 'org-drive-practice', display_name: 'Practice space', practice: true },
+        ]);
+      }
       return json([{ organisation_id: ORG_ID, display_name: 'Drive Org' }]);
     }
     if (method === 'GET' && p === `${org}/scopes`) {

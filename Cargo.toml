@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/fathom-artifact",
+    "crates/fathom-barcode",
     "crates/fathom-canon",
     "crates/fathom-corpus",
     "crates/fathom-emit",
@@ -59,6 +60,9 @@ opt-level = 2
 [profile.dev.package.fathom-workspace]
 opt-level = 2
 [profile.dev.package.fathom-ir]
+opt-level = 2
+# The barcode reader's tests draw and read a few thousand camera-like frames; the same reason.
+[profile.dev.package.fathom-barcode]
 opt-level = 2
 
 # 42 §8.1's release profile — the one the WASM artifact gates measure under.

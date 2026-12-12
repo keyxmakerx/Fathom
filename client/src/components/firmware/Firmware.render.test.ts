@@ -95,7 +95,7 @@ describe('the Firmware list (r14-b1)', () => {
 
   it('puts a Copy button for the whole hash beside the short one, for readers too', () => {
     const reader = html(api(world().doc, { canEdit: false, canStage: false, isSteward: false }));
-    expect(reader).toMatch(/9f2c…a41e <button type="button" class="fw-btn btn-quiet">Copy<\/button>/);
+    expect(reader).toMatch(/9f2c…a41e <button type="button" class="btn btn-quiet">Copy<\/button>/);
   });
 
   it('marks an image a re-check found changed, right beside its hash', () => {
@@ -234,7 +234,7 @@ describe('an image page', () => {
   it('a Firmware holder (r95) gets Upload, Edit models, the link and Retire, but not the activity', () => {
     const holder = api(world().doc, { canStage: true, isSteward: false });
     expect(renderToStaticMarkup(createElement(FirmwareList, { api: holder, onOpenImage: noop, onOpenModel: noop, onOpenDevices: noop, onUpload: noop }))).toContain('+ Upload image');
-    expect(renderToStaticMarkup(createElement(FirmwareList, { api: holder, onOpenImage: noop, onOpenModel: noop, onOpenDevices: noop, onUpload: noop }))).toContain('class="fw-btn fw-shine"');
+    expect(renderToStaticMarkup(createElement(FirmwareList, { api: holder, onOpenImage: noop, onOpenModel: noop, onOpenDevices: noop, onUpload: noop }))).toContain('class="btn fw-shine"');
     const page = renderToStaticMarkup(createElement(ImagePage, { api: holder, rowKey: 'img:' + IMG_ID, onOpenModel: noop }));
     expect(page).toContain('Edit models');
     expect(page).toContain('One-time link');

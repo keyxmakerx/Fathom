@@ -23,6 +23,7 @@ demo-estate = ["fathom-inventory/demo-estate"]
 inspect = []
 
 [dependencies]
+fathom-barcode = { path = "../fathom-barcode" }
 fathom-corpus = { path = "../fathom-corpus" }
 fathom-find = { path = "../fathom-find" }
 fathom-graph = { path = "../fathom-graph" }

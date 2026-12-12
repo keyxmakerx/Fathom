@@ -395,7 +395,52 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
         .merge(orders_routes::routes())
+        .merge(unsorted_routes::routes())
         .with_state(state)
+}
+
+/// Opens the organisation's transaction as the signed caller, binds `$tx` and `$auth` (and, in the
+/// third form, the device-reading keys as `$keys`), runs `$body`, and commits only if it got that
+/// far. The second form turns an `Err` from `$body` into a response with `$on_err` and does not
+/// commit. One copy for every child route module; the names it uses (`begin_org`, `Authority`,
+/// `SessionError`, `ReadingKeys`) are resolved where it is called.
+macro_rules! in_org {
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr) => {
+        in_org!(@open $state, $signed, $organisation, $tx, $auth, { $body })
+    };
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr, or $on_err:expr) => {
+        in_org!(@open $state, $signed, $organisation, $tx, $auth, {
+            match $body {
+                Ok(v) => v,
+                Err(e) => return Ok($on_err(e)),
+            }
+        })
+    };
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident, $keys:ident| $body:expr) => {
+        in_org!(@open $state, $signed, $organisation, $tx, $auth, {
+            let $keys = ReadingKeys::derive($auth.tenant_key, &$auth.ctx.tenant().to_string());
+            $body
+        })
+    };
+    (@open $state:expr, $signed:expr, $organisation:expr, $tx:ident, $auth:ident, $body:block) => {{
+        let mut client = $state
+            .sessions
+            .pool()
+            .get()
+            .await
+            .map_err(SessionError::Pool)?;
+        let ($tx, ctx, tenant_key) =
+            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
+        let $auth = Authority {
+            ring: &$state.ring,
+            ctx: &ctx,
+            tenant_key: &tenant_key,
+            watch: &$state.watch,
+        };
+        let out = $body;
+        $tx.commit().await.map_err(SessionError::Db)?;
+        out
+    }};
 }
 
 mod ai_routes;
@@ -413,6 +458,8 @@ mod orders_routes;
 // Teams (ADR-0081): propose, sign, list, rename, history.
 mod plan_approval_routes;
 mod teams_routes;
+// Receive and Unsorted (ADR-0094 decision 10): things taken in, waiting to be sorted.
+mod unsorted_routes;
 
 // ---- The extractor: `api::Signed`'s pattern, against `DesignApiState` ----
 
@@ -831,6 +878,20 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         DesignError::CountConflict { state, version } => (
             StatusCode::CONFLICT,
             format!("that count is {state} (at version {version}); reload and try again\n"),
+        )
+            .into_response(),
+        DesignError::InvalidUnsorted(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::UnsortedCap(why) => {
+            (StatusCode::TOO_MANY_REQUESTS, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchUnsorted => {
+            (StatusCode::NOT_FOUND, "no such unsorted entry\n").into_response()
+        }
+        DesignError::UnsortedConflict { state, version } => (
+            StatusCode::CONFLICT,
+            format!("that entry is {state} (at version {version}); reload and try again\n"),
         )
             .into_response(),
         DesignError::NoSuchFile => (StatusCode::NOT_FOUND, "no such file\n").into_response(),
@@ -3180,7 +3241,12 @@ async fn read_file_handler(
     };
     let bytes = designs::read_file_in_tx(&tx, &auth, design_id, scope, &file).await?;
     tx.commit().await.map_err(SessionError::Db)?;
+    Ok(download_response(bytes))
+}
 
+/// Stored bytes handed back as a download, never rendered: `application/octet-stream`,
+/// `attachment`, `nosniff`, `no-store`. Doc files and Unsorted photos both answer with it.
+fn download_response(bytes: Vec<u8>) -> Response {
     let mut headers = HeaderMap::new();
     for (name, value) in [
         (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
@@ -3190,7 +3256,7 @@ async fn read_file_handler(
     ] {
         headers.insert(name, value.parse().expect("a static header value is valid"));
     }
-    Ok((StatusCode::OK, headers, bytes).into_response())
+    (StatusCode::OK, headers, bytes).into_response()
 }
 
 // ---- Save ----
@@ -4970,10 +5036,15 @@ async fn reopen_correction_handler(
 
 // ---- Verify: counts ----
 
-fn parse_count_id(text: &str) -> Result<String, SessionError> {
+/// A ULID path segment in its canonical form; `what` names it in the refusal.
+fn parse_ulid(text: &str, what: &'static str) -> Result<String, SessionError> {
     fathom_id::Ulid::decode(text)
         .map(|u| u.to_string())
-        .map_err(|_| SessionError::Malformed("count id"))
+        .map_err(|_| SessionError::Malformed(what))
+}
+
+fn parse_count_id(text: &str) -> Result<String, SessionError> {
+    parse_ulid(text, "count id")
 }
 
 /// `GET /organisations/{o}/designs/{d}/counts`: a `draw` caller sees every open and finished count

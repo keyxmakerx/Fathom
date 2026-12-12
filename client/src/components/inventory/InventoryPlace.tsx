@@ -30,6 +30,7 @@ import { listIssues } from '../../document/issues';
 import { isNodeOfKind, type Document } from '../../document/model';
 import { restoreTo } from '../../document/restore';
 import { SampleChip } from '../home/SampleChip';
+import { withStartAgain } from '../shell/path';
 import { sampleOfDesign } from '../home/firstSteps';
 import { ToolRow } from './ToolRow';
 import { EverywherePanel } from './EverywherePanel';
@@ -44,7 +45,7 @@ import { imageRows } from '../firmware/images';
 import { modelKey, modelOfKey, modelTableRows } from '../firmware/rows';
 import { nextSorts, setSort, sortRows } from './sorting';
 import { ColumnMenu } from './ColumnMenu';
-import { fitColumns } from './fitColumns';
+import { phoneColumns } from './fitColumns';
 import { usePhone } from '../phone/usePhone';
 import { useWindowWidth } from '../shell/Dock';
 import { ListFoot } from './ListFoot';
@@ -60,6 +61,11 @@ import { FindBox } from './FindBox';
 import { buildSearchIndex, type Hit } from './search';
 import { WhereBar } from './WhereBar';
 import { CountPage, CountsList } from '../verify/CountsPage';
+import { ReceiveSheet } from '../receive/ReceiveSheet';
+import { UnsortedPage } from '../receive/UnsortedPage';
+import { useUnsorted } from '../receive/useUnsorted';
+import { ReceiveOrder } from '../receive/receiveOrder';
+import { useReceiving } from '../receive/useReceiving';
 import type { VerifyApi } from '../verify/useVerify';
 import type { CountScope } from '../verify/classify';
 import { verifyScopeFromWhere } from '../verify/scope';
@@ -226,7 +232,13 @@ export function InventoryPlace(props: InventoryPlaceProps) {
 
   const { ls, go, back: stepBack, backLabel, moves } = useListState();
   // r31-bar A: the Sheet face, kept in this browser (`sheetPref.ts`).
-  const [sheet, setSheet] = useState(loadSheet);
+  const [sheetPref, setSheet] = useState(loadSheet);
+  // A phone draws the columns that fit its width; the table never scrolls sideways there (ADR-0075).
+  const phone = usePhone();
+  // Sign-off ui-r1-narrow: a phone has one tab bar, its own. Find is always the Inventory face there, with the
+  // kinds in the picker at its top; the Sheet's own tabs along the foot were a second bar above the phone's.
+  // The choice is kept for the desk.
+  const sheet = sheetPref && !phone;
   // ADR-0076: Parts shows what is fitted, or what is on hand (spares, on order, away for repair).
   // Kept for the session, like the rest of the list, so leaving for the canvas and coming back keeps it.
   const [onHand, setOnHandState] = useState(() => readSession(ON_HAND_KEY) === '1');
@@ -272,6 +284,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const [mine, setMine] = useState<SavedView[]>(loadMine);
 
   const corrections = useCorrections(organisationId, session.designId);
+  const unsorted = useUnsorted(organisationId, verify ? (session.designId ?? undefined) : undefined);
   const firmware = useContext(FirmwareContext);
 
   const view = useMemo<ClosetView>(() => (doc ? viewOfAll(doc, catalogue) : EMPTY_VIEW), [doc, catalogue]);
@@ -447,6 +460,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     issues: doc ? listIssues(doc).length : 0,
     tags: doc ? listTags(doc, { includeEmpty: true }).length : 0,
     counts: verify ? verify.store.list.filter((c) => c.state === 'finished').length : 0,
+    unsorted: verify ? unsorted.list.filter((e) => e.state === 'waiting').length : 0,
     models: modelCount,
     firmware: firmwareCount,
     passwords: vaultCount,
@@ -482,10 +496,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     return picked.length > 0 ? picked : columnsAll.slice(0, 4);
   }, [columnsAll, prefs, kind, lens]);
 
-  // A phone draws the columns that fit its width; the table never scrolls sideways there (ADR-0075).
-  const phone = usePhone();
+  // Sign-off ui-r1-narrow: on a phone, the name and where it is; the rest is on the row's page.
   const windowWidth = useWindowWidth();
-  const shownColumns = useMemo(() => (phone ? fitColumns(columns, windowWidth) : columns), [phone, columns, windowWidth]);
+  const shownColumns = useMemo(() => (phone ? phoneColumns(columns, windowWidth) : columns), [phone, columns, windowWidth]);
 
   const schema = useMemo(() => schemaFor(kindWord(kind), columnsAll, FACETS[kind] ?? []), [kind, columnsAll]);
   const filtered = useMemo(() => filterRows(baseRows, schema, q), [baseRows, schema, q]);
@@ -562,7 +575,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
 
   useEffect(() => {
     if (!onPrintableChange) return undefined;
-    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'counts' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
+    if (doc == null || kind === 'networks' || kind === 'issues' || kind === 'tags' || kind === 'counts' || kind === 'unsorted' || kind === 'firmware' || kind === 'passwords' || kind === 'everywhere') {
       onPrintableChange(null);
       return undefined;
     }
@@ -785,6 +798,8 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     void verify.begin(scope).then((refused) => setVerifyMsg(refused));
   };
   const openCount = (id: string) => push({ kind: 'counts', q: '', sorts: [], view: '', open: id, tab: '' });
+  // Receive and Unsorted (ADR-0094 decision 10): kept beside Verify, and absent where Verify is.
+  const receiving = useReceiving(doc, verifyHere?.scope ? { id: verifyHere.scope.id, label: verifyHere.words } : null);
   const openCountedItem = (nodeId: string) => {
     const hash = doc ? scanHash(doc, nodeId) : null;
     const st = hash ? parseHash(hash) : null;
@@ -982,7 +997,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const resetSample = async () => {
     if (loadFirstSave == null || accountId == null || doc == null) return;
     const first = await loadFirstSave();
-    applyDocChange(restoreTo(doc, first, 'Reset the sample', { actor: accountId, now: Date.now() }));
+    applyDocChange(restoreTo(doc, first, 'Started the sample again', { actor: accountId, now: Date.now() }));
   };
   // Back is the tool row's, first in it, only while there is a page to go back from.
   const framed = Boolean(adding || (openKey && (ipamPage || page || (kind === 'addresses' && openRow) || kind === 'counts')));
@@ -1003,15 +1018,17 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     <SelectThingHint.Provider value="Open its page">
     <Shell
       {...shellProps}
+      path={withStartAgain(shellProps.path, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)}
       sideTabs={sideTabs}
       lens={lens}
       editor={null}
       viewOnly={!canDraw}
       mainView={mainView}
-      designExtra={doc != null && isSample ? <SampleChip onReset={canDraw && loadFirstSave != null ? resetSample : undefined} /> : undefined}
+      designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined}
       doing={doc != null ? doing : undefined}
     >
       {labels ? <LabelsPreview items={labels.items} note={labels.note} cables={labels.cables} brotherRows={labels.brotherRows} onClose={() => setLabels(null)} /> : null}
+      {receiving.open && verify ? <ReceiveSheet store={unsorted} place={receiving.place} order={receiving.order} onClose={receiving.close} /> : null}
       {doc == null ? (
         <div className="inventory-place__loading">{loadError ?? <SkeletonRows label="Opening the design…" rows={9} />}</div>
       ) : (
@@ -1080,6 +1097,27 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                 <CountsList api={verify} doc={doc} onOpen={openCount} />
               )}
             </div>
+          ) : kind === 'unsorted' ? (
+            <div className="inventory-place__main">
+              {!verify || !session.designId ? (
+                <p className="inventory-place__muted">Unsorted is kept with a saved design.</p>
+              ) : (
+                <UnsortedPage
+                  store={unsorted}
+                  doc={doc}
+                  getDoc={() => liveDoc.current}
+                  canDraw={canDraw}
+                  accountId={accountId ?? ''}
+                  actor={ctx.actor ?? undefined}
+                  organisationId={organisationId}
+                  designId={session.designId}
+                  premisesId={addTo}
+                  apply={(next) => session.applyAndConfirm(next)}
+                  onReceive={receiving.start}
+                  receiveInto={receiving.place?.label ?? null}
+                />
+              )}
+            </div>
           ) : kind === 'networks' ? (
             <div className="inventory-place__main inventory-place__main--flush">
               <NetworksPanel doc={doc} derived={networksDerived} view={view} applyDocChange={applyDocChange} canDraw={canDraw} />
@@ -1128,7 +1166,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
           ) : kind === 'parts' && onHand && doc && !openKey ? (
             <div className="inventory-place__main">
               <PartsSwitch onHand={onHand} onChange={setOnHand} />
-              <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} />
+              <ReceiveOrder.Provider value={verify ? receiving.startOrder : null}>
+                <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} />
+              </ReceiveOrder.Provider>
             </div>
           ) : kind === 'everywhere' ? (
             <div className="inventory-place__main">

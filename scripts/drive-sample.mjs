@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copiesMade, watchCopies } from './drive-lib/copies.mjs';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -22,15 +23,16 @@ const CHROME = process.env.PW_CHROMIUM
   || '/opt/pw-browsers/chromium';
 const CLIENT = ROOT + '/client';
 const DRIVE_LIB = ROOT + '/scripts/drive-lib';
-const PORT = 5347;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 
-const PREVIEW_HTML = CLIENT + '/drive.html';
-const PREVIEW_TSX = CLIENT + '/src/drive.tsx';
-const PREVIEW_SEED = CLIENT + '/src/drive-seed.ts';
-const PREVIEW_CATALOGUE = CLIENT + '/public/drive-catalogue.json';
+const HARNESS = harnessFiles(CLIENT);
+const PREVIEW_HTML = HARNESS.html;
+const PREVIEW_TSX = HARNESS.tsx;
+const PREVIEW_SEED = HARNESS.seed;
+const PREVIEW_CATALOGUE = HARNESS.catalogue;
 
 // Step 0: the wasm artefact.
 const WASM_ARTIFACT = CLIENT + '/public/engine/fathom_wasm.wasm';
@@ -59,13 +61,13 @@ writeFileSync(
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/drive.tsx"></script>
+    <script type="module" src="${HARNESS.script}"></script>
   </body>
 </html>
 `,
 );
 mkdirSync(CLIENT + '/public', { recursive: true });
-copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
+copyHarness(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX, HARNESS);
 copyFileSync(DRIVE_LIB + '/seed.ts', PREVIEW_SEED);
 copyFileSync(DRIVE_LIB + '/catalogue.json', PREVIEW_CATALOGUE);
 check('drive.html written', existsSync(PREVIEW_HTML));
@@ -86,7 +88,7 @@ try {
   viteProc.stdout.on('data', (d) => { viteLog += d.toString(); });
   viteProc.stderr.on('data', (d) => { viteLog += d.toString(); });
 
-  const up = await waitForServer(`${BASE}/drive.html`, 30_000);
+  const up = await waitForServer(`${BASE}/${HARNESS.page}`, 30_000);
   check('client dev server answers /drive.html', up, up ? '' : viteLog.slice(-2000));
   if (!up) throw new Error('dev server did not come up');
 
@@ -98,7 +100,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=${scene}`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=${scene}`);
     await page.waitForSelector('.react-flow__pane', { timeout: 15_000 });
     await page.waitForTimeout(600);
     return { context, page, pageErrors };
@@ -113,7 +115,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.waitForTimeout(500);
     check(`[${scheme}] Home offers the sample home lab`, /Open the sample home lab/.test(await page.locator('.home-sample').innerText()));
@@ -299,11 +301,11 @@ try {
     const back = await cameraZoom();
     check('and - moves it back', Math.abs(back - leftAt) < 0.01, `${nearer} to ${back}`);
 
-    // Hide on the question card lasts the visit. It once came back each time a device was opened and left.
+    // The question card's × lasts the visit. It once came back each time a device was opened and left.
     const questionCard = page.getByTestId('ready-questions');
     check('the reopened sample offers its questions', (await questionCard.count()) === 1);
     if ((await questionCard.count()) === 1) {
-      await questionCard.getByRole('button', { name: 'Hide' }).click();
+      await questionCard.getByRole('button', { name: 'Close Try a question' }).click();
       await page.locator('.react-flow__node-chassis', { hasText: 'router-1' }).first().dispatchEvent('contextmenu', { button: 2, clientX: 0, clientY: 0 });
       await page.locator('.drawing-context-menu__item', { hasText: /^Open$/ }).click();
       await page.waitForSelector('[data-testid=jot]', { timeout: 10_000 });
@@ -469,7 +471,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -570,7 +572,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -886,7 +888,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -1118,7 +1120,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -1225,7 +1227,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -1318,7 +1320,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -1393,7 +1395,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -1574,7 +1576,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -1700,7 +1702,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });
@@ -2170,7 +2172,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=home`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=home`);
     await page.waitForSelector('.home-sample', { timeout: 15_000 });
     await page.getByRole('button', { name: 'Open sample' }).click();
     await page.waitForSelector('.react-flow__pane', { timeout: 20_000 });

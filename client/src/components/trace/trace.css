@@ -233,6 +233,18 @@
   font-weight: 700;
 }
 
+/* The card's title folds and unfolds it: a plain line of bold words, not a box. */
+.trace-questions__fold {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--ink);
+}
+
 /* Above the closet the site or building is drawn over the canvas (ADR-0074). The card is the canvas's, so it
    waits underneath with it rather than sitting on the page above. */
 .shell__drawing:has(> .places-map) .trace-questions {

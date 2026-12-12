@@ -9,6 +9,7 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 
 use crate::protocol::{self, ERR_BAD_FRAME};
+use crate::reqbytes::u32_at;
 
 /// The parameter ranges a request may ask for: (min, max) of memory in KiB, passes, lanes.
 /// The floor is OWASP's Argon2id minimum the server's own password hash uses (`credentials.rs`,
@@ -20,11 +21,6 @@ pub const BOUNDS: [(u32, u32); 3] = [(19_456, 262_144), (2, 10), (1, 4)];
 pub const SALT_LEN: usize = 16;
 pub const SECRET_LEN: usize = 16;
 pub const MAX_PASSPHRASE: usize = 1024;
-
-fn u32_at(req: &[u8], at: usize) -> Option<u32> {
-    req.get(at..at + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
 
 fn lp_at(req: &[u8], at: usize) -> Option<(&[u8], usize)> {
     let len = u32_at(req, at)? as usize;
