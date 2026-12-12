@@ -1,8 +1,9 @@
-//! Migrations: the machinery for changing the schema, and no schema.
+//! Migrations: the machinery for changing the schema.
 //!
-//! **This order applies exactly one migration and it creates the migrations
-//! table** (WO-11 §6 G8). See `migrations/0001_migrations_table.sql` for why
-//! that is a gate rather than an oversight.
+//! Every file in `migrations/` is embedded and applied in order, each once:
+//! any version not yet recorded in the migrations table runs, so a gap left by
+//! a branch still in flight is filled when it lands. The first migration
+//! creates that table (`migrations/0001_migrations_table.sql`).
 //!
 //! # Why the files are embedded rather than read from disk
 //!
@@ -512,12 +513,79 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // Which organisations a session has opened, so a Steward sees and ends only those (#50, #86).
+    // Numbered 0090: the feature-complete threads were given 0090 to 0099.
+    Migration {
+        version: 90,
+        name: "0090_session_organisations.sql",
+        sql: include_str!("../migrations/0090_session_organisations.sql"),
+    },
+    Migration {
+        version: 91,
+        name: "0091_view_links.sql",
+        sql: include_str!("../migrations/0091_view_links.sql"),
+    },
+    Migration {
+        version: 100,
+        name: "0100_passkeys.sql",
+        sql: include_str!("../migrations/0100_passkeys.sql"),
+    },
+    // Inventory views shared with the organisation (INV-1), shaped like 0076's templates.
+    // Numbered 0105: 0083 to 0104 are left for the threads working beside this one.
+    Migration {
+        version: 105,
+        name: "0105_shared_views.sql",
+        sql: include_str!("../migrations/0105_shared_views.sql"),
+    },
+    // Receive and Unsorted: things taken in that the design does not hold yet, and up to two
+    // photos each, sealed (ADR-0094 decision 10; VER-5). 0120 to 0124 were given to Verify so
+    // parallel branches do not collide.
+    Migration {
+        version: 120,
+        name: "0120_unsorted.sql",
+        sql: include_str!("../migrations/0120_unsorted.sql"),
+    },
     // Wi-Fi networks become rows of the estate index (MOD-10). Numbered 0125, the range MODEL-GAPS
     // gives the model-gap work, so a parallel branch's migration never takes the same number.
     Migration {
         version: 125,
         name: "0125_estate_wifi_rows.sql",
         sql: include_str!("../migrations/0125_estate_wifi_rows.sql"),
+    },
+    // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
+    // d49). Numbered 0150: the director gave this build 0150 to 0159.
+    Migration {
+        version: 150,
+        name: "0150_log_shipping.sql",
+        sql: include_str!("../migrations/0150_log_shipping.sql"),
+    },
+    // Engines as signed data packs and the operator's trusted author keys (ADR-0044 Phase 5,
+    // card research-engines-pastes). Numbered from the range 0170 to 0179 this work was given.
+    Migration {
+        version: 170,
+        name: "0170_engines.sql",
+        sql: include_str!("../migrations/0170_engines.sql"),
+    },
+    // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
+    // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
+    // 0189 were given to this work by the director thread.
+    Migration {
+        version: 180,
+        name: "0180_discovery_status.sql",
+        sql: include_str!("../migrations/0180_discovery_status.sql"),
+    },
+    // Every chain entry type in one list, applied after every migration that redefines it
+    // (combined PR 4): 0100 and 0180 each held 0075's list plus their own.
+    Migration {
+        version: 190,
+        name: "0190_entry_types_union.sql",
+        sql: include_str!("../migrations/0190_entry_types_union.sql"),
+    },
+    // A view shared with one design (d48): an index for its list. 0200 to 0209 are this build's.
+    Migration {
+        version: 200,
+        name: "0200_design_shared_views.sql",
+        sql: include_str!("../migrations/0200_design_shared_views.sql"),
     },
 ];
 

@@ -435,6 +435,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fathom-barcode"
+version = "0.1.0"
+
+[[package]]
 name = "fathom-canon"
 version = "0.1.0"
 
@@ -472,6 +476,10 @@ dependencies = [
  "fathom-id",
  "fathom-ir",
 ]
+
+[[package]]
+name = "fathom-http1"
+version = "0.1.0"
 
 [[package]]
 name = "fathom-id"
@@ -562,6 +570,7 @@ dependencies = [
  "fathom-canon",
  "fathom-corpus",
  "fathom-graph",
+ "fathom-http1",
  "fathom-id",
  "fathom-ingest",
  "fathom-ir",
@@ -592,6 +601,7 @@ name = "fathom-wasm"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "fathom-barcode",
  "fathom-canon",
  "fathom-corpus",
  "fathom-find",

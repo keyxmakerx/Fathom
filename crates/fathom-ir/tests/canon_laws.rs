@@ -236,10 +236,16 @@ fn schema_version_is_the_trees() {
     // field key 644; MINOR.
     // 0.40 -> 0.41: plaintext management services. Two optional fields on SystemSettings.
     // 0.41 -> 0.42: `ups` and `pdu` on `Device.role` (MOD-7); no field key; MINOR.
-    // 0.42 -> 0.44: Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10 to
-    // MOD-12): four kinds, nine edges, seventeen field keys (680-696); MINOR. (0.43 is
-    // another branch's; the combiner renumbers.)
-    assert_eq!(SCHEMA_VERSION, "0.44");
+    // 0.42 -> 0.43: load balancers (ADR-0093). Three kinds, five edges, keys 649-657; MINOR.
+    // 0.43 -> 0.44: StockItem joins the Docable class (VER-5); no field key; MINOR.
+    // 0.44 -> 0.45: shipments on spares (INV-3). `in_transit` on StockItem.state and two optional
+    // fields (StockItem.carrier, StockItem.tracking), field keys 770 and 771; and a spare's firmware (INV-4),
+    // StockItem.version and .platform, 772 and 773; MINOR.
+    // 0.45 -> 0.46: a doc's kind. One optional field (Doc.kind), field key 780; MINOR.
+    // 0.46 -> 0.47: Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10 to
+    // MOD-12): four kinds, nine edges, seventeen field keys (680-696); MINOR. (Built at 0.44,
+    // renumbered 0.47 in the merge of main.)
+    assert_eq!(SCHEMA_VERSION, "0.47");
 }
 
 #[test]
@@ -796,8 +802,9 @@ fn dispatch_names_every_registry_key() {
     // 578 -> 579: where a thing sits along a shelf (`SitsOn.x_mm`, 644, schema 0.40).
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
-    // 583 -> 600: Wi-Fi networks, hostnames, DNS servers and zones (680-696, schema 0.44).
-    assert_eq!(FIELD_KEYS.len(), 600, "the registry grew or shrank");
+    // 583 -> 592: load balancers (649-657, schema 0.43).
+    // 597 -> 614: Wi-Fi networks, hostnames, DNS servers and zones (680-696, schema 0.47).
+    assert_eq!(FIELD_KEYS.len(), 614, "the registry grew or shrank");
     // `()` is no slot type, so every key must reach an arm and refuse on the
     // type — which proves the arm exists. A missing arm would answer
     // `UnknownKey` instead.

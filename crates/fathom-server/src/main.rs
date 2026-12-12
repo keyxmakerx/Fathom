@@ -1,4 +1,5 @@
 //! The binary. See `lib.rs` for what this server is and is not.
+#![forbid(unsafe_code)]
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -308,6 +309,29 @@ async fn main() -> ExitCode {
     // chain master (for the site-scoped row key a session MAC uses), the deployment
     // identity (in every challenge) and §13 item 7's limits. `EpochWatch` is the one
     // per-process value §3.4 step 3 asks for.
+    // ADR-0100: passkeys are scoped to FATHOM_PUBLIC_URL's host, the one address people open
+    // Fathom at (the same setting mail links use). Unset, or an address that cannot be an RP ID
+    // (an IP address), turns passkeys off and says why; the app code is unaffected.
+    let passkey_rp = match config.public_url.as_deref() {
+        None => {
+            tracing::warn!(
+                "FATHOM_PUBLIC_URL is not set, so passkeys are off: people sign in with the code \
+                 from their authenticator app. Set it to the address people open Fathom at."
+            );
+            None
+        }
+        Some(url) => match fathom_server::webauthn::RelyingParty::from_public_url(url) {
+            Ok(rp) => Some(rp),
+            Err(why) => {
+                tracing::warn!(
+                    reason = why,
+                    "FATHOM_PUBLIC_URL cannot scope a passkey, so passkeys are off; a passkey \
+                     needs https:// and a domain name, or http://localhost"
+                );
+                None
+            }
+        },
+    };
     let sessions = Arc::new(
         fathom_server::sessions::SessionStore::new(
             pool.clone(),
@@ -315,7 +339,8 @@ async fn main() -> ExitCode {
             deployment.clone(),
             config.sign_in_limits,
         )
-        .with_address_check(config.session_address_check),
+        .with_address_check(config.session_address_check)
+        .with_passkeys(passkey_rp.clone()),
     );
     let watch = Arc::new(fathom_server::grants::EpochWatch::new());
     // ADR-0092: the overdue clock also runs on a timer, so an order's overdue rules are carried
@@ -402,6 +427,24 @@ async fn main() -> ExitCode {
             return ExitCode::from(8);
         }
     };
+    // ADR-0044 Phase 5: the image's engines, built from the tree and checked once here. One the
+    // tree cannot build, or that fails its own check, would be an engine the image cannot serve,
+    // so it stops the start like a catalogue that will not load.
+    let engine_ctx = match fathom_server::engines::EngineContext::load(
+        &corpus_root,
+        engine.schema(),
+    ) {
+        Ok((ctx, warnings)) => {
+            for warning in warnings {
+                tracing::warn!(%warning, "an image engine's signature was left off");
+            }
+            Arc::new(ctx)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "the image's engines could not be built; refusing to start");
+            return ExitCode::from(8);
+        }
+    };
     let sessions_for_firmware = Arc::clone(&sessions);
     let watch_for_firmware = Arc::clone(&watch);
     let watch_for_credentials = Arc::clone(&watch);
@@ -446,6 +489,8 @@ async fn main() -> ExitCode {
         Arc::new(fathom_server::device_read::SocketTransport { path })
             as Arc<dyn fathom_server::device_read::Transport>
     });
+    // The log shipping worker opens an HTTPS token's vault login under the same key.
+    let ship_fathom_key = fathom_key.clone();
     let designs = fathom_server::design_api::DesignApiState {
         sessions: Arc::clone(&sessions),
         watch,
@@ -460,6 +505,7 @@ async fn main() -> ExitCode {
         ai_connector,
         termix: config.termix.clone(),
         device_reader: device_reader.clone(),
+        log_ship: Arc::new(config.log_ship.clone()),
     };
 
     // The operator plane. ADR-0055 decision 3: the quorum is `min(2, live
@@ -501,6 +547,28 @@ async fn main() -> ExitCode {
         Arc::clone(&operators),
         mail_tls,
     ));
+
+    // Sign-off d49: each organisation's trail to its own log server, when the operator lists one.
+    if config.log_ship.hosts.is_empty() {
+        tracing::info!(
+            "FATHOM_LOG_SHIPPING_HOSTS is not set: no organisation can ship its trail to a log server"
+        );
+    } else {
+        tracing::info!(
+            hosts = ?config.log_ship.hosts,
+            "log shipping: Stewards may send their organisation's trail to these hosts only, over \
+             TLS to a certificate they pin"
+        );
+    }
+    // Run either way: with no host listed it sends nothing, but still bounds what waits for
+    // an organisation that had turned shipping on (attack round, finding 3).
+    fathom_server::log_ship::worker::spawn(
+        pool.clone(),
+        Arc::clone(&ring),
+        Arc::new(config.log_ship.clone()),
+        fathom_server::db::listener_config(&config).ok(),
+        ship_fathom_key,
+    );
 
     // ADR-0055 stream (c): where the console answers, as the console set it
     // (`src/placement.rs`). Loaded once; refreshed on every placement write, by the
@@ -568,6 +636,25 @@ async fn main() -> ExitCode {
                  and the way back is a restore"
             );
             return ExitCode::from(9);
+        }
+    }
+
+    // The image's engines, installed on a server that has never had them and kept in step while
+    // the image is what installed them (`engines::seed_from_image`). Sealed on the site chain as
+    // `image`. A failure here leaves the browser's gate without dictionaries, so it stops the start.
+    {
+        let seeded =
+            fathom_server::engines::seed_on_start(&pool, &ring, &deployment, &engine_ctx).await;
+        match seeded {
+            Ok(did) => {
+                for line in did {
+                    tracing::info!(%line, "engines from the image");
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "the image's engines could not be installed; refusing to start");
+                return ExitCode::from(8);
+            }
         }
     }
 
@@ -1021,6 +1108,12 @@ async fn main() -> ExitCode {
         setup_secret,
         client_address: client_address.clone(),
         watch: watch_for_credentials,
+        passkeys: Some(Arc::new(fathom_server::passkeys::PasskeyStore::new(
+            pool.clone(),
+            Arc::clone(&ring),
+            deployment.clone(),
+            passkey_rp,
+        ))),
     };
 
     // ---- ADR-0057 decision 5: the organisation claim ----
@@ -1036,7 +1129,7 @@ async fn main() -> ExitCode {
         // ADR-0055 stream (c): cloned, not moved; the placement router needs the same
         // session store.
         sessions: Arc::clone(&sessions),
-        operators,
+        operators: Arc::clone(&operators),
         ring: Arc::clone(&ring),
         client_address: client_address.clone(),
     };
@@ -1135,6 +1228,15 @@ async fn main() -> ExitCode {
                 reader: device_reader.clone(),
             },
         ))
+        // ADR-0044 Phase 5: Admin › Engines, inside the same gate.
+        .merge(fathom_server::engines::admin_router(
+            fathom_server::engines::EnginesAdminState {
+                sessions: Arc::clone(&sessions),
+                operators: Arc::clone(&operators),
+                client_address: client_address.clone(),
+                ctx: Arc::clone(&engine_ctx),
+            },
+        ))
         // The confirmation and the sweep: the first verified `/admin` request on the new
         // host inside the window confirms; an expired window writes its sealed revert.
         .layer(axum::middleware::from_fn_with_state(
@@ -1183,6 +1285,16 @@ async fn main() -> ExitCode {
                 .ok()
                 .filter(|d| !d.trim().is_empty())
                 .map(std::path::PathBuf::from),
+        },
+    ))
+    // ADR-0044 Phase 5: `GET /engines/dictionaries`, what the browser's redaction gate loads.
+    // Account-plane, on every host, like `/about`.
+    .merge(fathom_server::engines::router(
+        fathom_server::engines::EnginesState {
+            sessions: Arc::clone(&sessions),
+            client_address: client_address.clone(),
+            ring: Arc::clone(&ring),
+            ctx: Arc::clone(&engine_ctx),
         },
     ))
     .merge(admin_router);
@@ -1308,6 +1420,7 @@ async fn subcommand(args: &[String]) -> Option<ExitCode> {
     // configuration; `pg_dump` and `pg_restore` do the database's part.
     match args.first().map(String::as_str) {
         Some("backup") => return Some(fathom_server::backup_cli::backup(&args[1..])),
+        Some("engine") => return Some(fathom_server::engine_cli::run(&args[1..])),
         Some("keys-file") => return Some(fathom_server::backup_cli::keys_file(&args[1..])),
         Some("restore") => return Some(fathom_server::backup_cli::restore(&args[1..])),
         Some("dump-from") => return Some(fathom_server::backup_cli::dump_from(&args[1..])),
@@ -1317,8 +1430,9 @@ async fn subcommand(args: &[String]) -> Option<ExitCode> {
         eprintln!(
             "fathom-server: the subcommands are `healthcheck [--addr HOST:PORT]`, \
              `recover-operator <address>` (with `reissue-bootstrap-token` kept as a deprecated \
-             alias), `console-placement --reset`, and `backup`, `keys-file`, `restore` and \
-             `dump-from` (docs/OPERATING.md, Backups); with no arguments it runs the server"
+             alias), `console-placement --reset`, `backup`, `keys-file`, `restore` and \
+             `dump-from` (docs/OPERATING.md, Backups), and `engine` (docs/ENGINES.md); with no \
+             arguments it runs the server"
         );
         return Some(ExitCode::from(2));
     }

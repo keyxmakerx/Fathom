@@ -21,6 +21,7 @@
 //    `signIn` reads from; see its doc comment for why it falls back to the
 //    pending slot.
 
+import { fromBase64Url } from './bytes';
 import { normalizeLowS } from './p256';
 
 const ECDSA_P256: EcKeyGenParams = { name: 'ECDSA', namedCurve: 'P-256' };
@@ -50,7 +51,7 @@ export async function exportPrivateScalar(privateKey: CryptoKey): Promise<Uint8A
   if (!jwk.d) {
     throw new Error('this key has no private scalar to export');
   }
-  const raw = base64UrlToBytes(jwk.d);
+  const raw = fromBase64Url(jwk.d);
   if (raw.length === 32) return raw;
   if (raw.length > 32) throw new Error(`unexpected P-256 scalar length: ${raw.length} bytes`);
   const padded = new Uint8Array(32);
@@ -58,13 +59,6 @@ export async function exportPrivateScalar(privateKey: CryptoKey): Promise<Uint8A
   return padded;
 }
 
-function base64UrlToBytes(text: string): Uint8Array {
-  const base64 = text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '=');
-  const binary = atob(base64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
-  return out;
-}
 
 /** SEC1 uncompressed point (`0x04 || X || Y`, 65 bytes) -- the same shape
  * `authority::PUBLIC_KEY_LEN` names and `account_keys.public_key` stores. */

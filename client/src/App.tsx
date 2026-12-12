@@ -3,10 +3,10 @@ import type { FormEvent } from 'react';
 
 import { beginSignIn, completeSignIn, isSecondFactorNeeded, signOut, type SignInChallenge } from './api/auth';
 import { identityOfSlot, PRINCIPAL_KIND_OPERATOR } from './api/constants';
-import { appCodeEnrolmentRequired } from './api/credentials';
+import { appCodeEnrolmentRequired, fetchOwnName } from './api/credentials';
 import { ApiRefusal } from './api/errors';
 import { makePracticeSpace } from './components/home/practiceSpace';
-import { FIRST_SAMPLE_WORDS } from './components/home/PracticeWelcome';
+import { FIRST_SAMPLE_WORDS, type PracticeMade } from './components/home/PracticeWelcome';
 import { describeOwnNetworkFailure, makeOwnNetwork, OwnNetworkFailure, type OwnNetworkProgress, type PreparedOwnNetwork } from './components/home/ownNetwork';
 import {
   beginOperatorBootstrap,
@@ -53,8 +53,7 @@ import { PopoverRow, usePopoverClose } from './components/shell/Popover';
 import type { PathPart } from './components/shell/types';
 import { SignIn } from './components/SignIn';
 import { generateKeyPair, listKeySlots } from './crypto/keys';
-import { initialsFromAddress } from './initials';
-import { selfMark } from './selfMark';
+import { ownInitials, useOwnInitials } from './ownName';
 import { installExpiryTimers } from './state/expiryTimers';
 import { takeSignedOutNotice } from './state/signedOutNotice';
 import {
@@ -169,7 +168,7 @@ function AdminCodePromptForm({
         </div>
         <button
           type="submit"
-          className="home__btn btn-main"
+          className="btn btn-main"
           disabled={enteringConsole || operatorCode.trim().length === 0}
         >
           {enteringConsole ? 'Checking…' : 'Continue'}
@@ -185,6 +184,10 @@ function AdminCodePromptForm({
 
 export default function App() {
   const session = useSyncExternalStore(subscribe, getSession);
+  // UI review r1, H7: the bar's letters come from the account's own name (the server's rule, `initials.ts`), asked
+  // of the server once per address and remembered, so Home, Admin and the canvas show one mark.
+  const ownAddress = (getSessionOn(ACCOUNT_PLANE) ?? (session?.kind === 'operator' ? null : session))?.address ?? '';
+  useOwnInitials(ownAddress, ownAddress !== '' ? fetchOwnName : undefined);
 
   // ADR-0057 decision 4: restores the account session before first render,
   // so the sign-in door never flashes. Decision 6 excludes Site, which
@@ -416,7 +419,8 @@ export default function App() {
   const [operatorCodePending, setOperatorCodePending] = useState<OperatorSignInPending | null>(null);
   const [operatorCode, setOperatorCode] = useState('');
 
-  async function enterConsole(close: () => void) {
+  /** Answers 'refused' when the server says this account holds no operator custody (or the host has no console). */
+  async function enterConsole(close: () => void): Promise<'refused' | undefined> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return;
     // Already picked up in this browser: this is a change of plane, not a
@@ -485,10 +489,11 @@ export default function App() {
       // custody, and 404 is a host the console does not answer on. Neither
       // is worth a second press. The refusal shows on Home, behind this
       // popover, so this press closes it like any other.
+      close();
       if (error instanceof ApiRefusal && (error.status === 403 || error.status === 404)) {
         setCustodyRefused(true);
+        return 'refused';
       }
-      close();
     } finally {
       setEnteringConsole(false);
     }
@@ -566,7 +571,7 @@ export default function App() {
       if (!getSessionOn(OPERATOR_PLANE)) {
         await enterConsole(() => {});
         if (!getSessionOn(OPERATOR_PLANE)) {
-          setOwnError('Admin needs your verification code first. Type it above, then press Start drawing again.');
+          setOwnError('Admin needs your verification code first. Type it above, then press Continue again.');
           return false;
         }
       }
@@ -597,7 +602,7 @@ export default function App() {
   const [practiceBusy, setPracticeBusy] = useState(false);
   const [practiceError, setPracticeError] = useState<string | null>(null);
   const [practiceJustMade, setPracticeJustMade] = useState<string | null>(null);
-  async function makePractice(): Promise<string | null> {
+  async function makePractice(): Promise<PracticeMade> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return null;
     setCodeAskedBy('practice');
@@ -605,7 +610,9 @@ export default function App() {
     setPracticeError(null);
     try {
       if (!getSessionOn(OPERATOR_PLANE)) {
-        await enterConsole(() => {});
+        // Only someone who runs the server can make one (ADR-0069). The server is the one to say so: Home offers the
+        // space wherever Admin is offered, and the client cannot tell who runs the server until it asks.
+        if ((await enterConsole(() => {})) === 'refused') return 'refused';
         if (!getSessionOn(OPERATOR_PLANE)) {
           setPracticeError(`Admin needs your verification code first. Type it above, then press ${FIRST_SAMPLE_WORDS.open} again.`);
           return null;
@@ -922,33 +929,6 @@ export default function App() {
     );
   }
 
-  // ADR-0055 client (a): the account's own credential screen, opened from
-  // Home. **Placement is this stream's own call and the shell's owner may
-  // move it**: ADR-0055 gives every signed-in person a password and an app
-  // code to manage and `docs/UI-SPEC.md` has no place for them yet, so the
-  // way in is a text button above Home rather than a new region.
-  if (accountOpen && session.kind === 'steward') {
-    return (
-<Arriving>
-      <Account
-        address={session.address}
-        focus={accountFocus}
-        onClose={() => {
-          setAccountOpen(false);
-          setAccountFocus(undefined);
-        }}
-        onTypeItYourself={(organisationId) =>
-          setView((v) =>
-            v.kind === 'place' && v.organisation.organisationId === organisationId
-              ? { ...v, organisation: { ...v.organisation, typeItYourself: true } }
-              : v,
-          )
-        }
-      />
-</Arriving>
-    );
-  }
-
   // The organisation claim screen (ADR-0057 decision 5). Needs a steward
   // session to redeem against, so it never renders for the operator plane.
   if (claiming !== null && session.kind === 'steward') {
@@ -996,7 +976,7 @@ export default function App() {
   const account =
     session.kind === 'operator' && accountSession === null
       ? { initials: 'OP', address: session.address }
-      : { initials: selfMark((accountSession ?? session).address) ?? initialsFromAddress((accountSession ?? session).address), address: (accountSession ?? session).address };
+      : { initials: ownInitials((accountSession ?? session).address), address: (accountSession ?? session).address };
   const backToHome = (tab: HomeTab = 'designs') => {
     setHomeTab(tab);
     setView({ kind: 'home' });
@@ -1074,7 +1054,7 @@ export default function App() {
           ) : (
             <>
               <p className="home__muted">The server's own console: accounts, organisations, operators and settings.</p>
-              <button type="button" className="home__btn" disabled={enteringConsole} onClick={() => void enterConsole(() => {})}>
+              <button type="button" className="btn" disabled={enteringConsole} onClick={() => void enterConsole(() => {})}>
                 {enteringConsole ? 'Opening Admin…' : 'Open Admin'}
               </button>
             </>
@@ -1117,7 +1097,7 @@ export default function App() {
     zoom,
     onZoomIn: () => setZoom((z) => Math.min(400, z + 10)),
     onZoomOut: () => setZoom((z) => Math.max(10, z - 10)),
-    // Sign-off r74: the Work tab is Home's, for the whole organisation; the bar reaches it from anywhere.
+    // Sign-off r74: Home's Work tab, every site's work. In a design, DesignPlace makes it the design's fifth view (ui-r1-work).
     work: accountSessionOpen ? { on: view.kind === 'home' && homeTab === 'work', onOpen: () => backToHome('work') } : undefined,
   };
 
@@ -1138,6 +1118,44 @@ export default function App() {
   // rail, one title and one tab row, whichever plane is in view. Requests are
   // signed by the plane their path belongs to (`sessionForPath`), so Home's
   // own reads stay the account's while the console's are the operator's.
+  // ADR-0055 client (a): the account's own credential screen, from the account menu. Sign-off ui-r1-rules: a page
+  // inside the app, under the same bar, not a card of its own; the brand and Back both leave it.
+  if (accountOpen && session.kind === 'steward') {
+    const closeAccount = () => {
+      setAccountOpen(false);
+      setAccountFocus(undefined);
+    };
+    return (
+      <Shell
+        {...common}
+        place={null}
+        path={[{ label: 'Your account' }]}
+        tree={null}
+        onPlaceChange={() => {}}
+        mainView={backToDesign}
+        onHome={() => {
+          closeAccount();
+          backToHome();
+        }}
+      >
+        <Arriving>
+          <Account
+            address={session.address}
+            focus={accountFocus}
+            onClose={closeAccount}
+            onTypeItYourself={(organisationId) =>
+              setView((v) =>
+                v.kind === 'place' && v.organisation.organisationId === organisationId
+                  ? { ...v, organisation: { ...v.organisation, typeItYourself: true } }
+                  : v,
+              )
+            }
+          />
+        </Arriving>
+      </Shell>
+    );
+  }
+
   if (view.kind === 'home' || session.kind === 'operator') {
     return (
       <Shell

@@ -1,3 +1,4 @@
+import type { TrailShow } from './trailFilter';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useAiPreview } from '../ai/aiPreview';
@@ -112,6 +113,7 @@ import { routingMarks, tableLit, tableNames } from '../drawing/routingLens';
 import { linksMarks } from '../drawing/linksLens';
 import { RoutingContext, type RoutingApi } from '../drawing/RoutingTab';
 import { PowerLensContext } from '../drawing/powerFade';
+import { FilterChip, type FilterLit } from '../inventory/FilterOnCanvas';
 import { powerLensKeys } from '../../document/powerChain';
 import { TracePanel } from '../trace/TracePanel';
 import { useTraceElsewhere } from '../trace/traceElsewhere';
@@ -143,6 +145,7 @@ import { TroublePanel } from '../troubleshoot/TroublePanel';
 import { TroubleContext } from '../troubleshoot/troubleStore';
 import { useTroubleController } from '../troubleshoot/useTroubleController';
 import type { PathPart, ShellProps } from '../shell/types';
+import { withStartAgain } from '../shell/path';
 import { Shell } from '../Shell';
 import { addFreeBoxDoc, addSurfaceDeviceDoc, duplicateFreeDoc } from './freeActions';
 import { addFreeBoxFromTemplateDoc } from './freeActions';
@@ -178,6 +181,7 @@ import { EMPTY_HINT, autoOpenEquipment } from './emptyHints';
 import { cameraStopAt } from '../drawing/geometry';
 import { cameraForStop } from './zoomAim';
 import { siteLinkTouching } from '../../document/siteLinks';
+import { useAddressLinkFindings } from '../checks/addressLinks';
 import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
 import { fetchOrderHolds } from '../../api/orders';
@@ -253,7 +257,7 @@ function AddSurfaceControl({ onAdd }: { onAdd: (label: string, form: string) => 
   if (!open) {
     return (
       <button type="button" className="canvas-add" onClick={() => setOpen(true)}>
-        + Wall, floor or desk
+        + Add a surface…
       </button>
     );
   }
@@ -270,20 +274,21 @@ function AddSurfaceControl({ onAdd }: { onAdd: (label: string, form: string) => 
   }
 
   return (
-    <div>
-      <input placeholder="label" value={label} onChange={(e) => setLabel(e.target.value)} />
-      <select value={form} onChange={(e) => setForm(e.target.value)}>
+    // Sign-off ui-r1-rules: a surface, of kind Wall, Floor, Desk or Ceiling; Cancel sits beside the form's own action.
+    <div className="canvas-add-form">
+      <input placeholder="Name" aria-label="Surface name" value={label} onChange={(e) => setLabel(e.target.value)} />
+      <select value={form} aria-label="Kind of surface" onChange={(e) => setForm(e.target.value)}>
         {SURFACE_FORMS.map((f) => (
           <option key={f} value={f}>
-            {f}
+            {f.charAt(0).toUpperCase() + f.slice(1)}
           </option>
         ))}
       </select>
-      <button type="button" onClick={commit}>
-        add
+      <button type="button" className="btn btn-main" onClick={commit}>
+        Add
       </button>
-      <button type="button" onClick={() => setOpen(false)}>
-        cancel
+      <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>
+        Cancel
       </button>
       {refusal != null ? <div className="racks-place__refusal">{refusal}</div> : null}
     </div>
@@ -301,6 +306,8 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
    * the place component, never the session: nothing reloads, no queued
    * save is lost. */
   session: DesignSession;
+  /** Sign-off d49: the Trail's Show on canvas, drawn as tracked changes while no plan is open. */
+  trailShow?: TrailShow | null;
   /** The camera's continuous zoom, kept in agreement with the bar's
    * stepped `zoom`/`onZoomIn`/`onZoomOut` by the caller (`App.tsx`) — the
    * same single number, two ways to move it. */
@@ -322,6 +329,9 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   selectRequest?: { selection: Selection } | null;
   /** A saved issue to open on arrival ("Show on canvas" on an Inventory issue page); a fresh object per ask. */
   initialIssue?: { id: string } | null;
+  /** A relational filter shown on the canvas (d48): its results lit, the rest faded, a chip to clear it. */
+  filterLit?: FilterLit | null;
+  onClearFilterLit?: () => void;
   /** A firmware upgrade plan to make on arrival (a Firmware page asked); cleared by `onRequestsHandled` once made. */
   initialUpgrade?: { template: UpgradeTemplate } | null;
   /** A plan to open on arrival (a link on the Firmware pages). */
@@ -362,7 +372,7 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   onSelectedChange?: (id: string | null) => void;
   /** A device was opened (double-click): Home's Recent row remembers it. */
   onDeviceOpened?: (chassisId: string, name: string) => void;
-  /** The design as it was first saved: Reset sample puts the sample back to it (r30-small). */
+  /** The design as it was first saved: Start again puts the sample back to it (r30-small, ui-r1-sample A). */
   loadFirstSave?: () => Promise<Document>;
 }
 
@@ -384,7 +394,7 @@ function tidySentence(text: string): string {
 const NO_TARGETS: ReadonlySet<string> = new Set();
 
 /** What floats over the drawing: a fit keeps the closet clear of all three. */
-const fitCovers = () => ({ tools: canvasToolRow(), zoom: zoomButtons(), card: sampleCard() });
+const fitCovers = () => ({ tools: canvasToolRow(), zoom: zoomButtons(), card: sampleCard(), hint: document.querySelector('.drawing-empty-hint') });
 
 /** Other words Ctrl K finds a device's actions by. */
 const PALETTE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
@@ -413,6 +423,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     onOpenAiIdeas,
     selectRequest,
     initialIssue,
+    filterLit,
+    onClearFilterLit,
     initialUpgrade,
     initialPlan,
     initialIdeaPlan,
@@ -431,6 +443,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     onDeviceOpened,
     loadFirstSave,
     engine,
+    trailShow = null,
     ...shellProps
   } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, applyDocChange, handleEdit, reloadDesign } = session;
@@ -571,7 +584,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   const dns = useDnsActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
-  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
+  const addressFindings = useAddressLinkFindings(doc, canDraw ? applyDocChange : undefined, accountId ?? undefined);
+  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings, ...addressFindings], [linkFindings, planChecks.findings, addressFindings]);
   const planAside = useMemo(
     () =>
       planChecks.ignored > 0
@@ -604,6 +618,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     // ADR-0084 decision 18: what open orders hold shows beside the plan's other work.
     loadHolds: loadOrderHolds,
     designId: session.designId,
+    trailShow,
   });
   // "It's down" (ADR-0061 troubleshooting): the draft stays in memory; Plan a fix opens the plan in the plans surface.
   const trouble = useTroubleController({
@@ -1077,7 +1092,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   const isSample = sampleOfDesign(accountId, designId) != null;
   const questions = useMemo(() => (fromSample != null && doc != null ? readyQuestions(doc, [fromSample]) : []), [fromSample, doc]);
   const planted = fromSample?.mistakes?.length ?? 0;
-  // Reset sample (r30-small): one new save that puts back what the first save held; History keeps the rest.
+  // Start again (r30-small, moved to the design's menu by ui-r1-sample A): one new save that puts back what the first
+  // save held; History keeps the rest.
   const docNowRef = useRef(doc);
   docNowRef.current = doc;
   const resetSample = async () => {
@@ -1085,7 +1101,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     const first = await loadFirstSave();
     const current = docNowRef.current;
     if (current == null) return;
-    applyDocChange(restoreTo(current, first, 'Reset the sample', { actor: accountId, now: Date.now() }));
+    applyDocChange(restoreTo(current, first, 'Started the sample again', { actor: accountId, now: Date.now() }));
   };
 
   // Resolves the current selection to a rack id, however it was reached;
@@ -2052,7 +2068,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     const holder = selection != null ? holderOf(realView, selection.id) : null;
     out.push(rename, {
       id: 'delete',
-      label: selection?.kind === 'cable' ? 'Delete cable' : holder != null ? named(`Remove ${holder.noun}`, rackName) : 'Delete',
+      // Sign-off ui-r1-rules: taking a thing out is Remove everywhere, as the right-click menu says.
+      label: selection?.kind === 'cable' ? 'Remove cable' : holder != null ? named(`Remove ${holder.noun}`, rackName) : 'Remove',
       hint: shortcutText('delete'),
       keywords: ['remove'],
       disabled: selection?.kind === 'cable' ? undefined : holder != null ? (holder.onIt === '' ? undefined : `Empty it first: ${holder.onIt}`) : 'Select a device, cable or rack first',
@@ -2306,9 +2323,9 @@ export function RacksPlace(props: RacksPlaceProps) {
         : shelfPath;
 
   return (
-    <PowerLensContext.Provider value={powerKeys}>
+    <PowerLensContext.Provider value={powerKeys ?? filterLit?.keys ?? null}>
     <SelectThing.Provider value={selectThing}>
-    <Shell {...shellProps} path={jotPath} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip onReset={canDraw && loadFirstSave != null ? resetSample : undefined} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
+    <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
           <MissingLinksChip found={missingLinks} onGo={handleGoToMissingLink} />
         ) : undefined
@@ -2320,6 +2337,10 @@ export function RacksPlace(props: RacksPlaceProps) {
       {historyView?.banner != null ? (
         <InSideSlot id="canvas-note">
           <SaveBanner {...historyView.banner} />
+        </InSideSlot>
+      ) : filterLit != null && onClearFilterLit != null ? (
+        <InSideSlot id="canvas-note">
+          <FilterChip lit={filterLit} onClear={onClearFilterLit} />
         </InSideSlot>
       ) : null}
       <CheckMarksContext.Provider value={layerOn(layers, 'checks')}>
@@ -2349,6 +2370,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           routing={routing}
           table={tableChoice}
           links={links}
+          sheaths={shellProps.lens === 'cables'}
         />
       ) : (
         <Drawing

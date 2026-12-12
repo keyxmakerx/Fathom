@@ -455,7 +455,7 @@ select.fw-input {
 }
 
 /* `.shell-editor button` and `.shell-editor input` out-rank a single class, so the editor's group restates its own controls. */
-.fw-section .fw-btn,
+.fw-section .btn,
 .fw-section .fw-tab {
   box-sizing: border-box;
   height: 28px;
@@ -479,7 +479,7 @@ select.fw-input {
   border-color: var(--ink);
 }
 
-.fw-section .fw-btn:disabled {
+.fw-section .btn:disabled {
   color: var(--muted);
   border-color: var(--hairline);
 }
@@ -568,9 +568,9 @@ select.fw-input {
 }
 
 .fw-chip--on {
-  border-color: var(--ink);
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
   color: var(--ink);
-  font-weight: 700;
 }
 
 .fw-chip:focus-visible {
@@ -906,4 +906,9 @@ select.fw-input {
     animation: none;
     display: none;
   }
+}
+
+/* INV-4: a model's spares sit under its devices, in the same columns. */
+.fw-spare-table {
+  margin-top: var(--s5);
 }

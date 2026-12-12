@@ -367,7 +367,7 @@ export function menuItemsFor(target: MenuTarget, actions: MenuActions): MenuItem
       const g = PANE_GROUPS;
       if (at && actions.onAddBoxHere) items.push({ group: g.add, label: 'Add a device here', onSelect: () => actions.onAddBoxHere?.(at) });
       if (actions.onAddRack) items.push({ group: g.add, label: 'Add a rack…', onSelect: () => (actions.onAskRackSize ? actions.onAskRackSize() : actions.onAddRack?.(RACK_SIZES[0])) });
-      if (actions.onAddWall) items.push({ group: g.add, label: 'Add a wall', onSelect: () => actions.onAddWall?.() });
+      if (actions.onAddWall) items.push({ group: g.add, label: 'Add a wall surface', onSelect: () => actions.onAddWall?.() });
       if (at && actions.onAddLabelHere) {
         items.push({ group: g.note, label: 'Add a label', onSelect: () => actions.onAddLabelHere?.('text', at.flow) });
         items.push({ group: g.note, label: 'Add an area', onSelect: () => actions.onAddLabelHere?.('area', at.flow) });

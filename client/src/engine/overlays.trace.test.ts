@@ -7,14 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { connectPorts } from '../document/cables';
-import { addSketchPort, createSketchDevice } from '../document/commands';
-import { addAddress, interfaceChoices } from '../document/ipam-write';
-import { emptyDocument, parseNodeId, type Document } from '../document/model';
+import { emptyDocument } from '../document/model';
 import { addOverlay } from '../document/overlays';
 import { addRoute } from '../document/routes';
 import { Engine } from './engine';
+import { addDevice, address } from './traceFixture';
 import { Mirror } from './mirror';
 import { fileLoader } from './wasm';
+import { treeDictionaries } from './treeDictionaries';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../public/engine/fathom_wasm.wasm');
@@ -22,28 +22,10 @@ if (!existsSync(WASM_PATH)) throw new Error(`${WASM_PATH} does not exist. Run \`
 
 let engine: Engine;
 beforeAll(async () => {
-  engine = await Engine.init(fileLoader(WASM_PATH));
+  engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
-function addDevice(doc: Document, ports: string[]): { doc: Document; deviceId: string; portIds: string[] } {
-  const before = new Set(doc.nodes.map((n) => n.id));
-  let next = createSketchDevice(doc);
-  const fresh = next.nodes.filter((n) => !before.has(n.id));
-  const deviceId = fresh.find((n) => parseNodeId(n.id).kind === 'Device')!.id;
-  const chassisId = fresh.find((n) => parseNodeId(n.id).kind === 'Chassis')!.id;
-  const portIds: string[] = [];
-  for (const label of ports) {
-    const had = new Set(next.nodes.map((n) => n.id));
-    next = addSketchPort(next, chassisId, { label, connector: 'rj45', face: 'front' });
-    portIds.push(next.nodes.find((n) => !had.has(n.id))!.id);
-  }
-  return { doc: next, deviceId, portIds };
-}
 
-function address(doc: Document, deviceId: string, label: string, cidr: string): Document {
-  const owner = interfaceChoices(doc, deviceId).find((c) => c.label.startsWith(label))!;
-  return addAddress(doc, { address: cidr, owner }, undefined);
-}
 
 describe('a VPN typed by hand', () => {
   it('carries a laptop to the network a member offers', () => {

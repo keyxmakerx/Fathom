@@ -1938,3 +1938,124 @@ async fn refuse(
     .await
     .expect("counted")
 }
+
+/// Sign-off d49, director's check finding 3: a log server's HTTPS token is never copied out of
+/// the vault. The worker opens Fathom's own copy, under vault.key, for each batch, as the Steward
+/// who chose it, filed as a vault read that is not itself shipped; turned off in the vault, it is
+/// refused at the next batch.
+#[tokio::test]
+async fn a_log_servers_token_is_opened_from_the_vault_each_time_and_never_kept() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let fk = fathom_key();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let steward = &estate.steward;
+    let held = enrol_vault(&pool, &ring, org, steward).await;
+    let meta = Meta::clean("siem token", "api", Vec::new()).unwrap();
+    let login = a_login_with(
+        &pool,
+        &ring,
+        &estate,
+        steward,
+        meta,
+        &[(&held, steward.account.to_string())],
+    )
+    .await;
+    let c = consent(org, &login, steward, &fk.id().to_string(), 1);
+    turn_on(&pool, &ring, org, steward, &fk, &login, c, "tok-siem-123")
+        .await
+        .expect("on");
+
+    let su = support::superuser_client_on_test_database().await;
+    let columns: Vec<String> = su
+        .query(
+            "SELECT column_name FROM information_schema.columns \
+              WHERE table_name = 'organisation_log_shipping'",
+            &[],
+        )
+        .await
+        .expect("columns")
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert!(
+        !columns.iter().any(|c| c.contains("token")),
+        "no column holds a copy of the token: {columns:?}"
+    );
+    su.execute(
+        "INSERT INTO organisation_log_shipping (organisation_id, shipping_on, transport, host, \
+             port, path, level, pin_sha256, credential_id, set_by) \
+         VALUES ($1, true, 'https_json', 'logs.example.org', 443, '/in', 'names', $2, $3, $4)",
+        &[
+            &org.to_string(),
+            &vec![7u8; 32],
+            &login.id,
+            &steward.account.to_string(),
+        ],
+    )
+    .await
+    .expect("settings");
+    let spooled = || async {
+        su.query_one(
+            "SELECT count(*) FROM log_ship_spool WHERE organisation_id = $1",
+            &[&org.to_string()],
+        )
+        .await
+        .expect("spool")
+        .get::<_, i64>(0)
+    };
+    let before = spooled().await;
+
+    let open = || async {
+        let mut client = pool.get().await.expect("connection");
+        let tx = client.transaction().await.expect("begin");
+        tx.execute(
+            "SELECT set_config('app.tenant_id', $1, true)",
+            &[&org.to_string()],
+        )
+        .await
+        .expect("tenant");
+        let settings = fathom_server::log_ship::load(&tx, &org.to_string())
+            .await
+            .expect("load")
+            .expect("settings");
+        let token = fathom_server::log_ship::worker::token_for(
+            &tx,
+            &ring,
+            Some(&fk),
+            &org.to_string(),
+            &settings,
+        )
+        .await;
+        tx.commit().await.expect("commit");
+        token
+    };
+    assert_eq!(open().await, Ok(Some("tok-siem-123".to_string())));
+    assert_eq!(open().await, Ok(Some("tok-siem-123".to_string())));
+    let reads: i64 = su
+        .query_one(
+            "SELECT count(*) FROM vault.fathom_reads \
+              WHERE organisation_id = $1 AND entry_id = $2 AND purpose = 'ship' AND asked_by = $3",
+            &[&org.to_string(), &login.id, &steward.account.to_string()],
+        )
+        .await
+        .expect("reads")
+        .get(0);
+    assert_eq!(reads, 2, "each opening is filed");
+    assert_eq!(
+        spooled().await,
+        before,
+        "and its read is not itself shipped"
+    );
+
+    // Turned off in the vault: the next batch is refused, with the reason.
+    let id = login.id.clone();
+    with_auth(&pool, &ring, org, steward.account, |tx, auth| {
+        Box::pin(async move { vault_fathom::turn_off(tx, auth, &id).await })
+    })
+    .await
+    .expect("off");
+    let refused = open().await.unwrap_err();
+    assert!(refused.contains("vault login"), "{refused}");
+}

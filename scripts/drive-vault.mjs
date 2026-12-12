@@ -25,7 +25,8 @@ import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl } from './drive-lib/db.mjs';
-import { check, fails } from './drive-lib/kit.mjs';
+import { check, fails, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -39,7 +40,7 @@ const WORK = process.env.FATHOM_DRIVE_DIR ?? join(process.env.TMPDIR ?? '/tmp', 
 mkdirSync(SHOTS, { recursive: true });
 mkdirSync(WORK, { recursive: true });
 
-const PORT = 18193;
+const PORT = await freePort();
 const URL_ = `http://127.0.0.1:${PORT}`;
 const DB_NAME = 'fathom_test';
 const MIGRATE_URL = migrateUrl(DB_NAME);
@@ -65,18 +66,6 @@ const BREACHED_SHA1 = createHash('sha1').update(TYPED.bobOwn).digest('hex').toUp
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', ...opts });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitForHttp(url, timeoutMs = 60000) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      return await fetch(url);
-    } catch (e) {
-      if (Date.now() > end) throw e;
-      await sleep(300);
-    }
-  }
-}
 
 async function until(fn, timeoutMs = 10000) {
   const end = Date.now() + timeoutMs;
@@ -421,7 +410,7 @@ async function runProof(ctx) {
 
   await C.reload();
   await openMyPasswords(C);
-  check('5. Cy, who holds nothing, sees no passwords at all', /No passwords are shared with you yet/.test(await C.getByTestId('vault-passwords').innerText()));
+  check('5. Cy, who holds nothing, sees no passwords at all', /No logins are shared with you yet/.test(await C.getByTestId('vault-passwords').innerText()));
   await shot(C, '10-cy-sees-nothing');
 
   // ---- 6. the admin sees both, reads only one, and opens Bob's with the sheet ---------------

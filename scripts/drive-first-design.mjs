@@ -57,8 +57,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
 import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
-import { check, fails, lieOver } from './drive-lib/kit.mjs';
+import { check, fails, lieOver, settled, waitForHttp } from './drive-lib/kit.mjs';
 import { openTheTrail } from './drive-lib/trail.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -78,8 +79,8 @@ mkdirSync(SHOTS, { recursive: true });
 
 const TAG = `s7fd${process.pid}`;
 const DB_NAME = `fathom_test_${TAG}`;
-const SERVER_PORT = 18173;
-const CLIENT_PORT = 18174;
+const SERVER_PORT = await freePort();
+const CLIENT_PORT = await freePort();
 const SERVER_URL = `http://127.0.0.1:${SERVER_PORT}`;
 const CLIENT_URL = `http://127.0.0.1:${CLIENT_PORT}`;
 
@@ -104,21 +105,6 @@ const DRAWER_PASSWORD = 'session-seven-drawer-passphrase-kept-for-this-proof-onl
 
 function sh(cmd, args, opts = {}) {
   return execFileSync(cmd, args, { encoding: 'utf8', ...opts });
-}
-
-async function waitForHttp(url, { timeoutMs = 30000, intervalMs = 300 } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url);
-      return res;
-    } catch (error) {
-      lastError = error;
-      await new Promise((r) => setTimeout(r, intervalMs));
-    }
-  }
-  throw new Error(`timed out waiting for ${url}: ${lastError}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1027,11 +1013,27 @@ async function runProof(browser, seed) {
   await toPlace(one, 'Inventory', '.inv-table__row');
   await one.locator('[data-testid="dock-history"]').click();
   await one.locator('.history__row').first().waitFor({ timeout: 15000 }).catch(() => {});
+  // What the bar holds, read without waiting: each part and its width, and whether Undo and Redo are there and
+  // enabled. Widening the window lays the bar out again (More folds back, Undo and Redo return) over more than one
+  // frame, so the checks below wait until this stops changing rather than for a fixed time.
+  const barNow = (page) =>
+    page.evaluate(() => {
+      const state = (id) => {
+        const b = document.querySelector(`[data-testid="${id}"]`);
+        return b == null ? 'absent' : b.disabled || b.getAttribute('aria-disabled') === 'true' ? 'greyed' : 'enabled';
+      };
+      const parts = [...(document.querySelector('.shell-bar')?.children ?? [])].map((part) => `${String(part.className).split(' ')[0]} ${part.offsetWidth}`);
+      return `${window.innerWidth} | undo ${state('bar-undo')} | redo ${state('bar-redo')} | ${parts.join(', ')}`;
+    });
   await one.setViewportSize({ width: 390, height: 844 });
   const closedWhenNarrow = await gone(one, '[data-testid="history-panel"]');
+  const narrowBar = await settled(() => barNow(one), { same: (a, b) => a === b, timeoutMs: 10000 });
   await one.setViewportSize({ width: 1440, height: 900 });
-  // Undo has failed to come back to the bar here, rarely, and why is not known. When it does not, the check says
-  // what the bar holds, and whether a change of view puts it right, and the run goes on.
+  await settled(() => barNow(one), { from: narrowBar, same: (a, b) => a === b, timeoutMs: 15000 });
+  // Undo once failed to come back to the bar here, now and then: the bar kept the widths it had folded at in the
+  // phone layout, and a desk-wide bar did not unfold until the view changed. The bar now starts again from nothing
+  // folded when it grows (`shell/Bar.tsx`). If it ever fails again, the check says what the bar holds, and whether
+  // a change of view puts it right, and the run goes on.
   const barHolds = (page) =>
     page.evaluate(() => {
       const bar = document.querySelector('.shell-bar');

@@ -15,6 +15,7 @@ import { Engine } from '../../engine/engine';
 import { Mirror } from '../../engine/mirror';
 import { fileLoader } from '../../engine/wasm';
 import { devicePlatform, interfacesOf, platformChoices, previewPaste, sameNamed, worthReading } from './pasteConfig';
+import { treeDictionaries } from '../../engine/treeDictionaries';
 
 const WASM_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../public/engine/fathom_wasm.wasm');
 if (!existsSync(WASM_PATH)) throw new Error(`${WASM_PATH} missing: run \`bash scripts/build-wasm.sh\` first.`);
@@ -51,7 +52,7 @@ function bytesInclude(hay: Uint8Array, needle: string): boolean {
 
 let mirror: Mirror;
 beforeAll(async () => {
-  mirror = new Mirror(await Engine.init(fileLoader(WASM_PATH)));
+  mirror = new Mirror(await Engine.init(fileLoader(WASM_PATH), treeDictionaries()));
 });
 
 describe('previewPaste', () => {

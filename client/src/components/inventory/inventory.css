@@ -40,6 +40,8 @@
 /* ---- the rail: kinds in groups, saved views nested under each --------- */
 
 .inventory-place__rail {
+  /* The ⋯ menu of a saved view is placed in this box (ViewRow.tsx). */
+  position: relative;
   width: 232px;
   flex-shrink: 0;
   border-right: var(--rule-hair) solid var(--hairline);
@@ -946,6 +948,16 @@
   z-index: 3;
 }
 
+/* UI review r1 (ui-r1-editor-lens): a device's page is the canvas panel; the page's head already names it. */
+.inv-page--panel .dev-panel__name {
+  display: none;
+}
+.inv-page__ports-top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
 /* The page header and the Notes tab already carry the title and notes. */
 .inv-page__overview .drawing-editor__title,
 .inv-page__overview .drawing-editor__field--notes {
@@ -1237,6 +1249,10 @@
   box-shadow: none;
 }
 
+.inventory-place__view-row:has(.inventory-place__view--active) {
+  /* The open view's band runs under its ⋯ too. */
+  background: var(--page);
+}
 .inventory-place__view--active {
   background: var(--page);
   border-left: var(--rule-sel) solid var(--ink);
@@ -1251,6 +1267,20 @@
   text-transform: uppercase;
   color: var(--muted);
   font-weight: 400;
+}
+
+.inventory-place__view-rename {
+  display: flex;
+  gap: var(--s1);
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px var(--s2) 2px var(--s4);
+}
+.inventory-place__view-rename input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  font-size: var(--t-small);
 }
 
 .inventory-place__view-x {
@@ -1302,6 +1332,29 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--s2) var(--s3);
+}
+
+/* Just me / Everyone in the organisation (INV-1): two plain choices on the line, no box. */
+.inv-head__who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s3);
+  margin: 0;
+  padding: 0;
+  border: none;
+  font-size: var(--t-small);
+}
+.inv-head__who-legend {
+  float: left;
+  padding: 0;
+  color: var(--muted);
+}
+.inv-head__who label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s1);
+  white-space: nowrap;
 }
 
 .inv-head__title {
@@ -2401,16 +2454,15 @@ button.inv-path__host {
   flex: 1 1 auto;
 }
 .inv-toolrow__back {
-  flex: none;
   margin-left: var(--s3);
-  height: var(--control-h, 28px);
-  padding: 0 var(--s3);
-  font-size: var(--t-micro);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  white-space: nowrap;
 }
-.inv-toolrow > .shell-bar__lenses {
+.inv-toolrow > .shell-bar__lenses,
+.inv-toolrow > .shell-popover-host {
   flex: none;
   margin: var(--s2) 0;
+}
+/* UI review r1: the lens group leads the row, as on the canvas; with no Back before it, it keeps the row's inset. */
+.inv-toolrow > .shell-bar__lenses:first-child,
+.inv-toolrow > .shell-popover-host:first-child {
+  margin-left: var(--s3);
 }

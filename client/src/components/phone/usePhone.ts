@@ -20,3 +20,11 @@ export function usePhone(): boolean {
   }, []);
   return phone;
 }
+
+/** Sign-off ui-r1-narrow: a tablet's width or less, phones included. A design opened this narrow fits its whole
+ * drawing, as a camera left on a wide screen shows little or nothing here. */
+export const TABLET_QUERY = '(max-width: 1024px)';
+
+export function isTabletNow(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(TABLET_QUERY).matches;
+}

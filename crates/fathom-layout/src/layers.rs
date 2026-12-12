@@ -357,6 +357,10 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         //     to its obvious sibling is still inventing a row.
         | NodeKind::NatRule
         | NodeKind::NatPool
+        // ADR-0092: a load balancer's virtual servers and pools are listed on its panel.
+        | NodeKind::VirtualServer
+        | NodeKind::LbPool
+        | NodeKind::LbPoolMember
         | NodeKind::AddressSet
         | NodeKind::ApplicationSet
         // (e) Per-device settings, and the redundancy group §4.2 draws as a
@@ -373,7 +377,7 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         //     Sign-off r145 (2026-11-14): a DHCP server is the relay's sibling,
         //     a per-device setting with no geometry, drawn UNTABLED beside it.
         | NodeKind::DhcpServer
-        //     MOD-10 to MOD-12 (2026-12-11, schema 0.44): a Wi-Fi network, a hostname,
+        //     MOD-10 to MOD-12 (2026-12-11, schema 0.47): a Wi-Fi network, a hostname,
         //     a DNS server and a DNS zone are lists on a site, a device or a container,
         //     with no geometry. `56` has no row for any of them, so all four are drawn
         //     UNTABLED; the client draws no box for them.

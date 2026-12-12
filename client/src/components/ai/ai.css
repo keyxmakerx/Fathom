@@ -184,8 +184,9 @@
 }
 
 .ai-seg__item--on {
-  background: var(--ink);
-  color: var(--page);
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 /* The way an app connects: the house button group, not a solid block. The lit one
@@ -811,9 +812,9 @@
 }
 
 .ai-seg__opt input:checked + span {
-  background: var(--ink);
-  color: var(--page);
-  font-weight: 700;
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 .ai-seg__opt input:focus-visible + span {
@@ -939,4 +940,17 @@
 .console-ai__ceiling {
   margin: var(--s3) 0;
   max-width: 40rem;
+}
+
+/* #50: "A script of your own (API)". The example is wider than a line of prose, so it takes the
+   card's whole width and scrolls sideways rather than clip. */
+.ai-script .ai-steps {
+  max-width: none;
+}
+
+/* Long command lines wrap on screen rather than hide past the box; Copy takes the lines whole. */
+.ai-script .ai-copy--block pre {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

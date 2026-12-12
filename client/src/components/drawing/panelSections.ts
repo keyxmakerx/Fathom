@@ -8,6 +8,8 @@ export const DEVICE_SECTIONS = [
   { id: 'connections', title: 'Connections' },
   // MOD-7: what powers the device, followed to its UPS; a UPS or PDU lists what it feeds.
   { id: 'power', title: 'Power' },
+  // ADR-0093: a load balancer's virtual addresses and pools; shown only on a load_balancer.
+  { id: 'virtual', title: 'Virtual addresses' },
   { id: 'containers', title: 'Containers' },
   // MOD-11: the names a device answers or routes (the ones on a container are in Containers).
   { id: 'hostnames', title: 'Hostnames' },

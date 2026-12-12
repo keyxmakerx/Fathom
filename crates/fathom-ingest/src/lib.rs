@@ -1,5 +1,6 @@
-//! fathom-ingest: paste in, typed graph fragment out — one platform
-//! (`junos-srx`, set form), the first half of `14`'s on-ramp (WO-03).
+//! fathom-ingest: paste in, typed graph fragment out. Junos SRX (set form) was
+//! the first platform; RouterOS, block configs, `ip route`, CSV and XML read
+//! through the same stages (`routeros`, `blockcfg`, `iproute`, `csv`, `xml`).
 //!
 //! Section marks in this crate (`14 §N`, or a bare `14`) are the parsers and ingest spec,
 //! docs/archive/10-core/14-parsers-and-ingest.md, which this crate was built from and which is

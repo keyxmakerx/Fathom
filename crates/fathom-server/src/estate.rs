@@ -136,10 +136,10 @@ fn plan_is_open(stage: &str) -> bool {
 /// said twice"): a plan's stage, an issue's stage, a spare's state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Work {
-    /// Still going on: a plan planned or doing, an open issue, a spare on order, away or lent.
+    /// Still going on: a plan planned or doing, an open issue, a spare on order, in transit, away or lent.
     pub open: bool,
     /// The kind's own status word: `planned`, `doing`, `recorded`, `called_off`, `open`, `closed`,
-    /// `on_order`, `in_repair` or `lent`.
+    /// `on_order`, `in_transit`, `in_repair` or `lent`.
     pub state: String,
     /// When: a plan's window start, an issue's or a spare's due date, as typed.
     pub when: String,
@@ -535,7 +535,10 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             name = field(id, StockItemField::Part.key());
         }
         let state = field(id, StockItemField::State.key());
-        let out = matches!(state.as_str(), "on_order" | "in_repair" | "lent");
+        let out = matches!(
+            state.as_str(),
+            "on_order" | "in_transit" | "in_repair" | "lent"
+        );
         let work = out.then(|| Work {
             open: true,
             state: state.clone(),

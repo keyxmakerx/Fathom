@@ -4,6 +4,7 @@ import {
   addDocFile,
   addDocLink,
   allDocs,
+  devicePageOf,
   docView,
   docsOf,
   editDoc,
@@ -18,6 +19,10 @@ import {
   removeDocLink,
   thingLabel,
 } from '../../document/docs';
+import { startDevicePage } from '../../document/devicePage';
+import { factBlock } from '../../document/docFacts';
+import { docVersions, restoreDocVersion } from '../../document/docHistory';
+import { linkTargets, mentionsOf, refLabel } from '../../document/docRefs';
 import { ApiRefusal } from '../../api/errors';
 import { foldIntoOneBatch } from '../../document/bulk';
 import { deleteFile, fetchFile, saveAsDownload, storeFile } from '../../api/files';
@@ -53,12 +58,14 @@ export function useDocsApi(opts: {
   accountId: string | null;
   applyDocChange: (next: Document) => void;
   ensureEngine: () => Promise<Engine>;
+  /** Selects a thing on the canvas (#59: a link's chip, Show on canvas). */
+  show?: (id: string) => boolean;
 }): {
   api: DocsApi;
   view: DocsView | null;
   setView: (v: DocsView | null) => void;
 } {
-  const { organisationId, designId, doc, canDraw, accountId, applyDocChange, ensureEngine } = opts;
+  const { organisationId, designId, doc, canDraw, accountId, applyDocChange, ensureEngine, show } = opts;
   const [view, setView] = useState<DocsView | null>(null);
   // The gate is async; whatever changed meanwhile (an undo) must not be written over.
   const latest = useRef(doc);
@@ -101,7 +108,7 @@ export function useDocsApi(opts: {
           const made = addDoc(
             latest.current ?? doc,
             target,
-            { title, body, how: input.pasted ? 'pasted' : 'typed' },
+            { title, body, how: input.pasted ? 'pasted' : 'typed', kind: input.kind },
             actor,
           );
           applyDocChange(made.doc);
@@ -120,7 +127,7 @@ export function useDocsApi(opts: {
           const body = patch.body === undefined ? undefined : await gate(patch.body, pasted);
           const title = patch.title === undefined ? undefined : await gate(patch.title, pasted);
           applyDocChange(
-            editDoc(latest.current ?? doc, id, { title, body, how: pasted ? 'pasted' : undefined }, actor),
+            editDoc(latest.current ?? doc, id, { title, body, how: pasted ? 'pasted' : undefined, kind: patch.kind }, actor),
           );
         } catch (e) {
           return {
@@ -128,6 +135,25 @@ export function useDocsApi(opts: {
           };
         }
       },
+      refLabel: (id) => (doc ? refLabel(doc, id) : ''),
+      facts: (id, set, logins) => (doc ? factBlock(doc, id, set, logins) : { heading: 'From the design', rows: [], more: 0, missing: 'No design is open.' }),
+      mentions: (id) => (doc ? mentionsOf(doc, id) : []),
+      targets: (query, except) => (doc ? linkTargets(doc, query, { except }) : []),
+      devicePage: (deviceId) => (doc ? devicePageOf(doc, deviceId) : null),
+      startDevicePage(deviceId) {
+        if (!canDraw) return READ_ONLY;
+        if (doc == null) return { refused: 'No design is open.' };
+        try {
+          const made = startDevicePage(latest.current ?? doc, deviceId, actor);
+          applyDocChange(made.doc);
+          return { id: made.id };
+        } catch (e) {
+          return { refused: e instanceof Error ? e.message : 'That was refused.' };
+        }
+      },
+      versions: (id) => (doc ? docVersions(doc, id) : { versions: [], truncated: 0 }),
+      restore: (id, n) => run((d) => restoreDocVersion(d, id, n, actor)),
+      show,
       remove: (id) => run((d) => removeDoc(d, id, actor)),
       async addLink(id, input) {
         if (!canDraw) return READ_ONLY;
@@ -265,7 +291,7 @@ export function useDocsApi(opts: {
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `actor` is derived from accountId
-    [doc, canDraw, accountId, applyDocChange, gate, run, organisationId, designId, ensureEngine],
+    [doc, canDraw, accountId, applyDocChange, gate, run, organisationId, designId, ensureEngine, show],
   );
   return { api, view, setView };
 }

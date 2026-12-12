@@ -20,6 +20,7 @@ import { captureOf } from '../document/capture';
 import { createSketchDevice } from '../document/commands';
 import { edgesOut, emptyDocument, findNode, parseNodeId } from '../document/model';
 import { writePlain } from '../document/plain';
+import { treeDictionaries } from './treeDictionaries';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../public/engine/fathom_wasm.wasm');
@@ -76,7 +77,7 @@ function bytesInclude(haystack: Uint8Array, needle: string): boolean {
 let engine: Engine;
 
 beforeAll(async () => {
-  engine = await Engine.init(fileLoader(WASM_PATH));
+  engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
 describe('Mirror', () => {

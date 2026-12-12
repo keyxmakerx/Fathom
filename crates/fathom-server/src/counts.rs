@@ -217,15 +217,57 @@ pub fn clean_scope(scope_kind: &str, scope: &str) -> Result<(String, String), De
     let Some(want) = scope_node_kind(scope_kind) else {
         return Err(bad("scope kind is one of room, rack, store, site"));
     };
+    match scope_node(scope) {
+        Some(kind) if kind == want => Ok((scope_kind.to_string(), scope.to_string())),
+        _ => Err(bad(SCOPE_REFUSAL)),
+    }
+}
+
+const SCOPE_REFUSAL: &str = "that scope is not a node id of the kind it names (room:, rack:, \
+                             store: or, for a site, premises:, and a ULID)";
+
+/// The kind of a place a count or an Unsorted entry can name: a room, rack, store or site
+/// (`premises:`) node id in its canonical form, or `None`. The one check of a place's id.
+fn scope_node(scope: &str) -> Option<NodeKind> {
     match NodeId::parse(scope) {
-        Ok(id) if id.kind == want && id.to_string() == scope => {
-            Ok((scope_kind.to_string(), scope.to_string()))
+        Ok(id)
+            if id.to_string() == scope
+                && matches!(
+                    id.kind,
+                    NodeKind::Room | NodeKind::Rack | NodeKind::Store | NodeKind::Premises
+                ) =>
+        {
+            Some(id.kind)
         }
-        _ => Err(bad(
-            "that scope is not a node id of the kind it names (room:, rack:, store: or, for a \
-             site, premises:, and a ULID)",
+        _ => None,
+    }
+}
+
+/// A place of any of the four kinds, as Unsorted keeps where a thing was.
+pub(crate) fn clean_any_scope(scope: &str) -> Result<String, DesignError> {
+    match scope_node(scope) {
+        Some(_) => Ok(scope.to_string()),
+        None => Err(bad(
+            "where it was is a room, rack, store or site node id (room:, rack:, store: or \
+             premises:, and a ULID)",
         )),
     }
+}
+
+/// Serialises the cap checks of one list (`what`) on one design or count, for the rest of the
+/// transaction. Counts and Unsorted share it so the key's shape is written once.
+pub(crate) async fn lock_list(
+    tx: &Transaction<'_>,
+    what: &str,
+    tenant: &str,
+    within: &str,
+) -> Result<(), DesignError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtext($1))",
+        &[&format!("{what}:{tenant}:{within}")],
+    )
+    .await?;
+    Ok(())
 }
 
 /// A scan's bucket and the node it matched. Only `unknown` has no node; any other bucket names
@@ -381,7 +423,7 @@ fn count_aad(
     a
 }
 
-fn scan_aad(
+pub(crate) fn scan_aad(
     tenant: &str,
     id: &str,
     count: &str,
@@ -403,7 +445,7 @@ fn scan_aad(
 }
 
 /// `{field: text}` as canonical JSON: the whole of a sealed body.
-fn body_bytes(field: &str, text: &str) -> Vec<u8> {
+pub(crate) fn body_bytes(field: &str, text: &str) -> Vec<u8> {
     let mut body = BTreeMap::new();
     body.insert(field.to_string(), Json::Str(text.to_string()));
     Json::Obj(body).to_canonical_bytes()
@@ -411,23 +453,26 @@ fn body_bytes(field: &str, text: &str) -> Vec<u8> {
 
 /// Seals under the CURRENT organisation content key. The key is fetched once, so a dismissal that
 /// re-seals many scans does not fetch it for each.
-struct Sealer {
+pub(crate) struct Sealer {
     key: keys::DataKey,
 }
 
 impl Sealer {
-    async fn new(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Self, DesignError> {
+    pub(crate) async fn new(
+        tx: &Transaction<'_>,
+        auth: &Authority<'_>,
+    ) -> Result<Self, DesignError> {
         Ok(Self {
             key: keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?,
         })
     }
 
-    fn epoch(&self) -> i32 {
+    pub(crate) fn epoch(&self) -> i32 {
         self.key.epoch
     }
 
     /// Ciphertext and nonce for `plain`, bound to `aad` (built with [`Sealer::epoch`]).
-    async fn seal(
+    pub(crate) async fn seal(
         &self,
         tx: &Transaction<'_>,
         tenant: &str,
@@ -455,18 +500,41 @@ const SCAN_COLUMNS: &str = "s.id, s.count_id, s.scanned_by, s.bucket, s.node, \
      (extract(epoch from s.created_at) * 1000)::bigint, \
      (SELECT a.display_name FROM accounts a WHERE a.id = s.scanned_by)";
 
-/// Opens count and scan rows, fetching each key epoch once per request.
-struct Opener<'a> {
+/// Opens count and scan rows (and Unsorted's, `crate::unsorted`), fetching each key epoch once
+/// per request.
+pub(crate) struct Opener<'a> {
     auth: &'a Authority<'a>,
     keys: BTreeMap<i32, crypto::Key32>,
 }
 
 impl<'a> Opener<'a> {
-    fn new(auth: &'a Authority<'a>) -> Self {
+    pub(crate) fn new(auth: &'a Authority<'a>) -> Self {
         Self {
             auth,
             keys: BTreeMap::new(),
         }
+    }
+
+    /// The plaintext of one body sealed under the organisation content key at `epoch`, bound to
+    /// `aad`. A body that does not open is `Refused`, never a partial answer.
+    pub(crate) async fn open_bytes(
+        &mut self,
+        tx: &Transaction<'_>,
+        epoch: i32,
+        nonce: Vec<u8>,
+        ciphertext: &[u8],
+        aad: &[u8],
+        what: &'static str,
+    ) -> Result<Vec<u8>, DesignError> {
+        if !self.keys.contains_key(&epoch) {
+            let key =
+                keys::org_content_key_at_epoch(tx, self.auth.ctx, self.auth.tenant_key, epoch)
+                    .await?;
+            self.keys.insert(epoch, key);
+        }
+        let nonce: [u8; crypto::NONCE_LEN] =
+            nonce.try_into().map_err(|_| DesignError::Corrupt(what))?;
+        crypto::open(&self.keys[&epoch], &nonce, ciphertext, aad).map_err(|_| DesignError::Refused)
     }
 
     /// The one text in a sealed body, `field` of the stored `{field: text}`. `columns` are the row's
@@ -482,17 +550,16 @@ impl<'a> Opener<'a> {
     ) -> Result<String, DesignError> {
         let epoch: i32 = row.get(columns.2);
         let ciphertext: Vec<u8> = row.get(columns.0);
-        let nonce: Vec<u8> = row.get(columns.1);
-        if !self.keys.contains_key(&epoch) {
-            let key =
-                keys::org_content_key_at_epoch(tx, self.auth.ctx, self.auth.tenant_key, epoch)
-                    .await?;
-            self.keys.insert(epoch, key);
-        }
-        let nonce: [u8; crypto::NONCE_LEN] =
-            nonce.try_into().map_err(|_| DesignError::Corrupt(what))?;
-        let plain = crypto::open(&self.keys[&epoch], &nonce, &ciphertext, &aad(epoch))
-            .map_err(|_| DesignError::Refused)?;
+        let plain = self
+            .open_bytes(
+                tx,
+                epoch,
+                row.get(columns.1),
+                &ciphertext,
+                &aad(epoch),
+                what,
+            )
+            .await?;
         let Ok(Json::Obj(mut m)) = Json::parse_canonical(&plain) else {
             return Err(DesignError::Corrupt(what));
         };
@@ -589,7 +656,7 @@ impl<'a> Opener<'a> {
 /// For a route `read` or `draw` may both call: whether the caller holds `draw`; otherwise `read`
 /// is required, and a caller with neither gets the same `NotAuthorised` as for a design that is
 /// not there. A caller who cleared it is told when the design is not there.
-async fn reach(
+pub(crate) async fn reach(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     design: DesignId,
@@ -664,11 +731,7 @@ pub async fn start(
     let tenant = auth.ctx.tenant().to_string();
     let design_text = design.to_string();
     let starter = auth.ctx.actor().to_string();
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtext($1))",
-        &[&format!("verify_counts:{tenant}:{design_text}")],
-    )
-    .await?;
+    lock_list(tx, "verify_counts", &tenant, &design_text).await?;
     let tallies = tx
         .query_one(
             "SELECT count(*) FILTER (WHERE state = 'open'), \
@@ -770,11 +833,7 @@ pub async fn add_scan(
     if state != "open" {
         return Err(DesignError::CountConflict { state, version });
     }
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtext($1))",
-        &[&format!("verify_scans:{tenant}:{count}")],
-    )
-    .await?;
+    lock_list(tx, "verify_scans", &tenant, count).await?;
     let have: i64 = tx
         .query_one(
             "SELECT count(*) FROM verify_scans WHERE organisation_id = $1 AND count_id = $2",
@@ -909,13 +968,70 @@ pub async fn decide(
     let actor = auth.ctx.actor().to_string();
     let changed = match verb {
         Verb::Accept => {
-            tx.execute(
-                "UPDATE verify_counts SET state = 'accepted', decided_by = $4, \
-                 decided_at = now(), version = version + 1 \
-                 WHERE organisation_id = $1 AND id = $2 AND version = $3 AND state = 'finished'",
-                &[&tenant, &id, &if_version, &actor],
-            )
-            .await?
+            let changed = tx
+                .execute(
+                    "UPDATE verify_counts SET state = 'accepted', decided_by = $4, \
+                     decided_at = now(), version = version + 1 \
+                     WHERE organisation_id = $1 AND id = $2 AND version = $3 \
+                       AND state = 'finished'",
+                    &[&tenant, &id, &if_version, &actor],
+                )
+                .await?;
+            // Not in Fathom goes to Unsorted (ADR-0094 decision 3; VER-5), and the scan's own
+            // text is emptied, so what was read is held in one place.
+            let rows = tx
+                .query(
+                    &format!(
+                        "SELECT {SCAN_COLUMNS} FROM verify_scans s \
+                         WHERE s.organisation_id = $1 AND s.count_id = $2 \
+                           AND s.bucket = 'unknown' \
+                         ORDER BY s.created_at, s.id FOR UPDATE OF s"
+                    ),
+                    &[&tenant, &id],
+                )
+                .await?;
+            let mut unknown = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let scan = opener.open_scan(tx, row).await?;
+                if !scan.read.is_empty() {
+                    unknown.push(scan);
+                }
+            }
+            if !unknown.is_empty() {
+                let sealer = Sealer::new(tx, auth).await?;
+                let epoch = sealer.epoch();
+                let moving: Vec<(String, String)> = unknown
+                    .iter()
+                    .map(|s| (s.id.clone(), s.read.clone()))
+                    .collect();
+                crate::unsorted::take_from_count(
+                    tx,
+                    &sealer,
+                    auth,
+                    &design_text,
+                    id,
+                    &c.scope,
+                    &moving,
+                )
+                .await?;
+                for s in &unknown {
+                    let (ciphertext, nonce) = sealer
+                        .seal(
+                            tx,
+                            &tenant,
+                            &scan_aad(&tenant, &s.id, id, &s.scanned_by, "unknown", None, epoch),
+                            &body_bytes("read", ""),
+                        )
+                        .await?;
+                    tx.execute(
+                        "UPDATE verify_scans SET ciphertext = $3, nonce = $4, key_epoch = $5 \
+                         WHERE organisation_id = $1 AND id = $2",
+                        &[&tenant, &s.id, &ciphertext, &nonce, &epoch],
+                    )
+                    .await?;
+                }
+            }
+            changed
         }
         Verb::Dismiss => {
             let sealer = Sealer::new(tx, auth).await?;

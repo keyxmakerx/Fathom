@@ -10,8 +10,10 @@ import {
   getEnrolledKeyPair,
 } from '../../crypto/keys';
 import { toHex } from '../../crypto/bytes';
+import { downloadBytes } from '../../print/download';
 import '../../styles/signin.css';
 import './claim.css';
+import { KeySaveActions, KeySaveConfirm } from '../ui/KeySave';
 
 export interface ClaimOrganisationProps {
   /** The signed-in steward's own address and account id. The claimed
@@ -248,40 +250,8 @@ export function RecoveryKeyStage({
             {notice}
           </p>
         )}
-        <div className="claim__row">
-          <button
-            type="button"
-            className="signin__switch"
-            onClick={() => downloadRecoveryKey(recoveryKeyText)}
-            disabled={busy}
-          >
-            Download
-          </button>
-          <button type="button" className="signin__switch" onClick={() => window.print()} disabled={busy}>
-            Print
-          </button>
-        </div>
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={saved}
-          className={saved ? 'signin__toggle signin__toggle--on' : 'signin__toggle'}
-          onClick={() => onSavedChange(!saved)}
-          disabled={busy}
-        >
-          <span className="signin__toggle-box" aria-hidden="true">
-            {saved ? '✓' : ''}
-          </span>
-          <span>I have saved this.</span>
-        </button>
-        <button
-          className="signin__submit"
-          type="button"
-          disabled={!saved || busy || locked}
-          onClick={onContinue}
-        >
-          {busy ? 'Claiming…' : 'Continue'}
-        </button>
+        <KeySaveActions copyText={recoveryKeyText} onDownload={() => downloadRecoveryKey(recoveryKeyText)} onPrint={() => window.print()} disabled={busy} />
+        <KeySaveConfirm saved={saved} onSavedChange={onSavedChange} onContinue={onContinue} busy={busy} busyLabel="Claiming…" locked={locked} onCard />
       </div>
     </div>
   );
@@ -304,15 +274,7 @@ function recoveryKeyFile(text: string): string {
 /** Saves the recovery key as a file, from this browser, with no server
  * round trip. */
 export function downloadRecoveryKey(text: string): void {
-  const blob = new Blob([recoveryKeyFile(text)], { type: 'text/plain;charset=utf-8' });
-  const href = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = href;
-  link.download = 'fathom-organisation-recovery-key.txt';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+  downloadBytes('fathom-organisation-recovery-key.txt', recoveryKeyFile(text), 'text/plain;charset=utf-8');
 }
 
 /** The server's own sentence where the failure was a refusal it sent, or

@@ -2,11 +2,13 @@
 resolver = "2"
 members = [
     "crates/fathom-artifact",
+    "crates/fathom-barcode",
     "crates/fathom-canon",
     "crates/fathom-corpus",
     "crates/fathom-emit",
     "crates/fathom-find",
     "crates/fathom-graph",
+    "crates/fathom-http1",
     "crates/fathom-id",
     "crates/fathom-ingest",
     "crates/fathom-inventory",
@@ -30,14 +32,17 @@ edition = "2021"
 license = "Apache-2.0"
 publish = false
 
-# THE CLIENT SIDE STILL HAS ZERO EXTERNAL DEPENDENCIES, and that is a position
-# rather than an accident (35-supply-chain-and-builds.md): the schema toolchain
-# parses a deliberate YAML subset (62 §2.2) precisely so it does not need a
-# general YAML implementation, and fathom-id needs nothing but core.
+# THE CLIENT SIDE HAS ONE DIRECT EXTERNAL DEPENDENCY, and few is a position
+# rather than an accident (35-supply-chain-and-builds.md): fathom-wasm takes argon2 for
+# the password vault's key derivation (deps/decisions/argon2.md), and nothing
+# else. The schema toolchain parses a deliberate YAML subset (62 §2.2) precisely
+# so it does not need a general YAML implementation, and fathom-id needs nothing
+# but core.
 #
 # The SERVER side spends that position deliberately, starting 2026-09-03 with
-# WO-11. Every external crate is declared in crates/fathom-server/Cargo.toml and
-# nowhere else, so nothing can reach the WASM module by accident:
+# WO-11. Every external crate but argon2 is declared in
+# crates/fathom-server/Cargo.toml, so nothing else can reach the WASM module by
+# accident:
 # fathom-wasm/tests/artifact_gates.rs and wasmbin.rs's empty IMPORT_ALLOWLIST
 # both fail if it does. 49 §20 is the framing -- "that is the project's greatest
 # current security advantage, and it is about to be spent. Spend it
@@ -59,6 +64,9 @@ opt-level = 2
 [profile.dev.package.fathom-workspace]
 opt-level = 2
 [profile.dev.package.fathom-ir]
+opt-level = 2
+# The barcode reader's tests draw and read a few thousand camera-like frames; the same reason.
+[profile.dev.package.fathom-barcode]
 opt-level = 2
 
 # 42 §8.1's release profile — the one the WASM artifact gates measure under.

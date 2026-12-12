@@ -30,6 +30,7 @@ import {
   PRINCIPAL_KIND_STEWARD,
   type PrincipalKind,
 } from './constants';
+import { requestChallenge } from './challenge';
 import { registerBrowserKey } from './credentials';
 import { ApiRefusal, refusalFrom } from './errors';
 import { signedFetchOn } from './signedFetch';
@@ -222,24 +223,7 @@ export async function beginSignIn(
   const sessionKeyPair = await generateKeyPair();
   const sessionPubkey = await exportPublicKeyRaw(sessionKeyPair.publicKey);
 
-  // Body: LP(principal_kind) || LP(address) || LP(session_pubkey)
-  const challengeBody = concatBytes(
-    lp(utf8(plane)),
-    lp(utf8(address)),
-    lp(sessionPubkey),
-  );
-  const challengeResponse = await fetch('/session/challenge', {
-    method: 'POST',
-    body: challengeBody as BodyInit,
-  });
-  if (!challengeResponse.ok) {
-    throw await refusalFrom(challengeResponse);
-  }
-  // Answer: LP(nonce) || LP(deployment_id)
-  const challengeOut = new Uint8Array(await challengeResponse.arrayBuffer());
-  const { value: serverNonce, rest } = readLp(challengeOut);
-  const { value: deploymentIdBytes } = readLp(rest);
-  const deploymentId = new TextDecoder().decode(deploymentIdBytes);
+  const { nonce: serverNonce, deploymentId } = await requestChallenge(plane, address, sessionPubkey);
 
   const challenge = await sessionChallenge(sessionPubkey, serverNonce, deploymentId);
   // No key in this browser is an ordinary state since ADR-0055 decision 6
@@ -280,6 +264,7 @@ export async function completeSignIn(
 ): Promise<void> {
   const password = credential.password ?? '';
   const verificationCode = credential.verificationCode ?? '';
+  const passkey = credential.passkey ?? null;
   const { address, kind, sessionKeyPair, sessionPubkey, serverNonce, deploymentId, evidenceSig } = challenge;
 
   // ADR-0057 decision 2: on the operator plane, a live account session must
@@ -316,6 +301,7 @@ export async function completeSignIn(
     accountSessionId,
     accountSessionSig,
     graceToken,
+    passkey,
   );
   const signInResponse = await fetch('/session', {
     method: 'POST',
@@ -384,7 +370,7 @@ export async function completeSignIn(
     credential.registerBrowserKey !== false &&
     kind === PRINCIPAL_KIND_STEWARD &&
     !challenge.heldAKey &&
-    verificationCode.trim().length > 0
+    (verificationCode.trim().length > 0 || passkey !== null)
   ) {
     await registerBrowserKey(address).catch(() => {});
   }
@@ -401,6 +387,10 @@ export interface SignInCredential {
    * field. Named for what a person is asked for (ADR-0056 decision 4); the
    * wire field and the server's own identifiers are unchanged. */
   verificationCode?: string;
+  /** ADR-0100: a passkey assertion in place of the code, framed by
+   * `passkeys.ts`'s `passkeyAssertion` over this challenge's own derived
+   * challenge. Never beside a code: the server refuses both at once. */
+  passkey?: Uint8Array | null;
   /** Register a key for this browser on success when it holds none. Default
    * true; `FirstRun.tsx` passes `false` for the sign-in it makes mid-flow,
    * before the authenticator exists. */
@@ -431,8 +421,9 @@ export function buildSignInBody(
   accountSessionId: string,
   accountSessionSig: Uint8Array,
   graceToken: Uint8Array = new Uint8Array(0),
+  passkey: Uint8Array | null = null,
 ): Uint8Array {
-  return concatBytes(
+  const body = concatBytes(
     lp(utf8(kind)),
     lp(sessionPubkey),
     lp(nonce),
@@ -443,6 +434,8 @@ export function buildSignInBody(
     lp(accountSessionSig),
     lp(graceToken),
   );
+  // ADR-0100: appended, never inserted, so a body without one keeps its nine fields.
+  return passkey === null ? body : concatBytes(body, lp(passkey));
 }
 
 interface FoundKey {

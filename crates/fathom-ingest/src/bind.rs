@@ -169,7 +169,7 @@ pub enum BoundValue {
     L4Port(scalar::L4Port),
     NatRuleSetNatType(NatRuleSetNatType),
     NatPoolNatType(NatPoolNatType),
-    // --- DNS servers (schema 0.44, MOD-12) ------------------------------------
+    // --- DNS servers (schema 0.47, MOD-12) ------------------------------------
     DnsServerSoftware(DnsServerSoftware),
     DnsServerRole(DnsServerRole),
     /// `DnsServer.forwarders`, in statement order.

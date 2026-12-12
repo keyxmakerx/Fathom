@@ -25,7 +25,6 @@ use fathom_canon::Json;
 use crate::authority::Capability;
 use crate::crypto;
 use crate::designs::DesignError;
-use crate::field_defs::is_unsafe_char;
 use crate::grants::{self, Authority};
 use crate::keys;
 use crate::repo::{DesignId, ScopeId};
@@ -114,10 +113,7 @@ pub fn clean_text(kind: &str, raw: &str) -> Result<String, DesignError> {
         return Err(bad("kind is one of traced, label, not_here"));
     }
     // Line breaks and tabs are just spaces here; any other control or invisible character is not.
-    if raw
-        .chars()
-        .any(|c| !matches!(c, '\n' | '\r' | '\t') && is_unsafe_char(c))
-    {
+    if crate::field_defs::has_unsafe_char(raw, true) {
         return Err(bad("text must not contain control or invisible characters"));
     }
     let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");

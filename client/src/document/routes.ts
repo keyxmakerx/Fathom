@@ -47,7 +47,7 @@ function str(n: GraphNode, key: string): string {
   return f && f.presence === 'set' && typeof f.value === 'string' ? f.value : '';
 }
 
-function hostnameOf(doc: Document, deviceId: string): string {
+export function hostnameOf(doc: Document, deviceId: string): string {
   const n = findNode(doc, deviceId);
   const h = n ? str(n, 'Device.hostname') : '';
   return h === '' ? 'unnamed device' : h;
@@ -81,7 +81,8 @@ export function hopWords(doc: Document, hops: unknown): string {
     .join(', ');
 }
 
-function isPasted(doc: Document, n: GraphNode): boolean {
+/** True when a pasted config wrote the node; a re-paste owns it. */
+export function isPasted(doc: Document, n: GraphNode): boolean {
   return doc.provenance.find((p) => p.id === n.existence)?.origin.kind === 'parsed';
 }
 

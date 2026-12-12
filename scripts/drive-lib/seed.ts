@@ -23,12 +23,17 @@ import { addNote, type NoteHow } from './document/notes';
 import { edgesOut, emptyDocument, findNode, formatEdgeId, formatNodeId, identifier, parseNodeId, token, type Document, type NodeKind } from './document/model';
 import { addSubnet, addVlan } from './document/networks';
 import { addRoute } from './document/routes';
+import { addVirtualServer } from './document/loadBalancers';
 import { setFieldValue, type FieldDefView } from './document/fields';
 import { bulkEstate } from './components/inventory/bulkEstate';
 import { tagObject } from './document/tags';
 import { addEdge, addNode, begin, createFreeBox, finish, setNodeField } from './document/freeform';
 import { setFirmwareHold, setTarget } from './document/firmware';
-import { addStock, addStore } from './document/stock';
+import { addStock, addStore, setStockLevel, shipStock } from './document/stock';
+import { addDoc, editDoc } from './document/docs';
+import { startDevicePage } from './document/devicePage';
+import { TYPED_AS_WRITTEN, addStep, callOff, createPlan, markDone, recordPlan, startPlan } from './document/plans';
+import { setWorkField } from './document/work';
 import { newUlid } from './document/ulid';
 import { naturalLabelCompare, viewOf, type PortView } from './document/view';
 
@@ -818,6 +823,82 @@ export function seedLookScene(catalogue: CatalogueModel[], me: string): Document
   return working;
 }
 
+/** INV-2's drive (#375): the look scene (fw-01 in A-04, sw-09 in R7, a cable between them) with docs on a device,
+ * a rack, the cable, a model and the design, and five plans: two still to run on fw-01 in the same night (so they
+ * clash), one under way on sw-09, one recorded and one called off. `assignee` is assigned the fw-01 upgrade. */
+export function seedWorkScene(catalogue: CatalogueModel[], me: string, assignee: string): Document {
+  let doc = seedLookScene(catalogue, me);
+  const view = viewOf(doc, catalogue);
+  const rack = (label: string) => view.racks.find((r) => r.label === label)!;
+  const host = (name: string) => view.racks.flatMap((r) => r.chassis).find((c) => c.hostname === name)!;
+  const fw = host('fw-01');
+  const sw9 = host('sw-09');
+  const cable = view.cables.find((c) => c.ends.some((e) => 'portId' in e && sw9.ports.some((p) => p.id === e.portId)))!;
+  let t = Date.UTC(2026, 10, 2, 9, 0);
+  const at = () => ({ actor: me, now: (t += 3_600_000) });
+  const gate = TYPED_AS_WRITTEN;
+  const doc1 = (target: Parameters<typeof addDoc>[1], title: string, body: string) => {
+    doc = addDoc(doc, target, { title, body, how: 'typed' }, at()).doc;
+  };
+  doc1({ kind: 'design' }, 'Why the closet is laid out this way', 'Firewall at the top, switches under it.');
+  doc1({ kind: 'model', model: 'SRX340' }, 'SRX340: console and recovery', 'Console is RJ45 at 9600.');
+  doc1({ kind: 'thing', id: fw.deviceId }, 'fw-01 uplinks and zones', 'ge-0/0/0 to core, ge-0/0/1 to R7.');
+  doc1({ kind: 'thing', id: rack('R7').id }, 'R7 power feeds', 'Two feeds, A and B.');
+  doc1({ kind: 'thing', id: cable.id }, 'The long run to R7', 'Runs under the floor.');
+  const plan = (title: string, start: string, end: string, steps: Array<[string, string]>) => {
+    const made = createPlan(doc, { title, windowStart: start, windowEnd: end, gate, ...at() });
+    doc = made.doc;
+    const ids = steps.map(([change, target]) => {
+      const step = addStep(doc, made.id, { kind: 'other', change, targets: [target], gate, ...at() });
+      doc = step.doc;
+      return step.id;
+    });
+    return { id: made.id, steps: ids };
+  };
+  const upgrade = plan('Upgrade fw-01 to 22.4', '2026-12-05T22:00', '2026-12-06T01:00', [
+    ['Save the running config', fw.deviceId],
+    ['Load 22.4R3 and reboot', fw.deviceId],
+    ['Check both uplinks', fw.deviceId],
+  ]);
+  doc = setWorkField(doc, upgrade.id, 'assigned_to', assignee, { gate, ...at() });
+  plan('Re-patch the fw-01 uplink', '2026-12-05T23:00', '2026-12-06T00:00', [['Move the uplink to ge-0/0/2', fw.deviceId]]);
+  const move = plan('Move sw-09 into R3', '2026-12-03T20:00', '2026-12-03T23:00', [
+    ['Label both ends', cable.id],
+    ['Move sw-09 to R3', sw9.deviceId],
+  ]);
+  doc = startPlan(doc, move.id, at());
+  doc = markDone(doc, move.steps[0]!, { check: () => null, ...at() });
+  const label = plan('Label rack A-04', '2026-11-12T10:00', '2026-11-12T11:00', [['Print the labels', rack('A-04').id]]);
+  doc = startPlan(doc, label.id, at());
+  doc = markDone(doc, label.steps[0]!, { check: () => null, ...at() });
+  doc = recordPlan(doc, label.id, { outcome: 'succeeded', text: 'Done.', gate, ...at() });
+  const idea = plan('Add a second firewall', '2026-12-10T21:00', '2026-12-10T23:00', []);
+  doc = callOff(doc, idea.id, { reason: 'not_needed', gate, ...at() });
+  return doc;
+}
+
+/** INV-3's drive (ADR-0096): the look scene with a store, two optics on order (one shipped by DHL with a tracking
+ * number), a switch on order to arrive as a device to place, one spare optic, and a level of four LR optics. */
+export function seedShipmentsScene(catalogue: CatalogueModel[], me: string): Document {
+  let doc = seedLookScene(catalogue, me);
+  const store = addStore(doc, { name: 'Comms cupboard', place: '2nd floor' }, { actor: me });
+  doc = store.doc;
+  const add = addStock(
+    doc,
+    [
+      { part: 'optic', model: 'SFP-10G-LR', name: 'LR optic, 10 km', serial: 'FNS2231A0LR', state: 'on_order', due: '2026-12-16' },
+      { part: 'optic', model: 'SFP-10G-LR', name: 'LR optic, 10 km', serial: 'FNS2231A0LS', state: 'on_order', due: '2026-12-16' },
+      { part: 'device', model: 'EX4300-48P', name: 'Access switch for R3', serial: 'NX0123456789', state: 'on_order', due: '2026-12-19' },
+      { part: 'optic', model: 'SFP-10G-LR', name: 'LR optic, 10 km', serial: 'FNS2231A0LA', storeId: store.id, bin: 'bin 2' },
+    ],
+    { actor: me },
+  );
+  doc = add.doc;
+  doc = shipStock(doc, add.ids[0]!, { carrier: 'DHL', tracking: 'JD014600006281234567', due: '2026-12-15' }, { actor: me });
+  doc = setStockLevel(doc, 'SFP-10G-LR', 4, { actor: me });
+  return doc;
+}
+
 /** Inventory v5's drives: a made-up estate (components/inventory/bulkEstate.ts). `scale` 1 is about
  * 1,900 devices, 13,000 ports and 5,000 cables. */
 export function seedBulkEstate(me: string, scale: number): Document {
@@ -1222,6 +1303,24 @@ export function seedFirmwareScene(catalogue: CatalogueModel[], me: string): Docu
   return working;
 }
 
+/** INV-4 (#377): the firmware scene with spares on the shelf. EX2300-24P's chosen version is 23.4R2: one spare is
+ * behind it, one is on it, one has no version recorded; a C9300-48P spare is behind 17.9.4. */
+export function seedSpareFirmwareScene(catalogue: CatalogueModel[], me: string): Document {
+  let doc = seedFirmwareScene(catalogue, me);
+  const store = addStore(doc, { name: 'Comms cupboard', place: '2nd floor' }, { actor: me });
+  doc = addStock(
+    store.doc,
+    [
+      { part: 'device', model: 'EX2300-24P', name: 'Spare access switch', serial: 'HW0218AF0101', storeId: store.id, bin: 'bin 1', version: '21.4R3-S5' },
+      { part: 'device', model: 'EX2300-24P', name: 'Spare access switch', serial: 'HW0218AF0102', storeId: store.id, bin: 'bin 1', version: '23.4R2' },
+      { part: 'device', model: 'EX2300-24P', name: 'Spare access switch', serial: 'HW0218AF0103', storeId: store.id, bin: 'bin 2' },
+      { part: 'device', model: 'C9300-48P', name: 'Spare distribution switch', serial: 'FOC2231X0AB', storeId: store.id, bin: 'bin 4', version: '17.9.3' },
+    ],
+    { actor: me },
+  ).doc;
+  return doc;
+}
+
 /** Who is plugged in where (r29-autofill-a): switch-1 with four ports and nas-1, whose eth0 already carries its
  * MAC, as boxes on the canvas with no cables. */
 export function seedHostsScene(me: string): Document {
@@ -1437,4 +1536,114 @@ function findDevice(doc: Document, chassisId: string): string {
   const e = doc.edges.find((x) => x.to === chassisId && x.id.startsWith('has-chassis:'));
   if (!e) throw new Error(`no device holds ${chassisId}`);
   return e.from;
+}
+
+/** F5-3's drive (ADR-0093): edge-fw hands 172.16.0.0/24 to f5-dmz, an F5 r4000 whose virtual address 172.16.0.10
+ * port 443 (TCP) sends to pool web: web-1 and web-2 behind sw-srv, plus 10.50.0.23, a member the design does not
+ * hold, so one walk stops. Source address automap, so each reply comes back to f5-dmz's inside address. */
+export function seedLbScene(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId } = oneRack(catalogue, me, 14);
+  const find = (model: string) => catalogue.find((c) => c.model === model)!;
+  let working = place(doc, catalogue, rackId, find('SRX300'), 1, 'edge-fw', me);
+  working = place(working, catalogue, rackId, find('r4000'), 3, 'f5-dmz', me);
+  working = place(working, catalogue, rackId, find('USW-24-PoE'), 5, 'sw-srv', me);
+  working = place(working, catalogue, rackId, find('R740xd'), 8, 'web-1', me);
+  working = place(working, catalogue, rackId, find('R740xd'), 11, 'web-2', me);
+  const ch = (host: string) => firstRack(working, catalogue).chassis.find((c) => c.hostname === host)!;
+  working = setDeviceField(working, ch('f5-dmz').deviceId, 'role', 'load_balancer', { actor: me });
+  const rj = (host: string) =>
+    ch(host).ports.filter((p) => p.connector.toLowerCase() === 'rj45').sort((x, y) => naturalLabelCompare(x.label, y.label));
+  const f5 = (label: string) => ch('f5-dmz').ports.find((p) => p.label === label)!;
+  const fw = rj('edge-fw');
+  const sw = rj('sw-srv');
+  const link = (a: string, b: string, sheath: Sheath) => {
+    working = connectPorts(working, a, b, { sheath }, { actor: me });
+  };
+  link(fw[1]!.id, f5('1.0').id, 'green');
+  link(f5('2.0').id, sw[0]!.id, 'blue');
+  link(sw[1]!.id, rj('web-1')[0]!.id, 'blue');
+  link(sw[2]!.id, rj('web-2')[0]!.id, 'blue');
+  const put = (prefix: string, address: string, port: { id: string; label: string }) => {
+    working = addSubnet(working, { prefix, attach: [{ target: { kind: 'port', portId: port.id, interfaceName: port.label }, address }] }, { actor: me });
+  };
+  put('172.16.0.0/24', '172.16.0.1/24', fw[1]!);
+  put('172.16.0.0/24', '172.16.0.5/24', f5('1.0'));
+  put('10.50.0.0/24', '10.50.0.5/24', f5('2.0'));
+  put('10.50.0.0/24', '10.50.0.21/24', rj('web-1')[0]!);
+  put('10.50.0.0/24', '10.50.0.22/24', rj('web-2')[0]!);
+  working = addVlan(
+    working,
+    { vlanId: 50, name: 'Web', attach: [0, 1, 2].map((i) => ({ target: { kind: 'port' as const, portId: sw[i]!.id, interfaceName: sw[i]!.label } })) },
+    { actor: me },
+  );
+  working = addVirtualServer(
+    working,
+    ch('f5-dmz').deviceId,
+    {
+      name: 'web',
+      address: '172.16.0.10',
+      port: '443',
+      protocol: 'tcp',
+      enabled: true,
+      translation: 'automap',
+      members: '10.50.0.21:443\n10.50.0.22:443\n10.50.0.23:443',
+    },
+    { actor: me },
+  ).doc;
+  return working;
+}
+
+/** #59's drive: the power scene (core-sw1 fed by ups-01 through pdu-a) with core-sw1 cabled to fw-01, nas-01 and
+ * nvr-01, a management address, and docs: core-sw1's page with its text filled in, a runbook saved three times
+ * (by `me` and `colleague`) that links to core-sw1 and fw-01, an incident and an overview. nas-01 has no page. */
+export function seedDocsScene(catalogue: CatalogueModel[], me: string, colleague: string): Document {
+  let doc = seedPowerScene(catalogue, me);
+  const chassis = firstRack(doc, catalogue).chassis;
+  const host = (name: string) => chassis.find((c) => c.hostname === name)!;
+  const rj = (name: string) =>
+    host(name)
+      .ports.filter((p) => p.connector.toLowerCase() === 'rj45')
+      .sort((x, y) => naturalLabelCompare(x.label, y.label));
+  const sw = host('core-sw1');
+  doc = connectPorts(doc, rj('core-sw1')[0]!.id, rj('fw-01')[0]!.id, { sheath: 'green' }, { actor: me });
+  doc = connectPorts(doc, rj('core-sw1')[1]!.id, rj('nas-01')[0]!.id, { sheath: 'blue' }, { actor: me });
+  doc = connectPorts(doc, rj('core-sw1')[2]!.id, rj('nvr-01')[0]!.id, { sheath: 'blue' }, { actor: me });
+  doc = setDeviceField(doc, sw.deviceId, 'management_address', '10.0.10.2', { actor: me });
+  let t = Date.UTC(2026, 10, 18, 14, 40);
+  const by = (who: string) => ({ actor: who, now: (t += 86_400_000) });
+  const fw = host('fw-01').deviceId;
+  const runbook = addDoc(
+    doc,
+    { kind: 'design' },
+    {
+      title: 'Core switch swap',
+      body: `1. Move the trunk from [[${sw.deviceId}]] port 1 to the spare.\n2. Reboot [[${fw}]].\n3. Check VLAN 10 on the NAS.`,
+      how: 'typed',
+      kind: 'runbook',
+    },
+    by(colleague),
+  );
+  doc = runbook.doc;
+  doc = editDoc(doc, runbook.id, { body: `1. Move the trunk from [[${sw.deviceId}]] port 1 to the spare.\n2. Check VLAN 10 on the NAS.` }, by(colleague));
+  doc = editDoc(
+    doc,
+    runbook.id,
+    { body: `1. Move the trunk from [[${sw.deviceId}]] port 1 to the spare.\n2. Check VLAN 10 on the NAS.\n3. Tell the house in the group chat.` },
+    by(me),
+  );
+  const incident = addDoc(
+    doc,
+    { kind: 'design' },
+    { title: '3 Dec power cut', body: `[[${sw.deviceId}]] dropped when pdu-a lost its feed. [[${fw}]] stayed up on its own supply.`, how: 'typed', kind: 'incident' },
+    by(me),
+  );
+  doc = incident.doc;
+  doc = addDoc(doc, { kind: 'design' }, { title: 'The house network', body: `Everything hangs off [[${sw.deviceId}]].`, how: 'typed', kind: 'overview' }, by(me)).doc;
+  const page = startDevicePage(doc, sw.deviceId, by(me));
+  doc = page.doc;
+  const body = (findNode(doc, page.id)!.fields['Doc.body']!.value as string)
+    .replace('## What it does\n\n', `## What it does\nCore switch for the house. Every VLAN is carried here; the trunk to [[${fw}]] is port 1.\n`)
+    .replace('## If it goes down\n\n', `## If it goes down\nFollow [[${runbook.id}]].\n`);
+  doc = editDoc(doc, page.id, { body }, by(me));
+  return doc;
 }
