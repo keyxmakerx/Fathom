@@ -109,6 +109,16 @@
   min-width: 0;
   overflow: auto;
   padding: var(--s3);
+  /* INV-6: a sentence inside a table wider than the pane is held to the pane's width (100cqi). */
+  container-type: inline-size;
+}
+
+/* INV-6: an empty table's sentence stays in view and wraps, however wide the table's columns are. */
+.inventory-place__none {
+  position: sticky;
+  left: 0;
+  max-width: calc(100cqi - 2 * var(--s3));
+  white-space: normal;
 }
 
 /* The Networks kind (`NetworksPanel.tsx`) lays out its grid and side
@@ -362,6 +372,8 @@
   flex: 1 1 0;
   min-height: 0;
   overflow: auto;
+  /* INV-6: the empty list's sentence is held to this box's width (100cqi), not the columns'. */
+  container-type: inline-size;
   outline: none;
   font-family: var(--mono);
   font-size: var(--t-mono);
@@ -718,6 +730,11 @@
   padding: var(--s4);
   color: var(--muted);
   font-family: var(--sans);
+  /* INV-6: the columns can be wider than a tablet's pane; the sentence stays in view and wraps. */
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  max-width: 100cqi;
 }
 
 /* The page. It wears the shell editor's class for the editor's own control styling. */
@@ -1103,6 +1120,20 @@
 
 .ipam-list__row > span {
   overflow-wrap: anywhere;
+}
+
+/* INV-6: on a phone the three columns left "on" a few letters wide and broke addresses mid-number. Two
+   columns there: where it came from sits under what it is on. */
+@media (max-width: 760px) {
+  .ipam-list__head,
+  .ipam-list__row {
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+    row-gap: 2px;
+  }
+  .ipam-list__head > :nth-child(3),
+  .ipam-list__row > :nth-child(3) {
+    grid-column: 2;
+  }
 }
 
 .inv-page .ipam-list__remove {
@@ -2413,4 +2444,32 @@ button.inv-path__host {
 .inv-toolrow > .shell-bar__lenses {
   flex: none;
   margin: var(--s2) 0;
+}
+/* INV-6: on a phone the row wraps. Find takes the first line whole (it was squeezed to its label and could
+   not be typed in), and Back and the lens share the second, the lens filling what is left, so the row no
+   longer runs 37 px off the screen. */
+@media (max-width: 760px) {
+  .inv-toolrow {
+    flex-wrap: wrap;
+    padding-left: var(--s3);
+    padding-bottom: var(--s2);
+  }
+  .inv-toolrow > .inv-find {
+    flex: 1 1 100%;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .inv-toolrow__back {
+    margin-left: 0;
+  }
+  .inv-toolrow > .shell-bar__lenses {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+  }
+  .inv-toolrow > .shell-bar__lenses > * {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 4px;
+  }
 }
