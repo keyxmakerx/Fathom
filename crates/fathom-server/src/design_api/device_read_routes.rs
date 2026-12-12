@@ -64,7 +64,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
         )
 }
 
-pub(super) fn need(m: &mut BTreeMap<String, Json>, key: &'static str) -> Result<String, RouteError> {
+pub(super) fn need(
+    m: &mut BTreeMap<String, Json>,
+    key: &'static str,
+) -> Result<String, RouteError> {
     str_field(m, key)?.ok_or_else(|| malformed(key))
 }
 
