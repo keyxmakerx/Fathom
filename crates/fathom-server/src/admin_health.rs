@@ -47,7 +47,7 @@ pub const USUAL_HOURS_BASELINE: usize = 5;
 /// The signals, in the order the page lists them.
 pub const SIGNALS: &[&str] = &[
     "failed_signins",
-    "new_browser",
+    "new_address",
     "unusual_hours",
     "new_admin",
 ];
@@ -222,6 +222,7 @@ async fn security(State(state): State<HealthState>, signed: Signed) -> Result<Re
                 ("at", Json::Int(f.at_unix)),
                 ("account", Json::Str(f.account.clone())),
                 ("name", Json::Str(f.name.clone())),
+                ("from", Json::Str(f.from.clone())),
                 ("count", Json::Int(f.count as i64)),
                 ("decided", decision),
             ])
@@ -348,6 +349,8 @@ pub struct Flag {
     pub account: String,
     /// The new admin's name, for `new_admin`.
     pub name: String,
+    /// The address a sign-in came from, as the entry recorded it; empty when it did not.
+    pub from: String,
     /// Failed sign-ins in the hour, for `failed_signins`; 1 otherwise.
     pub count: usize,
 }
@@ -374,21 +377,23 @@ pub fn flags(entries: &[Read], now: i64, on: &BTreeSet<String>) -> Vec<Flag> {
                     at_unix: hour * 3600,
                     account: String::new(),
                     name: String::new(),
+                    from: String::new(),
                     count,
                 });
             }
         }
     }
 
-    // Each admin's own past: the browsers they signed in from, and the hours they sign in at.
-    let mut browsers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    // Each admin's own past: the addresses they signed in from (`chains::with_origin` stamps the
+    // request's own address on every site entry), and the hours they sign in at.
+    let mut addresses: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut hours: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
     for e in sorted.iter().filter(|e| e.kind == "operator_signin") {
         let Some(account) = e.text("account") else {
             continue;
         };
         let hour = e.at_unix.div_euclid(3600).rem_euclid(24);
-        let seen = browsers.entry(account).or_default();
+        let seen = addresses.entry(account).or_default();
         let usual = hours.entry(account).or_default();
         if recent(e) {
             let flag = |signal: &'static str| Flag {
@@ -397,11 +402,12 @@ pub fn flags(entries: &[Read], now: i64, on: &BTreeSet<String>) -> Vec<Flag> {
                 at_unix: e.at_unix,
                 account: account.to_string(),
                 name: String::new(),
+                from: e.text("client").unwrap_or_default().to_string(),
                 count: 1,
             };
-            if let Some(fpr) = e.text("key_fpr") {
-                if on.contains("new_browser") && !seen.is_empty() && !seen.contains(fpr) {
-                    out.push(flag("new_browser"));
+            if let Some(from) = e.text("client") {
+                if on.contains("new_address") && !seen.is_empty() && !seen.contains(from) {
+                    out.push(flag("new_address"));
                 }
             }
             let near = |h: &i64| {
@@ -415,8 +421,8 @@ pub fn flags(entries: &[Read], now: i64, on: &BTreeSet<String>) -> Vec<Flag> {
                 out.push(flag("unusual_hours"));
             }
         }
-        if let Some(fpr) = e.text("key_fpr") {
-            seen.insert(fpr);
+        if let Some(from) = e.text("client") {
+            seen.insert(from);
         }
         usual.push(hour);
     }
@@ -434,6 +440,7 @@ pub fn flags(entries: &[Read], now: i64, on: &BTreeSet<String>) -> Vec<Flag> {
                     at_unix: e.at_unix,
                     account: operator.to_string(),
                     name: e.text("display_name").unwrap_or_default().to_string(),
+                    from: String::new(),
                     count: 1,
                 });
             }
@@ -521,40 +528,40 @@ mod tests {
     }
 
     #[test]
-    fn a_new_browser_flags_only_against_an_admin_s_own_past() {
+    fn a_new_address_flags_only_against_an_admin_s_own_past() {
         let day = 86_400;
         let es = vec![
             entry(
                 1,
                 "operator_signin",
                 NOW - 3 * day,
-                &[("account", "O1"), ("key_fpr", "aa")],
+                &[("account", "O1"), ("client", "aa")],
             ),
             // First sign-in seen for O2: no past to compare with, no flag.
             entry(
                 2,
                 "operator_signin",
                 NOW - 2 * day,
-                &[("account", "O2"), ("key_fpr", "bb")],
+                &[("account", "O2"), ("client", "bb")],
             ),
             entry(
                 3,
                 "operator_signin",
                 NOW - day,
-                &[("account", "O1"), ("key_fpr", "aa")],
+                &[("account", "O1"), ("client", "aa")],
             ),
             entry(
                 4,
                 "operator_signin",
                 NOW - 60,
-                &[("account", "O1"), ("key_fpr", "cc")],
+                &[("account", "O1"), ("client", "cc")],
             ),
         ];
         let found = flags(&es, NOW, &all());
-        let browsers: Vec<&Flag> = found.iter().filter(|f| f.signal == "new_browser").collect();
-        assert_eq!(browsers.len(), 1);
-        assert_eq!(browsers[0].id, "new_browser:4");
-        assert_eq!(browsers[0].account, "O1");
+        let addresses: Vec<&Flag> = found.iter().filter(|f| f.signal == "new_address").collect();
+        assert_eq!(addresses.len(), 1);
+        assert_eq!(addresses[0].id, "new_address:4");
+        assert_eq!(addresses[0].account, "O1");
     }
 
     #[test]
@@ -656,7 +663,7 @@ mod tests {
         assert!(parse_signals(b"new_admin,everything").is_err());
         assert_eq!(
             signals_summary(b"new_admin"),
-            "turns off: failed_signins, new_browser, unusual_hours"
+            "turns off: failed_signins, new_address, unusual_hours"
         );
     }
 }

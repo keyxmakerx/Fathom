@@ -110,7 +110,8 @@ export function EnginesSectionView({
     <div data-testid="admin-engines">
       <PageHeader
         title="Engines"
-        lede="An engine is what Fathom knows about one vendor’s configs. The redaction gate in each person’s browser loads the enabled engines, so what it can recognise as a secret is what is installed here. A signature says who wrote an engine, not that anyone checked it."
+        lede="What Fathom knows about each vendor’s configs. Each person’s redaction gate loads the engines that are on."
+        tip="What the redaction gate can recognise as a secret is what is installed here. A signature says who wrote an engine, not that anyone checked it."
       />
       {error && (
         <p className="console__error" role="alert">

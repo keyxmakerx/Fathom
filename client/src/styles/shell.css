@@ -662,8 +662,8 @@ button.shell-search {
   cursor: pointer;
 }
 
-/* Outlined in the caution colour, never a solid fill (UI-SPEC "colour only where the eye should go";
-   sign-off ui-r1-rules). */
+/* Outlined in the caution colour (UI-SPEC "colour only where the eye should go"; sign-off ui-r1-rules), and filled
+   only while Health has something for this server admin (ADR-0108, `--attn`). */
 .shell-admin-pill {
   margin-right: 8px;
   padding: 1px 7px;
@@ -681,6 +681,12 @@ button.shell-search {
 
 button.shell-admin-pill {
   cursor: pointer;
+}
+
+.shell-admin-pill--attn {
+  background: var(--caution);
+  color: var(--page);
+  font-weight: 700;
 }
 
 .shell-account {
