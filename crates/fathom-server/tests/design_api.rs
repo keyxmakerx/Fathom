@@ -427,6 +427,15 @@ async fn app(
     ring: Arc<KeyRing>,
     catalogue: Vec<fathom_corpus::catalogue::Model>,
 ) -> axum::Router {
+    app_with_engines(pool, ring, catalogue, None).await
+}
+
+async fn app_with_engines(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    catalogue: Vec<fathom_corpus::catalogue::Model>,
+    engines: Option<Arc<fathom_server::engines::EngineContext>>,
+) -> axum::Router {
     let sessions = Arc::new(store(pool, Arc::clone(&ring)).await);
     let watch = Arc::new(EpochWatch::new());
 
@@ -465,6 +474,7 @@ async fn app(
             fathom_server::termix::Termix::parse("https://termix.example.lan").expect("an origin"),
         ),
         device_reader: None,
+        engines,
     };
     fathom_server::api::router(api_state).merge(design_api::router(design_state))
 }
@@ -10351,4 +10361,207 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         "version 2's rows replaced"
     );
     tx.rollback().await.expect("rollback");
+}
+
+// ---------------------------------------------------------------------------
+// The engine version each design reads with (ADR-0044 Rule 4, migration 0172)
+// ---------------------------------------------------------------------------
+
+fn engines_path(estate: &Estate, design: impl std::fmt::Display) -> String {
+    format!(
+        "/organisations/{}/designs/{}/engines",
+        estate.organisation, design
+    )
+}
+
+fn pin_body(engine: &str, version: i64, why: &str) -> Vec<u8> {
+    let mut m = std::collections::BTreeMap::new();
+    m.insert("engine".to_string(), fathom_canon::Json::Str(engine.into()));
+    m.insert("version".to_string(), fathom_canon::Json::Int(version));
+    m.insert("why".to_string(), fathom_canon::Json::Str(why.into()));
+    fathom_canon::Json::Obj(m).to_canonical_bytes()
+}
+
+fn juniper_of(page: &Obj) -> Obj {
+    let fathom_canon::Json::Arr(list) = &page["engines"] else {
+        panic!("no engines: {page:?}")
+    };
+    list.iter()
+        .find_map(|e| match e {
+            fathom_canon::Json::Obj(m) if text_of(m, "engine") == "juniper" => Some(m.clone()),
+            _ => None,
+        })
+        .expect("juniper is served")
+}
+
+/// A paste pins the version it read with, once; only a Steward chooses another; a version that
+/// is not kept is refused; another organisation sees none of it; every change is on the chain.
+#[tokio::test]
+async fn a_design_keeps_the_engine_version_its_first_paste_read_with() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let ctx = {
+        let root = repo_root();
+        let tree = fathom_schema::SchemaTree::load(&root.join("schema")).expect("schema");
+        Arc::new(
+            fathom_server::engines::EngineContext::load(&root, &tree)
+                .expect("the image's engines build")
+                .0,
+        )
+    };
+    {
+        let client = pool.get().await.unwrap();
+        let deployment = chains::deployment_id(&**client).await.unwrap();
+        drop(client);
+        fathom_server::engines::seed_on_start(&pool, &ring, &deployment, &ctx)
+            .await
+            .expect("the image's engines are installed");
+    }
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "dee", Some(Capability::Draw)).await;
+    let reader = a_member_with(&pool, &ring, &estate, "rae", Some(Capability::Read)).await;
+    let other = bootstrap(&pool, &ring).await;
+    let addr =
+        serve(app_with_engines(&pool, Arc::clone(&ring), Vec::new(), Some(Arc::clone(&ctx))).await)
+            .await;
+    let path = engines_path(&estate, design);
+    let pin = format!("{path}/pin");
+
+    // Unpinned: served the version in use.
+    let (status, body) = call(addr, &drawer, "GET", &path, b"").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let page = parsed(&body);
+    let j = juniper_of(&page);
+    let v = int_of(&j, "version");
+    assert_eq!(int_of(&j, "newest"), v);
+    assert_eq!(j["pinned"], fathom_canon::Json::Null);
+    assert_eq!(page["steward"], fathom_canon::Json::Bool(false));
+
+    // Reading needs draw; a version the design is not served is stale.
+    let (status, _) = call(addr, &reader, "POST", &pin, &pin_body("juniper", v, "read")).await;
+    assert_eq!(status, "403");
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &pin,
+        &pin_body("juniper", v + 1, "read"),
+    )
+    .await;
+    assert_eq!(status, "409");
+
+    // The first paste pins; the second changes nothing.
+    let (status, body) = call(addr, &drawer, "POST", &pin, &pin_body("juniper", v, "read")).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let done = parsed(&body);
+    assert_eq!(text_of(&done, "why"), "read");
+    assert_eq!(done["from"], fathom_canon::Json::Null);
+    let (_, body) = call(addr, &drawer, "POST", &pin, &pin_body("juniper", v, "read")).await;
+    assert_eq!(parsed(&body)["why"], fathom_canon::Json::Null);
+    let (_, body) = call(addr, &reader, "GET", &path, b"").await;
+    let j = juniper_of(&parsed(&body));
+    assert_eq!(int_of(&j, "pinned"), v);
+    assert_eq!(text_of(&j, "pinned_by"), "dee");
+
+    // Choosing is a Steward's; a version never installed is refused, and says why.
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &pin,
+        &pin_body("juniper", v, "choose"),
+    )
+    .await;
+    assert_eq!(status, "403");
+    assert!(String::from_utf8_lossy(&body).contains("only a Steward"));
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &pin,
+        &pin_body("juniper", 9999, "choose"),
+    )
+    .await;
+    assert_eq!(status, "422", "{}", String::from_utf8_lossy(&body));
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &pin,
+        &pin_body("juniper", v, "choose"),
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert_eq!(parsed(&body)["why"], fathom_canon::Json::Null);
+    let (_, body) = call(addr, &estate.steward, "GET", &path, b"").await;
+    assert_eq!(parsed(&body)["steward"], fathom_canon::Json::Bool(true));
+
+    // Another organisation reaches none of it.
+    for (method, body) in [
+        ("GET", Vec::new()),
+        ("POST", pin_body("juniper", v, "read")),
+    ] {
+        let p = if method == "GET" {
+            path.clone()
+        } else {
+            pin.clone()
+        };
+        let (status, _) = call(addr, &other.steward, method, &p, &body).await;
+        assert_ne!(status, "200", "{method} {p}");
+        let theirs = if method == "GET" {
+            engines_path(&other, design)
+        } else {
+            format!("{}/pin", engines_path(&other, design))
+        };
+        let (status, _) = call(addr, &other.steward, method, &theirs, &body).await;
+        assert_ne!(status, "200", "{method} {theirs}");
+    }
+    let mut conn = pool.get().await.unwrap();
+    let tx = conn.transaction().await.unwrap();
+    tx.execute(
+        "SELECT set_config('app.tenant_id', $1, true)",
+        &[&other.organisation.to_string()],
+    )
+    .await
+    .unwrap();
+    let seen: i64 = tx
+        .query_one("SELECT count(*) FROM design_engine_pins", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(seen, 0);
+    drop(tx);
+    // The operator plane counts it (Admin › Engines shows counts only).
+    let tx = conn.transaction().await.unwrap();
+    tx.execute(
+        "SELECT set_config('app.operator_custody', 'yes', true)",
+        &[],
+    )
+    .await
+    .unwrap();
+    let counted: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM design_engine_pins WHERE design_id = $1",
+            &[&design.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(counted, 1);
+    drop(tx);
+
+    // The pin is on the organisation's chain, once.
+    let su = support::superuser_client_on_test_database().await;
+    let entries: i64 = su
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE chain_kind = 'org' \
+             AND entry_type = 'design_engine_pinned' AND organisation_id = $1",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(entries, 1);
 }

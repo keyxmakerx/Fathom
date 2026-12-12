@@ -644,6 +644,10 @@ pub enum EntryType {
     /// One thing done on one order (migration `0075`, ADR-0084): the `order` id, the `seq`, the
     /// `action` word, the `actor`. Never an answer, a reason or any other text.
     OrderEvent,
+    /// The engine version a design reads with, set or moved (migration `0172`, ADR-0044 Rule
+    /// 4): the `design`, the `engine`, the `version`, the one it was `from` (null at a first
+    /// reading), `why` (`read`, `followed` or `chosen`) and the `actor`.
+    DesignEnginePinned,
 }
 
 impl EntryType {
@@ -764,6 +768,7 @@ impl EntryType {
             Self::DeviceReadDismissed => "device_read_dismissed",
             Self::OrderTypeSaved => "order_type_saved",
             Self::OrderEvent => "order_event",
+            Self::DesignEnginePinned => "design_engine_pinned",
         }
     }
 
@@ -884,6 +889,7 @@ impl EntryType {
             "device_read_dismissed" => Some(Self::DeviceReadDismissed),
             "order_type_saved" => Some(Self::OrderTypeSaved),
             "order_event" => Some(Self::OrderEvent),
+            "design_engine_pinned" => Some(Self::DesignEnginePinned),
             _ => None,
         }
     }
@@ -1010,7 +1016,8 @@ impl EntryType {
             | Self::DeviceReadEngineApproved
             | Self::DeviceReadDismissed
             | Self::OrderTypeSaved
-            | Self::OrderEvent => &[ChainKind::Org],
+            | Self::OrderEvent
+            | Self::DesignEnginePinned => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation

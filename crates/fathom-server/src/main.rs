@@ -478,6 +478,7 @@ async fn main() -> ExitCode {
         ai_connector,
         termix: config.termix.clone(),
         device_reader: device_reader.clone(),
+        engines: Some(Arc::clone(&engine_ctx)),
     };
 
     // The operator plane. ADR-0055 decision 3: the quorum is `min(2, live

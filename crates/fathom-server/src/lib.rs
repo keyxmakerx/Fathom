@@ -83,6 +83,7 @@ pub mod device_reading;
 pub mod engine;
 pub mod engine_cli;
 pub mod engine_pack;
+pub mod engine_pins;
 pub mod engines;
 pub mod estate;
 pub mod faceplate_templates;

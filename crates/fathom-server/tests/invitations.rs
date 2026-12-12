@@ -446,6 +446,7 @@ async fn app_with_reader(
         ai_connector: None,
         termix: None,
         device_reader,
+        engines: None,
     };
     fathom_server::api::router(api_state).merge(design_api::router(design_state))
 }

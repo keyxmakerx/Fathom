@@ -519,6 +519,18 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0170_engines.sql",
         sql: include_str!("../migrations/0170_engines.sql"),
     },
+    // Every version of an engine kept, and the version each design reads with (ADR-0044 Rule 4,
+    // second half).
+    Migration {
+        version: 171,
+        name: "0171_engine_versions.sql",
+        sql: include_str!("../migrations/0171_engine_versions.sql"),
+    },
+    Migration {
+        version: 172,
+        name: "0172_design_engine_pins.sql",
+        sql: include_str!("../migrations/0172_design_engine_pins.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

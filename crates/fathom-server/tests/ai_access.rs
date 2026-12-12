@@ -366,6 +366,7 @@ async fn app_with(
         ai_connector: connector,
         termix: None,
         device_reader: None,
+        engines: None,
     };
     fathom_server::api::router(api_state)
         .merge(design_api::router(design_state))
