@@ -55,7 +55,8 @@ import type { OrderHold } from '../../api/orders';
 import type { ClashesAnswer, Unseen } from '../../api/workClashes';
 import { useElsewhereClashes } from './useElsewhereClashes';
 import { buildMarks, buildStep, changedMarks, EMPTY_FORM, focusKeys, planEscTarget, prefillFor, asksKind, stepCheck, titleFor, type StepForm } from './plansModel';
-import { createPlansStore, type PlansStore } from './plansStore';
+import type { TrailShow } from '../racks/trailFilter';
+import { createPlansStore, type PlanMark, type PlansStore } from './plansStore';
 
 const STORAGE_KEY = 'fathom.plans.panel';
 
@@ -249,6 +250,8 @@ interface Inputs {
   designId?: string;
   /** Open work in other designs on the plan's devices (sign-off r105 part 2); left out, only this design is checked. */
   loadElsewhere?: (planId: string) => Promise<ClashesAnswer>;
+  /** Sign-off d49: the Trail's filtered changes, drawn as tracked changes while no plan is open. */
+  trailShow?: TrailShow | null;
 }
 
 export function usePlansController({
@@ -268,6 +271,7 @@ export function usePlansController({
   loadHolds,
   designId = '',
   loadElsewhere,
+  trailShow = null,
 }: Inputs): PlansController {
   const [store] = useState(createPlansStore);
   const [openId, setOpenId] = useState<string | null>(initialOpen);
@@ -322,6 +326,19 @@ export function usePlansController({
   const focusToken = `${planId ?? ''}|${stage ?? ''}|${current?.id ?? ''}|${showChanges}`;
   const lastFocusToken = useRef('');
   useEffect(() => {
+    if (trailShow != null && trailShow.items.length > 0) {
+      // The Trail's Show on canvas, pressed: it wins over an open plan's marks until it is let go. Each change a mark,
+      // the things they touched lit, the rest faded.
+      const marks: PlanMark[] = trailShow.items.flatMap((item, i) => {
+        const keys = [...new Set(item.elements.map(canon))];
+        return keys.length === 0 ? [] : [{ stepId: item.batchId, ordinal: i + 1, kind: 'touch' as const, keys, word: item.word }];
+      });
+      const focus = new Set(marks.flatMap((m) => m.keys));
+      tokenRef.current += 1;
+      store.set({ stage: 'recorded', marks, focus: focus.size === 0 ? null : focus, token: tokenRef.current });
+      lastFocusToken.current = '';
+      return;
+    }
     if (plan == null) {
       if (store.get().stage != null) store.set({ stage: null, marks: [], focus: null });
       lastFocusToken.current = '';
@@ -333,7 +350,7 @@ export function usePlansController({
     lastFocusToken.current = focusToken;
     if (moved) tokenRef.current += 1;
     store.set({ stage: plan.stage, marks, focus, ...(moved ? { token: tokenRef.current } : {}) });
-  }, [plan, canon, doc, showChanges, store, focusToken]);
+  }, [plan, canon, doc, showChanges, store, focusToken, trailShow]);
   useEffect(() => () => store.set({ stage: null, marks: [], focus: null }), [store]);
 
   // Show these changes belongs to the plan it was asked of.

@@ -372,6 +372,39 @@ with a management address gets "Open in Termix", and that one origin is added to
   hides Termix in Fathom and stops the server giving out its address; it does not stop someone who
   knows the address opening Termix themselves. To take Termix from a person, revoke their key in Termix.
 
+### Shipping the trail to a log server (sign-off d49)
+
+A Steward can have every entry of their organisation's trail sent to their own log server, over
+syslog on TLS (RFC 5425, port 6514) or as JSON over HTTPS. The server makes the connection, so
+it is off until you list where it may go.
+
+- **`FATHOM_LOG_SHIPPING_HOSTS`**: comma-separated entries, each `host` or
+  `ORGANISATION_ID=host` (a name or IPv4 address, no port or path; an IPv6 literal is refused,
+  use a name). **A bare `host` is offered to every organisation on this server**, so on a
+  server several customers share, bind each log server to its organisation. Unset, no
+  organisation can turn shipping on and nothing is sent. A listed host is reached where it
+  resolves, private networks included, but never at a loopback, link-local (169.254.0.0/16, the
+  cloud metadata address among it), multicast or reserved address, whoever answers its DNS: if
+  any address it resolves to is one of those, nothing is sent (the floor device reading keeps).
+  A host taken off the list is not reached again, even by an organisation that already ships to
+  it.
+- **`FATHOM_LOG_SHIPPING_MAX_AGE_DAYS`** (default 7) and **`FATHOM_LOG_SHIPPING_MAX_ENTRIES`**
+  (default 100000 per organisation): while a log server is down, entries wait, sealed, and are
+  sent in order when it answers, each cut down to the level chosen at the time it is sent. Past
+  either bound the oldest are dropped and counted on the Steward's page; so are entries waiting
+  when a Steward points shipping at another host or turns it off, and the save says how many.
+- The log server's certificate is **pinned**, not checked against a CA: the Steward fetches it,
+  compares the fingerprint with the server's own, and accepts it. A renewed certificate stops
+  shipping until a Steward accepts the new one; entries wait meanwhile. Fathom presents no client
+  certificate, so a receiver that requires one (RFC 5425 §5.3 lets it) will refuse it.
+- HTTPS takes a bearer token from a vault login of the kind API that the Steward holds
+  themselves. No copy of it is kept: for each batch the sender opens Fathom's own copy of the
+  login, under **vault.key** like every login Fathom uses, as the Steward who chose it, who must
+  still be a Steward and hold the login, and files a vault read each time. A backup with
+  chain.key but without vault.key does not open it. Turned off or deleted in the vault, the
+  token is not used again and entries wait, with the reason on the Steward's page.
+- Only one server sends at a time (an advisory lock), like the access log shipper.
+
 ### Device reading (ADR-0082)
 
 **`FATHOM_DEVICE_READ`** is `off` unless set to `on`; anything else is refused at startup (exit
@@ -896,6 +929,27 @@ page: the server seals `firmware_retired` on the organisation's chain, marks the
 then deletes the file. The record and every fetch of it stay. If the file can't be deleted, the
 log says so and the image still serves nothing, but its bytes count against the totals until you
 remove the file named `<image id>.img` from the firmware volume.
+
+## Engines
+
+**Installing an engine changes what the redaction gate destroys in a paste.** It does not make
+Fathom safe to install an engine from a stranger. An engine is data the gate trusts to name
+secrets, and a dictionary that leaves one keyword out on purpose is caught only by the core floor.
+Know who signed it (ADR-0044 §6 and Rule 3).
+
+Admin › Engines lists each engine with who signed it: a name from your trusted author list,
+"unvouched" with the signer's fingerprint, or unsigned. Compare an unvouched fingerprint with one
+the author gave you some other way before you list their key. An older version than this server has
+had needs the Downgrade tick, and one from a different signer than the last one installed (removed
+or not) needs the Different signer tick; a dictionary naming fewer secrets than any version before it, or than the
+shipped one, is refused whatever you tick. Turning an engine off never lowers the gate below what
+Fathom shipped: those platforms fall back to the shipped dictionary, and so does a platform whose
+enabled engine names fewer secrets than the image now ships (its row says so, and Turn on is
+refused). Removing an engine keeps its record, so every fence still holds if it comes back. Every act is in the site chain. How to build, sign and check a pack: `docs/ENGINES.md`.
+
+The image installs its own engines on first start and keeps the ones it installed in step with newer
+images. One you installed, upgraded or removed is yours and the image never changes it. A backup
+carries the installed engines and the trusted keys with everything else in the database.
 
 ## Break-glass: recovering an operator from the host
 

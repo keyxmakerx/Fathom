@@ -26,7 +26,8 @@ use fathom_ir::generated::ir_types::{
 };
 use fathom_ir::scalar::Text;
 use fathom_workspace::{
-    apply_change, read_change, read_plain, write_change, write_plain, Change, ChangeError,
+    apply_change, apply_change_in_place_with, read_change, read_plain, write_change, write_plain,
+    Change, ChangeError, Reversal,
 };
 
 const AT: u64 = 1_700_000_000_000;
@@ -814,6 +815,43 @@ fn reversing_another_persons_batch_is_refused() {
     assert!(matches!(
         refused(&g, &c2),
         ChangeError::ReversesUnknown { .. }
+    ));
+}
+
+/// Sign-off d49: a Steward puts back a colleague's change. The rule is the caller's to choose
+/// (`Reversal::AnyAuthor` only once the server has checked the Steward); a batch the log does not
+/// hold is refused under either rule.
+#[test]
+fn putting_back_another_persons_batch_needs_the_any_author_rule() {
+    let mut g = base();
+    g.begin_batch(batch_id(60), "theirs").unwrap();
+    g.set_field(
+        rack(),
+        RackField::Label.key(),
+        Text("theirs".into()),
+        prov_by(600, someone_else()),
+    )
+    .unwrap();
+    g.end_batch().unwrap();
+
+    let mut c = Build::new()
+        .text(rack(), RackField::Label.key(), "R1", 901)
+        .build(1);
+    c.batch.reverses = Some(batch_id(60));
+    let mut own_only = g.clone();
+    assert!(matches!(
+        apply_change_in_place_with(&mut own_only, &c, me(), Reversal::OwnOnly),
+        Err(ChangeError::ReversesOthers { .. })
+    ));
+    let mut any = g.clone();
+    apply_change_in_place_with(&mut any, &c, me(), Reversal::AnyAuthor).unwrap();
+    assert_eq!(any.log().last().unwrap().reverses, Some(batch_id(60)));
+
+    c.batch.reverses = Some(batch_id(777));
+    let mut unknown = g.clone();
+    assert!(matches!(
+        apply_change_in_place_with(&mut unknown, &c, me(), Reversal::AnyAuthor),
+        Err(ChangeError::ReversesUnknown { .. })
     ));
 }
 

@@ -1,7 +1,10 @@
 // Drives the REAL built client against the REAL server through People and
-// access: a steward invites three people and a steward, each opens their own
-// link in their own browser, the steward confirms the three in one signature,
-// then approves the steward request. Takes screenshots for a UI review.
+// access: a steward adds three people (Read and Draw: members at once, ADR-0065)
+// and invites a Steward; each opens their own link in their own browser, the
+// three go straight in, and the steward confirms the Steward request by its
+// code. Then a person page, removing access, and what a drawer cannot see.
+// Takes screenshots for a UI review. In CI (scripts/ci/browser-drives.sh) as
+// `people`, `people@50` and `people@50b`.
 //
 //   node scripts/drive-people.mjs
 //
@@ -108,6 +111,7 @@ async function main() {
     const seed = JSON.parse(readFileSync(SEED_OUT, 'utf8'));
     await startServer();
     if (process.env.FATHOM_DRIVE_PART === '50') await runPermissionsProof(browser, ctxA, seed);
+    else if (process.env.FATHOM_DRIVE_PART === '50b') await runViewLinksProof(browser, ctxA, seed);
     else await runProof(browser, ctxA, seed);
   } finally {
     await browser.close();
@@ -255,8 +259,8 @@ async function runProof(browser, ctxA, seed) {
   await shotA('i2-link-card');
   check('I1. the link card shows the link and a sign-in name with no @', /\/invite#inv_[0-9a-f]{64}$/.test(jo.link) && !jo.signInName.includes('@'), jo.signInName);
   const cardText = (await A.getByTestId('invite-link-card').innerText()).replace(/\s+/g, ' ');
-  check('I1. it says Fathom does not email it and that it works once', /Fathom does not email this/.test(cardText) && /works once/.test(cardText));
-  await A.getByRole('button', { name: 'Invite someone else' }).click();
+  check('I1. it says Fathom has not mailed it and that it works once', /Fathom has not mailed this/.test(cardText) && /works once/.test(cardText));
+  await A.getByRole('button', { name: 'Add someone else' }).click();
 
   const mk = async (spec) => {
     const form = await invite(A, spec);
@@ -272,7 +276,9 @@ async function runProof(browser, ctxA, seed) {
   await A.getByText('Lee Wong').waitFor({ timeout: 10000 });
   await shotA('p2-people-invited');
   const rowsText = (await A.locator('.org-table').innerText()).replace(/\s+/g, ' ');
-  check('P1. invited people show as Invited with what they were asked for', /Jo Kim.*Draw · LON1 \(when they join\).*Invited/.test(rowsText), rowsText.slice(0, 200));
+  // ADR-0065: Read, Draw and Firmware are members at once; only a Steward is invited and confirmed.
+  check('P1. added people show their access at once, not yet signed in', /Jo Kim.*Draw · LON1.*Added, has not signed in yet/.test(rowsText) && /Ana Silva.*Read · MAN1.*Added, has not signed in yet/.test(rowsText), rowsText.slice(0, 300));
+  check('P1. a Steward is invited, with what they were asked for', /Lee Wong.*Steward · LON1 \(when they join\).*Invited/.test(rowsText), rowsText.slice(0, 400));
   check('P1. Waiting for you is empty before anyone joins', (await A.locator('[data-testid=rail-waiting]').innerText()).trim() === 'Waiting for you');
 
   // ---- they join, in their own browsers ----------------------------------------
@@ -280,10 +286,11 @@ async function runProof(browser, ctxA, seed) {
   joined.jo = await joinAs(browser, jo, 'j1-jo', 'Jo');
   joined.ana = await joinAs(browser, ana, null, 'Ana');
   joined.sam = await joinAs(browser, sam, null, 'Sam');
-  joined.lee = await joinAs(browser, lee, null, 'Lee');
-  check('J1. each person is shown a 10-character key-check code', Object.values(joined).every((j) => /^[0-9A-Z]{10}$/.test(j.code)), JSON.stringify(Object.fromEntries(Object.entries(joined).map(([k, v]) => [k, v.code]))));
-  const waitingText = (await joined.jo.page.getByTestId('awaiting-steward').innerText()).replace(/\s+/g, ' ');
-  check('J1. after joining, the person is told a steward has to confirm them', /waiting for a steward to confirm you/i.test(waitingText));
+  joined.lee = await joinAs(browser, lee, 'j1-lee', 'Lee');
+  check('J1. the people added up front go straight into the organisation', (await Promise.all(['jo', 'ana', 'sam'].map((k) => joined[k].page.locator('.home__org-row').count()))).every((n) => n >= 1));
+  check('J1. the Steward is shown a 10-character key-check code', /^[0-9A-Z]{10}$/.test(joined.lee.code), joined.lee.code);
+  const waitingText = (await joined.lee.page.getByTestId('awaiting-steward').innerText()).replace(/\s+/g, ' ');
+  check('J1. after joining, the Steward is told a steward has to confirm them', /waiting for a steward to confirm you/i.test(waitingText), waitingText.slice(0, 200));
 
   // an old link is dead
   const reuse = await browser.newContext({ viewport: VIEWPORT });
@@ -297,51 +304,22 @@ async function runProof(browser, ctxA, seed) {
   check('J2. a used link is refused and says to tell the person who sent it', /tell the person who sent it/.test(refusal), refusal);
   await reuse.close();
 
-  // ---- Waiting for you -----------------------------------------------------------
+  // ---- Waiting for you: the Steward request, one at a time ------------------------
   await A.reload({ waitUntil: 'domcontentloaded' });
   await A.getByRole('tab', { name: 'Steward' }).click();
-  await A.getByTestId('people-waiting-box').waitFor({ timeout: 15000 });
-  await shotA('w1-people-with-waiting-box');
+  await A.locator('[data-testid=rail-waiting]').waitFor({ timeout: 15000 });
   const railText = (await A.locator('[data-testid=rail-waiting]').innerText()).trim();
-  check('W1. the rail counts the people waiting', /Waiting for you \(4\)/.test(railText), railText);
+  check('W1. the rail counts the one person waiting', /Waiting for you \(1\)/.test(railText), railText);
   await A.locator('[data-testid=rail-waiting]').click();
-  await A.getByTestId('waiting-table').waitFor({ timeout: 10000 });
-  await shotA('w2-waiting');
-  const tableText = (await A.getByTestId('waiting-table').innerText()).replace(/\s+/g, ' ');
-  const codes = Object.values(joined).map((j) => j.code);
-  const spaced = (c) => `${c.slice(0, 5)} ${c.slice(5)}`;
-  check('W2. each waiting row shows the code the person read out', ['jo', 'ana', 'sam'].every((k) => tableText.includes(spaced(joined[k].code))), tableText.slice(0, 300));
-  check('W2. every batch row is ticked and the button says Confirm 3 people', (await A.getByTestId('waiting-table').locator('tbody input:checked').count()) === 3 && (await A.getByRole('button', { name: 'Confirm 3 people' }).count()) === 1);
-  check('W2. the steward request is not in the batch', (await A.getByTestId('steward-requests').innerText()).includes('Lee Wong') && !tableText.includes('Lee Wong'));
-
-  // Change one row: Ana asked for Read on MAN1; give her Read on LON1 instead.
-  const anaRow = A.locator('tr', { hasText: 'Ana Silva' });
-  await anaRow.getByRole('button', { name: 'Change' }).click();
-  await anaRow.locator('select').nth(1).selectOption({ label: 'LON1' });
-  await anaRow.getByRole('button', { name: 'Use this' }).click();
-  check('W3. Change shows what it was changed from', /changed from Read · MAN1/.test((await anaRow.innerText()).replace(/\s+/g, ' ')));
-
-  await A.getByRole('button', { name: 'Confirm 3 people' }).click();
-  await A.getByTestId('waiting-review').waitFor({ timeout: 20000 }).catch(async (e) => {
-    console.log('     page said: ' + (await A.locator('.org-page').innerText()).replace(/\s+/g, ' ').slice(0, 600));
-    await shotA('debug-no-review');
-    throw e;
-  });
-  await shotA('w3-review-before-signing');
-  const reviewText = (await A.getByTestId('waiting-review').innerText()).replace(/\s+/g, ' ');
-  check('W4. the full list is shown before signing, with the changed access', /Jo Kim/.test(reviewText) && /Ana Silva · Read · LON1/.test(reviewText) && /Sam Okafor/.test(reviewText), reviewText.slice(0, 300));
-  await A.getByRole('button', { name: /Sign and confirm 3 people/ }).click();
-  await A.getByText('Confirmed 3 people.').waitFor({ timeout: 120000 });
-  await shotA('w4-confirmed');
-  check('W5. three people confirmed with one signature action', true);
-
-  // the steward request, one at a time
   await A.getByTestId('steward-requests').waitFor({ timeout: 10000 });
+  await shotA('w2-waiting');
+  check('W2. the waiting Steward request names Lee Wong', (await A.getByTestId('steward-requests').innerText()).includes('Lee Wong'));
   await A.getByRole('button', { name: 'Review as Steward' }).click();
   await A.getByTestId('waiting-review').waitFor({ timeout: 20000 });
   await shotA('s1-steward-review');
   const stewardText = (await A.getByTestId('waiting-review').innerText()).replace(/\s+/g, ' ');
   check('S1. a steward request states the 24 hour wait (sole steward) and the end date', /24 hours/.test(stewardText) && /ends /.test(stewardText), stewardText.slice(0, 400));
+  check('S1. it shows the code Lee read out', stewardText.includes(`${joined.lee.code.slice(0, 5)} ${joined.lee.code.slice(5)}`), stewardText.slice(0, 400));
   const signButton = A.getByRole('button', { name: /Sign and confirm 1 person/ });
   check('S1. signing waits for the code tick', await signButton.isDisabled());
   await A.getByRole('checkbox').check();
@@ -354,12 +332,7 @@ async function runProof(browser, ctxA, seed) {
   await A.getByText('Jo Kim').first().waitFor({ timeout: 10000 });
   await shotA('p3-people-after');
   const after = (await A.locator('.org-table').innerText()).replace(/\s+/g, ' ');
-  check('P2. the confirmed people are Active with their access', /Jo Kim.*Draw · LON1.*Active/.test(after) && /Sam Okafor.*Draw · LON1.*Active/.test(after), after.slice(0, 300));
-
-  await joined.jo.page.reload({ waitUntil: 'domcontentloaded' });
-  await joined.jo.page.locator('.home__org-row').first().waitFor({ timeout: 20000 });
-  check('J3. Jo now sees the organisation after the steward confirmed them', (await joined.jo.page.locator('.home__org-row').count()) >= 1);
-  await joined.jo.page.screenshot({ path: `${SHOTS}j3-jo-in.png` });
+  check('P2. the people who signed in are Active with their access', /Jo Kim.*Draw · LON1.*Active/.test(after) && /Sam Okafor.*Draw · LON1.*Active/.test(after), after.slice(0, 300));
 
   // a person page, and removing a draw grant
   await A.getByRole('button', { name: 'Sam Okafor' }).click();
@@ -388,10 +361,26 @@ async function runProof(browser, ctxA, seed) {
   }
 
   // ---- a member who is not a steward: Jo, confirmed with Draw --------------------
-  const joTabs = await joined.jo.page.getByRole('tab').allInnerTexts();
-  check('N1. a drawer sees no Organisation tab, so no People, Waiting or emails', !joTabs.some((t) => /organisation/i.test(t)), JSON.stringify(joTabs));
-  const joHtml = await joined.jo.page.content();
+  // Home's own tabs only: the bar above has its own tablist (Diagram, Canvas, … Work), so "Work" is
+  // there twice by design, once as the bar's view and once as Home's list of the organisation's work.
+  const jp = joined.jo.page;
+  const joTabs = (await jp.locator('[role=tablist][aria-label=Home] [role=tab]').allInnerTexts()).map((t) => t.trim());
+  check('N1. a drawer sees no Steward tab, so no People, Waiting or emails', !joTabs.some((t) => /steward|organisation/i.test(t)), JSON.stringify(joTabs));
+  const joHtml = await jp.content();
   check('N1. no contact email is anywhere on a non-steward\'s page', !/@northwind\.example/.test(joHtml));
+  // Admin is the server's console (ADR-0055 decision 9, r116): offered to any account on the host
+  // the console answers on (this drive's 127.0.0.1), because only the press asks the server whether
+  // the account holds operator custody. Jo holds none: the server refuses, and the tab goes.
+  if (joTabs.some((t) => /^admin$/i.test(t))) {
+    await jp.getByTestId('console-entry').click();
+    await jp.locator('.home__error').waitFor({ timeout: 15000 });
+    const refused = (await jp.locator('.home__error').innerText()).replace(/\s+/g, ' ');
+    await jp.getByTestId('console-entry').waitFor({ state: 'detached', timeout: 15000 });
+    await jp.screenshot({ path: `${SHOTS}n2-drawer-admin-refused.png` });
+    check('N2. a drawer pressing Admin is refused by the server, and Admin goes', refused.length > 0, refused.slice(0, 200));
+  } else {
+    check('N2. a drawer pressing Admin is refused by the server, and Admin goes', true, 'not offered on this host');
+  }
 
   for (const j of Object.values(joined)) await j.ctx.close();
   await ctxA.close();
@@ -554,6 +543,130 @@ async function runPermissionsProof(browser, ctxA, seed) {
   check('SH2. the link card appears in Share', true);
   await joJoined.ctx.close();
   await kitJoined.ctx.close();
+  await ctxA.close();
+}
+
+// ---- #50 part two: view links, and the AI and API page ----------------------------
+async function runViewLinksProof(browser, ctxA, seed) {
+  const A = await ctxA.newPage();
+  A.on('pageerror', (e) => console.log(`[A pageerror] ${e}`));
+  A.on('console', (m) => { if (m.type() === 'error') console.log(`[A console.error] ${m.text()}`); });
+  A.on('response', (r) => { if (r.status() === 404) console.log(`[A] 404 ${r.url()}`); });
+  const shotA = (name) => A.screenshot({ path: `${SHOTS}${name}.png` });
+  const text = async (loc) => (await loc.innerText()).replace(/\s+/g, ' ');
+  const steward = async () => {
+    const brand = A.locator('button.shell-bar__brand');
+    if (await brand.count()) await brand.first().click();
+    await A.getByRole('tab', { name: 'Steward' }).click();
+  };
+  const openShare = async () => {
+    await A.getByTestId('shell-share').first().click();
+    await A.locator('.share-panel__table').waitFor({ timeout: 15000 });
+    await A.waitForTimeout(800);
+  };
+  const backToDesign = async () => {
+    await A.locator('.shell-bar').getByText('Canvas', { exact: true }).first().click();
+    await A.locator('.drawing').waitFor({ timeout: 30000 });
+    await A.waitForTimeout(1500);
+  };
+  const rail = (name) => A.locator('.org-rail__item', { hasText: name }).click();
+
+  await signIn(A, seed.steward, STEWARD_PASSWORD);
+  await A.getByRole('button', { name: /^(Open sample|Open the sample home lab)$/ }).first().click();
+  await A.locator('.drawing').waitFor({ timeout: 30000 });
+  await A.waitForTimeout(2000);
+  const designUrl = A.url();
+  await openShare();
+  await A.getByTestId('share-view-link-off').waitFor({ timeout: 15000 });
+  await shotA('v1-share-view-links-off');
+  check('V1. Share says view links are off until a Steward allows them', true);
+  await A.keyboard.press('Escape');
+
+  await steward();
+  await rail('View links');
+  await A.getByTestId('steward-view-links').waitFor({ timeout: 15000 });
+  await shotA('v2-steward-view-links-off');
+  await A.getByTestId('view-links-switch').locator('input').check();
+  await A.getByText('Turning this off stops every link at once').waitFor({ timeout: 15000 });
+  check('V2. a Steward of the whole organisation allows view links', true);
+
+  await backToDesign();
+  await openShare();
+  await A.getByTestId('share-view-link-make').click();
+  const form = A.getByTestId('share-view-link-form');
+  await form.getByText('Addresses', { exact: true }).click();
+  await shotA('v3-share-view-link-form');
+  const formText = await text(form);
+  check('V3. the form ticks layout always, offers addresses and notes, and 7 days is chosen', /Layout/.test(formText) && (await form.locator('input[type=radio]').nth(1).isChecked()), formText.slice(0, 300));
+  await form.getByRole('button', { name: 'Make the link' }).click();
+  await A.getByTestId('share-view-link-made').waitFor({ timeout: 20000 });
+  await shotA('v4-share-view-link-made');
+  const address = (await A.getByTestId('share-view-link-address').innerText()).trim();
+  check('V4. the link is shown once, in the fragment', /\/view#vl_[0-9a-f]{64}$/.test(address), address.replace(/vl_.*/, 'vl_…'));
+
+  // Someone with no account at all.
+  const ctxV = await browser.newContext({ viewport: VIEWPORT });
+  const V = await ctxV.newPage();
+  V.on('pageerror', (e) => console.log(`[viewer pageerror] ${e}`));
+  V.on('console', (m) => { if (m.type() === 'error') console.log(`[viewer console.error] ${m.text()}`); });
+  V.on('response', (r) => { if (r.status() >= 400) console.log(`[viewer] ${r.status()} ${r.url().split('#')[0]}`); });
+  const requests = [];
+  V.on('request', (r) => requests.push(r.url()));
+  await V.goto(address, { waitUntil: 'domcontentloaded' });
+  await V.locator('.drawing, [data-testid=view-link-refused]').first().waitFor({ timeout: 30000 });
+  if (await V.getByTestId('view-link-refused').count()) {
+    await V.screenshot({ path: `${SHOTS}v5-viewer-refused.png` });
+    throw new Error(`the viewer refused: ${await V.getByTestId('view-link-refused').innerText()}`);
+  }
+  await V.waitForTimeout(2500);
+  await V.screenshot({ path: `${SHOTS}v5-viewer.png` });
+  const line = await text(V.getByTestId('view-link-line'));
+  check('V5. the viewer draws the snapshot with no sign-in, and says what it is', /view-only snapshot/.test(line) && /Layout and addresses/.test(line), line);
+  check('V6. the token never travels in a request line', !requests.some((u) => /vl_[0-9a-f]{64}/.test(u.split('#')[0])), requests.filter((u) => u.includes('vl_')).join(' '));
+  check('V7. nothing on the page can edit', (await V.locator('.drawing input, [data-testid=palette]').count()) === 0);
+  check('V7b. once read, the link leaves the address bar and history', !/vl_/.test(V.url()) && !/vl_/.test(await V.evaluate(() => window.location.href)), V.url());
+  await V.emulateMedia({ colorScheme: 'dark' });
+  await V.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await V.waitForTimeout(500);
+  await V.screenshot({ path: `${SHOTS}v9-viewer-dark.png` });
+
+  await A.getByRole('button', { name: 'Done' }).click();
+  await A.waitForTimeout(500);
+  await A.keyboard.press('Escape');
+  await openShare();
+  await A.getByTestId('share-view-links').waitFor({ timeout: 15000 });
+  await shotA('v6-share-view-links-listed');
+  const listed = await text(A.getByTestId('share-view-links'));
+  check('V8. Share lists the link, opened once', /opened once/.test(listed), listed);
+  await A.keyboard.press('Escape');
+
+  await steward();
+  await rail('View links');
+  await A.getByTestId('view-links-table').waitFor({ timeout: 15000 });
+  await shotA('v7-steward-view-links-list');
+  await A.getByTestId('view-links-table').getByRole('button', { name: 'End' }).first().click();
+  await A.getByText(/^Ended /).first().waitFor({ timeout: 15000 });
+  check('V9. a Steward ends the link from Steward › View links', true);
+  await V.emulateMedia({ colorScheme: 'light' });
+  await V.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+  // The page no longer holds the link (V7b), so open it again as its holder would (a fresh
+  // load: from /view, the same address with a # added is only a jump within the page).
+  await V.goto('about:blank');
+  await V.goto(address, { waitUntil: 'domcontentloaded' });
+  await V.getByTestId('view-link-refused').waitFor({ timeout: 15000 });
+  await V.screenshot({ path: `${SHOTS}v8-viewer-ended.png` });
+  check('V10. an ended link says so in words', /ended by the organisation/.test(await text(V.getByTestId('view-link-refused'))));
+
+  // AI and API: the script example.
+  await rail('AI and API');
+  await A.getByTestId('ai-how-script').click();
+  await A.getByTestId('ai-script').waitFor({ timeout: 15000 });
+  await A.getByTestId('ai-script').scrollIntoViewIfNeeded();
+  await shotA('v10-ai-and-api-script');
+  const script = await A.getByTestId('ai-script-example').innerText();
+  check('V11. Steward › AI and API shows a plain script example', /node fathom-ai\.mjs get \/ai\/v1\/designs/.test(script));
+  void designUrl;
+  await ctxV.close();
   await ctxA.close();
 }
 

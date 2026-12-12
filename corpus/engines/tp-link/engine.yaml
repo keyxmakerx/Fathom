@@ -1,0 +1,9 @@
+# The TP-Link Omada switches engine as the image ships it (ADR-0044). The dictionaries are corpus/dict/<platform>/;
+# fathom-server engine bundle builds the pack from them. Bump version when they change.
+engine: tp-link
+name: TP-Link Omada switches
+vendor: tp-link
+version: 1
+platforms: [omada-sw]
+author: Fathom
+licence: CC-BY-SA-4.0

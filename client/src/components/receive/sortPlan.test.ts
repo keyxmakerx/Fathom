@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { docsOf, photoOf } from '../../document/docs';
 import { edgesOut, findNode, readChassisFields, readDeviceFields } from '../../document/model';
 import { notesOf } from '../../document/notes';
-import { listStock } from '../../document/stock';
+import { addStock, listStock, shipStock, stockItem } from '../../document/stock';
 import { undo } from '../../document/undo';
 import { closet } from '../verify/fixture';
 import { nthName, planSort, SortRefusal, type SortKind, type SortRow, type SortTargets } from './sortPlan';
@@ -63,6 +63,50 @@ describe('planSort', () => {
     const part = planSort(c.doc, targets({ storeId: null, bin: '' }), [row('o', 'OPT-77', [], '', 'part')], null);
     const item = listStock(part.doc).find((i) => i.id === part.became.get('o'))!;
     expect([item.part, item.model, item.serial, item.storeId]).toEqual(['optic', 'SFP-10G-LR', 'OPT-77', null]);
+  });
+
+  it('boxes from an order arrive off it: one device and two spares, with serials, the order emptied, in ONE undo step (VER-6)', () => {
+    const by = { actor: 'acct-draw' };
+    const ordered = addStock(c.doc, { part: 'device', state: 'on_order', model: 'EX4300-48P', count: 3, storeId: c.store }, by);
+    const order = ordered.ids[0]!;
+    const shipped = shipStock(ordered.doc, order, { carrier: 'DHL', tracking: '1Z999' }, by);
+    const from = (r: SortRow): SortRow => ({ ...r, order });
+    const made = planSort(
+      shipped,
+      targets({ spare: { model: 'typed-but-not-used' } }),
+      [from(row('e1', 'ORD-0001', [photo(1)], 'top box', 'device')), from(row('e2', 'ORD-0002', [photo(2)])), from(row('e3', 'ORD-0003', [photo(3)]))],
+      c.premises,
+      by,
+    );
+    expect(made.doc.batches.length).toBe(shipped.batches.length + 1);
+    const deviceId = made.became.get('e1')!;
+    expect(readDeviceFields(findNode(made.doc, deviceId)!).hostname).toBe('edge-sw');
+    const chassis = findNode(made.doc, edgesOut(made.doc, deviceId, 'HasChassis')[0]!.to)!;
+    expect([readChassisFields(chassis).model, readChassisFields(chassis).serial]).toEqual(['EX4300-48P', 'ORD-0001']);
+    expect(notesOf(made.doc, deviceId).map((n) => n.text)).toEqual(['top box']);
+    expect(photoOf(made.doc, deviceId)?.fileId).toBe(photo(1).fileId);
+    const spares = ['e2', 'e3'].map((e) => stockItem(made.doc, made.became.get(e)!)!);
+    expect(spares.map((i) => [i.state, i.model, i.serial, i.storeId, i.bin, i.carrier])).toEqual([
+      ['spare', 'EX4300-48P', 'ORD-0002', c.store, 'Shelf 2', null],
+      ['spare', 'EX4300-48P', 'ORD-0003', c.store, 'Shelf 2', null],
+    ]);
+    expect(photoOf(made.doc, spares[1]!.id)?.fileId).toBe(photo(3).fileId);
+    // Nothing of the order is left to come.
+    expect(listStock(made.doc).filter((i) => i.state === 'in_transit' || i.state === 'on_order')).toHaveLength(0);
+    // One Undo puts the order back as it was: three in transit with DHL.
+    const back = undo(made.doc, made.doc.batches.at(-1)!.id, { ...by, now: Date.now() });
+    expect(stockItem(back, order)).toMatchObject({ state: 'in_transit', count: 3, carrier: 'DHL', serial: null });
+    expect(findNode(back, deviceId)?.absentSince).toBeDefined();
+  });
+
+  it('a box whose order has already all arrived is made as any other box', () => {
+    const by = { actor: 'acct-draw' };
+    const ordered = addStock(c.doc, { part: 'optic', state: 'on_order', model: 'SFP-10G-SR' }, by);
+    const order = ordered.ids[0]!;
+    const made = planSort(ordered.doc, targets(), [{ ...row('a', 'ONE-1', []), order }, { ...row('b', 'TWO-2', []), order }], null, by);
+    const [a, b] = ['a', 'b'].map((e) => stockItem(made.doc, made.became.get(e)!)!);
+    expect([a!.id, a!.model, a!.serial]).toEqual([order, 'SFP-10G-SR', 'ONE-1']);
+    expect([b!.model, b!.serial, b!.part]).toEqual(['EX2300-24P', 'TWO-2', 'device']);
   });
 
   it('refuses in words: no name, nothing chosen, a serial already in stock', () => {

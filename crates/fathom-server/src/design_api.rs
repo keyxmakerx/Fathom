@@ -144,6 +144,8 @@ pub struct DesignApiState {
     /// ADR-0082: the device reader, when the operator set `FATHOM_DEVICE_READ=on`; `None`
     /// means no organisation can turn reading on and nothing is sent to a reader.
     pub device_reader: Option<Arc<dyn crate::device_read::Transport>>,
+    /// Sign-off d49: the operator's log servers and the bounds on what waits for them.
+    pub log_ship: Arc<crate::log_ship::LogShipConfig>,
 }
 
 /// Read every vendor directory under `<root>/corpus/catalogue/` into one flat
@@ -401,6 +403,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(estate_routes::routes())
         .merge(work_clash_routes::routes())
         .merge(teams_routes::routes())
+        .merge(log_ship_routes::routes())
         .merge(plan_approval_routes::routes())
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
@@ -408,6 +411,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(orders_routes::routes())
         .merge(shared_view_routes::routes())
         .merge(unsorted_routes::routes())
+        .merge(view_link_routes::routes())
         .with_state(state)
 }
 
@@ -474,10 +478,13 @@ mod orders_routes;
 // Inventory views shared with the organisation (INV-1, migration 0105).
 mod shared_view_routes;
 // Teams (ADR-0081): propose, sign, list, rename, history.
+mod log_ship_routes;
 mod plan_approval_routes;
 mod teams_routes;
 // Receive and Unsorted (ADR-0094 decision 10): things taken in, waiting to be sorted.
 mod unsorted_routes;
+// View links (#50): a Steward's switch, making and ending links, and the open with no account.
+mod view_link_routes;
 
 // ---- The extractor: the one `crate::signed::Signed`, shaped for these routes ----
 
@@ -3058,6 +3065,10 @@ async fn open_design_handler(
             converted = Some(written);
         }
     }
+    // Sign-off d49: whether this reader's Trail panel is hidden by a folder's rule.
+    let trail_hidden = crate::trail_reading::hidden_for(&tx, &auth, scope)
+        .await
+        .map_err(DesignError::Authority)?;
     let design_text = design_id.to_string();
     match tx.commit().await {
         Ok(()) => {
@@ -3095,6 +3106,14 @@ async fn open_design_handler(
             .parse()
             .expect("a decimal integer is a valid header value"),
     );
+    if trail_hidden {
+        headers.insert(
+            "fathom-trail",
+            "hidden"
+                .parse()
+                .expect("a static word is a valid header value"),
+        );
+    }
     headers.insert(
         axum::http::header::CONTENT_TYPE,
         "application/octet-stream"
@@ -3500,6 +3519,7 @@ fn validate_payload(body: &[u8]) -> Result<(u32, &[u8]), RouteError> {
     if let Some((kind, line)) = fathom_workspace::find_credential(&graph) {
         return Err(DesignError::CredentialInPayload { kind, line }.into());
     }
+    crate::doc_rules::check_graph(&graph).map_err(DesignError::ChangeRefused)?;
 
     Ok((schema_version, payload))
 }
@@ -5805,6 +5825,83 @@ mod tests {
         }
         g.end_batch().unwrap();
         assert_eq!(fathom_workspace::find_credential(&g), Some(("Note", 1)));
+    }
+
+    /// A doc body naming things by id (#59): links and fact blocks to things in the design pass
+    /// the door, a template passes, and a password beside them is still refused, with or without
+    /// a `:`. The passwords are ones the commands take (Cisco IOS Security Command Reference,
+    /// Release 12.2, `enable password`/`username`: 1 to 25 alphanumeric characters, looked up
+    /// 2026-12-12) and a Cisco type 5 secret. The full set is in fathom-workspace's doc_text tests.
+    #[test]
+    fn doc_links_and_fact_blocks_pass_and_a_password_beside_them_does_not() {
+        use fathom_graph::{
+            Actor, BatchId, Confidence, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
+        };
+        use fathom_id::Ulid;
+        use fathom_ir::generated::ir_types::{DeviceField, DocField};
+        let prov = |n: u128| ProvenanceRecord {
+            id: ProvenanceId(Ulid(n)),
+            origin: Origin::Hand,
+            asserted_at: Timestamp(0),
+            asserted_by: Actor::User(UserId(Ulid(9_999))),
+            confidence: Confidence::Asserted,
+            supersedes: None,
+        };
+        let graph_with = |extra: &str| {
+            let mut g = Graph::new();
+            g.begin_batch(BatchId(Ulid(1)), "fixture").unwrap();
+            let sw = g.insert_node(NodeKind::Device, Ulid(2), prov(3)).unwrap();
+            g.set_field(
+                sw.into(),
+                DeviceField::Hostname.key(),
+                fathom_ir::scalar::Identifier("core-sw1".to_owned()),
+                prov(4),
+            )
+            .unwrap();
+            let fw = g.insert_node(NodeKind::Device, Ulid(5), prov(6)).unwrap();
+            let other = g.insert_node(NodeKind::Doc, Ulid(7), prov(8)).unwrap();
+            let text = format!(
+                "[[facts {sw}]]\n\n## What it does\n\
+                 The trunk to [[{fw}]] is Et49; see [[{other}]].\n\n\
+                 [[facts:ports {sw}]]\n{extra}"
+            );
+            let n = g.insert_node(NodeKind::Doc, Ulid(9), prov(10)).unwrap();
+            g.set_field(
+                n.into(),
+                DocField::Body.key(),
+                fathom_ir::scalar::Text(text),
+                prov(11),
+            )
+            .unwrap();
+            g.end_batch().unwrap();
+            g
+        };
+        for passes in [
+            "",
+            "enable secret <yours>",
+            "Rotate the admin password on core-sw1.",
+        ] {
+            assert_eq!(
+                fathom_workspace::find_credential(&graph_with(passes)),
+                None,
+                "{passes}"
+            );
+        }
+        for refused in [
+            "admin password: Hunter2!",
+            "enable password Hunter2!",
+            "username admin secret Hunter2!",
+            "snmp-server community Pub1icRW RW",
+            "log in as admin with password Hunter2!",
+            "enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0",
+            "password [[x:7K3MQ9ZT2W8RVBN4]]",
+        ] {
+            assert_eq!(
+                fathom_workspace::find_credential(&graph_with(refused)),
+                Some(("Doc", 7)),
+                "{refused}"
+            );
+        }
     }
 
     /// The "Why?" comment on a batch is stored with the change: a credential typed there is

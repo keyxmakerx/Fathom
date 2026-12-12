@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.44"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.46"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -49,6 +49,8 @@ schema:
                     # 0.42  Device.role ups and pdu (MOD-7)
                     # 0.43  load balancers: virtual servers and pools (ADR-0093)
                     # 0.44  a spare can hold docs and a photo (VER-5)
+                    # 0.45  shipments on spares and the firmware a spare carries (INV-3, INV-4)
+                    # 0.46  a doc's kind (device docs and runbooks, #59)
   oldest_readable: "0.10"   # The oldest header a reader opens. Kinds and edges added later say `since:`;
                             # schemagen derives the accepted versions and the kinds each may hold.
 
@@ -1810,6 +1812,7 @@ kinds:
       - { name: body, type: Text, card: "1", emit: "—", doc: "Markdown text. Rendered as a safe subset: no raw HTML, no remote images." }
       - { name: how, type: "enum { typed, pasted }", card: "1", emit: "—", doc: "How the body arrived; a pasted body passed the gate first." }
       - { name: model, type: Identifier, card: "0..1", emit: "—", doc: "A catalogue model id: the doc shows on every thing of that model." }
+      - { name: kind, type: "enum { device_page, runbook, incident, overview, note }", card: "0..1", emit: "—", doc: "What sort of doc it is (#59, 0.46): a device's own page, a runbook, an incident, an overview or a note. Absent reads as a note. The body may name things by id as [[<node id>]] and hold live fact blocks as [[facts <node id>]] or [[facts:ports <node id>]]; both are drawn from the graph when the doc opens." }
     identity: []
 
   - kind: DocLink
@@ -2187,7 +2190,7 @@ kinds:
       - { name: name, type: Text, card: "0..1", emit: "—", doc: "What it is, in words: \"Patch lead, Cat6, 2 m, blue\"." }
       - { name: serial, type: Identifier, card: "0..1", emit: "—", doc: Inventory. Sensitive-ish; never leaves the workspace -- Chassis.serial's own doc. }
       - { name: count, type: u32, card: "0..1", emit: "—", doc: "How many, for things without a serial. Absent means one." }
-      - { name: state, type: "enum { spare, reserved, on_order, in_repair, lent, retired }", card: "1", emit: "—", doc: "Where it stands. A reserved item names its step through ReservedFor." }
+      - { name: state, type: "enum { spare, reserved, on_order, in_transit, in_repair, lent, retired }", card: "1", emit: "—", doc: "Where it stands. A reserved item names its step through ReservedFor. in_transit (0.45): shipped, on its way; `due` is when it is expected." }
       - { name: bin, type: Text, card: "0..1", emit: "—", doc: "Where in its store: \"bin 3\", \"top drawer\"." }
       - { name: optic, type: Transceiver, card: "0..1", emit: "—", doc: "For an optic: what fitting it puts in the cage (PhysicalPort.transceiver's shape)." }
       - { name: due, type: Text, card: "0..1", emit: "—", doc: "When it is due: an order's delivery, a repair's return, a loan's end. An ISO date." }
@@ -2197,6 +2200,10 @@ kinds:
       - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
       - { name: assigned_to, type: Text, card: "0..1", emit: "—", doc: "0.34 — who is seeing to it while it is on order, away or lent: an account, by id." }
       - { name: ticket, type: Text, card: "0..1", emit: "—", doc: "0.34 — its order, repair or loan in an outside tool: a link or a number." }
+      - { name: carrier, type: Text, card: "0..1", emit: "—", doc: "0.45 — who is bringing it while it is in transit, as typed: \"DHL\". Never looked up." }
+      - { name: tracking, type: Text, card: "0..1", emit: "—", doc: "0.45 — the carrier's tracking number while it is in transit, as typed. Never looked up, never sent to an AI (ADR-0076 decision 10's rule for an RMA number)." }
+      - { name: version, type: OsVersion, card: "0..1", emit: "—", doc: "0.45 — the firmware it carries, as read or typed, so a spare behind its model's FirmwareTarget is flagged before it is fitted (INV-4)." }
+      - { name: platform, type: PlatformId, card: "0..1", emit: "—", doc: "0.45 — which version scheme `version` is read in. Filled when the version is written, from the model's FirmwareTarget or a device of that model; a version with no scheme is never ordered (INV-4)." }
     identity: []
 
   - kind: StockLevel

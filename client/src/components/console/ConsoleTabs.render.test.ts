@@ -9,8 +9,8 @@ import { ConsoleTabs, consoleSections } from './ConsoleTabs';
 
 describe('the console section tabs', () => {
   it('offers Accounts first, and Invitations only once something was minted', () => {
-    expect(consoleSections(false)).toEqual(['accounts', 'organisations', 'operators', 'ai', 'firmware', 'activity', 'settings']);
-    expect(consoleSections(true)).toEqual(['accounts', 'organisations', 'operators', 'ai', 'firmware', 'activity', 'settings', 'issued']);
+    expect(consoleSections(false)).toEqual(['accounts', 'organisations', 'operators', 'ai', 'firmware', 'engines', 'activity', 'settings']);
+    expect(consoleSections(true)).toEqual(['accounts', 'organisations', 'operators', 'ai', 'firmware', 'engines', 'activity', 'settings', 'issued']);
   });
 
   it('marks exactly the current section', () => {

@@ -478,6 +478,23 @@ export function safeRedirect(url: string): boolean {
 /** Where the helper is served: Fathom serves its own copy, so the file matches this server. */
 export const HELPER_PATH = '/fathom-ai.mjs';
 
+/** Fathom's API from a script (#50, Sign-offs pick A): the helper's own key signs each request, so
+ * a script reads what the key may read and sends ideas a person accepts, and nothing more. */
+export const SCRIPT_EXAMPLE = [
+  '# What this key may do, and every design it can read',
+  'node fathom-ai.mjs get /ai/v1/whoami',
+  'node fathom-ai.mjs get /ai/v1/designs',
+  '',
+  '# One design as JSON (its id is in the list above)',
+  'node fathom-ai.mjs get /ai/v1/designs/DESIGN_ID > design.json',
+  '',
+  '# Send an idea a person accepts or dismisses in Fathom',
+  'node fathom-ai.mjs post /ai/v1/designs/DESIGN_ID/recommendations idea.json',
+  '#   where idea.json holds:',
+  '#   {"title": "Label the uplinks",',
+  '#    "steps": [{"action": "label", "text": "Label both uplinks on core-sw1"}]}',
+].join('\n');
+
 /** The line a person runs to make a key on their computer. `origin` is this Fathom's address. */
 export function helperPairCommand(origin: string): string {
   return `node fathom-ai.mjs pair ${origin}`;
