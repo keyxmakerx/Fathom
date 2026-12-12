@@ -1871,7 +1871,6 @@ pub fn encode_docker_reply(r: &fathom_ingest::docker::DockerRead) -> Vec<u8> {
     face_reply(records, count, blob)
 }
 
-
 /// `OP_BARCODE`'s reply: one `FACE_BARCODE` row, or none when nothing was read.
 pub fn encode_barcode_reply(read: Option<(&str, &str)>) -> Vec<u8> {
     let mut blob = Blob::default();
@@ -1884,7 +1883,6 @@ pub fn encode_barcode_reply(read: Option<(&str, &str)>) -> Vec<u8> {
     }
     face_reply(records, count, blob)
 }
-
 
 /// `OP_GUARD_CHECK`'s reply: one `FACE_GUARD` row per refusal.
 pub fn encode_guard_reply(refusals: &[fathom_workspace::Refusal]) -> Vec<u8> {
