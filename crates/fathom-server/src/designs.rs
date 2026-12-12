@@ -987,7 +987,9 @@ async fn refuse_unapproved_starts_in_version(
 /// version is written unconditionally, exactly as it always was, so nothing
 /// that already calls [`write_version_under`] or
 /// [`create_design_with_first_version_in_tx`] had to change its own
-/// signature for this task.
+/// signature for this task. `batch_tail` is the payload's last batch id (#140), `None` where the
+/// caller did not read it.
+#[allow(clippy::too_many_arguments)]
 async fn write_version_locked(
     tx: &Transaction<'_>,
     ring: &KeyRing,

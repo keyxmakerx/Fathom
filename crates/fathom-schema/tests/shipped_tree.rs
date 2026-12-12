@@ -128,7 +128,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
     // 583 -> 592: load balancers (649-657, schema 0.43).
-    assert_eq!(fk.entries.len(), 597, "field-key registry entries");
+    // 597 -> 598: a trunk's native VLAN (`VlanMember.native`, 860, schema 0.47).
+    assert_eq!(fk.entries.len(), 598, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so

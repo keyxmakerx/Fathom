@@ -9,7 +9,7 @@ const entry = (seq: number, version = seq, entryType = 'change'): HistoryEntry =
   designVersion: version,
   atUnix: 1_700_000_000 + seq,
   actor: 'account-1',
-  viaAi: null,
+  viaAi: null, batchTail: null,
 });
 const run = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => entry(from + i));
 

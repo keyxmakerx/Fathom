@@ -1211,7 +1211,7 @@ function rackView(
 }
 
 /** Every device in `rack`, at a known unit or in its spot-unknown strip (#295). */
-export function rackDevices(rack: Pick<RackView, 'chassis' | 'spotUnknown'>): ChassisView[] {
+export function rackDevices<C>(rack: { chassis: readonly C[]; spotUnknown?: readonly C[] }): readonly C[] {
   return rack.spotUnknown?.length ? [...rack.chassis, ...rack.spotUnknown] : rack.chassis;
 }
 
