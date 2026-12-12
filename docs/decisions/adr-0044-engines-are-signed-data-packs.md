@@ -191,5 +191,7 @@ author's and operator's page; §6's sentence is in `docs/OPERATING.md` in those 
   named no secret (`eos`, `linux-host`, `omada-sw`, `unifi-sw`) now name theirs, each form cited
   and read that day, and the gate refuses a paste read as a platform whose loaded dictionary names
   none (`ERR_REDACTION_UNPROVEN`), with this ADR's sentence. Nothing is stored; hand entry is
-  unaffected.
+  unaffected. The server refuses the same at the write: a change or a save carrying a capture
+  read as a platform whose dictionary, as that design is served it, names none
+  (`Dictionary::redaction_unproven`, the one rule both ask).
 - **Still deferred:** checking that an engine carries its capture (§4).

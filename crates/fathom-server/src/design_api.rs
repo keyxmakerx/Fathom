@@ -70,7 +70,7 @@
 //! (`fathom_corpus::catalogue::Catalogue::load_platform`). Whatever builds a
 //! [`DesignApiState`] supplies the root, today `config.schema_root`'s parent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1632,7 +1632,7 @@ async fn create_design_handler(
     let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
 
-    let (schema_version, payload) = validate_payload(&signed.body)?;
+    let (schema_version, payload, platforms) = validate_payload(&signed.body)?;
 
     let mut client = state
         .sessions
@@ -1663,6 +1663,9 @@ async fn create_design_handler(
             &audit::SpoolBounds::from_env(),
         )
         .await?;
+    if let Some(refused) = unproven_refusal(&state, &tx, &auth, None, &platforms).await? {
+        return Ok(refused);
+    }
 
     tx.commit().await.map_err(SessionError::Db)?;
 
@@ -3403,7 +3406,7 @@ async fn save_design_handler(
     let tenant = parse_organisation(&organisation)?;
     let design_id = parse_design(&design)?;
 
-    let (schema_version, payload) = validate_payload(&signed.body)?;
+    let (schema_version, payload, platforms) = validate_payload(&signed.body)?;
 
     // ADR-0054 #1: required, a signed query parameter.
     let base: i64 = signed
@@ -3447,6 +3450,10 @@ async fn save_design_handler(
         &audit::SpoolBounds::from_env(),
     )
     .await?;
+    if let Some(refused) = unproven_refusal(&state, &tx, &auth, Some(design_id), &platforms).await?
+    {
+        return Ok(refused);
+    }
 
     tx.commit().await.map_err(SessionError::Db)?;
     state.live.hub.wake_design(&design_id.to_string());
@@ -3495,7 +3502,10 @@ async fn save_design_handler(
 /// (ADR-0053 §5). Both are hints over unstructured text, not the dictionary-driven
 /// path, so a keyword missing from the static list (SNMPv3's `auth`/`priv`) is not
 /// caught: a residual gap, not claimed closed.
-fn validate_payload(body: &[u8]) -> Result<(u32, &[u8]), RouteError> {
+///
+/// Also answers the platforms the payload's captures were read as, for
+/// [`unproven_refusal`] once the write's grant is checked.
+fn validate_payload(body: &[u8]) -> Result<(u32, &[u8], BTreeSet<String>), RouteError> {
     let (schema_version, payload) =
         read_u32_le(body).ok_or(SessionError::Malformed("design payload body"))?;
 
@@ -3524,7 +3534,32 @@ fn validate_payload(body: &[u8]) -> Result<(u32, &[u8]), RouteError> {
     }
     crate::doc_rules::check_graph(&graph).map_err(DesignError::ChangeRefused)?;
 
-    Ok((schema_version, payload))
+    Ok((
+        schema_version,
+        payload,
+        fathom_workspace::capture_platforms(&graph),
+    ))
+}
+
+/// ADR-0044 Rule 2's server half ([`crate::engine_pins::refuse_unproven`]), run after a write's
+/// own grant check and before its commit, so a refusal rolls the write back and tells nobody
+/// more than the grant allowed. `Some` is the refusal to answer. With no engines loaded the
+/// image's dictionaries are served, and every one names secrets.
+async fn unproven_refusal(
+    state: &DesignApiState,
+    tx: &deadpool_postgres::Transaction<'_>,
+    auth: &Authority<'_>,
+    design: Option<repo::DesignId>,
+    platforms: &BTreeSet<String>,
+) -> Result<Option<Response>, RouteError> {
+    let Some(engines) = state.engines.as_deref() else {
+        return Ok(None);
+    };
+    match crate::engine_pins::refuse_unproven(tx, auth, engines, design, platforms).await {
+        Ok(()) => Ok(None),
+        Err(crate::engine_pins::PinError::Design(e)) => Err(RouteError::Design(e)),
+        Err(e) => Ok(Some(e.response())),
+    }
 }
 
 fn read_u32_le(bytes: &[u8]) -> Option<(u32, &[u8])> {
@@ -3639,8 +3674,19 @@ async fn post_change_handler(
         &audit::SpoolBounds::from_env(),
     )
     .await?;
-
     let design_text = design_id.to_string();
+    // The change was read once already by the write above, so it reads here.
+    let platforms = fathom_workspace::read_change(doc)
+        .map(|c| fathom_workspace::capture_platforms_written(&c))
+        .unwrap_or_default();
+    if let Some(refused) = unproven_refusal(&state, &tx, &auth, Some(design_id), &platforms).await?
+    {
+        if let Some(applied) = written.applied {
+            state.live.heads.abort(&design_text, applied.ticket);
+        }
+        return Ok(refused);
+    }
+
     match tx.commit().await {
         Ok(()) => {
             if let Some(applied) = written.applied {

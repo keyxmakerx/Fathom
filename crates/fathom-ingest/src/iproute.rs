@@ -542,10 +542,6 @@ enum Record {
     Sa(Seg),
 }
 
-/// The algorithm lines `ip xfrm state` prints with a key, by iproute2's own names for them
-/// (`algo_types` in `ip/ipxfrm.c`; `comp` has none and is not here).
-const SA_KEY_WORDS: [&str; 4] = ["enc", "auth", "auth-trunc", "aead"];
-
 /// `enc cbc(aes) 0x77bb…522e`, `auth-trunc hmac(sha256) 0x6f7a…4314 128`: `[src, enc, ALG, REST]`,
 /// where REST is the key and whatever follows it (a truncation or ICV length, `-s`'s `(256
 /// bits)`) as one segment. `__xfrm_algo_print` writes the type, the algorithm name and then the
@@ -554,7 +550,7 @@ fn sa_key(capture: &str, src: &Seg, ws: &[Word], emit: &mut impl FnMut(&[Seg])) 
     let [kind, alg, first, ..] = ws else {
         return;
     };
-    if !SA_KEY_WORDS.contains(&kind.text.as_str()) {
+    if !crate::redact::SA_KEY_WORDS.contains(&kind.text.as_str()) {
         return;
     }
     let Some(last) = ws.last() else {

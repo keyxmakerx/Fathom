@@ -293,7 +293,7 @@ impl Shell {
         if self
             .dicts
             .get(platform.as_str())
-            .is_some_and(|d| d.secret_shapes().is_empty())
+            .is_some_and(|d| d.redaction_unproven())
         {
             return Err(protocol::encode_error(ERR_REDACTION_UNPROVEN, &platform));
         }
@@ -378,6 +378,12 @@ impl Shell {
     /// and `fathom_ingest::redact_only`'s stages are the set-form ones, so each loaded
     /// platform's secret-bearing statements are destroyed, never just one's. A later pass
     /// reads the earlier pass's output; drop rows are summed (their offsets are per pass).
+    ///
+    /// The block-config and `ip` platforms' statements are destroyed here by the shared rules
+    /// their readers also ask (`raw_walk`'s words, `Statement`, `sa_key`), proved entry by entry
+    /// by `dict::tests::every_block_pack_secret_is_caught_by_every_gate`. Their readers are not
+    /// run over a note: a later reader would sketch a whole line an earlier pass had already
+    /// redacted in place.
     /// Writes nothing: `self.estate` is untouched on success or refusal.
     fn redact_text(&self, req: &[u8]) -> Vec<u8> {
         let mut dicts = self

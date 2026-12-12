@@ -5018,7 +5018,14 @@ mod live {
 
     /// An estate with a design saved at version 1 from `a_base`, served.
     async fn world() -> World {
-        let pool = support::migrated_pool().await;
+        world_with(support::migrated_pool().await, None).await
+    }
+
+    /// [`world`] on `pool`, served with `engines` loaded.
+    async fn world_with(
+        pool: Pool,
+        engines: Option<Arc<fathom_server::engines::EngineContext>>,
+    ) -> World {
         let ring = ring();
         let estate = bootstrap(&pool, &ring).await;
         let (scope, design) = a_scope_and_design(&pool, &estate).await;
@@ -5035,7 +5042,8 @@ mod live {
         .await
         .expect("version 1");
         assert_eq!(version, 1);
-        let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+        let addr =
+            serve(app_with_engines(&pool, Arc::clone(&ring), Vec::new(), engines).await).await;
         World {
             pool,
             ring,
@@ -6219,6 +6227,111 @@ mod live {
             .expect("disable the account");
 
         assert_closed_before_delivery(&w, feed).await;
+    }
+
+    /// ADR-0044 Rule 2 at the server: a capture read as a platform whose engine, as this design
+    /// is served it, names no secret is refused at the write, by the change route and by a whole
+    /// save, as the browser refuses the paste. An image whose Arista engine lost its
+    /// `secrets.yaml` stands in for an operator's engine that names none; a capture read as any
+    /// other platform is stored as before.
+    #[tokio::test]
+    async fn a_capture_read_as_a_platform_that_names_no_secret_is_refused_at_the_write() {
+        let pool = support::isolated_deployment("unproven_capture").await;
+        let ctx = {
+            let at = support::corpus_copy("unproven_capture");
+            std::fs::remove_file(at.join("corpus/dict/eos/secrets.yaml"))
+                .expect("the EOS secrets file moved; update this test");
+            let tree =
+                fathom_schema::SchemaTree::load(&repo_root().join("schema")).expect("schema");
+            let (ctx, _) = fathom_server::engines::EngineContext::load(&at, &tree)
+                .expect("the altered image builds");
+            let _ = std::fs::remove_dir_all(&at);
+            Arc::new(ctx)
+        };
+        {
+            let client = pool.get().await.unwrap();
+            let deployment = chains::register_deployment(&**client).await.unwrap();
+            drop(client);
+            fathom_server::engines::seed_on_start(&pool, &ring(), &deployment, &ctx)
+                .await
+                .expect("the altered image's engines are installed");
+        }
+        let w = world_with(pool, Some(ctx)).await;
+        let drawer = a_member_with(
+            &w.pool,
+            &w.ring,
+            &w.estate,
+            "drawer",
+            Some(Capability::Draw),
+        )
+        .await;
+        let capture_read_as = |platform: &str, n: u128| {
+            let mut local = w.base.clone();
+            let capture = node(NodeKind::Capture, 700 + n);
+            local
+                .begin_batch(BatchId(u(7_000_000 + n)), "paste")
+                .unwrap();
+            local
+                .insert_node(
+                    NodeKind::Capture,
+                    capture.ulid,
+                    prov_of(10 * n, drawer.account),
+                )
+                .unwrap();
+            local
+                .set_field(
+                    capture.into(),
+                    CaptureField::Text.key(),
+                    fathom_ir::scalar::Text("hostname sw1\n".into()),
+                    prov_of(10 * n + 1, drawer.account),
+                )
+                .unwrap();
+            local
+                .set_field(
+                    capture.into(),
+                    CaptureField::Platform.key(),
+                    fathom_ir::scalar::PlatformId(platform.into()),
+                    prov_of(10 * n + 2, drawer.account),
+                )
+                .unwrap();
+            local.end_batch().unwrap();
+            local
+        };
+
+        let (status, answer) = w
+            .post_change(&drawer, &body_with_values(&capture_read_as("eos", 1)), 1)
+            .await;
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(status, "422", "{answer}");
+        assert!(answer.contains("declares no secrets"), "{answer}");
+        assert_eq!(w.latest().await, 1, "nothing was stored");
+
+        let save = save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &fathom_workspace::write_plain(&capture_read_as("eos", 2)).expect("writes"),
+        );
+        let (status, answer) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &w.path("versions?base=1"),
+            &save,
+        )
+        .await;
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(status, "422", "{answer}");
+        assert!(answer.contains("declares no secrets"), "{answer}");
+        assert_eq!(w.latest().await, 1, "nothing was stored");
+
+        let (status, answer) = w
+            .post_change(
+                &drawer,
+                &body_with_values(&capture_read_as("junos-srx", 3)),
+                1,
+            )
+            .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 2);
     }
 
     #[tokio::test]

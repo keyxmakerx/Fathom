@@ -145,7 +145,12 @@ dictionary names no secret is refused by the gate before anything is stored
 (`ERR_REDACTION_UNPROVEN`), with the ADR's sentence: "this platform's engine declares no secrets;
 a config cannot be accepted until it does." Hand entry is unaffected. Every dictionary the image
 ships names its secrets (`every_shipped_platform_names_a_secret`), so the refusal falls on an
-installed engine that names none; Admin › Engines lists those platforms.
+installed engine that names none; Admin › Engines lists those platforms. The server asks the same
+rule (`Dictionary::redaction_unproven`) of every capture a change or a save writes, against the
+dictionaries that design is served, and refuses the write. A line from the EOS, TP-Link, UniFi or `ip`
+engines in a note (`OP_REDACT_TEXT`), or inside a paste read as another platform, is destroyed
+by the rules their readers share with the set-form gates; a test drives every secret they name
+through every gate.
 
 ## Pinned per design
 

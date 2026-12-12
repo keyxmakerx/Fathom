@@ -1622,7 +1622,7 @@ into the distroless runtime stage from the build stage. `FATHOM_SCHEMA_ROOT` ove
   (`docs/ENGINES.md`). Pinned per design (2026-12-12): every version is kept, a design reads with
   the version its first paste read with unless a newer one destroys more, and a Steward moves it under
   Search › Reading engines, seeing what would change. The redaction-unproven refusal (2026-12-12): a paste read
-  as a platform whose dictionary names no secret is refused in the gate; every shipped dictionary names some. The catalogue
+  as a platform whose dictionary names no secret is refused in the gate and again by the server at the write; every shipped dictionary names some. The catalogue
   and teaching corpus are still read from `corpus/` at start. Every device fact is cited with its read
   date; every credential test uses the length the device accepts.
   - **Home-lab catalogue** (2026-10-10): MikroTik, TP-Link, Netgear, Netgate, Protectli, QNAP, Synology,

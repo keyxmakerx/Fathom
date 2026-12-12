@@ -211,6 +211,13 @@ impl Dictionary {
         self.entries.get(usize::from(index)).map(|e| e.id.as_str())
     }
 
+    /// ADR-0044 Rule 2: a dictionary that names no secret is redaction-unproven, and a config
+    /// read as its platform is refused, by the browser's paste ([`Self::secret_shapes`] empty)
+    /// and by the server's write alike. The one rule both ask.
+    pub fn redaction_unproven(&self) -> bool {
+        self.secret_shapes().is_empty()
+    }
+
     /// The secrets this dictionary destroys, one [`SecretShape`] per `secret:` entry, written
     /// with [`SecretShape::text`]. ADR-0044 Rule 2 reads two things off this:
     ///
@@ -3013,11 +3020,10 @@ mod tests {
         for (owner, d) in platforms.iter().zip(&dicts) {
             for e in d.entries.iter().filter(|e| e.secret.is_some()) {
                 let Some(pos) = e.secret_pos() else { continue };
-                // An SA key is never a passphrase: `ip xfrm state` prints `0x` and hex, at
-                // least 40 bits of it (`linux-host/secrets.yaml`; `redact::sa_key`). The
-                // shortest real one stands in, so the test is of what a host prints.
+                // An SA key as `ip xfrm state` prints it, at the shortest a host takes: one
+                // byte, an HMAC key (`redact::sa_key` cites the sources).
                 let secret = if e.id.starts_with("linux-host/xfrm.") {
-                    "0x0011223344"
+                    "0x5e"
                 } else {
                     SECRET
                 };
@@ -3044,6 +3050,122 @@ mod tests {
             }
         }
         assert!(checked > 0, "no secret entries were driven");
+    }
+
+    /// The block-config and `ip` packs (ADR-0044 Rule 2's four, engine version 2), written as
+    /// their own devices write them, inside a junos-srx paste: every `secret:` entry of each,
+    /// driven through every set-form gate and every block reader. Where the reader takes the rest
+    /// of the line as the value, the value is two words (`auth sha X priv aes Y` is one), and
+    /// both must go. The statements named one by one are the forms a single-word test missed.
+    /// Values are short passwords a device takes, which trip no shape detector.
+    #[test]
+    fn every_block_pack_secret_is_caught_by_every_gate() {
+        use crate::blockcfg::{ingest_blockcfg, ingest_eos, ingest_unifi};
+        use crate::iproute::ingest_iproute;
+        let load = |p: &str| Dictionary::load_platform(&repo_root(), p).expect("ships");
+        let set_form: Vec<Dictionary> = ["junos-srx", "junos-ex", "edgeos"]
+            .iter()
+            .map(|p| load(p))
+            .collect();
+        let (eos, omada, unifi, host) = (
+            load("eos"),
+            load("omada-sw"),
+            load("unifi-sw"),
+            load("linux-host"),
+        );
+        type Read = fn(&[u8], &Dictionary) -> Result<crate::IngestOutput, crate::IngestRefusal>;
+        let readers: [(&str, &Dictionary, Read); 4] = [
+            ("eos", &eos, ingest_eos),
+            ("omada-sw", &omada, ingest_blockcfg),
+            ("unifi-sw", &unifi, ingest_unifi),
+            ("linux-host", &host, ingest_iproute),
+        ];
+        let gated = |line: &str, secrets: &[&str]| {
+            let paste = format!(
+                "set system host-name r1\nset interfaces ge-0/0/0 unit 0 family inet address 192.0.2.1/24\n{line}\n"
+            );
+            let mut outs: Vec<(String, String)> = set_form
+                .iter()
+                .map(|d| {
+                    let out = crate::redact_only(paste.as_bytes(), d).expect("within caps");
+                    (d.platform().to_owned(), out.text.text().to_owned())
+                })
+                .collect();
+            for (name, d, read) in &readers {
+                let out = read(paste.as_bytes(), d).expect("within caps");
+                outs.push((format!("{name} reader"), out.capture.text().to_owned()));
+            }
+            for (gate, text) in outs {
+                for s in secrets {
+                    assert!(!text.contains(s), "`{s}` survives {gate}: {line}\n{text}");
+                }
+            }
+        };
+        let mut checked = 0;
+        for (_, d, _) in &readers {
+            for e in d.entries.iter().filter(|e| e.secret.is_some()) {
+                let Some(pos) = e.secret_pos() else { continue };
+                let before = match e.path.get(pos.wrapping_sub(1)) {
+                    Some(PathSeg::Literal(t)) => t.as_str(),
+                    _ => "",
+                };
+                // The value as the device writes it after its keyword: the whole rest of the
+                // line where the reader takes it so (the templates and references each
+                // `secrets.yaml` cites).
+                let value = match before {
+                    _ if e.id.starts_with("linux-host/xfrm.") => "0x5e",
+                    "auth" => "sha Ab12cd35 priv aes Pr12cd34",
+                    "auth-md5" | "auth-sha" => "Ab12cd35 priv-des Pr12cd34",
+                    "authentication" => "ietf-md5 key-string 7 Ab12cd35",
+                    "message-digest-key" | "authentication-key" if e.id.contains("ntp") => {
+                        "1 sha1 7 Ab12cd35"
+                    }
+                    "message-digest-key" => "1 md5 7 Ab12cd35",
+                    "authentication-key" => "7 Ab12cd35",
+                    "key" if e.id.contains("isis") => "0 Ab12cd35 level-1",
+                    "key" | "secret" => "7 Ab12cd35",
+                    "auth-port" => "1812 acct-port 1813 key Ab12cd35",
+                    _ => "Ab12cd35",
+                };
+                let words: Vec<String> = e
+                    .path
+                    .iter()
+                    .enumerate()
+                    .map(|(at, seg)| match seg {
+                        PathSeg::Literal(t) => t.clone(),
+                        PathSeg::Capture(_) if at == pos => value.to_owned(),
+                        PathSeg::Capture(_) => "x1".to_owned(),
+                    })
+                    .collect();
+                let secrets: Vec<&str> = value
+                    .split(' ')
+                    .filter(|w| w.starts_with("Ab") || w.starts_with("Pr") || w.starts_with("0x"))
+                    .collect();
+                gated(&words.join(" "), &secrets);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no secret entries were driven");
+        for (line, secrets) in [
+            (
+                "snmp-server user u1 g1 v3 auth sha Au7hpw01 priv aes Pr1vpw01",
+                &["Au7hpw01", "Pr1vpw01"][..],
+            ),
+            (
+                "interface Ethernet1\n   vrrp 1 peer authentication text Vr1t",
+                &["Vr1t"][..],
+            ),
+            (
+                "snmp-server user u1 smode v3 sec-mode authPriv umode read cpwd Ab12cd35",
+                &["Ab12cd35"][..],
+            ),
+            (
+                "snmp-server user u1 auth-sha Au12cd34 priv-des Pr12cd34",
+                &["Au12cd34", "Pr12cd34"][..],
+            ),
+        ] {
+            gated(line, secrets);
+        }
     }
 
     /// #104 item 4, for the dictionaries that came after it. RouterOS and pfSense have

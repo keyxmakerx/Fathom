@@ -851,3 +851,45 @@ fn parts_credential_line(
         })
         .map(|(idx, _)| idx + 1)
 }
+
+/// Every platform a change writes on a capture (`Capture.platform`), for ADR-0044 Rule 2's
+/// server half: a capture read as a platform whose engine names no secret is refused at the
+/// write too. A value that does not read is the apply's to refuse, not this one's.
+pub fn capture_platforms_written(change: &Change) -> BTreeSet<String> {
+    let mut values = change.values.iter();
+    let mut out = BTreeSet::new();
+    for op in &change.batch.ops {
+        let Op::SetField {
+            element,
+            key,
+            presence: StoredPresence::Set,
+            ..
+        } = op
+        else {
+            continue;
+        };
+        let Some(value) = values.next() else {
+            break;
+        };
+        if !matches!(element, ElementId::Node(n) if n.kind == NodeKind::Capture)
+            || *key != CaptureField::Platform.key()
+        {
+            continue;
+        }
+        if let Ok(boxed) = slot_from_canon(*key, value) {
+            if let Some(p) = boxed.downcast_ref::<fathom_ir::scalar::PlatformId>() {
+                out.insert(p.0.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Every platform a live capture in `graph` was read as (`Capture.platform`).
+pub fn capture_platforms(graph: &Graph) -> BTreeSet<String> {
+    graph
+        .nodes_of_kind(NodeKind::Capture)
+        .filter_map(|n| fathom_ir::generated::accessors::capture::platform(n).ok())
+        .map(|p| p.0.clone())
+        .collect()
+}

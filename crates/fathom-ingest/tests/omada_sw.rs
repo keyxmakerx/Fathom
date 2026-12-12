@@ -279,14 +279,15 @@ fn every_documented_credential_line_is_destroyed() {
 
 /// The words after a credential's first word go too: `cpwd` is followed by
 /// `emode DES epwd …` on the same line, and nothing after `cpwd` survives,
-/// whatever the safety-net sweep proposes for the first of those words.
+/// whatever the safety-net sweep proposes for the first of those words. Since
+/// `cpwd` and `epwd` joined the shared secret words (2026-12-12) the sweep
+/// destroys the line whole, `cpwd` with it, as it does every line naming one.
 #[test]
 fn nothing_after_the_first_keyword_survives() {
     let paste = "!T2600G-28TS\n#\nsnmp-server user ops local grp smode v3 slev authPriv cmode SHA cpwd Abc12345 emode DES epwd Def67890\n#\n";
     let out = read(paste);
     let line = stored_line(&out, "snmp-server user");
-    assert!(line.contains("cpwd "), "{line}");
-    let after = line.split("cpwd ").nth(1).unwrap_or_default();
+    let after = line.split("cpwd ").nth(1).unwrap_or(&line);
     for gone in ["Abc12345", "emode", "DES", "epwd", "Def67890"] {
         assert!(!after.contains(gone), "{gone} survived: {line}");
     }
