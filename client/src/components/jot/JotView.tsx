@@ -65,6 +65,10 @@ export interface JotViewProps {
   templateOwner?: TemplateOwner;
   /** Adds a template's ports to an empty hand-typed box, one undo step. */
   onApplyTemplate?: (chassisId: string, ports: readonly TemplatePort[]) => void;
+  /** d62: the face editor for a hand-typed device, a mode of this view. Absent: no Draw faces. */
+  renderFaceEditor?: (device: ChassisView, done: () => void, paused: boolean) => ReactNode;
+  /** d62: the device's model has a newer drawing. */
+  renderModelBanner?: (device: ChassisView) => ReactNode;
 }
 
 const MAX_K = 5;
@@ -77,8 +81,9 @@ function focusInField(): boolean {
 
 export function JotView(props: JotViewProps): JSX.Element {
   const { view, deviceId, origin, canDraw, selected, litPortLabel, inside, onInsideChange, showConfig, onSelect, onBack, onAddBox, onMoveBox, onConnect, onDisconnect, onRemoveBox, onAddPort, onUndo, onRedo, fitRequest, paused, renderConfigDrawer, renderInsideStop } = props;
-  const { onPlacePorts, onResetPorts, templateOwner, onApplyTemplate } = props;
+  const { onPlacePorts, onResetPorts, templateOwner, onApplyTemplate, renderFaceEditor, renderModelBanner } = props;
   const [arranging, setArranging] = useState(false);
+  const [drawingFaces, setDrawingFaces] = useState(false);
   const [portDrag, setPortDrag] = useState<PortDrag | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -124,7 +129,7 @@ export function JotView(props: JotViewProps): JSX.Element {
   // Keys: Esc leaves, Delete removes the selected cable or box, Ctrl Z undoes (the canvas's own keys).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (paused || focusInField()) return;
+      if (paused || drawingFaces || focusInField()) return;
       if (e.key === 'Escape') {
         if (e.defaultPrevented) return; // Checks took this one
         if (inside) onInsideChange(false);
@@ -148,7 +153,7 @@ export function JotView(props: JotViewProps): JSX.Element {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [paused, inside, onInsideChange, onBack, onUndo, onRedo, onDisconnect, onRemoveBox, canDraw, selected, deviceId, shown]);
+  }, [paused, drawingFaces, inside, onInsideChange, onBack, onUndo, onRedo, onDisconnect, onRemoveBox, canDraw, selected, deviceId, shown]);
 
   const onWheel = (e: React.WheelEvent) => {
     if (!e.ctrlKey && !e.metaKey) return;
@@ -269,6 +274,15 @@ export function JotView(props: JotViewProps): JSX.Element {
 
   if (!device) return <div className="jot jot--gone">That device is no longer in the design.</div>;
   const insideBody = inside && renderInsideStop ? renderInsideStop(device) : null;
+  const canDrawFaces = canDraw && renderFaceEditor !== undefined && device.model === '';
+  if (drawingFaces && canDrawFaces) {
+    return (
+      <div className="jot" ref={rootRef} data-testid="jot">
+        {renderFaceEditor(device, () => setDrawingFaces(false), paused)}
+      </div>
+    );
+  }
+  const banner = !inside && renderModelBanner ? renderModelBanner(device) : null;
 
   return (
     <div className="jot" ref={rootRef} data-testid="jot" onWheel={onWheel} onPointerDown={() => onSelect({ kind: 'chassis', id: deviceId })}>
@@ -301,6 +315,11 @@ export function JotView(props: JotViewProps): JSX.Element {
             })}
           </div>
         )}
+        {!inside && canDrawFaces && (
+          <button type="button" className="btn" data-testid="draw-faces" title="Draw this box's faces at scale, and save the drawing as a model" onClick={() => setDrawingFaces(true)}>
+            Draw faces
+          </button>
+        )}
         {!inside && (
           <PlateTools
             device={device}
@@ -314,6 +333,8 @@ export function JotView(props: JotViewProps): JSX.Element {
           />
         )}
       </div>
+
+      {banner != null && <div className="jot__banner">{banner}</div>}
 
       {insideBody != null ? (
         <div className="jot__inside">

@@ -3,7 +3,7 @@
 // Pure, one batch per command, so one undo step each. Ports stay `PhysicalPort`s with their face
 // and plate place (`plate.ts`): the drawing adds a face and a place per port, never a second record.
 
-import { sketchPortRemoval } from './commands';
+import { DuplicatePortLabelError, sketchPortRemoval } from './commands';
 import { PORT_CONNECTOR_VALUES, PORT_FACE_VALUES, PORT_SERVICE_VALUES, isPortFace, type PortFace } from './compat';
 import { FieldValueError } from './edit';
 import { addEdge, addNode, begin, clearNodeField, finish, setNodeField, tombstone, type Build } from './freeform';
@@ -16,6 +16,7 @@ import {
   fieldValue,
   findNode,
   identifier,
+  parseNodeId,
   readPhysicalPortFields,
   text,
   token,
@@ -296,18 +297,25 @@ export interface MarkPlace {
   points?: Pt[];
 }
 
+function placeMarkInto(b: Build, p: MarkPlace): void {
+  const was = readFaceMark(findNode(b.doc, p.id)!)!;
+  if (was.x !== Math.round(p.x)) setNodeField(b, p.id, 'FaceMark.x_mm', mmValue(p.x));
+  if (was.y !== Math.round(p.y)) setNodeField(b, p.id, 'FaceMark.y_mm', mmValue(p.y));
+  if (p.w !== undefined && was.w !== Math.round(p.w)) setNodeField(b, p.id, 'FaceMark.w_mm', mmValue(p.w));
+  if (p.h !== undefined && was.h !== Math.round(p.h)) setNodeField(b, p.id, 'FaceMark.h_mm', mmValue(p.h));
+  if (p.points !== undefined && was.shape === 'polyline') {
+    if (p.points.length > MAX_POINTS) throw new FieldValueError('FaceMark.points', String(p.points.length), `is at most ${MAX_POINTS} corners`);
+    setNodeField(b, p.id, 'FaceMark.points', text(pointsText(p.points.map((q) => ({ x: Math.max(0, Math.min(MAX_MM, q.x)), y: Math.max(0, Math.min(MAX_MM, q.y)) })))));
+  }
+}
+
 /** Moves or resizes marks, one undo step. */
 export function placeMarks(doc: Document, chassisId: string, places: readonly MarkPlace[], opts?: Actor): Document {
   requireSketchChassis(doc, chassisId);
   const b = begin(doc, opts);
   for (const p of places) {
     requireMark(doc, chassisId, p.id);
-    const was = readFaceMark(findNode(b.doc, p.id)!)!;
-    if (was.x !== Math.round(p.x)) setNodeField(b, p.id, 'FaceMark.x_mm', mmValue(p.x));
-    if (was.y !== Math.round(p.y)) setNodeField(b, p.id, 'FaceMark.y_mm', mmValue(p.y));
-    if (p.w !== undefined && was.w !== Math.round(p.w)) setNodeField(b, p.id, 'FaceMark.w_mm', mmValue(p.w));
-    if (p.h !== undefined && was.h !== Math.round(p.h)) setNodeField(b, p.id, 'FaceMark.h_mm', mmValue(p.h));
-    if (p.points !== undefined && was.shape === 'polyline') setNodeField(b, p.id, 'FaceMark.points', text(pointsText(p.points)));
+    placeMarkInto(b, p);
   }
   return finish(b, places.length === 1 ? 'move mark' : 'move marks');
 }
@@ -424,23 +432,29 @@ export function flowedPortMm(index: number, connector: string, size: { w: number
   return { x: Math.min(size.w - fp.w / 2, 20 + index * (fp.w + 4) + fp.w / 2), y: size.h / 2 };
 }
 
+/** Every port's centre on one face, in millimetres: where it was placed, or, with no place yet,
+ * flowed along the middle in its labels' natural order. The editor, a saved drawing and every face
+ * edit read this one answer, so a port never sits in two places. */
+export function portCentresMm(ports: ReadonlyArray<{ id: string; label: string; connector: string; plate: Pt | null }>, size: { w: number; h: number }): Map<string, Pt> {
+  const out = new Map<string, Pt>();
+  const unplaced = ports.filter((p) => p.plate === null).sort((x, y) => x.label.localeCompare(y.label, undefined, { numeric: true }));
+  for (const p of ports) if (p.plate) out.set(p.id, plateToMm(p.plate, size));
+  unplaced.forEach((p, i) => out.set(p.id, flowedPortMm(i, p.connector, size)));
+  return out;
+}
+
 /** A box's whole drawing, to save as a model: every face's ports (centre in millimetres) and marks. */
 export function captureDrawing(doc: Document, chassisId: string, shape: BoxShape, meta: Pick<Drawing, 'name' | 'vendor' | 'cite' | 'read_on' | 'note'>): Drawing {
   const marks = marksOf(doc, chassisId);
   const sizes = faceSizesOf(shape, marks);
   const faces: Partial<Record<PortFace, DrawnFace>> = {};
   const face = (f: PortFace) => (faces[f] ??= { ports: [], marks: [] });
-  const unplaced = new Map<PortFace, number>();
-  const byLabel = (x: PortOnBox, y: PortOnBox) => x.label.localeCompare(y.label, undefined, { numeric: true });
-  for (const p of livePorts(doc, chassisId).sort(byLabel)) {
+  const ports = livePorts(doc, chassisId).sort((x, y) => x.label.localeCompare(y.label, undefined, { numeric: true }));
+  const centres = new Map<string, Pt>();
+  for (const f of PORT_FACE_VALUES) portCentresMm(ports.filter((p) => p.face === f), sizes[f]).forEach((c, id) => centres.set(id, c));
+  for (const p of ports) {
     if (shape.kind === 'rack' && p.face !== 'front' && p.face !== 'rear') continue;
-    let at: Pt;
-    if (p.plate) at = plateToMm(p.plate, sizes[p.face]);
-    else {
-      const i = unplaced.get(p.face) ?? 0;
-      unplaced.set(p.face, i + 1);
-      at = flowedPortMm(i, p.connector, sizes[p.face]);
-    }
+    const at = centres.get(p.id)!;
     const port: DrawnPort = { label: p.label, connector: p.connector, x_mm: Math.round(at.x), y_mm: Math.round(at.y) };
     if (p.service !== null) port.service = p.service;
     face(p.face).ports.push(port);
@@ -542,12 +556,27 @@ export class UpdateNeedsChoiceError extends Error {
  * `UpdateNeedsChoiceError` names them. The marks are the drawing's.
  */
 export function applyDrawing(doc: Document, chassisId: string, drawing: Drawing, ref: { id: string; version: number }, removeGone?: boolean, opts?: Actor): Document {
-  requireSketchChassis(doc, chassisId);
-  const plan = planUpdate(doc, chassisId, drawing);
-  if (plan.removed.length > 0 && removeGone === undefined) throw new UpdateNeedsChoiceError(plan.removed);
-  const sizes = drawnSizes(drawing);
-  const have = new Map(livePorts(doc, chassisId).map((p) => [portKey(p.face, p.label), p]));
+  return applyDrawingAll(doc, [chassisId], drawing, ref, removeGone, opts);
+}
+
+/** "Update all": every box in `chassisIds` to the one drawing, one undo step. Refuses, changing
+ * nothing, when any box would lose ports and no choice was made; the error names them all. */
+export function applyDrawingAll(doc: Document, chassisIds: readonly string[], drawing: Drawing, ref: { id: string; version: number }, removeGone?: boolean, opts?: Actor): Document {
+  const removed: UpdatePlan['removed'] = [];
+  for (const id of chassisIds) {
+    requireSketchChassis(doc, id);
+    removed.push(...planUpdate(doc, id, drawing).removed);
+  }
+  if (removed.length > 0 && removeGone === undefined) throw new UpdateNeedsChoiceError(removed);
   const b = begin(doc, opts);
+  for (const id of chassisIds) applyDrawingInto(b, id, drawing, ref, removeGone === true);
+  return finish(b, chassisIds.length === 1 ? `drawing ${drawing.name}, version ${ref.version}` : `${chassisIds.length} boxes to ${drawing.name}, version ${ref.version}`);
+}
+
+function applyDrawingInto(b: Build, chassisId: string, drawing: Drawing, ref: { id: string; version: number }, removeGone: boolean): void {
+  const plan = planUpdate(b.doc, chassisId, drawing);
+  const sizes = drawnSizes(drawing);
+  const have = new Map(livePorts(b.doc, chassisId).map((p) => [portKey(p.face, p.label), p]));
   for (const f of PORT_FACE_VALUES) {
     for (const p of drawing.faces[f]?.ports ?? []) {
       if (!(PORT_CONNECTOR_VALUES as readonly string[]).includes(p.connector)) throw new FieldValueError('PhysicalPort.connector', p.connector, `is not one of: ${PORT_CONNECTOR_VALUES.join(', ')}`);
@@ -572,7 +601,7 @@ export function applyDrawing(doc: Document, chassisId: string, drawing: Drawing,
       addEdge(b, 'HasPort', chassisId, portId);
     }
   }
-  if (removeGone === true) {
+  if (removeGone) {
     const nodes = new Set<string>();
     const edges = new Set<string>();
     for (const r of plan.removed) {
@@ -590,7 +619,15 @@ export function applyDrawing(doc: Document, chassisId: string, drawing: Drawing,
   addMarksInto(b, chassisId, drawnMarks(drawing));
   setNodeField(b, chassisId, 'Chassis.drawn_model', identifier(ref.id));
   setNodeField(b, chassisId, 'Chassis.drawn_version', uint(ref.version, 16));
-  return finish(b, `drawing ${drawing.name}, version ${ref.version}`);
+}
+
+/** Every live box in the design drawn from model `modelId`, with the version each was drawn from. */
+export function boxesDrawnFrom(doc: Document, modelId: string): Array<{ id: string; version: number }> {
+  return doc.nodes
+    .filter((n) => n.absentSince === undefined && parseNodeId(n.id).kind === 'Chassis')
+    .map((n) => ({ id: n.id, ref: drawnModelOf(n) }))
+    .filter((x): x is { id: string; ref: { id: string; version: number } } => x.ref !== null && x.ref.id === modelId)
+    .map((x) => ({ id: x.id, version: x.ref.version }));
 }
 
 /** Records that a box's drawing was saved as `ref`, so the box is the model's first placed box. */
@@ -600,4 +637,112 @@ export function markDrawnAs(doc: Document, chassisId: string, ref: { id: string;
   setNodeField(b, chassisId, 'Chassis.drawn_model', identifier(ref.id));
   setNodeField(b, chassisId, 'Chassis.drawn_version', uint(ref.version, 16));
   return finish(b, 'save drawing as a model');
+}
+
+// ---------------------------------------------------------------------------
+// The face editor's one command
+
+export interface FacePort {
+  label: string;
+  connector: string;
+  service?: string;
+  /** The port's centre, millimetres from the face's top-left. */
+  x: number;
+  y: number;
+}
+
+export interface FaceEdit {
+  addPorts?: FacePort[];
+  /** Ports moved to new centres, millimetres. */
+  movePorts?: Array<{ id: string; x: number; y: number }>;
+  removePorts?: string[];
+  addMarks?: NewMark[];
+  placeMarks?: MarkPlace[];
+  removeMarks?: string[];
+}
+
+/** Refused when a face edit would take away a port with a cable in it. */
+export class CabledPortError extends Error {
+  readonly labels: string[];
+  constructor(labels: string[]) {
+    super(`${labels.join(', ')} ${labels.length === 1 ? 'has a cable' : 'have cables'}; take the cable off first`);
+    this.name = 'CabledPortError';
+    this.labels = labels;
+  }
+}
+
+/**
+ * One change to one face of a hand-typed box, one undo step: ports and marks added, moved and taken
+ * away together. A port's place is kept in thousandths of its face, and a free-standing face is as
+ * large as its outline, so when the outline changes every port on the face is placed again at the
+ * same millimetres: drawing a larger outline never slides the ports. A port with a cable is never
+ * taken away here (`CabledPortError`); jot mode's own removal, which leaves a loose end, does that.
+ */
+export function editFace(doc: Document, chassisId: string, shape: BoxShape, face: PortFace, edit: FaceEdit, opts?: Actor): Document {
+  requireSketchChassis(doc, chassisId);
+  const ports = livePorts(doc, chassisId);
+  const onFace = ports.filter((p) => p.face === face);
+  const sizeBefore = faceSizeMm(shape.kind, shape.heightU, face, marksOf(doc, chassisId));
+  const centres = portCentresMm(onFace, sizeBefore);
+  const byId = new Map(onFace.map((p) => [p.id, p]));
+  const removing = new Set(edit.removePorts ?? []);
+  for (const id of removing) if (!byId.has(id)) throw new UnknownReferenceError(id, 'a port on this face');
+  const cabled = [...removing].map((id) => byId.get(id)!).filter((p) => p.cabled);
+  if (cabled.length > 0) throw new CabledPortError(cabled.map((p) => p.label));
+  for (const m of edit.movePorts ?? []) {
+    if (!byId.has(m.id)) throw new UnknownReferenceError(m.id, 'a port on this face');
+    centres.set(m.id, { x: m.x, y: m.y });
+  }
+  const taken = new Set(ports.filter((p) => !removing.has(p.id)).map((p) => p.label));
+  for (const p of edit.addPorts ?? []) {
+    if (taken.has(p.label)) throw new DuplicatePortLabelError(p.label);
+    taken.add(p.label);
+    if (!(PORT_CONNECTOR_VALUES as readonly string[]).includes(p.connector)) throw new FieldValueError('PhysicalPort.connector', p.connector, `is not one of: ${PORT_CONNECTOR_VALUES.join(', ')}`);
+    if (p.service !== undefined && !(PORT_SERVICE_VALUES as readonly string[]).includes(p.service)) throw new FieldValueError('PhysicalPort.service', p.service, `is not one of: ${PORT_SERVICE_VALUES.join(', ')}`);
+  }
+  for (const id of edit.removeMarks ?? []) requireMark(doc, chassisId, id);
+  for (const p of edit.placeMarks ?? []) requireMark(doc, chassisId, p.id);
+
+  const b = begin(doc, opts);
+  if ((edit.removeMarks ?? []).length > 0) dropMarksInto(b, chassisId, edit.removeMarks!);
+  for (const p of edit.placeMarks ?? []) placeMarkInto(b, p);
+  addMarksInto(b, chassisId, (edit.addMarks ?? []).map((m) => ({ ...m, face })));
+  const size = faceSizeMm(shape.kind, shape.heightU, face, marksOf(b.doc, chassisId));
+  const keep = (c: Pt, fp: { w: number; h: number }): Pt => mmToPlate({ x: Math.max(fp.w / 2, Math.min(size.w - fp.w / 2, c.x)), y: Math.max(fp.h / 2, Math.min(size.h - fp.h / 2, c.y)) }, size);
+  if (removing.size > 0) {
+    const nodes = new Set<string>();
+    const edges = new Set<string>();
+    for (const id of removing) {
+      const gone = sketchPortRemoval(b.doc, chassisId, id);
+      nodes.add(gone.node);
+      gone.edges.forEach((e) => edges.add(e));
+    }
+    tombstone(b, nodes, edges);
+  }
+  for (const p of onFace) {
+    if (removing.has(p.id)) continue;
+    const at = keep(centres.get(p.id)!, connectorMm(p.connector));
+    if (p.plate?.x !== at.x) setNodeField(b, p.id, 'PhysicalPort.plate_x', uint(at.x, 16));
+    if (p.plate?.y !== at.y) setNodeField(b, p.id, 'PhysicalPort.plate_y', uint(at.y, 16));
+  }
+  for (const p of edit.addPorts ?? []) {
+    const at = keep({ x: p.x, y: p.y }, connectorMm(p.connector));
+    const fields: Record<string, FieldEntry['value']> = {
+      'PhysicalPort.label': text(p.label),
+      'PhysicalPort.connector': token(p.connector),
+      'PhysicalPort.face': token(face),
+      'PhysicalPort.plate_x': uint(at.x, 16),
+      'PhysicalPort.plate_y': uint(at.y, 16),
+    };
+    if (p.service !== undefined) fields['PhysicalPort.service'] = token(p.service);
+    addEdge(b, 'HasPort', chassisId, addNode(b, 'PhysicalPort', fields));
+  }
+  return finish(b, faceEditWords(edit));
+}
+
+function faceEditWords(e: FaceEdit): string {
+  const n = (a?: readonly unknown[]) => a?.length ?? 0;
+  if (n(e.addPorts) + n(e.addMarks) > 0) return n(e.addPorts) + n(e.addMarks) === 1 ? 'draw on face' : 'draw things on face';
+  if (n(e.removePorts) + n(e.removeMarks) > 0) return 'take off face';
+  return n(e.movePorts) + n(e.placeMarks) === 1 ? 'move on face' : 'move things on face';
 }

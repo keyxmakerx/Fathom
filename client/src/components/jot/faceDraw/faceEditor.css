@@ -1,0 +1,431 @@
+/* d62 — the face editor, a mode of the opened device: tokens only, hairlines, no shadow. Guides
+   are the plan colour because nothing is placed yet. */
+.face-editor {
+  position: absolute;
+  inset: 0;
+  /* Under the tool row, which sits over the opened device (r116). */
+  top: calc(var(--s2) + 48px);
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr) 280px;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--page);
+  color: var(--ink);
+  border-top: var(--rule-hair) solid var(--hairline);
+}
+
+.face-editor__top {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border-bottom: var(--rule-hair) solid var(--hairline);
+  white-space: nowrap;
+}
+.face-editor__title {
+  font-weight: 700;
+  margin-right: var(--s2);
+}
+.face-editor__aside {
+  color: var(--muted);
+  font-size: var(--t-micro);
+}
+.face-editor__spacer {
+  flex: 1 1 auto;
+}
+.face-editor__tick {
+  width: 10px;
+  height: 10px;
+  margin-left: var(--s1);
+  vertical-align: -1px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+.face-editor__top button[aria-pressed='true']:not(.btn-group *) {
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+}
+
+/* The palette */
+.face-palette {
+  grid-row: 2;
+  overflow-y: auto;
+  padding: var(--s2) var(--s2) var(--s3);
+  border-right: var(--rule-hair) solid var(--hairline);
+}
+.face-palette__head,
+.face-panel__head {
+  margin: var(--s3) 0 var(--s1);
+  color: var(--muted);
+  font-size: var(--t-micro);
+  font-weight: 400;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+}
+.face-palette__group:first-child .face-palette__head {
+  margin-top: var(--s1);
+}
+.face-palette__item {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  padding: 3px var(--s1);
+  border: var(--rule-hair) solid transparent;
+  background: none;
+  color: var(--ink);
+  font-size: var(--t-small);
+  text-align: left;
+  cursor: grab;
+}
+.face-palette__item:hover {
+  border-color: var(--control-line);
+}
+.face-palette__item[aria-pressed='true'] {
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+}
+.face-palette__glyph {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 26px;
+  height: 18px;
+  flex: 0 0 auto;
+}
+.face-palette__glyph svg {
+  max-width: 26px;
+  max-height: 18px;
+}
+.face-palette__shape {
+  width: 22px;
+  height: 15px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.2;
+}
+.face-palette__fill {
+  fill: var(--ink);
+}
+
+/* The stage, with the face drawn at scale */
+.face-editor__stage {
+  grid-row: 2;
+  position: relative;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* The dotted canvas the face sits on. */
+  background-image: radial-gradient(var(--hairline) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+.face-editor__holder {
+  position: relative;
+  margin: 40px 32px 32px;
+  flex: 0 0 auto;
+}
+.face-ruler {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  overflow: visible;
+}
+.face-ruler__base,
+.face-ruler__tick {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+.face-ruler__num {
+  fill: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.face-editor__height {
+  position: absolute;
+  left: calc(100% + 6px);
+  top: 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  white-space: nowrap;
+  writing-mode: vertical-rl;
+}
+.face-editor__face {
+  position: relative;
+  --k: 1;
+}
+.face-editor__face--hand {
+  cursor: copy;
+}
+.face-editor .jot-plate__name,
+.face-editor .jot-plate__face {
+  display: none;
+}
+.face-editor__face--free .jot-plate {
+  border-style: dashed;
+  border-color: var(--hairline);
+  background: transparent;
+}
+.face-editor .jot-port {
+  z-index: 2;
+  cursor: move;
+}
+.face-editor .jot-port > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.face-editor__marks,
+.face-editor__over {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.face-editor__marks {
+  z-index: 1;
+}
+.face-editor__over {
+  z-index: 3;
+  pointer-events: none;
+}
+.face-editor__sel {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+.face-editor__guide {
+  stroke: var(--plan-tone);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+.face-editor__gap line {
+  stroke: var(--plan-tone);
+  stroke-width: 1;
+}
+.face-editor__ghost {
+  fill: none;
+  stroke: var(--plan-tone);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+.face-editor__hint,
+.face-editor__notice {
+  position: absolute;
+  left: var(--s3);
+  bottom: var(--s3);
+  max-width: 340px;
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  background: var(--page);
+  border: var(--rule-hair) solid var(--hairline);
+  font-size: var(--t-small);
+  line-height: 1.4;
+}
+.face-editor__notice {
+  left: auto;
+  right: var(--s3);
+  border-color: var(--danger);
+}
+
+/* Marks: lines, not paint */
+.face-marks {
+  overflow: visible;
+}
+.face-mark__line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 0.6;
+  vector-effect: non-scaling-stroke;
+}
+.face-mark__thin {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 0.6;
+  vector-effect: non-scaling-stroke;
+}
+.face-mark__light {
+  fill: var(--ink);
+}
+.face-mark__text {
+  fill: var(--ink);
+  font-family: var(--sans);
+}
+.face-mark__bay .face-mark__line {
+  stroke-dasharray: 4 3;
+}
+.face-mark__bay--filled .face-mark__line {
+  stroke-dasharray: none;
+}
+.face-mark__hit {
+  fill: transparent;
+  stroke: transparent;
+  cursor: move;
+}
+.face-mark__hit--edge {
+  fill: none;
+  stroke-width: 10px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+}
+.face-mark--on .face-mark__line {
+  stroke-width: 1.4;
+}
+.face-mark__handle {
+  fill: var(--page);
+  stroke: var(--ink);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  cursor: nwse-resize;
+}
+
+/* The selection panel */
+.face-panel {
+  grid-row: 2;
+  overflow-y: auto;
+  padding: var(--s2) var(--s3) var(--s4);
+  border-left: var(--rule-hair) solid var(--hairline);
+}
+.face-panel__section + .face-panel__section {
+  border-top: var(--rule-hair) solid var(--hairline);
+  margin-top: var(--s3);
+}
+.face-panel__big {
+  margin: 0;
+  font-weight: 700;
+}
+.face-panel__quiet {
+  margin: var(--s1) 0;
+  color: var(--muted);
+  font-size: var(--t-small);
+  line-height: 1.4;
+}
+.face-panel__facts {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 2px var(--s2);
+  margin: 0;
+}
+.face-panel__facts dt {
+  color: var(--muted);
+}
+.face-panel__facts dd {
+  margin: 0;
+}
+.face-panel__current {
+  font-weight: 700;
+  color: var(--ink) !important;
+}
+.face-panel__presets {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s1);
+}
+.face-panel__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  margin-top: var(--s2);
+}
+.face-panel__field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--s2);
+}
+.face-panel__field > span {
+  color: var(--muted);
+  font-size: var(--t-micro);
+}
+.face-panel__field--wash {
+  background: var(--wash);
+  padding: var(--s1);
+}
+.face-panel__field small {
+  color: var(--muted);
+}
+.face-panel__choice {
+  border: 0;
+  margin: var(--s2) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.face-panel__wide {
+  width: 100%;
+  margin-top: var(--s2);
+}
+.face-panel__said {
+  margin: var(--s2) 0;
+}
+.face-panel__failed {
+  margin: var(--s2) 0;
+  color: var(--danger);
+}
+
+/* A newer drawing of the opened box's model */
+.jot__banner {
+  position: absolute;
+  left: var(--s3);
+  top: calc(var(--s2) + 48px + 40px);
+  z-index: 3;
+  max-width: 420px;
+}
+.model-banner {
+  padding: var(--s2) var(--s3);
+  background: var(--page);
+  border: var(--rule-hair) solid var(--plan-tone);
+  box-shadow: inset 3px 0 0 var(--plan-tone);
+  font-size: var(--t-small);
+}
+.model-banner__head {
+  margin: 0;
+  font-weight: 700;
+}
+.model-banner__body,
+.model-banner__ask p {
+  margin: var(--s1) 0;
+  line-height: 1.4;
+}
+.model-banner__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+.model-banner__changes {
+  margin: var(--s2) 0 0;
+  padding-left: var(--s3);
+  color: var(--muted);
+}
+
+/* A phone: the palette and panel stack under the face. */
+@media (max-width: 720px) {
+  .face-editor {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(240px, 1fr) auto auto;
+    overflow-y: auto;
+  }
+  .face-editor__top {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  .face-palette {
+    grid-row: 3;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+    border-right: 0;
+    border-top: var(--rule-hair) solid var(--hairline);
+  }
+  .face-panel {
+    grid-row: 4;
+    border-left: 0;
+    border-top: var(--rule-hair) solid var(--hairline);
+  }
+}

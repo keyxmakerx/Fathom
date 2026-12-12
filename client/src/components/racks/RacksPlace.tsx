@@ -64,6 +64,7 @@ import { READ_AS_PASTE } from '../reading/store';
 import { countsOfCapture, pastedNotice } from '../paste/pastedNotice';
 import { ConfigDrawer } from '../config/ConfigDrawer';
 import { canDrawFor, refusalFor, type DesignSession } from '../design/useDesignSession';
+import { useFaceDrawing } from '../jot/faceDraw/useFaceDrawing';
 import { MultiDevicePanel } from '../drawing/MultiDevicePanel';
 import { Drawing, EditorFor, Palette, type NotesActions, type Selection, type TagsActions, type FieldsActions } from '../drawing';
 import { holderOf } from '../drawing/editorChanges';
@@ -1563,6 +1564,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     (chassisId: string, places: PortPlace[]) => void freeWrite((d, o) => ({ doc: placePorts(d, chassisId, places, o), out: null })),
     [freeWrite],
   );
+  // d62: the face editor and the newer-drawing banner, through the same one-undo-step writer.
+  const faceDrawing = useFaceDrawing({ doc, write: freeWrite, organisationId: session.organisationId ?? null, accountId, canDraw, onUndo: shellProps.onUndo, onRedo: shellProps.onRedo });
   const handleResetPorts = useCallback((chassisId: string) => void freeWrite((d, o) => ({ doc: resetPortPlaces(d, chassisId, o), out: null })), [freeWrite]);
   const handleApplyTemplate = useCallback(
     (chassisId: string, ports: readonly TemplatePort[]) => void freeWrite((d, o) => ({ doc: addTemplatePorts(d, chassisId, ports, o), out: null })),
@@ -2453,6 +2456,8 @@ export function RacksPlace(props: RacksPlaceProps) {
           onResetPorts={canDraw ? handleResetPorts : undefined}
           templateOwner={templateOwner}
           onApplyTemplate={canDraw ? handleApplyTemplate : undefined}
+          renderFaceEditor={canDraw ? faceDrawing.renderFaceEditor : undefined}
+          renderModelBanner={faceDrawing.renderModelBanner}
         />
       ) : null}
       {doc != null ? (

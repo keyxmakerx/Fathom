@@ -6,7 +6,9 @@ import { addSketchPortRange } from './commands';
 import {
   addMarks,
   applyDrawing,
+  CabledPortError,
   captureDrawing,
+  editFace,
   drawnModelOf,
   faceSizeMm,
   marksOf,
@@ -125,5 +127,44 @@ describe('a drawing as the catalogue keeps it', () => {
     const removed = applyDrawing(doc, src.chassisId, v2, { ...ref, version: 2 }, true);
     expect(portByLabel(removed, src.chassisId, 'igc2')).toBeUndefined();
     expect(edgesIn(removed, igc2.id, 'Terminates')).toEqual([]);
+  });
+});
+
+describe('one face edit (the editor)', () => {
+  const FREE = { kind: 'free' as const, heightU: 1 };
+  const centreOf = (doc: Document, chassisId: string, label: string) => {
+    const f = readPhysicalPortFields(portByLabel(doc, chassisId, label)!);
+    return { x: f.plateX, y: f.plateY };
+  };
+
+  it('adds ports and marks together, one undo step, and refuses a label the box has', () => {
+    const { doc, chassisId } = box(2);
+    const next = editFace(doc, chassisId, FREE, 'front', {
+      addPorts: [{ label: 'con', connector: 'rj45', service: 'console', x: 100, y: 40 }],
+      addMarks: [{ face: 'front', shape: 'light', x: 20, y: 20 }],
+    });
+    expect(next.batches.length).toBe(doc.batches.length + 1);
+    expect(readPhysicalPortFields(portByLabel(next, chassisId, 'con')!)).toMatchObject({ connector: 'rj45', service: 'console', face: 'front' });
+    expect(marksOf(next, chassisId).map((m) => m.shape)).toEqual(['light']);
+    expect(() => editFace(next, chassisId, FREE, 'front', { addPorts: [{ label: 'igc0', connector: 'rj45', x: 1, y: 1 }] })).toThrow(/igc0/);
+  });
+
+  it('keeps every port at the same millimetres when a larger outline grows the face', () => {
+    const { doc, chassisId } = box(1);
+    const placed = editFace(doc, chassisId, FREE, 'front', { movePorts: [{ id: portByLabel(doc, chassisId, 'igc0')!.id, x: 105, y: 225 }] });
+    // The starting free face is 210 x 450: the port's centre is half way across and half way down.
+    expect(centreOf(placed, chassisId, 'igc0')).toEqual({ x: 500, y: 500 });
+    const grown = editFace(placed, chassisId, FREE, 'front', { addMarks: [{ face: 'front', shape: 'rect', x: 0, y: 0, w: 420, h: 450 }] });
+    expect(faceSizeMm('free', 1, 'front', marksOf(grown, chassisId))).toEqual({ w: 420, h: 450 });
+    expect(centreOf(grown, chassisId, 'igc0')).toEqual({ x: 250, y: 500 });
+  });
+
+  it('never takes away a cabled port', () => {
+    const { doc, chassisId } = box(1);
+    const port = portByLabel(doc, chassisId, 'igc0')!;
+    const cabled = connectOneEnd(doc, port.id);
+    expect(() => editFace(cabled, chassisId, FREE, 'front', { removePorts: [port.id] })).toThrow(CabledPortError);
+    const gone = editFace(doc, chassisId, FREE, 'front', { removePorts: [port.id] });
+    expect(portByLabel(gone, chassisId, 'igc0')).toBeUndefined();
   });
 });
