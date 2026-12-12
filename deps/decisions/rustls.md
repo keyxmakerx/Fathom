@@ -29,3 +29,14 @@ r34-vault-crates24 (all 24 packages the outside-vault crates bring, measured and
 **Checked 2026-10-26**: `cargo audit` (RustSec, 1,352 advisories) over the whole lockfile reported
 no vulnerability, and `cargo deny --locked check` reported `advisories ok, bans ok, licenses ok,
 sources ok`. Every advisory RustSec lists against rustls is patched below this pin: RUSTSEC-2024-0336, 2024-0399, 2026-0285 and **2026-0346 to 0349 (2026-10-14), patched from 0.23.46, which is why this pin and no lower**. A result, not a clean bill of health, and it goes stale immediately.
+
+## Third use: shipping the trail (2026-12-11, sign-off d49)
+
+`src/outbound_tls.rs` connects to a Steward's log server, syslog over TLS (RFC 5425) or HTTPS,
+only to hosts the operator lists (`FATHOM_LOG_SHIPPING_HOSTS`). It verifies the server by its
+end-entity certificate's SHA-256 fingerprint, the alternative RFC 5425 §4.2.2 allows to path
+validation, through a custom `ServerCertVerifier`; the handshake signature is still checked with
+rustls's own `verify_tls12_signature`/`verify_tls13_signature`. There is still no switch that skips
+verification: a connection with no pin only reads the certificate and refuses it, so nothing is
+sent. No new crate: the same `rustls`, `tokio-rustls` and `ring` provider.
+

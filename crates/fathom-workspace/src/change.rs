@@ -274,6 +274,16 @@ pub fn apply_change(graph: &mut Graph, change: &Change, actor: Actor) -> Result<
     Ok(())
 }
 
+/// Whose batch a change may reverse (ADR-0053 §3; sign-off d49, "put back").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reversal {
+    /// Only a batch the actor made: an undo or a redo.
+    OwnOnly,
+    /// Any batch the design holds: a Steward putting back a colleague's change, or a stored
+    /// change replayed (it was checked when it was written).
+    AnyAuthor,
+}
+
 /// [`apply_change`] without the copy. On refusal `graph` may be half written:
 /// the caller must discard it.
 pub fn apply_change_in_place(
@@ -281,7 +291,17 @@ pub fn apply_change_in_place(
     change: &Change,
     actor: Actor,
 ) -> Result<(), ChangeError> {
-    check_shape(graph, change, actor)?;
+    apply_change_in_place_with(graph, change, actor, Reversal::OwnOnly)
+}
+
+/// [`apply_change_in_place`] under a chosen [`Reversal`] rule.
+pub fn apply_change_in_place_with(
+    graph: &mut Graph,
+    change: &Change,
+    actor: Actor,
+    reversal: Reversal,
+) -> Result<(), ChangeError> {
+    check_shape(graph, change, actor, reversal)?;
     let batch = &change.batch;
 
     let mut written: Vec<(NodeKind, fathom_ir::bag::FieldKey, String)> = Vec::new();
@@ -389,7 +409,12 @@ fn record(change: &Change, id: ProvenanceId) -> Result<ProvenanceRecord, ChangeE
 }
 
 /// Everything that can be refused without touching the graph.
-fn check_shape(graph: &Graph, change: &Change, actor: Actor) -> Result<(), ChangeError> {
+fn check_shape(
+    graph: &Graph,
+    change: &Change,
+    actor: Actor,
+    reversal: Reversal,
+) -> Result<(), ChangeError> {
     let batch = &change.batch;
     if batch.ops.is_empty() {
         return Err(ChangeError::Empty);
@@ -445,7 +470,7 @@ fn check_shape(graph: &Graph, change: &Change, actor: Actor) -> Result<(), Chang
             .iter()
             .find(|b| b.id == id)
             .ok_or(ChangeError::ReversesUnknown { id })?;
-        if !made_only_by(graph, target, actor) {
+        if reversal == Reversal::OwnOnly && !made_only_by(graph, target, actor) {
             return Err(ChangeError::ReversesOthers { id });
         }
     }
@@ -483,6 +508,14 @@ enum Read {
     /// A doc's title and text (#59): prose, code and links to this design, each read its own
     /// way ([`crate::doc_text`]).
     Doc,
+}
+
+/// Whether `(kind, key)` is free text the credential check reads (note, doc, plan and capture
+/// text, and the rest of [`gated_fields`]). Log shipping never sends one (sign-off d49).
+pub fn is_gated_text(kind: NodeKind, key: fathom_ir::bag::FieldKey) -> bool {
+    gated_fields()
+        .iter()
+        .any(|(k, f, _, _)| *k == kind && *f == key)
 }
 
 /// The text fields the credential check reads: kind, field, label, how to read it.

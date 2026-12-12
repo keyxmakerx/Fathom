@@ -17,7 +17,8 @@ import { listTags, renameTag, tagObject, tagsOf as tagsOfDoc, untagObject } from
 import { pressAgainSentence, skippedSentence } from '../../document/liveDoc';
 import { whoWord } from '../collab/changesSince';
 import { notOffered, refusedSentence } from './undoWords';
-import { UndoConflictError, redo as redoBatch, redoSkipping, stepsWithout, undo as undoBatch, undoSkipping, undoSteps } from '../../document/undo';
+import { UndoConflictError, putBack, redo as redoBatch, redoSkipping, stepsWithout, undo as undoBatch, undoSkipping, undoSteps } from '../../document/undo';
+import type { TrailShow } from '../racks/trailFilter';
 import { describeRestore, outlineSelectors } from '../../document/historyDiff';
 import { restoreTo } from '../../document/restore';
 import { viewOf } from '../../document/view';
@@ -487,6 +488,26 @@ export function DesignPlace(props: DesignPlaceProps) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, accountId, session, steps, putAside, sayOfPress, refusalSeen, personName]);
+
+  // Sign-off d49: a Steward puts back a colleague's change, as a new change naming whose it reverses. Refused by name
+  // where later work depends on it, as Undo is; the server lets only a Steward of the folder save it.
+  const mayPutBack = capability === 'steward' && session.canDraw;
+  const handlePutBack = useCallback(
+    (batchId: string) => {
+      if (!mayPutBack || doc == null || accountId == null) return;
+      try {
+        session.applyDocChange(putBack(doc, batchId, { actor: accountId, now: Date.now() }));
+        setUndoRefusal(null);
+      } catch (error) {
+        const said = error instanceof UndoConflictError ? refusedSentence(doc, error.conflict, 'put back', personName) : error instanceof Error ? error.message : 'That put back did not complete.';
+        setUndoRefusal(said);
+        refusalSeen(said);
+      }
+    },
+    [mayPutBack, doc, accountId, session, personName, refusalSeen],
+  );
+  // Sign-off d49: what the Trail's Show on canvas hands the drawing.
+  const [trailShowing, setTrailShowing] = useState<TrailShow | null>(null);
 
   // ------------------------------------------------------------------
   // ADR-0053 §4 — "a comment on a pending change is a batch field." Held
@@ -987,6 +1008,10 @@ export function DesignPlace(props: DesignPlaceProps) {
         undoRefusal={undoRefusal}
         pendingComment={pendingComment}
         onPendingCommentChange={setPendingComment}
+        mayPutBack={mayPutBack}
+        onPutBack={handlePutBack}
+        hidden={session.trailHidden}
+        onShowOnCanvas={setTrailShowing}
       />
     ) : null;
 
@@ -1326,6 +1351,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         historyView={historyView}
         onPlaceChange={switchPlace}
         session={racksSession}
+        trailShow={trailShowing}
         onZoomChange={onZoomChange}
         initialFocus={focus}
         initialDeviceAction={deviceActionRequest}

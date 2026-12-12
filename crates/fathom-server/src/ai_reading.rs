@@ -670,6 +670,16 @@ pub struct Reading {
     pub withheld: usize,
 }
 
+/// Whether a node field is one an AI reading at `Layout` and `Addresses` may show: the vetted
+/// list log shipping's `values` level also sends from (sign-off d49). Notes, serial numbers,
+/// street addresses, contacts and every kind kept from AI are not on it.
+pub(crate) fn layout_or_address_field(kind: NodeKind, key: FieldKey) -> bool {
+    NODES
+        .iter()
+        .filter(|r| matches!(r.tier, Tier::Layout | Tier::Addresses) && r.kind == kind)
+        .any(|r| r.fields.iter().any(|(k, _)| *k == key))
+}
+
 fn allowed_nodes(tiers: &BTreeSet<Tier>) -> BTreeMap<NodeKind, BTreeMap<FieldKey, &'static str>> {
     let mut out: BTreeMap<NodeKind, BTreeMap<FieldKey, &'static str>> = BTreeMap::new();
     for row in NODES.iter().filter(|r| tiers.contains(&r.tier)) {

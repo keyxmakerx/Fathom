@@ -44,6 +44,8 @@ export interface OpenedDesign {
   /** `fathom-payload-schema-version` — the four-byte prefix `save_design_handler`
    * itself will read back on the next save. */
   schemaVersion: number;
+  /** `fathom-trail: hidden` — a folder's rule keeps this design's trail to people who can draw (sign-off d49). */
+  trailHidden: boolean;
 }
 
 function requiredHeaderInt(headers: Headers, name: string): number {
@@ -77,6 +79,7 @@ export async function openDesign(
     bytes,
     version: requiredHeaderInt(headers, 'fathom-design-version'),
     schemaVersion: requiredHeaderInt(headers, 'fathom-payload-schema-version'),
+    trailHidden: headers.get('fathom-trail') === 'hidden',
   };
 }
 

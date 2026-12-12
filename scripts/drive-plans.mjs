@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
 import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
+import { openTheTrail } from './drive-lib/trail.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -97,7 +98,7 @@ try {
     console.log('    wrote ' + SHOTS + 'plans-' + name + '.png');
   };
   async function open({ w = 1400, h = 900, dark = false } = {}) {
-    const context = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: dark ? 'dark' : 'light' });
+    const context = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: dark ? 'dark' : 'light', deviceScaleFactor: 2 });
     // A real paste (Ctrl+V of what the page's own clipboard holds) needs these.
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const page = await context.newPage();
@@ -233,6 +234,15 @@ try {
     await amber(page, '[flow] planning');
     await shot(page, '02-planned');
 
+    // A window around now, so the trail can read the work as this maintenance (sign-off d49).
+    await page.getByRole('button', { name: 'Edit title and time' }).click();
+    // From now, to the second: the scene's own drawing, made a moment ago, is not part of this maintenance.
+    const local = (ms) => page.evaluate((t) => { const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 19); }, ms);
+    await T(page, 'plans-edit').getByLabel('From', { exact: true }).fill(await local(Date.now()));
+    await T(page, 'plans-edit').getByLabel('To', { exact: true }).fill(await local(Date.now() + 7_200_000));
+    await T(page, 'plans-edit').getByRole('button', { name: 'Save' }).click();
+    await settle(page);
+
     // Start the maintenance.
     await page.getByRole('button', { name: 'Start the maintenance' }).click();
     await settle(page, 1200);
@@ -365,6 +375,66 @@ try {
     await settle(page, 400);
     check('[list] Back to canvas returns focus to the List view button', await page.evaluate(() => document.activeElement?.id != null && document.activeElement.textContent === 'List view'));
     check('[list] the canvas is back', (await T(page, 'plans-page').count()) === 0);
+
+    // Sign-off d49: the trail filtered to this plan, read as a maintenance, then shown on the canvas.
+    await openTheTrail(page);
+    await settle(page, 600);
+    const planMenu = T(page, 'trail-filter-plan');
+    check('[d49] the trail offers a Plan filter once a plan exists', (await planMenu.count()) === 1);
+    await pick(planMenu, /fw-01/);
+    await settle(page, 600);
+    check('[d49] the Plan filter is a chip that names the plan', /^Plan: /.test((await T(page, 'trail-filter-plan').innerText()).trim()));
+    const view = await T(page, 'trail-plan-view').innerText();
+    check('[d49] the plan view shows the outcome as written', /OUTCOME/i.test(await T(page, 'trail-plan-outcome').innerText()), view.replace(/\s+/g, ' ').slice(0, 300));
+    check('[d49] the plan view lists the steps', /\b1 · /.test(view) && /\b3 · /.test(view), view.replace(/\s+/g, ' ').slice(0, 300));
+    check('[d49] the secret is not in the plan view', !view.includes(SECRET));
+    await shot(page, 'd49-plan-view');
+    await T(page, 'trail-show-on-canvas').click();
+    await settle(page, 1200);
+    check('[d49] Show on canvas presses and marks what the plan changed', (await T(page, 'trail-show-on-canvas').getAttribute('aria-pressed')) === 'true' && (await page.locator('.react-flow__node.plan-mark').count()) >= 1);
+    await amber(page, '[d49 show on canvas]');
+    await shot(page, 'd49-show-on-canvas');
+    await T(page, 'trail-show-on-canvas').click();
+    await T(page, 'trail-filter-plan').click();
+    await settle(page, 400);
+    await pick(T(page, 'trail-filter-what'), /Devices/);
+    await settle(page, 600);
+    check('[d49] a What filter counts what it kept', /of \d+ change/.test(await T(page, 'trail-count').innerText()), await T(page, 'trail-count').innerText());
+    await shot(page, 'd49-filter-what');
+    check('[d49] no page errors', pageErrors.length === 0, pageErrors.join(' | '));
+    await context.close();
+  }
+
+  // ---------------------------------------------------------------- 1b. putting back a colleague's change (sign-off d49)
+  {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    await page.goto(`${BASE}/drive.html?scene=beside`);
+    await page.waitForSelector('.react-flow__pane', { timeout: 15_000 });
+    await settle(page, 1200);
+    await openTheTrail(page);
+    await settle(page, 600);
+    // Put this back sits under an open record: open each row until a colleague's offers it.
+    const rows = page.locator('.racks-trail__row');
+    const offers = T(page, 'trail-put-back-open');
+    for (let i = 0; i < (await rows.count()) && (await offers.count()) === 0; i++) {
+      await rows.nth(i).click();
+      await settle(page, 300);
+    }
+    check('[d49] a steward is offered Put this back on a colleague\'s change', (await offers.count()) >= 1, String(await offers.count()));
+    await offers.first().click();
+    await settle(page, 300);
+    check('[d49] Put this back asks first, naming whose change it reverses', (await T(page, 'trail-put-back-confirm').count()) === 1, await T(page, 'trail-put-back').first().innerText());
+    await shot(page, 'd49-put-back-ask');
+    const before = await page.locator('.racks-trail__row').count();
+    await T(page, 'trail-put-back-confirm').click();
+    await settle(page, 1500);
+    const after = await page.locator('.racks-trail__row').count();
+    check('[d49] putting back adds a new change to the trail', after === before + 1, `${before} -> ${after}`);
+    await shot(page, 'd49-put-back-done');
+    check('[d49] no page errors (put back)', pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
   }
 

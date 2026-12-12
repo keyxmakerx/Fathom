@@ -23,6 +23,7 @@ export type StewardPage =
   | 'folders'
   | 'firmware'
   | 'device-reading'
+  | 'log-shipping'
   | 'order-types'
   | 'ip-plan'
   | 'mail'
@@ -66,6 +67,7 @@ export const STEWARD_RAIL: readonly StewardGroup[] = [
       { page: 'folders', label: 'Folders', built: true, owner: 'built' },
       { page: 'firmware', label: 'Firmware', built: true, owner: 'built', organisationOnly: true },
       { page: 'device-reading', label: 'Device reading', built: true, owner: 'ADR-0082 device reading', organisationOnly: true },
+      { page: 'log-shipping', label: 'Log shipping', built: true, owner: 'sign-off d49', organisationOnly: true },
     ],
   },
   {

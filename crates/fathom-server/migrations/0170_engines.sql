@@ -90,7 +90,7 @@ REVOKE UPDATE ON engine_author_keys FROM fathom_app;
 -- ---------------------------------------------------------------------------
 -- ENTRY TYPES
 -- ---------------------------------------------------------------------------
--- Combined PR 4: this list is the union of every list in the tree (0075, 0091, 0100, 0170, 0180),
+-- Combined PR 4: this list is the union of every list in the tree (0075, 0091, 0100, 0150, 0170, 0180),
 -- not 0075's plus this file's. A server that already ran combined PR 3 applies this file after
 -- 0100 and 0180, so a narrower list would refuse the passkey and discovery entries it holds
 -- (the CHECK is validated against every row) and drop their types. 0190 restates it last.
@@ -204,6 +204,8 @@ ALTER TABLE chain_entries
                                 -- 0091, view links.
                                 'view_links_allowed', 'view_link_made',
                                 'view_link_opened', 'view_link_ended',
+                                -- 0150, log shipping.
+                                'log_shipping_set', 'trail_reading_set',
                                 -- 0180, discovery.
                                 'device_read_source_set', 'device_read_swept'))
     );

@@ -545,6 +545,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
+    // d49). Numbered 0150: the director gave this build 0150 to 0159.
+    Migration {
+        version: 150,
+        name: "0150_log_shipping.sql",
+        sql: include_str!("../migrations/0150_log_shipping.sql"),
+    },
     // Engines as signed data packs and the operator's trusted author keys (ADR-0044 Phase 5,
     // card research-engines-pastes). Numbered from the range 0170 to 0179 this work was given.
     Migration {

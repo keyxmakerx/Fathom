@@ -723,6 +723,8 @@ three chain levels are the admin design's §7.1; the migration is `0009_chains_a
 | `fathom/engine/v1` | the bytes an engine author signs: `LP(label) ‖ LP(body)`, the body being the pack's every file in path order (ES256, low-S, raw r‖s) — ADR-0044 Phase 5, `docs/ENGINES.md` | 0170, `engine_pack.rs` |
 | `fathom/grant/challenge/v1`, `fathom/grant/second/challenge/v1` | **Reserved. Nothing writes them.** WebAuthn challenges, admin §15.4 | — |
 | `fathom/scope/move/v1`, `fathom/device/reparent/v1` | **Reserved. Nothing writes them.** Admin §3.6 | — |
+| `fathom/log-ship/v1` | HKDF `info` from the site chain key, `LP(label) ‖ LP(organisation_id)` → that organisation's key for log-shipping entries waiting to be sent (sign-off d49). An HTTPS token is never sealed under it: it stays in the vault, under vault.key | 0150, `log_ship/mod.rs` |
+| `fathom/log-ship/aad/v1` | associated data of that seal: `LP(tag) ‖ LP(organisation_id) ‖ LP(part) ‖ u64(seq)`, part `entry` | 0150 |
 
 `authority::LABELS` in `src/authority.rs` is the machine-readable copy of this table and a unit test
 asserts the two agree.

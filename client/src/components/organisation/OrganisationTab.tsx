@@ -15,6 +15,7 @@ import {
 import type { Organisation } from '../../api/organisations';
 import { fetchPeople, removeAccess, secondSteward, type AccessRow, type People } from '../../api/people';
 import { fetchRules, setRule, type PlanRules } from '../../api/planApprovals';
+import { fetchTrailRules, saveTrailReading } from '../../api/logShipping';
 import type { Place, Scope } from '../../api/scopes';
 import { makeSteward, shareWith } from '../../api/share';
 import { AiPanel } from '../ai/AiPanel';
@@ -31,6 +32,7 @@ import { PasswordsPage } from '../vault/Screens';
 import { initialPageLink, showPageLink } from '../home/pageLink';
 import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
+import { LogShippingPage } from './LogShippingPage';
 import { MailPage } from './MailPage';
 import { isOrganisationOnly, shownRail } from './stewardRail';
 import { ViewLinksPage } from './ViewLinksPage';
@@ -58,6 +60,7 @@ type Page =
   // ADR-0088: reserved for the build threads; hidden in the rail until built, and until then they show People.
   | { kind: 'teams' }
   | { kind: 'device-reading' }
+  | { kind: 'log-shipping' }
   | { kind: 'order-types' }
   | { kind: 'ip-plan' }
   | { kind: 'mail' };
@@ -116,6 +119,20 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
     let cancelled = false;
     fetchRules(org).then(
       (r) => !cancelled && setPlanRules(r),
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [org, page.kind, aiOnly]);
+
+  // Sign-off d49: which folders keep their designs' trail to people who can draw.
+  const [trailRules, setTrailRules] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (page.kind !== 'folders' || aiOnly) return undefined;
+    let cancelled = false;
+    fetchTrailRules(org).then(
+      (r) => !cancelled && setTrailRules(r),
       () => undefined,
     );
     return () => {
@@ -237,6 +254,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
     }
     if (page.kind === 'firmware') return <FirmwareSettingsPage organisationId={org} />;
     if (page.kind === 'device-reading') return <DeviceReadingPage organisationId={org} />;
+    if (page.kind === 'log-shipping') return <LogShippingPage organisationId={org} />;
     if (page.kind === 'order-types') return <OrderTypesPage organisationId={org} />;
     if (page.kind === 'ip-plan') {
       const everyone = people.status === 'ready' ? people.value.people : [];
@@ -282,6 +300,13 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
             onSet: async (scopeId, required) => {
               await setRule(org, scopeId, required);
               setPlanRules(await fetchRules(org));
+            },
+          }}
+          trailReading={{
+            narrowed: trailRules,
+            onSet: async (scopeId, on) => {
+              await saveTrailReading(org, scopeId, on);
+              setTrailRules(await fetchTrailRules(org));
             },
           }}
         />

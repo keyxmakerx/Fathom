@@ -668,6 +668,13 @@ pub enum EntryType {
     ViewLinkOpened,
     /// A view link ended early (migration `0091`): the `link` id, the `design`, the `actor`.
     ViewLinkEnded,
+    /// A Steward turned log shipping on or off, or changed where it goes or what it carries
+    /// (sign-off d49, migration `0150`): `on`, `transport`, `host`, `port`, `path`, `level`, the
+    /// pinned certificate's `pin`, the vault login it uses (`credential`), and the `actor`.
+    LogShippingSet,
+    /// A Steward set whether only Draw and Steward read a folder's trail (sign-off d49, migration
+    /// `0150`): the `scope`, `draw_and_up`, and the `actor`.
+    TrailReadingSet,
 }
 
 impl EntryType {
@@ -796,6 +803,8 @@ impl EntryType {
             Self::ViewLinkMade => "view_link_made",
             Self::ViewLinkOpened => "view_link_opened",
             Self::ViewLinkEnded => "view_link_ended",
+            Self::LogShippingSet => "log_shipping_set",
+            Self::TrailReadingSet => "trail_reading_set",
         }
     }
 
@@ -924,6 +933,8 @@ impl EntryType {
             "view_link_made" => Some(Self::ViewLinkMade),
             "view_link_opened" => Some(Self::ViewLinkOpened),
             "view_link_ended" => Some(Self::ViewLinkEnded),
+            "log_shipping_set" => Some(Self::LogShippingSet),
+            "trail_reading_set" => Some(Self::TrailReadingSet),
             _ => None,
         }
     }
@@ -1059,7 +1070,9 @@ impl EntryType {
             | Self::ViewLinksAllowed
             | Self::ViewLinkMade
             | Self::ViewLinkOpened
-            | Self::ViewLinkEnded => &[ChainKind::Org],
+            | Self::ViewLinkEnded
+            | Self::LogShippingSet
+            | Self::TrailReadingSet => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation

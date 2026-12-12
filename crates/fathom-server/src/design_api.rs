@@ -144,6 +144,8 @@ pub struct DesignApiState {
     /// ADR-0082: the device reader, when the operator set `FATHOM_DEVICE_READ=on`; `None`
     /// means no organisation can turn reading on and nothing is sent to a reader.
     pub device_reader: Option<Arc<dyn crate::device_read::Transport>>,
+    /// Sign-off d49: the operator's log servers and the bounds on what waits for them.
+    pub log_ship: Arc<crate::log_ship::LogShipConfig>,
 }
 
 /// Read every vendor directory under `<root>/corpus/catalogue/` into one flat
@@ -400,6 +402,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(vault_routes::routes())
         .merge(estate_routes::routes())
         .merge(teams_routes::routes())
+        .merge(log_ship_routes::routes())
         .merge(plan_approval_routes::routes())
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
@@ -472,6 +475,7 @@ mod orders_routes;
 // Inventory views shared with the organisation (INV-1, migration 0105).
 mod shared_view_routes;
 // Teams (ADR-0081): propose, sign, list, rename, history.
+mod log_ship_routes;
 mod plan_approval_routes;
 mod teams_routes;
 // Receive and Unsorted (ADR-0094 decision 10): things taken in, waiting to be sorted.
@@ -3058,6 +3062,10 @@ async fn open_design_handler(
             converted = Some(written);
         }
     }
+    // Sign-off d49: whether this reader's Trail panel is hidden by a folder's rule.
+    let trail_hidden = crate::trail_reading::hidden_for(&tx, &auth, scope)
+        .await
+        .map_err(DesignError::Authority)?;
     let design_text = design_id.to_string();
     match tx.commit().await {
         Ok(()) => {
@@ -3095,6 +3103,14 @@ async fn open_design_handler(
             .parse()
             .expect("a decimal integer is a valid header value"),
     );
+    if trail_hidden {
+        headers.insert(
+            "fathom-trail",
+            "hidden"
+                .parse()
+                .expect("a static word is a valid header value"),
+        );
+    }
     headers.insert(
         axum::http::header::CONTENT_TYPE,
         "application/octet-stream"

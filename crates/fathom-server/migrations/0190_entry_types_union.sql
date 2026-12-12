@@ -5,8 +5,9 @@
 -- new server the last of them is the highest number, and on a server that already ran an earlier
 -- combined PR it is whichever of the new ones is highest. 0100 and 0180 were each written from
 -- 0075's list plus their own; run after 0091 and 0170 on a new server, they would drop the view-link
--- and engine types. This file runs after all of them and holds the union of 0075, 0091, 0100,
--- 0170 and 0180, mirrored by `EntryType::kinds()` in `src/chain.rs`. A migration that adds an
+-- and engine types (and 0150, written the same way, the others). This file runs after all of them
+-- and holds the union of 0075, 0091, 0100, 0150, 0170 and 0180, mirrored by `EntryType::kinds()`
+-- in `src/chain.rs`. A migration that adds an
 -- entry type after this one starts from this list.
 --
 -- Nothing here reads a table, so invariant 11 (forced row-level security in a migration's reads)
@@ -122,6 +123,8 @@ ALTER TABLE chain_entries
                                 -- 0091, view links.
                                 'view_links_allowed', 'view_link_made',
                                 'view_link_opened', 'view_link_ended',
+                                -- 0150, log shipping.
+                                'log_shipping_set', 'trail_reading_set',
                                 -- 0180, discovery.
                                 'device_read_source_set', 'device_read_swept'))
     );
