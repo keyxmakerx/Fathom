@@ -335,7 +335,7 @@ impl Acc {
     fn container(&mut self, c: DockerContainer) {
         if self.containers.iter().any(|x| x.name == c.name) {
             self.skip(
-                format!("container {}", echo(&c.name)),
+                format!("container {}", echo_name(&c.name)),
                 "a container of that name was already read from this paste",
             );
             return;
@@ -347,7 +347,7 @@ impl Acc {
         // The last gate: any name still standing that looks like a credential goes.
         let mut kept = Vec::new();
         for c in std::mem::take(&mut self.containers) {
-            if !echo_safe(&c.name) {
+            if !echo_safe(&c.name) || !docker_name(&c.name) {
                 self.destroyed.credential_names += 1;
                 self.skip(
                     "a container",
@@ -363,7 +363,7 @@ impl Acc {
         let mut dropped_nets: BTreeSet<String> = BTreeSet::new();
         for name in order {
             let Some(n) = map.remove(&name) else { continue };
-            if !echo_safe(&n.name) {
+            if !echo_safe(&n.name) || !docker_name(&n.name) {
                 self.destroyed.credential_names += 1;
                 dropped_nets.insert(n.name);
                 self.skip(
@@ -434,6 +434,27 @@ fn echo(s: &str) -> String {
 /// `=` (a `KEY=value` pair), and nothing the gate's one detector calls a credential. The
 /// detector does not know every variable name (`WEBPASSWORD`, `PGPASSWORD`), so the shape
 /// test comes first.
+/// A name Docker would take: the compose-spec schema's pattern for service, network and volume
+/// keys, `^[a-zA-Z0-9._-]+$` (compose-go `schema/compose-spec.json`, read 2026-12-12), which
+/// also holds every `container_name` Compose takes (`[a-zA-Z0-9][a-zA-Z0-9_.-]+`) and moby's
+/// `RestrictedNamePattern` (`daemon/names/names.go`, read 2026-12-12). A network's `name:` has
+/// no pattern in the spec; it is held to the same one here, so anything else is dropped and
+/// counted rather than kept. A text Docker would refuse was never a name, so it never arrives.
+fn docker_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// A name as a note shows it: only one Docker would take, through [`echo`]; else "(a value)".
+fn echo_name(s: &str) -> String {
+    if docker_name(s) {
+        echo(s)
+    } else {
+        "(a value)".to_owned()
+    }
+}
+
 fn echo_safe(s: &str) -> bool {
     !s.chars()
         .any(|c| c.is_whitespace() || is_unsafe_char(c) || c == '=')
@@ -570,7 +591,7 @@ fn read_ps_record(rec: &Yv, acc: &mut Acc) {
             out.networks.push(n.to_owned());
         }
     }
-    let label = format!("container {}", echo(&out.name));
+    let label = format!("container {}", echo_name(&out.name));
     for entry in ports.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         match ps_port(entry) {
             PsPort::Published(list) => {
@@ -809,7 +830,7 @@ fn read_compose(root: &Yv, acc: &mut Acc) {
             networks: Vec::new(),
             ports: Vec::new(),
         };
-        let label = format!("service {}", echo(svc));
+        let label = format!("service {}", echo_name(svc));
         let mut network_mode: Option<&str> = None;
         let mut declared: Option<&Yv> = None;
         for (k, v) in fields {
@@ -937,7 +958,7 @@ fn read_compose(root: &Yv, acc: &mut Acc) {
                         },
                         None => {
                             acc.note(
-                                format!("{label}: network {}", echo(key)),
+                                format!("{label}: network {}", echo_name(key)),
                                 "it is not declared under networks in this file; named as written",
                             );
                             key.to_owned()
@@ -1017,7 +1038,7 @@ fn read_top_network(
     let label = if interp {
         "a network".to_owned()
     } else {
-        format!("network {}", echo(&kept))
+        format!("network {}", echo_name(&kept))
     };
     let mut driver: Option<String> = None;
     let mut subnets = Vec::new();
@@ -2238,8 +2259,11 @@ mod tests {
 
     #[test]
     fn json_escapes_and_depth_cap() {
+        let r = read(r#"{"Names":"caf\u0065-\u0031","Networks":"bridge","Ports":""}"#);
+        assert_eq!(r.containers[0].name, "cafe-1");
+        // A name the engine would refuse (not ASCII) is dropped, escapes or not.
         let r = read(r#"{"Names":"caf\u00e9-\ud83d\ude00","Networks":"bridge","Ports":""}"#);
-        assert_eq!(r.containers[0].name, "café-😀");
+        assert!(r.containers.is_empty());
         let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
         assert!(read_docker(deep.as_bytes()).is_err());
     }
@@ -2736,6 +2760,16 @@ volumes:
             assert!(!all.contains(secret), "{secret} in {all}");
         }
         assert!(all.contains("service db"), "{all}");
+    }
+
+    #[test]
+    fn a_name_docker_would_refuse_never_arrives_and_is_never_quoted() {
+        // compose-spec: service and network keys match ^[a-zA-Z0-9._-]+$, so a colon is refused.
+        let r = read("services:\n  \"wifi:Wq3zKEY\":\n    image: x\n  db:\n    container_name: \"wifi:Wq3zKEY\"\n    networks: [\"wifi:Wq3zKEY\"]\nnetworks:\n  \"wifi:Wq3zKEY\": {}\n");
+        let all = format!("{r:?}");
+        assert!(!all.contains("Wq3zKEY"), "{all}");
+        assert!(r.containers.iter().all(|c| docker_name(&c.name)));
+        assert!(r.networks.iter().all(|n| docker_name(&n.name)));
     }
 
     #[test]
