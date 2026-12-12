@@ -496,7 +496,10 @@ async fn app_with_reader(
         explainers: Arc::new(
             design_api::load_explainers(&repo_root()).expect("load the real corpus explainers"),
         ),
-        client_address: fathom_server::client_address::ClientAddress::peer(),
+        // The sign-in routes' test header, so a test that is ABOUT a per-address budget
+        // (`one_address_guessing_view_link_tokens_…`) names its own address; a request without
+        // it is the peer, as before.
+        client_address: ClientAddress::header(TEST_SOURCE_HEADER),
         live,
         invitation_limits: fathom_server::invitations::Limits::STANDARD,
         ai_connector: None,
@@ -4458,9 +4461,15 @@ async fn grant_bytes_for(tx: &deadpool_postgres::Transaction<'_>, grant_id: &str
 }
 
 async fn revoke(pool: &Pool, ring: &KeyRing, estate: &Estate, grant_id: &str) {
+    revoke_as(pool, ring, estate, &estate.steward, grant_id).await;
+}
+
+/// [`revoke`], signed by `by`: a steward revoking their own steward grant takes effect at once
+/// (another's waits a day, §3.5 as amended).
+async fn revoke_as(pool: &Pool, ring: &KeyRing, estate: &Estate, by: &Person, grant_id: &str) {
     let mut client = pool.get().await.expect("connection");
     let tx = client.transaction().await.expect("begin");
-    let ctx = repo::open_tenant_context(&tx, estate.organisation, estate.steward.account)
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, by.account)
         .await
         .expect("ctx");
     let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
@@ -4473,7 +4482,7 @@ async fn revoke(pool: &Pool, ring: &KeyRing, estate: &Estate, grant_id: &str) {
     };
     let at = now_unix();
     let grant_bytes = grant_bytes_for(&tx, grant_id).await;
-    let signature = estate.steward.key.sign(&authority::revoke_bytes(
+    let signature = by.key.sign(&authority::revoke_bytes(
         &estate.organisation.to_string(),
         grant_id,
         &grant_bytes,
@@ -12195,4 +12204,484 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
     let (_, body) = call(addr, steward, "GET", &sources, b"").await;
     assert_eq!(body, b"{\"sources\":[]}\n");
     assert_eq!(org_entries_of(org, "device_read_source_set").await, 2);
+}
+
+// ---------------------------------------------------------------------------
+// View links (#50, migration 0091)
+// ---------------------------------------------------------------------------
+
+/// A design with a hostname (layout), a domain name (addresses), a note (notes) and a cable
+/// label that reads as a credential, as a real device takes one.
+fn d50_view_payload(seed: u128, hostname: &str) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::{CableField, DeviceField};
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(1_765_000_000_000),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 10)), "view link fixture")
+        .expect("open batch");
+    let device = g
+        .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov.clone())
+        .expect("device");
+    g.set_field(
+        device.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier(hostname.into()),
+        prov.clone(),
+    )
+    .expect("hostname");
+    g.set_field(
+        device.into(),
+        DeviceField::DomainName.key(),
+        scalar::Fqdn("lab.example.org".into()),
+        prov.clone(),
+    )
+    .expect("domain");
+    let note = g
+        .insert_node(NodeKind::Note, Ulid(seed * 10 + 4), prov.clone())
+        .expect("note");
+    g.set_field(
+        note.into(),
+        NoteField::Text.key(),
+        scalar::Text("Behind the blanking plate in B3".into()),
+        prov.clone(),
+    )
+    .expect("note text");
+    let cable = g
+        .insert_node(NodeKind::Cable, Ulid(seed * 10 + 5), prov.clone())
+        .expect("cable");
+    g.set_field(
+        cable.into(),
+        CableField::Label.key(),
+        scalar::Text("snmp-server community s3cr3tR0 RO".into()),
+        prov,
+    )
+    .expect("label");
+    g.end_batch().expect("close batch");
+    fathom_workspace::write_plain(&g).expect("writes")
+}
+
+fn d50_open_body(token: &str) -> Vec<u8> {
+    canon(vec![("token", jstr(token))])
+}
+
+async fn d50_open(addr: SocketAddr, token: &str) -> (String, Vec<u8>) {
+    post_bytes(addr, "/view-links/open", &d50_open_body(token), &[]).await
+}
+
+async fn d50_opened_entries(organisation: OrganisationId) -> i64 {
+    support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE organisation_id = $1 \
+             AND entry_type = 'view_link_opened'",
+            &[&organisation.to_string()],
+        )
+        .await
+        .expect("count")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_until_it_is_ended()
+{
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (estate, others) = bootstrap_stewards(&pool, &ring, 2).await;
+    let second = &others[0];
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer =
+        a_member_with_scope(&pool, &ring, &estate, "drawer", scope, Capability::Draw).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let org = estate.organisation;
+
+    let versions = format!("/organisations/{org}/designs/{design}/versions?base=0");
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &versions,
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &d50_view_payload(501, "core-sw1"),
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    let links = format!("/organisations/{org}/designs/{design}/view-links");
+    let settings = format!("/organisations/{org}/view-links/settings");
+    let make = |days: i64, addresses: bool, notes: bool| {
+        canon(vec![
+            ("addresses", fathom_canon::Json::Bool(addresses)),
+            ("days", fathom_canon::Json::Int(days)),
+            ("notes", fathom_canon::Json::Bool(notes)),
+        ])
+    };
+
+    // Off until a Steward of the whole organisation allows them.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &links,
+        &make(7, false, false),
+    )
+    .await;
+    assert_eq!(status, "403", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("view links are off"));
+    let allow = |on: bool| canon(vec![("allowed", fathom_canon::Json::Bool(on))]);
+    let (status, _) = call(addr, &drawer, "POST", &settings, &allow(true)).await;
+    assert_eq!(status, "403", "a drawer cannot allow view links");
+    let (status, body) = call(addr, &estate.steward, "POST", &settings, &allow(true)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (status, body) = call(addr, &drawer, "GET", &settings, b"").await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("\"allowed\":true"));
+
+    // Only a Steward of the design's folder makes one, for 1 to 30 days.
+    let (status, _) = call(addr, &drawer, "POST", &links, &make(7, false, false)).await;
+    assert_eq!(status, "403", "a drawer cannot make a view link");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &links,
+        &make(31, false, false),
+    )
+    .await;
+    assert_eq!(status, "400", "31 days is past the ceiling");
+
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &links,
+        &make(7, false, false),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let made = parsed(&body);
+    let layout_token = text_of(&made, "token");
+    assert!(layout_token.starts_with("vl_") && layout_token.len() == 67);
+    assert_eq!(text_of(&made, "path"), format!("/view#{layout_token}"));
+    let fathom_canon::Json::Obj(layout_link) = made["link"].clone() else {
+        panic!("link")
+    };
+    let layout_id = text_of(&layout_link, "id");
+    assert_eq!(
+        int_of(&layout_link, "expiresAt") - int_of(&layout_link, "madeAt"),
+        7 * 86_400
+    );
+    // The token is stored only as its hash.
+    let stored: Vec<u8> = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT token_hash FROM view_links WHERE id = $1",
+            &[&layout_id],
+        )
+        .await
+        .expect("row")
+        .get(0);
+    assert_eq!(stored.len(), 32);
+    assert!(!hex(&stored).contains(&layout_token[3..]));
+    // The snapshot is sealed: the hostname is nowhere in the row, as text or as hex.
+    let row_text: String = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT t::text FROM view_links t WHERE id = $1",
+            &[&layout_id],
+        )
+        .await
+        .expect("row")
+        .get(0);
+    assert!(!row_text.contains("core-sw1") && !row_text.contains(&hex("core-sw1")));
+
+    // Opened with no account: layout only, and nothing that names who made what.
+    let (status, body) = d50_open(addr, &layout_token).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(text.contains("core-sw1"), "{text}");
+    for kept in [
+        "lab.example.org",
+        "blanking plate",
+        "s3cr3tR0",
+        &estate.steward.account.to_string(),
+        &drawer.account.to_string(),
+        &Ulid(5013).to_string(),
+    ] {
+        assert!(!text.contains(kept), "{kept} must not leave: {text}");
+    }
+    let opened = parsed(&body);
+    assert_eq!(
+        int_of(&opened, "withheld"),
+        0,
+        "a cable's label is not in a layout-only link at all"
+    );
+    let fathom_canon::Json::Str(plain) = &opened["design"] else {
+        panic!("design")
+    };
+    fathom_workspace::read_plain(plain.as_bytes()).expect("the snapshot is a design");
+
+    // A later save does not reach a link already made.
+    let versions = format!("/organisations/{org}/designs/{design}/versions?base=1");
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &versions,
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &d50_view_payload(502, "core-sw2"),
+        ),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, body) = d50_open(addr, &layout_token).await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("core-sw1") && !text.contains("core-sw2"),
+        "{text}"
+    );
+
+    // Ticks open addresses and notes, never the credential.
+    let (status, body) = call(addr, second, "POST", &links, &make(30, true, true)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let full_token = text_of(&parsed(&body), "token");
+    let (status, body) = d50_open(addr, &full_token).await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body);
+    for shown in ["core-sw2", "lab.example.org", "blanking plate"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    assert!(!text.contains("s3cr3tR0"), "{text}");
+    assert_eq!(
+        int_of(&parsed(&body), "withheld"),
+        1,
+        "ticked, the credential-looking label is withheld and counted"
+    );
+
+    // The list: both links, the opens counted, every open on the sealed history.
+    let (status, body) = call(addr, &estate.steward, "GET", &links, b"").await;
+    assert_eq!(status, "200");
+    let listed = parsed(&body);
+    let fathom_canon::Json::Arr(rows) = &listed["links"] else {
+        panic!("links")
+    };
+    assert_eq!(rows.len(), 2);
+    let text = String::from_utf8_lossy(&body);
+    assert!(!text.contains(&layout_token) && !text.contains(&full_token));
+    assert_eq!(d50_opened_entries(org).await, 3);
+    let (status, _) = call(addr, &drawer, "GET", &links, b"").await;
+    assert_eq!(status, "403", "a drawer does not see the links");
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "GET",
+        &format!("/organisations/{org}/view-links"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "403");
+
+    // Ended: gone, and an end is only a Steward's or the maker's.
+    let end = format!("/organisations/{org}/view-links/{layout_id}/end");
+    let (status, _) = call(addr, &drawer, "POST", &end, b"").await;
+    assert_eq!(status, "403");
+    let (status, _) = call(addr, &estate.steward, "POST", &end, b"").await;
+    assert_eq!(status, "200");
+    let (status, body) = d50_open(addr, &layout_token).await;
+    assert_eq!(status, "410", "{}", String::from_utf8_lossy(&body));
+
+    // Disabling its maker ends a link, and enabling them again brings it back no more.
+    let sessions = store(&pool, Arc::clone(&ring)).await;
+    sessions
+        .set_account_disabled(&second.account.to_string(), true)
+        .await
+        .expect("disable");
+    let (status, _) = d50_open(addr, &full_token).await;
+    assert_eq!(status, "410", "a disabled maker's link stops");
+    sessions
+        .set_account_disabled(&second.account.to_string(), false)
+        .await
+        .expect("enable");
+    let (status, _) = d50_open(addr, &full_token).await;
+    assert_eq!(status, "410", "enabling the maker again revives none");
+    let ended_by: Option<String> = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT ended_by FROM view_links WHERE made_by = $1 AND notes",
+            &[&second.account.to_string()],
+        )
+        .await
+        .expect("row")
+        .get(0);
+    assert_eq!(ended_by, Some(second.account.to_string()));
+
+    // A maker who is no longer a Steward of the design's folder: their link stops at once.
+    // (Here they give up their own steward grant, which takes effect now.)
+    let (status, body) = call(addr, second, "POST", &links, &make(7, false, false)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let seconds_token = text_of(&parsed(&body), "token");
+    let (status, _) = d50_open(addr, &seconds_token).await;
+    assert_eq!(status, "200");
+    let grant: String = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT id FROM scope_grants WHERE subject_id = $1 AND capability = 'steward'",
+            &[&second.account.to_string()],
+        )
+        .await
+        .expect("second's grant")
+        .get(0);
+    revoke_as(&pool, &ring, &estate, second, &grant).await;
+    let (status, body) = d50_open(addr, &seconds_token).await;
+    assert_eq!(status, "410", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("can no longer share this design"));
+
+    // Off stops every link; on again revives none.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &links,
+        &make(7, false, false),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let last_token = text_of(&parsed(&body), "token");
+    let (status, _) = d50_open(addr, &last_token).await;
+    assert_eq!(status, "200");
+    let (status, _) = call(addr, &estate.steward, "POST", &settings, &allow(false)).await;
+    assert_eq!(status, "200");
+    let (status, _) = d50_open(addr, &last_token).await;
+    assert_eq!(status, "410");
+    let (status, _) = call(addr, &estate.steward, "POST", &settings, &allow(true)).await;
+    assert_eq!(status, "200");
+    let (status, _) = d50_open(addr, &last_token).await;
+    assert_eq!(status, "410", "turning links on again revives none");
+    // And the switch's generation only climbs, whoever writes it.
+    let lowered = support::superuser_client_on_test_database()
+        .await
+        .execute(
+            "UPDATE view_link_settings SET generation = 1 WHERE organisation_id = $1",
+            &[&org.to_string()],
+        )
+        .await;
+    assert!(lowered.is_err(), "a generation never falls");
+
+    // Anything not a live token's shape reads as no link at all.
+    for bad in [
+        format!("vl_{}", "0".repeat(64)),
+        "vl_".to_string(),
+        "inv_00".to_string(),
+    ] {
+        let (status, _) = d50_open(addr, &bad).await;
+        assert_eq!(status, "404", "{bad}");
+    }
+    let (status, _) = post_bytes(addr, "/view-links/open", b"{}", &[]).await;
+    assert_eq!(status, "404");
+    assert_eq!(
+        d50_opened_entries(org).await,
+        5,
+        "only real opens are filed"
+    );
+}
+
+/// A link opens at most `OPENS_PER_HOUR` times an hour, so a stranger cannot grow the sealed
+/// history at their own pace; the refusal says when to come back.
+#[tokio::test]
+async fn a_view_link_takes_sixty_opens_an_hour_and_then_says_when_to_come_back() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let org = estate.organisation;
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/designs/{design}/versions?base=0"),
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &d50_view_payload(503, "edge-1"),
+        ),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/view-links/settings"),
+        &canon(vec![("allowed", fathom_canon::Json::Bool(true))]),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/designs/{design}/view-links"),
+        &canon(vec![("days", fathom_canon::Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let token = text_of(&parsed(&body), "token");
+    for n in 0..fathom_server::view_links::OPENS_PER_HOUR {
+        let (status, _) = d50_open(addr, &token).await;
+        assert_eq!(status, "200", "open {n}");
+    }
+    let (status, head, _) = raw_request_full(
+        addr,
+        "POST",
+        "/view-links/open",
+        &[],
+        &d50_open_body(&token),
+    )
+    .await;
+    assert_eq!(status, "429");
+    assert!(head.to_ascii_lowercase().contains("retry-after:"), "{head}");
+}
+
+/// One address may open at most `VIEW_LINK_OPENS_MAX_PER_SOURCE` view links a window, whatever
+/// tokens it tries; a token not shaped like one is refused before the database and costs
+/// nothing.
+#[tokio::test]
+async fn one_address_guessing_view_link_tokens_runs_out_of_budget() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let source = unique("guesser");
+    let open = |token: String| {
+        let headers = [(TEST_SOURCE_HEADER, source.clone())];
+        async move {
+            raw_request_full(
+                addr,
+                "POST",
+                "/view-links/open",
+                &headers,
+                &d50_open_body(&token),
+            )
+            .await
+        }
+    };
+    for n in 0..2_000 {
+        let (status, _, _) = open(format!("vl_{n}")).await;
+        assert_eq!(status, "404", "a malformed token, {n}");
+    }
+    for n in 0..fathom_server::sessions::VIEW_LINK_OPENS_MAX_PER_SOURCE {
+        let (status, _, _) = open(format!("vl_{:064x}", n + 1)).await;
+        assert_eq!(status, "404", "guess {n}");
+    }
+    let (status, head, _) = open(format!("vl_{}", "f".repeat(64))).await;
+    assert_eq!(status, "429");
+    assert!(head.to_ascii_lowercase().contains("retry-after:"), "{head}");
 }

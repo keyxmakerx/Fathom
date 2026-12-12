@@ -407,6 +407,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(orders_routes::routes())
         .merge(shared_view_routes::routes())
         .merge(unsorted_routes::routes())
+        .merge(view_link_routes::routes())
         .with_state(state)
 }
 
@@ -475,6 +476,8 @@ mod plan_approval_routes;
 mod teams_routes;
 // Receive and Unsorted (ADR-0094 decision 10): things taken in, waiting to be sorted.
 mod unsorted_routes;
+// View links (#50): a Steward's switch, making and ending links, and the open with no account.
+mod view_link_routes;
 
 // ---- The extractor: the one `crate::signed::Signed`, shaped for these routes ----
 

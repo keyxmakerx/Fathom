@@ -521,6 +521,11 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0090_session_organisations.sql"),
     },
     Migration {
+        version: 91,
+        name: "0091_view_links.sql",
+        sql: include_str!("../migrations/0091_view_links.sql"),
+    },
+    Migration {
         version: 100,
         name: "0100_passkeys.sql",
         sql: include_str!("../migrations/0100_passkeys.sql"),

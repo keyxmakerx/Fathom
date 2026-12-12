@@ -128,6 +128,7 @@ pub mod vault;
 pub mod vault_breach;
 pub mod vault_fathom;
 pub mod vault_outside;
+pub mod view_links;
 pub mod webauthn;
 pub mod wire;
 // ADR-0055 stream (a): the person's credential — a password, an app code, ten

@@ -108,6 +108,7 @@ async function main() {
     const seed = JSON.parse(readFileSync(SEED_OUT, 'utf8'));
     await startServer();
     if (process.env.FATHOM_DRIVE_PART === '50') await runPermissionsProof(browser, ctxA, seed);
+    else if (process.env.FATHOM_DRIVE_PART === '50b') await runViewLinksProof(browser, ctxA, seed);
     else await runProof(browser, ctxA, seed);
   } finally {
     await browser.close();
@@ -554,6 +555,130 @@ async function runPermissionsProof(browser, ctxA, seed) {
   check('SH2. the link card appears in Share', true);
   await joJoined.ctx.close();
   await kitJoined.ctx.close();
+  await ctxA.close();
+}
+
+// ---- #50 part two: view links, and the AI and API page ----------------------------
+async function runViewLinksProof(browser, ctxA, seed) {
+  const A = await ctxA.newPage();
+  A.on('pageerror', (e) => console.log(`[A pageerror] ${e}`));
+  A.on('console', (m) => { if (m.type() === 'error') console.log(`[A console.error] ${m.text()}`); });
+  A.on('response', (r) => { if (r.status() === 404) console.log(`[A] 404 ${r.url()}`); });
+  const shotA = (name) => A.screenshot({ path: `${SHOTS}${name}.png` });
+  const text = async (loc) => (await loc.innerText()).replace(/\s+/g, ' ');
+  const steward = async () => {
+    const brand = A.locator('button.shell-bar__brand');
+    if (await brand.count()) await brand.first().click();
+    await A.getByRole('tab', { name: 'Steward' }).click();
+  };
+  const openShare = async () => {
+    await A.getByTestId('shell-share').first().click();
+    await A.locator('.share-panel__table').waitFor({ timeout: 15000 });
+    await A.waitForTimeout(800);
+  };
+  const backToDesign = async () => {
+    await A.locator('.shell-bar').getByText('Canvas', { exact: true }).first().click();
+    await A.locator('.drawing').waitFor({ timeout: 30000 });
+    await A.waitForTimeout(1500);
+  };
+  const rail = (name) => A.locator('.org-rail__item', { hasText: name }).click();
+
+  await signIn(A, seed.steward, STEWARD_PASSWORD);
+  await A.getByRole('button', { name: /^(Open sample|Open the sample home lab)$/ }).first().click();
+  await A.locator('.drawing').waitFor({ timeout: 30000 });
+  await A.waitForTimeout(2000);
+  const designUrl = A.url();
+  await openShare();
+  await A.getByTestId('share-view-link-off').waitFor({ timeout: 15000 });
+  await shotA('v1-share-view-links-off');
+  check('V1. Share says view links are off until a Steward allows them', true);
+  await A.keyboard.press('Escape');
+
+  await steward();
+  await rail('View links');
+  await A.getByTestId('steward-view-links').waitFor({ timeout: 15000 });
+  await shotA('v2-steward-view-links-off');
+  await A.getByTestId('view-links-switch').locator('input').check();
+  await A.getByText('Turning this off stops every link at once').waitFor({ timeout: 15000 });
+  check('V2. a Steward of the whole organisation allows view links', true);
+
+  await backToDesign();
+  await openShare();
+  await A.getByTestId('share-view-link-make').click();
+  const form = A.getByTestId('share-view-link-form');
+  await form.getByText('Addresses', { exact: true }).click();
+  await shotA('v3-share-view-link-form');
+  const formText = await text(form);
+  check('V3. the form ticks layout always, offers addresses and notes, and 7 days is chosen', /Layout/.test(formText) && (await form.locator('input[type=radio]').nth(1).isChecked()), formText.slice(0, 300));
+  await form.getByRole('button', { name: 'Make the link' }).click();
+  await A.getByTestId('share-view-link-made').waitFor({ timeout: 20000 });
+  await shotA('v4-share-view-link-made');
+  const address = (await A.getByTestId('share-view-link-address').innerText()).trim();
+  check('V4. the link is shown once, in the fragment', /\/view#vl_[0-9a-f]{64}$/.test(address), address.replace(/vl_.*/, 'vl_…'));
+
+  // Someone with no account at all.
+  const ctxV = await browser.newContext({ viewport: VIEWPORT });
+  const V = await ctxV.newPage();
+  V.on('pageerror', (e) => console.log(`[viewer pageerror] ${e}`));
+  V.on('console', (m) => { if (m.type() === 'error') console.log(`[viewer console.error] ${m.text()}`); });
+  V.on('response', (r) => { if (r.status() >= 400) console.log(`[viewer] ${r.status()} ${r.url().split('#')[0]}`); });
+  const requests = [];
+  V.on('request', (r) => requests.push(r.url()));
+  await V.goto(address, { waitUntil: 'domcontentloaded' });
+  await V.locator('.drawing, [data-testid=view-link-refused]').first().waitFor({ timeout: 30000 });
+  if (await V.getByTestId('view-link-refused').count()) {
+    await V.screenshot({ path: `${SHOTS}v5-viewer-refused.png` });
+    throw new Error(`the viewer refused: ${await V.getByTestId('view-link-refused').innerText()}`);
+  }
+  await V.waitForTimeout(2500);
+  await V.screenshot({ path: `${SHOTS}v5-viewer.png` });
+  const line = await text(V.getByTestId('view-link-line'));
+  check('V5. the viewer draws the snapshot with no sign-in, and says what it is', /view-only snapshot/.test(line) && /Layout and addresses/.test(line), line);
+  check('V6. the token never travels in a request line', !requests.some((u) => /vl_[0-9a-f]{64}/.test(u.split('#')[0])), requests.filter((u) => u.includes('vl_')).join(' '));
+  check('V7. nothing on the page can edit', (await V.locator('.drawing input, [data-testid=palette]').count()) === 0);
+  check('V7b. once read, the link leaves the address bar and history', !/vl_/.test(V.url()) && !/vl_/.test(await V.evaluate(() => window.location.href)), V.url());
+  await V.emulateMedia({ colorScheme: 'dark' });
+  await V.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await V.waitForTimeout(500);
+  await V.screenshot({ path: `${SHOTS}v9-viewer-dark.png` });
+
+  await A.getByRole('button', { name: 'Done' }).click();
+  await A.waitForTimeout(500);
+  await A.keyboard.press('Escape');
+  await openShare();
+  await A.getByTestId('share-view-links').waitFor({ timeout: 15000 });
+  await shotA('v6-share-view-links-listed');
+  const listed = await text(A.getByTestId('share-view-links'));
+  check('V8. Share lists the link, opened once', /opened once/.test(listed), listed);
+  await A.keyboard.press('Escape');
+
+  await steward();
+  await rail('View links');
+  await A.getByTestId('view-links-table').waitFor({ timeout: 15000 });
+  await shotA('v7-steward-view-links-list');
+  await A.getByTestId('view-links-table').getByRole('button', { name: 'End' }).first().click();
+  await A.getByText(/^Ended /).first().waitFor({ timeout: 15000 });
+  check('V9. a Steward ends the link from Steward › View links', true);
+  await V.emulateMedia({ colorScheme: 'light' });
+  await V.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+  // The page no longer holds the link (V7b), so open it again as its holder would (a fresh
+  // load: from /view, the same address with a # added is only a jump within the page).
+  await V.goto('about:blank');
+  await V.goto(address, { waitUntil: 'domcontentloaded' });
+  await V.getByTestId('view-link-refused').waitFor({ timeout: 15000 });
+  await V.screenshot({ path: `${SHOTS}v8-viewer-ended.png` });
+  check('V10. an ended link says so in words', /ended by the organisation/.test(await text(V.getByTestId('view-link-refused'))));
+
+  // AI and API: the script example.
+  await rail('AI and API');
+  await A.getByTestId('ai-how-script').click();
+  await A.getByTestId('ai-script').waitFor({ timeout: 15000 });
+  await A.getByTestId('ai-script').scrollIntoViewIfNeeded();
+  await shotA('v10-ai-and-api-script');
+  const script = await A.getByTestId('ai-script-example').innerText();
+  check('V11. Steward › AI and API shows a plain script example', /node fathom-ai\.mjs get \/ai\/v1\/designs/.test(script));
+  void designUrl;
+  await ctxV.close();
   await ctxA.close();
 }
 

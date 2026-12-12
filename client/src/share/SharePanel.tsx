@@ -6,6 +6,7 @@ import type { AccessPerson, ShareChoice, Standing } from '../api/share';
 import { InviteForm, LinkCard } from '../components/organisation/InvitePanel';
 import { accessWords } from '../components/organisation/model';
 import { useGhostRef } from '../components/shell/ghost';
+import { ViewLinkSection } from './ViewLinkSection';
 import '../components/organisation/organisation.css';
 import './share.css';
 import { CloseButton } from '../components/ui/NavButtons';
@@ -77,6 +78,8 @@ export function AccessTable({ people, busy, onChoose }: AccessTableProps) {
 export interface SharePanelProps {
   organisationId: string;
   scopeId: string;
+  /** The design this was opened from: Share then offers a view link of it (#50). */
+  designId?: string;
   /** The scope's name, e.g. "Office network". */
   title: string;
   onClose: () => void;
@@ -95,7 +98,7 @@ interface Invited {
 
 /** Share a scope with people already in the organisation. Stewards only; the
  * server decides, this just doesn't offer it to anyone else. */
-export function SharePanel({ organisationId, scopeId, title, onClose, invitingFirst = false }: SharePanelProps) {
+export function SharePanel({ organisationId, scopeId, designId, title, onClose, invitingFirst = false }: SharePanelProps) {
   // Sign-off ui-r1-rules: making or changing something is a form in place or a centred dialog; Share is a dialog.
   const scrimRef = useGhostRef<HTMLDivElement>();
   const [people, setPeople] = useState<AccessPerson[] | null>(null);
@@ -205,6 +208,7 @@ export function SharePanel({ organisationId, scopeId, title, onClose, invitingFi
         />
       )}
       <p className="share-panel__note">They&rsquo;ll see everything inside this, and keep access until you remove them.</p>
+      {designId != null && <ViewLinkSection organisationId={organisationId} designId={designId} />}
     </div>
     </div>
   );
