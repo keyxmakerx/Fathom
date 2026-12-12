@@ -446,6 +446,8 @@ async fn main() -> ExitCode {
         Arc::new(fathom_server::device_read::SocketTransport { path })
             as Arc<dyn fathom_server::device_read::Transport>
     });
+    // The log shipping worker opens an HTTPS token's vault login under the same key.
+    let ship_fathom_key = fathom_key.clone();
     let designs = fathom_server::design_api::DesignApiState {
         sessions: Arc::clone(&sessions),
         watch,
@@ -522,6 +524,7 @@ async fn main() -> ExitCode {
         Arc::clone(&ring),
         Arc::new(config.log_ship.clone()),
         fathom_server::db::listener_config(&config).ok(),
+        ship_fathom_key,
     );
 
     // ADR-0055 stream (c): where the console answers, as the console set it

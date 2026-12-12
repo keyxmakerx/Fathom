@@ -12,6 +12,7 @@ import {
   fetchLogShipping,
   lookAtCertificate,
   saveLogShipping,
+  droppedWords,
   sendTest,
   type LogShipping,
   type ShipLevel,
@@ -297,8 +298,8 @@ export function LogShippingView({
       )}
       {saved && saved.dropped > 0 && (
         <p className="home__error" role="status">
-          {saved.dropped} {saved.dropped === 1 ? 'entry was' : 'entries were'} dropped after waiting longer than {data.maxAgeDays} days or past the
-          limit.
+          {saved.dropped} {saved.dropped === 1 ? 'entry was' : 'entries were'} never sent: waiting longer than {data.maxAgeDays} days, past the
+          limit, or meant for a host shipping no longer goes to.
         </p>
       )}
       {problem && d.host.trim() !== '' && (
@@ -404,8 +405,10 @@ export function LogShippingPage({ organisationId }: { organisationId: string }) 
       }
       onSave={(req) =>
         run(
-          saveLogShipping(organisationId, req).then((changed) => {
-            setNotice(changed ? 'Saved, and recorded in the trail.' : 'Nothing had changed.');
+          saveLogShipping(organisationId, req).then(({ changed, dropped }) => {
+            setNotice(
+              !changed ? 'Nothing had changed.' : dropped > 0 ? `Saved, and recorded in the trail. ${droppedWords(dropped, req.on)}` : 'Saved, and recorded in the trail.',
+            );
             // The form starts again from what the server now holds.
             return reload().then(() => setRound((r) => r + 1));
           }),

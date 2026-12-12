@@ -229,7 +229,7 @@ async fn look_handler(
     }
     // The connection is dropped back to the pool before the network round.
     drop(client);
-    let answer = match crate::outbound_tls::look(&host, port).await {
+    let answer = match crate::outbound_tls::look(&host, port, state.log_ship.loopback).await {
         Ok(fp) => BTreeMap::from([(
             "fingerprint".to_string(),
             Json::Str(crate::outbound_tls::fingerprint_text(&fp)),
@@ -255,7 +255,7 @@ async fn test_handler(
         let (tx, ctx, tenant_key, session) =
             begin_org_keep(&state, &signed, &mut client, &organisation).await?;
         let auth = authority!(state, ctx, tenant_key);
-        let test = log_ship::prepare_test(&tx, &auth).await?;
+        let test = log_ship::prepare_test(&tx, &auth, state.fathom_key.as_deref()).await?;
         tx.commit().await.map_err(SessionError::Db)?;
         (test, session)
     };
@@ -271,7 +271,7 @@ async fn test_handler(
     }
     // The connection goes back to the pool for the network round.
     drop(client);
-    let result = log_ship::run_test(&test).await;
+    let result = log_ship::run_test(&test, &state.log_ship).await;
     let mut client = state
         .sessions
         .pool()

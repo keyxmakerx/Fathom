@@ -50,6 +50,10 @@ pub struct LogShipConfig {
     pub max_age: Duration,
     /// `FATHOM_LOG_SHIPPING_MAX_ENTRIES`, default 100 000: how many may wait per organisation.
     pub max_entries: i64,
+    /// Lets a log server on this machine's loopback be reached. **Never read from the
+    /// environment**: only a test that stands its own log server on 127.0.0.1 sets it. Every
+    /// other internal address stays refused even then (`outbound_tls::floor`).
+    pub loopback: bool,
 }
 
 impl Default for LogShipConfig {
@@ -58,6 +62,7 @@ impl Default for LogShipConfig {
             hosts: Vec::new(),
             max_age: Duration::from_secs(7 * 24 * 3600),
             max_entries: 100_000,
+            loopback: false,
         }
     }
 }
@@ -149,8 +154,6 @@ pub struct Settings {
     pub level: Level,
     pub pin: Option<[u8; 32]>,
     pub credential: Option<String>,
-    pub credential_epoch: Option<i32>,
-    pub has_token: bool,
     pub set_by: String,
     pub set_at_ms: i64,
     pub last_sent_at_ms: Option<i64>,
@@ -160,7 +163,7 @@ pub struct Settings {
 }
 
 const SETTINGS_COLUMNS: &str = "shipping_on, transport, host, port, path, level, pin_sha256, \
-     credential_id, credential_epoch, token_ct IS NOT NULL, set_by, \
+     credential_id, set_by, \
      (extract(epoch FROM set_at) * 1000)::bigint, \
      (extract(epoch FROM last_sent_at) * 1000)::bigint, \
      (extract(epoch FROM last_try_at) * 1000)::bigint, last_error, dropped";
@@ -180,14 +183,12 @@ fn settings_from_row(row: &tokio_postgres::Row) -> Result<Settings, InviteError>
             Some(p) => Some(p.try_into().map_err(|_| corrupt())?),
         },
         credential: row.get(7),
-        credential_epoch: row.get(8),
-        has_token: row.get(9),
-        set_by: row.get(10),
-        set_at_ms: row.get(11),
-        last_sent_at_ms: row.get(12),
-        last_try_at_ms: row.get(13),
-        last_error: row.get(14),
-        dropped: row.get(15),
+        set_by: row.get(8),
+        set_at_ms: row.get(9),
+        last_sent_at_ms: row.get(10),
+        last_try_at_ms: row.get(11),
+        last_error: row.get(12),
+        dropped: row.get(13),
     })
 }
 
@@ -212,7 +213,7 @@ pub async fn load(
 // Sealing
 // ---------------------------------------------------------------------------
 
-/// The key every spooled entry and token is sealed under. Derived from the site chain key, so
+/// The key every spooled entry is sealed under. Derived from the site chain key, so
 /// it is never in PostgreSQL, as the mail outbox's is (`mail::outbox`).
 /// One key per organisation (`LP(label) ‖ LP(organisation)`), so no two tenants share a key
 /// or its nonce budget.
@@ -226,22 +227,6 @@ pub(crate) async fn ship_key(
     crypto::lp(&mut info, KDF_LOG_SHIP);
     crypto::lp(&mut info, organisation.as_bytes());
     Ok(crypto::hkdf_expand(&site, &info))
-}
-
-/// What a sealed token is bound to: the login and its epoch, and where it may go. A token
-/// re-pointed at another host, port or certificate, by a Steward or by a row written in the
-/// database, does not open (attack round, finding 4).
-pub(crate) fn token_part(
-    credential: &str,
-    epoch: i32,
-    host: &str,
-    port: u16,
-    pin: &[u8; 32],
-) -> String {
-    format!(
-        "token\u{0}{credential}\u{0}{epoch}\u{0}{host}\u{0}{port}\u{0}{}",
-        crate::crypto::hex(pin)
-    )
 }
 
 fn aad(organisation: &str, part: &str, seq: i64) -> Vec<u8> {
@@ -352,6 +337,29 @@ pub fn entry_body(f: &EntryFacts<'_>, level: Level) -> Json {
     Json::Obj(m)
 }
 
+/// `body` cut down to what `level` sends. An entry is spooled at the level chosen when it was made
+/// and narrowed again at send, so lowering the level never sends more than the level now chosen,
+/// and nothing waiting has to be thrown away to honour it (director's check, finding 1).
+pub fn narrow(body: &Json, level: Level) -> Json {
+    let Json::Obj(m) = body else {
+        return body.clone();
+    };
+    let mut m = m.clone();
+    if level != Level::Values {
+        m.remove("values");
+        m.remove("cut");
+    }
+    if level == Level::Kinds {
+        m.remove("thing");
+        for key in ["who", "design"] {
+            if let Some(Json::Obj(inner)) = m.get_mut(key) {
+                inner.remove("name");
+            }
+        }
+    }
+    Json::Obj(m)
+}
+
 // ---------------------------------------------------------------------------
 // Spooling, in the act's own transaction
 // ---------------------------------------------------------------------------
@@ -406,19 +414,27 @@ async fn display_name(
         .map(|r| r.get(0)))
 }
 
-/// Queue a design change for shipping, when the organisation ships. In the change's transaction.
-pub async fn spool_change(
+/// Queue a design's act for shipping, when the organisation ships, in the act's own transaction.
+/// Called from the one place every design chain entry is written (`designs::append_entry`:
+/// changes, whole-version saves and the first version, key rotations), and from a rename, which
+/// writes no chain entry; so no write path can skip it (director's check, finding 2). `kind` is
+/// the change's own kind when there is one, else the entry type. `change` is `None` for a
+/// whole-version save, which carries no per-thing facts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn spool_design_entry(
     tx: &Transaction<'_>,
-    auth: &Authority<'_>,
-    actor: &str,
+    ring: &KeyRing,
+    ctx: &crate::repo::TenantContext,
     design: &str,
-    version: i64,
-    change: &facts::ChangeFacts,
+    version: Option<i64>,
+    kind: &str,
+    change: Option<&facts::ChangeFacts>,
 ) -> Result<(), InviteError> {
-    let organisation = auth.ctx.tenant().to_string();
+    let organisation = ctx.tenant().to_string();
     let Some(level) = shipping_level(tx, &organisation).await? else {
         return Ok(());
     };
+    let actor = ctx.actor().to_string();
     let (account_name, design_name) = if level == Level::Kinds {
         (None, None)
     } else {
@@ -435,26 +451,34 @@ pub async fn spool_change(
                 let epoch: Option<i32> = r.get(2);
                 Some((ct?, nonce?, epoch?))
             });
-        let name = crate::designs::NameOpener::new(auth)
-            .open(tx, design, sealed)
-            .await
-            .unwrap_or(None);
-        (display_name(tx, actor).await?, name)
+        let name = match sealed {
+            None => None,
+            Some(sealed) => {
+                let tenant_key = crate::keys::tenant_key(tx, ring, ctx)
+                    .await
+                    .map_err(|e| InviteError::Chain(chains::ChainStoreError::from(e)))?;
+                crate::designs::NameOpener::from_parts(ctx, &tenant_key)
+                    .open(tx, design, Some(sealed))
+                    .await
+                    .unwrap_or(None)
+            }
+        };
+        (display_name(tx, &actor).await?, name)
     };
     let body = entry_body(
         &EntryFacts {
             organisation: &organisation,
             chain: "design",
-            kind: &change.kind,
-            account: actor,
+            kind: change.map_or(kind, |c| c.kind.as_str()),
+            account: &actor,
             account_name: account_name.as_deref(),
             design: Some((design, design_name.as_deref())),
-            version: Some(version),
-            change: Some(change),
+            version,
+            change,
         },
         level,
     );
-    insert(tx, auth.ring, &organisation, &body).await
+    insert(tx, ring, &organisation, &body).await
 }
 
 /// Queue an organisation-chain entry for shipping, when the organisation ships: its type and
@@ -494,6 +518,17 @@ pub async fn spool_org_entry(
             InviteError::Chain(c) => c,
             _ => chains::ChainStoreError::Corrupt("log shipping entry"),
         })
+}
+
+/// A vault refusal, as a log shipping refusal the Steward can read.
+pub(crate) fn vault_refusal(e: crate::vault::VaultError) -> InviteError {
+    match e {
+        crate::vault::VaultError::NotAllowed(why) => InviteError::NotOpen(why),
+        crate::vault::VaultError::NotFound => InviteError::NotFound,
+        crate::vault::VaultError::Db(d) => InviteError::Db(d),
+        crate::vault::VaultError::Authority(a) => InviteError::Authority(a),
+        _ => InviteError::Unverifiable("the vault login"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -603,41 +638,21 @@ pub async fn set(
     let actor = auth.ctx.actor().to_string();
     let before = load(tx, &organisation).await?;
 
-    // The HTTPS token: opened from the vault once, now, and sealed for the worker, bound to where
-    // it goes. Only the same login to the same host, port and certificate keeps its sealed copy;
-    // anything else opens the login again, filed as a vault read.
-    let keep_token = before.as_ref().is_some_and(|b| {
-        b.has_token
-            && b.credential == req.credential
-            && b.host == req.host
-            && b.port == req.port
-            && b.pin == req.pin
-            && req.transport == Transport::HttpsJson
-    });
-    let mut token: Option<(Vec<u8>, Vec<u8>, i32)> = None;
-    if req.transport == Transport::HttpsJson && !keep_token {
+    // The HTTPS token is never copied out of the vault (director's check, finding 3): the worker
+    // opens Fathom's own copy of the login for each batch, as the Steward who chose it. A newly
+    // chosen login is opened once now, through the same checks, so a login of the wrong kind, one
+    // this Steward does not hold, or one Fathom may not use is refused here and not at 3 a.m.
+    let chosen = before
+        .as_ref()
+        .is_none_or(|b| b.credential != req.credential || b.set_by != actor);
+    if req.transport == Transport::HttpsJson && chosen {
         if let Some(credential) = &req.credential {
             let fk = fathom_key.ok_or(InviteError::NotOpen(
                 "this server has no vault.key, so Fathom cannot use a vault login",
             ))?;
-            let (login, epoch) =
-                crate::vault_fathom::use_login_for_shipping(tx, auth, fk, credential)
-                    .await
-                    .map_err(|e| match e {
-                        crate::vault::VaultError::NotAllowed(why) => InviteError::NotOpen(why),
-                        crate::vault::VaultError::NotFound => InviteError::NotFound,
-                        crate::vault::VaultError::Db(d) => InviteError::Db(d),
-                        crate::vault::VaultError::Authority(a) => InviteError::Authority(a),
-                        _ => InviteError::Unverifiable("the vault login"),
-                    })?;
-            let pin = req.pin.ok_or(InviteError::NotOpen(
-                "fetch the log server's certificate and accept it before choosing its token",
-            ))?;
-            let key = ship_key(tx, auth.ring, &organisation).await?;
-            let part = token_part(credential, epoch, &req.host, req.port, &pin);
-            let (ct, nonce) = seal(&key, &organisation, &part, 0, login.password.as_bytes())
-                .map_err(|_| InviteError::Unverifiable("the token did not seal"))?;
-            token = Some((ct, nonce.to_vec(), epoch));
+            crate::vault_fathom::use_login_for_shipping(tx, auth, fk, credential)
+                .await
+                .map_err(vault_refusal)?;
         }
     }
 
@@ -650,29 +665,27 @@ pub async fn set(
             && b.level == req.level
             && b.pin == req.pin
             && b.credential == req.credential
-    }) && token.is_none();
+            && b.set_by == actor
+    });
     let mut answer = BTreeMap::new();
     if same {
         answer.insert("changed".to_string(), Json::Bool(false));
         answer.insert("changed_seq".to_string(), Json::Null);
         return Ok(Json::Obj(answer));
     }
-    // What waits was sealed for where it was going and at the level then chosen: pointed
-    // elsewhere, or at a lower level, it is not sent (attack round, finding 8).
-    let moved = before.as_ref().is_some_and(|b| {
-        b.transport != req.transport
-            || b.host != req.host
-            || b.port != req.port
-            || b.path != req.path
-            || b.pin != req.pin
-            || b.level != req.level
-    });
+    // What waits was meant for one log server. Pointed at another host, it is not sent there, and
+    // what is dropped is counted and said (attack round, finding 8; director's check, finding 1).
+    // A renewed certificate, another port, path or transport on the same host, or another level,
+    // keeps it: the level is applied again at send ([`narrow`]).
+    let moved = before.as_ref().is_some_and(|b| b.host != req.host);
+    let mut dropped: u64 = 0;
     if moved {
-        tx.execute(
-            "DELETE FROM log_ship_spool WHERE organisation_id = $1",
-            &[&organisation],
-        )
-        .await?;
+        dropped = tx
+            .execute(
+                "DELETE FROM log_ship_spool WHERE organisation_id = $1",
+                &[&organisation],
+            )
+            .await?;
     }
 
     let meta = Json::Obj(BTreeMap::from([
@@ -710,29 +723,16 @@ pub async fn set(
         let port = i32::from(req.port);
         let transport = req.transport.as_str();
         let level = req.level.as_str();
-        // A row is never deleted: the token is cleared by setting it null.
-        let (token_ct, token_nonce, epoch, clear_token) = match &token {
-            Some((ct, nonce, epoch)) => {
-                (Some(ct.clone()), Some(nonce.clone()), Some(*epoch), false)
-            }
-            None => (None, None, None, !keep_token),
-        };
         tx.execute(
             "INSERT INTO organisation_log_shipping \
                  (organisation_id, shipping_on, transport, host, port, path, level, pin_sha256, \
-                  credential_id, credential_epoch, token_ct, token_nonce, set_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+                  credential_id, set_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
              ON CONFLICT (organisation_id) DO UPDATE SET \
                  shipping_on = EXCLUDED.shipping_on, transport = EXCLUDED.transport, \
                  host = EXCLUDED.host, port = EXCLUDED.port, path = EXCLUDED.path, \
                  level = EXCLUDED.level, pin_sha256 = EXCLUDED.pin_sha256, \
                  credential_id = EXCLUDED.credential_id, \
-                 credential_epoch = CASE WHEN $14 THEN NULL \
-                     ELSE coalesce(EXCLUDED.credential_epoch, organisation_log_shipping.credential_epoch) END, \
-                 token_ct = CASE WHEN $14 THEN NULL \
-                     ELSE coalesce(EXCLUDED.token_ct, organisation_log_shipping.token_ct) END, \
-                 token_nonce = CASE WHEN $14 THEN NULL \
-                     ELSE coalesce(EXCLUDED.token_nonce, organisation_log_shipping.token_nonce) END, \
                  set_by = EXCLUDED.set_by, set_at = now(), last_error = NULL",
             &[
                 &organisation,
@@ -744,11 +744,7 @@ pub async fn set(
                 &level,
                 &pin,
                 &req.credential,
-                &epoch,
-                &token_ct,
-                &token_nonce,
                 &actor,
-                &clear_token,
             ],
         )
         .await
@@ -780,14 +776,23 @@ pub async fn set(
         a
     };
     if !req.on {
-        // Nothing waits for a log server nobody sends to; only the entry just filed, which a
-        // later turn-on would send out of its time, goes with it.
+        // Nothing waits for a log server nobody sends to: a later turn-on would send it out of its
+        // time. Counted and said, as a move to another host is.
+        dropped += tx
+            .execute(
+                "DELETE FROM log_ship_spool WHERE organisation_id = $1",
+                &[&organisation],
+            )
+            .await?;
+    }
+    if dropped > 0 {
         tx.execute(
-            "DELETE FROM log_ship_spool WHERE organisation_id = $1",
-            &[&organisation],
+            "UPDATE organisation_log_shipping SET dropped = dropped + $2 WHERE organisation_id = $1",
+            &[&organisation, &(dropped as i64)],
         )
         .await?;
     }
+    answer.insert("dropped".to_string(), Json::Int(dropped as i64));
     answer.insert("changed".to_string(), Json::Bool(true));
     answer.insert("changed_seq".to_string(), Json::Int(appended.seq));
     Ok(Json::Obj(answer))
@@ -805,6 +810,7 @@ pub struct TestSend {
 pub async fn prepare_test(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
+    fathom_key: Option<&crate::vault_fathom::FathomKey>,
 ) -> Result<TestSend, InviteError> {
     require_steward(tx, auth).await?;
     let organisation = auth.ctx.tenant().to_string();
@@ -833,9 +839,23 @@ pub async fn prepare_test(
         )
         .await?
         .get(0);
-    let token = match settings.transport {
-        Transport::HttpsJson => worker::token_for(tx, auth.ring, &organisation).await,
-        Transport::SyslogTls => Ok(None),
+    // The Steward testing opens the token's login themselves, through the same checks, filed.
+    let token = match (&settings.transport, &settings.credential) {
+        (Transport::HttpsJson, Some(credential)) => match fathom_key {
+            None => {
+                Err("this server has no vault.key, so Fathom cannot use a vault login".to_string())
+            }
+            Some(fk) => crate::vault_fathom::use_login_for_shipping(tx, auth, fk, credential)
+                .await
+                .map(|(mut login, _)| Some(std::mem::take(&mut login.password)))
+                .map_err(|e| match vault_refusal(e) {
+                    InviteError::NotOpen(why) => why.to_string(),
+                    InviteError::NotFound => "the token's vault login is gone".to_string(),
+                    other => other.to_string(),
+                }),
+        },
+        (Transport::HttpsJson, None) => Err("no vault login is chosen for the token".to_string()),
+        (Transport::SyslogTls, _) => Ok(None),
     };
     Ok(TestSend {
         organisation,
@@ -846,13 +866,14 @@ pub async fn prepare_test(
 }
 
 /// A Steward's Test, the round itself: no transaction is held.
-pub async fn run_test(test: &TestSend) -> Result<(), String> {
+pub async fn run_test(test: &TestSend, config: &LogShipConfig) -> Result<(), String> {
     match &test.token {
         Ok(token) => {
             worker::deliver(
                 &test.settings,
                 token.as_deref(),
                 std::slice::from_ref(&test.entry),
+                config.loopback,
             )
             .await
         }
@@ -937,7 +958,6 @@ pub async fn view(
                     "credential".to_string(),
                     s.credential.map_or(Json::Null, Json::Str),
                 ),
-                ("hasToken".to_string(), Json::Bool(s.has_token)),
                 ("setBy".to_string(), Json::Str(s.set_by)),
                 ("setAt".to_string(), Json::Int(s.set_at_ms)),
                 ("lastSentAt".to_string(), opt_i(s.last_sent_at_ms)),
@@ -974,6 +994,43 @@ mod tests {
         assert!(c.allows(ORG, "Ours.Example.org"));
         assert!(!c.allows(ORG, "theirs.example.org"));
         assert_eq!(c.hosts_for(ORG), ["shared.example.org", "ours.example.org"]);
+    }
+
+    /// Director's check, finding 1: an entry spooled with names is sent with no more than the
+    /// level chosen at send.
+    #[test]
+    fn an_entry_is_narrowed_to_the_level_chosen_at_send() {
+        let s = |v: &str| Json::Str(v.to_string());
+        let full = Json::Obj(BTreeMap::from([
+            ("kind".to_string(), s("Device changed")),
+            ("thing".to_string(), s("core-01")),
+            (
+                "who".to_string(),
+                Json::Obj(BTreeMap::from([
+                    ("account".to_string(), s("01A")),
+                    ("name".to_string(), s("Ann Alder")),
+                ])),
+            ),
+            (
+                "design".to_string(),
+                Json::Obj(BTreeMap::from([
+                    ("id".to_string(), s("01D")),
+                    ("name".to_string(), s("Core")),
+                ])),
+            ),
+            ("values".to_string(), Json::Arr(Vec::new())),
+        ]));
+        assert_eq!(narrow(&full, Level::Values), full);
+        let names = narrow(&full, Level::Names).to_canonical_bytes();
+        let names = String::from_utf8(names).unwrap();
+        assert!(
+            !names.contains("values") && names.contains("Ann Alder") && names.contains("core-01")
+        );
+        let kinds = String::from_utf8(narrow(&full, Level::Kinds).to_canonical_bytes()).unwrap();
+        for gone in ["Ann Alder", "Core\"", "core-01", "values"] {
+            assert!(!kinds.contains(gone), "{gone} in {kinds}");
+        }
+        assert!(kinds.contains("01A") && kinds.contains("01D") && kinds.contains("Device changed"));
     }
 
     fn config() -> LogShipConfig {

@@ -634,6 +634,8 @@ impl Config {
                     .unwrap_or(defaults.max_age),
                 max_entries: positive("FATHOM_LOG_SHIPPING_MAX_ENTRIES")?
                     .unwrap_or(defaults.max_entries),
+                // Never from the environment: loopback stays refused on a real server.
+                loopback: false,
             }
         };
 

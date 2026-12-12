@@ -10479,3 +10479,61 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
     );
     tx.rollback().await.expect("rollback");
 }
+
+/// Sign-off d49, director's check finding 2: every way a design is written reaches the
+/// organisation's log server, because the spool is filled where every design chain entry is
+/// written, not route by route. A whole-version save and a rename, neither of which goes through
+/// the change path, are both queued.
+#[tokio::test]
+async fn a_whole_version_save_and_a_rename_are_both_queued_for_the_log_server() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "INSERT INTO organisation_log_shipping (organisation_id, shipping_on, transport, host, \
+             port, path, level, pin_sha256, set_by) \
+         VALUES ($1, true, 'syslog_tls', 'logs.example.org', 6514, '', 'names', $2, $3)",
+        &[
+            &estate.organisation.to_string(),
+            &vec![7u8; 32],
+            &estate.steward.account.to_string(),
+        ],
+    )
+    .await
+    .expect("shipping on");
+    let spooled = || async {
+        su.query_one(
+            "SELECT count(*) FROM log_ship_spool WHERE organisation_id = $1",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("spool")
+        .get::<_, i64>(0)
+    };
+    let before = spooled().await;
+
+    let save = format!(
+        "/organisations/{}/designs/{}/versions?base=0",
+        estate.organisation, design
+    );
+    let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &a_plain_face_payload(1));
+    let (status, said) = call(addr, &estate.steward, "POST", &save, &body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
+    assert_eq!(
+        spooled().await,
+        before + 1,
+        "the whole-version save is queued"
+    );
+
+    let rename = format!(
+        "/organisations/{}/designs/{}/name",
+        estate.organisation, design
+    );
+    let (status, said) = call(addr, &estate.steward, "POST", &rename, b"Core, 4th floor").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
+    assert_eq!(spooled().await, before + 2, "and so is the rename");
+}

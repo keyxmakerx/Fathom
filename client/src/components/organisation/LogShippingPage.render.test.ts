@@ -22,7 +22,6 @@ const on: LogShipping = {
     level: 'names',
     pin: FP,
     credential: null,
-    hasToken: false,
     setBy: 'A',
     setAt: 1_797_000_000_000,
     lastSentAt: 1_797_000_100_000,

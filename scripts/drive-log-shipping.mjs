@@ -1,7 +1,7 @@
 // Drives sign-off d49 on the REAL built client against the REAL server: Ann the steward opens Steward ›
 // Log shipping, fetches a local syslog-over-TLS server's certificate, accepts it, turns shipping on with
 // names only, sends a test entry and watches the real worker ship her next change, in order, as RFC 5425
-// frames carrying exactly the chosen fields. Then Steward › Folders: "Trail only for Draw and Steward" on a
+// frames carrying exactly the chosen fields. Then Steward › Folders: "Hide the Trail panel from view-only readers" on a
 // site, inherited by the building inside it.
 //
 //   node scripts/drive-log-shipping.mjs
@@ -15,6 +15,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
 import { createServer } from 'node:tls';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +37,11 @@ mkdirSync(WORK, { recursive: true });
 
 const PORT = 18197;
 const SYSLOG_PORT = 16514;
-const LOG_HOST = 'localhost';
+// The listener stands on this machine's own non-loopback address: Fathom never sends to loopback
+// (outbound_tls::floor), so `localhost` would be refused, as it should be.
+const LOG_HOST = process.env.FATHOM_DRIVE_LOG_HOST
+  ?? Object.values(networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal)?.address;
+if (!LOG_HOST) throw new Error('no non-loopback IPv4 address for the local log server; set FATHOM_DRIVE_LOG_HOST');
 const URL_ = `http://127.0.0.1:${PORT}`;
 const DB_NAME = process.env.FATHOM_DRIVE_DB ?? 'fathom_test';
 const MIGRATE_URL = migrateUrl(DB_NAME);
@@ -59,7 +64,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function startSyslog() {
   const key = join(WORK, 'syslog.key');
   const cert = join(WORK, 'syslog.crt');
-  sh('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2', '-subj', `/CN=${LOG_HOST}`, '-addext', `subjectAltName=DNS:${LOG_HOST}`, '-keyout', key, '-out', cert], { stdio: 'ignore' });
+  sh('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2', '-subj', `/CN=${LOG_HOST}`, '-addext', `subjectAltName=IP:${LOG_HOST}`, '-keyout', key, '-out', cert], { stdio: 'ignore' });
   const der = sh('openssl', ['x509', '-in', cert, '-outform', 'DER'], { encoding: 'buffer' });
   const fingerprint = sh('openssl', ['dgst', '-sha256', '-hex'], { input: der }).trim().split(' ').pop().toLowerCase();
   const frames = [];
@@ -78,7 +83,7 @@ function startSyslog() {
     });
     socket.on('error', () => {});
   });
-  server.listen(SYSLOG_PORT, '127.0.0.1');
+  server.listen(SYSLOG_PORT, LOG_HOST);
   return { server, frames, fingerprint };
 }
 

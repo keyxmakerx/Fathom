@@ -382,20 +382,27 @@ it is off until you list where it may go.
   `ORGANISATION_ID=host` (a name or IPv4 address, no port or path; an IPv6 literal is refused,
   use a name). **A bare `host` is offered to every organisation on this server**, so on a
   server several customers share, bind each log server to its organisation. Unset, no
-  organisation can turn shipping on and nothing is sent. A listed host is reached wherever it
-  resolves, your own network included; a host taken off the list is not reached again, even by
-  an organisation that already ships to it.
+  organisation can turn shipping on and nothing is sent. A listed host is reached where it
+  resolves, private networks included, but never at a loopback, link-local (169.254.0.0/16, the
+  cloud metadata address among it), multicast or reserved address, whoever answers its DNS: if
+  any address it resolves to is one of those, nothing is sent (the floor device reading keeps).
+  A host taken off the list is not reached again, even by an organisation that already ships to
+  it.
 - **`FATHOM_LOG_SHIPPING_MAX_AGE_DAYS`** (default 7) and **`FATHOM_LOG_SHIPPING_MAX_ENTRIES`**
   (default 100000 per organisation): while a log server is down, entries wait, sealed, and are
-  sent in order when it answers. Past either bound the oldest are dropped and counted on the
-  Steward's page.
+  sent in order when it answers, each cut down to the level chosen at the time it is sent. Past
+  either bound the oldest are dropped and counted on the Steward's page; so are entries waiting
+  when a Steward points shipping at another host or turns it off, and the save says how many.
 - The log server's certificate is **pinned**, not checked against a CA: the Steward fetches it,
   compares the fingerprint with the server's own, and accepts it. A renewed certificate stops
   shipping until a Steward accepts the new one; entries wait meanwhile. Fathom presents no client
   certificate, so a receiver that requires one (RFC 5425 §5.3 lets it) will refuse it.
 - HTTPS takes a bearer token from a vault login of the kind API that the Steward holds
-  themselves; it is sealed for the sender, bound to the host, port and certificate, and stops
-  working when the login changes or shipping is pointed elsewhere.
+  themselves. No copy of it is kept: for each batch the sender opens Fathom's own copy of the
+  login, under **vault.key** like every login Fathom uses, as the Steward who chose it, who must
+  still be a Steward and hold the login, and files a vault read each time. A backup with
+  chain.key but without vault.key does not open it. Turned off or deleted in the vault, the
+  token is not used again and entries wait, with the reason on the Steward's page.
 - Only one server sends at a time (an advisory lock), like the access log shipper.
 
 ### Device reading (ADR-0082)

@@ -7,10 +7,12 @@
 --    operator lists in FATHOM_LOG_SHIPPING_HOSTS, and a port), how (syslog over TLS, or HTTPS with
 --    JSON to a path), how much each entry carries (`names`, `kinds`, `values`), and the log server's
 --    certificate, pinned as the SHA-256 of its DER bytes when the Steward accepts it. The HTTPS
---    token is never typed here: it is a vault login (ADR-0042) Fathom may use, opened once when the
---    Steward saves and kept sealed under a subkey of the site chain key (`token_ct`), and used only
---    while that vault login still lets Fathom use it at the same epoch.
--- B. `log_ship_spool`: entries waiting to be sent, each sealed under the same subkey, written in the
+--    token is never typed or kept here: it is a vault login (ADR-0042) Fathom may use, named by
+--    `credential_id` and opened from Fathom's own copy in the vault, under vault.key, for each batch
+--    sent, as the Steward who chose it, each opening filed as a vault read (director's check,
+--    finding 3). Turned off or deleted in the vault, it is not used again.
+-- B. `log_ship_spool`: entries waiting to be sent, each sealed under a subkey of the site chain
+--    key, written in the
 --    transaction of the act it records. Only while the organisation's shipping is on.
 -- C. `scope_trail_reading`: a folder's rule that only Draw and Steward read its designs' trail.
 -- D. Two organisation-chain entry types: `log_shipping_set` and `trail_reading_set`.
@@ -36,20 +38,17 @@ CREATE TABLE IF NOT EXISTS organisation_log_shipping (
     path             text        NOT NULL DEFAULT '' CHECK (char_length(path) <= 512),
     level            text        NOT NULL CHECK (level IN ('names', 'kinds', 'values')),
     pin_sha256       bytea       NULL CHECK (pin_sha256 IS NULL OR octet_length(pin_sha256) = 32),
-    -- HTTPS only: the vault login, its epoch when it was opened, and the sealed copy.
+    -- HTTPS only: the vault login whose password is the token. Never a copy of it.
     credential_id    text        NULL,
-    credential_epoch integer     NULL,
-    token_ct         bytea       NULL,
-    token_nonce      bytea       NULL CHECK (token_nonce IS NULL OR octet_length(token_nonce) = 12),
     set_by           text        NOT NULL REFERENCES accounts(id),
     set_at           timestamptz NOT NULL DEFAULT now(),
     last_sent_at     timestamptz NULL,
     last_try_at      timestamptz NULL,
     last_error       text        NULL CHECK (last_error IS NULL OR char_length(last_error) <= 400),
-    -- Entries removed unsent after waiting past the bound (FATHOM_LOG_SHIPPING_MAX_AGE_DAYS or
-    -- FATHOM_LOG_SHIPPING_MAX_ENTRIES), counted so the page says so.
-    dropped          bigint      NOT NULL DEFAULT 0 CHECK (dropped >= 0),
-    CHECK ((token_ct IS NULL) = (token_nonce IS NULL))
+    -- Entries removed unsent: after waiting past the bound (FATHOM_LOG_SHIPPING_MAX_AGE_DAYS or
+    -- FATHOM_LOG_SHIPPING_MAX_ENTRIES), or when shipping was pointed at another host or turned
+    -- off; counted so the page says so.
+    dropped          bigint      NOT NULL DEFAULT 0 CHECK (dropped >= 0)
 );
 
 ALTER TABLE organisation_log_shipping ENABLE ROW LEVEL SECURITY;

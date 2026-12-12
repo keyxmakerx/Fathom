@@ -19,6 +19,7 @@ use fathom_canon::Json;
 use tokio::io::AsyncWriteExt;
 
 use super::{load, open, ship_key, LogShipConfig, Settings, Transport};
+use crate::invitations::InviteError;
 use crate::keys::KeyRing;
 
 /// The advisory-lock key the sending server holds ("FATHMLSH"), beside `audit::SHIPPER_LOCK_KEY`.
@@ -113,11 +114,12 @@ pub async fn deliver(
     settings: &Settings,
     token: Option<&str>,
     entries: &[Ready],
+    loopback: bool,
 ) -> Result<(), String> {
     let pin = settings
         .pin
         .ok_or_else(|| "no certificate is pinned yet".to_string())?;
-    let mut tls = crate::outbound_tls::connect_pinned(&settings.host, settings.port, pin)
+    let mut tls = crate::outbound_tls::connect_pinned(&settings.host, settings.port, pin, loopback)
         .await
         .map_err(|e| e.0)?;
     match settings.transport {
@@ -200,67 +202,57 @@ pub async fn deliver(
     }
 }
 
-/// The HTTPS token, when the vault login it came from still lets Fathom use it at the same
-/// epoch; `Err` in words otherwise. Reads the vault's rows as the organisation (tenant set from
-/// the stored settings row, for this one read).
+/// The HTTPS token, opened from Fathom's own copy of the vault login, under vault.key, for this
+/// batch: as the Steward who chose it, who must still be a member, a Steward and a holder of the
+/// login at its current epoch, through the vault's own checks, and filed as a vault read
+/// (`vault_fathom::use_login_for_shipping`; director's check, finding 3). Nothing is kept: a
+/// login turned off or deleted in the vault is simply refused at the next batch.
 pub async fn token_for(
     tx: &Transaction<'_>,
     ring: &KeyRing,
+    fathom_key: Option<&crate::vault_fathom::FathomKey>,
     organisation: &str,
+    settings: &Settings,
 ) -> Result<Option<String>, String> {
-    let row = tx
-        .query_opt(
-            "SELECT credential_id, credential_epoch, token_ct, token_nonce, host, port, pin_sha256 \
-               FROM organisation_log_shipping WHERE organisation_id = $1",
-            &[&organisation],
-        )
+    let credential = settings
+        .credential
+        .as_deref()
+        .ok_or_else(|| "no vault login is chosen for the token".to_string())?;
+    let fk = fathom_key.ok_or_else(|| {
+        "this server has no vault.key, so Fathom cannot use the token's vault login".to_string()
+    })?;
+    let tenant: crate::repo::OrganisationId = organisation
+        .parse()
+        .map_err(|_| "the organisation id is not one".to_string())?;
+    let actor: crate::repo::AccountId = settings
+        .set_by
+        .parse()
+        .map_err(|_| "the Steward's account id is not one".to_string())?;
+    let ctx = crate::repo::open_tenant_context(tx, tenant, actor)
+        .await
+        .map_err(|_| {
+            "the Steward who chose the token is no longer in this organisation; a Steward saves the settings again".to_string()
+        })?;
+    let tenant_key = crate::keys::tenant_key(tx, ring, &ctx)
         .await
         .map_err(|e| e.to_string())?;
-    let Some(row) = row else { return Ok(None) };
-    let credential: Option<String> = row.get(0);
-    let epoch: Option<i32> = row.get(1);
-    let ct: Option<Vec<u8>> = row.get(2);
-    let nonce: Option<Vec<u8>> = row.get(3);
-    let host: String = row.get(4);
-    let port: i32 = row.get(5);
-    let pin: Option<Vec<u8>> = row.get(6);
-    let (Some(credential), Some(epoch), Some(ct), Some(nonce)) = (credential, epoch, ct, nonce)
-    else {
-        return Ok(None);
+    let watch = crate::grants::EpochWatch::new();
+    let auth = crate::grants::Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
     };
-    tx.execute(
-        "SELECT set_config('app.tenant_id', $1, true)",
-        &[&organisation],
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    let usable: bool = tx
-        .query_opt(
-            "SELECT c.state = 'on' AND c.copy_epoch = e.epoch AND e.epoch = $3 \
-               FROM vault.entries e JOIN vault.fathom_copies c \
-                 ON c.organisation_id = e.organisation_id AND c.entry_id = e.id \
-              WHERE e.organisation_id = $1 AND e.id = $2 AND e.deleted_at IS NULL",
-            &[&organisation, &credential, &epoch],
-        )
+    crate::vault_fathom::use_login_for_shipping(tx, &auth, fk, credential)
         .await
-        .map_err(|e| e.to_string())?
-        .is_some_and(|r| r.get(0));
-    if !usable {
-        return Err("the vault login with the token changed or no longer lets Fathom use it; a Steward chooses it again".to_string());
-    }
-    let pin: [u8; 32] = pin
-        .and_then(|p| p.try_into().ok())
-        .ok_or_else(|| "no certificate is pinned yet".to_string())?;
-    let port = u16::try_from(port).map_err(|_| "the stored port is not a port".to_string())?;
-    let part = super::token_part(&credential, epoch, &host, port, &pin);
-    let key = ship_key(tx, ring, organisation)
-        .await
-        .map_err(|e| e.to_string())?;
-    let plain = open(&key, organisation, &part, 0, &ct, &nonce)
-        .ok_or_else(|| "the sealed token did not open".to_string())?;
-    String::from_utf8(plain)
-        .map(Some)
-        .map_err(|_| "the sealed token did not open".to_string())
+        .map(|(mut login, _)| Some(std::mem::take(&mut login.password)))
+        .map_err(|e| match super::vault_refusal(e) {
+            InviteError::NotOpen(why) => format!("the token's vault login: {why}"),
+            InviteError::NotFound => {
+                "the token's vault login is gone; a Steward chooses another".to_string()
+            }
+            other => other.to_string(),
+        })
 }
 
 async fn custody(tx: &Transaction<'_>) -> Result<(), tokio_postgres::Error> {
@@ -383,6 +375,7 @@ async fn send_one(
     pool: &Pool,
     ring: &KeyRing,
     config: &LogShipConfig,
+    fathom_key: Option<&crate::vault_fathom::FathomKey>,
     organisation: &str,
 ) -> Result<usize, String> {
     let mut client = pool.get().await.map_err(|e| e.to_string())?;
@@ -393,12 +386,29 @@ async fn send_one(
         let Some(settings) = settings.filter(|s| s.on && s.pin.is_some()) else {
             return Ok(0);
         };
-        let entries = batch(&tx, ring, organisation).await?;
+        // Each entry at no more than the level chosen now, whatever it was when it was spooled.
+        let entries: Vec<Ready> = batch(&tx, ring, organisation)
+            .await?
+            .into_iter()
+            .map(|mut e| {
+                e.body = super::narrow(&e.body, settings.level);
+                e
+            })
+            .collect();
+        tx.commit().await.map_err(|e| e.to_string())?;
+        // The token's login is opened in a transaction of its own, as the Steward who chose it,
+        // so the vault read it files stands even when the send then fails.
         let token = match settings.transport {
-            Transport::HttpsJson if !entries.is_empty() => token_for(&tx, ring, organisation).await,
+            Transport::HttpsJson if !entries.is_empty() => {
+                let tx = client.transaction().await.map_err(|e| e.to_string())?;
+                let token = token_for(&tx, ring, fathom_key, organisation, &settings).await;
+                if token.is_ok() {
+                    tx.commit().await.map_err(|e| e.to_string())?;
+                }
+                token
+            }
             _ => Ok(None),
         };
-        tx.commit().await.map_err(|e| e.to_string())?;
         (settings, entries, token)
     };
     if entries.is_empty() {
@@ -412,7 +422,7 @@ async fn send_one(
         // The connection goes back to the pool while the log server answers.
         drop(client);
         let r = match token {
-            Ok(token) => deliver(&settings, token.as_deref(), &entries).await,
+            Ok(token) => deliver(&settings, token.as_deref(), &entries, config.loopback).await,
             Err(why) => Err(why),
         };
         client = pool.get().await.map_err(|e| e.to_string())?;
@@ -436,8 +446,18 @@ async fn send_one(
     result.map(|()| entries.len())
 }
 
+/// How long one organisation's batch may take, the log server's answer included, before the
+/// pass moves on to the next organisation; what it held waits for the next pass. A log server
+/// that accepts and then stalls holds up only its own organisation (director's check, minor).
+const ORGANISATION_BUDGET: Duration = Duration::from_secs(30);
+
 /// One pass: prune, then one batch for each organisation with entries waiting.
-pub async fn tick(pool: &Pool, ring: &KeyRing, config: &LogShipConfig) -> Result<usize, String> {
+pub async fn tick(
+    pool: &Pool,
+    ring: &KeyRing,
+    config: &LogShipConfig,
+    fathom_key: Option<&crate::vault_fathom::FathomKey>,
+) -> Result<usize, String> {
     let organisations: Vec<String> = {
         let mut client = pool.get().await.map_err(|e| e.to_string())?;
         let tx = client.transaction().await.map_err(|e| e.to_string())?;
@@ -452,9 +472,16 @@ pub async fn tick(pool: &Pool, ring: &KeyRing, config: &LogShipConfig) -> Result
     };
     let mut sent = 0;
     for organisation in organisations {
-        match send_one(pool, ring, config, &organisation).await {
-            Ok(n) => sent += n,
-            Err(why) => tracing::info!(%organisation, %why, "a log shipping batch was not sent"),
+        let round = send_one(pool, ring, config, fathom_key, &organisation);
+        match tokio::time::timeout(ORGANISATION_BUDGET, round).await {
+            Ok(Ok(n)) => sent += n,
+            Ok(Err(why)) => {
+                tracing::info!(%organisation, %why, "a log shipping batch was not sent")
+            }
+            Err(_) => tracing::info!(
+                %organisation,
+                "a log shipping batch took longer than its budget; it waits for the next pass"
+            ),
         }
     }
     Ok(sent)
@@ -466,6 +493,7 @@ pub fn spawn(
     ring: Arc<KeyRing>,
     config: Arc<LogShipConfig>,
     leader: Option<tokio_postgres::Config>,
+    fathom_key: Option<Arc<crate::vault_fathom::FathomKey>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut lead: Option<crate::audit::ShipperLock> = None;
@@ -484,7 +512,7 @@ pub fn spawn(
                     }
                 }
             }
-            if let Err(e) = tick(&pool, &ring, &config).await {
+            if let Err(e) = tick(&pool, &ring, &config, fathom_key.as_deref()).await {
                 tracing::warn!(error = %e, "the log shipping worker could not finish a pass");
             }
         }
@@ -629,8 +657,6 @@ mod tests {
             level: crate::log_ship::Level::Names,
             pin,
             credential: None,
-            credential_epoch: None,
-            has_token: true,
             set_by: String::new(),
             set_at_ms: 0,
             last_sent_at_ms: None,
@@ -648,10 +674,37 @@ mod tests {
     async fn a_look_sees_the_certificate_and_sends_nothing() {
         let cert = self_signed(&scratch("look"));
         let (port, server) = one_round(&cert, b"").await;
-        let fp = crate::outbound_tls::look("127.0.0.1", port).await.unwrap();
+        let fp = crate::outbound_tls::look("127.0.0.1", port, true)
+            .await
+            .unwrap();
         assert_eq!(fp, crate::outbound_tls::fingerprint(cert.der.as_ref()));
         // The handshake was refused by Fathom's side, so the server read no application data.
         assert!(server.await.unwrap().is_empty());
+    }
+
+    /// Director's check, finding 4: without the test's own allowance, loopback is refused before
+    /// any connection, as every other internal address always is.
+    #[tokio::test]
+    async fn an_internal_address_is_refused_before_connecting() {
+        let cert = self_signed(&scratch("floor"));
+        let (port, server) = one_round(&cert, b"").await;
+        let refused = crate::outbound_tls::look("127.0.0.1", port, false)
+            .await
+            .unwrap_err();
+        assert!(refused.0.contains("loopback"), "{}", refused.0);
+        for (host, why) in [
+            ("169.254.169.254", "link-local"),
+            ("::ffff:127.0.0.1", "loopback"),
+            ("0.0.0.0", "0.0.0.0/8"),
+        ] {
+            // Allowed loopback lets loopback through, nothing else.
+            let refused = crate::outbound_tls::look(host, port, true)
+                .await
+                .unwrap_err();
+            assert!(refused.0.contains(why), "{host}: {}", refused.0);
+        }
+        // The listener saw nothing; it is still waiting for its one round, so stop it.
+        server.abort();
     }
 
     #[tokio::test]
@@ -665,6 +718,7 @@ mod tests {
             &settings(Transport::SyslogTls, port, Some(pin)),
             None,
             &[ready(), second],
+            true,
         )
         .await
         .unwrap();
@@ -685,6 +739,7 @@ mod tests {
             &settings(Transport::SyslogTls, port, Some(wrong)),
             None,
             &[ready()],
+            true,
         )
         .await
         .unwrap_err();
@@ -701,6 +756,7 @@ mod tests {
             &settings(Transport::HttpsJson, port, Some(pin)),
             Some("tok-123"),
             &[ready()],
+            true,
         )
         .await
         .unwrap();
@@ -713,6 +769,7 @@ mod tests {
             &settings(Transport::HttpsJson, port, Some(pin)),
             Some("tok-123"),
             &[ready()],
+            true,
         )
         .await
         .unwrap_err();

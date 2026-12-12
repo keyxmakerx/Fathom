@@ -171,16 +171,39 @@ fn connector(check: Check) -> Result<(tokio_rustls::TlsConnector, Arc<Verifier>)
     Ok((tokio_rustls::TlsConnector::from(Arc::new(config)), verifier))
 }
 
-/// Resolve `host` once and connect to the address checked. The host is one the operator
-/// listed, so a private address is allowed (`vault_outside::https::choose`).
-async fn tcp(host: &str, port: u16) -> Result<TcpStream, TlsFailure> {
+/// Resolve `host` once, refuse it if any address it resolves to is one Fathom never connects to,
+/// and connect to the address checked, never resolving again. The host is one the operator
+/// listed, so private-use space is allowed; loopback, link-local (169.254.169.254 among it),
+/// multicast, reserved and their IPv4-mapped forms are not, whoever controls the name's DNS
+/// (`device_read::refused`, the same floor device reading keeps; director's check, finding 4).
+/// `loopback` lets a test reach a log server on this machine; nothing sets it from the
+/// environment ([`crate::log_ship::LogShipConfig::loopback`]).
+async fn tcp(host: &str, port: u16, loopback: bool) -> Result<TcpStream, TlsFailure> {
     let unreached = || TlsFailure(format!("Fathom could not reach {host} on port {port}"));
     let addresses: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| unreached())?
         .collect();
+    floor(host, &addresses, loopback)?;
     let address = crate::vault_outside::https::choose(&addresses, true).map_err(|_| unreached())?;
     TcpStream::connect(address).await.map_err(|_| unreached())
+}
+
+/// Refused when any of `addresses` is one Fathom never sends to: one bad answer among good ones
+/// refuses the host, rather than trying the good one first.
+fn floor(host: &str, addresses: &[std::net::SocketAddr], loopback: bool) -> Result<(), TlsFailure> {
+    for a in addresses {
+        let ip = a.ip();
+        if loopback && ip.is_loopback() {
+            continue;
+        }
+        if let Some(why) = crate::device_read::refused(ip) {
+            return Err(TlsFailure(format!(
+                "{host} resolves to {why}; Fathom sends nothing there"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn server_name(host: &str) -> Result<ServerName<'static>, TlsFailure> {
@@ -190,11 +213,11 @@ fn server_name(host: &str) -> Result<ServerName<'static>, TlsFailure> {
 }
 
 /// The fingerprint of the certificate `host:port` presents. Sends no application data.
-pub async fn look(host: &str, port: u16) -> Result<[u8; 32], TlsFailure> {
+pub async fn look(host: &str, port: u16, loopback: bool) -> Result<[u8; 32], TlsFailure> {
     let (connector, verifier) = connector(Check::Look(Mutex::new(None)))?;
     let name = server_name(host)?;
     let round = async {
-        let stream = tcp(host, port).await?;
+        let stream = tcp(host, port, loopback).await?;
         // The handshake fails by design once the certificate is recorded.
         let _ = connector.connect(name, stream).await;
         Ok::<(), TlsFailure>(())
@@ -214,11 +237,12 @@ pub async fn connect_pinned(
     host: &str,
     port: u16,
     pin: [u8; 32],
+    loopback: bool,
 ) -> Result<TlsStream<TcpStream>, TlsFailure> {
     let (connector, _) = connector(Check::Pinned(pin))?;
     let name = server_name(host)?;
     let round = async {
-        let stream = tcp(host, port).await?;
+        let stream = tcp(host, port, loopback).await?;
         connector.connect(name, stream).await.map_err(|e| {
             if matches!(
                 e.get_ref()

@@ -4200,8 +4200,10 @@ async fn log_shipping_needs_a_listed_host_a_pinned_certificate_and_a_steward() {
     assert_eq!(status, "409", "{}", String::from_utf8_lossy(&said));
     assert!(String::from_utf8_lossy(&said).contains("not listed any log server"));
 
+    // The test's own log server listens on loopback, which a real server always refuses.
     let config = fathom_server::log_ship::LogShipConfig {
-        hosts: vec!["127.0.0.1".to_string()],
+        hosts: vec!["127.0.0.1".to_string(), "127.0.0.2".to_string()],
+        loopback: true,
         ..Default::default()
     };
     let addr = serve(
@@ -4310,7 +4312,7 @@ async fn log_shipping_needs_a_listed_host_a_pinned_certificate_and_a_steward() {
     assert_eq!(received.lock().unwrap().len(), 1);
 
     // The worker sends what waits, in order, and removes it.
-    let sent = fathom_server::log_ship::worker::tick(&pool, &ring, &config)
+    let sent = fathom_server::log_ship::worker::tick(&pool, &ring, &config, None)
         .await
         .unwrap();
     assert!(sent >= 1);
@@ -4338,30 +4340,59 @@ async fn log_shipping_needs_a_listed_host_a_pinned_certificate_and_a_steward() {
         hosts: vec!["logs.example.org".to_string()],
         ..Default::default()
     };
-    fathom_server::log_ship::worker::tick(&pool, &ring, &delisted)
+    fathom_server::log_ship::worker::tick(&pool, &ring, &delisted, None)
         .await
         .unwrap();
     assert_eq!(received.lock().unwrap().len(), before);
     assert_eq!(spool_bodies(&superuser, &estate).await.len(), 1);
 
-    // Turning it off is an entry too, and clears what waits.
-    let (status, _) = call(
+    // Director's check, finding 1: a renewed certificate on the same host keeps what waits.
+    let renewed = fathom_server::outbound_tls::fingerprint_text(&[0x5a; 32]);
+    let (status, said) = call(
         addr,
         steward,
         "POST",
         &path,
-        &body(false, "127.0.0.1", "kinds", Some(&fingerprint)),
+        &body(true, "127.0.0.1", "kinds", Some(&renewed)),
     )
     .await;
     assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":0"));
+    assert_eq!(spool_bodies(&superuser, &estate).await.len(), 2);
+
+    // Another host drops what waited for the old one, counted and said; the move itself waits.
+    let (status, said) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(true, "127.0.0.2", "kinds", Some(&renewed)),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":2"));
+    assert_eq!(spool_bodies(&superuser, &estate).await.len(), 1);
+
+    // Turning it off is an entry too, and drops what waits, counted.
+    let (status, said) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(false, "127.0.0.2", "kinds", Some(&renewed)),
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":2"));
     assert_eq!(
         org_entries(&superuser, &estate, "log_shipping_set").await,
-        3
+        5
     );
     assert!(spool_bodies(&superuser, &estate).await.is_empty());
     let (status, said) = call(addr, steward, "GET", &path, b"").await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&said).contains("\"on\":false"));
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":4"));
     the_chains_verify(&pool, &ring, &estate).await;
 }
 

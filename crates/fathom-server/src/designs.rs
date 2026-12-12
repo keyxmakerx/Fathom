@@ -655,19 +655,45 @@ pub async fn rename_design_in_tx(
     if changed == 0 {
         return Err(DesignError::NoSuchDesign);
     }
+    // A rename writes no chain entry, but it is an act on the design: shipped like one.
+    crate::log_ship::spool_design_entry(
+        tx,
+        auth.ring,
+        auth.ctx,
+        &design_text,
+        None,
+        "rename",
+        None,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::invitations::InviteError::Db(d) => DesignError::Db(d),
+        other => {
+            tracing::error!(error = ?other, "a rename could not be spooled for log shipping");
+            DesignError::Corrupt("log shipping spool")
+        }
+    })?;
     Ok(())
 }
 
 /// Opens design names for one request, fetching each key epoch once.
 pub struct NameOpener<'a> {
-    auth: &'a Authority<'a>,
+    ctx: &'a TenantContext,
+    tenant_key: &'a DataKey,
     keys: BTreeMap<i32, crypto::Key32>,
 }
 
 impl<'a> NameOpener<'a> {
     pub fn new(auth: &'a Authority<'a>) -> Self {
+        Self::from_parts(auth.ctx, auth.tenant_key)
+    }
+
+    /// For a write path that holds the context and the tenant key but no [`Authority`]
+    /// (sign-off d49's log shipping, spooled from [`append_entry`]).
+    pub(crate) fn from_parts(ctx: &'a TenantContext, tenant_key: &'a DataKey) -> Self {
         Self {
-            auth,
+            ctx,
+            tenant_key,
             keys: BTreeMap::new(),
         }
     }
@@ -683,15 +709,13 @@ impl<'a> NameOpener<'a> {
             return Ok(None);
         };
         if !self.keys.contains_key(&epoch) {
-            let key =
-                keys::org_content_key_at_epoch(tx, self.auth.ctx, self.auth.tenant_key, epoch)
-                    .await?;
+            let key = keys::org_content_key_at_epoch(tx, self.ctx, self.tenant_key, epoch).await?;
             self.keys.insert(epoch, key);
         }
         let nonce: [u8; crypto::NONCE_LEN] = nonce
             .try_into()
             .map_err(|_| DesignError::Corrupt("design name nonce"))?;
-        let aad = name_aad(&self.auth.ctx.tenant().to_string(), design, epoch);
+        let aad = name_aad(&self.ctx.tenant().to_string(), design, epoch);
         let plain = crypto::open(&self.keys[&epoch], &nonce, &ciphertext, &aad)
             .map_err(|_| DesignError::Refused)?;
         String::from_utf8(plain)
@@ -1008,6 +1032,7 @@ async fn write_version_locked(
             ciphertext: &ciphertext,
             carried_plaintext_binding: None,
             metadata: &metadata,
+            change: None,
         },
     )
     .await?;
@@ -1351,6 +1376,7 @@ pub async fn rotate_design_under(
                 ciphertext: &ciphertext,
                 carried_plaintext_binding: Some(&previous.plaintext_binding),
                 metadata: &metadata,
+                change: None,
             },
         )
         .await?;
@@ -1552,6 +1578,7 @@ async fn rotate_sealed_rows(
                         ciphertext: &ciphertext,
                         carried_plaintext_binding: Some(&previous.plaintext_binding),
                         metadata: &metadata,
+                        change: None,
                     },
                 )
                 .await?;
@@ -2269,7 +2296,16 @@ async fn write_change_as(
         }
     }
     let stored = store_change(
-        tx, auth.ring, ctx, design, version, &batch_id, &digest, doc, schema,
+        tx,
+        auth.ring,
+        ctx,
+        design,
+        version,
+        &batch_id,
+        &digest,
+        doc,
+        schema,
+        &applied.facts,
     )
     .await;
     let tip = match stored {
@@ -2279,26 +2315,6 @@ async fn write_change_as(
             return Err(e);
         }
     };
-    // Sign-off d49: the organisation's own log server, when it ships; in this transaction.
-    if let Err(e) = crate::log_ship::spool_change(
-        tx,
-        auth,
-        &ctx.actor().to_string(),
-        &design_text,
-        version,
-        &applied.facts,
-    )
-    .await
-    {
-        store.abort(&design_text, applied.ticket);
-        return Err(match e {
-            crate::invitations::InviteError::Db(d) => DesignError::Db(d),
-            other => {
-                tracing::error!(error = ?other, "a trail entry could not be spooled for log shipping");
-                DesignError::Corrupt("log shipping spool")
-            }
-        });
-    }
     if let Some(plain) = &applied.plain {
         if let Err(e) = insert_checkpoint(tx, auth.ring, ctx, design, version, plain).await {
             store.abort(&design_text, applied.ticket);
@@ -2327,6 +2343,7 @@ async fn store_change(
     digest: &[u8; 32],
     doc: &[u8],
     schema: i32,
+    change: &crate::log_ship::facts::ChangeFacts,
 ) -> Result<Vec<u8>, DesignError> {
     let tenant = ctx.tenant().to_string();
     let design_text = design.to_string();
@@ -2380,6 +2397,7 @@ async fn store_change(
             ciphertext: &ciphertext,
             carried_plaintext_binding: None,
             metadata: &metadata,
+            change: Some(change),
         },
     )
     .await
@@ -2596,6 +2614,8 @@ struct AppendFacts<'a> {
     /// plaintext in hand.
     carried_plaintext_binding: Option<&'a [u8]>,
     metadata: &'a [u8],
+    /// A change's facts for log shipping (sign-off d49); `None` for every other entry.
+    change: Option<&'a crate::log_ship::facts::ChangeFacts>,
 }
 
 async fn append_entry(
@@ -2723,6 +2743,26 @@ async fn append_entry(
         &seal,
     )
     .await?;
+
+    // Sign-off d49: every design chain entry is offered to the organisation's own log server,
+    // here, so no write path can leave one out (director's check, finding 2).
+    crate::log_ship::spool_design_entry(
+        tx,
+        ring,
+        ctx,
+        &design_text,
+        Some(facts.design_version),
+        facts.entry_type.as_str(),
+        facts.change,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::invitations::InviteError::Db(d) => DesignError::Db(d),
+        other => {
+            tracing::error!(error = ?other, "a trail entry could not be spooled for log shipping");
+            DesignError::Corrupt("log shipping spool")
+        }
+    })?;
 
     Ok(seal.to_vec())
 }

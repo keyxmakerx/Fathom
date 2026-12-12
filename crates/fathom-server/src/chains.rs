@@ -269,6 +269,55 @@ pub(crate) async fn append_org_as(
     entry_type: EntryType,
     metadata: &[u8],
 ) -> Result<Appended, ChainStoreError> {
+    append_org_filed(
+        tx,
+        ring,
+        organisation,
+        actor,
+        tenant_key,
+        entry_type,
+        metadata,
+        true,
+    )
+    .await
+}
+
+/// [`append_org`] for the one entry the organisation's log server is not sent: the vault read
+/// filed each time the log shipping worker opens the HTTPS token's login (sign-off d49). Shipped,
+/// each send would file an entry that needs a send, without end. The entry is on the chain like
+/// any other; it is only not offered to the log server.
+pub(crate) async fn append_org_unshipped(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    ctx: &TenantContext,
+    tenant_key: &DataKey,
+    entry_type: EntryType,
+    metadata: &[u8],
+) -> Result<Appended, ChainStoreError> {
+    append_org_filed(
+        tx,
+        ring,
+        &ctx.tenant().to_string(),
+        &ctx.actor().to_string(),
+        tenant_key,
+        entry_type,
+        metadata,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_org_filed(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    actor: &str,
+    tenant_key: &DataKey,
+    entry_type: EntryType,
+    metadata: &[u8],
+    shipped: bool,
+) -> Result<Appended, ChainStoreError> {
     debug_assert!(entry_type.may_be_filed_on(ChainKind::Org));
     let chain = ChainRef::Org { organisation };
 
@@ -300,7 +349,9 @@ pub(crate) async fn append_org_as(
     let appended = append_locked(tx, ring, chain, entry_type, metadata, &metadata_key).await?;
     // Sign-off d49: the organisation's own log server gets the entry's type and who, in this
     // transaction, when the organisation ships.
-    crate::log_ship::spool_org_entry(tx, ring, organisation, entry_type, actor).await?;
+    if shipped {
+        crate::log_ship::spool_org_entry(tx, ring, organisation, entry_type, actor).await?;
+    }
     Ok(appended)
 }
 

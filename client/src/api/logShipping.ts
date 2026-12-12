@@ -28,7 +28,6 @@ export interface ShipSettings {
   pin: string | null;
   /** HTTPS: the vault login whose password is the bearer token. */
   credential: string | null;
-  hasToken: boolean;
   setBy: string;
   setAt: number;
   lastSentAt: number | null;
@@ -65,7 +64,6 @@ export function parseLogShipping(bytes: Uint8Array): LogShipping {
           level: s.level === 'kinds' || s.level === 'values' ? s.level : 'names',
           pin: optStr(s, 'pin', WHAT),
           credential: optStr(s, 'credential', WHAT),
-          hasToken: s.hasToken === true,
           setBy: typeof s.setBy === 'string' ? s.setBy : '',
           setAt: num(s.setAt) ?? 0,
           lastSentAt: num(s.lastSentAt),
@@ -116,9 +114,18 @@ export function shipBody(req: ShipRequest): Uint8Array {
   });
 }
 
-export async function saveLogShipping(organisation: string, req: ShipRequest): Promise<boolean> {
+/** Saves the settings. `dropped` counts entries that waited for the old host, or for a log server now turned off, and were
+ * not sent. */
+export async function saveLogShipping(organisation: string, req: ShipRequest): Promise<{ changed: boolean; dropped: number }> {
   const bytes = await signedFetch('POST', base(organisation), shipBody(req));
-  return (JSON.parse(new TextDecoder().decode(bytes)) as { changed?: unknown }).changed === true;
+  const r = JSON.parse(new TextDecoder().decode(bytes)) as { changed?: unknown; dropped?: unknown };
+  return { changed: r.changed === true, dropped: typeof r.dropped === 'number' && r.dropped > 0 ? r.dropped : 0 };
+}
+
+/** What a save says about entries it did not send. */
+export function droppedWords(n: number, on: boolean): string {
+  const what = n === 1 ? '1 waiting entry was' : `${n} waiting entries were`;
+  return on ? `${what} not sent: they were meant for the previous host.` : `${what} not sent, because shipping is now off.`;
 }
 
 /** Reads the certificate the log server presents. Nothing is sent to it. */

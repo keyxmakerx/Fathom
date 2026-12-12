@@ -53,7 +53,7 @@ function trailKeptAbove(scopes: readonly Scope[], scope: Scope, narrowed: Readon
   return null;
 }
 
-/** One folder's "trail only for Draw and Steward" switch (sign-off d49). */
+/** One folder's "hide the Trail panel from view-only readers" switch (sign-off d49). */
 function TrailSwitch({ scope, scopes, trailReading }: { scope: Scope; scopes: readonly Scope[]; trailReading: NonNullable<FoldersPanelProps['trailReading']> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,7 +79,7 @@ function TrailSwitch({ scope, scopes, trailReading }: { scope: Scope; scopes: re
               .finally(() => setBusy(false));
           }}
         />{' '}
-        Trail only for Draw and Steward
+        Hide the Trail panel from view-only readers
       </label>
       {above != null && !own && <span className="home__muted"> (from {above.displayName})</span>}
       {error && (
@@ -186,10 +186,9 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
         <details className="home-folders__why">
           <summary>Who reads a design’s trail</summary>
           <p className="home__muted">
-            Everyone who can read a design reads its trail: who changed what, and when. A folder’s Steward can keep the trail of every
-            design in it, and in the folders inside it, to people with Draw or Steward. People who can only view then see the design
-            without its Trail panel. The changes the drawing is built from still reach their browser, so this hides the trail; it does
-            not keep who made each change secret from them.
+            Everyone who can read a design reads its trail: who changed what, and when. A folder’s Steward can hide the Trail panel,
+            for every design in it and in the folders inside it, from people who can only view. It is hidden, not kept from them: the
+            changes the drawing is built from still reach their browser, with who made each one.
           </p>
         </details>
       )}

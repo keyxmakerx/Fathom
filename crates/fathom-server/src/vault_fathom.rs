@@ -1146,26 +1146,40 @@ async fn open_checked(
         ));
     }
     accept(&meta)?;
-    let appended = chains::append_org(
-        tx,
-        auth.ring,
-        auth.ctx,
-        auth.tenant_key,
+    let metadata = entry_metadata(
         EntryType::VaultRead,
-        &entry_metadata(
+        &[
+            ("credential", Json::Str(credential.to_string())),
+            ("epoch", Json::Int(epoch as i64)),
+            ("purpose", Json::Str(purpose.to_string())),
+            ("design", Json::Str(design.to_string())),
+            ("element", Json::Str(element.to_string())),
+            ("asked_by", Json::Str(me.clone())),
+            ("server_key", Json::Str(key_id.clone())),
+        ],
+    );
+    // The log shipping worker's own reads are filed but not shipped (`append_org_unshipped`).
+    let appended = if purpose == "ship" {
+        chains::append_org_unshipped(
+            tx,
+            auth.ring,
+            auth.ctx,
+            auth.tenant_key,
             EntryType::VaultRead,
-            &[
-                ("credential", Json::Str(credential.to_string())),
-                ("epoch", Json::Int(epoch as i64)),
-                ("purpose", Json::Str(purpose.to_string())),
-                ("design", Json::Str(design.to_string())),
-                ("element", Json::Str(element.to_string())),
-                ("asked_by", Json::Str(me.clone())),
-                ("server_key", Json::Str(key_id.clone())),
-            ],
-        ),
-    )
-    .await?;
+            &metadata,
+        )
+        .await?
+    } else {
+        chains::append_org(
+            tx,
+            auth.ring,
+            auth.ctx,
+            auth.tenant_key,
+            EntryType::VaultRead,
+            &metadata,
+        )
+        .await?
+    };
     tx.execute(
         "INSERT INTO vault.fathom_reads (organisation_id, id, entry_id, epoch, purpose, design_id, \
             element_id, asked_by, chain_seq) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
