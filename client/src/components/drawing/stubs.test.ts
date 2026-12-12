@@ -128,8 +128,11 @@ describe('one tag per patch panel, leaving toward the nearer end of its rack (ca
     const kept = mergePanelTags(spots);
     expect(kept).toEqual([spots[2]]);
     expect(spots[2]!.end.text).toBe('→ 5 racks · ×10');
-    expect(spots[2]!.end.many).toEqual(['lon1-a10-pp1 · in rack LON1-A10 · ×2', 'lon1-a11-pp1 · in rack LON1-A11 · ×2', 'lon1-a12-pp1 · in rack LON1-A12 · ×2', 'lon1-a13-pp1 · in rack LON1-A13 · ×2', 'lon1-a14-pp1 · in rack LON1-A14 · ×2']);
+    // Its list: each far end, and the device a press on it pans to.
+    expect(spots[2]!.end.many).toEqual([10, 11, 12, 13, 14].map((n) => ({ text: `lon1-a${n}-pp1 · in rack LON1-A${n} · ×2`, panTo: `lon1-a${n}-pp1` })));
     expect(spots.filter((s) => s.end.noTag === true).length).toBe(4);
+    // Every stub under the shared tag draws as a hairline, so the panel's stubs stay apart.
+    expect(spots.every((s) => s.end.shared === true)).toBe(true);
   });
   it('names the one rack when every far end is in it, and the one device when they share it', () => {
     const one = [spotOf('a', 'pp1', 0, 1, far('lon1-a01-cpp1', 'LON1-A01')), spotOf('b', 'pp1', 10, 1, far('lon1-a01-cpp4', 'LON1-A01'))];
@@ -139,12 +142,15 @@ describe('one tag per patch panel, leaving toward the nearer end of its rack (ca
     expect(kept!.end.text).toBe('→ lon1-a01-cpp1 · in rack LON1-A01 · ×3');
     expect(kept!.end.many).toBeUndefined();
   });
-  it('keeps the tags of other devices and of the other side apart, and lists at most twelve far ends', () => {
+  it('keeps the tags of other devices and of the other side apart, and lists every far end in counting order', () => {
     const spots = [spotOf('a', 'x', 0, 1, far('p', 'R1')), spotOf('b', 'x', 0, -1, far('q', 'R2')), spotOf('c', 'y', 0, 1, far('r', 'R3'))];
     expect(mergePanelTags(spots)).toEqual(spots);
+    expect(spots.some((s) => s.end.shared === true)).toBe(false);
     const many = Array.from({ length: 20 }, (_, i) => spotOf(`m${i}`, 'core', i, 1, far(`d${String(i).padStart(2, '0')}`, `R${i}`)));
     const [kept] = mergePanelTags(many);
-    expect(kept!.end.many).toHaveLength(13);
-    expect(kept!.end.many![12]).toBe('and 8 more');
+    expect(kept!.end.many).toHaveLength(20);
+    expect(kept!.end.many!.map((f) => f.panTo).slice(0, 3)).toEqual(['d00', 'd01', 'd02']);
+    const counted = mergePanelTags(['a10', 'a2', 'a1'].map((n, i) => spotOf(n, 'p', i, 1, far(n, `R-${n}`))))[0]!;
+    expect(counted.end.many!.map((f) => f.panTo)).toEqual(['a1', 'a2', 'a10']);
   });
 });

@@ -1886,11 +1886,22 @@
 .drawing-stub__tag:focus-visible {
   border-color: var(--ink);
 }
-/* One tag for several far ends: it goes nowhere, its title lists them. */
-.drawing-stub__tag--many,
-.drawing-stub__tag--many:hover {
-  border-color: var(--hairline);
-  cursor: default;
+/* One tag for several far ends: a press lists them (the shell's popover). It is drawn at screen size, scaled
+   against the zoom from its tip, so the tag sits in its host rather than on its own. */
+.drawing-stub__many {
+  position: absolute;
+  pointer-events: all;
+  transform-origin: 0 0;
+  font-size: 12px;
+}
+.drawing-stub__many .drawing-stub__tag {
+  position: static;
+  padding: calc(2px * var(--stub-zoom, 1)) calc(6px * var(--stub-zoom, 1));
+  border-width: calc(1px * var(--stub-zoom, 1));
+}
+.drawing-stub__many .shell-popover {
+  max-height: 320px;
+  overflow-y: auto;
 }
 
 /* ---- the Diagram look: plain boxes, square lines ------------------------ */

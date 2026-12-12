@@ -1,6 +1,6 @@
 // The estate scene drawn right (#72, the i72 plan, 12 December 2026). The bulk estate (1,992 devices over five
-// sites) opened from a production build, and the camera set to the three places card i72 looked at: LON1 row B
-// at 78 % (the card's view), the core rack LON1-A01 at 35 %, and the whole estate. At each:
+// sites) opened from a production build, and the camera set to the places card i72 and its re-checks looked at:
+// LON1 row B at 78 % (the card's view), the core rack LON1-A01 at 35 % and 80 %, and the whole estate. At each:
 //
 //   * fix 1: no cable drawn whole spans more than four rack pitches: a far-away cable is stubs with tags
 //     (ADR-0061 line 83), not a rope across the hall.
@@ -187,6 +187,7 @@ try {
   const stops = [
     { name: "the card's view: LON1 row B at 78 %", go: () => goTo(cam, 'LON1-B18', 0.78) },
     { name: 'the core rack LON1-A01 at 35 %', go: () => goTo(cam, 'LON1-A01', 0.35) },
+    { name: 'the core rack LON1-A01 at 80 %', go: () => goTo(cam, 'LON1-A01', 0.8) },
     { name: 'the whole estate', go: fit },
   ];
   for (const [i, stop] of stops.entries()) {
@@ -234,6 +235,32 @@ try {
     const selfish = tags.filter((t) => t.own != null && (t.text.includes(`in rack ${t.own} `) || t.text.endsWith(`in rack ${t.own}`)));
     check(`${stop.name}: no tag names the rack it sits beside`, selfish.length === 0, selfish.slice(0, 2).map((t) => `${t.text} at ${t.own}`).join('; '));
     check(`${stop.name}: no cable drawn whole spans more than four racks`, wide.length === 0, wide.length === 0 ? `${whole.length} drawn whole` : `${wide.length}: ${wide.slice(0, 3).map((c) => `${c.says} ${c.w}`).join('; ')}`);
+    // The core's panels: one tag each for the racks they reach; a press lists them, and an entry pans there.
+    if (stop.name === 'the core rack LON1-A01 at 35 %') {
+      const tag = page.locator('.drawing-stub__tag--many').first();
+      const has = (await tag.count()) > 0;
+      check(`${stop.name}: a patch panel's stubs share one tag`, has);
+      if (has) {
+        const said = (await tag.textContent()).trim();
+        await tag.click();
+        const rows = page.locator('.drawing-stub__many .shell-popover__row');
+        await rows.first().waitFor({ timeout: 5000 }).catch(() => {});
+        const n = await rows.count();
+        await page.screenshot({ path: join(SHOTS, '2b-the-core-rack-a-tag-s-list.png') });
+        const m = /(\d+) racks/.exec(said);
+        check(`${stop.name}: a press on "${said}" lists its racks`, n > 0 && (m == null || n === Number(m[1])), `${n} entries`);
+        const entry = n > 0 ? (await rows.first().textContent()).trim() : '';
+        const rack = /in rack (\S+)/.exec(entry)?.[1];
+        if (n > 0) await rows.first().click();
+        await page.waitForTimeout(1500);
+        const v = await cam.viewport();
+        const at = { x: (cam.centre.x - v.x) / v.zoom, y: (cam.centre.y - v.y) / v.zoom };
+        const to = racks[rack];
+        const there = to != null && Math.abs(at.x - to.x) < pitch / 2 && Math.abs(at.y - to.y) < 1200;
+        const listGone = (await rows.count()) === 0;
+        check(`${stop.name}: its first entry, ${entry}, pans there and closes the list`, there && listGone, to == null ? `no rack ${rack}` : `centre ${Math.round(at.x)},${Math.round(at.y)}; ${rack} at ${Math.round(to.x)},${Math.round(to.y)}`);
+      }
+    }
   }
   // ---- fix 4: drawing only what is on screen leaves out nothing that is drawn on screen ----
   // Both pages go to the card's view and pan across the estate in the same steps. At each stop, every cable with a

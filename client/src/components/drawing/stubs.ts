@@ -27,8 +27,18 @@ export interface StubEnd {
   far?: { name: string; rack: string | null; count: number };
   /** No tag at this end: zoomed out below `TAGS_FROM_ZOOM`, or another stub from its device carries it. */
   noTag?: boolean;
-  /** The far ends a tag names when it stands for several, one line each (`mergePanelTags`); it pans nowhere. */
-  many?: readonly string[];
+  /** One of several stubs leaving its device the same way under one tag (`mergePanelTags`): drawn as a hairline, so
+   * a panel's stubs side by side do not merge into one block over the names (`STUB_SHARED_WIDTH_PX`). */
+  shared?: boolean;
+  /** The far ends a tag names when it stands for several (`mergePanelTags`): a press opens them as a list, and each
+   * entry pans to its own. */
+  many?: readonly StubFar[];
+}
+
+/** One far end in a tag's list: what it says, and the device it pans to. */
+export interface StubFar {
+  text: string;
+  panTo: string;
 }
 
 /** A stub's start and its way up (-1) or down (1). */
@@ -37,6 +47,9 @@ export interface StubOut {
   y: number;
   dir: 1 | -1;
 }
+
+/** How wide a stub under a shared tag draws, flow px. */
+export const STUB_SHARED_WIDTH_PX = 1;
 
 /** Below this zoom no stub draws a tag: at a whole hall, one tag a trunk covered the racks (card i72). */
 export const TAGS_FROM_ZOOM = 0.25;
@@ -144,14 +157,14 @@ export interface TagSpot {
   end: StubEnd;
 }
 
-/** At most this many far ends listed in a tag's title; the rest are counted. */
-const MANY_LISTED = 12;
+/** Far ends in a tag's list run as people count: a2 before a10. */
+const naturalOrder = new Intl.Collator('en', { numeric: true }).compare;
 
 /**
  * One tag per device and side: every stub leaving one patch panel (or any device) the same way names its far ends
  * in one tag with their count (card i72's core rack had a tower of 67). The tag kept is the one nearest the middle
- * of the others; it names the one far end they share, or how many devices in how many racks, and lists them in its
- * title. The rest draw their stubs and no tag. Returns the tags kept, to be spaced by `packStubTags`.
+ * of the others; it names the one far end they share, or how many devices in how many racks, and holds them for its
+ * list. The rest draw their stubs and no tag. Returns the tags kept, to be spaced by `packStubTags`.
  */
 export function mergePanelTags(spots: readonly TagSpot[]): TagSpot[] {
   const groups = new Map<string, TagSpot[]>();
@@ -169,8 +182,11 @@ export function mergePanelTags(spots: readonly TagSpot[]): TagSpot[] {
     }
     const mid = g.reduce((n, s) => n + s.tip.x, 0) / g.length;
     const lead = g.reduce((a, b) => (Math.abs(b.tip.x - mid) < Math.abs(a.tip.x - mid) ? b : a));
-    for (const s of g) if (s !== lead) s.end.noTag = true;
-    const fars = g.map((s) => s.end.far ?? { name: s.end.text, rack: null, count: 1 });
+    for (const s of g) {
+      s.end.shared = true;
+      if (s !== lead) s.end.noTag = true;
+    }
+    const fars = g.map((s) => ({ ...(s.end.far ?? { name: s.end.text, rack: null, count: 1 }), panTo: s.end.panTo }));
     const count = fars.reduce((n, f) => n + f.count, 0);
     const names = [...new Set(fars.map((f) => f.name))].sort();
     const racks = [...new Set(fars.map((f) => f.rack ?? ''))];
@@ -180,10 +196,9 @@ export function mergePanelTags(spots: readonly TagSpot[]): TagSpot[] {
       const where = racks.length === 1 ? ` · in rack ${racks[0]}` : names.length === racks.length ? '' : ` in ${racks.length} racks`;
       const what = racks.length > 1 && names.length === racks.length ? `${racks.length} racks` : `${names.length} devices`;
       lead.end.text = `→ ${what}${where} · ×${count}`;
-      const lines = fars
-        .map((f) => `${f.name === '' ? 'unnamed device' : f.name}${f.rack != null && f.rack !== '' ? ` · in rack ${f.rack}` : ''}${f.count > 1 ? ` · ×${f.count}` : ''}`)
-        .sort();
-      lead.end.many = lines.length > MANY_LISTED ? [...lines.slice(0, MANY_LISTED), `and ${lines.length - MANY_LISTED} more`] : lines;
+      lead.end.many = fars
+        .map((f) => ({ text: `${f.name === '' ? 'unnamed device' : f.name}${f.rack != null && f.rack !== '' ? ` · in rack ${f.rack}` : ''}${f.count > 1 ? ` · ×${f.count}` : ''}`, panTo: f.panTo }))
+        .sort((a, b) => naturalOrder(a.text, b.text));
     }
     kept.push(lead);
   }

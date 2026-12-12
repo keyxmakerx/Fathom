@@ -1,7 +1,8 @@
-import type { MouseEvent } from 'react';
+import type { CSSProperties, MouseEvent } from 'react';
 import { useStore } from '@xyflow/react';
 
-import { axisToward, stubRunFor, tagZoom, type Pt, type StubPair } from './stubs';
+import { Popover, PopoverRow } from '../shell/Popover';
+import { axisToward, STUB_SHARED_WIDTH_PX, stubRunFor, tagZoom, type Pt, type StubFar, type StubPair } from './stubs';
 import { EdgeLabels } from './EdgeLabels';
 
 /** The stub runs of one cable (or bundle) and their tags, at the ends that have one. Each fades out along its
@@ -50,18 +51,17 @@ export function StubTags({
         ))}
       </defs>
       {runs.map((r) => (
-        <path key={r.i} d={r.d} fill="none" stroke={`url(#stub-fade-${id}-${r.i})`} strokeWidth={width} strokeLinecap="butt" className="drawing-stub__run" />
+        <path key={r.i} d={r.d} fill="none" stroke={`url(#stub-fade-${id}-${r.i})`} strokeWidth={r.stub.shared === true ? `${STUB_SHARED_WIDTH_PX}px` : width} strokeLinecap="butt" className="drawing-stub__run" />
       ))}
       <EdgeLabels>
         {runs.map((r) => {
           if (r.stub.noTag === true) return null;
-          const at = { fontSize: `${12 / zoom}px`, transform: `translate(${r.d2.dx > 0 ? '0%' : r.d2.dx < 0 ? '-100%' : '-50%'}, ${r.d2.dy > 0 ? '0%' : r.d2.dy < 0 ? '-100%' : '-50%'}) translate(${r.tip.x}px, ${r.tip.y}px)` };
-          // A tag for several far ends pans to none of them; its title lists them.
+          const hang = `${r.d2.dx > 0 ? '0%' : r.d2.dx < 0 ? '-100%' : '-50%'}, ${r.d2.dy > 0 ? '0%' : r.d2.dy < 0 ? '-100%' : '-50%'}`;
+          const at = { fontSize: `${12 / zoom}px`, transform: `translate(${hang}) translate(${r.tip.x}px, ${r.tip.y}px)` };
+          // A tag for several far ends opens them as a list; each entry pans to its own.
           if (r.stub.many != null)
             return (
-              <span key={r.i} className="drawing-stub__tag drawing-stub__tag--many" style={at} title={r.stub.many.join('\n')} data-stub-for={id}>
-                {r.stub.text}
-              </span>
+              <ManyTag key={r.i} id={id} text={r.stub.text} fars={r.stub.many} onPanTo={onPanTo} zoom={zoom} transform={`translate(${r.tip.x}px, ${r.tip.y}px) scale(${1 / zoom}) translate(${hang})`} />
             );
           return (
             <button
@@ -82,6 +82,42 @@ export function StubTags({
         })}
       </EdgeLabels>
     </>
+  );
+}
+
+/** A tag for several far ends, in the shell's own popover: a press lists them, and an entry pans there. Drawn at
+ * screen size (scaled against the zoom), so the list reads as every other popover does. */
+function ManyTag({ id, text, fars, onPanTo, zoom, transform }: { id: string; text: string; fars: readonly StubFar[]; onPanTo: (chassisId: string) => void; zoom: number; transform: string }) {
+  // `--stub-zoom` keeps the tag's own padding and border the size every other tag's are, as `packStubTags` spaces them.
+  return (
+    <div className="drawing-stub__many nodrag nopan" style={{ transform, '--stub-zoom': zoom } as CSSProperties}>
+      <Popover
+        renderTrigger={({ open, triggerProps, triggerRef }) => (
+          <button
+            type="button"
+            className="drawing-stub__tag drawing-stub__tag--many"
+            aria-pressed={open}
+            data-stub-for={id}
+            ref={(el) => {
+              triggerRef.current = el;
+            }}
+            {...triggerProps}
+            onClick={(event: MouseEvent) => {
+              event.stopPropagation();
+              triggerProps.onClick();
+            }}
+          >
+            {text}
+          </button>
+        )}
+      >
+        {fars.map((far) => (
+          <PopoverRow key={far.panTo} onSelect={() => onPanTo(far.panTo)}>
+            {far.text}
+          </PopoverRow>
+        ))}
+      </Popover>
+    </div>
   );
 }
 
