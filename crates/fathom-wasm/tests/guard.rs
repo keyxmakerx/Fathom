@@ -30,9 +30,9 @@ fn prov(n: u128) -> ProvenanceRecord {
     }
 }
 
-/// A change document that adds a network with `ssid`, a hostname `name` and, when `selfish`, a DNS
-/// server forwarding to itself.
-fn change_doc(ssid: &str, name: &str, selfish: bool) -> Vec<u8> {
+/// A change document that adds a network with `ssid`, a hostname `name` (answered by a device
+/// added with it, when `anchored`) and, when `selfish`, a DNS server forwarding to itself.
+fn change_doc(ssid: &str, name: &str, selfish: bool, anchored: bool) -> Vec<u8> {
     let mut g = Graph::new();
     let mut values = Vec::new();
     g.begin_batch(BatchId(ulid(1)), "proposed").unwrap();
@@ -58,6 +58,11 @@ fn change_doc(ssid: &str, name: &str, selfish: bool) -> Vec<u8> {
     )
     .unwrap();
     values.push(slot_to_canon(HostnameField::Name.key(), &Fqdn(name.into())).unwrap());
+    if anchored {
+        let dev = g.insert_node(NodeKind::Device, ulid(14), prov(7)).unwrap();
+        g.insert_edge(EdgeKind::ServedBy, ulid(15), host, dev, prov(8))
+            .unwrap();
+    }
     if selfish {
         let dns = g
             .insert_node(NodeKind::DnsServer, ulid(12), prov(5))
@@ -105,7 +110,7 @@ fn every_refusal_of_a_change_comes_back_as_a_row() {
     let mut shell = Shell::new();
     let reply = shell.handle(
         OP_GUARD_CHECK,
-        &change_doc(&"a".repeat(33), "localhost", true),
+        &change_doc(&"a".repeat(33), "localhost", true, true),
     );
     let got = rows(&reply);
     let codes: Vec<&str> = got.iter().map(|r| r[0].as_str()).collect();
@@ -124,9 +129,29 @@ fn a_change_no_guard_objects_to_answers_with_no_rows() {
     let mut shell = Shell::new();
     let reply = shell.handle(
         OP_GUARD_CHECK,
-        &change_doc(&"é".repeat(16), "nas.home.arpa", false),
+        &change_doc(&"é".repeat(16), "nas.home.arpa", false, true),
     );
     assert!(rows(&reply).is_empty(), "{reply:?}");
+}
+
+#[test]
+fn a_hostname_with_nothing_to_answer_it_is_refused_on_the_design_after_the_change() {
+    // The rule is about the design the change leaves, which the shell makes itself.
+    let mut shell = Shell::new();
+    let reply = shell.handle(
+        OP_GUARD_CHECK,
+        &change_doc("guest", "nas.home.arpa", false, false),
+    );
+    let got = rows(&reply);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0][0], "hostname-no-anchor");
+    assert_eq!(got[0][1], format!("hostname:{}", ulid(11)));
+    assert_eq!(got[0][2], "");
+    assert!(
+        got[0][3].contains("Say what answers this name"),
+        "{}",
+        got[0][3]
+    );
 }
 
 #[test]

@@ -3,12 +3,13 @@
 // `tls`). One batch per call, so one undo step (ADR-0053); nothing is written on a refusal. The name is text the design
 // keeps: nothing here resolves it or opens a connection to it (invariant 2).
 //
-// The rules that refuse a NAME (not a name at all, one label, an accent, a label or a whole name that is too long, a
-// hyphen at an end) are Rust (`fathom-workspace`'s guards and the `Fqdn` scalar), reached through `checkedHostnameChange`; none is
-// written again here. All this file does to a name is write it the way the scalar stores it (ASCII capitals folded
-// down, spaces around it dropped) and compare it with the others the way DNS does, ignoring case. What it refuses on
-// its own is only what no guard can see: a second hostname with the same name on the Site, a thing that is not in the
-// design, and a hostname with nothing to answer it and no proxy, which would have nowhere to show.
+// The rules that refuse a hostname are Rust (`fathom-workspace`'s guards and the `Fqdn` scalar), reached through
+// `checkedHostnameChange`; none is written again here: a name that is not a name at all, one label, an accent, a label
+// or a whole name that is too long, a hyphen at an end; a second hostname with the same name on the Site; and a hostname
+// with nothing to answer it and no proxy, which would have nowhere to show. All this file does to a name is write it the
+// way the scalar stores it (ASCII capitals folded down, spaces around it dropped). What it refuses on its own is only
+// what is about the call and not the design: a thing that is not in the design, the wrong kind of thing, a TLS setting
+// with no proxy, and a change that changes nothing.
 
 import { DOCKER_PROTOCOL_NUMBERS } from './docker';
 import { setFieldEntry } from './edit';
@@ -39,6 +40,7 @@ import {
 } from './model';
 import { resolve, type Actor } from './networks';
 import { isLive, siteOrNew, tombstones } from './siteOwned';
+import { truncateUtf8 } from './undo';
 import { newUlid } from './ulid';
 import type { CanonValue } from './canon';
 
@@ -51,7 +53,7 @@ export const HOSTNAME_TLS_WORDS: Readonly<Record<HostnameTls, string>> = { termi
 /** The one line the sign-off approved under the list. */
 export const HOSTNAME_FOOTNOTE = 'Fathom stores the name only and never looks it up.';
 
-export type HostnameRefusalCode = 'unknown-reference' | 'bad-text' | 'bad-tls' | 'duplicate-name' | 'no-anchor' | 'tls-without-proxy' | 'wrong-kind' | 'nothing-to-change';
+export type HostnameRefusalCode = 'unknown-reference' | 'bad-text' | 'bad-tls' | 'tls-without-proxy' | 'wrong-kind' | 'nothing-to-change';
 
 export class HostnameRefusalError extends Error {
   readonly code: HostnameRefusalCode;
@@ -323,25 +325,6 @@ function requireTarget(doc: Document, id: string, allowed: readonly HostnameRefK
 const SERVED_BY: readonly HostnameRefKind[] = ['Container', 'PublishedPort', 'Device'];
 const ROUTED_VIA: readonly HostnameRefKind[] = ['Container', 'Device'];
 
-/** The names already on `siteId`, as stored, with the node that holds each. */
-function namesOnSite(doc: Document, siteId: string): { id: string; name: string }[] {
-  const out: { id: string; name: string }[] = [];
-  for (const e of edgesOut(doc, siteId, 'HasHostname')) {
-    const n = findNode(doc, e.to);
-    if (isLive(n) && n !== undefined) out.push({ id: n.id, name: asString(fieldValue(n.fields, 'Hostname.name')) ?? '' });
-  }
-  return out;
-}
-
-function refuseDuplicate(doc: Document, siteId: string, name: string, self?: string): void {
-  const folded = name.toLowerCase();
-  if (namesOnSite(doc, siteId).some((h) => h.id !== self && h.name.toLowerCase() === folded)) {
-    refuse('duplicate-name', `This design already has a hostname "${name}". Names are the same whatever their capitals. Edit that one instead.`);
-  }
-}
-
-const NO_ANCHOR = 'Say what answers this name or which proxy routes it, so it can be shown beside that.';
-
 /** An edge from the hostname, added to `working` and `ops`; `tls` goes on a RoutedVia edge as a field of the edge. */
 function link(working: Document, now: number, actor: string, ops: Op[], kind: 'ServedBy' | 'RoutedVia', from: string, to: string, tls?: HostnameTls | null): Document {
   const prov = assertHand(working, { assertedAt: now, assertedBy: actor });
@@ -368,13 +351,12 @@ export interface AddHostnameOptions extends HostnameFields, HostnameLinks {
 }
 
 /** Adds a hostname on the Site of what answers it (else of the proxy, else the design's first; a design with no Site
- * gets one in the same batch). Refuses a name the Site already has, whatever its capitals. */
+ * gets one in the same batch). The guards refuse a name the Site already has, and a name with nothing to answer it. */
 export function addHostname(doc: Document, opts: AddHostnameOptions, actorOpts?: Actor): Document {
   const served = opts.servedBy ?? null;
   const via = opts.routedVia ?? null;
   if (served !== null) requireTarget(doc, served, SERVED_BY, 'what answers a hostname');
   if (via !== null) requireTarget(doc, via, ROUTED_VIA, 'a proxy');
-  if (served === null && via === null) refuse('no-anchor', NO_ANCHOR);
   checkTls(opts.tls);
   if (via === null && opts.tls != null) refuse('tls-without-proxy', 'TLS is a setting of the proxy: pick the proxy, or leave it unset.');
   const fields = encoded({ name: opts.name, public: opts.public, note: opts.note });
@@ -382,9 +364,10 @@ export function addHostname(doc: Document, opts: AddHostnameOptions, actorOpts?:
 
   const { actor, now } = resolve(actorOpts);
   const ops: Op[] = [];
-  const site = siteOrNew(doc, now, actor, ops, hostDeviceOf(doc, served ?? via!));
+  // A name with nothing to answer it is refused by the guards; until they are asked it has no device to follow.
+  const anchor = served ?? via;
+  const site = siteOrNew(doc, now, actor, ops, anchor === null ? undefined : hostDeviceOf(doc, anchor));
   let working = site.doc;
-  refuseDuplicate(working, site.siteId, name);
 
   const existence = assertHand(working, { assertedAt: now, assertedBy: actor });
   working = existence.doc;
@@ -408,7 +391,7 @@ export function addHostname(doc: Document, opts: AddHostnameOptions, actorOpts?:
 
   if (served !== null) working = link(working, now, actor, ops, 'ServedBy', id, served);
   if (via !== null) working = link(working, now, actor, ops, 'RoutedVia', id, via, opts.tls);
-  return withBatch(working, { id: newUlid(now), label: `add hostname ${name}`, ops });
+  return withBatch(working, { id: newUlid(now), label: truncateUtf8(`add hostname ${name}`), ops });
 }
 
 /** Changes what `patch` and `links` name, and only what differs from what the hostname already holds, as one change.
@@ -435,14 +418,8 @@ export function updateHostname(doc: Document, id: string, patch: HostnameFields,
   const tlsChanges = !viaMoves && viaTo !== null && tlsNow !== wasTls;
 
   if (fields.length === 0 && !servedMoves && !viaMoves && !tlsChanges) refuse('nothing-to-change', 'Nothing was changed.');
-  if (servedTo === null && viaTo === null) refuse('no-anchor', NO_ANCHOR);
   if (servedMoves && servedTo !== null) requireTarget(doc, servedTo, SERVED_BY, 'what answers a hostname');
   if (viaMoves && viaTo !== null) requireTarget(doc, viaTo, ROUTED_VIA, 'a proxy');
-
-  if (fields.some(([key]) => key === 'Hostname.name')) {
-    const site = edgesIn(doc, id, 'HasHostname').find((e) => isLive(findNode(doc, e.from)));
-    if (site !== undefined) refuseDuplicate(doc, site.from, storedName(patch.name ?? ''), id);
-  }
 
   const { actor, now } = resolve(actorOpts);
   const drops = new Set<string>();
@@ -470,7 +447,7 @@ export function updateHostname(doc: Document, id: string, patch: HostnameFields,
     ops.push(built.op);
   }
   const name = asString(fieldValue(entries, 'Hostname.name')) ?? '';
-  return withBatch(working, { id: newUlid(now), label: `set hostname ${name}`.trim(), ops });
+  return withBatch(working, { id: newUlid(now), label: truncateUtf8(`set hostname ${name}`.trim()), ops });
 }
 
 /** Sets the fields `patch` names; the rest is left alone. */
@@ -495,7 +472,7 @@ export function removeHostname(doc: Document, id: string, actorOpts?: Actor): Do
   for (const e of [...edgesIn(doc, id, 'HasHostname'), ...edgesOut(doc, id, 'ServedBy'), ...edgesOut(doc, id, 'RoutedVia')]) if (isLive(e)) edges.add(e.id);
   const dropped = tombstones(doc, now, actor, new Set([id]), edges);
   const name = asString(fieldValue(node!.fields, 'Hostname.name')) ?? '';
-  return withBatch(dropped.doc, { id: newUlid(now), label: `remove hostname ${name}`.trim(), ops: dropped.ops });
+  return withBatch(dropped.doc, { id: newUlid(now), label: truncateUtf8(`remove hostname ${name}`.trim()), ops: dropped.ops });
 }
 
 // ---------------------------------------------------------------------------

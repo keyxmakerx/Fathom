@@ -66,17 +66,10 @@ fn bad(why: &'static str) -> DesignError {
     DesignError::InvalidFieldDefinition(why)
 }
 
-/// Control, line/paragraph separator and invisible or bidi-override characters,
-/// which could make a name display as something else.
-pub(crate) fn is_unsafe_char(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{0600}'..='\u{0605}'
-            | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
-            | '\u{E000}'..='\u{F8FF}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
-            | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{10FFFF}')
-}
+// One list of characters that could make a name display as something else, shared with the
+// write guards (`fathom_workspace::guards`), which the server cannot be reached from. It lives
+// with the redaction gate's detector, in `fathom_ingest::redact`.
+pub(crate) use fathom_ingest::redact::is_unsafe_char;
 
 fn clean_text(raw: &str, max: usize, what: &'static str) -> Result<String, DesignError> {
     if raw.chars().any(is_unsafe_char) {

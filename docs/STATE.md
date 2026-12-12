@@ -965,23 +965,38 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
 - **Docker from a paste** (MOD-8, #412). `docker ps --format json` lines or a compose file pasted on the canvas
   open a card: which server, one tick per container with networks and ports, then Add in one undo step. The Rust
   reader `fathom-ingest/src/docker.rs` (`OP_DOCKER_READ`) keeps names, ports and networks and destroys the rest
-  unread, counted; a second paste only adds. A host's panel lists its containers read-only. `scripts/drive-docker-paste.mjs`.
-- **Guards** (code-structure review M9). A guard refuses one write; one table in `fathom-workspace/src/guards.rs`
+  unread, counted; a name with a control, invisible or direction-changing character (`is_unsafe_char`) is
+  neither kept nor quoted, and a note quotes a network by the name kept, not its key; a second paste only adds. A host's panel lists its containers read-only. `scripts/drive-docker-paste.mjs`.
+- **Guards** (code-structure review M9). A guard refuses one write; one set of tables in `fathom-workspace/src/guards.rs`
   (a row and a function each), run by the server where a change is applied (`heads.rs`, via `change_guards.rs`) and
   on an AI idea's change when it is built, and by the browser through `OP_GUARD_CHECK` (40, face 48) and
-  `document/guards.ts`. First three: a Wi-Fi ssid is 1 to 32 octets and not blank, a DNS server may not forward
-  to itself, a hostname needs its domain. Only what a change writes is judged, so a design saved before a guard
-  existed still opens and saves. A whole-design save (`versions?base=`, used by the floor plan and the live
+  `document/guards.ts`. Three kinds of row. Field guards (a value set): a Wi-Fi ssid is 1 to 32 octets, not blank
+  and holds no control, invisible or direction-changing character (`is_unsafe_char`, the list every name is held
+  to, now in `fathom_ingest::redact` and re-exported by the server's `field_defs`); a hostname needs its domain.
+  Edge guards (an edge added): a DNS server may not forward to itself. Node guards (`NODE_GUARDS`, a node as the
+  design will hold it after the change): a hostname needs a live `ServedBy` or `RoutedVia` to a live thing, and a
+  Site holds one hostname of a name, compared ignoring capitals (the schema's `[owner(Site), name]`). The design after
+  a change is made by `guard_change` itself, on a copy of `before`, and only when the change reaches something a
+  node row watches (`Watch`), so callers pass the same two arguments as before. A refusal quotes nothing of what it
+  refuses beyond 40 characters with the unsafe ones filtered out; a refused hostname is not quoted at all. Only
+  what a change writes is judged, so a design saved before a guard existed still opens and saves: a node guard
+  judges a node only when the change or save creates or revives it, sets a field of it its row watches, or adds an
+  edge its row watches. Tombstoning a hostname's own anchor edge is judged only when the thing it pointed at is left
+  standing (a person unlinking); when that goes too, in the same change or before, as it does in the editor's
+  remove-a-device cascade, the hostname is not judged, so removing a container or a device is never blocked by the
+  names that pointed at it. A whole-design save (`versions?base=`, used by the floor plan and the live
   fallback) is held to the same rows over what it writes that the head does not already hold (`guard_save`, in
   `designs.rs`); the head is read only when the save holds a guarded kind. A new design created with a payload (an
   import, a copy) is judged whole against an empty head. A tombstoned item is judged when its value is new, and
   brought back (a change's revive, or a save that makes it live) it is judged as new; an edge whose ends change is
   judged again. In the browser every command that writes a guarded kind goes
-  through `checkedDocument` (`document/guards.ts`); the Wi-Fi and hostname commands are the first two. A guarded
+  through `checkedDocument` (`document/guards.ts`); the Wi-Fi and hostname commands are the first two, and
+  `hostnames.ts` holds neither the duplicate nor the anchor rule. A guarded
   field whose new value does not decode (a hostname with an accent, a label of 64) is refused as
   `value-not-valid`, with the scalar's reason in plain words, so no rule is copied into TypeScript; a whole save
-  cannot hold one, for the design is read through the same decode before `guard_save` runs.
-  `docker.ts`'s and `networks.ts`'s rules are the next to move.
+  cannot hold one, for the design is read through the same decode before `guard_save` runs. A batch label made from
+  a person's text (`add hostname …`, `add container …`, `add Wi-Fi network …`) is cut with `truncateUtf8` to the
+  engine's 60 bytes. `docker.ts`'s and `networks.ts`'s rules are the next to move.
 - **Wi-Fi networks** (MOD-10, #414; schema 0.44). A network lives in the design on its Site (a design with none gets
   one when the first network is added) and is linked from each access point that broadcasts it. A device's panel has
   a Wi-Fi section (`WifiSection.tsx`; open for an access point, router or firewall or when it broadcasts one):

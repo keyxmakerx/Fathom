@@ -6130,6 +6130,109 @@ mod live {
         assert_eq!(w.latest().await, 1);
     }
 
+    /// The rules over the design after a change (a hostname needs an anchor, a Site holds one
+    /// hostname of a name) are the server's too, on the change route and on a whole save.
+    #[tokio::test]
+    async fn the_change_route_holds_a_hostname_to_an_anchor_and_a_name_to_one_per_site() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let by = w.estate.steward.account;
+        let device = node(NodeKind::Device, DEVICE);
+        // A change on top of `base` that adds a hostname `name` to `site` (a new Site when `None`),
+        // answered by the device when `anchored`; batch `n`.
+        let add = |base: &Graph, n: u128, site: Option<NodeId>, name: &str, anchored: bool| {
+            let mut g = base.clone();
+            g.begin_batch(BatchId(u(7_300_000 + n)), "hostname")
+                .unwrap();
+            let site = site.unwrap_or_else(|| {
+                g.insert_node(NodeKind::Site, u(1_300 + n), prov_of(130 * n, by))
+                    .unwrap()
+            });
+            let host = g
+                .insert_node(NodeKind::Hostname, u(1_400 + n), prov_of(130 * n + 1, by))
+                .unwrap();
+            g.set_field(
+                host.into(),
+                HostnameField::Name.key(),
+                scalar::Fqdn(name.into()),
+                prov_of(130 * n + 2, by),
+            )
+            .unwrap();
+            g.insert_edge(
+                EdgeKind::HasHostname,
+                u(1_500 + n),
+                site,
+                host,
+                prov_of(130 * n + 3, by),
+            )
+            .unwrap();
+            if anchored {
+                g.insert_edge(
+                    EdgeKind::ServedBy,
+                    u(1_600 + n),
+                    host,
+                    device,
+                    prov_of(130 * n + 4, by),
+                )
+                .unwrap();
+            }
+            g.end_batch().unwrap();
+            (g, site)
+        };
+
+        // Nothing answers it: refused in the guard's words, and nothing stored.
+        let (bare, _) = add(&w.base, 1, None, "photos.example.net", false);
+        let (status, answer) = w
+            .post_change(&w.estate.steward, &body_with_values(&bare), 1)
+            .await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, "422", "{answer}");
+        assert!(answer.contains("Say what answers this name"), "{answer}");
+        assert_eq!(w.latest().await, 1);
+
+        // Answered by the device: kept.
+        let (first, site) = add(&w.base, 2, None, "photos.example.net", true);
+        let (status, answer) = w
+            .post_change(&w.estate.steward, &body_with_values(&first), 1)
+            .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 2);
+
+        // The same name on the same Site is refused, and another name there is kept.
+        let (twin, _) = add(&first, 3, Some(site), "photos.example.net", true);
+        let (status, answer) = w
+            .post_change(&w.estate.steward, &body_with_values(&twin), 2)
+            .await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, "422", "{answer}");
+        assert!(answer.contains("already has a hostname"), "{answer}");
+        assert_eq!(w.latest().await, 2);
+
+        // The same two, saved whole over the head: refused the same way.
+        let (status, answer) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &w.path("versions?base=2"),
+            &save_body(
+                CURRENT_SCHEMA_WIRE_VERSION,
+                &fathom_workspace::write_plain(&twin).expect("writes"),
+            ),
+        )
+        .await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, "422", "{answer}");
+        assert!(answer.contains("already has a hostname"), "{answer}");
+        assert_eq!(w.latest().await, 2);
+
+        let (other, _) = add(&first, 4, Some(site), "nas.example.net", true);
+        let (status, answer) = w
+            .post_change(&w.estate.steward, &body_with_values(&other), 2)
+            .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 3);
+    }
+
     #[tokio::test]
     async fn a_design_stored_with_a_40_octet_ssid_still_opens_and_takes_an_unrelated_change() {
         let _site = support::lock_the_site_chain().await;

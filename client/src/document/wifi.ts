@@ -32,6 +32,7 @@ import {
 } from './model';
 import { resolve, type Actor } from './networks';
 import { isLive, siteOrNew, tombstones } from './siteOwned';
+import { truncateUtf8 } from './undo';
 import { newUlid } from './ulid';
 import type { CanonValue } from './canon';
 
@@ -252,7 +253,7 @@ export function addWifiNetwork(doc: Document, opts: AddWifiOptions, actorOpts?: 
   ops.push({ type: 'add_edge', edge: owns, from: siteId, to: id, prov: own.id });
 
   if (opts.broadcastFrom !== undefined) working = link(working, now, actor, ops, opts.broadcastFrom, id);
-  return withBatch(working, { id: newUlid(now), label: `add Wi-Fi network ${opts.ssid}`, ops });
+  return withBatch(working, { id: newUlid(now), label: truncateUtf8(`add Wi-Fi network ${opts.ssid}`), ops });
 }
 
 /** Sets or clears the fields `patch` names, as one change. A name another network here already has is refused. */
@@ -276,7 +277,7 @@ export function setWifiFields(doc: Document, networkId: string, patch: WifiPatch
     ops.push(built.op);
   }
   working = { ...working, nodes: working.nodes.map((n) => (n.id === networkId ? { ...n, fields: entries } : n)) };
-  const label = `set Wi-Fi network ${asString(fieldValue(entries, 'WifiNetwork.ssid')) ?? ''}`.trim();
+  const label = truncateUtf8(`set Wi-Fi network ${asString(fieldValue(entries, 'WifiNetwork.ssid')) ?? ''}`.trim());
   return withBatch(working, { id: newUlid(now), label, ops });
 }
 

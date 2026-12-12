@@ -66,25 +66,63 @@ describe('guardRefusals', () => {
     expect(guardRefusals(mirror, proposed('€'.repeat(11), false)).map((r) => r.code)).toEqual(['ssid-too-long']);
   });
 
-  it('refuses a hostname the Fqdn scalar cannot hold, in words, and not as a skipped value', () => {
+  it('refuses an SSID that holds an invisible, direction-changing or control character, in words that do not quote it', () => {
+    for (const ssid of ['guest\u200b', '\u202egro.liame', 'a\u202egro.liame', 'a\0b', 'a\nb']) {
+      const got = guardRefusals(mirror, proposed(ssid, false));
+      expect(got.map((r) => r.code), JSON.stringify(ssid)).toEqual(['ssid-unsafe-characters']);
+      expect(got[0]).toMatchObject({ element: NET, field: 'ssid' });
+      expect(got[0].words).toContain('cannot hold a control character');
+      expect(got[0].words).not.toMatch(/[\u200b-\u200f\u202a-\u202e]/);
+      expect(got[0].words).not.toContain('\0');
+      expect(got[0].words).not.toContain('\n');
+    }
+    expect(guardRefusals(mirror, proposed('Café ☕ 5G', false))).toEqual([]);
+  });
+
+  describe('a hostname', () => {
     const HOST = 'hostname:01HF7YAT000000000000000020';
-    const named = (name: string): Change => ({
+    const DEVICE = 'device:01HF7YAT000000000000000021';
+    /** A new hostname `name`, answered by a new device unless `anchored` is false. */
+    const named = (name: string, anchored = true): Change => ({
       batch: {
         id: '01HF7YAT00000000000001X151',
         label: 'proposed',
         ops: [
           { type: 'add_node', node: HOST, prov: prov(5) },
           { type: 'set_field', element: HOST, key: 'Hostname.name', presence: 'set', prov: prov(6) },
+          ...(anchored
+            ? ([
+                { type: 'add_node', node: DEVICE, prov: prov(7) },
+                { type: 'add_edge', edge: 'served-by:01HF7YAT000000000000000022', from: HOST, to: DEVICE, prov: prov(8) },
+              ] as Change['batch']['ops'])
+            : []),
         ],
       },
-      provenance: [record(5), record(6)],
+      provenance: anchored ? [record(5), record(6), record(7), record(8)] : [record(5), record(6)],
       values: [text(name)],
     });
-    const bad = guardRefusals(mirror, named('café.example.net'));
-    expect(bad.map((r) => r.code)).toEqual(['value-not-valid']);
-    expect(bad[0]).toMatchObject({ element: HOST, field: 'name' });
-    expect(bad[0].words).toContain('letters a to z');
-    expect(guardRefusals(mirror, named('photos.example.net'))).toEqual([]);
-    expect(guardRefusals(mirror, named('nas')).map((r) => r.code)).toEqual(['hostname-one-label']);
+
+    it('is refused by the Fqdn scalar in words, and not as a skipped value', () => {
+      const bad = guardRefusals(mirror, named('café.example.net'));
+      expect(bad.map((r) => r.code)).toEqual(['value-not-valid']);
+      expect(bad[0]).toMatchObject({ element: HOST, field: 'name' });
+      expect(bad[0].words).toContain('letters a to z');
+      expect(guardRefusals(mirror, named('photos.example.net'))).toEqual([]);
+      expect(guardRefusals(mirror, named('nas')).map((r) => r.code)).toEqual(['hostname-one-label']);
+    });
+
+    it('is not quoted back when refused, whatever its length', () => {
+      const bad = guardRefusals(mirror, named(`${'a'.repeat(2000)}\u202e${'b'.repeat(2000)}`));
+      expect(bad.map((r) => r.code)).toEqual(['value-not-valid']);
+      expect(bad[0].words.length).toBeLessThan(300);
+      expect(bad[0].words).not.toContain('\u202e');
+    });
+
+    it('needs something to answer it or a proxy in front of it, judged on the design after the change', () => {
+      const bare = guardRefusals(mirror, named('photos.example.net', false));
+      expect(bare.map((r) => r.code)).toEqual(['hostname-no-anchor']);
+      expect(bare[0]).toMatchObject({ element: HOST });
+      expect(bare[0].words).toContain('Say what answers this name');
+    });
   });
 });

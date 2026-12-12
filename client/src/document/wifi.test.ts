@@ -49,6 +49,21 @@ beforeAll(async () => {
   mirror = new Mirror(await Engine.init(fileLoader(WASM_PATH)));
 });
 
+describe('batch labels', () => {
+  it('are cut to the 60 bytes the engine takes, so a name too long for the guard is refused by the guard, in words', () => {
+    const { doc, ap1 } = twoAccessPoints();
+    mirror.sync(doc);
+    const ssid = 'w'.repeat(80);
+    const added = addWifiNetwork(doc, { ssid, broadcastFrom: ap1 }, at());
+    expect(new TextEncoder().encode(added.batches.at(-1)!.label).length).toBeLessThanOrEqual(60);
+    expect(checkedWifiChange(mirror, doc, { kind: 'add', deviceId: ap1, fields: { ssid } }, at())).toMatchObject({ refused: expect.stringContaining('at most 32 octets') });
+    const ok = addWifiNetwork(doc, { ssid: 'w'.repeat(32), broadcastFrom: ap1 }, at());
+    const id = wifiNetworks(ok)[0].id;
+    const renamed = setWifiFields(ok, id, { ssid }, at());
+    expect(new TextEncoder().encode(renamed.batches.at(-1)!.label).length).toBeLessThanOrEqual(60);
+  });
+});
+
 describe('addWifiNetwork', () => {
   it('is one batch: the Site (when the design has none), the network, its fields and the access point', () => {
     const { doc, ap1 } = twoAccessPoints();

@@ -7,14 +7,17 @@ use fathom_graph::{
     ProvenanceRecord, Timestamp, UserId,
 };
 use fathom_id::Ulid;
+use fathom_ir::bag::FieldBag;
+use fathom_ir::generated::accessors::slot_to_canon;
 use fathom_ir::generated::ir_types::{
-    DeviceField, DeviceRole, EdgeKind, HostnameField, NodeKind, WifiNetworkField,
+    DeviceField, DeviceRole, EdgeKind, HostnameField, NodeKind, SiteField, WifiNetworkField,
 };
 use fathom_ir::scalar::{Fqdn, Text};
 use fathom_workspace::{
     apply_change, guard_change, guard_save, guards_apply_to, read_plain, refusal_words,
     write_plain, Change, Refusal,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const AT: u64 = 1_700_000_000_000;
 
@@ -169,6 +172,8 @@ fn any_device_may_broadcast_a_network() {
     assert!(guard_change(&Graph::new(), &change_of(&g, vec![s("server")])).is_empty());
 }
 
+/// The refusals of one change that adds a hostname called `name`, answered by a device added
+/// in the same change (so it is anchored, and only the name is in question).
 fn set_hostname(name: &str) -> Vec<Refusal> {
     let mut g = Graph::new();
     g.begin_batch(BatchId(ulid(5)), "name").unwrap();
@@ -182,6 +187,9 @@ fn set_hostname(name: &str) -> Vec<Refusal> {
         prov(14),
     )
     .unwrap();
+    let dev = g.insert_node(NodeKind::Device, ulid(51), prov(15)).unwrap();
+    g.insert_edge(EdgeKind::ServedBy, ulid(52), h, dev, prov(16))
+        .unwrap();
     g.end_batch().unwrap();
     guard_change(&Graph::new(), &change_of(&g, vec![s(name)]))
 }
@@ -214,11 +222,12 @@ fn a_hostname_the_scalar_refuses_is_refused_in_words_not_skipped() {
         assert_eq!(codes(&r), ["value-not-valid"], "{name:?}");
         assert_eq!(r[0].field, "name", "{name:?}");
         assert!(r[0].words.contains(says), "{name:?}: {}", r[0].words);
-        assert!(
-            r[0].words.contains(&format!("\"{name}\"")),
-            "{}",
-            r[0].words
-        );
+        // The refused text is not quoted back (it can be any length and hold anything); the
+        // scalar's own spelling of a name it would take is, and is short.
+        if !says.contains("lowercase") && !says.contains("no dot") && name.len() > 3 {
+            assert!(!r[0].words.contains(name), "{name:?}: {}", r[0].words);
+        }
+        assert!(r[0].words.len() < 300, "{name:?}: {}", r[0].words);
     }
     // What the scalar takes is still let through, and a single label is still its own refusal.
     assert!(set_hostname("photos.example.net").is_empty());
@@ -327,7 +336,13 @@ fn every_refusal_comes_back_not_the_first() {
     let r = guard_change(&Graph::new(), &change);
     assert_eq!(
         codes(&r),
-        ["ssid-too-long", "hostname-one-label", "forwards-itself"]
+        [
+            "ssid-too-long",
+            "hostname-one-label",
+            "forwards-itself",
+            // The design after the change: the hostname in it answers to nothing.
+            "hostname-no-anchor"
+        ]
     );
     let words = refusal_words(&r);
     assert!(words.contains("40") && words.contains("localhost") && words.contains("itself"));
@@ -510,4 +525,677 @@ fn an_edge_whose_ends_change_is_judged_again() {
     after.end_batch().unwrap();
     assert!(guard_save(&before, &before.clone()).is_empty());
     assert_eq!(codes(&guard_save(&before, &after)), ["forwards-itself"]);
+}
+
+// ---------------------------------------------------------------------------
+// Unsafe text, and what a refusal quotes back
+
+#[test]
+fn an_ssid_with_an_invisible_or_direction_changing_or_control_character_is_refused() {
+    for ssid in [
+        "guest\u{200B}",
+        "\u{202E}gro.liame",
+        "a\u{202E}gro.liame",
+        "a\0b",
+        "a\nb",
+        "a\tb",
+        "a\u{2066}b",
+        "a\u{E000}b",
+    ] {
+        let r = set_ssid(ssid);
+        assert_eq!(codes(&r), ["ssid-unsafe-characters"], "{ssid:?}");
+        assert_eq!(r[0].field, "ssid");
+        // Not quoted back: the words cannot carry what they refuse.
+        assert!(
+            !r[0]
+                .words
+                .chars()
+                .any(fathom_ingest::redact::is_unsafe_char),
+            "{ssid:?}: {}",
+            r[0].words
+        );
+    }
+    // Ordinary letters of other alphabets, digits and symbols are not touched.
+    assert!(set_ssid("Café ☕ 5G").is_empty());
+    assert!(set_ssid("サイト").is_empty());
+}
+
+#[test]
+fn an_old_ssid_with_such_a_character_still_saves_until_it_is_written_again() {
+    let (base, net) = with_network("old\u{200B}name");
+    let mut noted = base.clone();
+    noted.begin_batch(BatchId(ulid(70)), "note").unwrap();
+    noted
+        .set_field(
+            net.into(),
+            WifiNetworkField::Note.key(),
+            Text("x".into()),
+            prov(70),
+        )
+        .unwrap();
+    noted.end_batch().unwrap();
+    assert!(guard_change(&base, &change_of(&noted, vec![s("x")])).is_empty());
+    assert!(guard_save(&base, &noted).is_empty());
+    assert_eq!(
+        codes(&guard_save(&Graph::new(), &base)),
+        ["ssid-unsafe-characters"]
+    );
+}
+
+#[test]
+fn a_hostname_with_such_a_character_is_refused_by_the_scalar_and_not_quoted_back() {
+    for name in [
+        "photos\u{202E}gro.example.net",
+        "photos\u{200B}.example.net",
+        "pho\0tos.example.net",
+        "pho\ntos.example.net",
+    ] {
+        let r = set_hostname(name);
+        assert_eq!(codes(&r), ["value-not-valid"], "{name:?}");
+        assert!(r[0].words.contains("letters a to z"), "{}", r[0].words);
+        assert!(!r[0]
+            .words
+            .chars()
+            .any(fathom_ingest::redact::is_unsafe_char));
+    }
+}
+
+#[test]
+fn a_refused_hostname_is_not_echoed_whatever_its_length() {
+    // 4000 characters in: what comes out is a sentence, not the 4000 characters, and the
+    // direction-changing character in it does not come out at all.
+    for name in [
+        format!("{}\u{202E}{}", "a".repeat(2000), "b".repeat(2000)),
+        "é".repeat(4000),
+        format!("{}.net", "a".repeat(3990)),
+    ] {
+        let r = set_hostname(&name);
+        assert_eq!(codes(&r), ["value-not-valid"]);
+        assert!(r[0].words.len() < 300, "{}", r[0].words.len());
+        assert!(!r[0]
+            .words
+            .chars()
+            .any(fathom_ingest::redact::is_unsafe_char));
+    }
+    // A single label is quoted, and only so far: 63 letters in, 40 and a cut mark out.
+    let r = set_hostname(&"a".repeat(63));
+    assert_eq!(codes(&r), ["hostname-one-label"]);
+    assert!(
+        r[0].words.contains(&format!("\"{}…\"", "a".repeat(40))),
+        "{}",
+        r[0].words
+    );
+    assert!(!r[0].words.contains(&"a".repeat(41)));
+    // A short one is quoted whole, as before.
+    assert!(codes(&set_hostname("nas")) == ["hostname-one-label"]);
+    assert!(set_hostname("nas")[0]
+        .words
+        .contains("\"nas\" is a single label"));
+}
+
+// ---------------------------------------------------------------------------
+// The node guards: a hostname's anchor, and one name to a Site
+
+static NEXT: AtomicU64 = AtomicU64::new(10_000);
+
+fn next() -> u128 {
+    u128::from(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+fn fresh_prov() -> ProvenanceRecord {
+    prov(next())
+}
+
+/// A design with one Site, one Device and one Container, as an earlier build would hold it.
+struct World {
+    g: Graph,
+    site: NodeId,
+    device: NodeId,
+    container: NodeId,
+}
+
+fn world() -> World {
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(ulid(next())), "world").unwrap();
+    let site = g
+        .insert_node(NodeKind::Site, ulid(next()), fresh_prov())
+        .unwrap();
+    g.set_field(
+        site.into(),
+        SiteField::Name.key(),
+        Text("Home".into()),
+        fresh_prov(),
+    )
+    .unwrap();
+    let device = g
+        .insert_node(NodeKind::Device, ulid(next()), fresh_prov())
+        .unwrap();
+    let container = g
+        .insert_node(NodeKind::Container, ulid(next()), fresh_prov())
+        .unwrap();
+    g.end_batch().unwrap();
+    World {
+        g,
+        site,
+        device,
+        container,
+    }
+}
+
+/// `before` with one more batch, made by `f`, and that batch as the change a browser would send.
+fn edit(before: &Graph, f: impl FnOnce(&mut Graph)) -> (Graph, Change) {
+    let mut g = before.clone();
+    g.begin_batch(BatchId(ulid(next())), "edit").unwrap();
+    f(&mut g);
+    g.end_batch().unwrap();
+    let batch = g.log().last().expect("a batch");
+    let mut values = Vec::new();
+    for op in &batch.ops {
+        if let Op::SetField {
+            element: ElementId::Node(n),
+            key,
+            presence: fathom_graph::StoredPresence::Set,
+            ..
+        } = op
+        {
+            let node = g.node(*n).expect("node");
+            values.push(slot_to_canon(*key, FieldBag::field(node, *key).expect("set")).unwrap());
+        }
+    }
+    let mut change = change_of(&g, values);
+    // The store fills `supersedes` in its own copy; a change on the wire never carries it.
+    for r in &mut change.provenance {
+        r.supersedes = None;
+    }
+    (g, change)
+}
+
+/// Adds a hostname called `name` on `site` (when given) and answered by `served` (when given), in
+/// the open batch.
+fn put_hostname(
+    g: &mut Graph,
+    site: Option<NodeId>,
+    name: &str,
+    served: Option<NodeId>,
+    routed: Option<NodeId>,
+) -> NodeId {
+    let h = g
+        .insert_node(NodeKind::Hostname, ulid(next()), fresh_prov())
+        .unwrap();
+    g.set_field(
+        h.into(),
+        HostnameField::Name.key(),
+        Fqdn(name.into()),
+        fresh_prov(),
+    )
+    .unwrap();
+    if let Some(site) = site {
+        g.insert_edge(EdgeKind::HasHostname, ulid(next()), site, h, fresh_prov())
+            .unwrap();
+    }
+    if let Some(to) = served {
+        g.insert_edge(EdgeKind::ServedBy, ulid(next()), h, to, fresh_prov())
+            .unwrap();
+    }
+    if let Some(to) = routed {
+        g.insert_edge(EdgeKind::RoutedVia, ulid(next()), h, to, fresh_prov())
+            .unwrap();
+    }
+    h
+}
+
+fn live_edge(g: &Graph, from: NodeId, kind: EdgeKind) -> fathom_graph::EdgeId {
+    g.out(from, kind)
+        .find(|e| e.absent_since.is_none())
+        .expect("a live edge")
+        .id
+}
+
+fn gone(g: &mut Graph, e: impl Into<ElementId>) {
+    g.tombstone(e.into(), Timestamp(AT + 5), by()).unwrap();
+}
+
+#[test]
+fn a_new_hostname_needs_something_to_answer_or_route_it() {
+    let w = world();
+    let (_, none) = edit(&w.g, |g| {
+        put_hostname(g, Some(w.site), "a.example.net", None, None);
+    });
+    let r = guard_change(&w.g, &none);
+    assert_eq!(codes(&r), ["hostname-no-anchor"]);
+    assert!(matches!(r[0].element, ElementId::Node(n) if n.kind == NodeKind::Hostname));
+    assert!(r[0].words.contains("Say what answers this name"));
+
+    // A container, a device, or a proxy alone is each enough; and so is one added in the same change.
+    for (served, routed) in [
+        (Some(w.container), None),
+        (Some(w.device), None),
+        (None, Some(w.container)),
+        (None, Some(w.device)),
+        (Some(w.device), Some(w.container)),
+    ] {
+        let (_, ok) = edit(&w.g, |g| {
+            put_hostname(g, Some(w.site), "a.example.net", served, routed);
+        });
+        assert!(guard_change(&w.g, &ok).is_empty(), "{served:?} {routed:?}");
+    }
+    let (_, with_new) = edit(&w.g, |g| {
+        let d = g
+            .insert_node(NodeKind::Device, ulid(next()), fresh_prov())
+            .unwrap();
+        put_hostname(g, Some(w.site), "a.example.net", Some(d), None);
+    });
+    assert!(guard_change(&w.g, &with_new).is_empty());
+
+    // An edge to something already removed answers nothing.
+    let mut dead = w.g.clone();
+    dead.begin_batch(BatchId(ulid(next())), "remove").unwrap();
+    gone(&mut dead, w.container);
+    dead.end_batch().unwrap();
+    let (_, to_dead) = edit(&dead, |g| {
+        put_hostname(g, Some(w.site), "a.example.net", Some(w.container), None);
+    });
+    assert_eq!(
+        codes(&guard_change(&dead, &to_dead)),
+        ["hostname-no-anchor"]
+    );
+}
+
+#[test]
+fn unlinking_the_only_anchor_is_refused_and_removing_what_it_pointed_at_is_not() {
+    let w = world();
+    let (with_name, _) = edit(&w.g, |g| {
+        put_hostname(g, Some(w.site), "a.example.net", Some(w.container), None);
+    });
+    let h = with_name
+        .nodes_of_kind(NodeKind::Hostname)
+        .next()
+        .unwrap()
+        .id;
+    let served = live_edge(&with_name, h, EdgeKind::ServedBy);
+
+    // A person clears what answers it: the target stands, the name has nowhere to be shown.
+    let (_, unlink) = edit(&with_name, |g| gone(g, served));
+    assert_eq!(
+        codes(&guard_change(&with_name, &unlink)),
+        ["hostname-no-anchor"]
+    );
+
+    // The editor's cascade for removing the container takes the edge with it, in one change:
+    // the container goes too, so the hostname is not judged, and removing it is not blocked.
+    let (_, cascade) = edit(&with_name, |g| {
+        gone(g, served);
+        gone(g, w.container);
+    });
+    assert!(guard_change(&with_name, &cascade).is_empty());
+    // And the container alone, the edge left standing, as the engine's own tombstone does.
+    let (_, container_only) = edit(&with_name, |g| gone(g, w.container));
+    assert!(guard_change(&with_name, &container_only).is_empty());
+
+    // The edge of an already removed container, taken away later, is not a person unlinking.
+    let (removed, _) = edit(&with_name, |g| gone(g, w.container));
+    let (_, tidy) = edit(&removed, |g| gone(g, served));
+    assert!(guard_change(&removed, &tidy).is_empty());
+
+    // Moving it is fine (the old edge goes and a new one comes in one change); so is removing
+    // the hostname with its edges; and so is giving it a second anchor first.
+    let (_, moved) = edit(&with_name, |g| {
+        gone(g, served);
+        g.insert_edge(EdgeKind::ServedBy, ulid(next()), h, w.device, fresh_prov())
+            .unwrap();
+    });
+    assert!(guard_change(&with_name, &moved).is_empty());
+    let (_, removed_name) = edit(&with_name, |g| {
+        gone(g, served);
+        gone(g, h);
+    });
+    assert!(guard_change(&with_name, &removed_name).is_empty());
+    let mut two = with_name.clone();
+    two.begin_batch(BatchId(ulid(next())), "proxy").unwrap();
+    two.insert_edge(EdgeKind::RoutedVia, ulid(next()), h, w.device, fresh_prov())
+        .unwrap();
+    two.end_batch().unwrap();
+    let (_, one_of_two) = edit(&two, |g| gone(g, served));
+    assert!(guard_change(&two, &one_of_two).is_empty());
+}
+
+#[test]
+fn a_hostname_that_an_old_build_stored_with_no_anchor_still_loads_and_saves() {
+    let w = world();
+    let (old, _) = edit(&w.g, |g| {
+        put_hostname(g, Some(w.site), "a.example.net", None, None);
+    });
+    let h = old.nodes_of_kind(NodeKind::Hostname).next().unwrap().id;
+    let reread = read_plain(&write_plain(&old).unwrap()).expect("an old design opens");
+    assert!(guard_save(&reread, &reread.clone()).is_empty());
+
+    // A change to its note, or its name, is not about its anchor.
+    let (_, noted) = edit(&old, |g| {
+        g.set_field(
+            h.into(),
+            HostnameField::Note.key(),
+            Text("x".into()),
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert!(guard_change(&old, &noted).is_empty());
+    let (_, renamed) = edit(&old, |g| {
+        g.set_field(
+            h.into(),
+            HostnameField::Name.key(),
+            Fqdn("b.example.net".into()),
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert!(guard_change(&old, &renamed).is_empty());
+    // Unrelated changes pass, and the design saves: a new device, a whole save with a note.
+    let (with_note, _) = edit(&old, |g| {
+        g.set_field(
+            h.into(),
+            HostnameField::Note.key(),
+            Text("x".into()),
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert!(guard_save(&old, &with_note).is_empty());
+    // But a new one added the same way is refused by a whole save: it is new.
+    assert_eq!(
+        codes(&guard_save(&Graph::new(), &old)),
+        ["hostname-no-anchor"]
+    );
+    // And so is bringing one back: removed, then revived.
+    let (gone_h, _) = edit(&old, |g| gone(g, h));
+    let (_, revive) = edit(&gone_h, |g| {
+        g.revive(h.into(), Timestamp(AT + 9), by()).unwrap()
+    });
+    assert_eq!(
+        codes(&guard_change(&gone_h, &revive)),
+        ["hostname-no-anchor"]
+    );
+}
+
+#[test]
+fn a_site_holds_one_hostname_of_a_name_whatever_its_capitals() {
+    let w = world();
+    let (one, _) = edit(&w.g, |g| {
+        put_hostname(
+            g,
+            Some(w.site),
+            "photos.example.net",
+            Some(w.container),
+            None,
+        );
+    });
+    // The same name on the same Site, twice over: new.
+    let (_, dup) = edit(&one, |g| {
+        put_hostname(g, Some(w.site), "photos.example.net", Some(w.device), None);
+    });
+    let r = guard_change(&one, &dup);
+    assert_eq!(codes(&r), ["hostname-duplicate"]);
+    assert_eq!(r[0].field, "name");
+    assert!(
+        r[0].words
+            .contains("already has a hostname \"photos.example.net\""),
+        "{}",
+        r[0].words
+    );
+    // Another name is fine; the same name on another Site is fine.
+    let (_, other) = edit(&one, |g| {
+        put_hostname(g, Some(w.site), "nas.example.net", Some(w.device), None);
+    });
+    assert!(guard_change(&one, &other).is_empty());
+    let (_, elsewhere) = edit(&one, |g| {
+        let site2 = g
+            .insert_node(NodeKind::Site, ulid(next()), fresh_prov())
+            .unwrap();
+        put_hostname(g, Some(site2), "photos.example.net", Some(w.device), None);
+    });
+    assert!(guard_change(&one, &elsewhere).is_empty());
+
+    // A rename onto a name the Site holds.
+    let (two, _) = edit(&one, |g| {
+        put_hostname(g, Some(w.site), "nas.example.net", Some(w.device), None);
+    });
+    let nas = two
+        .nodes_of_kind(NodeKind::Hostname)
+        .find(|n| n.id != one.nodes_of_kind(NodeKind::Hostname).next().unwrap().id)
+        .unwrap()
+        .id;
+    let (_, rename) = edit(&two, |g| {
+        g.set_field(
+            nas.into(),
+            HostnameField::Name.key(),
+            Fqdn("photos.example.net".into()),
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert_eq!(codes(&guard_change(&two, &rename)), ["hostname-duplicate"]);
+
+    // Both new in one change: each is judged against the design after it, and both are refused.
+    let (_, both) = edit(&w.g, |g| {
+        put_hostname(g, Some(w.site), "x.example.net", Some(w.device), None);
+        put_hostname(g, Some(w.site), "x.example.net", Some(w.container), None);
+    });
+    assert_eq!(
+        codes(&guard_change(&w.g, &both)),
+        ["hostname-duplicate", "hostname-duplicate"]
+    );
+
+    // A hostname removed is no twin; bringing it back next to a new one of its name is refused.
+    let first = one.nodes_of_kind(NodeKind::Hostname).next().unwrap().id;
+    let (removed, _) = edit(&one, |g| gone(g, first));
+    let (taken, _) = edit(&removed, |g| {
+        put_hostname(g, Some(w.site), "photos.example.net", Some(w.device), None);
+    });
+    assert!(guard_change(
+        &removed,
+        &edit(&removed, |g| {
+            put_hostname(g, Some(w.site), "photos.example.net", Some(w.device), None);
+        })
+        .1
+    )
+    .is_empty());
+    let (_, revive) = edit(&taken, |g| {
+        g.revive(first.into(), Timestamp(AT + 9), by()).unwrap()
+    });
+    assert_eq!(
+        codes(&guard_change(&taken, &revive)),
+        ["hostname-duplicate"]
+    );
+}
+
+#[test]
+fn old_duplicates_keep_working_until_a_change_touches_their_name() {
+    let w = world();
+    // Two of one name on a Site, as a build with no guard allowed.
+    let (old, _) = edit(&w.g, |g| {
+        put_hostname(g, Some(w.site), "dup.example.net", Some(w.container), None);
+        put_hostname(g, Some(w.site), "dup.example.net", Some(w.device), None);
+    });
+    let both: Vec<NodeId> = old
+        .nodes_of_kind(NodeKind::Hostname)
+        .map(|n| n.id)
+        .collect();
+    let reread = read_plain(&write_plain(&old).unwrap()).expect("an old design opens");
+    assert!(guard_save(&reread, &reread.clone()).is_empty());
+    // A note on one of them, by change or by a whole save: not about its name.
+    let (with_note, noted) = edit(&old, |g| {
+        g.set_field(
+            both[0].into(),
+            HostnameField::Note.key(),
+            Text("x".into()),
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert!(guard_change(&old, &noted).is_empty());
+    assert!(guard_save(&old, &with_note).is_empty());
+    // Moving its anchor: not about its name either.
+    let (_, moved) = edit(&old, |g| {
+        let e = live_edge(g, both[0], EdgeKind::ServedBy);
+        gone(g, e);
+        g.insert_edge(
+            EdgeKind::RoutedVia,
+            ulid(next()),
+            both[0],
+            w.device,
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert!(guard_change(&old, &moved).is_empty());
+    // Writing the name again, even to the same text, is judged.
+    let (_, again) = edit(&old, |g| {
+        g.set_field(
+            both[0].into(),
+            HostnameField::Name.key(),
+            Fqdn("dup.example.net".into()),
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert_eq!(codes(&guard_change(&old, &again)), ["hostname-duplicate"]);
+    // A new design holding them is refused, whole.
+    assert_eq!(
+        codes(&guard_save(&Graph::new(), &old)),
+        ["hostname-duplicate", "hostname-duplicate"]
+    );
+}
+
+#[test]
+fn a_hostname_moved_to_a_site_that_holds_its_name_is_refused() {
+    let w = world();
+    let (base, _) = edit(&w.g, |g| {
+        let site2 = g
+            .insert_node(NodeKind::Site, ulid(next()), fresh_prov())
+            .unwrap();
+        put_hostname(
+            g,
+            Some(w.site),
+            "photos.example.net",
+            Some(w.container),
+            None,
+        );
+        put_hostname(g, Some(site2), "photos.example.net", Some(w.device), None);
+    });
+    assert!(guard_save(&Graph::new(), &base).is_empty());
+    let site2 = base
+        .nodes_of_kind(NodeKind::Site)
+        .map(|n| n.id)
+        .find(|id| *id != w.site)
+        .unwrap();
+    let on_site2 = base.out(site2, EdgeKind::HasHostname).next().unwrap().to;
+    let old_owner = live_edge(&base, w.site, EdgeKind::HasHostname);
+    let moving = base.out(w.site, EdgeKind::HasHostname).next().unwrap().to;
+    let (after, moved) = edit(&base, |g| {
+        gone(g, old_owner);
+        g.insert_edge(
+            EdgeKind::HasHostname,
+            ulid(next()),
+            site2,
+            moving,
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert_ne!(moving, on_site2);
+    assert_eq!(codes(&guard_change(&base, &moved)), ["hostname-duplicate"]);
+    assert_eq!(codes(&guard_save(&base, &after)), ["hostname-duplicate"]);
+}
+
+#[test]
+fn a_whole_save_is_held_to_the_node_guards_on_what_it_creates_or_changes() {
+    let w = world();
+    // A new design: an anchorless hostname is refused, an anchored one passes.
+    let (bare, _) = edit(&w.g, |g| {
+        put_hostname(g, Some(w.site), "a.example.net", None, None);
+    });
+    assert_eq!(
+        codes(&guard_save(&Graph::new(), &bare)),
+        ["hostname-no-anchor"]
+    );
+    let (anchored, _) = edit(&w.g, |g| {
+        put_hostname(g, Some(w.site), "a.example.net", Some(w.container), None);
+    });
+    assert!(guard_save(&Graph::new(), &anchored).is_empty());
+    assert!(guards_apply_to(&anchored));
+
+    // A save over it that adds a duplicate, and one that adds a bare hostname.
+    let (dup, _) = edit(&anchored, |g| {
+        put_hostname(g, Some(w.site), "a.example.net", Some(w.device), None);
+    });
+    // Only the new one is judged: the one already stored is not this save's to answer for.
+    assert_eq!(codes(&guard_save(&anchored, &dup)), ["hostname-duplicate"]);
+    let (bare2, _) = edit(&anchored, |g| {
+        put_hostname(g, Some(w.site), "b.example.net", None, None);
+    });
+    assert_eq!(
+        codes(&guard_save(&anchored, &bare2)),
+        ["hostname-no-anchor"]
+    );
+
+    // A save that removes a container and leaves the hostname's edge pointing at it: not judged.
+    let (cascade, _) = edit(&anchored, |g| gone(g, w.container));
+    assert!(guard_save(&anchored, &cascade).is_empty());
+    // A save that unlinks the only anchor, the container left standing: refused.
+    let h = anchored
+        .nodes_of_kind(NodeKind::Hostname)
+        .next()
+        .unwrap()
+        .id;
+    let served = live_edge(&anchored, h, EdgeKind::ServedBy);
+    let (unlinked, _) = edit(&anchored, |g| gone(g, served));
+    assert_eq!(
+        codes(&guard_save(&anchored, &unlinked)),
+        ["hostname-no-anchor"]
+    );
+    // And the same save with the container gone too passes.
+    let (both_gone, _) = edit(&anchored, |g| {
+        gone(g, served);
+        gone(g, w.container);
+    });
+    assert!(guard_save(&anchored, &both_gone).is_empty());
+}
+
+#[test]
+fn a_change_that_does_not_apply_gets_no_node_refusal_from_a_copy() {
+    // The change's own refusal says why; nothing is invented. Here the provenance is missing.
+    let w = world();
+    let (_, mut change) = edit(&w.g, |g| {
+        put_hostname(g, Some(w.site), "a.example.net", None, None);
+    });
+    change.provenance.clear();
+    assert!(guard_change(&w.g, &change).is_empty());
+}
+
+#[test]
+fn names_are_compared_ignoring_capitals_even_when_a_save_holds_them_unfolded() {
+    // The scalar folds a name down where it is read, so only a graph built in memory can hold
+    // capitals; the rule does not lean on that.
+    let w = world();
+    let mut g = w.g.clone();
+    g.begin_batch(BatchId(ulid(next())), "unfolded").unwrap();
+    put_hostname(
+        &mut g,
+        Some(w.site),
+        "Photos.Example.net",
+        Some(w.device),
+        None,
+    );
+    put_hostname(
+        &mut g,
+        Some(w.site),
+        "photos.example.net",
+        Some(w.container),
+        None,
+    );
+    g.end_batch().unwrap();
+    assert_eq!(
+        codes(&guard_save(&Graph::new(), &g)),
+        ["hostname-duplicate", "hostname-duplicate"]
+    );
 }

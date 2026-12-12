@@ -60,7 +60,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::redact::looks_like_credential;
+use crate::redact::{is_unsafe_char, looks_like_credential};
 use crate::{MAX_PASTE_BYTES, MAX_PASTE_LINES};
 use fathom_canon::outside::{self, Fractions, Options};
 use fathom_canon::Json;
@@ -427,14 +427,16 @@ fn echo(s: &str) -> String {
     out
 }
 
-/// A name is kept, or a value echoed, only when it is one word: no whitespace or control
-/// character (a typo such as an unclosed quote or bracket can run several lines together, and
-/// those lines may be `environment`), no `=` (a `KEY=value` pair), and nothing the gate's one
-/// detector calls a credential. The detector does not know every variable name
-/// (`WEBPASSWORD`, `PGPASSWORD`), so the shape test comes first.
+/// A name is kept, or a value echoed, only when it is one word: no whitespace, no control,
+/// invisible or bidi-override character (`is_unsafe_char`, the one list; U+202E would reverse
+/// the text after it where a note is shown), no line run into it (a typo such as an unclosed
+/// quote or bracket can run several lines together, and those lines may be `environment`), no
+/// `=` (a `KEY=value` pair), and nothing the gate's one detector calls a credential. The
+/// detector does not know every variable name (`WEBPASSWORD`, `PGPASSWORD`), so the shape
+/// test comes first.
 fn echo_safe(s: &str) -> bool {
     !s.chars()
-        .any(|c| c.is_whitespace() || c.is_control() || c == '=')
+        .any(|c| c.is_whitespace() || is_unsafe_char(c) || c == '=')
         && !looks_like_credential(s)
 }
 
@@ -974,7 +976,6 @@ fn read_top_network(
     acc: &mut Acc,
     unscoped_note: &mut bool,
 ) -> NetName {
-    let label = format!("network {}", echo(key));
     let fields: &[(String, Yv)] = match def {
         Yv::Map(m) => m,
         _ => &[],
@@ -982,9 +983,8 @@ fn read_top_network(
     let mut name: Option<String> = None;
     let mut interp = false;
     let mut external = false;
-    let mut driver: Option<String> = None;
-    let mut subnets = Vec::new();
-    let mut gateways = Vec::new();
+    // The name and `external` first: what a note quotes is the name kept, which `name:` can
+    // change, and the key is not quoted when it is not the name kept.
     for (k, v) in fields {
         match k.as_str() {
             "name" => match v.as_str() {
@@ -992,7 +992,6 @@ fn read_top_network(
                 Some(n) if !n.is_empty() => name = Some(n.to_owned()),
                 _ => {}
             },
-            "driver" => driver = v.as_str().map(str::to_owned),
             "external" => match v {
                 // `external: {name: x}` is the older form.
                 Yv::Map(_) => {
@@ -1007,6 +1006,26 @@ fn read_top_network(
                 }
                 other => external = is_true(Some(other)),
             },
+            _ => {}
+        }
+    }
+    let kept = match (&name, external, project) {
+        (Some(n), _, _) => n.clone(),
+        (None, true, _) | (None, false, None) => key.to_owned(),
+        (None, false, Some(p)) => format!("{p}_{key}"),
+    };
+    let label = if interp {
+        "a network".to_owned()
+    } else {
+        format!("network {}", echo(&kept))
+    };
+    let mut driver: Option<String> = None;
+    let mut subnets = Vec::new();
+    let mut gateways = Vec::new();
+    for (k, v) in fields {
+        match k.as_str() {
+            "name" | "external" => {}
+            "driver" => driver = v.as_str().map(str::to_owned),
             "ipam" => {
                 if let Yv::Map(parts) = v {
                     for (pk, pv) in parts {
@@ -1033,21 +1052,14 @@ fn read_top_network(
             "its name is written with ${…} interpolation, which is not expanded".to_owned(),
         );
     }
-    let resolved = match (&name, external, project) {
-        (Some(n), _, _) => n.clone(),
-        (None, true, _) => key.to_owned(),
-        (None, false, Some(p)) => format!("{p}_{key}"),
-        (None, false, None) => {
-            if !*unscoped_note {
-                *unscoped_note = true;
-                acc.note(
-                    "network names",
-                    "this file gives no project name, so networks are named by their key; Docker adds the project's name in front",
-                );
-            }
-            key.to_owned()
-        }
-    };
+    if name.is_none() && !external && project.is_none() && !*unscoped_note {
+        *unscoped_note = true;
+        acc.note(
+            "network names",
+            "this file gives no project name, so networks are named by their key; Docker adds the project's name in front",
+        );
+    }
+    let resolved = kept;
     let (driver, assumed) = match driver.as_deref() {
         Some(d @ ("bridge" | "host" | "none" | "macvlan" | "ipvlan" | "overlay")) => {
             (d.to_owned(), false)
@@ -2388,6 +2400,57 @@ volumes:
         ] {
             assert!(!all.contains(secret), "{secret} reached the output");
         }
+    }
+
+    #[test]
+    fn a_bidi_override_in_a_service_key_is_never_quoted() {
+        // U+202E would reverse the text after it where a note is shown; it is not a control
+        // character, so `is_control` let it through. A key with one is named "(a value)".
+        let paste = "services:\n  web\u{202e}gnp:\n    image: x\n    container_name: ${NAME}\n";
+        let r = read(paste);
+        let all = format!("{} {}", r.notes.len(), r.skipped.len());
+        let shown: Vec<&str> = r
+            .notes
+            .iter()
+            .chain(r.skipped.iter())
+            .flat_map(|n| [n.what.as_str(), n.why.as_str()])
+            .collect();
+        assert!(
+            shown.iter().all(|t| !t.contains('\u{202e}')),
+            "{shown:?} ({all})"
+        );
+        assert!(
+            shown.iter().any(|t| t.contains("service (a value)")),
+            "{shown:?}"
+        );
+        // And a name that carries one is not kept at all.
+        assert!(r.containers.iter().all(|c| !c.name.contains('\u{202e}')));
+    }
+
+    #[test]
+    fn a_network_is_quoted_by_the_name_kept_not_by_its_key() {
+        let paste = "services:\n  app:\n    image: x\nnetworks:\n  front:\n    name: real-net\n    ipam:\n      config:\n        - subnet: \"fd00::/64\"\n";
+        let r = read(paste);
+        let what: Vec<&str> = r.skipped.iter().map(|n| n.what.as_str()).collect();
+        assert!(
+            what.contains(&"network real-net: an IPv6 subnet"),
+            "{what:?}"
+        );
+        assert!(
+            what.iter().all(|w| !w.contains("front")),
+            "the key was quoted: {what:?}"
+        );
+        // With no `name:`, the name kept is the key (no project name here), and that is quoted.
+        let paste = "services:\n  app:\n    image: x\nnetworks:\n  back:\n    ipam:\n      config:\n        - subnet: \"fd00::/64\"\n";
+        let what: Vec<String> = read(paste).skipped.iter().map(|n| n.what.clone()).collect();
+        assert!(
+            what.contains(&"network back: an IPv6 subnet".to_owned()),
+            "{what:?}"
+        );
+        // A key that is a bidi override is not shown even when it is the kept name.
+        let paste = "services:\n  app:\n    image: x\nnetworks:\n  \"b\u{202e}k\":\n    ipam:\n      config:\n        - subnet: \"fd00::/64\"\n";
+        let what: Vec<String> = read(paste).skipped.iter().map(|n| n.what.clone()).collect();
+        assert!(what.iter().all(|w| !w.contains('\u{202e}')), "{what:?}");
     }
 
     #[test]

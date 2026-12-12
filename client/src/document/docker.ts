@@ -35,6 +35,7 @@ import {
   type Op,
 } from './model';
 import { resolve, resolveOrCreateUnit, type Actor, type NetworkAttachTarget } from './networks';
+import { truncateUtf8 } from './undo';
 import { newUlid } from './ulid';
 import type { CanonValue } from './canon';
 
@@ -287,7 +288,7 @@ export function addContainerNetwork(doc: Document, opts: AddContainerNetworkOpti
     ops.push({ type: 'add_edge', edge: puId, from: cnId, to: resolved.unitId, prov: puProv.id });
   }
 
-  const label = `add Docker network ${opts.name}`;
+  const label = truncateUtf8(`add Docker network ${opts.name}`);
   return withBatch(working, { id: newUlid(now), label, ops });
 }
 
@@ -383,7 +384,7 @@ export function addContainer(doc: Document, opts: AddContainerOptions, actorOpts
   const { actor, now } = resolve(actorOpts);
   const ops: Op[] = [];
   const created = writeNewContainer(doc, now, actor, ops, opts.hostDeviceId, opts.name);
-  return withBatch(created.working, { id: newUlid(now), label: `add container ${opts.name}`, ops });
+  return withBatch(created.working, { id: newUlid(now), label: truncateUtf8(`add container ${opts.name}`), ops });
 }
 
 /** Removes a container and everything it owns: its `AttachedTo` edges, its
@@ -627,7 +628,7 @@ export function addPublishedPort(doc: Document, opts: AddPublishedPortOptions, a
   working = withEdge(working, { id: hppId, from: opts.containerId, to: ppId, prov: hppProv.id, fields: {} });
   ops.push({ type: 'add_edge', edge: hppId, from: opts.containerId, to: ppId, prov: hppProv.id });
 
-  const label = `publish ${opts.hostPort ?? ''}${opts.hostPort ? ':' : ''}${opts.containerPort}/${opts.protocol}`;
+  const label = truncateUtf8(`publish ${opts.hostPort ?? ''}${opts.hostPort ? ':' : ''}${opts.containerPort}/${opts.protocol}`);
   return withBatch(working, { id: newUlid(now), label, ops });
 }
 

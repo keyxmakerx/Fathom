@@ -1071,6 +1071,18 @@ fn sweep_key_names_a_secret(lhs: &str) -> bool {
 // ADR-0041 D5 — the hint, built from nothing the gate does not already have
 // ---------------------------------------------------------------------------
 
+/// Control, line/paragraph separator and invisible or bidi-override characters,
+/// which could make a name display as something else.
+pub fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{0600}'..='\u{0605}'
+            | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
+            | '\u{E000}'..='\u{F8FF}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+            | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{10FFFF}')
+}
+
 /// **Does a hand-typed value LOOK like a credential? A HINT, never a fact.**
 ///
 /// ADR-0041 answers the hole `2026-09-03-the-gate-is-only-on-the-paste-box.mjs`
