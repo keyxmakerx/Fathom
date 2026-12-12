@@ -18,6 +18,7 @@ pub mod checks;
 pub mod dictframe;
 pub mod plan;
 pub mod protocol;
+mod reqbytes;
 pub mod shell;
 pub mod vaultkdf;
 pub mod wasmbin;

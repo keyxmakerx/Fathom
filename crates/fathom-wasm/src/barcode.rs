@@ -5,6 +5,7 @@
 use fathom_barcode::{Pixels, Refused};
 
 use crate::protocol::{self, ERR_BAD_FRAME};
+use crate::reqbytes::u32_at;
 
 /// The frame's pixel layout byte.
 pub const LUMA: u8 = 0;
@@ -33,11 +34,6 @@ pub fn call(req: &[u8]) -> Vec<u8> {
             bad("a barcode frame's pixels are not width × height of its layout")
         }
     }
-}
-
-fn u32_at(req: &[u8], at: usize) -> Option<u32> {
-    req.get(at..at + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 #[cfg(test)]

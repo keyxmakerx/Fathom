@@ -16,9 +16,11 @@
 //! average of three neighbouring rows or columns) and cut into dark and light runs two ways, against
 //! a local threshold and at the steepest slopes, with edges placed between pixels. Each cut is
 //! tried forwards and backwards against the three decoders, which compare runs edge to similar
-//! edge (a bar and its space together), the measure blur and print gain disturb least. Every symbology here carries a check (Code 128 and EAN/UPC a check
-//! character; Code 39 a fixed start and stop and a strict wide-to-narrow rule), and a read is only
-//! answered once **two lines agree** on the same text, which keeps a smudge from becoming a serial.
+//! edge (a bar and its space together), the measure blur and print gain disturb least. Every
+//! symbology here carries a check (Code 128 and EAN/UPC a check character; Code 39 a fixed start
+//! and stop and a strict wide-to-narrow rule), and a read is only answered once **two lines
+//! agree** on the same text, lines that share no pixels, which keeps a smudge from becoming a
+//! serial.
 
 #![forbid(unsafe_code)]
 
@@ -35,11 +37,13 @@ pub const MAX_PIXELS: usize = 2_000_000;
 pub const MAX_TEXT: usize = 64;
 /// Lines sampled in each direction.
 pub const LINES: u32 = 16;
-/// Units of work one frame may spend: one unit is one symbol compared against its table, about a
-/// microsecond. Real frames and noise spend a few thousand; the costliest frame `tests/fuzz.rs`
-/// can build spends a few tens of thousands. This caps what any frame can cost at about a tenth of
-/// a second.
-pub const BUDGET: u32 = 120_000;
+/// Units of work one frame may spend. A unit is about a microsecond of comparing widths against a
+/// table on one core of a CI machine (`tests/fuzz.rs` prints the figure): a Code 128 symbol checked
+/// against all 107 patterns costs 11, a start or an EAN digit 1 or 2. A label reads well within
+/// it; noise spends a few thousand; the costliest frame `tests/fuzz.rs` can build would spend
+/// about 30,000 and is stopped here. 12,000 is about 12 ms native, which leaves room for the
+/// WebAssembly build on a phone's slower core to stay near a tenth of a second.
+pub const BUDGET: u32 = 12_000;
 
 /// What was read. The names are the Barcode Detection API's own, so the page treats a read from
 /// here the same as one from a browser that has a reader.
@@ -108,7 +112,7 @@ pub fn read_with_stats(
 ) -> Result<(Option<Read>, Stats), Refused> {
     let frame = Frame::new(width, height, pixels)?;
     let mut budget = Budget::new(BUDGET);
-    let mut votes: Vec<(Read, u32)> = Vec::new();
+    let mut votes: Vec<(Read, Line)> = Vec::new();
     let mut lines = 0u32;
     let mut sample = Vec::new();
     // Across first: a label is usually held level.
@@ -118,8 +122,14 @@ pub fn read_with_stats(
         } else {
             (frame.width, frame.height)
         };
+        let mut last = None;
         for k in 1..=LINES {
             let at = (u64::from(k) * u64::from(across) / u64::from(LINES + 1)) as u32;
+            // A frame under 17 rows puts several lines on one row; read each row once.
+            if last == Some(at) {
+                continue;
+            }
+            last = Some(at);
             frame.sample(down, at, along, &mut sample);
             lines += 1;
             // Two ways of cutting the line (a threshold, and the steepest slopes), each read both
@@ -140,7 +150,7 @@ pub fn read_with_stats(
                 }
             }
             if let Some(read) = found {
-                if let Some(agreed) = vote(&mut votes, read) {
+                if let Some(agreed) = vote(&mut votes, read, Line { down, at }) {
                     return Ok((
                         Some(agreed),
                         Stats {
@@ -170,14 +180,29 @@ pub fn read_with_stats(
     ))
 }
 
-/// Add a vote; the read once a second line agrees.
-fn vote(votes: &mut Vec<(Read, u32)>, read: Read) -> Option<Read> {
-    if let Some(slot) = votes.iter_mut().find(|(r, _)| *r == read) {
-        slot.1 += 1;
-        return Some(slot.0.clone());
+/// Where a line was sampled: row `at`, or column `at` when `down`.
+#[derive(Clone, Copy)]
+struct Line {
+    down: bool,
+    at: u32,
+}
+
+impl Line {
+    /// Whether the two lines share no pixels. Each line averages three neighbouring rows (or
+    /// columns), so lines fewer than three apart see some of the same pixels.
+    fn apart(self, other: Line) -> bool {
+        self.down != other.down || self.at.abs_diff(other.at) >= 3
+    }
+}
+
+/// Add a vote; the read once a second line, sharing no pixels with the first, agrees. A smudge
+/// that spells a serial on one row cannot vote twice through a neighbouring row.
+fn vote(votes: &mut Vec<(Read, Line)>, read: Read, line: Line) -> Option<Read> {
+    if let Some((first, at)) = votes.iter().find(|(r, _)| *r == read) {
+        return line.apart(*at).then(|| first.clone());
     }
     // At most one vote a line, so this list holds at most 2 × LINES reads.
-    votes.push((read, 1));
+    votes.push((read, line));
     None
 }
 
@@ -263,7 +288,8 @@ pub(crate) fn pair_misfit(widths: &[f32], pattern: &[u8]) -> (f32, f32) {
 
 /// The pattern among `patterns` that `widths` fit best, if it fits within `sum_limit` and
 /// `each_limit` modules edge to similar edge, and clearly better than the next best. The single
-/// widths only break ties (EAN's 1 and 7, and 2 and 8, have the same pairs). Costs one unit.
+/// widths only break ties (EAN's 1 and 7, and 2 and 8, have the same pairs). Costs one unit for
+/// every 64 widths it compares, plus one: 11 for a Code 128 symbol, 1 or 2 for an EAN digit.
 pub(crate) fn best_fit<const N: usize>(
     widths: &[f32],
     patterns: &[[u8; N]],
@@ -271,7 +297,8 @@ pub(crate) fn best_fit<const N: usize>(
     each_limit: f32,
     budget: &mut Budget,
 ) -> Option<usize> {
-    if widths.len() != N || !budget.take(1) {
+    let cost = 1 + (patterns.len() * N / 64) as u32;
+    if widths.len() != N || !budget.take(cost) {
         return None;
     }
     let mut best: Option<(usize, f32)> = None;

@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use common::{draw, expected, references, Look, Rng};
 use fathom_barcode::{
-    read, read_with_stats, Pixels, Refused, BUDGET, MAX_PIXELS, MAX_SIDE, MAX_TEXT,
+    read, read_with_stats, Pixels, Refused, BUDGET, LINES, MAX_PIXELS, MAX_SIDE, MAX_TEXT,
 };
 
 fn plain(text: &str) -> bool {
@@ -154,7 +154,7 @@ fn costly(w: usize, h: usize) -> Vec<u8> {
 }
 
 #[test]
-fn the_costliest_frame_stops_at_the_budget() {
+fn the_costliest_frame_spends_the_budget_and_stops_early() {
     for (w, h) in [
         (MAX_SIDE as usize, MAX_PIXELS / MAX_SIDE as usize),
         (1280, 360),
@@ -169,8 +169,33 @@ fn the_costliest_frame_stops_at_the_budget() {
             t.elapsed().as_millis()
         );
         assert_eq!(got, None);
-        assert!(stats.work <= BUDGET);
+        // It spends the whole budget and stops early: fewer lines than the 32 a frame has.
+        assert_eq!(stats.work, BUDGET);
+        assert!(stats.lines < 2 * LINES, "read all {} lines", stats.lines);
     }
+}
+
+/// Two lines agree only when they share no pixels. A frame two rows tall puts every across line
+/// on the same few rows (each averaged with its neighbours), so a symbol there is never answered;
+/// four rows leave room for two separate lines, and it is.
+#[test]
+fn a_frame_too_short_for_two_separate_lines_reads_nothing() {
+    let mut rng = Rng::new(404);
+    let refs = references();
+    let mut checked = 0;
+    for r in refs.iter().filter(|r| expected(r).is_some()).take(40) {
+        let (w, h, px) = draw(&r.modules, Look::default(), &mut rng);
+        if read(w, h, Pixels::Luma(&px)).unwrap().is_none() {
+            continue;
+        }
+        let mid = (h / 2) as usize * w as usize;
+        let rows = |n: usize| px[mid..mid + n * w as usize].to_vec();
+        assert_eq!(read(w, 2, Pixels::Luma(&rows(2))).unwrap(), None);
+        let got = read(w, 4, Pixels::Luma(&rows(4))).unwrap().map(|g| g.text);
+        assert_eq!(got, expected(r), "{} {:?}", r.encoder, r.format);
+        checked += 1;
+    }
+    assert!(checked >= 30, "only {checked} symbols read at full height");
 }
 
 #[test]
