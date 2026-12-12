@@ -322,3 +322,16 @@
     height: 44px;
   }
 }
+
+/* INV-4: a spare's firmware under its name. Behind reads as the firmware pages read it. */
+.stock__fw {
+  display: block;
+  font-weight: 400;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.stock__fw--behind {
+  color: var(--caution);
+  font-weight: 700;
+}

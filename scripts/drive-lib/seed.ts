@@ -28,7 +28,7 @@ import { bulkEstate } from './components/inventory/bulkEstate';
 import { tagObject } from './document/tags';
 import { addEdge, addNode, begin, createFreeBox, finish, setNodeField } from './document/freeform';
 import { setFirmwareHold, setTarget } from './document/firmware';
-import { addStock, addStore } from './document/stock';
+import { addStock, addStore, setStockLevel, shipStock } from './document/stock';
 import { newUlid } from './document/ulid';
 import { naturalLabelCompare, viewOf, type PortView } from './document/view';
 
@@ -818,6 +818,28 @@ export function seedLookScene(catalogue: CatalogueModel[], me: string): Document
   return working;
 }
 
+/** INV-3's drive (ADR-0096): the look scene with a store, two optics on order (one shipped by DHL with a tracking
+ * number), a switch on order to arrive as a device to place, one spare optic, and a level of four LR optics. */
+export function seedShipmentsScene(catalogue: CatalogueModel[], me: string): Document {
+  let doc = seedLookScene(catalogue, me);
+  const store = addStore(doc, { name: 'Comms cupboard', place: '2nd floor' }, { actor: me });
+  doc = store.doc;
+  const add = addStock(
+    doc,
+    [
+      { part: 'optic', model: 'SFP-10G-LR', name: 'LR optic, 10 km', serial: 'FNS2231A0LR', state: 'on_order', due: '2026-12-16' },
+      { part: 'optic', model: 'SFP-10G-LR', name: 'LR optic, 10 km', serial: 'FNS2231A0LS', state: 'on_order', due: '2026-12-16' },
+      { part: 'device', model: 'EX4300-48P', name: 'Access switch for R3', serial: 'NX0123456789', state: 'on_order', due: '2026-12-19' },
+      { part: 'optic', model: 'SFP-10G-LR', name: 'LR optic, 10 km', serial: 'FNS2231A0LA', storeId: store.id, bin: 'bin 2' },
+    ],
+    { actor: me },
+  );
+  doc = add.doc;
+  doc = shipStock(doc, add.ids[0]!, { carrier: 'DHL', tracking: 'JD014600006281234567', due: '2026-12-15' }, { actor: me });
+  doc = setStockLevel(doc, 'SFP-10G-LR', 4, { actor: me });
+  return doc;
+}
+
 /** Inventory v5's drives: a made-up estate (components/inventory/bulkEstate.ts). `scale` 1 is about
  * 1,900 devices, 13,000 ports and 5,000 cables. */
 export function seedBulkEstate(me: string, scale: number): Document {
@@ -1220,6 +1242,24 @@ export function seedFirmwareScene(catalogue: CatalogueModel[], me: string): Docu
   choose('DCS-7050SX3-48YC8', '4.30.2F', 'eos', 5);
   working = setFirmwareHold(working, held, 'Lab rig, kept on old version for a class', { actor: me });
   return working;
+}
+
+/** INV-4 (#377): the firmware scene with spares on the shelf. EX2300-24P's chosen version is 23.4R2: one spare is
+ * behind it, one is on it, one has no version recorded; a C9300-48P spare is behind 17.9.4. */
+export function seedSpareFirmwareScene(catalogue: CatalogueModel[], me: string): Document {
+  let doc = seedFirmwareScene(catalogue, me);
+  const store = addStore(doc, { name: 'Comms cupboard', place: '2nd floor' }, { actor: me });
+  doc = addStock(
+    store.doc,
+    [
+      { part: 'device', model: 'EX2300-24P', name: 'Spare access switch', serial: 'HW0218AF0101', storeId: store.id, bin: 'bin 1', version: '21.4R3-S5' },
+      { part: 'device', model: 'EX2300-24P', name: 'Spare access switch', serial: 'HW0218AF0102', storeId: store.id, bin: 'bin 1', version: '23.4R2' },
+      { part: 'device', model: 'EX2300-24P', name: 'Spare access switch', serial: 'HW0218AF0103', storeId: store.id, bin: 'bin 2' },
+      { part: 'device', model: 'C9300-48P', name: 'Spare distribution switch', serial: 'FOC2231X0AB', storeId: store.id, bin: 'bin 4', version: '17.9.3' },
+    ],
+    { actor: me },
+  ).doc;
+  return doc;
 }
 
 /** Who is plugged in where (r29-autofill-a): switch-1 with four ports and nas-1, whose eth0 already carries its

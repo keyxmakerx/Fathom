@@ -360,12 +360,111 @@ export interface FwDeviceLine {
   state: FwState;
 }
 
+// ---------------------------------------------------------------------------
+// Spares (INV-4, #377)
+
+const STOCK_PREFIX = `${kebab('StockItem')}:`;
+
+/**
+ * The version scheme a spare of `model` is read in: the model's chosen version's, or else the first device of
+ * that model that records one. '' when neither does: such a version is never ordered.
+ */
+export function schemeOfModel(doc: Document, model: string): string {
+  if (model === '') return '';
+  const t = targetFor(doc, model);
+  if (t && t.platform !== '') return t.platform;
+  for (const d of allDevices(doc)) if (d.platform !== '' && d.models.includes(model) && VERSION_PLATFORMS.some((p) => p.id === d.platform)) return d.platform;
+  return '';
+}
+
+/** A spare as the firmware pages read it: not retired, with a model. */
+export interface FwSpare {
+  itemId: string;
+  model: string;
+  /** Its name, or else its model; what the row says. */
+  title: string;
+  serial: string;
+  /** StockItem.state, as stored. */
+  stockState: string;
+  version: string;
+  platform: string;
+}
+
+export interface FwSpareLine {
+  spare: FwSpare;
+  state: FwState;
+}
+
+export function allSpares(doc: Document): FwSpare[] {
+  const out: FwSpare[] = [];
+  for (const n of doc.nodes) {
+    if (!live(n) || !n.id.startsWith(STOCK_PREFIX)) continue;
+    const stockState = str(n, 'StockItem.state');
+    const model = str(n, 'StockItem.model');
+    if (stockState === 'retired' || model === '') continue;
+    out.push({
+      itemId: n.id,
+      model,
+      title: str(n, 'StockItem.name') || model,
+      serial: str(n, 'StockItem.serial'),
+      stockState,
+      version: str(n, 'StockItem.version'),
+      platform: str(n, 'StockItem.platform'),
+    });
+  }
+  return out;
+}
+
+/**
+ * Where a spare stands against its model's chosen version, as `stock.spare.behind-chosen-version` judges it:
+ * in the scheme recorded on the spare, never guessed. No version is `not-recorded`; no scheme is `unclear`.
+ */
+export function spareStateOf(spare: Pick<FwSpare, 'version' | 'platform'>, target: Pick<FwTarget, 'version'> | null): FwState {
+  if (target === null || target.version === '') return 'no-target';
+  if (spare.version === '') return 'not-recorded';
+  if (spare.platform === '') return 'unclear';
+  const older = versionOlder(spare.platform, spare.version, target.version);
+  return older === null ? 'unclear' : older ? 'behind' : 'current';
+}
+
+/** A spare's firmware in words for its On hand row, or null when its model has no chosen version. */
+export function spareFirmwareWords(doc: Document, item: { model: string | null; version: string | null; platform: string | null; state: string }): { state: FwState; words: string } | null {
+  if (item.model === null || item.state === 'retired') return null;
+  const t = targetFor(doc, item.model);
+  if (t === null) return item.version ? { state: 'no-target', words: `Firmware ${item.version}` } : null;
+  const state = spareStateOf({ version: item.version ?? '', platform: item.platform ?? '' }, t);
+  const words =
+    state === 'behind'
+      ? `Firmware ${item.version}, behind ${t.version}`
+      : state === 'current'
+        ? `Firmware ${item.version}, up to date`
+        : state === 'not-recorded'
+          ? 'Firmware not known'
+          : `Firmware ${item.version}, cannot compare with ${t.version}`;
+  return { state, words };
+}
+
+/** Spares of every model behind its chosen version, for the Firmware list's foot. */
+export function sparesBehind(doc: Document): FwSpareLine[] {
+  const targets = listTargets(doc);
+  const out: FwSpareLine[] = [];
+  for (const spare of allSpares(doc)) {
+    const t = targets.find((x) => x.model === spare.model) ?? null;
+    const state = spareStateOf(spare, t);
+    if (state === 'behind') out.push({ spare, state });
+  }
+  return out;
+}
+
 export interface FwModelRow {
   model: string;
   target: FwTarget | null;
   devices: FwDeviceLine[];
   behind: number;
   held: number;
+  /** Spares of this model, not retired (INV-4), and how many are behind. */
+  spares: FwSpareLine[];
+  sparesBehind: number;
 }
 
 /** One row per model that has a device or a target, in model order. */
@@ -375,7 +474,7 @@ export function modelRows(doc: Document): FwModelRow[] {
   const rowOf = (model: string): FwModelRow => {
     let r = byModel.get(model);
     if (!r) {
-      r = { model, target: targets.find((t) => t.model === model) ?? null, devices: [], behind: 0, held: 0 };
+      r = { model, target: targets.find((t) => t.model === model) ?? null, devices: [], behind: 0, held: 0, spares: [], sparesBehind: 0 };
       byModel.set(model, r);
     }
     return r;
@@ -390,5 +489,15 @@ export function modelRows(doc: Document): FwModelRow[] {
       if (d.hold !== null) r.held += 1;
     }
   }
+  // Spares join a model's row; a model known only from a spare does not make one.
+  for (const spare of allSpares(doc)) {
+    const r = byModel.get(spare.model);
+    if (!r) continue;
+    const state = spareStateOf(spare, r.target);
+    r.spares.push({ spare, state });
+    if (state === 'behind') r.sparesBehind += 1;
+  }
+  const bySerial = (a: FwSpareLine, b: FwSpareLine) => a.spare.title.localeCompare(b.spare.title) || a.spare.serial.localeCompare(b.spare.serial, undefined, { numeric: true });
+  for (const r of byModel.values()) r.spares.sort(bySerial);
   return [...byModel.values()].sort((a, b) => a.model.localeCompare(b.model));
 }

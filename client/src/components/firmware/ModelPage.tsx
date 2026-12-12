@@ -9,10 +9,18 @@ import { listPlans, touchedBy } from '../../document/plans';
 import type { FirmwareApi } from './context';
 import { modelsOfImage, platformWords } from './images';
 import { HoldForm, StateMark } from './parts';
+import { SpareRows } from './SpareRows';
 import './firmware.css';
 
 const TYPE_ANOTHER = '__type';
 const NONE = '';
+
+/** The foot's sentence: devices behind, then spares behind (INV-4). */
+export function behindWords(devices: number, spares: number): string {
+  const d = devices === 0 ? 'No device is behind' : `${devices} ${devices === 1 ? 'device is' : 'devices are'} behind the chosen version`;
+  if (spares === 0) return devices === 0 ? `${d}.` : d;
+  return `${d}${devices === 0 ? ';' : ', and'} ${spares} ${spares === 1 ? 'spare is' : 'spares are'}${devices === 0 ? ' behind' : ''}.`;
+}
 
 /** The words the model page uses for a device's state, and what it says beside it. */
 export function statusWords(state: FwState, hold: string | null): { word: string; note: string } {
@@ -221,6 +229,7 @@ export function ModelPage({ api, model, onOpenDevice }: { api: FirmwareApi; mode
         ))}
       </div>
       {n === 0 ? <p className="fw-empty">No device of this model is in the design yet.</p> : null}
+      <SpareRows row={row} />
       {plans.length > 0 ? (
         <div>
           <div className="fw-label">Plans touching these devices</div>
@@ -237,7 +246,7 @@ export function ModelPage({ api, model, onOpenDevice }: { api: FirmwareApi; mode
         </div>
       ) : null}
       <div className="fw-foot">
-        <span>{behind.length === 0 ? 'No device is behind.' : `${behind.length} ${behind.length === 1 ? 'device is' : 'devices are'} behind the chosen version`}</span>
+        <span>{behindWords(behind.length, row.sparesBehind)}</span>
         {behind.length > 0 && api.canEdit ? (
           <button type="button" className="fw-btn" onClick={() => api.planUpgrade(behind)}>
             Plan an upgrade for them
