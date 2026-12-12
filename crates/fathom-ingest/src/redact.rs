@@ -507,8 +507,8 @@ impl Form {
             })
             .collect();
         let mut form = Form::default();
-        for pair in lower.windows(2) {
-            match (pair[0].as_str(), pair[1].as_str()) {
+        for (a, b) in lower.iter().zip(lower.iter().skip(1)) {
+            match (a.as_str(), b.as_str()) {
                 ("snmp-server" | "snmp", "community") => form.community = true,
                 ("snmp-server" | "snmpv3", "user") => form.snmp_user = true,
                 ("snmp-server", "host") => form.snmp_host = true,
