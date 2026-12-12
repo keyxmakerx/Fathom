@@ -81,6 +81,12 @@ const controller = (over: Partial<TraceController> = {}): TraceController => ({
   pick: () => {},
   setFlowText: () => {},
   replay: () => {},
+  stepping: null,
+  startSteps: () => {},
+  nextStep: () => {},
+  backStep: () => {},
+  walkMember: () => {},
+  stopSteps: () => {},
   ...over,
 });
 

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copiesMade, watchCopies } from './drive-lib/copies.mjs';
-import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { check, fails, settled, waitForServer } from './drive-lib/kit.mjs';
 import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
@@ -293,12 +293,10 @@ try {
       `${JSON.stringify(reopened)}, left at ${JSON.stringify(leftCamera)}`,
     );
     await page.getByRole('button', { name: 'Zoom in' }).click();
-    await page.waitForTimeout(900);
-    const nearer = await cameraZoom();
+    const nearer = await settled(cameraZoom, { from: leftAt });
     check('reopened, + moves the drawing and not only the number', nearer > leftAt + 0.05, `${leftAt} to ${nearer}`);
     await page.getByRole('button', { name: 'Zoom out' }).click();
-    await page.waitForTimeout(900);
-    const back = await cameraZoom();
+    const back = await settled(cameraZoom, { from: nearer });
     check('and - moves it back', Math.abs(back - leftAt) < 0.01, `${nearer} to ${back}`);
 
     // The question card's × lasts the visit. It once came back each time a device was opened and left.
@@ -534,7 +532,8 @@ try {
     check('the pinches leave the question card open', (await seen()).folded === false);
 
     await page.getByRole('button', { name: 'Fit to view' }).click();
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(300);
+    await settled(async () => (await seen()).zoom);
     const fitted = await seen();
     check('a press on Fit to view folds the question card', fitted.card != null && fitted.folded);
     check('Fit to view frames the sample whole', outside(fitted.pane, fitted.drawn).length === 0, outside(fitted.pane, fitted.drawn).join(', '));
@@ -552,7 +551,7 @@ try {
     await shot(page, 'SN-08-wide-site');
     await page.getByRole('button', { name: 'Zoom in' }).click();
     await page.waitForSelector('.places-map', { state: 'detached', timeout: 5_000 }).catch(() => {});
-    await page.waitForTimeout(600);
+    await settled(async () => (await seen()).zoom);
     const down = await seen();
     check('+ comes back down to the closet as it was left', (await page.locator('.places-map').count()) === 0 && Math.abs(down.zoom - fitted.zoom) < 0.001, `${fitted.zoom} to ${down.zoom}`);
     check('with its question card back', down.card != null && down.card.right > down.card.x && down.folded);
