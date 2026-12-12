@@ -25,7 +25,8 @@ index), ADR-0084 decision 18 (what an order holds), migration 0072 (plan approva
    devices: no title, number, person, design or time. **It is never said through a serial number
    alone**: anyone with Draw can type a serial, and the line would tell them whether that serial
    exists in a design they can't read. A link's far end can't be probed that way, because its ids
-   come from a search the person could already run.
+   come from a search the person could already run. The hard stop (§2.3) keeps the same line: it
+   counts only work the person may read, so work they can't open never changes its answer.
 5. **Time.** Inside one design, and between designs whose sites name the same time zone (or none),
    windows compare as `work.rs` compares them. Otherwise a window with no offset can't be placed: the
    server carries no time zone database (none of its crates does, and adding one is a new dependency
@@ -50,13 +51,14 @@ index), ADR-0084 decision 18 (what an order holds), migration 0072 (plan approva
 2. **The bytes are new** (`fathom/plan/stop/v1`, `plan_stop_bytes`), so a stop never verifies as an
    approval rule. 0072's rows keep their bytes and their seal state; a stop's seal state adds its
    own fields.
-3. **What stops a start**, checked on the one write path beside the approval gate (a live change
-   and a whole save alike): another open plan or open issue in its own design, read from the graph
-   the change leaves; open work in another design whose window **surely** overlaps (a "may" from §1.5
-   still only warns); or a thing an open order holds. The server judges by every design, not by what
-   the person may read, and the refusal names nothing. The starting plan's devices and serials are
-   read from the graph the change leaves, so a design the index has not reached yet still meets work
-   elsewhere; where its links land comes from the index.
+3. **What stops a start**, checked on the one write path beside the approval gate (a live change, a
+   whole save and a design created with its first version alike): another open plan or open issue in
+   its own design, read from the graph the change leaves; open work in another design whose window
+   **surely** overlaps (a "may" from §1.5 still only warns); or a thing an open order holds. Only
+   work in designs the person saving may read counts (§1.4): a stop that counted the rest would
+   answer "is this serial in use somewhere you can't see?". The refusal names nothing. The starting
+   plan's devices and serials are read from the graph the change leaves, so a design the index has
+   not reached yet still meets work elsewhere; where its links land comes from the index.
 4. **An emergency start lifts it.** A counting `emergency` approval over the plan as it reads now
    lets it start; it stays flagged until approved after the fact, as 0072 has it. A `before`
    approval does not lift a stop: approving a plan is not approving its clash.
@@ -64,9 +66,12 @@ index), ADR-0084 decision 18 (what an order holds), migration 0072 (plan approva
 ## 3. Change freezes (#316)
 
 1. **A freeze is a signed row too** (`kind` `freeze`): a start and an end instant, the zone the
-   Steward set them in, and a reason. The reason is sealed under the organisation content key, as an
-   emergency start's is; the signature covers the words. A Steward ends one early with a signed
-   withdrawal naming it. A freeze is at most a year and a day, and must end in the future.
+   Steward set them in, and a reason. The reason passes the same check as an emergency start's
+   (`valid_reason`: no hidden or reordering characters, nothing that reads like a password, by the
+   redaction gate's own test), since every member reads it. It is sealed under the organisation
+   content key, as an emergency start's is; the signature covers the words. A Steward ends one early
+   with a signed withdrawal naming it. A freeze is at most a year and a day, and must end in the
+   future.
 2. **Instants, not wall times, on the server.** The browser turns the Steward's wall times into
    instants in the chosen zone (`Intl`); the server compares instants with now and needs no time zone
    database. "Holidays at every site" across zones is one freeze per zone.

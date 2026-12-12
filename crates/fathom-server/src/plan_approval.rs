@@ -1210,10 +1210,16 @@ impl ApprovalProposal {
     }
 }
 
-/// An emergency start's reason: one to 500 characters, one line.
+/// An emergency start's or a freeze's reason: one to 500 characters, one line, no character that
+/// hides or reorders text (`field_defs::is_unsafe_char`, bidi overrides included), and nothing that
+/// reads like a password or key (the redaction gate's own test): other members read it.
 pub fn valid_reason(reason: &str) -> bool {
     let n = reason.chars().count();
-    (1..=500).contains(&n) && reason.trim() == reason && !reason.chars().any(char::is_control)
+    (1..=500).contains(&n)
+        && reason.trim() == reason
+        && !reason.chars().any(char::is_control)
+        && !reason.chars().any(crate::field_defs::is_unsafe_char)
+        && !fathom_ingest::redact::looks_like_credential_bare(reason)
 }
 
 /// Everything an approval must satisfy now, at propose and again at commit. Returns the team
@@ -1803,6 +1809,9 @@ mod tests {
         assert!(!valid_reason(" padded"));
         assert!(!valid_reason("two\nlines"));
         assert!(!valid_reason(&"x".repeat(501)));
+        // A real device password, at the length a device takes, and a hidden reordering.
+        assert!(!valid_reason("enable secret 0 Cisco123"));
+        assert!(!valid_reason("Holiday freeze \u{202E}ezeerf"));
     }
 
     fn prov(seed: u128) -> fathom_graph::ProvenanceRecord {

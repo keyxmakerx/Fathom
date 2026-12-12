@@ -13402,6 +13402,18 @@ async fn a_folder_stop_and_a_freeze_refuse_a_start_on_the_write_path() {
     // Planned, it saves: a clash only stops a start.
     let (status, body) = save(y_id.clone(), y_plan("planned"), 0).await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    // A member who may only draw in folder Z is not stopped by X's work: work they cannot read
+    // never changes the answer, not even matched by serial alone (ADR-0107 §1.4).
+    let (z_scope, z) = a_scope_and_design(&pool, &estate).await;
+    let member = a_member_with(&pool, &ring, &estate, "z-drawer", None).await;
+    share(addr, &estate, z_scope, &member, "draw").await;
+    let z_path = format!(
+        "/organisations/{}/designs/{z}/versions?base=0",
+        estate.organisation
+    );
+    let z_doing = save_body(CURRENT_SCHEMA_WIRE_VERSION, &y_plan("doing"));
+    let (status, body) = call(addr, &member, "POST", &z_path, &z_doing).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
 
     sign_plan_rule(addr, &estate, steward, on(false)).await;
     let now = now_unix();
@@ -13427,6 +13439,28 @@ async fn a_folder_stop_and_a_freeze_refuse_a_start_on_the_write_path() {
     let (status, body) = call(addr, steward, "GET", &rules, b"").await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&body).contains("Quarter-end close"));
+    // Creating a design with a started plan goes through the same gate.
+    let create = format!(
+        "/organisations/{}/scopes/{z_scope}/designs",
+        estate.organisation
+    );
+    let (status, body) = call(addr, steward, "POST", &create, &z_doing).await;
+    let refused = String::from_utf8_lossy(&body).into_owned();
+    assert_ne!(status, "200", "{refused}");
+    assert!(refused.contains("change freeze"), "{refused}");
+    // A freeze's reason that reads like a device password is refused before it is signed.
+    let key = hex(steward.key.fingerprint());
+    let leaky = canon(vec![
+        ("kind", jstr("freeze")),
+        ("required", Json::Bool(true)),
+        ("from", Json::Int(now - 60)),
+        ("to", Json::Int(now + 3600)),
+        ("zone", jstr("Europe/London")),
+        ("reason", jstr("enable secret 0 Cisco123")),
+        ("key", jstr(&key)),
+    ]);
+    let (status, body) = call(addr, steward, "POST", &format!("{rules}/propose"), &leaky).await;
+    assert_ne!(status, "200", "{}", String::from_utf8_lossy(&body));
 
     let end = vec![
         ("kind", jstr("freeze")),
@@ -13435,5 +13469,15 @@ async fn a_folder_stop_and_a_freeze_refuse_a_start_on_the_write_path() {
     ];
     sign_plan_rule(addr, &estate, steward, end).await;
     let (status, body) = save(y_id.clone(), y_plan("doing"), 1).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    // With approval asked for, a design created with a started plan is refused too.
+    sign_plan_rule(addr, &estate, steward, vec![("required", Json::Bool(true))]).await;
+    let (status, body) = call(addr, steward, "POST", &create, &z_doing).await;
+    let refused = String::from_utf8_lossy(&body).into_owned();
+    assert_ne!(status, "200", "{refused}");
+    assert!(refused.contains("needs approval"), "{refused}");
+    let planned = save_body(CURRENT_SCHEMA_WIRE_VERSION, &y_plan("planned"));
+    let (status, body) = call(addr, steward, "POST", &create, &planned).await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
 }

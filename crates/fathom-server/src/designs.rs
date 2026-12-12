@@ -590,6 +590,9 @@ pub async fn create_design_with_first_version_in_tx(
         )
         .await?;
     let created_at_unix: i64 = row.ok_or(DesignError::NoSuchScope)?.get(0);
+    // A first version may start a plan too: the same gates as any save (ADR-0107), checked on
+    // the new row before anything is stored, so a refusal leaves no design behind.
+    refuse_starts_in_version(tx, auth, id, Some(scope), payload).await?;
 
     let version = write_version_locked(
         tx,
@@ -894,7 +897,7 @@ pub async fn write_version_in_tx(
     grants::authorise_account(tx, auth, scope, Capability::Draw)
         .await
         .map_err(DesignError::Authority)?;
-    refuse_unapproved_starts_in_version(tx, auth, design, scope, payload).await?;
+    refuse_starts_in_version(tx, auth, design, scope, payload).await?;
     write_version_locked(
         tx,
         auth.ring,
@@ -907,10 +910,11 @@ pub async fn write_version_in_tx(
     .await
 }
 
-/// A whole version saved over the head must not start a plan its folder asks to be approved
-/// (sign-off r102-plan-approval), exactly as a change may not. Only read when some folder in
-/// the organisation asks, so a save elsewhere costs one query.
-async fn refuse_unapproved_starts_in_version(
+/// A whole version (a save over the head, or a new design's first) must not start a plan its
+/// folder asks to be approved (sign-off r102-plan-approval) or stops (a freeze or a hard stop on
+/// clashing work, ADR-0107), exactly as a change may not. Only read when some folder in the
+/// organisation has a rule on, so a save elsewhere costs one query.
+async fn refuse_starts_in_version(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     design: DesignId,

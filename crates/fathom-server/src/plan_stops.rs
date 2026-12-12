@@ -7,8 +7,8 @@
 //!
 //! - **Hard stop** (`clash_stop`): a plan may not start while it clashes with other open work:
 //!   a plan or open issue in its own design (read from the graph the change leaves), open work in
-//!   another design whose windows surely overlap (the work index, [`crate::work_clashes`]), or a
-//!   thing an open order holds.
+//!   another design the person may read whose windows surely overlap (the work index,
+//!   [`crate::work_clashes`]), or a thing an open order holds there.
 //! - **Freeze** (`freeze`): no plan may start between two instants. The browser turns the
 //!   Steward's wall times into instants in the zone they chose; the server only compares
 //!   instants, so it needs no time zone database.
@@ -336,11 +336,50 @@ pub fn freeze_json(f: &FreezeLine) -> fathom_canon::Json {
 // The gate
 // ---------------------------------------------------------------------------
 
+/// The designs the person saving may read: the only ones whose work the hard stop counts, so a
+/// refusal never tells them about work they can't open (not even that a serial number has some).
+async fn readable_designs(
+    tx: &Transaction<'_>,
+    auth: &grants::Authority<'_>,
+    verified: &grants::VerifiedAuthorityState,
+) -> Result<BTreeSet<String>, AuthorityError> {
+    let rows = tx
+        .query(
+            "SELECT id, scope_id FROM designs WHERE organisation_id = $1",
+            &[&verified.organisation],
+        )
+        .await?;
+    let mut listed: Vec<(String, crate::repo::ScopeId)> = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let scope: String = r.get(1);
+        let scope = scope
+            .parse()
+            .map_err(|_| AuthorityError::Corrupt("design scope id"))?;
+        listed.push((r.get(0), scope));
+    }
+    let scopes: Vec<crate::repo::ScopeId> = listed.iter().map(|(_, s)| *s).collect();
+    let held = grants::holding_in_verified_state(
+        tx,
+        auth,
+        verified,
+        &scopes,
+        crate::authority::Capability::Read,
+    )
+    .await?;
+    Ok(listed
+        .into_iter()
+        .filter(|(_, s)| held.contains(s))
+        .map(|(d, _)| d)
+        .collect())
+}
+
 /// Does a plan starting in `design` meet other open work the hard stop counts: in another
-/// design with windows that surely overlap, or a thing an open order holds?
+/// design the person may read, with windows that surely overlap, or a thing an open order holds
+/// in a design they may read?
 async fn clashes_elsewhere(
     tx: &Transaction<'_>,
     auth: &grants::Authority<'_>,
+    readable: &BTreeSet<String>,
     design: &str,
     entry: &Entry,
 ) -> Result<bool, AuthorityError> {
@@ -356,23 +395,14 @@ async fn clashes_elsewhere(
     mine.extend(
         holds
             .iter()
+            .filter(|h| readable.contains(&h.design))
             .map(|h| Entry::held(&h.design, &h.device, h.port.as_deref())),
     );
-    // The server judges by everything, not by what the person may read; the refusal names
-    // nothing.
-    let every: BTreeSet<String> = tx
-        .query(
-            "SELECT id FROM designs WHERE organisation_id = $1",
-            &[&organisation],
-        )
-        .await?
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
-    let found = work_clashes::check(tx, &keys, &organisation, &mut mine, &every, false)
+    let found = work_clashes::check(tx, &keys, &organisation, &mut mine, readable, false)
         .await
         .map_err(|_| AuthorityError::Corrupt("work index"))?;
     let element = &mine[0].element;
+    // Only work named in a readable design counts; what they can't open never changes the answer.
     let named = |f: &Found, other_design: bool| match f {
         Found::Named { other, meeting } => {
             meeting.when == When::Overlap
@@ -454,11 +484,19 @@ pub async fn refuse_stopped_starts(
         )
         .await?;
     let approvals = plan_approval::read_approvals(tx, auth, &verified.organisation, design).await?;
+    let readable = if stops {
+        readable_designs(tx, auth, &verified).await?
+    } else {
+        BTreeSet::new()
+    };
     for plan in starting {
         let stopped = match why {
             Some(_) => true,
             None if stops => match facts.iter().find(|f| f.plan == plan.plan) {
-                Some(f) => f.clashes_here || clashes_elsewhere(tx, auth, design, &f.entry).await?,
+                Some(f) => {
+                    f.clashes_here
+                        || clashes_elsewhere(tx, auth, &readable, design, &f.entry).await?
+                }
                 None => false,
             },
             None => false,
