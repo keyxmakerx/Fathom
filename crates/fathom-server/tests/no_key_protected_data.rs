@@ -403,6 +403,19 @@ const TABLES: &[TableClaim] = &[
               seal. A public key is public.",
     },
     TableClaim {
+        name: "engine_versions",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "every version of an installed engine kept (migration 0171): the pack exactly as \
+              installed and its SHA-256. A pack is the dictionary every browser's redaction \
+              gate loads, licensed for anyone to read: no design, no credential, no key.",
+    },
+    TableClaim {
+        name: "design_engine_pins",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "the engine version each design reads with (migration 0172): ids, an engine id, a \
+              version number, who set it and when. No design content, no credential, no key.",
+    },
+    TableClaim {
         name: "member_termix",
         protection: Protection::NoKeyProtectedMaterial,
         why: "Termix switched off for one person (0056): ids, one boolean, who set it and when. \

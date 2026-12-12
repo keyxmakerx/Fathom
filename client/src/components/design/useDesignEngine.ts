@@ -7,9 +7,44 @@
 // joins the same boot rather than start another.
 import { useCallback, useMemo, useRef, useState, type MutableRefObject } from 'react';
 
+import { pinEngine } from '../../api/engines';
 import type { Document } from '../../document/model';
 import { Engine, EngineTrap } from '../../engine/engine';
 import { Mirror } from '../../engine/mirror';
+
+/** The design an engine reads for (ADR-0044 Rule 4): it boots with the version of each engine this design reads
+ * with, and the first paste that reads with one pins it. */
+export interface EngineFor {
+  organisationId: string;
+  designId: string;
+}
+
+/** After `engine` read a paste for `platform`: pin the version it read with, when the design has no pin for that
+ * engine yet or its pin is no longer served. Nothing is said when it fails: the next paste asks again, and the
+ * server refuses a version the design is not served. */
+export function pinAfterReading(engine: Engine, where: EngineFor, platform: string): void {
+  const dict = engine.dictionaries.find((d) => d.platform === platform);
+  if (dict == null || dict.floor === true || dict.engine == null || dict.version == null) return;
+  const facts = engine.designEngines?.engines.find((e) => e.engine === dict.engine);
+  if (facts == null || (facts.pinned === dict.version && facts.moved == null)) return;
+  // One ask per engine at a time: a preview reads a paste twice.
+  const pending = asking.get(engine) ?? new Set<string>();
+  asking.set(engine, pending);
+  if (pending.has(dict.engine)) return;
+  pending.add(dict.engine);
+  const version = dict.version;
+  void pinEngine(where.organisationId, where.designId, dict.engine, version, 'read')
+    .then(
+      () => {
+        facts.pinned = version;
+        facts.moved = null;
+      },
+      () => {},
+    )
+    .finally(() => pending.delete(facts.engine));
+}
+
+const asking = new WeakMap<Engine, Set<string>>();
 
 export interface DesignEngine {
   /** The mirror; null before it has booted, or after a trap until the next need boots another. */
@@ -27,18 +62,23 @@ export interface DesignEngine {
   discardTrapped: () => void;
   /** Boots the engine once. */
   ensureMirror: () => Promise<Mirror>;
+  /** The design's engine versions changed (a Steward chose another): the next need boots with them. */
+  reboot: () => void;
   /** Syncs `target` into the module, measuring what it cost. */
   loadInto: (mirror: Mirror, target: Document, discard?: () => void) => void;
   /** How long the last sync of the module took, ms; null before there has been a measurable one. */
   loadCostMs: () => number | null;
 }
 
-export function useDesignEngine(): DesignEngine {
+export function useDesignEngine(where?: EngineFor): DesignEngine {
   const mirrorRef = useRef<Mirror | null>(null);
   const engineRef = useRef<Engine | null>(null);
   const mirrorPromiseRef = useRef<Promise<Mirror> | null>(null);
   const mirrorLoadedDocRef = useRef<Document | null>(null);
   const [version, setVersion] = useState(0);
+  // Read at each boot, so a boot after a re-render uses the design as it is now.
+  const whereRef = useRef(where);
+  whereRef.current = where;
 
   const discardTrapped = useCallback(() => {
     mirrorRef.current = null;
@@ -50,7 +90,10 @@ export function useDesignEngine(): DesignEngine {
   const ensureMirror = useCallback((): Promise<Mirror> => {
     if (mirrorRef.current?.trapped) discardTrapped();
     if (mirrorPromiseRef.current == null) {
-      mirrorPromiseRef.current = Engine.init().then((engine) => {
+      const where = whereRef.current;
+      const source = where == null ? 'server' : { design: where };
+      mirrorPromiseRef.current = Engine.init(undefined, source).then((engine) => {
+        if (where != null) engine.onRead = (platform) => pinAfterReading(engine, where, platform);
         const mirror = new Mirror(engine);
         engineRef.current = engine;
         mirrorRef.current = mirror;
@@ -59,6 +102,11 @@ export function useDesignEngine(): DesignEngine {
       });
     }
     return mirrorPromiseRef.current;
+  }, [discardTrapped]);
+
+  const reboot = useCallback(() => {
+    engineRef.current = null;
+    discardTrapped();
   }, [discardTrapped]);
 
   // Checks sizes its wait and its guard by the last sync's cost. After the first full load the next sync is a
@@ -86,8 +134,8 @@ export function useDesignEngine(): DesignEngine {
   const loadCostMs = useCallback(() => loadCostRef.current, []);
 
   return useMemo(
-    () => ({ mirrorRef, engineRef, mirrorLoadedDocRef, version, discardTrapped, ensureMirror, loadInto, loadCostMs }),
-    [version, discardTrapped, ensureMirror, loadInto, loadCostMs],
+    () => ({ mirrorRef, engineRef, mirrorLoadedDocRef, version, discardTrapped, ensureMirror, reboot, loadInto, loadCostMs }),
+    [version, discardTrapped, ensureMirror, reboot, loadInto, loadCostMs],
   );
 }
 

@@ -20,6 +20,7 @@ import {
   str,
   type Rec,
 } from "./json";
+import { body } from "./fieldDefinitions";
 import { signedFetch } from "./signedFetch";
 
 /** How a pack is shown: signed by a listed key (with the name the admin gave it), signed by
@@ -82,6 +83,8 @@ export function parseServedDictionaries(bytes: Uint8Array): ServedDictionaries {
       return {
         platform: str(d, "platform", what),
         engine: str(d, "engine", what),
+        version: optInt(d, "version", what) ?? undefined,
+        floor: d.floor === true,
         files: arrayOf(d, "files", what).map((f) => {
           const file = asRec(f, what);
           return {
@@ -98,6 +101,106 @@ export async function fetchServedDictionaries(): Promise<ServedDictionaries> {
   return parseServedDictionaries(
     await signedFetch("GET", "/engines/dictionaries"),
   );
+}
+
+// ---------------------------------------------------------------------------
+// The version each design reads with (ADR-0044 Rule 4; `engine_pins.rs`)
+// ---------------------------------------------------------------------------
+
+/** What reading with the newest version would change, statement by statement ("platform: path",
+ * `$` for a value), each way. `named` holds at most a dozen; `count` is all of them. */
+export interface EngineOffer {
+  readsMore: { count: number; named: string[] };
+  readsFewer: { count: number; named: string[] };
+}
+
+export interface DesignEngine extends ServedEngine {
+  /** The newest version installed. `version` is the one this design reads with. */
+  newest: number;
+  /** The version this design was pinned to; null before its first paste with this engine. */
+  pinned: number | null;
+  /** Reading with an older version than the newest, on purpose. */
+  held: boolean;
+  /** Set when the pinned version is not served any more: why, in words. */
+  moved: string | null;
+  /** When held: what the newest would change. */
+  offer: EngineOffer | null;
+  pinnedBy: string | null;
+  pinnedAtUnix: number | null;
+}
+
+export interface DesignEngines {
+  engines: DesignEngine[];
+  dictionaries: PlatformDictionary[];
+  /** Whether the caller may choose the version (a Steward). */
+  steward: boolean;
+}
+
+const designEnginesPath = (organisationId: string, designId: string): string =>
+  `/organisations/${encodeURIComponent(organisationId)}/designs/${encodeURIComponent(designId)}/engines`;
+
+function offerSide(r: Rec, key: string, what: string): { count: number; named: string[] } {
+  const side = asRec(r[key], what);
+  return { count: int(side, "count", what), named: strings(side, "named", what) };
+}
+
+export function parseDesignEngines(bytes: Uint8Array): DesignEngines {
+  const what = "design engines";
+  const served = parseServedDictionaries(bytes);
+  const page = jsonObject(bytes, what);
+  const raw = arrayOf(page, "engines", what).map((v) => asRec(v, what));
+  return {
+    dictionaries: served.dictionaries,
+    steward: page.steward === true,
+    engines: served.engines.map((e, i) => {
+      const r = raw[i];
+      const offer = r.offer == null ? null : asRec(r.offer, what);
+      return {
+        ...e,
+        newest: int(r, "newest", what),
+        pinned: optInt(r, "pinned", what),
+        held: r.held === true,
+        moved: optStr(r, "moved", what),
+        offer: offer == null ? null : { readsMore: offerSide(offer, "reads_more", what), readsFewer: offerSide(offer, "reads_fewer", what) },
+        pinnedBy: optStr(r, "pinned_by", what),
+        pinnedAtUnix: optInt(r, "pinned_at_unix", what),
+      };
+    }),
+  };
+}
+
+export async function fetchDesignEngines(organisationId: string, designId: string): Promise<DesignEngines> {
+  return parseDesignEngines(await signedFetch("GET", designEnginesPath(organisationId, designId)));
+}
+
+/** What a pin call did: `why` is null when the design already read with that version. */
+export interface PinOutcome {
+  engine: string;
+  version: number;
+  from: number | null;
+  why: "read" | "followed" | "chosen" | null;
+}
+
+/** After a paste read with `version` of `engine` (`read`), or a Steward's choice (`choose`). */
+export async function pinEngine(
+  organisationId: string,
+  designId: string,
+  engine: string,
+  version: number,
+  why: "read" | "choose",
+): Promise<PinOutcome> {
+  const what = "engine pin";
+  const reply = jsonObject(
+    await signedFetch("POST", `${designEnginesPath(organisationId, designId)}/pin`, body({ engine, version, why })),
+    what,
+  );
+  const w = optStr(reply, "why", what);
+  return {
+    engine: str(reply, "engine", what),
+    version: int(reply, "version", what),
+    from: optInt(reply, "from", what),
+    why: w === "read" || w === "followed" || w === "chosen" ? w : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -125,6 +228,8 @@ export interface InstalledEngine extends Partial<TrustFacts> {
   changedAtUnix: number;
   /** Set when the row does not verify or the pack no longer passes its check: not served. */
   problem: string | null;
+  /** Every version kept, and how many designs read with each (ADR-0044 Rule 4). */
+  kept: { version: number; designs: number }[];
   name?: string;
   vendor?: string;
   claimedAuthor?: string;
@@ -181,6 +286,10 @@ export function parseEnginesOverview(bytes: Uint8Array): EnginesOverview {
         changedBy: str(e, "changed_by", what),
         changedAtUnix: int(e, "changed_at_unix", what),
         problem: optStr(e, "problem", what),
+        kept: (Array.isArray(e.kept) ? e.kept : []).map((k) => {
+          const r = asRec(k, what);
+          return { version: int(r, "version", what), designs: int(r, "designs", what) };
+        }),
       };
       if (typeof e.name !== "string") return base;
       return {

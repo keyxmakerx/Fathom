@@ -64,6 +64,7 @@ import { useGhostRef } from '../shell/ghost';
 import type { PaletteAction } from '../shell/palette';
 import { PaletteRegistryContext, createPaletteRegistry } from '../shell/paletteRegistry';
 import { AboutSheet } from '../about/AboutSheet';
+import { ReadingEnginesSheet } from '../engines/ReadingEnginesSheet';
 import { ShortcutsSheet } from '../shell/ShortcutsSheet';
 import { EDITS_OFF } from '../shell/hintWords';
 import { isTypingTarget, matches, shortcutText } from '../shell/shortcuts';
@@ -175,7 +176,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   const { organisationId, organisationName = '', designId, capability, scopeId, onZoomChange, onPlaceChange, openDevice, scanRequest, onOpenScan, ...shellProps } = props;
   const session = useDesignSession(organisationId, designId, capability);
   // ADR-0091 as built: one checks engine for the design, shared by the Canvas and Inventory places so every view has Checks.
-  const designEngine = useDesignEngine();
+  const designEngine = useDesignEngine({ organisationId, designId });
   const [focus, setFocus] = useState<Selection | null>(null);
   // Selecting a thing from outside the drawing (stepping through what changed) without opening it.
   const [selectRequest, setSelectRequest] = useState<{ selection: Selection } | null>(null);
@@ -294,6 +295,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // r135: "About" in Ctrl K opens the same sheet as the account menu's row.
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [enginesOpen, setEnginesOpen] = useState(false);
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!matches(event, 'shortcuts') || isTypingTarget(event.target)) return;
@@ -946,6 +948,9 @@ export function DesignPlace(props: DesignPlaceProps) {
         : []),
       ...(doc != null && pickedSave == null ? [{ id: 'docs', label: 'Open Docs', keywords: ['documentation', 'notes'], run: () => docs.setView({ kind: 'list' }) }] : []),
       { id: 'shortcuts', label: 'Show keyboard shortcuts', hint: shortcutText('shortcuts'), keywords: ['keys', 'help'], run: () => setShortcutsOpen(true) },
+      ...(doc != null
+        ? [{ id: 'reading-engines', label: 'Reading engines', keywords: ['engine', 'dictionary', 'version', 'paste', 'pin', 'upgrade', 'redaction'], run: () => setEnginesOpen(true) }]
+        : []),
       { id: 'about', label: 'About this Fathom', keywords: ['about', 'version', 'build', 'connections', 'self-test', 'check'], run: () => setAboutOpen(true) },
       {
         id: 'theme',
@@ -1428,6 +1433,7 @@ export function DesignPlace(props: DesignPlaceProps) {
       {printMode === 'preview' && printJob && <PrintPreview job={printJob} onClose={closePrint} />}
       {shortcutsOpen && <ShortcutsSheet onClose={() => setShortcutsOpen(false)} />}
       {aboutOpen && <AboutSheet onClose={() => setAboutOpen(false)} />}
+      {enginesOpen && <ReadingEnginesSheet organisationId={organisationId} designId={designId} onClose={() => setEnginesOpen(false)} onChanged={designEngine.reboot} />}
       {phone && printMode === 'closed' && (
         <PhoneTabs
           place={props.place}

@@ -407,6 +407,10 @@ async function main() {
     if (method === 'GET' && p === '/engines/dictionaries') {
       return json({ engines: [], dictionaries: treeDictionaries().map((d) => ({ ...d, engine: 'tree', floor: false })) });
     }
+    // The same for an open design (ADR-0044 Rule 4): the tree is the image's own dictionary, so nothing is pinned.
+    if (method === 'GET' && /^\/organisations\/[^/]+\/designs\/[^/]+\/engines$/.test(p)) {
+      return json({ engines: [], dictionaries: treeDictionaries().map((d) => ({ ...d, engine: 'tree', floor: true })), steward: false });
+    }
     if (method === 'GET' && p === '/organisations') {
       // `orgs=many` (sign-off ui-r1-narrow): two more organisations and a practice space, for Home's list and picker.
       if (params.get('orgs') === 'many') {

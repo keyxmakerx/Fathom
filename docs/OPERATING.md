@@ -874,6 +874,12 @@ Fathom shipped: those platforms fall back to the shipped dictionary, and so does
 enabled engine names fewer secrets than the image now ships (its row says so, and Turn on is
 refused). Removing an engine keeps its record, so every fence still holds if it comes back. Every act is in the site chain. How to build, sign and check a pack: `docs/ENGINES.md`.
 
+Every version you install is kept, and each design reads with the version its first paste read
+with until a Steward moves it, so installing a newer engine does not change existing designs. A
+design is moved to the newest anyway when the newest destroys a secret its version does not. The
+row shows how many designs are pinned; removing or turning off an engine is still allowed, and
+those designs then read with what is served.
+
 The image installs its own engines on first start and keeps the ones it installed in step with newer
 images. One you installed, upgraded or removed is yours and the image never changes it. A backup
 carries the installed engines and the trusted keys with everything else in the database.

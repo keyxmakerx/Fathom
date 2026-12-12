@@ -1534,7 +1534,9 @@ into the distroless runtime stage from the build stage. `FATHOM_SCHEMA_ROOT` ove
   browser's gate gets its dictionaries from `GET /engines/dictionaries`, no longer from its bundle. The
   image's engines are built from `corpus/engines/` and `corpus/dict/` on start; they install unsigned
   until Fathom's own key exists. `fathom-server engine` builds, signs and inspects packs
-  (`docs/ENGINES.md`). Not built: pinning per design, the redaction-unproven refusal. The catalogue
+  (`docs/ENGINES.md`). Pinned per design (2026-12-12): every version is kept, a design reads with
+  the version its first paste read with unless a newer one destroys more, and a Steward moves it under
+  Search › Reading engines, seeing what would change. Not built: the redaction-unproven refusal. The catalogue
   and teaching corpus are still read from `corpus/` at start. Every device fact is cited with its read
   date; every credential test uses the length the device accepts.
   - **Home-lab catalogue** (2026-10-10): MikroTik, TP-Link, Netgear, Netgate, Protectli, QNAP, Synology,

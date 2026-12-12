@@ -51,6 +51,7 @@ import { JotView } from '../jot/JotView';
 import { ShelfRoom } from './ShelfRoom';
 import { deviceChassis, jotPlates, jotSpot, originOf } from '../jot/jotLayout';
 import { PasteCard, type PasteState } from '../paste/PasteCard';
+import { readingLine } from '../engines/ReadingEnginesSheet';
 import { SuggestCard } from '../suggest/SuggestCard';
 import { FolderCard } from '../paste/FolderCard';
 import { applyFolder, dragHasFiles, filesFromDrop, planFolder, type FolderFile, type FolderRow } from '../paste/configFolder';
@@ -1374,10 +1375,13 @@ export function RacksPlace(props: RacksPlaceProps) {
       withMirror()
         .then((mirror) => {
           const at = openSpot();
+          // Said from what the design read with before this paste; the pin it sets lands after the card shows.
+          const engine = engineRef.current;
+          const said = (p: string) => (engine == null ? null : readingLine(engine.dictionaries, engine.designEngines, p));
           const preview = previewPaste(mirror, doc, text, at, actorOpts(accountId), platform);
           // The module now holds the scratch design the preview was read from.
           mirrorLoadedDocRef.current = null;
-          setPasteState({ kind: 'card', preview, base: doc });
+          setPasteState({ kind: 'card', preview, base: doc, reading: said(preview.platform) });
         })
         .catch((error: unknown) => {
           mirrorLoadedDocRef.current = null;
@@ -1390,7 +1394,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           setPasteState({ kind: 'refused', message: tidySentence(refusalFor(error)?.refused ?? refusalSentence(error)) });
         });
     },
-    [doc, canDraw, withMirror, openSpot, accountId, selectedChassis, mirrorLoadedDocRef],
+    [doc, canDraw, withMirror, openSpot, accountId, selectedChassis, mirrorLoadedDocRef, engineRef],
   );
   // A folder of configs dropped on the canvas (r29-pull A): each file read as a paste, matched by hostname. One file
   // dropped is a paste. The texts are held only while the card is open.
