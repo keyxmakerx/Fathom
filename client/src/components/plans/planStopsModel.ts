@@ -24,8 +24,8 @@ export function sureClashes(clashes: readonly WorkClash[], unseen: Unseen | null
 /** Why a planned plan can't start now because of its folder's stops, or null. */
 export function stopWhy(stops: boolean, freezes: readonly Freeze[], sure: number, nowUnix: number): string | null {
   const now = freezes.find((f) => inForce(f, nowUnix));
-  if (now) return `A change freeze is in force: ${freezeWords(now)}. It can start as an emergency.`;
-  if (stops && sure > 0) return 'This folder stops clashing work. Move it, or start it as an emergency.';
+  if (now) return `A change freeze is in force: ${freezeWords(now)}. A Maintenance tech can still start it as an emergency.`;
+  if (stops && sure > 0) return 'This folder stops clashing work from starting. Move it, or a Maintenance tech can start it as an emergency.';
   return null;
 }
 

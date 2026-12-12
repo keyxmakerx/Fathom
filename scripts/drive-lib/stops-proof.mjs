@@ -39,6 +39,7 @@ export async function runStops(browser, ctxA, seed, { signIn, password, shots })
   // The Harbour design's plan: held by the freeze, its window in the freeze.
   const openPlan = async () => {
     await A.getByRole('tab', { name: 'Designs' }).click();
+    await A.waitForTimeout(500);
     await A.getByText(/Harbour/).first().click().catch(() => undefined);
     await A.locator('.drawing').waitFor({ timeout: 20000 }).catch(() => undefined);
     await A.getByRole('tab', { name: 'Diagram' }).first().click().catch(() => undefined);
@@ -57,18 +58,24 @@ export async function runStops(browser, ctxA, seed, { signIn, password, shots })
   check('P1. Start is off while it is held', await A.getByTestId('plans-start').isDisabled());
   const warn = await A.getByTestId('plans-freeze-warning').innerText().catch(() => '');
   check('P2. its window is said to fall in the freeze', /falls in a change freeze/.test(warn), warn);
-  check('P3. Ann may still start it as an emergency', (await A.getByTestId('plans-emergency').count()) === 1);
+  // Ann is a Steward, not a Maintenance tech: the emergency start is not hers to offer.
+  check('P3. a Steward without the emergency start power is not offered one', (await A.getByTestId('plans-emergency').count()) === 0);
   await A.getByTestId('plans-approval').scrollIntoViewIfNeeded();
   await shot('p1-plan-held-by-freeze');
 
   // The Work tab marks the window.
-  await A.getByRole('button', { name: 'Northwind Networks' }).first().click();
+  const home = async () => {
+    await A.goto(new URL(A.url()).origin);
+    await A.getByRole('button', { name: 'Northwind Networks' }).first().click({ timeout: 30000 });
+  };
+  await home();
   await A.getByRole('tab', { name: 'Work' }).last().click();
   await A.getByTestId('work-frozen').first().waitFor({ timeout: 30000 });
   check('W1. the Work tab marks the plan in the freeze', /In a change freeze: Year-end change freeze/.test(await A.getByTestId('work-frozen').first().innerText()));
   await shot('w1-work-frozen');
 
   // End the freeze: the clash with Harbour Clinic's order hold still holds the plan.
+  await home();
   await A.getByRole('tab', { name: 'Steward' }).click();
   await A.getByRole('button', { name: 'Folders' }).first().click();
   await A.getByTestId('folder-freezes-open').first().click();
