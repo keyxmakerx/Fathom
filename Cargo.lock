@@ -568,6 +568,7 @@ dependencies = [
  "fathom-http1",
  "fathom-id",
  "fathom-ingest",
+ "fathom-inventory",
  "fathom-ir",
  "fathom-orders",
  "fathom-schema",

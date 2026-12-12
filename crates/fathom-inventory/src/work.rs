@@ -365,6 +365,25 @@ fn open_plan(g: &Graph, n: NodeId) -> Option<OpenPlan> {
     })
 }
 
+/// Every open It's down issue, with the ids it names: its device and its steps' targets.
+fn open_issues(g: &Graph) -> Vec<(NodeId, Vec<String>)> {
+    g.nodes_of_kind(NodeKind::Issue)
+        .filter(|n| n.absent_since.is_none())
+        .map(|n| n.id)
+        .filter(|i| field_text(g, *i, IssueField::Stage.key()).is_none_or(|s| s == "open"))
+        .map(|issue| {
+            let ids = std::iter::once(text(g, issue, IssueField::Device.key()))
+                .chain(
+                    children(g, issue, EdgeKind::HasIssueStep)
+                        .into_iter()
+                        .flat_map(|s| lines(field_text(g, s, IssueStepField::Targets.key()))),
+                )
+                .collect();
+            (issue, ids)
+        })
+        .collect()
+}
+
 fn open_plans(g: &Graph) -> Vec<OpenPlan> {
     g.nodes_of_kind(NodeKind::MaintenancePlan)
         .filter(|n| n.absent_since.is_none())
@@ -492,23 +511,8 @@ pub fn plan_clashes(g: &Graph, plan: NodeId) -> PlanClashes {
     }
 
     // An open issue has no window: it is open now, so it clashes with any window.
-    for issue in g
-        .nodes_of_kind(NodeKind::Issue)
-        .filter(|n| n.absent_since.is_none())
-        .map(|n| n.id)
-    {
-        let stage =
-            field_text(g, issue, IssueField::Stage.key()).unwrap_or_else(|| "open".to_owned());
-        if stage != "open" {
-            continue;
-        }
-        let ids: Vec<String> = std::iter::once(text(g, issue, IssueField::Device.key()))
-            .chain(
-                children(g, issue, EdgeKind::HasIssueStep)
-                    .into_iter()
-                    .flat_map(|s| lines(field_text(g, s, IssueStepField::Targets.key()))),
-            )
-            .collect();
+    for (issue, ids) in open_issues(g) {
+        let stage = "open".to_owned();
         let shared: Vec<NodeId> = devices_of(g, &ids)
             .intersection(&my_devices)
             .copied()
@@ -636,6 +640,43 @@ pub fn held_clashes(g: &Graph, plan: NodeId, held: &[Held]) -> Vec<HeldClash> {
         .collect()
 }
 
+/// What one piece of open work could touch, for comparing work across designs (r105 part 2):
+/// the same devices and ports [`plan_clashes`] compares inside one design.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    pub work: NodeId,
+    /// Display id and name, as a clash names them (a port reads `device port`), in name order.
+    pub devices: Vec<(String, String)>,
+    pub ports: Vec<(String, String)>,
+}
+
+/// The reach of every open plan and open It's down issue in a design. The server keeps it in the
+/// estate index, so work in one design can be compared with work in another.
+pub fn open_reach(g: &Graph) -> Vec<Reach> {
+    let plans = open_plans(g).into_iter().map(|p| (p.id, p.ids));
+    plans
+        .chain(open_issues(g))
+        .map(|(work, ids)| Reach {
+            work,
+            devices: named(g, devices_of(g, &ids)),
+            ports: named(g, ports_of(g, &ids)),
+        })
+        .collect()
+}
+
+/// Whether a window names its zone at both ends (`Z` or an offset), so it can be compared with a
+/// window kept in another time zone. A bare date or a wall time does not.
+pub fn window_is_zoned(start: &str, end: &str) -> bool {
+    let zoned = |t: &str| {
+        let t = t.trim();
+        t.len() > 16 && moment(t).is_some_and(|(_, bare)| !bare) && {
+            let tail = &t[16..];
+            tail.ends_with(['Z', 'z']) || tail.contains(['+', '-'])
+        }
+    };
+    zoned(start) && (end.trim().is_empty() || zoned(end))
+}
+
 /// A plan under way on a device, for It's down (r105 "trouble" A).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Running {
@@ -702,6 +743,15 @@ mod tests {
         assert_eq!(moment("2026-11-04T22:00:5"), None);
         assert!(moment("2026-11-04T22:00:05.123-05:30").is_some());
         assert_eq!(moment("２０２６-11-04"), None);
+    }
+
+    #[test]
+    fn knows_a_zoned_window() {
+        assert!(window_is_zoned("2026-11-04T22:00Z", "2026-11-04T23:00+01:00"));
+        assert!(window_is_zoned("2026-11-04T22:00:00-05:00", ""));
+        assert!(!window_is_zoned("2026-11-04T22:00", "2026-11-04T23:00Z"));
+        assert!(!window_is_zoned("2026-11-04", ""));
+        assert!(!window_is_zoned("", ""));
     }
 
     #[test]

@@ -9533,6 +9533,310 @@ async fn work_reaches_the_work_tab_with_a_fathom_number_and_only_for_readers() {
     assert!(String::from_utf8_lossy(&body).contains(&format!("\"{plan}\":{number}")));
 }
 
+// ---------------------------------------------------------------------------
+// Work that clashes across designs (sign-off r105 part 2, ADR-0107)
+// ---------------------------------------------------------------------------
+
+/// One side of a link between sites: a device with a serial and one port, the port's cable to an
+/// `ExternalPeer` naming `far` when given, and an open plan on the cable (or, with no link, on the
+/// device), assigned to `assignee`. Answers the payload, the port's, the plan's and the device's ids.
+fn a_payload_with_linked_work(
+    seed: u128,
+    hostname: &str,
+    serial: &str,
+    far: Option<(&str, &str)>,
+    plan: (&str, &str, &str, &str),
+) -> (Vec<u8>, String, String, String) {
+    use fathom_ir::generated::ir_types::{
+        ChassisField, DeviceField, ExternalPeerField, MaintenancePlanField, MaintenancePlanStage,
+        PhysicalPortField, PlanStepField, PlanStepKind,
+    };
+    let at = |k: u128| Ulid(seed * 100 + k);
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(at(1)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(at(2))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(at(3)), "clash fixture").expect("open batch");
+    let device = g
+        .insert_node(NodeKind::Device, at(4), prov.clone())
+        .expect("device");
+    g.set_field(
+        device.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier(hostname.into()),
+        prov.clone(),
+    )
+    .expect("hostname");
+    let chassis = g
+        .insert_node(NodeKind::Chassis, at(5), prov.clone())
+        .expect("chassis");
+    g.set_field(
+        chassis.into(),
+        ChassisField::Serial.key(),
+        scalar::Identifier(serial.into()),
+        prov.clone(),
+    )
+    .expect("serial");
+    g.insert_edge(EdgeKind::HasChassis, at(6), device, chassis, prov.clone())
+        .expect("has chassis");
+    let port = g
+        .insert_node(NodeKind::PhysicalPort, at(7), prov.clone())
+        .expect("port");
+    g.set_field(
+        port.into(),
+        PhysicalPortField::Label.key(),
+        scalar::Text("xe-0/0/1".into()),
+        prov.clone(),
+    )
+    .expect("port label");
+    g.insert_edge(EdgeKind::HasPort, at(8), chassis, port, prov.clone())
+        .expect("has port");
+    let target = match far {
+        Some((far_design, far_port)) => {
+            let peer = g
+                .insert_node(NodeKind::ExternalPeer, at(9), prov.clone())
+                .expect("peer");
+            for (key, value) in [
+                (ExternalPeerField::FarDesign.key(), far_design),
+                (ExternalPeerField::FarElement.key(), far_port),
+            ] {
+                g.set_field(peer.into(), key, scalar::Identifier(value.into()), prov.clone())
+                    .expect("far end");
+            }
+            g.set_field(
+                peer.into(),
+                ExternalPeerField::Label.key(),
+                scalar::Text("far site".into()),
+                prov.clone(),
+            )
+            .expect("peer label");
+            let cable = g
+                .insert_node(NodeKind::Cable, at(10), prov.clone())
+                .expect("cable");
+            g.insert_edge(EdgeKind::Terminates, at(11), cable, port, prov.clone())
+                .expect("near end");
+            g.insert_edge(EdgeKind::Terminates, at(12), cable, peer, prov.clone())
+                .expect("far end");
+            cable.to_string()
+        }
+        None => device.to_string(),
+    };
+    let (title, start, end, assignee) = plan;
+    let p = g
+        .insert_node(NodeKind::MaintenancePlan, at(13), prov.clone())
+        .expect("plan");
+    for (key, value) in [
+        (MaintenancePlanField::Title.key(), title),
+        (MaintenancePlanField::WindowStart.key(), start),
+        (MaintenancePlanField::WindowEnd.key(), end),
+        (MaintenancePlanField::AssignedTo.key(), assignee),
+    ] {
+        if !value.is_empty() {
+            g.set_field(p.into(), key, scalar::Text(value.into()), prov.clone())
+                .expect("plan field");
+        }
+    }
+    g.set_field(
+        p.into(),
+        MaintenancePlanField::Stage.key(),
+        MaintenancePlanStage::from_token("planned"),
+        prov.clone(),
+    )
+    .expect("stage");
+    let step = g
+        .insert_node(NodeKind::PlanStep, at(14), prov.clone())
+        .expect("step");
+    g.set_field(step.into(), PlanStepField::Ordinal.key(), 1u32, prov.clone())
+        .expect("ordinal");
+    g.set_field(
+        step.into(),
+        PlanStepField::Kind.key(),
+        PlanStepKind::from_token("other"),
+        prov.clone(),
+    )
+    .expect("kind");
+    g.set_field(
+        step.into(),
+        PlanStepField::Targets.key(),
+        scalar::Text(target),
+        prov.clone(),
+    )
+    .expect("targets");
+    g.insert_edge(EdgeKind::HasStep, at(15), p, step, prov)
+        .expect("has step");
+    g.end_batch().expect("close batch");
+    (
+        fathom_workspace::write_plain(&g).expect("a graph this crate built must write"),
+        port.to_string(),
+        p.to_string(),
+        device.to_string(),
+    )
+}
+
+/// **Work clashes across designs.** A plan on one end of a link between sites meets a plan on the
+/// far device; the person on both is marked busy on the Work tab; work in a design the caller
+/// can't read is said only as "other work you can't open" on their own device, and never through
+/// a serial number alone.
+#[tokio::test]
+async fn work_clashes_across_designs_named_where_readable_and_unseen_where_not() {
+    use fathom_canon::Json;
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (network, building_a, building_b, _) = a_scope_tree(&pool, &estate).await;
+    let new_design = |scope| {
+        let pool = pool.clone();
+        let org = estate.organisation;
+        let steward = estate.steward.account;
+        async move {
+            designs::create_design(&pool, org, steward, scope)
+                .await
+                .expect("create design")
+        }
+    };
+    let a = new_design(building_a).await;
+    let b = new_design(building_b).await;
+    let (_, c) = a_scope_and_design(&pool, &estate).await;
+    let (_, d) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let reader =
+        a_member_with_scope(&pool, &ring, &estate, "reader", network, Capability::Read).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let sam = drawer.account.to_string();
+    let (a_id, b_id, c_id, d_id) = (a.to_string(), b.to_string(), c.to_string(), d.to_string());
+
+    // B first, so A can link to its port; C links to A's; D only shares B's serial.
+    let (pb, b_port, b_plan, b_device) = a_payload_with_linked_work(
+        71,
+        "edge-b",
+        "SNB20020",
+        None,
+        ("B firmware", "2026-11-05T01:00", "2026-11-05T03:00", &sam),
+    );
+    let (pa, a_port, a_plan, _) = a_payload_with_linked_work(
+        72,
+        "edge-a",
+        "SNA10010",
+        Some((&b_id, &b_port)),
+        ("A uplink swap", "2026-11-04T22:00", "2026-11-05T02:00", &sam),
+    );
+    let (pc, _, _, _) = a_payload_with_linked_work(
+        73,
+        "edge-c",
+        "SNC30030",
+        Some((&a_id, &a_port)),
+        ("C hidden work", "", "", ""),
+    );
+    let (pd, _, _, _) = a_payload_with_linked_work(
+        74,
+        "edge-d",
+        "SNB20020",
+        None,
+        ("D serial twin", "", "", ""),
+    );
+    for (design, payload) in [(&a_id, &pa), (&b_id, &pb), (&c_id, &pc), (&d_id, &pd)] {
+        let path = format!(
+            "/organisations/{}/designs/{}/versions?base=0",
+            estate.organisation, design
+        );
+        let (status, body) = call(
+            addr,
+            &drawer,
+            "POST",
+            &path,
+            &save_body(CURRENT_SCHEMA_WIRE_VERSION, payload),
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    }
+
+    let clashes = format!("/organisations/{}/work/clashes", estate.organisation);
+    let ask = |design: &str, plan: &str| {
+        canon(vec![("design", jstr(design)), ("plan", jstr(plan))])
+    };
+    // The rebuilds run after the saves go quiet; poll until all four are in.
+    let mut text = String::new();
+    for _ in 0..60 {
+        let (status, body) = call(addr, &reader, "POST", &clashes, &ask(&a_id, &a_plan)).await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        text = String::from_utf8_lossy(&body).into_owned();
+        if text.contains("B firmware") && text.contains("\"unseen\"") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(text.contains("B firmware"), "the far device's plan, named: {text}");
+    assert!(
+        text.contains("edge-a xe-0/0/1"),
+        "named by the reader's own end of the link: {text}"
+    );
+    assert!(text.contains("\"unseen\""), "work they can't open is said: {text}");
+    for secret in ["C hidden work", "edge-c", &c_id, "D serial twin", &d_id, "SNC30030"] {
+        assert!(!text.contains(secret), "nothing of {secret} leaks: {text}");
+    }
+
+    // From B: A is named; D shares only a serial, so the reader hears nothing of it.
+    let (status, body) = call(addr, &reader, "POST", &clashes, &ask(&b_id, &b_plan)).await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("A uplink swap"), "{text}");
+    assert!(
+        !text.contains("\"unseen\"") && !text.contains(&d_id),
+        "a serial alone says nothing about a design they can't read: {text}"
+    );
+    // The steward reads D, so the serial twin is named there.
+    let mut text = String::new();
+    for _ in 0..20 {
+        let (_, body) = call(addr, &estate.steward, "POST", &clashes, &ask(&b_id, &b_plan)).await;
+        text = String::from_utf8_lossy(&body).into_owned();
+        if text.contains("D serial twin") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(text.contains("D serial twin"), "{text}");
+
+    // Asking about a design the caller can't read is refused.
+    let (status, _) = call(addr, &reader, "POST", &clashes, &ask(&c_id, &a_plan)).await;
+    assert_ne!(status, "200");
+
+    // Things an order holds: B's port meets both B's plan and A's (through the link), and a
+    // thing in a design the reader can't read is passed over.
+    let held = canon(vec![(
+        "things",
+        Json::Arr(vec![
+            Json::Arr(vec![jstr(&b_id), jstr(&b_device), jstr(&b_port)]),
+            Json::Arr(vec![jstr(&c_id), jstr(&b_device), Json::Null]),
+        ]),
+    )]);
+    let (status, body) = call(addr, &reader, "POST", &clashes, &held).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("B firmware") && text.contains("A uplink swap"),
+        "{text}"
+    );
+    assert!(text.contains("edge-b xe-0/0/1"), "the held port, by name: {text}");
+
+    // The Work tab: each row carries its clashes, and Sam is busy on both.
+    let work = format!("/organisations/{}/work/page", estate.organisation);
+    let (status, body) = call(addr, &reader, "POST", &work, &canon(vec![])).await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("\"clashes\""), "{text}");
+    assert!(text.contains("\"busy\""), "{text}");
+    assert!(!text.contains("\"touch\""), "the reach stays on the server: {text}");
+    for secret in ["C hidden work", "edge-c", "D serial twin"] {
+        assert!(!text.contains(secret), "nothing of {secret} leaks: {text}");
+    }
+}
+
 /// **The IP plan store's routes (ADR-0083): a steward plans a prefix, next free looks without
 /// holding, a take hands out the lowest free block under a key and the same key again answers the
 /// same block, a member with no grant sees nothing, and a prefix with host bits is refused with a
@@ -10477,6 +10781,7 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         addresses: Vec::new(),
         ports: Vec::new(),
         work: None,
+        touch: None,
     };
     let version_two = vec![
         row("e1", "device", "core-sw-01", "PE3714AF0001"),

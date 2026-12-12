@@ -84,6 +84,7 @@ pub mod device_reading;
 pub mod discovery;
 pub mod engine;
 pub mod estate;
+pub mod work_clashes;
 pub mod faceplate_templates;
 pub mod field_defs;
 pub mod firmware;
