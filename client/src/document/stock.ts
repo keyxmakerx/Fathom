@@ -16,6 +16,7 @@
 import { encodeOptic, opticOf, removeCard, setCardField, setOptic, chassisOfCard, slotPath, type Optic } from './cards';
 import { addEdge, addNode, begin, createFreeBox, finish, foldFrom, setNodeField, tombstone, type Build } from './freeform';
 import { hasUnsafe, oneLine } from '../import/text';
+import { cleanVersion, schemeOfModel } from './firmware';
 import {
   archiveField,
   assertHand,
@@ -127,6 +128,9 @@ export interface StockItemView {
   /** Who is bringing it and their tracking number, while it is in transit (ADR-0096). Typed only. */
   carrier: string | null;
   tracking: string | null;
+  /** The firmware it carries, and the version scheme it is read in (INV-4). */
+  version: string | null;
+  platform: string | null;
   /** The plan step it is kept for, while reserved. */
   reservedFor: string | null;
   /** The issue it went away for, while in repair. */
@@ -174,6 +178,8 @@ function readItem(doc: Document, n: GraphNode): StockItemView {
     note: s('note'),
     carrier: s('carrier'),
     tracking: s('tracking'),
+    version: s('version'),
+    platform: s('platform'),
     reservedFor: target(doc, n.id, 'ReservedFor'),
     forIssue: target(doc, n.id, 'ForIssue'),
   };
@@ -504,9 +510,22 @@ export interface NewStock {
   note?: string;
   carrier?: string;
   tracking?: string;
+  /** The firmware it carries (INV-4). Its scheme is filled from the model's chosen version or a device of the model
+   * when `platform` is left out. */
+  version?: string;
+  platform?: string;
 }
 
 export type StockPatch = { [K in Exclude<keyof NewStock, 'part' | 'state'>]?: NewStock[K] | null } & { part?: StockPart };
+
+/** A spare's version, held to the same rules as a device's running version. */
+function spareVersion(raw: string): string {
+  try {
+    return cleanVersion(raw);
+  } catch (e) {
+    throw new StockRefusal(e instanceof Error ? e.message : 'That is not a version.');
+  }
+}
 
 function writeItem(b: Build, id: string, patch: StockPatch): void {
   const f = (key: string, value: FieldEntry['value'] | undefined) => putField(b, id, `StockItem.${key}`, value);
@@ -540,6 +559,15 @@ function writeItem(b: Build, id: string, patch: StockPatch): void {
     if (raw === undefined) continue;
     const v = shipWords(raw, what);
     f(field, v === undefined ? undefined : text(v));
+  }
+  if (patch.version !== undefined) {
+    const v = patch.version === null || patch.version.trim() === '' ? undefined : spareVersion(patch.version);
+    f('version', v === undefined ? undefined : text(v));
+    // INV-4: the scheme goes with the version, so the check and the firmware page order it the same way.
+    const node = findNode(b.doc, id);
+    const model = patch.model !== undefined ? (patch.model ?? '').trim() : node ? (asString(fieldValue(node.fields, 'StockItem.model')) ?? '') : '';
+    const platform = v === undefined ? undefined : patch.platform?.trim() || schemeOfModel(b.doc, model) || undefined;
+    f('platform', platform === undefined ? undefined : text(platform));
   }
   if (patch.count !== undefined) {
     const v = cleanCount(patch.count);
@@ -920,6 +948,11 @@ function relabel(doc: Document, from: number, label: string): Document {
  * read in a lab switch, or a returned unit's parts. The pasted text is read in the browser and never stored. */
 export function stockFromFacts(facts: DeviceFacts, defaults: Pick<NewStock, 'storeId' | 'bin' | 'state'> = {}): NewStock[] {
   const out: NewStock[] = [];
+  // INV-4: `show version` names the box itself and what it runs: a spare device, with its firmware.
+  const version = facts.version?.trim();
+  if (version && !/\s/.test(version) && (facts.model || facts.serial)) {
+    out.push({ ...defaults, part: 'device', model: facts.model, serial: facts.serial, name: facts.hostname, version });
+  }
   for (const p of facts.parts ?? []) {
     if (!p.model && !p.serial) continue;
     const part: StockPart = p.kind === 'supply' ? 'power_supply' : p.kind;
@@ -969,6 +1002,12 @@ const HEADER_WORDS: Record<string, keyof NewStock> = {
   'tracking number': 'tracking',
   'tracking no': 'tracking',
   awb: 'tracking',
+  // INV-4: the firmware it carries.
+  version: 'version',
+  firmware: 'version',
+  'firmware version': 'version',
+  'software version': 'version',
+  'os version': 'version',
   rma: 'rma',
   note: 'note',
   notes: 'note',
@@ -1093,6 +1132,10 @@ export function readStockRows(raw: string, defaults: Pick<NewStock, 'storeId' | 
         } else if (col === 'count') {
           const c = Number(v);
           if (Number.isInteger(c) && c >= 1) row.count = c;
+        } else if (col === 'version') {
+          // One word, as the vendor writes it; anything else is left for the person to type.
+          const clean = oneLine(v);
+          if (clean !== '' && !/\s/.test(clean)) row.version = clean;
         } else if (col === 'carrier' || col === 'tracking') {
           // A file's hidden characters go here, not in a refusal of the whole list (ADR-0096).
           const clean = oneLine(v);

@@ -151,7 +151,8 @@ const NODES: &[NodeRow] = &[
         fields: fields!(CardField: Slot, Name, Model),
     },
     // Spares on hand (ADR-0076). Never the serial, the RMA number or who it is lent to; never a
-    // shipment's carrier or tracking number (ADR-0096).
+    // shipment's carrier or tracking number (ADR-0096). Its firmware version and scheme read as a
+    // device's do (INV-4).
     NodeRow {
         tier: Tier::Layout,
         kind: NodeKind::Store,
@@ -160,7 +161,9 @@ const NODES: &[NodeRow] = &[
     NodeRow {
         tier: Tier::Layout,
         kind: NodeKind::StockItem,
-        fields: fields!(StockItemField: Part, Model, Name, Count, State, Bin, Optic, Due, CameFrom),
+        fields: fields!(
+            StockItemField: Part, Model, Name, Count, State, Bin, Optic, Due, CameFrom, Version, Platform
+        ),
     },
     NodeRow {
         tier: Tier::Layout,
