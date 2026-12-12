@@ -354,16 +354,129 @@ fn filter_rules_bind_legacy_and_model_as_two_sets() {
     assert!(!out.capture.text().contains("Legacy, no uuid"));
 }
 
-/// Unbound and dnsmasq forwarders wait for MOD-12: nothing binds, the address
-/// is destroyed and counted.
+/// MOD-12: Unbound and dnsmasq are DnsServers on the firewall, and the forwarders Unbound is given for
+/// every name are bound. A forward for one domain has no edge to point at, a disabled forwarder is
+/// off, and a dnsmasq domain override is a per-domain forward: none of those is read, and their
+/// addresses and names are destroyed and counted.
 #[test]
-fn dns_forwarders_are_not_read() {
+fn dns_servers_and_their_forwarders_are_bound() {
     let out = run(&sample());
+    let f = &out.fragment;
+    let servers = nodes_of(f, NodeKind::DnsServer);
+    assert_eq!(servers.len(), 2, "one Unbound and one dnsmasq");
+    let unbound = servers
+        .iter()
+        .find(|n| shown(n).contains("Unbound"))
+        .expect("an Unbound");
+    assert!(shown(unbound).contains("Resolver"), "{}", shown(unbound));
+    // Both for every name, in the order the file lists them; not the one for corp.example, not the off one.
+    let text = shown(unbound);
+    assert!(
+        text.contains("1.1.1.1") && text.contains("9.9.9.9"),
+        "{text}"
+    );
+    assert!(text.find("1.1.1.1") < text.find("9.9.9.9"), "{text}");
+    for not in ["192.0.2.53", "203.0.113.77"] {
+        assert!(!text.contains(not), "{not} was bound: {text}");
+    }
+    let dnsmasq = servers
+        .iter()
+        .find(|n| shown(n).contains("Dnsmasq"))
+        .expect("a dnsmasq");
+    assert!(!shown(dnsmasq).contains("192.0.2.54"), "{}", shown(dnsmasq));
+    // Both are the firewall's own: owned by the device the file is a configuration of.
+    for s in &servers {
+        assert_eq!(s.owner.map(|o| o.0), Some(0));
+    }
+
+    // What was not read is not kept: the per-domain forward and the override, their domains and the
+    // address of the off forwarder.
     let capture = out.capture.text();
-    for gone in ["192.0.2.53", "192.0.2.54", "corp.example", "lab.example"] {
+    for gone in [
+        "192.0.2.53",
+        "corp.example",
+        "192.0.2.54",
+        "lab.example",
+        "203.0.113.77",
+        "the lab's own resolver",
+        "cloudflare-dns.com",
+    ] {
         assert!(!capture.contains(gone), "{gone} was kept:\n{capture}");
     }
-    assert!(nodes_of(&out.fragment, NodeKind::DnsServer).is_empty());
+}
+
+/// Unbound's own switch is read as OPNsense reads it, and nothing the file does not say is made up.
+#[test]
+fn a_dns_server_is_there_only_when_it_is_switched_on() {
+    let servers = |xml: &str| -> Vec<String> {
+        nodes_of(&run(xml).fragment, NodeKind::DnsServer)
+            .iter()
+            .map(|n| shown(n))
+            .collect()
+    };
+    let dot = |domain: &str, enabled: &str, kind: &str, server: &str| {
+        format!(
+            r#"<dot uuid="5a17c0de-0000-4024-b746-ccca3dd05f7{kind:.1}"><enabled>{enabled}</enabled><type>{kind}</type>{domain}<server>{server}</server></dot>"#
+        )
+    };
+    let model = |general: &str, dots: &str| {
+        format!(
+            "<opnsense><OPNsense><unboundplus>{general}<dots>{dots}</dots></unboundplus></OPNsense></opnsense>"
+        )
+    };
+    // On, with a forwarder.
+    let on = servers(&model(
+        "<general><enabled>1</enabled></general>",
+        &dot("<domain/>", "1", "forward", "9.9.9.9"),
+    ));
+    assert_eq!(on.len(), 1);
+    assert!(on[0].contains("9.9.9.9"), "{on:?}");
+    // Off: forwarders configured on an Unbound that is not running make no server.
+    assert!(servers(&model(
+        "<general><enabled>0</enabled></general>",
+        &dot("<domain/>", "1", "forward", "9.9.9.9"),
+    ))
+    .is_empty());
+    assert!(servers(&model("", &dot("<domain/>", "1", "forward", "9.9.9.9"))).is_empty());
+    // A forwarder with a domain, or off, or with no address, or no `type`: the server is there, with none.
+    for dots in [
+        dot("<domain>corp.example</domain>", "1", "forward", "9.9.9.9"),
+        dot("<domain/>", "0", "forward", "9.9.9.9"),
+        dot("<domain/>", "1", "forward", "dns.example"),
+        dot("<domain/>", "1", "dot", "not-an-address"),
+        r#"<dot uuid="5a17c0de-0000-4024-b746-ccca3dd05f79"><enabled>1</enabled><server>9.9.9.9</server></dot>"#
+            .to_owned(),
+    ] {
+        let s = servers(&model("<general><enabled>1</enabled></general>", &dots));
+        assert_eq!(s.len(), 1, "{dots}");
+        assert!(!s[0].contains("9.9.9.9"), "{dots}: {s:?}");
+    }
+    // The legacy switch, as Migrations/M1_0_5.php reads it: there at all.
+    for legacy in [
+        "<unbound><enable>1</enable></unbound>",
+        "<unbound><enable/></unbound>",
+    ] {
+        let s = servers(&format!("<opnsense>{legacy}</opnsense>"));
+        assert_eq!(s.len(), 1, "{legacy}");
+    }
+    assert!(
+        servers("<opnsense><unbound><forwarding>1</forwarding></unbound></opnsense>").is_empty()
+    );
+    // Where the model has `general`, it decides.
+    assert!(servers(
+        "<opnsense><unbound><enable/></unbound><OPNsense><unboundplus><general><enabled>0</enabled></general><dots>\
+         <dot uuid=\"u1\"><enabled>1</enabled><type>forward</type><server>9.9.9.9</server></dot></dots>\
+         </unboundplus></OPNsense></opnsense>"
+    )
+    .iter()
+    .all(|s| !s.contains("9.9.9.9")));
+    // dnsmasq: on at `1`; a box that has the section and not the switch has no server.
+    assert_eq!(
+        servers("<opnsense><dnsmasq><enable>1</enable></dnsmasq></opnsense>").len(),
+        1
+    );
+    assert!(servers("<opnsense><dnsmasq><enable>0</enable></dnsmasq></opnsense>").is_empty());
+    assert!(servers("<opnsense><dnsmasq><port>53053</port></dnsmasq></opnsense>").is_empty());
 }
 
 /// The output is a function of the paste alone.

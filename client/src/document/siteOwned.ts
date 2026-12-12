@@ -1,9 +1,10 @@
-// What the kinds a Site owns (a Wi-Fi network, a hostname) share when they are written: which Site a new one
+// What the kinds a Site owns (a Wi-Fi network, a hostname, a DNS zone) share when they are written: which Site a new one
 // belongs to, a Site made in the same batch when the design has none, and the tombstones for a removal. One copy,
-// used by `wifi.ts` and `hostnames.ts`.
+// used by `wifi.ts`, `hostnames.ts` and `dns.ts`. Also the two small reads they share about a box: which device a
+// container or a published port stands on, and what a device is called.
 
 import { setFieldEntry } from './edit';
-import { assertHand, edgesIn, findNode, formatNodeId, text, withNode, type Document, type Op } from './model';
+import { asString, assertHand, edgesIn, fieldValue, findNode, formatNodeId, parseNodeId, text, withNode, type Document, type Op } from './model';
 import { newUlid } from './ulid';
 
 export const isLive = (n: { absentSince?: number } | undefined): boolean => n !== undefined && n.absentSince === undefined;
@@ -35,3 +36,31 @@ export function tombstones(doc: Document, now: number, actor: string, nodes: Set
   };
   return { doc: working, ops: [...nodes, ...edges].map((element): Op => ({ type: 'tombstone', element, at: now, by: actor })) };
 }
+
+/** The kind in a node id, or null when it is not one. */
+export function nodeKind(id: string): string | null {
+  try {
+    return parseNodeId(id).kind;
+  } catch {
+    return null;
+  }
+}
+
+/** The device a Device, a Container on it or a PublishedPort of such a container stands for. */
+export function hostDeviceOf(doc: Document, id: string): string | undefined {
+  switch (nodeKind(id)) {
+    case 'Device':
+      return id;
+    case 'Container':
+      return edgesIn(doc, id, 'HasContainer').find((e) => isLive(findNode(doc, e.from)))?.from;
+    case 'PublishedPort': {
+      const container = edgesIn(doc, id, 'HasPublishedPort').find((e) => isLive(findNode(doc, e.from)))?.from;
+      return container === undefined ? undefined : hostDeviceOf(doc, container);
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** What a device is called on a panel. */
+export const deviceLabel = (doc: Document, id: string): string => asString(fieldValue(findNode(doc, id)?.fields ?? {}, 'Device.hostname')) ?? 'an unnamed device';

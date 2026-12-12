@@ -11,9 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fathom_ir::bag::FieldKey;
 use fathom_ir::generated::ir_types::{
-    AddressFamily, EdgeKind, EstablishTunnels, Family, HostProtocol, HostService, IkePolicyMode,
-    IpsecProposalProtocol, IpsecVpnDfBit, NatPoolNatType, NatRuleSetNatType, NodeKind,
-    PolicyAction, ProtocolAdjacencyNetworkType, RoutingProtocolProtocol,
+    AddressFamily, DnsServerRole, DnsServerSoftware, EdgeKind, EstablishTunnels, Family,
+    HostProtocol, HostService, IkePolicyMode, IpsecProposalProtocol, IpsecVpnDfBit, NatPoolNatType,
+    NatRuleSetNatType, NodeKind, PolicyAction, ProtocolAdjacencyNetworkType,
+    RoutingProtocolProtocol,
 };
 use fathom_ir::scalar::{self, Scalar};
 use fathom_ir::value::{self, PeerSpec};
@@ -168,6 +169,11 @@ pub enum BoundValue {
     L4Port(scalar::L4Port),
     NatRuleSetNatType(NatRuleSetNatType),
     NatPoolNatType(NatPoolNatType),
+    // --- DNS servers (schema 0.44, MOD-12) ------------------------------------
+    DnsServerSoftware(DnsServerSoftware),
+    DnsServerRole(DnsServerRole),
+    /// `DnsServer.forwarders`, in statement order.
+    IpAddrs(Vec<scalar::IpAddr>),
     /// `NatRule.match_source` / `match_destination`, in statement order.
     IpPrefixes(Vec<scalar::IpPrefix>),
     /// `NatRule.match_destination_port`, in statement order.
@@ -497,6 +503,10 @@ fn bind_statement(
     // not VLAN `internal` (see [`key_reads_as_its_field`]).
     let mut keys: Vec<Option<String>> = Vec::new();
     for node in &entry.nodes {
+        if let Some(word) = &node.key_const {
+            keys.push(Some(word.clone()));
+            continue;
+        }
         match &node.key {
             None => keys.push(None),
             Some(names) => {
@@ -846,6 +856,13 @@ fn merge_assertion(
                     }
                 }
             }
+            (BoundValue::IpAddrs(have), BoundValue::IpAddrs(add)) => {
+                for a in add {
+                    if !have.contains(a) {
+                        have.push(*a);
+                    }
+                }
+            }
             (have, add) if have == add => {}
             _ => diags.push(Diag::ValueUnparsed { key }),
         }
@@ -958,6 +975,7 @@ fn bound_value(
             Ok(match ty {
                 ListTy::IpPrefix => BoundValue::IpPrefixes(vec![parse(&text)?]),
                 ListTy::L4Port => BoundValue::L4Ports(vec![parse(&text)?]),
+                ListTy::IpAddr => BoundValue::IpAddrs(vec![parse(&text)?]),
             })
         }
         ValueSpec::NatScope { scope, from } => match scope {
@@ -1159,6 +1177,16 @@ fn scalar_value(dict: &Dictionary, ty: ValueTy, raw: &str) -> Result<BoundValue,
         ValueTy::NatPoolNatType => {
             BoundValue::NatPoolNatType(known(NatPoolNatType::from_token(&neutral), |v| {
                 matches!(v, NatPoolNatType::Unknown(_))
+            })?)
+        }
+        ValueTy::DnsServerSoftware => {
+            BoundValue::DnsServerSoftware(known(DnsServerSoftware::from_token(&neutral), |v| {
+                matches!(v, DnsServerSoftware::Unknown(_))
+            })?)
+        }
+        ValueTy::DnsServerRole => {
+            BoundValue::DnsServerRole(known(DnsServerRole::from_token(&neutral), |v| {
+                matches!(v, DnsServerRole::Unknown(_))
             })?)
         }
         ValueTy::HostPrefix => {

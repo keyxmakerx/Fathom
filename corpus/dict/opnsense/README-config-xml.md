@@ -215,8 +215,8 @@ unscoped and a path trace through it stops with "could not establish"); a rule's
 protocol, ports and networks** beyond `any` and a NAT rule's destination port (kept readable in
 the capture, not bound); `log`, `quick`, `direction`, `category`; a rule's or route's `descr`
 where no field holds it (destroyed); the `match` action (no `PolicyAction` for it); aliases.
-**Unbound and dnsmasq forwarders, host overrides and domains are not read: they wait for MOD-12.**
-They are destroyed and counted like any value no entry describes.
+**Unbound and dnsmasq host overrides and domains are not read.** MOD-12 (section 9) reads the two servers and
+Unbound's forwarders for every name; the rest is destroyed and counted like any value no entry describes.
 
 ### 8.3 What the front end and binder gained, because the dictionary alone could not say it
 
@@ -246,6 +246,41 @@ is a `password`; adding labels is the owner's. Every value no entry describes is
 box writes: an 80-character API key, a 2048-bit OpenVPN key block, a 44-character WireGuard key, a
 base64 PEM key, an 8-character pre-shared key) and asserts no byte of one is in the capture, the
 fragment, the ledger, the residue or the drop counts.
+
+## 9. MOD-12: the DNS servers, 2026-12-12
+
+Read from `opnsense/core` master at commit `218c59f0984fc8adeffa9ed6ba746ea4c5360700` (2026-12-11), read
+2026-12-12, under `src/opnsense/mvc/app/models/OPNsense/` unless it starts `src/`: `Unbound/Unbound.xml`
+(mount `//OPNsense/unboundplus`; `general/enabled` a `BooleanField`; `dots/dot` rows with `enabled`, `type`
+`dot` or `forward`, `domain`, `server`, `port`, `verify`, `forward_tcp_upstream`, `forward_first`,
+`description`), `Unbound/Migrations/M1_0_5.php` (the old `<unbound><enable>` becomes `general/enabled` by
+`isset`, so the tag's presence counts) and `M1_0_2.php` (the old `<forwarding>`),
+`src/opnsense/service/templates/OPNsense/Unbound/core/dot.conf` (rows are grouped by `domain`, default `"."`: an
+empty domain is every name), `Dnsmasq/Dnsmasq.xml` (mount `/dnsmasq`; `enable`; `domainoverrides` with `domain`,
+`ipset`, `srcip`, `port`, `ip`, `descr`) and `src/opnsense/service/templates/OPNsense/Dnsmasq/dnsmasq.conf`.
+
+| Section | Binds |
+|---|---|
+| `OPNsense/unboundplus/general/enabled` = 1, or a present `unbound/enable` when the model says nothing | a `DnsServer` (`software` unbound, `role` resolver) on the device; the model's flag wins over the old one |
+| `dots/dot` that is enabled, has no domain, a `type` of `forward` or `dot` and a `server` that is an address | that address in the server's `forwarders`, only while Unbound is on. The transport (`dot`), the port and `verify` are not kept |
+| `dnsmasq/enable` = 1 | a `DnsServer` (`software` dnsmasq, `role` resolver); no forwarders: OPNsense's dnsmasq takes its upstreams from System: General, which this reader does not read |
+
+Not read, and destroyed and counted: a forwarder with a **domain** (Unbound `dot` with a domain, dnsmasq
+`domainoverrides`), because it is a forward for one name to an address outside the design and the schema's
+`Forwards.domain` is an edge between two servers; a disabled row; the DoT `verify` hostname; `<forwarding>`
+(Unbound forwards to the system DNS servers: `src/etc/inc/plugins.inc.d/unbound.inc` near line 298, not read
+by this build); dnsmasq `no_resolv`; an Unbound forward to dnsmasq on `127.0.0.1#53053`; the
+`<system><dnsserver>` list. **Correction:** the MOD-9 sample used `srcip` as a domain override's target. The
+template renders `server=/{{domain}}/{{ip}}#{{port}}@{{srcip}}`, so `srcip` is the source address and the target is
+`ip`; the sample now uses `ip`.
+
+No password, key or token field is in either model (the only hits for `key` are `prefetchkey`, a flag, and the
+DHCP option store). Unbound's DoT carries none: `verify` is a hostname. Nothing is added to `secrets-xml.yaml`.
+
+`dict.rs` and `bind.rs` gained `key_const` (a fixed key text for a fragment node, so two `DnsServer`s on one
+device are told apart: `unbound`, `dnsmasq`), the `DnsServerSoftware` and `DnsServerRole` constants and an
+`IpAddr` list for `append_scalar`; `xml.rs` gained one joined statement (a global forwarder with its type and
+address, emitted only while Unbound is on). `tests/opnsense_xml_full.rs` runs the sample.
 
 ## Sources consulted
 

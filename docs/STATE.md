@@ -970,7 +970,7 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
 - **Guards** (code-structure review M9). A guard refuses one write; one set of tables in `fathom-workspace/src/guards.rs`
   (a row and a function each), run by the server where a change is applied (`heads.rs`, via `change_guards.rs`) and
   on an AI idea's change when it is built, and by the browser through `OP_GUARD_CHECK` (40, face 48) and
-  `document/guards.ts`. Three kinds of row. Field guards (a value set): a Wi-Fi ssid is 1 to 32 octets, not blank
+  `document/guards.ts`. Four kinds of row (the fourth, MOD-12, is a field of an edge). Field guards (a value set): a Wi-Fi ssid is 1 to 32 octets, not blank
   and holds no control, invisible or direction-changing character (`is_unsafe_char`, the list every name is held
   to, now in `fathom_ingest::redact` and re-exported by the server's `field_defs`); a hostname needs its domain.
   Edge guards (an edge added): a DNS server may not forward to itself. Node guards (`NODE_GUARDS`, a node as the
@@ -1016,6 +1016,21 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   helpers shared with Wi-Fi in `siteOwned.ts`; `useHostnameActions`). The name is kept lowercase, compared ignoring
   case, and refused in Rust's words if it is one label or is not a name; it is never looked up. Docker labels are
   still destroyed unread, and hostnames are not in the estate index or Ctrl K. `scripts/drive-hostnames.mjs`.
+- **DNS servers** (MOD-12, #416). A device or a container can run DNS servers (`DnsServer`: software, role, outside
+  forwarders, a note); one forwards to another in the design with a `Forwards` edge, for every name or one domain,
+  and serves zones (`DnsZone`, held by a Site, `Serves`). The panel's DNS fold (`components/drawing/DnsSection.tsx`)
+  lists a device's own servers, and a container's sits under it in the Containers section; each server shows
+  "Forwards to ruby (Pi-hole) for everything", "Forwards lab.internal to ...", "Forwards to 1.1.1.1, 9.9.9.9 · outside
+  the design", the zones it serves, and, on the target, a quiet "ruby answers forwards from painite". A person with
+  Draw adds, edits and removes them with small forms; a reader sees the lists without them. Writes are in
+  `document/dns.ts`, each one undo step, through `checkedDocument`. The rules are Rust rows in `guards.rs`: a server
+  may not forward to itself, one server of a software per device or container, no forward or served zone repeated, a
+  zone name once per Site (capitals ignored), and a forwarder must be an address (a fourth table, `EDGE_FIELD_GUARDS`,
+  holds the edge's `domain`). Removing a container or a device takes its servers. OPNsense's `config.xml` binds Unbound
+  and dnsmasq when they are on, and Unbound's forwarders for every name; a per-domain forward and the DoT hostname
+  are destroyed (`corpus/dict/opnsense/README-config-xml.md` §9). The AI reads DNS only at the addresses level.
+  Not built: a forwarding-loop check, removing a zone by itself, the other platforms' DNS. `scripts/drive-dns.mjs`;
+  the paste's servers are checked in `scripts/drive-opnsense-paste.mjs`.
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps

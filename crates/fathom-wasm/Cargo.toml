@@ -49,3 +49,4 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 [dev-dependencies]
 fathom-wasm = { path = ".", features = ["demo-estate", "inspect"] }
 fathom-schema = { path = "../fathom-schema" }
+fathom-canon = { path = "../fathom-canon" }

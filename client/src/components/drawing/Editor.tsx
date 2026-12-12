@@ -54,6 +54,7 @@ import { findDevice, findFixture, findOccupant, findRack, findShelf, locatePort 
 import { connectorName, describePorts, faceplateLayoutFor } from './faceplate';
 import { EmptyState } from '../ui/EmptyState';
 import { ContainersSection } from './ContainersSection';
+import { DnsSection } from './DnsSection';
 import { HostnamesSection } from './HostnamesSection';
 import { WifiSection } from './WifiSection';
 import { DeviceSections } from './DeviceSections';
@@ -2505,6 +2506,7 @@ function panelFor(
                       power: <PowerSection id={chassis.deviceId} />,
                       containers: <ContainersSection deviceId={chassis.deviceId} actions={actions} />,
                       hostnames: <HostnamesSection deviceId={chassis.deviceId} actions={actions} />,
+                      dns: <DnsSection deviceId={chassis.deviceId} actions={actions} />,
                       wifi: <WifiSection deviceId={chassis.deviceId} actions={actions} />,
                       management: (
                         <Fold title="Management" summary={chassis.managementAddress || 'no address'} testId="management-fold">
@@ -2776,6 +2778,7 @@ function panelFor(
 
         <PowerSection id={fixture.id} />
         {fixture.kind === 'chassis' ? <HostnamesSection deviceId={fixture.id} actions={actions} /> : null}
+        {fixture.kind === 'chassis' ? <DnsSection deviceId={fixture.id} actions={actions} /> : null}
         {fixture.kind === 'chassis' ? <WifiSection deviceId={fixture.id} actions={actions} /> : null}
 
         <PlacedOnControl itemId={fixture.id} placement={placement} view={view} actions={actions} />

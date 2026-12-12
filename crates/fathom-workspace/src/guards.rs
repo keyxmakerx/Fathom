@@ -64,8 +64,11 @@ use fathom_ingest::redact::is_unsafe_char;
 use fathom_ir::bag::FieldKey;
 use fathom_ir::canon::CanonError;
 use fathom_ir::generated::accessors::{slot_from_canon, slot_to_canon};
-use fathom_ir::generated::ir_types::{EdgeKind, HostnameField, NodeKind, WifiNetworkField};
-use fathom_ir::scalar::{Fqdn, Scalar, ScalarParseErrorKind, Text};
+use fathom_ir::generated::ir_types::{
+    DnsServerField, DnsServerSoftware, DnsZoneField, EdgeKind, ForwardsField, HostnameField,
+    NodeKind, WifiNetworkField,
+};
+use fathom_ir::scalar::{Fqdn, IpAddr, Scalar, ScalarParseErrorKind, Text};
 
 use crate::change::{apply_change_in_place, Change};
 
@@ -187,7 +190,40 @@ pub static FIELD_GUARDS: &[FieldGuard] = &[
         guard: hostname_has_a_domain,
         unreadable: why_not_a_hostname,
     },
+    FieldGuard {
+        kind: NodeKind::DnsZone,
+        key: DnsZoneField::Name.key(),
+        name: DnsZoneField::Name.name(),
+        guard: nothing_more_than_the_type,
+        unreadable: why_not_a_zone_name,
+    },
+    FieldGuard {
+        kind: NodeKind::DnsServer,
+        key: DnsServerField::Forwarders.key(),
+        name: DnsServerField::Forwarders.name(),
+        guard: nothing_more_than_the_type,
+        unreadable: why_not_a_forwarder,
+    },
 ];
+
+/// A guard on one field of one kind of edge. Only a change that sets the field is judged (a
+/// whole saved design cannot hold a value that does not decode: see the module doc).
+pub struct EdgeFieldGuard {
+    pub kind: EdgeKind,
+    pub key: FieldKey,
+    pub name: &'static str,
+    pub guard: FieldGuardFn,
+    pub unreadable: UnreadableFn,
+}
+
+/// The edge field guards. One row each.
+pub static EDGE_FIELD_GUARDS: &[EdgeFieldGuard] = &[EdgeFieldGuard {
+    kind: EdgeKind::Forwards,
+    key: ForwardsField::Domain.key(),
+    name: ForwardsField::Domain.name(),
+    guard: nothing_more_than_the_type,
+    unreadable: why_not_a_domain,
+}];
 
 /// The edge guards. One row each.
 pub static EDGE_GUARDS: &[EdgeGuard] = &[EdgeGuard {
@@ -214,6 +250,32 @@ pub static NODE_GUARDS: &[NodeGuard] = &[
             Watch::EdgeIn(EdgeKind::HasHostname),
         ],
         guard: hostname_is_alone_in_its_site,
+    },
+    NodeGuard {
+        kind: NodeKind::DnsServer,
+        watches: &[
+            Watch::Born,
+            Watch::Field(DnsServerField::Software.key()),
+            Watch::EdgeIn(EdgeKind::HasDnsServer),
+        ],
+        guard: dns_server_is_alone_of_its_software,
+    },
+    NodeGuard {
+        kind: NodeKind::DnsServer,
+        watches: &[
+            Watch::OwnEdge(EdgeKind::Forwards),
+            Watch::OwnEdge(EdgeKind::Serves),
+        ],
+        guard: dns_server_links_are_not_repeated,
+    },
+    NodeGuard {
+        kind: NodeKind::DnsZone,
+        watches: &[
+            Watch::Born,
+            Watch::Field(DnsZoneField::Name.key()),
+            Watch::EdgeIn(EdgeKind::HasDnsZone),
+        ],
+        guard: dns_zone_is_alone_in_its_site,
     },
 ];
 
@@ -249,37 +311,42 @@ fn field_and_edge_refusals(before: &Graph, change: &Change) -> Vec<Refusal> {
                 ..
             } => {
                 let Some(json) = values.next() else { break };
-                let ElementId::Node(node) = element else {
+                // A node's field, or an edge's: the same decode, from two tables.
+                let rows: Vec<(&'static str, FieldGuardFn, UnreadableFn)> = match element {
+                    ElementId::Node(node) => FIELD_GUARDS
+                        .iter()
+                        .filter(|r| r.kind == node.kind && r.key == *key)
+                        .map(|r| (r.name, r.guard, r.unreadable))
+                        .collect(),
+                    ElementId::Edge(edge) => EDGE_FIELD_GUARDS
+                        .iter()
+                        .filter(|r| r.kind == edge.kind && r.key == *key)
+                        .map(|r| (r.name, r.guard, r.unreadable))
+                        .collect(),
+                };
+                let Some(&(first_name, _, first_unreadable)) = rows.first() else {
                     continue;
                 };
-                let rows: Vec<&FieldGuard> = FIELD_GUARDS
-                    .iter()
-                    .filter(|r| r.kind == node.kind && r.key == *key)
-                    .collect();
-                if rows.is_empty() {
-                    continue;
-                }
                 let value = match slot_from_canon(*key, json) {
                     Ok(value) => value,
                     Err(why) => {
                         // Not a value of the field's type: say so, once, whichever rows name it.
-                        let row = rows[0];
                         refusals.push(Refusal {
                             code: "value-not-valid",
                             element: *element,
-                            field: row.name,
-                            words: not_valid_words(row, json, &why),
+                            field: first_name,
+                            words: not_valid_words(first_name, first_unreadable, json, &why),
                         });
                         continue;
                     }
                 };
-                for row in rows {
+                for (name, guard, _) in rows {
                     let write = FieldWrite {
                         element: *element,
-                        field: row.name,
+                        field: name,
                         value: value.as_ref(),
                     };
-                    refusals.extend((row.guard)(&write));
+                    refusals.extend(guard(&write));
                 }
             }
             // A revive brings back what the design held while absent: held to the rows as if
@@ -765,8 +832,8 @@ fn hostname_is_alone_in_its_site(after: &Graph, node: &Node) -> Option<Refusal> 
 }
 
 /// What to tell a person about a value the field cannot hold.
-fn not_valid_words(row: &FieldGuard, json: &Json, why: &CanonError) -> String {
-    if let Some(words) = (row.unreadable)(json) {
+fn not_valid_words(name: &str, unreadable: UnreadableFn, json: &Json, why: &CanonError) -> String {
+    if let Some(words) = unreadable(json) {
         return words;
     }
     let reason = match why {
@@ -776,7 +843,7 @@ fn not_valid_words(row: &FieldGuard, json: &Json, why: &CanonError) -> String {
         }
         _ => "it is not written in the form this field stores".to_owned(),
     };
-    format!("That value cannot be stored in \"{}\": {reason}.", row.name)
+    format!("That value cannot be stored in \"{name}\": {reason}.")
 }
 
 fn no_more_to_say(_: &Json) -> Option<String> {
@@ -789,6 +856,21 @@ fn no_more_to_say(_: &Json) -> Option<String> {
 /// and hold anything, and the person can see what they typed. Only the scalar's own spelling of
 /// a name it accepts is shown, and cut short.
 fn why_not_a_hostname(json: &Json) -> Option<String> {
+    why_not_a_name(json, "a hostname")
+}
+
+/// `DnsZone.name`: the same scalar, the same words, for a zone.
+fn why_not_a_zone_name(json: &Json) -> Option<String> {
+    why_not_a_name(json, "a zone name")
+}
+
+/// `Forwards.domain`: the same scalar, the same words, for the domain of a forward.
+fn why_not_a_domain(json: &Json) -> Option<String> {
+    why_not_a_name(json, "a domain")
+}
+
+/// Why `json` is not an `Fqdn` the way the field stores one, in words for what it is `used_as`.
+fn why_not_a_name(json: &Json, used_as: &str) -> Option<String> {
     let Json::Str(text) = json else { return None };
     let reason = match Fqdn::parse(text) {
         Ok(parsed) => format!(
@@ -796,10 +878,10 @@ fn why_not_a_hostname(json: &Json) -> Option<String> {
             quoted(&parsed.0)
         ),
         Err(e) => match e.kind {
-            ScalarParseErrorKind::Charset { .. } => "a hostname can use only the letters a to z \
-                (no accents or other alphabets), the digits 0 to 9 and hyphens, with dots \
-                between its parts"
-                .to_owned(),
+            ScalarParseErrorKind::Charset { .. } => format!(
+                "{used_as} can use only the letters a to z (no accents or other alphabets), \
+                 the digits 0 to 9 and hyphens, with dots between its parts"
+            ),
             ScalarParseErrorKind::Range {
                 what: "label length",
             } => "each part between dots can be at most 63 characters".to_owned(),
@@ -814,7 +896,195 @@ fn why_not_a_hostname(json: &Json) -> Option<String> {
             }
         },
     };
-    Some(format!("That cannot be used as a hostname: {reason}."))
+    Some(format!("That cannot be used as {used_as}: {reason}."))
+}
+
+/// `DnsServer.forwarders`, said as the `IpAddr` scalar's own parse refuses it: the list is read
+/// one address at a time and the first that does not read is named. As for a name, the refused
+/// text is not quoted back; the scalar's own spelling of an address it accepts is.
+fn why_not_a_forwarder(json: &Json) -> Option<String> {
+    let Json::Arr(items) = json else { return None };
+    for item in items {
+        let Json::Str(text) = item else {
+            return Some("A forwarder must be written as an address, like 1.1.1.1.".to_owned());
+        };
+        match IpAddr::parse(text) {
+            Err(_) => {
+                return Some(
+                    "A forwarder must be an IPv4 or IPv6 address, like 1.1.1.1 or \
+                     2606:4700:4700::1111. A name, a port or a prefix length is not one."
+                        .to_owned(),
+                )
+            }
+            Ok(parsed) if parsed.canonical() != *text => {
+                return Some(format!(
+                    "Write the forwarder as \"{}\", with no leading zeros and IPv6 in its short \
+                     lowercase form.",
+                    quoted(&parsed.canonical())
+                ))
+            }
+            Ok(_) => {}
+        }
+    }
+    None
+}
+
+/// A field whose only rule is the type it decodes to: the row is there so that a value which
+/// does not decode is refused here, in words, before it is sent (the module doc).
+fn nothing_more_than_the_type(_: &FieldWrite) -> Option<Refusal> {
+    None
+}
+
+/// How a DNS server's software is named in a refusal. A token this build does not know is
+/// quoted, filtered and cut like any other text.
+fn software_words(software: &DnsServerSoftware) -> String {
+    match software {
+        DnsServerSoftware::Unbound => "Unbound".to_owned(),
+        DnsServerSoftware::Dnsmasq => "dnsmasq".to_owned(),
+        DnsServerSoftware::Bind => "BIND".to_owned(),
+        DnsServerSoftware::Pihole => "Pi-hole".to_owned(),
+        DnsServerSoftware::AdguardHome => "AdGuard Home".to_owned(),
+        DnsServerSoftware::Coredns => "CoreDNS".to_owned(),
+        DnsServerSoftware::Powerdns => "PowerDNS".to_owned(),
+        DnsServerSoftware::Technitium => "Technitium".to_owned(),
+        DnsServerSoftware::Windows => "Windows DNS".to_owned(),
+        DnsServerSoftware::Other => "another DNS server".to_owned(),
+        DnsServerSoftware::Unknown(token) => quoted(token),
+    }
+}
+
+fn software_of(node: &Node) -> Option<&DnsServerSoftware> {
+    fathom_ir::bag::FieldBag::field(node, DnsServerField::Software.key())
+        .and_then(|v| v.downcast_ref::<DnsServerSoftware>())
+}
+
+/// `DnsServer`, as the design will hold it: its identity is the owner and the software
+/// (`[owner(DnsHost), software]`), so no other live server of the same software has the same
+/// device or container. A box runs one Unbound; the same Unbound read twice is one server.
+fn dns_server_is_alone_of_its_software(after: &Graph, node: &Node) -> Option<Refusal> {
+    let software = software_of(node)?;
+    for owns in after
+        .inn(node.id, EdgeKind::HasDnsServer)
+        .filter(|e| e.absent_since.is_none())
+    {
+        let Some(owner) = after.node(owns.from).filter(|o| is_live(o)) else {
+            continue;
+        };
+        let twin = after
+            .out(owner.id, EdgeKind::HasDnsServer)
+            .filter(|e| e.absent_since.is_none())
+            .filter_map(|e| after.node(e.to))
+            .filter(|other| other.id != node.id && is_live(other))
+            .any(|other| software_of(other) == Some(software));
+        if twin {
+            let place = if owner.id.kind == NodeKind::Container {
+                "container"
+            } else {
+                "device"
+            };
+            return Some(Refusal {
+                code: "dns-server-duplicate",
+                element: ElementId::Node(node.id),
+                field: DnsServerField::Software.name(),
+                words: format!(
+                    "This {place} already runs {}. Edit that one instead; a second server of \
+                     the same software on one {place} is not told apart from it.",
+                    software_words(software)
+                ),
+            });
+        }
+    }
+    None
+}
+
+/// `DnsServer`, as the design will hold it: it forwards to another server once for each domain
+/// (or once for every name), and serves a zone once. A second of the same is the same fact
+/// twice.
+fn dns_server_links_are_not_repeated(after: &Graph, node: &Node) -> Option<Refusal> {
+    let domain_of = |edge: &fathom_graph::Edge| -> Option<String> {
+        fathom_ir::bag::FieldBag::field(edge, ForwardsField::Domain.key())
+            .and_then(|v| v.downcast_ref::<Fqdn>())
+            .map(|f| f.0.clone())
+    };
+    let live = |edge: &&fathom_graph::Edge| {
+        edge.absent_since.is_none() && after.node(edge.to).is_some_and(is_live)
+    };
+    let forwards: Vec<&fathom_graph::Edge> = after
+        .out(node.id, EdgeKind::Forwards)
+        .filter(live)
+        .collect();
+    for (at, a) in forwards.iter().enumerate() {
+        if forwards[..at]
+            .iter()
+            .any(|b| b.to == a.to && domain_of(b) == domain_of(a))
+        {
+            return Some(Refusal {
+                code: "forwards-repeated",
+                element: ElementId::Edge(a.id),
+                field: "",
+                words: match domain_of(a) {
+                    Some(domain) => format!(
+                        "This server already forwards \"{}\" to that server.",
+                        quoted(&domain)
+                    ),
+                    None => "This server already forwards everything to that server.".to_owned(),
+                },
+            });
+        }
+    }
+    let serves: Vec<&fathom_graph::Edge> =
+        after.out(node.id, EdgeKind::Serves).filter(live).collect();
+    for (at, a) in serves.iter().enumerate() {
+        if serves[..at].iter().any(|b| b.to == a.to) {
+            return Some(Refusal {
+                code: "serves-repeated",
+                element: ElementId::Edge(a.id),
+                field: "",
+                words: "This server already serves that zone.".to_owned(),
+            });
+        }
+    }
+    None
+}
+
+/// The zone's text, when `node` holds a name.
+fn zone_name_of(node: &Node) -> Option<&str> {
+    fathom_ir::bag::FieldBag::field(node, DnsZoneField::Name.key())
+        .and_then(|v| v.downcast_ref::<Fqdn>())
+        .map(|f| f.0.as_str())
+}
+
+/// `DnsZone`, as the design will hold it: no other live zone on its Site has the same name (the
+/// schema's identity, `[owner(Site), name]`), compared as DNS does, ignoring capitals.
+fn dns_zone_is_alone_in_its_site(after: &Graph, node: &Node) -> Option<Refusal> {
+    let name = zone_name_of(node)?;
+    for owns in after
+        .inn(node.id, EdgeKind::HasDnsZone)
+        .filter(|e| e.absent_since.is_none())
+    {
+        let Some(site) = after.node(owns.from).filter(|s| is_live(s)) else {
+            continue;
+        };
+        let twin = after
+            .out(site.id, EdgeKind::HasDnsZone)
+            .filter(|e| e.absent_since.is_none())
+            .filter_map(|e| after.node(e.to))
+            .filter(|other| other.id != node.id && is_live(other))
+            .any(|other| zone_name_of(other).is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        if twin {
+            return Some(Refusal {
+                code: "dns-zone-duplicate",
+                element: ElementId::Node(node.id),
+                field: DnsZoneField::Name.name(),
+                words: format!(
+                    "This design already has a zone \"{}\". Names are the same whatever their \
+                     capitals. Pick that one instead.",
+                    quoted(name)
+                ),
+            });
+        }
+    }
+    None
 }
 
 /// `Forwards`: a DNS server that forwards to itself answers nothing.

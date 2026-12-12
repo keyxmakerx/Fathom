@@ -124,6 +124,7 @@ import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
 import { useChecksController } from '../checks/useChecksController';
 import { useDesignEngine, useMirrorFor, type DesignEngine } from '../design/useDesignEngine';
+import { useDnsActions } from '../design/useDnsActions';
 import { useHostnameActions } from '../design/useHostnameActions';
 import { useWifiActions } from '../design/useWifiActions';
 import { elementRow } from './elementRow';
@@ -336,6 +337,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const { mirrorNow, withMirror } = useMirrorFor(designEngine, doc);
   const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror, organisationId });
   const hostnames = useHostnameActions({ doc, canDraw, accountId, applyDocChange, withMirror });
+  const dns = useDnsActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const linkFindings = useSiteLinkFindings(doc, organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, organisationId, session.designId);
   const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
@@ -716,6 +718,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     },
     wifi,
     hostnames,
+    dns,
     notesOf: notesActions.notesOf,
     onAddNote: canDraw ? notesActions.onAddNote : undefined,
     onRemoveNote: canDraw ? notesActions.onRemoveNote : undefined,

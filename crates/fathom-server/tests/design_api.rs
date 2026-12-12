@@ -4638,7 +4638,10 @@ async fn naming_a_design_in_another_organisation_or_one_that_does_not_exist_is_r
 mod live {
     use super::*;
     use fathom_graph::{EdgeId, NodeId, Op};
-    use fathom_ir::generated::ir_types::{EdgeKind, HostnameField, WifiNetworkField};
+    use fathom_ir::generated::ir_types::{
+        DnsServerField, DnsServerRole, DnsServerSoftware, DnsZoneField, EdgeKind, ForwardsField,
+        HostnameField, WifiNetworkField,
+    };
     use std::time::Duration;
     use tokio::io::AsyncReadExt;
 
@@ -6231,6 +6234,176 @@ mod live {
             .await;
         assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
         assert_eq!(w.latest().await, 3);
+    }
+
+    /// MOD-12: the rules over a DNS design are the server's too, on the change route: a box runs one
+    /// server of each software, a Site holds one zone of a name, a server forwards to another once
+    /// for each domain, and a server cannot forward to itself.
+    #[tokio::test]
+    async fn the_change_route_holds_dns_to_one_server_per_software_and_one_zone_per_name() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let by = w.estate.steward.account;
+        let device = node(NodeKind::Device, DEVICE);
+        // A change on top of `base`, batch `n`, that adds a DNS server of `software` on the device
+        // (the id `1_700 + n`), then whatever `more` adds.
+        let add_server =
+            |base: &Graph, n: u128, software: &str, more: &dyn Fn(&mut Graph, NodeId)| {
+                let mut g = base.clone();
+                g.begin_batch(BatchId(u(7_400_000 + n)), "dns").unwrap();
+                let server = g
+                    .insert_node(NodeKind::DnsServer, u(1_700 + n), prov_of(140 * n, by))
+                    .unwrap();
+                g.set_field(
+                    server.into(),
+                    DnsServerField::Software.key(),
+                    DnsServerSoftware::from_token(software),
+                    prov_of(140 * n + 1, by),
+                )
+                .unwrap();
+                g.set_field(
+                    server.into(),
+                    DnsServerField::Role.key(),
+                    DnsServerRole::from_token("resolver"),
+                    prov_of(140 * n + 2, by),
+                )
+                .unwrap();
+                g.insert_edge(
+                    EdgeKind::HasDnsServer,
+                    u(1_800 + n),
+                    device,
+                    server,
+                    prov_of(140 * n + 3, by),
+                )
+                .unwrap();
+                more(&mut g, server);
+                g.end_batch().unwrap();
+                (g, server)
+            };
+
+        // One Unbound on the device: kept. A second: refused in the guard's words, nothing stored.
+        let (first, unbound) = add_server(&w.base, 1, "unbound", &|_, _| {});
+        let (status, answer) = w
+            .post_change(&w.estate.steward, &body_with_values(&first), 1)
+            .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 2);
+        let (twin, _) = add_server(&first, 2, "unbound", &|_, _| {});
+        let (status, answer) = w
+            .post_change(&w.estate.steward, &body_with_values(&twin), 2)
+            .await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, "422", "{answer}");
+        assert!(answer.contains("already runs Unbound"), "{answer}");
+        assert_eq!(w.latest().await, 2);
+
+        // The same two saved whole over the head: refused the same way.
+        let (status, answer) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &w.path("versions?base=2"),
+            &save_body(
+                CURRENT_SCHEMA_WIRE_VERSION,
+                &fathom_workspace::write_plain(&twin).expect("writes"),
+            ),
+        )
+        .await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, "422", "{answer}");
+        assert!(answer.contains("already runs Unbound"), "{answer}");
+
+        // A Pi-hole beside it, forwarding everything to it and one domain, and serving a zone on a
+        // new Site: kept.
+        let (second, pihole) = add_server(&first, 3, "pihole", &|g, pihole| {
+            g.insert_edge(
+                EdgeKind::Forwards,
+                u(1_900),
+                unbound,
+                pihole,
+                prov_of(1_900, by),
+            )
+            .unwrap();
+            let per_domain = g
+                .insert_edge(
+                    EdgeKind::Forwards,
+                    u(1_901),
+                    unbound,
+                    pihole,
+                    prov_of(1_901, by),
+                )
+                .unwrap();
+            g.set_field(
+                per_domain.into(),
+                ForwardsField::Domain.key(),
+                scalar::Fqdn("lab.internal".into()),
+                prov_of(1_902, by),
+            )
+            .unwrap();
+            let site = g
+                .insert_node(NodeKind::Site, u(1_903), prov_of(1_903, by))
+                .unwrap();
+            let zone = g
+                .insert_node(NodeKind::DnsZone, u(1_904), prov_of(1_904, by))
+                .unwrap();
+            g.set_field(
+                zone.into(),
+                DnsZoneField::Name.key(),
+                scalar::Fqdn("lab.internal".into()),
+                prov_of(1_905, by),
+            )
+            .unwrap();
+            g.insert_edge(
+                EdgeKind::HasDnsZone,
+                u(1_906),
+                site,
+                zone,
+                prov_of(1_906, by),
+            )
+            .unwrap();
+            g.insert_edge(EdgeKind::Serves, u(1_907), pihole, zone, prov_of(1_907, by))
+                .unwrap();
+        });
+        let (status, answer) = w
+            .post_change(&w.estate.steward, &body_with_values(&second), 2)
+            .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 3);
+
+        // Forwarding to itself, and the same forward again, are refused in words.
+        for (n, from, to, domain, says) in [
+            (4, unbound, unbound, None, "cannot forward to itself"),
+            (5, unbound, pihole, Some("lab.internal"), "already forwards"),
+        ] {
+            let mut g = second.clone();
+            g.begin_batch(BatchId(u(7_400_000 + n)), "forward").unwrap();
+            let e = g
+                .insert_edge(
+                    EdgeKind::Forwards,
+                    u(2_000 + n),
+                    from,
+                    to,
+                    prov_of(150 * n, by),
+                )
+                .unwrap();
+            if let Some(d) = domain {
+                g.set_field(
+                    e.into(),
+                    ForwardsField::Domain.key(),
+                    scalar::Fqdn(d.into()),
+                    prov_of(150 * n + 1, by),
+                )
+                .unwrap();
+            }
+            g.end_batch().unwrap();
+            let (status, answer) = w
+                .post_change(&w.estate.steward, &body_with_values(&g), 3)
+                .await;
+            let answer = String::from_utf8_lossy(&answer).into_owned();
+            assert_eq!(status, "422", "{answer}");
+            assert!(answer.contains(says), "{answer}");
+            assert_eq!(w.latest().await, 3);
+        }
     }
 
     #[tokio::test]

@@ -148,3 +148,47 @@ fn the_interface_addresses_are_read_at_the_addresses_level() {
     let text = String::from_utf8(out.document.to_canonical_bytes()).expect("utf-8");
     assert!(!text.contains("192.168.1.1/24"), "{text}");
 }
+
+/// MOD-12: the DNS servers the paste made (Unbound and dnsmasq on the firewall) and Unbound's
+/// forwarders for every name are read at the addresses level, not at layout; the forwards for one
+/// domain, which the paste does not read, are in no reading.
+#[test]
+fn the_dns_servers_and_forwarders_are_read_at_the_addresses_level() {
+    let graph = pasted();
+    assert_eq!(count(&graph, NodeKind::DnsServer), 2);
+    let read = |tiers: &[Tier]| {
+        let set: BTreeSet<Tier> = tiers.iter().copied().collect();
+        let out = reading(&graph, &set).expect("a reading");
+        String::from_utf8(out.document.to_canonical_bytes()).expect("utf-8")
+    };
+    let layout = read(&[Tier::Layout]);
+    for word in ["unbound", "dnsmasq", "1.1.1.1", "9.9.9.9", "HasDnsServer"] {
+        assert!(!layout.contains(word), "{word} is in the layout reading");
+    }
+    let addresses = read(&[Tier::Layout, Tier::Addresses]);
+    for word in [
+        "\"software\":\"unbound\"",
+        "\"software\":\"dnsmasq\"",
+        "\"forwarders\":[\"1.1.1.1\",\"9.9.9.9\"]",
+        "\"HasDnsServer\"",
+    ] {
+        assert!(addresses.contains(word), "{word} missing: {addresses}");
+    }
+    for tiers in [
+        &[Tier::Layout][..],
+        &[Tier::Layout, Tier::Addresses],
+        &[Tier::Layout, Tier::Addresses, Tier::Notes],
+    ] {
+        let text = read(tiers);
+        for gone in [
+            "192.0.2.53",
+            "192.0.2.54",
+            "203.0.113.77",
+            "corp.example",
+            "lab.example",
+            "cloudflare-dns.com",
+        ] {
+            assert!(!text.contains(gone), "{gone} is in a reading at {tiers:?}");
+        }
+    }
+}

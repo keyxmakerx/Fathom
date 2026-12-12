@@ -592,6 +592,7 @@ name = "fathom-wasm"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "fathom-canon",
  "fathom-corpus",
  "fathom-find",
  "fathom-graph",

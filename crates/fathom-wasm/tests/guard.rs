@@ -7,8 +7,11 @@ use fathom_graph::{
 };
 use fathom_id::Ulid;
 use fathom_ir::generated::accessors::slot_to_canon;
-use fathom_ir::generated::ir_types::{EdgeKind, HostnameField, NodeKind, WifiNetworkField};
-use fathom_ir::scalar::{Fqdn, Text};
+use fathom_ir::generated::ir_types::{
+    DnsServerField, DnsServerSoftware, DnsZoneField, EdgeKind, HostnameField, NodeKind,
+    WifiNetworkField,
+};
+use fathom_ir::scalar::{Fqdn, IpAddr, Text};
 use fathom_wasm::protocol::{decode_reply, ReplyView, FACE_GUARD};
 use fathom_wasm::shell::Shell;
 use fathom_wasm::OP_GUARD_CHECK;
@@ -161,5 +164,114 @@ fn a_document_that_does_not_read_is_an_error_not_a_pass() {
     assert!(
         matches!(decode_reply(&reply), Ok(ReplyView::Error(_))),
         "{reply:?}"
+    );
+}
+
+/// A change that adds a device with two Unbound servers (the second forwarding to `1.1.1.1:53`,
+/// which the browser may send though the scalar refuses it) and a zone `Home.Arpa` on a site,
+/// as the DNS section would send them.
+fn dns_change_doc(bad_values: bool) -> Vec<u8> {
+    let mut g = Graph::new();
+    let mut values = Vec::new();
+    g.begin_batch(BatchId(ulid(1)), "dns").unwrap();
+    let site = g.insert_node(NodeKind::Site, ulid(20), prov(1)).unwrap();
+    let dev = g.insert_node(NodeKind::Device, ulid(21), prov(2)).unwrap();
+    let mut servers = Vec::new();
+    for n in 0..2u128 {
+        let srv = g
+            .insert_node(NodeKind::DnsServer, ulid(30 + n), prov(10 + n * 4))
+            .unwrap();
+        g.set_field(
+            srv.into(),
+            DnsServerField::Software.key(),
+            DnsServerSoftware::Unbound,
+            prov(11 + n * 4),
+        )
+        .unwrap();
+        values.push(
+            slot_to_canon(DnsServerField::Software.key(), &DnsServerSoftware::Unbound).unwrap(),
+        );
+        g.insert_edge(
+            EdgeKind::HasDnsServer,
+            ulid(40 + n),
+            dev,
+            srv,
+            prov(12 + n * 4),
+        )
+        .unwrap();
+        servers.push(srv);
+    }
+    g.set_field(
+        servers[1].into(),
+        DnsServerField::Forwarders.key(),
+        vec![IpAddr("1.1.1.1".parse().unwrap())],
+        prov(30),
+    )
+    .unwrap();
+    values.push(fathom_canon::Json::Arr(vec![fathom_canon::Json::Str(
+        if bad_values { "1.1.1.1:53" } else { "1.1.1.1" }.to_owned(),
+    )]));
+    let zone = g
+        .insert_node(NodeKind::DnsZone, ulid(50), prov(31))
+        .unwrap();
+    g.set_field(
+        zone.into(),
+        DnsZoneField::Name.key(),
+        Fqdn("home.arpa".into()),
+        prov(32),
+    )
+    .unwrap();
+    values.push(fathom_canon::Json::Str(
+        if bad_values { "Home.Arpa" } else { "home.arpa" }.to_owned(),
+    ));
+    g.insert_edge(EdgeKind::HasDnsZone, ulid(51), site, zone, prov(33))
+        .unwrap();
+    g.end_batch().unwrap();
+    let batch = g.log().last().unwrap().clone();
+    let mut provenance: Vec<ProvenanceRecord> = batch
+        .ops
+        .iter()
+        .map(|op| match op {
+            Op::AddNode { prov, .. } | Op::AddEdge { prov, .. } | Op::SetField { prov, .. } => {
+                g.provenance(*prov).unwrap().clone()
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    provenance.sort_by_key(|r| r.id);
+    provenance.dedup_by_key(|r| r.id);
+    fathom_workspace::write_change(&fathom_workspace::Change {
+        batch,
+        provenance,
+        values,
+    })
+}
+
+#[test]
+fn a_dns_change_is_refused_in_the_rust_guards_words_through_the_wire() {
+    let mut shell = Shell::new();
+    // A change whose values do not decode: the forwarder and the zone's capitals. It cannot be
+    // applied, so the design rules (the second Unbound) wait for the next try.
+    let got = rows(&shell.handle(OP_GUARD_CHECK, &dns_change_doc(true)));
+    let codes: Vec<&str> = got.iter().map(|r| r[0].as_str()).collect();
+    assert_eq!(codes, ["value-not-valid", "value-not-valid"]);
+    let words = got
+        .iter()
+        .map(|r| r[3].as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(words.contains("must be an IPv4 or IPv6 address"), "{words}");
+    assert!(words.contains("a zone name"), "{words}");
+    assert!(words.contains("lowercase"), "{words}");
+
+    // The same change with values that decode: a second Unbound on one device is refused on
+    // both, each judged against the design after the change.
+    let got = rows(&shell.handle(OP_GUARD_CHECK, &dns_change_doc(false)));
+    let codes: Vec<&str> = got.iter().map(|r| r[0].as_str()).collect();
+    assert_eq!(codes, ["dns-server-duplicate", "dns-server-duplicate"]);
+    assert!(
+        got[0][3].contains("This device already runs Unbound"),
+        "{}",
+        got[0][3]
     );
 }

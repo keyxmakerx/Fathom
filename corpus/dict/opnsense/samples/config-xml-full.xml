@@ -500,7 +500,14 @@ b1cd455e8ead3ff59c329b73bbfa4073
         </users>
       </user>
     </netsnmp>
-    <unboundplus version="1.0.0">
+    <unboundplus version="1.0.16">
+      <general>
+        <enabled>1</enabled>
+        <port>53</port>
+      </general>
+      <forwarding>
+        <enabled>0</enabled>
+      </forwarding>
       <dots>
         <dot uuid="5a17c0de-0000-4024-b746-ccca3dd05f6c">
           <enabled>1</enabled>
@@ -509,16 +516,41 @@ b1cd455e8ead3ff59c329b73bbfa4073
           <server>192.0.2.53</server>
           <port>53</port>
         </dot>
+        <dot uuid="5a17c0de-0000-4024-b746-ccca3dd05f70">
+          <enabled>1</enabled>
+          <type>dot</type>
+          <domain/>
+          <server>1.1.1.1</server>
+          <port>853</port>
+          <verify>cloudflare-dns.com</verify>
+        </dot>
+        <dot uuid="5a17c0de-0000-4024-b746-ccca3dd05f71">
+          <enabled>1</enabled>
+          <type>forward</type>
+          <domain/>
+          <server>9.9.9.9</server>
+          <port/>
+        </dot>
+        <dot uuid="5a17c0de-0000-4024-b746-ccca3dd05f72">
+          <enabled>0</enabled>
+          <type>forward</type>
+          <domain/>
+          <server>203.0.113.77</server>
+        </dot>
       </dots>
     </unboundplus>
   </OPNsense>
-  <unbound><enable>1</enable><forwarding>1</forwarding></unbound>
-  <dnsmasq version="1.0.0">
+  <dnsmasq version="1.0.9">
     <enable>1</enable>
+    <port>53053</port>
     <domainoverrides uuid="5a17c0de-0000-4025-b379-c7059ab1cac1">
+      <sequence>1</sequence>
       <domain>lab.example</domain>
       <ipset/>
-      <srcip>192.0.2.54</srcip>
+      <ip>192.0.2.54</ip>
+      <port>5353</port>
+      <srcip/>
+      <descr>the lab's own resolver</descr>
     </domainoverrides>
   </dnsmasq>
 </opnsense>

@@ -317,6 +317,11 @@ pub(crate) enum ValueTy {
     NatRuleSetNatType,
     /// `security nat source|destination pool`.
     NatPoolNatType,
+    // --- DNS servers (schema 0.44, MOD-12) ------------------------------------
+    /// `DnsServer.software`, from a token the entry states (`DnsServerSoftware.unbound`).
+    DnsServerSoftware,
+    /// `DnsServer.role` (`DnsServerRole.resolver`).
+    DnsServerRole,
     /// A bare address read as the prefix of that one host (`192.168.1.10` is
     /// `192.168.1.10/32`, `2001:db8::1` is `2001:db8::1/128`). An address
     /// with a `/` in it is not one: it fails, and a network is read as one.
@@ -361,6 +366,8 @@ impl ValueTy {
             "L4Port" => ValueTy::L4Port,
             "NatRuleSetNatType" => ValueTy::NatRuleSetNatType,
             "NatPoolNatType" => ValueTy::NatPoolNatType,
+            "DnsServerSoftware" => ValueTy::DnsServerSoftware,
+            "DnsServerRole" => ValueTy::DnsServerRole,
             "HostPrefix" => ValueTy::HostPrefix,
             _ => return None,
         })
@@ -539,6 +546,8 @@ pub(crate) enum ValueSpec {
 pub(crate) enum ListTy {
     IpPrefix,
     L4Port,
+    /// `DnsServer.forwarders`: addresses outside the design, in the order the paste says them.
+    IpAddr,
 }
 
 /// Which `NatScope` a capture names.
@@ -582,6 +591,10 @@ pub(crate) struct NodeSpec {
     /// never contain a NUL byte. `None` means the node has no key at all
     /// (e.g. a fieldless singleton `PolicySet` in the OPNsense dictionary).
     pub(crate) key: Option<Vec<String>>,
+    /// `key_const:` -- a word the entry itself states, as the node's key, for a node that is told
+    /// apart from its siblings by what it is and not by anything the paste names (`unbound` and
+    /// `dnsmasq`, two DnsServers on one device, MOD-12). Never both with `key`.
+    pub(crate) key_const: Option<String>,
     /// `true` when this entry should assign `<kind>.ordinal` the moment the
     /// node is FIRST created under its owner — see `load_key`'s neighbour
     /// `ordinal_from_position` on `EdgeSpec` for the edge-side sibling
@@ -1517,6 +1530,28 @@ fn load_node(
         })?),
     };
     let key = load_key(file, id, line, spec, path)?;
+    let key_const = match spec.get("key_const") {
+        None => None,
+        Some(node) => {
+            let word = node.as_str().filter(|w| !w.is_empty()).ok_or_else(|| {
+                err(
+                    file,
+                    line,
+                    DictGate::CaptureArity,
+                    format!("`{id}`: `key_const` is not a word"),
+                )
+            })?;
+            if key.is_some() {
+                return Err(err(
+                    file,
+                    line,
+                    DictGate::CaptureArity,
+                    format!("`{id}`: a node has `key` or `key_const`, not both"),
+                ));
+            }
+            Some(word.to_owned())
+        }
+    };
 
     let owners: Vec<String> = match kind {
         KindSpec::Fixed(k) => vec![k.name().to_owned()],
@@ -1553,6 +1588,7 @@ fn load_node(
             kind,
             owner,
             key,
+            key_const,
             ordinal_on_create,
             fields,
         },
@@ -1886,12 +1922,13 @@ fn load_field(
         let ty = match text {
             "IpPrefix" => ListTy::IpPrefix,
             "L4Port" => ListTy::L4Port,
+            "IpAddr" => ListTy::IpAddr,
             other => {
                 return Err(err(
                     file,
                     line,
                     DictGate::TypeUnknown,
-                    format!("`{id}`: `append_scalar: {other}` is not IpPrefix or L4Port"),
+                    format!("`{id}`: `append_scalar: {other}` is not IpPrefix, L4Port or IpAddr"),
                 ))
             }
         };

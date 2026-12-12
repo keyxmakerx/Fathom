@@ -58,6 +58,7 @@ import type { SwapPlan } from '../../document/swapModel';
 import type { CardPorts, Optic } from '../../document/cards';
 import type { DeviceHostnames, HostnameChange, HostnameRef } from '../../document/hostnames';
 import type { DeviceWifi, WifiChange } from '../../document/wifi';
+import type { DeviceDns, DnsChange, DnsServerRef, DnsZoneView } from '../../document/dns';
 
 export type {
   CableEnd,
@@ -367,6 +368,19 @@ export interface HostnameActions {
   onHostname?(change: HostnameChange): Promise<{ refused: string } | void>;
 }
 
+/** The DNS servers' members (MOD-12), grouped like `HostnameActions`; `onDns` is absent for a reader. */
+export interface DnsActions {
+  /** Read fresh off the held `Document`, `notesOf`'s own contract. */
+  dnsOf(deviceId: string): DeviceDns | null;
+  /** What a forward can point at: every server in the design. Asked for only when a form opens. */
+  servers(): DnsServerRef[];
+  /** The zones the design holds, for serving one a second server already has. Asked for only when a form opens. */
+  zones(): DnsZoneView[];
+  /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
+   * it. Absent where the person may only look. */
+  onDns?(change: DnsChange): Promise<{ refused: string } | void>;
+}
+
 export interface EditorActions {
   /** Optional — ADR-0052 §5's view-only rendering: a caller that holds only
    * `read` capability (`RacksPlace.tsx`'s `canDraw`) omits this entirely
@@ -406,6 +420,8 @@ export interface EditorActions {
   wifi?: WifiActions;
   /** MOD-11 — the hostnames under each container and on a device's own panel. Optional; absent renders none. */
   hostnames?: HostnameActions;
+  /** MOD-12 — the DNS servers under each container and on a device's own panel. Optional; absent renders none. */
+  dns?: DnsActions;
   /** Typed text is stored exactly as given; pasted text is the caller's own
    * job to run through the redaction gate FIRST (`engine.ts`'s
    * `redactText`, ADR-0053 §6) before this is ever called — this function

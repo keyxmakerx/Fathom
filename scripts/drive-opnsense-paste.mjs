@@ -1,7 +1,7 @@
 // Drives MOD-9 (the rest of an OPNsense config.xml) through the real App in a real browser: the paste card reads the
 // sanitised sample `corpus/dict/opnsense/samples/config-xml-full.xml` through the Rust reader compiled for the page
 // and lists the interfaces with their addresses, the static routes and the firewall and NAT rule counts, and says
-// what the gate destroyed in counts. No credential of the sample is anywhere on the page. Add puts the device on the
+// what the gate destroyed in counts (MOD-12: and the device's DNS servers and forwarders). No credential of the sample is anywhere on the page. Add puts the device on the
 // canvas; every save is loaded through a second real engine. Light and dark; PNGs (deviceScaleFactor 2) land in
 // FATHOM_SHOTS, which defaults to /tmp/mod9-shots/. Usage: bash scripts/build-wasm.sh (once), then
 // node scripts/drive-opnsense-paste.mjs. Overrides: FATHOM_ROOT, PW_CHROMIUM, PW_PLAYWRIGHT, FATHOM_SHOTS.
@@ -147,6 +147,17 @@ try {
     const after = await page.content();
     check(`still no credential on the page after Add (${scheme})`, SECRETS.every((s) => !after.includes(s)));
     await shot(page, `MOD9-02-added-${scheme}`);
+
+    // MOD-12: the box's Unbound and dnsmasq servers came with the paste, on the new device's panel; the forwarders that
+    // are on for every name are kept, and the per-domain forward, the DoT hostname and the disabled forwarder are not.
+    await page.getByText(/^details$/i).last().click();
+    const dnsFold = page.getByTestId('dns-fold');
+    await dnsFold.waitFor({ timeout: 15_000 });
+    const dnsSaid = (await dnsFold.innerText()).replace(/\s+/g, ' ');
+    check(`the pasted box has its Unbound server and dnsmasq (${scheme})`, /DNS · Unbound · resolver/.test(dnsSaid) && /DNS · dnsmasq · resolver/.test(dnsSaid), dnsSaid);
+    check(`Unbound's forwarders for every name are listed as outside the design (${scheme})`, /Forwards to 1\.1\.1\.1, 9\.9\.9\.9 · outside the design/.test(dnsSaid), dnsSaid);
+    check(`the per-domain forward, the DoT hostname and the disabled forwarder are nowhere on the page (${scheme})`, !/192\.0\.2\.53|192\.0\.2\.54|203\.0\.113\.77|cloudflare-dns\.com|corp\.example/.test(await page.content()));
+    await shot(page, `MOD12-06-paste-dns-${scheme}`);
 
     const failures = await page.evaluate(() => window.__saveLoadFailures__ ?? []);
     check(`every saved payload loaded through the engine (${scheme})`, failures.length === 0, failures.join(' | '));

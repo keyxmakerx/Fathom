@@ -25,7 +25,6 @@ import {
   formatEdgeId,
   formatNodeId,
   isWellFormedUnicode,
-  parseNodeId,
   replaceEdge,
   text,
   token,
@@ -39,7 +38,7 @@ import {
   type Op,
 } from './model';
 import { resolve, type Actor } from './networks';
-import { isLive, siteOrNew, tombstones } from './siteOwned';
+import { deviceLabel, hostDeviceOf, isLive, nodeKind, siteOrNew, tombstones } from './siteOwned';
 import { truncateUtf8 } from './undo';
 import { newUlid } from './ulid';
 import type { CanonValue } from './canon';
@@ -139,32 +138,6 @@ function tlsOf(via: GraphEdge | undefined): HostnameTls | null {
   const tls = asString(fieldValue(via?.fields ?? {}, 'RoutedVia.tls')) ?? '';
   return (HOSTNAME_TLS as readonly string[]).includes(tls) ? (tls as HostnameTls) : null;
 }
-
-function nodeKind(id: string): string | null {
-  try {
-    return parseNodeId(id).kind;
-  } catch {
-    return null;
-  }
-}
-
-/** The device a Device, a Container on it or a PublishedPort of such a container stands for. */
-function hostDeviceOf(doc: Document, id: string): string | undefined {
-  switch (nodeKind(id)) {
-    case 'Device':
-      return id;
-    case 'Container':
-      return edgesIn(doc, id, 'HasContainer').find((e) => isLive(findNode(doc, e.from)))?.from;
-    case 'PublishedPort': {
-      const container = edgesIn(doc, id, 'HasPublishedPort').find((e) => isLive(findNode(doc, e.from)))?.from;
-      return container === undefined ? undefined : hostDeviceOf(doc, container);
-    }
-    default:
-      return undefined;
-  }
-}
-
-const deviceLabel = (doc: Document, id: string): string => asString(fieldValue(findNode(doc, id)?.fields ?? {}, 'Device.hostname')) ?? 'an unnamed device';
 
 function refOf(doc: Document, id: string): HostnameRef | null {
   const n = findNode(doc, id);

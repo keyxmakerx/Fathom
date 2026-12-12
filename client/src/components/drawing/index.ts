@@ -18,6 +18,7 @@ export type {
   TagChip,
   TagsActions,
   TagSummary,
+  DnsActions,
   HostnameActions,
   WifiActions,
 } from './contract';

@@ -34,6 +34,7 @@ import {
   type FieldEntry,
   type Op,
 } from './model';
+import { dnsServerDrops } from './dns';
 import { resolve, resolveOrCreateUnit, type Actor, type NetworkAttachTarget } from './networks';
 import { truncateUtf8 } from './undo';
 import { newUlid } from './ulid';
@@ -388,7 +389,8 @@ export function addContainer(doc: Document, opts: AddContainerOptions, actorOpts
 }
 
 /** Removes a container and everything it owns: its `AttachedTo` edges, its
- * `PublishedPort`s and their `HasPublishedPort` edges. The host is untouched. */
+ * `PublishedPort`s and their `HasPublishedPort` edges, and a DNS server it runs
+ * with its forwards. The host is untouched. */
 export function removeContainer(doc: Document, containerId: string, actorOpts?: Actor): Document {
   requireLiveOfKind(doc, containerId, 'Container');
   const { actor, now } = resolve(actorOpts);
@@ -404,6 +406,10 @@ export function removeContainer(doc: Document, containerId: string, actorOpts?: 
     edgeIds.add(hpp.id);
     nodeIds.add(hpp.to);
   }
+  // A DNS server the container runs goes with it, and the forwards and zones that pointed at it (MOD-12).
+  const servers = dnsServerDrops(doc, edgesOut(doc, containerId, 'HasDnsServer').filter((e) => e.absentSince === undefined).map((e) => e.to));
+  for (const id of servers.nodes) nodeIds.add(id);
+  for (const id of servers.edges) edgeIds.add(id);
   const working: Document = {
     ...doc,
     nodes: doc.nodes.map((n) => (nodeIds.has(n.id) ? { ...n, absentSince: now } : n)),

@@ -548,8 +548,41 @@ fn gateways_of(doc: &Doc) -> BTreeMap<String, GatewayAt> {
     found
 }
 
+/// Whether Unbound is switched on, as OPNsense reads it: the model's
+/// `//OPNsense/unboundplus/general/enabled` (`1`), else the legacy `<unbound><enable>` the
+/// migration `Unbound/Migrations/M1_0_5.php` moves into it, which counts by being there
+/// (`isset($config->unbound->enable)`). opnsense/core master 218c59f, read 2026-12-12.
+fn unbound_is_on(doc: &Doc) -> bool {
+    let child = |idx: usize, name: &str| -> Option<usize> {
+        doc.elems
+            .get(idx)?
+            .children
+            .iter()
+            .copied()
+            .find(|c| doc.elems.get(*c).is_some_and(|k| k.name == name))
+    };
+    let text = |idx: usize| {
+        doc.elems
+            .get(idx)
+            .and_then(|e| e.text.as_ref())
+            .map(|t| t.1.as_str())
+    };
+    let general = child(0, "OPNsense")
+        .and_then(|o| child(o, "unboundplus"))
+        .and_then(|u| child(u, "general"))
+        .and_then(|g| child(g, "enabled"));
+    match general {
+        Some(enabled) => text(enabled) == Some("1"),
+        None => child(0, "unbound")
+            .and_then(|u| child(u, "enable"))
+            .is_some(),
+    }
+}
+
 struct Builder<'a> {
     doc: &'a Doc,
+    /// Unbound is on, so the forwarders it is given count ([`unbound_is_on`]).
+    unbound_on: bool,
     gateways: BTreeMap<String, GatewayAt>,
     tree: StmtTree,
     intern: BTreeMap<String, SegId>,
@@ -642,6 +675,38 @@ impl Builder<'_> {
                 let mut joined = segs.to_vec();
                 joined.push((k.name.clone(), k.name_span));
                 joined.push((v, s));
+                self.emit(span.start, &joined, true);
+            }
+            return;
+        }
+        // An Unbound forwarder for every name: a `dots/dot` record that is on, names no domain, and
+        // has an address for a server, read with its `type` (`dot` is forwarding over TLS, `forward`
+        // plain; the transport is not kept). One that names a domain is a forward for that domain
+        // only, to an address that is not in the design: it has no edge to point at, so no
+        // statement here, and nothing binds for it. Unbound.xml `dots`, dot.conf (`groupby("domain",
+        // default=".")`), opnsense/core master 218c59f, read 2026-12-12.
+        let in_dots = record.name == "dot"
+            && own.iter().any(|(t, _)| t == "dots")
+            && own.iter().any(|(t, _)| t == "unboundplus");
+        if in_dots && leaf.name == "server" && self.unbound_on && !is_off(doc, record) {
+            let leaf_of = |want: &str| {
+                record.children.iter().find_map(|c| {
+                    let k = doc.elems.get(*c)?;
+                    let (s, v) = k.text.as_ref()?;
+                    (k.name == want && k.children.is_empty())
+                        .then(|| ((k.name.clone(), k.name_span), (v.clone(), *s)))
+                })
+            };
+            let no_domain = leaf_of("domain").is_none_or(|(_, (v, _))| v.is_empty());
+            if let (true, true, Some((type_name, type_value))) = (
+                no_domain,
+                value.parse::<std::net::IpAddr>().is_ok(),
+                leaf_of("type"),
+            ) {
+                let mut joined = own.to_vec();
+                joined.push(type_name);
+                joined.push(type_value);
+                joined.extend(segs.iter().skip(own.len()).cloned());
                 self.emit(span.start, &joined, true);
             }
             return;
@@ -804,6 +869,7 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
     };
     let mut b = Builder {
         doc: doc.as_ref().unwrap_or(&empty),
+        unbound_on: doc.as_ref().is_some_and(unbound_is_on),
         gateways: doc.as_ref().map(gateways_of).unwrap_or_default(),
         tree: StmtTree {
             arena: Vec::new(),

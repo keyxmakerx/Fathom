@@ -10,9 +10,10 @@ use fathom_id::Ulid;
 use fathom_ir::bag::FieldBag;
 use fathom_ir::generated::accessors::slot_to_canon;
 use fathom_ir::generated::ir_types::{
-    DeviceField, DeviceRole, EdgeKind, HostnameField, NodeKind, SiteField, WifiNetworkField,
+    DeviceField, DeviceRole, DnsServerField, DnsServerRole, DnsServerSoftware, DnsZoneField,
+    EdgeKind, ForwardsField, HostnameField, NodeKind, SiteField, WifiNetworkField,
 };
-use fathom_ir::scalar::{Fqdn, Text};
+use fathom_ir::scalar::{Fqdn, IpAddr, Text};
 use fathom_workspace::{
     apply_change, guard_change, guard_save, guards_apply_to, read_plain, refusal_words,
     write_plain, Change, Refusal,
@@ -692,14 +693,21 @@ fn edit(before: &Graph, f: impl FnOnce(&mut Graph)) -> (Graph, Change) {
     let mut values = Vec::new();
     for op in &batch.ops {
         if let Op::SetField {
-            element: ElementId::Node(n),
+            element,
             key,
             presence: fathom_graph::StoredPresence::Set,
             ..
         } = op
         {
-            let node = g.node(*n).expect("node");
-            values.push(slot_to_canon(*key, FieldBag::field(node, *key).expect("set")).unwrap());
+            let held: &dyn std::any::Any = match element {
+                ElementId::Node(n) => {
+                    FieldBag::field(g.node(*n).expect("node"), *key).expect("set")
+                }
+                ElementId::Edge(e) => {
+                    FieldBag::field(g.edge(*e).expect("edge"), *key).expect("set")
+                }
+            };
+            values.push(slot_to_canon(*key, held).unwrap());
         }
     }
     let mut change = change_of(&g, values);
@@ -1198,4 +1206,530 @@ fn names_are_compared_ignoring_capitals_even_when_a_save_holds_them_unfolded() {
         codes(&guard_save(&Graph::new(), &g)),
         ["hostname-duplicate", "hostname-duplicate"]
     );
+}
+
+// ---------------------------------------------------------------------------
+// MOD-12: DNS servers and zones
+
+/// Adds a DNS server of `software` owned by `owner` (when given), in the open batch.
+fn put_dns_server(g: &mut Graph, owner: Option<NodeId>, software: DnsServerSoftware) -> NodeId {
+    let n = g
+        .insert_node(NodeKind::DnsServer, ulid(next()), fresh_prov())
+        .unwrap();
+    g.set_field(
+        n.into(),
+        DnsServerField::Software.key(),
+        software,
+        fresh_prov(),
+    )
+    .unwrap();
+    g.set_field(
+        n.into(),
+        DnsServerField::Role.key(),
+        DnsServerRole::Resolver,
+        fresh_prov(),
+    )
+    .unwrap();
+    if let Some(owner) = owner {
+        g.insert_edge(EdgeKind::HasDnsServer, ulid(next()), owner, n, fresh_prov())
+            .unwrap();
+    }
+    n
+}
+
+/// Adds a zone called `name` on `site` (when given), in the open batch.
+fn put_zone(g: &mut Graph, site: Option<NodeId>, name: &str) -> NodeId {
+    let z = g
+        .insert_node(NodeKind::DnsZone, ulid(next()), fresh_prov())
+        .unwrap();
+    g.set_field(
+        z.into(),
+        DnsZoneField::Name.key(),
+        Fqdn(name.into()),
+        fresh_prov(),
+    )
+    .unwrap();
+    if let Some(site) = site {
+        g.insert_edge(EdgeKind::HasDnsZone, ulid(next()), site, z, fresh_prov())
+            .unwrap();
+    }
+    z
+}
+
+fn only_server(g: &Graph, software: DnsServerSoftware) -> NodeId {
+    g.nodes_of_kind(NodeKind::DnsServer)
+        .find(|n| {
+            FieldBag::field(*n, DnsServerField::Software.key())
+                .and_then(|v| v.downcast_ref::<DnsServerSoftware>())
+                == Some(&software)
+        })
+        .expect("a server of that software")
+        .id
+}
+
+#[test]
+fn a_device_or_container_runs_one_dns_server_of_each_software() {
+    let w = world();
+    let (one, _) = edit(&w.g, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Unbound);
+    });
+    // The same software on the same device, twice over: refused, in words.
+    let (_, dup) = edit(&one, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Unbound);
+    });
+    let r = guard_change(&one, &dup);
+    assert_eq!(codes(&r), ["dns-server-duplicate"]);
+    assert_eq!(r[0].field, "software");
+    assert!(
+        r[0].words.contains("This device already runs Unbound"),
+        "{}",
+        r[0].words
+    );
+    // Another software on it, the same software on a container or on another device: fine.
+    for other in [
+        (Some(w.device), DnsServerSoftware::Dnsmasq),
+        (Some(w.container), DnsServerSoftware::Unbound),
+    ] {
+        let (_, ok) = edit(&one, |g| {
+            put_dns_server(g, other.0, other.1.clone());
+        });
+        assert!(guard_change(&one, &ok).is_empty(), "{:?}", other.1);
+    }
+    let (_, elsewhere) = edit(&one, |g| {
+        let dev2 = g
+            .insert_node(NodeKind::Device, ulid(next()), fresh_prov())
+            .unwrap();
+        put_dns_server(g, Some(dev2), DnsServerSoftware::Unbound);
+    });
+    assert!(guard_change(&one, &elsewhere).is_empty());
+    // A container says so.
+    let (c, _) = edit(&w.g, |g| {
+        put_dns_server(g, Some(w.container), DnsServerSoftware::Pihole);
+    });
+    let (_, cdup) = edit(&c, |g| {
+        put_dns_server(g, Some(w.container), DnsServerSoftware::Pihole);
+    });
+    let r = guard_change(&c, &cdup);
+    assert!(
+        r[0].words.contains("This container already runs Pi-hole"),
+        "{}",
+        r[0].words
+    );
+
+    // Both new in one change: each is judged against the design after it, and both are refused.
+    let (_, both) = edit(&w.g, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Bind);
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Bind);
+    });
+    assert_eq!(
+        codes(&guard_change(&w.g, &both)),
+        ["dns-server-duplicate", "dns-server-duplicate"]
+    );
+
+    // Changing a server's software onto one its owner already runs is refused; onto a free one is not.
+    let (two, _) = edit(&one, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Dnsmasq);
+    });
+    let dnsmasq = only_server(&two, DnsServerSoftware::Dnsmasq);
+    let (_, change_to) = edit(&two, |g| {
+        g.set_field(
+            dnsmasq.into(),
+            DnsServerField::Software.key(),
+            DnsServerSoftware::Unbound,
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        codes(&guard_change(&two, &change_to)),
+        ["dns-server-duplicate"]
+    );
+    let (_, to_free) = edit(&two, |g| {
+        g.set_field(
+            dnsmasq.into(),
+            DnsServerField::Software.key(),
+            DnsServerSoftware::Coredns,
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert!(guard_change(&two, &to_free).is_empty());
+
+    // A removed server is no twin; bringing it back next to a new one of its software is refused.
+    let first = only_server(&one, DnsServerSoftware::Unbound);
+    let (removed, _) = edit(&one, |g| gone(g, first));
+    let (_, again) = edit(&removed, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Unbound);
+    });
+    assert!(guard_change(&removed, &again).is_empty());
+    let (taken, _) = edit(&removed, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Unbound);
+    });
+    let (_, revive) = edit(&taken, |g| {
+        g.revive(first.into(), Timestamp(AT + 9), by()).unwrap()
+    });
+    assert_eq!(
+        codes(&guard_change(&taken, &revive)),
+        ["dns-server-duplicate"]
+    );
+}
+
+#[test]
+fn two_old_servers_of_one_software_keep_working_until_a_change_touches_the_software() {
+    let w = world();
+    let (old, _) = edit(&w.g, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Other);
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Other);
+    });
+    let both: Vec<NodeId> = old
+        .nodes_of_kind(NodeKind::DnsServer)
+        .map(|n| n.id)
+        .collect();
+    let reread = read_plain(&write_plain(&old).unwrap()).expect("an old design opens");
+    assert!(guard_save(&reread, &reread.clone()).is_empty());
+    // A note on one of them, by change or by a whole save: not about its software.
+    let (with_note, noted) = edit(&old, |g| {
+        g.set_field(
+            both[0].into(),
+            DnsServerField::Note.key(),
+            Text("x".into()),
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert!(guard_change(&old, &noted).is_empty());
+    assert!(guard_save(&old, &with_note).is_empty());
+    // Writing the software again, even to the same value, is judged.
+    let (_, again) = edit(&old, |g| {
+        g.set_field(
+            both[0].into(),
+            DnsServerField::Software.key(),
+            DnsServerSoftware::Other,
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert_eq!(codes(&guard_change(&old, &again)), ["dns-server-duplicate"]);
+    // A new design holding them is refused, whole.
+    assert_eq!(
+        codes(&guard_save(&Graph::new(), &old)),
+        ["dns-server-duplicate", "dns-server-duplicate"]
+    );
+}
+
+#[test]
+fn a_refusal_names_software_it_does_not_know_filtered_and_cut() {
+    let w = world();
+    let token = format!("evil\u{202E}{}", "x".repeat(200));
+    let (one, _) = edit(&w.g, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Unknown(token.clone()));
+    });
+    let (_, dup) = edit(&one, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Unknown(token.clone()));
+    });
+    let r = guard_change(&one, &dup);
+    assert_eq!(codes(&r), ["dns-server-duplicate"]);
+    assert!(!r[0].words.contains('\u{202E}'), "{}", r[0].words);
+    assert!(!r[0].words.contains(&"x".repeat(60)), "{}", r[0].words);
+    assert!(r[0].words.contains('…'), "{}", r[0].words);
+}
+
+/// The refusals of one change that adds a zone whose name is the text `name`.
+fn set_zone(name: &str) -> Vec<Refusal> {
+    let w = world();
+    let (_, mut change) = edit(&w.g, |g| {
+        put_zone(g, Some(w.site), "placeholder.example");
+    });
+    // What the browser sent: a spelling the scalar may refuse, so it cannot be built as a value.
+    change.values = vec![s(name)];
+    guard_change(&w.g, &change)
+}
+
+#[test]
+fn a_zone_name_the_scalar_refuses_is_refused_in_words_and_not_quoted() {
+    assert!(set_zone("home.arpa").is_empty());
+    // A single label is a real zone (a private top-level name), unlike a hostname.
+    assert!(set_zone("lan").is_empty());
+    for (name, says) in [
+        ("Home.Arpa", "lowercase"),
+        ("home.arpa.", "no dot at the end"),
+        ("caf\u{e9}.example", "no accents"),
+        ("a..b", "no empty part"),
+        ("-a.example", "cannot start or end with a hyphen"),
+    ] {
+        let r = set_zone(name);
+        assert_eq!(codes(&r), ["value-not-valid"], "{name}");
+        assert_eq!(r[0].field, "name");
+        assert!(r[0].words.contains("a zone name"), "{}", r[0].words);
+        assert!(r[0].words.contains(says), "{name}: {}", r[0].words);
+    }
+    let long = format!("{}.example", "a".repeat(64));
+    let r = set_zone(&long);
+    assert!(r[0].words.contains("63"), "{}", r[0].words);
+    assert!(!r[0].words.contains(&"a".repeat(40)), "{}", r[0].words);
+}
+
+#[test]
+fn a_site_holds_one_zone_of_a_name_whatever_its_capitals() {
+    let w = world();
+    let (one, _) = edit(&w.g, |g| {
+        put_zone(g, Some(w.site), "home.arpa");
+    });
+    let (_, dup) = edit(&one, |g| {
+        put_zone(g, Some(w.site), "home.arpa");
+    });
+    let r = guard_change(&one, &dup);
+    assert_eq!(codes(&r), ["dns-zone-duplicate"]);
+    assert_eq!(r[0].field, "name");
+    assert!(
+        r[0].words.contains("already has a zone \"home.arpa\""),
+        "{}",
+        r[0].words
+    );
+    let (_, other) = edit(&one, |g| {
+        put_zone(g, Some(w.site), "lab.internal");
+    });
+    assert!(guard_change(&one, &other).is_empty());
+    let (_, elsewhere) = edit(&one, |g| {
+        let site2 = g
+            .insert_node(NodeKind::Site, ulid(next()), fresh_prov())
+            .unwrap();
+        put_zone(g, Some(site2), "home.arpa");
+    });
+    assert!(guard_change(&one, &elsewhere).is_empty());
+    // A rename onto a name the Site holds.
+    let (two, _) = edit(&one, |g| {
+        put_zone(g, Some(w.site), "lab.internal");
+    });
+    let lab = two
+        .nodes_of_kind(NodeKind::DnsZone)
+        .find(|n| zone_text(n) == "lab.internal")
+        .unwrap()
+        .id;
+    let (_, rename) = edit(&two, |g| {
+        g.set_field(
+            lab.into(),
+            DnsZoneField::Name.key(),
+            Fqdn("home.arpa".into()),
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    assert_eq!(codes(&guard_change(&two, &rename)), ["dns-zone-duplicate"]);
+}
+
+fn zone_text(n: &fathom_graph::Node) -> String {
+    FieldBag::field(n, DnsZoneField::Name.key())
+        .and_then(|v| v.downcast_ref::<Fqdn>())
+        .map(|f| f.0.clone())
+        .unwrap_or_default()
+}
+
+/// The refusals of one change that sets the forwarders of a new server to `list`, as the JSON the
+/// browser would send (so a spelling the scalar refuses can be sent).
+fn set_forwarders(list: &[&str]) -> Vec<Refusal> {
+    let w = world();
+    let (_, mut change) = edit(&w.g, |g| {
+        let n = put_dns_server(g, Some(w.device), DnsServerSoftware::Unbound);
+        g.set_field(
+            n.into(),
+            DnsServerField::Forwarders.key(),
+            vec![IpAddr("1.1.1.1".parse().unwrap())],
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    // The last value is the forwarders'; replace it with what the browser sent.
+    *change.values.last_mut().expect("a value") = Json::Arr(list.iter().map(|t| s(t)).collect());
+    guard_change(&w.g, &change)
+}
+
+#[test]
+fn forwarders_are_addresses_in_the_form_the_scalar_stores() {
+    assert!(set_forwarders(&["1.1.1.1", "9.9.9.9"]).is_empty());
+    assert!(set_forwarders(&["2606:4700:4700::1111"]).is_empty());
+    assert!(set_forwarders(&[]).is_empty());
+    for bad in ["1.1.1.1:53", "dns.google", "10.0.0.0/8", "256.1.1.1", ""] {
+        let r = set_forwarders(&["9.9.9.9", bad]);
+        assert_eq!(codes(&r), ["value-not-valid"], "{bad:?}");
+        assert_eq!(r[0].field, "forwarders");
+        assert!(
+            r[0].words.contains("must be an IPv4 or IPv6 address"),
+            "{}",
+            r[0].words
+        );
+        assert!(
+            !r[0].words.contains(bad) || bad.is_empty(),
+            "{}",
+            r[0].words
+        );
+    }
+    let r = set_forwarders(&["2606:4700:4700:0:0:0:0:1111"]);
+    assert!(
+        r[0].words.contains("\"2606:4700:4700::1111\""),
+        "{}",
+        r[0].words
+    );
+    let r = set_forwarders(&["01.1.1.1"]);
+    assert_eq!(codes(&r), ["value-not-valid"]);
+}
+
+#[test]
+fn a_forward_is_for_a_domain_or_for_everything_and_a_domain_is_a_name() {
+    let w = world();
+    let (base, _) = edit(&w.g, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Unbound);
+        put_dns_server(g, Some(w.container), DnsServerSoftware::Pihole);
+    });
+    let a = only_server(&base, DnsServerSoftware::Unbound);
+    let b = only_server(&base, DnsServerSoftware::Pihole);
+    let forward = |domain: Option<&str>| {
+        let (_, mut change) = edit(&base, |g| {
+            let e = g
+                .insert_edge(EdgeKind::Forwards, ulid(next()), a, b, fresh_prov())
+                .unwrap();
+            if domain.is_some() {
+                g.set_field(
+                    e.into(),
+                    ForwardsField::Domain.key(),
+                    Fqdn("placeholder.example".into()),
+                    fresh_prov(),
+                )
+                .unwrap();
+            }
+        });
+        // What the browser sent: a spelling the scalar may refuse, so it cannot be built as a value.
+        if let Some(d) = domain {
+            change.values = vec![s(d)];
+        }
+        guard_change(&base, &change)
+    };
+    assert!(forward(None).is_empty());
+    assert!(forward(Some("lab.internal")).is_empty());
+    for bad in ["Lab.Internal", "lab..internal", "caf\u{e9}.example"] {
+        let r = forward(Some(bad));
+        assert_eq!(codes(&r), ["value-not-valid"], "{bad}");
+        assert_eq!(r[0].field, "domain");
+        assert!(r[0].words.contains("a domain"), "{}", r[0].words);
+    }
+
+    // The same forward twice is the same fact twice; another domain, or another target, is not.
+    let (one, _) = edit(&base, |g| {
+        let e = g
+            .insert_edge(EdgeKind::Forwards, ulid(next()), a, b, fresh_prov())
+            .unwrap();
+        g.set_field(
+            e.into(),
+            ForwardsField::Domain.key(),
+            Fqdn("lab.internal".into()),
+            fresh_prov(),
+        )
+        .unwrap();
+    });
+    let again = |domain: Option<&str>| {
+        let (_, change) = edit(&one, |g| {
+            let e = g
+                .insert_edge(EdgeKind::Forwards, ulid(next()), a, b, fresh_prov())
+                .unwrap();
+            if let Some(d) = domain {
+                g.set_field(
+                    e.into(),
+                    ForwardsField::Domain.key(),
+                    Fqdn(d.into()),
+                    fresh_prov(),
+                )
+                .unwrap();
+            }
+        });
+        guard_change(&one, &change)
+    };
+    let r = again(Some("lab.internal"));
+    assert_eq!(codes(&r), ["forwards-repeated"]);
+    assert!(
+        r[0].words
+            .contains("forwards \"lab.internal\" to that server"),
+        "{}",
+        r[0].words
+    );
+    assert!(again(None).is_empty());
+    assert!(again(Some("other.internal")).is_empty());
+    // Everything, twice.
+    let (every, _) = edit(&base, |g| {
+        g.insert_edge(EdgeKind::Forwards, ulid(next()), a, b, fresh_prov())
+            .unwrap();
+    });
+    let (_, twice) = edit(&every, |g| {
+        g.insert_edge(EdgeKind::Forwards, ulid(next()), a, b, fresh_prov())
+            .unwrap();
+    });
+    let r = guard_change(&every, &twice);
+    assert_eq!(codes(&r), ["forwards-repeated"]);
+    assert!(r[0].words.contains("forwards everything"), "{}", r[0].words);
+}
+
+#[test]
+fn a_server_serves_a_zone_once() {
+    let w = world();
+    let (base, _) = edit(&w.g, |g| {
+        put_dns_server(g, Some(w.device), DnsServerSoftware::Bind);
+        put_zone(g, Some(w.site), "home.arpa");
+        put_zone(g, Some(w.site), "lab.internal");
+    });
+    let srv = only_server(&base, DnsServerSoftware::Bind);
+    let zones: Vec<NodeId> = base
+        .nodes_of_kind(NodeKind::DnsZone)
+        .map(|n| n.id)
+        .collect();
+    let (one, _) = edit(&base, |g| {
+        g.insert_edge(EdgeKind::Serves, ulid(next()), srv, zones[0], fresh_prov())
+            .unwrap();
+    });
+    let (_, other) = edit(&one, |g| {
+        g.insert_edge(EdgeKind::Serves, ulid(next()), srv, zones[1], fresh_prov())
+            .unwrap();
+    });
+    assert!(guard_change(&one, &other).is_empty());
+    let (_, dup) = edit(&one, |g| {
+        g.insert_edge(EdgeKind::Serves, ulid(next()), srv, zones[0], fresh_prov())
+            .unwrap();
+    });
+    let r = guard_change(&one, &dup);
+    assert_eq!(codes(&r), ["serves-repeated"]);
+    assert!(
+        r[0].words.contains("already serves that zone"),
+        "{}",
+        r[0].words
+    );
+    // A tombstoned Serves is not a twin.
+    let old = live_edge(&one, srv, EdgeKind::Serves);
+    let (gone_one, _) = edit(&one, |g| gone(g, old));
+    let (_, back) = edit(&gone_one, |g| {
+        g.insert_edge(EdgeKind::Serves, ulid(next()), srv, zones[0], fresh_prov())
+            .unwrap();
+    });
+    assert!(guard_change(&gone_one, &back).is_empty());
+}
+
+#[test]
+fn removing_a_device_with_its_dns_server_is_not_blocked_by_the_servers_links() {
+    // The editor's cascade tombstones the owner, its server and the edges together: nothing judged.
+    let w = world();
+    let (base, _) = edit(&w.g, |g| {
+        let srv = put_dns_server(g, Some(w.device), DnsServerSoftware::Unbound);
+        let other = put_dns_server(g, Some(w.container), DnsServerSoftware::Pihole);
+        g.insert_edge(EdgeKind::Forwards, ulid(next()), srv, other, fresh_prov())
+            .unwrap();
+        g.insert_edge(EdgeKind::Forwards, ulid(next()), srv, other, fresh_prov())
+            .unwrap();
+    });
+    // `base` holds an old repeated forward; taking the server away is no judgement of it.
+    let srv = only_server(&base, DnsServerSoftware::Unbound);
+    let (_, removal) = edit(&base, |g| {
+        let edges: Vec<_> = g.out(srv, EdgeKind::Forwards).map(|e| e.id).collect();
+        for e in edges {
+            gone(g, e);
+        }
+        gone(g, srv);
+    });
+    assert!(guard_change(&base, &removal).is_empty());
 }

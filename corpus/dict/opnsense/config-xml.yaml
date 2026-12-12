@@ -10,12 +10,17 @@
 # here starts with a literal element name, so neither reads the other's.
 # Sources and dates: README-config-xml.md sections 5 and 8.
 #
+# MOD-12 (2026-12-12) binds the DNS servers: Unbound and dnsmasq as a DnsServer on the
+# firewall, and the forwarders Unbound is given for every name. A forward for one domain
+# goes to an address that is not in the design, so it has no edge to point at: it is not
+# read (README-config-xml.md section 9).
+#
 # MOD-9 (2026-12-12) added the interface addresses, static routes, filter rules
 # (legacy and MVC) and NAT. Where the model keeps a record, its `uuid`
 # attribute names it (xml.rs); a record with none is read by no entry here, so
 # its values are destroyed. A value no entry describes is destroyed either way.
 platform: opnsense
-source: { cite: "opnsense/core master 218c59f (2026-12-11): src/etc/config.xml.sample, models/OPNsense/{Interfaces/Vlan,Firewall/Filter,Firewall/DNat,Routing/Gateways,Routes/Route}.xml, scripts/filter/list_legacy_{rules,outbound_nat}.php, etc/inc/{interfaces,filter}.inc; see corpus/dict/opnsense/README-config-xml.md sections 5 and 8", read_on: "2026-12-12" }
+source: { cite: "opnsense/core master 218c59f (2026-12-11): src/etc/config.xml.sample, models/OPNsense/{Interfaces/Vlan,Firewall/Filter,Firewall/DNat,Routing/Gateways,Routes/Route,Unbound/Unbound,Dnsmasq/Dnsmasq}.xml, models/OPNsense/Unbound/Migrations/M1_0_{2,5}.php, service/templates/OPNsense/{Unbound/core/dot,Dnsmasq/dnsmasq}.conf, scripts/filter/list_legacy_{rules,outbound_nat}.php, etc/inc/{interfaces,filter}.inc; see corpus/dict/opnsense/README-config-xml.md sections 5 and 8", read_on: "2026-12-12" }
 reviewed_by: <named human>
 
 token_maps:
@@ -798,3 +803,93 @@ entries:
     versions: "*"
     reviewed_by: <named human>
 
+
+  # Unbound (MOD-12): on when `general/enabled` is 1 (Unbound.xml), or, in a file the model has not
+  # yet taken over, when the legacy `<unbound><enable/>` is there (Migrations/M1_0_5.php reads it
+  # with `isset`, so any value counts). The server is the firewall's own, a resolver.
+  - id: opnsense/xml.unbound.general.enabled
+    path: [OPNsense, unboundplus, general, enabled, "1"]
+    binds:
+      nodes:
+        - { as: dev, kind: Device }
+        - as: dns
+          kind: DnsServer
+          owner: dev
+          key_const: unbound
+          fields:
+            - { field: software, const_enum: "DnsServerSoftware.unbound" }
+            - { field: role, const_enum: "DnsServerRole.resolver" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.unbound.legacy.enable
+    path: [unbound, enable]
+    partial: true
+    binds:
+      nodes:
+        - { as: dev, kind: Device }
+        - as: dns
+          kind: DnsServer
+          owner: dev
+          key_const: unbound
+          fields:
+            - { field: software, const_enum: "DnsServerSoftware.unbound" }
+            - { field: role, const_enum: "DnsServerRole.resolver" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.unbound.legacy.enable.value
+    path: [unbound, enable, "$v"]
+    binds:
+      nodes:
+        - { as: dev, kind: Device }
+        - as: dns
+          kind: DnsServer
+          owner: dev
+          key_const: unbound
+          fields:
+            - { field: software, const_enum: "DnsServerSoftware.unbound" }
+            - { field: role, const_enum: "DnsServerRole.resolver" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # A forwarder Unbound is given for every name: a `dots/dot` that is on, has no domain and an
+  # address for a server (xml.rs reads the three together, and only then). `dot` is forwarding
+  # over TLS and `forward` is plain; the transport and the port are not kept. A forward for one
+  # domain has no statement, so its server, domain and port are destroyed and counted.
+  - id: opnsense/xml.unbound.dots.forwarder
+    path: [OPNsense, unboundplus, dots, dot, uuid, "$u", type, "$t", server, "$a"]
+    where: { t: [forward, dot] }
+    binds:
+      nodes:
+        - { as: dev, kind: Device }
+        - as: dns
+          kind: DnsServer
+          owner: dev
+          key_const: unbound
+          fields:
+            - { field: software, const_enum: "DnsServerSoftware.unbound" }
+            - { field: role, const_enum: "DnsServerRole.resolver" }
+            - { field: forwarders, append_scalar: IpAddr, from: "$a" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # dnsmasq (MOD-12): a DnsServer when `enable` is 1 (Dnsmasq.xml, mount /dnsmasq). OPNsense's
+  # dnsmasq has no setting for forwarders for every name: it sends what it cannot answer to
+  # the system's DNS servers (unless `no_resolv`), and a `domainoverrides` record forwards one
+  # domain to an address. Neither is a forwarder outside the design for every name, so no
+  # forwarders are bound; the overrides are destroyed and counted.
+  - id: opnsense/xml.dnsmasq.enable
+    path: [dnsmasq, enable, "1"]
+    binds:
+      nodes:
+        - { as: dev, kind: Device }
+        - as: dns
+          kind: DnsServer
+          owner: dev
+          key_const: dnsmasq
+          fields:
+            - { field: software, const_enum: "DnsServerSoftware.dnsmasq" }
+            - { field: role, const_enum: "DnsServerRole.resolver" }
+    versions: "*"
+    reviewed_by: <named human>

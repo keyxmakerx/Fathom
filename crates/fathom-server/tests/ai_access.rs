@@ -5039,3 +5039,187 @@ fn an_ai_idea_with_an_ssid_over_32_octets_is_refused_with_the_guards_words() {
     }
     try_ssid(&"é".repeat(16)).expect("32 octets of two-octet letters is built");
 }
+
+/// MOD-12: a DNS server and what it forwards to read back as structure, not words: the server's
+/// software, role and outside forwarders, the `Forwards` edge to the other server with its domain,
+/// the zone it `Serves`, and the box that runs it. The notes wait for the notes level.
+#[test]
+fn a_dns_server_and_its_forwards_read_back_as_structure_at_the_addresses_level() {
+    use fathom_server::ai_reading::{reading, Tier};
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+    let out = reading(&g, &tiers).expect("a reading");
+    let Json::Obj(doc) = out.document else {
+        panic!("a reading is an object")
+    };
+    let (Some(Json::Arr(nodes)), Some(Json::Arr(edges))) = (doc.get("nodes"), doc.get("edges"))
+    else {
+        panic!("a reading lists nodes and edges")
+    };
+    let text = |j: Option<&Json>| match j {
+        Some(Json::Str(s)) => s.clone(),
+        other => panic!("expected text, got {other:?}"),
+    };
+    let object = |j: &Json| match j {
+        Json::Obj(m) => m.clone(),
+        other => panic!("expected an object, got {other:?}"),
+    };
+    // The two servers, by software.
+    let mut by_software = std::collections::BTreeMap::new();
+    for n in nodes.iter().map(object) {
+        if text(n.get("kind")) != "DnsServer" {
+            continue;
+        }
+        let fields = object(n.get("fields").expect("fields"));
+        by_software.insert(text(fields.get("software")), (text(n.get("id")), fields));
+    }
+    let (unbound_id, unbound) = by_software.get("unbound").expect("the Unbound").clone();
+    let (pihole_id, pihole) = by_software.get("pihole").expect("the Pi-hole").clone();
+    assert_eq!(text(unbound.get("role")), "resolver");
+    assert_eq!(
+        unbound.get("forwarders"),
+        Some(&Json::Arr(vec![Json::Str("9.9.9.9".into())]))
+    );
+    assert_eq!(text(pihole.get("role")), "both");
+    assert!(!pihole.contains_key("forwarders"), "{pihole:?}");
+    assert!(
+        !unbound.contains_key("note"),
+        "a note waits for the notes level: {unbound:?}"
+    );
+
+    let edge_of = |kind: &str| -> Vec<std::collections::BTreeMap<String, Json>> {
+        edges
+            .iter()
+            .map(object)
+            .filter(|e| text(e.get("kind")) == kind)
+            .collect()
+    };
+    // "Unbound forwards corp.example.org to the Pi-hole": one edge, with its domain.
+    let forwards = edge_of("Forwards");
+    assert_eq!(forwards.len(), 1);
+    assert_eq!(text(forwards[0].get("from")), unbound_id);
+    assert_eq!(text(forwards[0].get("to")), pihole_id);
+    assert_eq!(
+        object(forwards[0].get("fields").expect("fields")).get("domain"),
+        Some(&Json::Str("corp.example.org".into()))
+    );
+    // It serves a zone, and a device runs it, a container runs the other.
+    let serves = edge_of("Serves");
+    assert_eq!(serves.len(), 1);
+    assert_eq!(text(serves[0].get("from")), unbound_id);
+    assert!(text(serves[0].get("to")).starts_with("dns-zone:"));
+    let runs: Vec<(String, String)> = edge_of("HasDnsServer")
+        .iter()
+        .map(|e| (text(e.get("from")), text(e.get("to"))))
+        .collect();
+    assert!(runs
+        .iter()
+        .any(|(from, to)| from.starts_with("device:") && *to == unbound_id));
+    assert!(runs
+        .iter()
+        .any(|(from, to)| from.starts_with("container:") && *to == pihole_id));
+}
+
+/// MOD-12: the guards hold an AI's idea of a DNS server as they hold a person's: a second server of
+/// the same software on one box, and a server that forwards to itself, are refused with the
+/// guards' own words; a forward to the other server for one domain is built.
+#[test]
+fn an_ai_idea_of_dns_is_held_to_the_guards() {
+    use fathom_graph::NodeId;
+    use fathom_server::ai::AiError;
+    use fathom_server::ai_change::{build, Ask, Asked};
+    use fathom_server::ai_reading::Tier;
+    use fathom_server::ai_work::Rules;
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+    let id = |kind: NodeKind, n: u128| {
+        NodeId {
+            kind,
+            ulid: Ulid(n),
+        }
+        .to_string()
+    };
+    let (ap, unbound, pihole) = (
+        id(NodeKind::Device, 92),
+        id(NodeKind::DnsServer, 96),
+        id(NodeKind::DnsServer, 97),
+    );
+    let mut next = 7_000u128;
+    let mut try_ops = |ops: Vec<Ask>| {
+        let asked = Asked {
+            version: 1,
+            summary: "DNS".to_owned(),
+            ops,
+        };
+        build(
+            &g,
+            &tiers,
+            &Rules::open(),
+            "AI idea: ",
+            &asked,
+            Ulid(7),
+            0,
+            || {
+                next += 1;
+                Ulid(next)
+            },
+        )
+        .map(|_| ())
+    };
+    let server = |software: &str| Ask::AddNode {
+        kind: "DnsServer".to_owned(),
+        name: Some("second".to_owned()),
+        fields: vec![
+            ("software".to_owned(), Json::Str(software.to_owned())),
+            ("role".to_owned(), Json::Str("resolver".to_owned())),
+        ],
+    };
+    let runs = |owner: &str| Ask::AddEdge {
+        kind: "HasDnsServer".to_owned(),
+        from: owner.to_owned(),
+        to: "second".to_owned(),
+        name: None,
+        fields: vec![],
+    };
+    // The access point already runs Unbound.
+    match try_ops(vec![server("unbound"), runs(&ap)]) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("This device already runs Unbound"), "{why}")
+        }
+        other => panic!("a second Unbound on one device must be refused: {other:?}"),
+    }
+    try_ops(vec![server("dnsmasq"), runs(&ap)]).expect("another software is built");
+
+    let forward = |from: &str, to: &str, domain: Option<&str>| Ask::AddEdge {
+        kind: "Forwards".to_owned(),
+        from: from.to_owned(),
+        to: to.to_owned(),
+        name: None,
+        fields: domain
+            .map(|d| vec![("domain".to_owned(), Json::Str(d.to_owned()))])
+            .unwrap_or_default(),
+    };
+    match try_ops(vec![forward(&unbound, &unbound, None)]) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("cannot forward to itself"), "{why}")
+        }
+        other => panic!("a self-forward must be refused: {other:?}"),
+    }
+    // The Pi-hole forwarding one domain back is another fact; the same forward twice is not.
+    try_ops(vec![forward(&pihole, &unbound, Some("lab.internal"))]).expect("a forward is built");
+    match try_ops(vec![forward(&unbound, &pihole, Some("corp.example.org"))]) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("already forwards"), "{why}")
+        }
+        other => panic!("a repeated forward must be refused: {other:?}"),
+    }
+    // A domain that is not a name is not built: the AI path reads its value before a guard could.
+    assert!(
+        try_ops(vec![forward(&pihole, &unbound, Some("Lab.Internal"))]).is_err(),
+        "a domain with capitals must not be built"
+    );
+}
