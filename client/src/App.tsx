@@ -6,7 +6,7 @@ import { identityOfSlot, PRINCIPAL_KIND_OPERATOR } from './api/constants';
 import { appCodeEnrolmentRequired, fetchOwnName } from './api/credentials';
 import { ApiRefusal } from './api/errors';
 import { makePracticeSpace } from './components/home/practiceSpace';
-import { FIRST_SAMPLE_WORDS } from './components/home/PracticeWelcome';
+import { FIRST_SAMPLE_WORDS, type PracticeMade } from './components/home/PracticeWelcome';
 import { describeOwnNetworkFailure, makeOwnNetwork, OwnNetworkFailure, type OwnNetworkProgress, type PreparedOwnNetwork } from './components/home/ownNetwork';
 import {
   beginOperatorBootstrap,
@@ -419,7 +419,8 @@ export default function App() {
   const [operatorCodePending, setOperatorCodePending] = useState<OperatorSignInPending | null>(null);
   const [operatorCode, setOperatorCode] = useState('');
 
-  async function enterConsole(close: () => void) {
+  /** Answers 'refused' when the server says this account holds no operator custody (or the host has no console). */
+  async function enterConsole(close: () => void): Promise<'refused' | undefined> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return;
     // Already picked up in this browser: this is a change of plane, not a
@@ -488,10 +489,11 @@ export default function App() {
       // custody, and 404 is a host the console does not answer on. Neither
       // is worth a second press. The refusal shows on Home, behind this
       // popover, so this press closes it like any other.
+      close();
       if (error instanceof ApiRefusal && (error.status === 403 || error.status === 404)) {
         setCustodyRefused(true);
+        return 'refused';
       }
-      close();
     } finally {
       setEnteringConsole(false);
     }
@@ -569,7 +571,7 @@ export default function App() {
       if (!getSessionOn(OPERATOR_PLANE)) {
         await enterConsole(() => {});
         if (!getSessionOn(OPERATOR_PLANE)) {
-          setOwnError('Admin needs your verification code first. Type it above, then press Start drawing again.');
+          setOwnError('Admin needs your verification code first. Type it above, then press Continue again.');
           return false;
         }
       }
@@ -600,7 +602,7 @@ export default function App() {
   const [practiceBusy, setPracticeBusy] = useState(false);
   const [practiceError, setPracticeError] = useState<string | null>(null);
   const [practiceJustMade, setPracticeJustMade] = useState<string | null>(null);
-  async function makePractice(): Promise<string | null> {
+  async function makePractice(): Promise<PracticeMade> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return null;
     setCodeAskedBy('practice');
@@ -608,7 +610,9 @@ export default function App() {
     setPracticeError(null);
     try {
       if (!getSessionOn(OPERATOR_PLANE)) {
-        await enterConsole(() => {});
+        // Only someone who runs the server can make one (ADR-0069). The server is the one to say so: Home offers the
+        // space wherever Admin is offered, and the client cannot tell who runs the server until it asks.
+        if ((await enterConsole(() => {})) === 'refused') return 'refused';
         if (!getSessionOn(OPERATOR_PLANE)) {
           setPracticeError(`Admin needs your verification code first. Type it above, then press ${FIRST_SAMPLE_WORDS.open} again.`);
           return null;

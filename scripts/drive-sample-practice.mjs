@@ -258,14 +258,14 @@ async function runDrive(tab) {
   await card.getByRole('button', { name: 'Start drawing' }).click();
   await tab.waitForSelector('[data-testid="own-network-recovery-key"]', { timeout: 20000 });
   await card.locator('[role="checkbox"]').click();
-  await card.getByRole('button', { name: 'Start drawing' }).click();
+  await card.getByRole('button', { name: 'Continue' }).click();
   await Promise.race([
     tab.locator('.drawing').waitFor({ timeout: 30000 }),
     tab.locator('[data-testid="own-network"] #console-verification-code').waitFor({ timeout: 30000 }),
   ]);
   if ((await tab.locator('.drawing').count()) === 0) {
     await answerCode(tab, secret, spent);
-    await tab.locator('[data-testid="own-network"]').getByRole('button', { name: 'Start drawing' }).click();
+    await tab.locator('[data-testid="own-network"]').getByRole('button', { name: 'Continue' }).click();
   }
   await tab.locator('.drawing').waitFor({ timeout: 30000 });
   await tab.waitForTimeout(2500);
@@ -281,7 +281,7 @@ async function runDrive(tab) {
   if (cardBox) await shot(tab, 'p4-sample-card', { x: cardBox.x - 8, y: cardBox.y - 8, width: cardBox.width + 16, height: cardBox.height + 16 });
   await openSample(tab, secret, spent);
   const bar1 = await tab.locator('.shell-bar__path').innerText();
-  check('3. the sample opened', /Sample home lab/.test(bar1), bar1.replace(/\n/g, ' '));
+  check('3. the sample opened', /Sample home lab/i.test(bar1), bar1.replace(/\n/g, ' '));
   check('3. it opened in the Practice space, not Home network', !/Home network/.test(bar1), bar1.replace(/\n/g, ' '));
   await shot(tab, 'p4-sample-opened');
 

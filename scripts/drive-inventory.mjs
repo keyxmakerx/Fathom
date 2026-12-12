@@ -297,8 +297,9 @@ try {
   await page.locator('[data-testid="print-panel-print"]').click();
   await page.waitForSelector('[data-testid="print-preview"]', { timeout: 10_000 });
   // The panel holds a hidden pass that lays the pack out to count its pages. Its copy leaves that out.
-  const panelOut = (await copiesMade(page)).filter((c) => c.kind === 'print-panel');
-  check('closed, the Print panel leaves a copy without the pass that counts its pages', measured > 0 && panelOut.length === 1 && panelOut[0].unseen === false && panelOut[0].leaves === 'fathom-pop-out', JSON.stringify({ measured, panelOut }));
+  // Sign-off ui-r1-rules (#429): Print is a centred dialog over a wash, so the copy is the wash with the panel in it.
+  const panelOut = (await copiesMade(page)).filter((c) => c.kind === 'float-scrim');
+  check('closed, the Print panel leaves a copy without the pass that counts its pages', measured > 0 && panelOut.length === 1 && panelOut[0].unseen === false && panelOut[0].leaves === 'float-scrim-out', JSON.stringify({ measured, panelOut }));
   const previewText = await page.locator('[data-testid="print-preview"]').innerText();
   check('the printed table is the filtered list', previewText.includes('Inventory · Devices') && previewText.includes('pasted-sw') && previewText.includes('filtered: tag:lab') && !previewText.includes('edge-fw'));
   await page.keyboard.press('Escape');
