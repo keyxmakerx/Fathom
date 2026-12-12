@@ -24,6 +24,8 @@
 //!   refusal, and the replay refusal is the `<=` in
 //!   `credentials::verify_totp`.
 
+#[path = "support/authenticator.rs"]
+mod authenticator;
 mod support;
 
 use std::sync::Arc;
@@ -164,6 +166,7 @@ async fn operator_store(pool: &Pool, ring: Arc<KeyRing>) -> OperatorStore {
 }
 
 /// One account and the key it would sign with if it had one enrolled.
+#[derive(Clone)]
 struct Person {
     account: repo::AccountId,
     address: String,
@@ -189,11 +192,11 @@ async fn sign_in_with(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &person.address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &person.address, &pubkey, &source)
         .await?;
     let signed_in = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: b"",
@@ -1384,7 +1387,7 @@ async fn a_second_browsers_key_signs_in_and_so_does_the_first() {
     let source = a_source_of_its_own();
     let challenge = sessions
         .issue_challenge(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &enrolled.person.address,
             &pubkey,
             &source,
@@ -1395,7 +1398,7 @@ async fn a_second_browsers_key_signs_in_and_so_does_the_first() {
     let code = wait_for_a_fresh_code(&enrolled.secret).await;
     let signed_in = sessions
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             evidence_sig: &older.sign(&digest),
@@ -1767,6 +1770,7 @@ async fn forgot_my_password_takes_about_as_long_for_an_address_that_belongs_to_n
         setup_secret: None,
         client_address: ClientAddress::header("x-test-source"),
         watch: Arc::new(EpochWatch::new()),
+        passkeys: None,
     }))
     .await;
     let source = a_source_of_its_own();
@@ -2214,6 +2218,7 @@ async fn credential_surface(
         setup_secret: None,
         client_address: ClientAddress::peer(),
         watch: Arc::new(EpochWatch::new()),
+        passkeys: None,
     }))
     .await
 }
@@ -2399,4 +2404,713 @@ async fn a_person_changes_their_own_name_and_only_their_own() {
         .expect("read the bystander")
         .get(0);
     assert_eq!(other, "bystander", "nobody else's name moved");
+}
+
+// ---------------------------------------------------------------------------
+// Passkeys beside the app code (ADR-0100)
+// ---------------------------------------------------------------------------
+
+use authenticator::SoftAuthenticator;
+use fathom_server::oauth::b64url;
+use fathom_server::passkeys::{PasskeyError, PasskeyStore};
+use fathom_server::webauthn::{self, RelyingParty};
+
+const PASSKEY_ORIGIN: &str = "https://fathom.example";
+
+fn passkey_rp() -> RelyingParty {
+    RelyingParty::from_public_url(PASSKEY_ORIGIN).expect("a valid origin")
+}
+
+async fn passkey_store(pool: &Pool, ring: Arc<KeyRing>) -> PasskeyStore {
+    let client = pool.get().await.expect("connection");
+    let deployment = chains::deployment_id(&**client)
+        .await
+        .expect("this deployment is stamped at startup");
+    PasskeyStore::new(pool.clone(), ring, deployment, Some(passkey_rp()))
+}
+
+async fn passkey_sessions(pool: &Pool, ring: Arc<KeyRing>) -> SessionStore {
+    sessions_store(pool, ring)
+        .await
+        .with_passkeys(Some(passkey_rp()))
+}
+
+/// A live account session to add passkeys from: password and a real code.
+async fn signed_in_with_code(
+    sessions: &SessionStore,
+    enrolled: &Enrolled,
+) -> (SignedIn, SoftwareKey) {
+    sign_in_with(
+        sessions,
+        &enrolled.person,
+        A_REAL_PASSWORD,
+        &wait_for_a_fresh_code(&enrolled.secret).await,
+    )
+    .await
+    .expect("password and a live code sign in")
+}
+
+/// Add one passkey on `authenticator` through the store, as the two routes do.
+async fn add_passkey(
+    sessions: &SessionStore,
+    store: &PasskeyStore,
+    session: &(SignedIn, SoftwareKey),
+    authenticator: &SoftAuthenticator,
+) -> Result<fathom_server::passkeys::PasskeySummary, PasskeyError> {
+    let verified = verify(
+        sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/begin",
+        b"",
+    )
+    .await;
+    let begun = store.begin(&verified, A_REAL_PASSWORD).await?;
+    assert_eq!(begun.rp_id, "fathom.example");
+    let (cdj, att) =
+        authenticator.register(&begun.rp_id, PASSKEY_ORIGIN, &b64url(&begun.challenge));
+    let verified = verify(
+        sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/finish",
+        b"",
+    )
+    .await;
+    store
+        .finish(&verified, &begun.challenge, &cdj, &att, "Laptop")
+        .await
+}
+
+fn assertion_blob(cdj: &[u8], auth: &[u8], sig: &[u8], id: &[u8]) -> Vec<u8> {
+    let mut blob = Vec::new();
+    lp(&mut blob, id);
+    lp(&mut blob, cdj);
+    lp(&mut blob, auth);
+    lp(&mut blob, sig);
+    blob
+}
+
+/// Step one and two of a passkey sign-in: the probe, then the assertion over the challenge
+/// derived from this attempt's own session challenge.
+async fn passkey_sign_in(
+    store: &SessionStore,
+    person: &Person,
+    authenticator: &mut SoftAuthenticator,
+    counting: bool,
+) -> (Result<SignedIn, SessionError>, Vec<Vec<u8>>) {
+    let session_key = SoftwareKey::random().expect("a session keypair");
+    let pubkey = session_key.public_key();
+    let source = a_source_of_its_own();
+    let challenge = store
+        .issue_challenge(PrincipalKind::Account, &person.address, &pubkey, &source)
+        .await
+        .expect("a challenge");
+    let attempt = SignInAttempt {
+        kind: PrincipalKind::Account,
+        session_pubkey: &pubkey,
+        nonce: &challenge.nonce,
+        evidence_sig: b"",
+        password: A_REAL_PASSWORD,
+        totp_code: "",
+        source: &source,
+        account_session_id: "",
+        account_session_sig: b"",
+        grace_token: b"",
+        user_agent: "",
+    };
+    let listed = match store.sign_in_with_credentials(&attempt).await {
+        Err(SessionError::SecondFactorNeededWithPasskeys(ids)) => ids,
+        other => panic!("the probe should list the passkeys, got {other:?}"),
+    };
+    let session_challenge =
+        sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
+    let webauthn_challenge = webauthn::signin_challenge(&session_challenge);
+    let (cdj, auth, sig) = authenticator.assert(
+        "fathom.example",
+        PASSKEY_ORIGIN,
+        &b64url(&webauthn_challenge),
+        counting,
+    );
+    let blob = assertion_blob(&cdj, &auth, &sig, &authenticator.credential_id);
+    (
+        store.sign_in_with_second_factor(&attempt, &blob).await,
+        listed,
+    )
+}
+
+/// **A passkey is added beside the app code, the second step offers it after the password,
+/// and it signs in as the second factor: `A0T`, with the grace token a code would mint.**
+#[tokio::test]
+async fn a_passkey_beside_the_app_code_signs_in_as_the_second_factor() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions = passkey_sessions(&pool, Arc::clone(&ring)).await;
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let store = passkey_store(&pool, Arc::clone(&ring)).await;
+    let enrolled = an_enrolled_account(&pool, &ring, &sessions, &creds, "passkey").await;
+    let session = signed_in_with_code(&sessions, &enrolled).await;
+
+    let added_before = site_entries_of("passkey_added").await;
+    let mut device = SoftAuthenticator::new(31, b"credential-one", authenticator::UV);
+    let added = add_passkey(&sessions, &store, &session, &device)
+        .await
+        .expect("a passkey is added");
+    assert_eq!(added.name, "Laptop");
+    assert!(added.user_verified && !added.backup_eligible);
+    assert_eq!(site_entries_of("passkey_added").await, added_before + 1);
+
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "GET",
+        "/credentials/passkeys",
+        b"",
+    )
+    .await;
+    let listed = store.list(&verified).await.expect("list");
+    assert_eq!(listed.len(), 1);
+
+    let (signed, offered) = passkey_sign_in(&sessions, &enrolled.person, &mut device, false).await;
+    assert_eq!(offered, vec![b"credential-one".to_vec()]);
+    let signed = signed.expect("password and passkey sign in");
+    assert_eq!(assurance_of(&signed.session_id).await, "A0T");
+    assert!(
+        signed.grace_token.is_none(),
+        "ADR-0100 decision 11: a passkey answers the sign-in only; the console's Site step and \
+         re-authentication still take the app code"
+    );
+
+    // A security key that counts: the counter moves on, and a repeat of the same count is
+    // refused as a clone signal.
+    let mut counting = SoftAuthenticator::new(32, b"credential-two", 0);
+    add_passkey(&sessions, &store, &session, &counting)
+        .await
+        .expect("a second passkey");
+    let (first, _) = passkey_sign_in(&sessions, &enrolled.person, &mut counting, true).await;
+    first.expect("a counting key signs in");
+    let (repeat, _) = passkey_sign_in(&sessions, &enrolled.person, &mut counting, false).await;
+    assert!(
+        matches!(
+            repeat,
+            Err(SessionError::SignInRefused) | Err(SessionError::PasswordRefused)
+        ),
+        "a counter that did not move is refused, got {repeat:?}"
+    );
+}
+
+/// **An assertion is worth one sign-in with one session key.** The same bytes on a new
+/// challenge are refused, and a passkey from another account opens nothing.
+#[tokio::test]
+async fn a_passkey_assertion_is_bound_to_its_own_sign_in_and_account() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions = passkey_sessions(&pool, Arc::clone(&ring)).await;
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let store = passkey_store(&pool, Arc::clone(&ring)).await;
+    let alice = an_enrolled_account(&pool, &ring, &sessions, &creds, "pk-alice").await;
+    let bob = an_enrolled_account(&pool, &ring, &sessions, &creds, "pk-bob").await;
+    let alice_session = signed_in_with_code(&sessions, &alice).await;
+    let bob_session = signed_in_with_code(&sessions, &bob).await;
+    let alice_key = SoftAuthenticator::new(41, b"alice-key", 0);
+    let mut bob_key = SoftAuthenticator::new(42, b"bob-key", 0);
+    add_passkey(&sessions, &store, &alice_session, &alice_key)
+        .await
+        .expect("alice's");
+    add_passkey(&sessions, &store, &bob_session, &bob_key)
+        .await
+        .expect("bob's");
+
+    // An assertion made for one challenge, replayed on the next attempt.
+    let session_key = SoftwareKey::random().unwrap();
+    let pubkey = session_key.public_key();
+    let source = a_source_of_its_own();
+    let stale = webauthn::signin_challenge(&[0u8; 32]);
+    let (cdj, auth, sig) = bob_key.assert("fathom.example", PASSKEY_ORIGIN, &b64url(&stale), false);
+    let blob = assertion_blob(&cdj, &auth, &sig, b"bob-key");
+    let challenge = sessions
+        .issue_challenge(
+            PrincipalKind::Account,
+            &bob.person.address,
+            &pubkey,
+            &source,
+        )
+        .await
+        .unwrap();
+    let attempt = SignInAttempt {
+        kind: PrincipalKind::Account,
+        session_pubkey: &pubkey,
+        nonce: &challenge.nonce,
+        evidence_sig: b"",
+        password: A_REAL_PASSWORD,
+        totp_code: "",
+        source: &source,
+        account_session_id: "",
+        account_session_sig: b"",
+        grace_token: b"",
+        user_agent: "",
+    };
+    assert!(matches!(
+        sessions.sign_in_with_second_factor(&attempt, &blob).await,
+        Err(SessionError::PasswordRefused) | Err(SessionError::SignInRefused)
+    ));
+
+    // Bob's passkey, correctly made for Alice's sign-in, is not Alice's.
+    let mut borrowed = SoftAuthenticator::new(42, b"bob-key", 0);
+    let session_key = SoftwareKey::random().unwrap();
+    let pubkey = session_key.public_key();
+    let challenge = sessions
+        .issue_challenge(
+            PrincipalKind::Account,
+            &alice.person.address,
+            &pubkey,
+            &source,
+        )
+        .await
+        .unwrap();
+    let derived = webauthn::signin_challenge(&sessions::session_challenge(
+        &pubkey,
+        &challenge.nonce,
+        &challenge.deployment_id,
+    ));
+    let (cdj, auth, sig) =
+        borrowed.assert("fathom.example", PASSKEY_ORIGIN, &b64url(&derived), false);
+    let attempt = SignInAttempt {
+        session_pubkey: &pubkey,
+        nonce: &challenge.nonce,
+        ..attempt
+    };
+    assert!(matches!(
+        sessions
+            .sign_in_with_second_factor(&attempt, &assertion_blob(&cdj, &auth, &sig, b"bob-key"))
+            .await,
+        Err(SessionError::PasswordRefused) | Err(SessionError::SignInRefused)
+    ));
+
+    // A passkey and a code together is malformed: one second factor per attempt.
+    let both = SignInAttempt {
+        totp_code: "123456",
+        ..attempt
+    };
+    assert!(matches!(
+        sessions.sign_in_with_second_factor(&both, b"x").await,
+        Err(SessionError::Malformed(_))
+    ));
+}
+
+/// **The rules around adding one**: the app code comes first, a challenge is single use and
+/// this session's, the same credential cannot be added twice, and a removed passkey stops
+/// signing in.
+#[tokio::test]
+async fn adding_and_removing_a_passkey_follow_their_rules() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions = passkey_sessions(&pool, Arc::clone(&ring)).await;
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let store = passkey_store(&pool, Arc::clone(&ring)).await;
+
+    // No app code yet: refused.
+    let bare = an_account(&pool, "pk-bare").await;
+    set_password_directly(&pool, &ring, &creds, &bare, A_REAL_PASSWORD).await;
+    let bare_session = sign_in_with(&sessions, &bare, A_REAL_PASSWORD, "")
+        .await
+        .unwrap();
+    let verified = verify(
+        &sessions,
+        &bare_session.0,
+        &bare_session.1,
+        "POST",
+        "/credentials/passkeys/begin",
+        b"",
+    )
+    .await;
+    assert!(matches!(
+        store.begin(&verified, A_REAL_PASSWORD).await,
+        Err(PasskeyError::AppCodeFirst)
+    ));
+
+    let enrolled = an_enrolled_account(&pool, &ring, &sessions, &creds, "pk-rules").await;
+    let session = signed_in_with_code(&sessions, &enrolled).await;
+    let other = signed_in_with_code(&sessions, &enrolled).await;
+    let device = SoftAuthenticator::new(51, b"rules-key", 0);
+
+    // A challenge is this session's, and single use.
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/begin",
+        b"",
+    )
+    .await;
+    // Adding a factor asks for the current password, as replacing the app does.
+    assert!(matches!(
+        store.begin(&verified, ANOTHER_REAL_PASSWORD).await,
+        Err(PasskeyError::CurrentPasswordRefused)
+    ));
+    let begun = store.begin(&verified, A_REAL_PASSWORD).await.unwrap();
+    let (cdj, att) = device.register("fathom.example", PASSKEY_ORIGIN, &b64url(&begun.challenge));
+    let elsewhere = verify(
+        &sessions,
+        &other.0,
+        &other.1,
+        "POST",
+        "/credentials/passkeys/finish",
+        b"",
+    )
+    .await;
+    assert!(matches!(
+        store
+            .finish(&elsewhere, &begun.challenge, &cdj, &att, "Phone")
+            .await,
+        Err(PasskeyError::ChallengeRefused)
+    ));
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/finish",
+        b"",
+    )
+    .await;
+    store
+        .finish(&verified, &begun.challenge, &cdj, &att, "Phone")
+        .await
+        .expect("added once");
+    // A new factor signs out the account's other browsers, as a new authenticator app does: the
+    // other session's row is gone.
+    let left: i64 = support::superuser_on_isolated("cred")
+        .await
+        .query_one(
+            "SELECT count(*) FROM sessions WHERE id = $1",
+            &[&other.0.session_id],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(
+        left, 0,
+        "adding a passkey ends the account's other sessions"
+    );
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/finish",
+        b"",
+    )
+    .await;
+    assert!(matches!(
+        store
+            .finish(&verified, &begun.challenge, &cdj, &att, "Phone")
+            .await,
+        Err(PasskeyError::ChallengeRefused)
+    ));
+
+    // The same credential again, through a fresh challenge.
+    assert!(matches!(
+        add_passkey(&sessions, &store, &session, &device).await,
+        Err(PasskeyError::AlreadyRegistered)
+    ));
+
+    // A registration for another origin, and a bad name.
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/begin",
+        b"",
+    )
+    .await;
+    let begun = store.begin(&verified, A_REAL_PASSWORD).await.unwrap();
+    let fresh = SoftAuthenticator::new(52, b"rules-key-2", 0);
+    let (cdj, att) = fresh.register(
+        "fathom.example",
+        "https://evil.example",
+        &b64url(&begun.challenge),
+    );
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/finish",
+        b"",
+    )
+    .await;
+    assert!(matches!(
+        store
+            .finish(&verified, &begun.challenge, &cdj, &att, "Phone")
+            .await,
+        Err(PasskeyError::Refused(webauthn::Refused::ClientData))
+    ));
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/begin",
+        b"",
+    )
+    .await;
+    let begun = store.begin(&verified, A_REAL_PASSWORD).await.unwrap();
+    let (cdj, att) = fresh.register("fathom.example", PASSKEY_ORIGIN, &b64url(&begun.challenge));
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/finish",
+        b"",
+    )
+    .await;
+    assert!(matches!(
+        store
+            .finish(&verified, &begun.challenge, &cdj, &att, "two\nlines")
+            .await,
+        Err(PasskeyError::Name)
+    ));
+
+    // Removed: the second step no longer lists it and it no longer signs in.
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "GET",
+        "/credentials/passkeys",
+        b"",
+    )
+    .await;
+    let id = store.list(&verified).await.unwrap()[0].id.clone();
+    let removed_before = site_entries_of("passkey_removed").await;
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/remove",
+        b"",
+    )
+    .await;
+    store.remove(&verified, &id).await.expect("removed");
+    assert_eq!(site_entries_of("passkey_removed").await, removed_before + 1);
+    let probe = sign_in_with(&sessions, &enrolled.person, A_REAL_PASSWORD, "").await;
+    assert!(
+        matches!(probe, Err(SessionError::SecondFactorNeeded)),
+        "no live passkey, so the plain probe: {probe:?}"
+    );
+}
+
+/// **A public key put on an account by whoever holds the database does not verify.** The row
+/// seal covers it, so sign-in raises an integrity alarm rather than trusting the new key.
+#[tokio::test]
+async fn a_passkey_key_changed_outside_this_server_is_unverifiable() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions = passkey_sessions(&pool, Arc::clone(&ring)).await;
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let store = passkey_store(&pool, Arc::clone(&ring)).await;
+    let enrolled = an_enrolled_account(&pool, &ring, &sessions, &creds, "pk-swap").await;
+    let session = signed_in_with_code(&sessions, &enrolled).await;
+    add_passkey(
+        &sessions,
+        &store,
+        &session,
+        &SoftAuthenticator::new(61, b"swap-key", 0),
+    )
+    .await
+    .expect("added");
+
+    let mut attacker = SoftAuthenticator::new(62, b"swap-key", 0);
+    superuser()
+        .await
+        .execute(
+            "UPDATE account_passkeys SET public_key = $1 WHERE credential_id = $2",
+            &[
+                &authenticator::point(&attacker.key).to_vec(),
+                &b"swap-key".to_vec(),
+            ],
+        )
+        .await
+        .expect("a tier-2 write");
+    let (signed, _) = passkey_sign_in(&sessions, &enrolled.person, &mut attacker, false).await;
+    assert!(
+        matches!(signed, Err(SessionError::Unverifiable(_))),
+        "a substituted key is an alarm, got {signed:?}"
+    );
+}
+
+/// **Over the wire**: the probe's 401 keeps its first line for older clients and adds the
+/// passkey ids, and a ten-field sign-in body is read.
+#[tokio::test]
+async fn the_sign_in_route_offers_passkeys_and_takes_an_assertion() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions = Arc::new(passkey_sessions(&pool, Arc::clone(&ring)).await);
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let store = passkey_store(&pool, Arc::clone(&ring)).await;
+    let enrolled = an_enrolled_account(&pool, &ring, &sessions, &creds, "pk-wire").await;
+    let session = signed_in_with_code(&sessions, &enrolled).await;
+    let mut device = SoftAuthenticator::new(71, b"wire-key", 0);
+    add_passkey(&sessions, &store, &session, &device)
+        .await
+        .expect("added");
+
+    let addr = serve(api::router(ApiState {
+        sessions: Arc::clone(&sessions),
+        watch: Arc::new(EpochWatch::new()),
+        ring: Arc::clone(&ring),
+        client_address: ClientAddress::peer(),
+    }))
+    .await;
+    let session_key = SoftwareKey::random().unwrap();
+    let pubkey = session_key.public_key();
+    let challenge = sessions
+        .issue_challenge(
+            PrincipalKind::Account,
+            &enrolled.person.address,
+            &pubkey,
+            "127.0.0.1",
+        )
+        .await
+        .unwrap();
+    let body = |code: &str, passkey: Option<&[u8]>| {
+        let mut b = Vec::new();
+        lp(&mut b, b"steward");
+        lp(&mut b, &pubkey);
+        lp(&mut b, &challenge.nonce);
+        lp(&mut b, b"");
+        lp(&mut b, A_REAL_PASSWORD.as_bytes());
+        lp(&mut b, code.as_bytes());
+        lp(&mut b, b"");
+        lp(&mut b, b"");
+        lp(&mut b, b"");
+        if let Some(p) = passkey {
+            lp(&mut b, p);
+        }
+        b
+    };
+    let (status, _, answer) = post_full(addr, "/session", &body("", None)).await;
+    assert_eq!(status, "401");
+    assert_eq!(
+        answer,
+        format!("second factor needed\npasskeys {}\n", b64url(b"wire-key"))
+    );
+    let derived = webauthn::signin_challenge(&sessions::session_challenge(
+        &pubkey,
+        &challenge.nonce,
+        &challenge.deployment_id,
+    ));
+    let (cdj, auth, sig) =
+        device.assert("fathom.example", PASSKEY_ORIGIN, &b64url(&derived), false);
+    let blob = assertion_blob(&cdj, &auth, &sig, b"wire-key");
+    let (status, _, _) = post_full(addr, "/session", &body("", Some(&blob))).await;
+    assert_eq!(status, "200", "a ten-field body with a passkey signs in");
+}
+
+/// **A disable that commits while a sign-in is in flight refuses that sign-in** (People's attack
+/// round, 2026-12-11). The sign-in reads `disabled_at` early; the disable here lands after that
+/// read and before the session row is written. The site chain's lock is held from outside so the
+/// sign-in stops at its own chain entry, between the two, and the disable is written then.
+#[tokio::test]
+async fn a_disable_landing_during_a_sign_in_refuses_it() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions = Arc::new(sessions_store(&pool, Arc::clone(&ring)).await);
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let enrolled = an_enrolled_account(&pool, &ring, &sessions, &creds, "disable-race").await;
+    let code = wait_for_a_fresh_code(&enrolled.secret).await;
+
+    let holder = superuser().await;
+    let deployment_id = chains::deployment_id(&holder).await.expect("deployment");
+    holder
+        .execute(
+            "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+            &[&format!("site:{deployment_id}")],
+        )
+        .await
+        .expect("hold the site chain's lock");
+
+    let account_id = enrolled.person.account.to_string();
+    let before = sessions_of(&holder, &account_id).await;
+
+    let racing = {
+        let sessions = Arc::clone(&sessions);
+        let person = enrolled.person.clone();
+        let code = code.clone();
+        tokio::spawn(async move { sign_in_with(&sessions, &person, A_REAL_PASSWORD, &code).await })
+    };
+    // Let the sign-in pass its first `disabled_at` read and block on the chain lock.
+    let mut waiting = false;
+    for _ in 0..100 {
+        let n: i64 = holder
+            .query_one(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if n > 0 {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        waiting,
+        "the sign-in must reach the chain lock for this test to mean anything"
+    );
+
+    holder
+        .execute(
+            "UPDATE accounts SET disabled_at = now() WHERE id = $1",
+            &[&enrolled.person.account.to_string()],
+        )
+        .await
+        .expect("disable the account while the sign-in waits");
+    holder
+        .execute(
+            "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+            &[&format!("site:{deployment_id}")],
+        )
+        .await
+        .unwrap();
+
+    let outcome = racing.await.expect("the sign-in task");
+    assert!(
+        matches!(outcome, Err(SessionError::SignInRefused)),
+        "a sign-in must not open a session for an account disabled before its session row was \
+         written, got {:?}",
+        outcome.map(|_| ())
+    );
+    assert_eq!(
+        sessions_of(&holder, &account_id).await,
+        before,
+        "no session row was written"
+    );
+}
+
+async fn sessions_of(client: &tokio_postgres::Client, account: &str) -> i64 {
+    client
+        .query_one(
+            "SELECT count(*) FROM sessions WHERE principal_id = $1",
+            &[&account],
+        )
+        .await
+        .expect("count sessions")
+        .get(0)
 }

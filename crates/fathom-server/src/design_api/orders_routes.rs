@@ -40,6 +40,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use fathom_canon::Json;
 
+use super::body::malformed;
 use super::{
     authority_refusal_response, begin_org, design_error_response, json_response, object_body,
     DesignApiState, RouteError, Signed,
@@ -47,6 +48,7 @@ use super::{
 use crate::grants::{self, Authority};
 use crate::orders::{self, OrderError, OrderType, TypeRequest};
 use crate::sessions::SessionError;
+use crate::wire::obj;
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -94,15 +96,6 @@ fn json_status(status: StatusCode, j: Json) -> Response {
         j.to_canonical_bytes(),
     )
         .into_response()
-}
-
-fn obj(entries: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        entries
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
 }
 
 /// An order act's refusal.
@@ -165,10 +158,6 @@ pub(super) fn order_error_response(e: OrderError) -> Response {
     }
 }
 
-fn malformed() -> RouteError {
-    SessionError::Malformed("request body").into()
-}
-
 fn strings(j: Option<Json>) -> Result<Vec<String>, RouteError> {
     match j {
         None | Some(Json::Null) => Ok(Vec::new()),
@@ -176,10 +165,10 @@ fn strings(j: Option<Json>) -> Result<Vec<String>, RouteError> {
             .into_iter()
             .map(|i| match i {
                 Json::Str(s) => Ok(s),
-                _ => Err(malformed()),
+                _ => Err(malformed("request body")),
             })
             .collect(),
-        Some(_) => Err(malformed()),
+        Some(_) => Err(malformed("request body")),
     }
 }
 
@@ -218,32 +207,6 @@ fn type_json(t: &OrderType, with_source: bool) -> Json {
     obj(entries)
 }
 
-/// Opens the organisation's transaction and runs `f` in it, committing only on success.
-macro_rules! in_org {
-    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr) => {{
-        let mut client = $state
-            .sessions
-            .pool()
-            .get()
-            .await
-            .map_err(SessionError::Pool)?;
-        let ($tx, ctx, tenant_key) =
-            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
-        let $auth = Authority {
-            ring: &$state.ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &$state.watch,
-        };
-        let out = match $body {
-            Ok(v) => v,
-            Err(e) => return Ok(order_error_response(e)),
-        };
-        $tx.commit().await.map_err(SessionError::Db)?;
-        out
-    }};
-}
-
 async fn types_handler(
     State(state): State<DesignApiState>,
     PathExtractor(organisation): PathExtractor<String>,
@@ -253,7 +216,7 @@ async fn types_handler(
         let steward = grants::is_steward(&tx, &auth).await?;
         Ok::<_, OrderError>((steward, orders::list_types(&tx, &auth).await?))
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(obj(vec![
         ("steward", Json::Bool(steward)),
         (
@@ -272,10 +235,10 @@ async fn save_type_handler(
     let id = match m.remove("id") {
         None | Some(Json::Null) => None,
         Some(Json::Str(s)) => Some(s),
-        Some(_) => return Err(malformed()),
+        Some(_) => return Err(malformed("request body")),
     };
     let Some(Json::Str(source)) = m.remove("source") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let field_sets = strings(m.remove("field_sets"))?;
     let teams = match m.remove("teams") {
@@ -284,10 +247,10 @@ async fn save_type_handler(
             .into_iter()
             .map(|(k, v)| match v {
                 Json::Str(v) => Ok((k, v)),
-                _ => Err(malformed()),
+                _ => Err(malformed("request body")),
             })
             .collect::<Result<_, _>>()?,
-        Some(_) => return Err(malformed()),
+        Some(_) => return Err(malformed("request body")),
     };
     let req = TypeRequest {
         id,
@@ -298,7 +261,7 @@ async fn save_type_handler(
     let saved = in_org!(state, signed, organisation, |tx, auth| orders::save_type(
         &tx, &auth, req
     )
-    .await);
+    .await, or order_error_response);
     Ok(json_response(type_json(&saved, true)))
 }
 
@@ -312,7 +275,7 @@ async fn type_handler(
         let teams = orders::live_teams(&tx, &auth).await?;
         Ok::<_, OrderError>((ty, teams))
     }
-    .await);
+    .await, or order_error_response);
     let Json::Obj(mut m) = type_json(&ty, true) else {
         unreachable!("an order type is an object")
     };
@@ -328,7 +291,7 @@ async fn check_type_handler(
 ) -> Result<Response, RouteError> {
     let mut m = object_body(&signed.body, &["source", "field_sets"])?;
     let Some(Json::Str(source)) = m.remove("source") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let field_sets = strings(m.remove("field_sets"))?;
     let answer = in_org!(state, signed, organisation, |tx, auth| orders::check_type(
@@ -337,7 +300,7 @@ async fn check_type_handler(
         &source,
         &field_sets
     )
-    .await);
+    .await, or order_error_response);
     Ok(json_response(answer))
 }
 
@@ -352,7 +315,7 @@ async fn list(
         let names = orders::opener_names(&tx, &auth, &lines).await?;
         Ok::<_, OrderError>((lines, names))
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(obj(vec![
         (
             "people",
@@ -405,7 +368,7 @@ async fn holds_handler(
     let held = in_org!(state, signed, organisation, |tx, auth| orders::held(
         &tx, &auth
     )
-    .await);
+    .await, or order_error_response);
     let opt = |v: Option<String>| v.map_or(Json::Null, Json::Str);
     Ok(json_response(obj(vec![(
         "holds",
@@ -438,18 +401,18 @@ async fn open_order_handler(
 ) -> Result<Response, RouteError> {
     let mut m = object_body(&signed.body, &["type", "answers"])?;
     let Some(Json::Str(type_id)) = m.remove("type") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let answers = match m.remove("answers") {
         None | Some(Json::Null) => BTreeMap::new(),
         Some(Json::Obj(a)) => a,
-        Some(_) => return Err(malformed()),
+        Some(_) => return Err(malformed("request body")),
     };
     let view = in_org!(state, signed, organisation, |tx, auth| async {
         let view = orders::open_order(&tx, &auth, &type_id, answers).await?;
         orders::describe(&tx, &auth, &view).await
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(view))
 }
 
@@ -462,7 +425,7 @@ async fn order_handler(
         let view = orders::get_order(&tx, &auth, &id).await?;
         orders::describe(&tx, &auth, &view).await
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(view))
 }
 
@@ -478,12 +441,12 @@ async fn act_handler(
         ],
     )?;
     let Some(Json::Str(word)) = m.remove("action") else {
-        return Err(malformed());
+        return Err(malformed("request body"));
     };
     let view = in_org!(state, signed, organisation, |tx, auth| async {
         let view = orders::act(&tx, &auth, &id, &word, m).await?;
         orders::describe(&tx, &auth, &view).await
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(view))
 }

@@ -401,13 +401,13 @@ async fn an_account_session(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &key.sign(&digest),
@@ -923,7 +923,7 @@ async fn mint_and_cache(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     // A code for a step not already spent: the confirming code just used
@@ -931,7 +931,7 @@ async fn mint_and_cache(
     let code = fresh_totp_code(&secret, last_step).await;
     let signed_in = store
         .sign_in_with_credentials(&SignInAttempt {
-            kind: PrincipalKind::Steward,
+            kind: PrincipalKind::Account,
             session_pubkey: &pubkey,
             nonce: &challenge.nonce,
             // No key evidence: a signature present would win A1 over A0T,
@@ -982,13 +982,13 @@ async fn an_account_key_sign_in(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("an account challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &key.sign(&digest),
@@ -1261,7 +1261,7 @@ async fn an_endorsement_by_a_signed_out_session_is_refused() {
             &tx,
             &ring,
             operators.deployment(),
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &account,
             "not-a-real-session-id",
             None,
@@ -1625,13 +1625,13 @@ async fn an_invitation_becomes_a_person_who_can_sign_in() {
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &person_key.sign(&digest),
@@ -4000,6 +4000,9 @@ fn exactly_one_route_in_this_server_has_a_field_a_password_could_arrive_in() {
         "async fn request_reset_handler",
         "async fn redeem_reset_handler",
         "async fn operator_setup_handler",
+        // ADR-0100: adding a passkey asks for the current password, as replacing the
+        // authenticator app does (ADR-0057 decision 3).
+        "async fn begin_passkey_handler",
         // The router that carries them: it names the paths.
         "pub fn credential_router",
         // `sessions.rs` — the sign-in path, which is ONE act spread over a
@@ -4011,6 +4014,8 @@ fn exactly_one_route_in_this_server_has_a_field_a_password_could_arrive_in() {
         "pub struct SignInAttempt",
         "pub async fn sign_in(",
         "pub async fn sign_in_with_credentials",
+        // ADR-0100: the same act with a passkey assertion beside the password.
+        "pub async fn sign_in_with_second_factor",
         "async fn attempt_sign_in",
         "async fn check_second_factor",
         // The setup-only gate's predicate (2026-09-21 fix round, S1): reads
@@ -5007,13 +5012,13 @@ async fn an_organisation_claim_is_pinned_to_an_address_the_operator_cannot_rewri
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &founder_key.sign(&digest),
@@ -6518,13 +6523,13 @@ async fn a_signed_in_steward(
     let pubkey = session_key.public_key();
     let source = a_source_of_its_own();
     let challenge = sessions_store
-        .issue_challenge(PrincipalKind::Steward, &address, &pubkey, &source)
+        .issue_challenge(PrincipalKind::Account, &address, &pubkey, &source)
         .await
         .expect("a challenge");
     let digest = sessions::session_challenge(&pubkey, &challenge.nonce, &challenge.deployment_id);
     let signed_in = sessions_store
         .sign_in(
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &pubkey,
             &challenge.nonce,
             &account_key.sign(&digest),
@@ -8977,4 +8982,159 @@ async fn an_admin_sets_firmware_limits_and_locks_an_organisation() {
         .set_firmware_settings(&acting().await, Saved::default(), version(&page))
         .await
         .expect("back to the file");
+}
+
+/// **`recover-operator` takes the account's passkeys with its app code** (ADR-0100). A passkey
+/// is a second factor like the app code, so a recovery that left one live would leave a lost
+/// or stolen device able to answer the second step for whoever holds the password.
+#[tokio::test]
+async fn recover_operator_retires_the_accounts_passkeys() {
+    const TAG: &str = "ops_recover_passkeys";
+    let (_pool, operators_store, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(1)).await;
+    let operator = a_lone_operator(TAG, &operators_store, &sessions_store).await;
+    let account = account_of_operator(&operators_store, &operator.id).await;
+    let address = account_address(&sessions_store, &account).await;
+
+    let su = support::superuser_on_isolated(TAG).await;
+    let inserted = support::tamper(
+        &su,
+        "account_passkeys",
+        "INSERT INTO account_passkeys (id, account_id, credential_id, public_key, rp_id, name, \
+             backup_eligible, backup_state, user_verified, created_at, created_seq, row_seal) \
+         VALUES ('01JQZ00000000000000000PK01', $1, '\\x0102'::bytea, \
+             ('\\x04'::bytea || decode(repeat('11', 64), 'hex')), 'fathom.example', 'Laptop', \
+             false, false, true, now(), 1, decode(repeat('00', 32), 'hex'))",
+        &[&account],
+    )
+    .await;
+    assert_eq!(inserted, 1, "the fixture must actually plant a passkey");
+
+    operators_store
+        .recover_operator(&address)
+        .await
+        .expect("recovery runs");
+
+    let row = su
+        .query_one(
+            "SELECT retired_at IS NOT NULL, retired_seq, row_version FROM account_passkeys \
+              WHERE id = '01JQZ00000000000000000PK01'",
+            &[],
+        )
+        .await
+        .expect("the passkey row is still there: nothing deletes one");
+    let retired: bool = row.get(0);
+    let retired_seq: Option<i64> = row.get(1);
+    let version: i32 = row.get(2);
+    assert!(
+        retired,
+        "a recovery must retire every live passkey of the account"
+    );
+    assert!(
+        retired_seq.is_some(),
+        "sealed against the recovery's own entry"
+    );
+    assert_eq!(version, 2);
+}
+
+/// #50, ASVS 5.0.0 7.4.2 ("terminates all active sessions when a user account is disabled or
+/// deleted"; OWASP ASVS v5.0.0, 0x16-V7-Session-Management.md, read 2026-12-11), through the
+/// path an operator actually takes (`POST /admin/accounts/{account}/disabled`): every session
+/// of the account ends with its sign-out recorded, and turning the account back on brings none
+/// of them back.
+#[tokio::test]
+async fn an_operator_disabling_an_account_ends_its_sessions_and_re_enabling_revives_none() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions_store = sessions(&pool, Arc::clone(&ring)).await;
+    let operators_store = store(&pool, Arc::clone(&ring), Duration::from_secs(1)).await;
+    let operator = a_bootstrapped_operator(&operators_store, &sessions_store).await;
+
+    let address = unique("disabled-browsers@example.org");
+    let invitation = operators_store
+        .create_account_shell(&operator.session, &address, "Two browsers")
+        .await
+        .expect("shell");
+    let key = SoftwareKey::random().expect("a keypair");
+    operators_store
+        .redeem_account_enrolment(&invitation.token, &address, &key.public_key())
+        .await
+        .expect("redeem");
+    let account_id: String = superuser()
+        .await
+        .query_one("SELECT id FROM accounts WHERE email = $1", &[&address])
+        .await
+        .expect("the account")
+        .get(0);
+
+    let first = an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+    let second = an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+    for browser in [&first, &second] {
+        try_verify(
+            &sessions_store,
+            &browser.signed_in,
+            &browser.session_key,
+            "GET",
+            "/x",
+            b"",
+        )
+        .await
+        .expect("live before");
+    }
+
+    let acting = operator
+        .session_for(&sessions_store, "POST", "/admin/accounts/x/disabled", b"")
+        .await;
+    operators_store
+        .set_account_disabled(&acting, &account_id, true)
+        .await
+        .expect("disable");
+
+    let client = superuser().await;
+    let live: i64 = client
+        .query_one(
+            "SELECT count(*) FROM sessions WHERE principal_id = $1",
+            &[&account_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(live, 0, "every session of the disabled account is gone");
+    let revoked: i64 = client
+        .query_one(
+            "SELECT count(*) FROM session_revocations WHERE session_id = ANY($1)",
+            &[&vec![
+                first.signed_in.session_id.clone(),
+                second.signed_in.session_id.clone(),
+            ]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(revoked, 2, "both sign-outs are recorded");
+
+    let acting = operator
+        .session_for(&sessions_store, "POST", "/admin/accounts/x/disabled", b"")
+        .await;
+    operators_store
+        .set_account_disabled(&acting, &account_id, false)
+        .await
+        .expect("enable again");
+    for browser in [&first, &second] {
+        assert!(
+            try_verify(
+                &sessions_store,
+                &browser.signed_in,
+                &browser.session_key,
+                "GET",
+                "/x",
+                b""
+            )
+            .await
+            .is_err(),
+            "re-enabling the account revives no old browser"
+        );
+    }
+    an_account_key_sign_in(&sessions_store, &account_id, &key).await;
 }

@@ -1,8 +1,9 @@
-//! Migrations: the machinery for changing the schema, and no schema.
+//! Migrations: the machinery for changing the schema.
 //!
-//! **This order applies exactly one migration and it creates the migrations
-//! table** (WO-11 §6 G8). See `migrations/0001_migrations_table.sql` for why
-//! that is a gate rather than an oversight.
+//! Every file in `migrations/` is embedded and applied in order, each once:
+//! any version not yet recorded in the migrations table runs, so a gap left by
+//! a branch still in flight is filled when it lands. The first migration
+//! creates that table (`migrations/0001_migrations_table.sql`).
 //!
 //! # Why the files are embedded rather than read from disk
 //!
@@ -511,6 +512,41 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 82,
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
+    },
+    // Which organisations a session has opened, so a Steward sees and ends only those (#50, #86).
+    // Numbered 0090: the feature-complete threads were given 0090 to 0099.
+    Migration {
+        version: 90,
+        name: "0090_session_organisations.sql",
+        sql: include_str!("../migrations/0090_session_organisations.sql"),
+    },
+    Migration {
+        version: 100,
+        name: "0100_passkeys.sql",
+        sql: include_str!("../migrations/0100_passkeys.sql"),
+    },
+    // Inventory views shared with the organisation (INV-1), shaped like 0076's templates.
+    // Numbered 0105: 0083 to 0104 are left for the threads working beside this one.
+    Migration {
+        version: 105,
+        name: "0105_shared_views.sql",
+        sql: include_str!("../migrations/0105_shared_views.sql"),
+    },
+    // Receive and Unsorted: things taken in that the design does not hold yet, and up to two
+    // photos each, sealed (ADR-0094 decision 10; VER-5). 0120 to 0124 were given to Verify so
+    // parallel branches do not collide.
+    Migration {
+        version: 120,
+        name: "0120_unsorted.sql",
+        sql: include_str!("../migrations/0120_unsorted.sql"),
+    },
+    // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
+    // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
+    // 0189 were given to this work by the director thread.
+    Migration {
+        version: 180,
+        name: "0180_discovery_status.sql",
+        sql: include_str!("../migrations/0180_discovery_status.sql"),
     },
 ];
 

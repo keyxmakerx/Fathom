@@ -54,11 +54,12 @@ use fathom_ir::generated::ir_types::{
     AddressField, AggregateInterfaceField, CableField, CableRunField, CableTieField, CardField,
     ChassisField, ContainerField, ContainerNetworkField, DeviceField, EdgeKind, ExternalPeerField,
     FieldValueField, FixedToField, InterfaceField, IssueField, IssueStepField, LabelField,
-    LineEndField, LineField, LogicalUnitField, MaintenancePlanField, MountedInField, NodeKind,
-    NoteField, OccupiesField, OverlayMemberField, OverlayNetworkField, PassiveNodeField,
-    PhysicalPortField, PlanStepField, PowerSupplyField, PremisesField, PublishedPortField,
-    RackField, SiteField, SitsOnField, StockItemField, StockLevelField, StoreField, SurfaceField,
-    TagField, TerminatesField, VlanField, VlanMemberField,
+    LbPoolField, LbPoolMemberField, LineEndField, LineField, LogicalUnitField,
+    MaintenancePlanField, MountedInField, NodeKind, NoteField, OccupiesField, OverlayMemberField,
+    OverlayNetworkField, PassiveNodeField, PhysicalPortField, PlanStepField, PowerSupplyField,
+    PremisesField, PublishedPortField, RackField, SiteField, SitsOnField, StockItemField,
+    StockLevelField, StoreField, SurfaceField, TagField, TerminatesField, VirtualServerField,
+    VlanField, VlanMemberField,
 };
 
 /// The three things a key may be allowed to see.
@@ -230,7 +231,34 @@ const NODES: &[NodeRow] = &[
         kind: NodeKind::Line,
         fields: fields!(LineField: Label),
     },
+    // A load balancer's virtual servers and pools (ADR-0093): their shape at layout, every
+    // address at addresses. A SNAT pool is a NatPool, kept from AI with the rest of NAT.
+    NodeRow {
+        tier: Tier::Layout,
+        kind: NodeKind::VirtualServer,
+        fields: fields!(VirtualServerField: Name, Port, Protocol, Enabled),
+    },
+    NodeRow {
+        tier: Tier::Layout,
+        kind: NodeKind::LbPool,
+        fields: fields!(LbPoolField: Name),
+    },
+    NodeRow {
+        tier: Tier::Layout,
+        kind: NodeKind::LbPoolMember,
+        fields: fields!(LbPoolMemberField: Port),
+    },
     // ---- addresses, VLANs and what configs set ----
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::VirtualServer,
+        fields: fields!(VirtualServerField: Destination, SourceTranslation),
+    },
+    NodeRow {
+        tier: Tier::Addresses,
+        kind: NodeKind::LbPoolMember,
+        fields: fields!(LbPoolMemberField: Address),
+    },
     NodeRow {
         tier: Tier::Addresses,
         kind: NodeKind::Device,
@@ -551,6 +579,27 @@ const EDGES: &[EdgeRow] = &[
         kind: EdgeKind::LineEnd,
         fields: fields!(LineEndField: End),
     },
+    // ---- layout: a load balancer's virtual servers and pools (ADR-0093) ----
+    EdgeRow {
+        tier: Tier::Layout,
+        kind: EdgeKind::HasVirtualServer,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Layout,
+        kind: EdgeKind::HasLbPool,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Layout,
+        kind: EdgeKind::HasPoolMember,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Layout,
+        kind: EdgeKind::UsesPool,
+        fields: NO_FIELDS,
+    },
     // ---- addresses ----
     EdgeRow {
         tier: Tier::Addresses,
@@ -698,11 +747,12 @@ pub fn tier_opens(tier: Tier) -> &'static str {
     match tier {
         Tier::Layout => {
             "places, racks, devices and their cards, power supplies and optics, ports, cables, \
-             tags, interfaces by name, containers, maintenance plans, issues and spares"
+             tags, interfaces by name, containers, a load balancer's virtual servers and pools \
+             without their addresses, maintenance plans, issues and spares"
         }
         Tier::Addresses => {
             "VLANs and VLAN membership, interface addresses and logical units, management \
-             addresses and domains, overlay networks such as NetBird or Tailscale and their \
+             addresses and domains, virtual addresses and pool member addresses, overlay networks such as NetBird or Tailscale and their \
              members, and the IP plan (prefixes, ranges, addresses, reservations, VRFs, VLAN \
              groups and ASNs)"
         }
@@ -1189,6 +1239,135 @@ mod tests {
         assert!(settable_edge_field(&addresses, EdgeKind::OverlayMember, "address").is_some());
         assert!(settable_node_kind(&addresses, NodeKind::OverlayNetwork));
         assert!(!settable_node_kind(&layout, NodeKind::OverlayNetwork));
+    }
+
+    /// ADR-0093: a virtual server, its pool and the pool's members leave at layout with their
+    /// names, ports and protocol only; the virtual address, each member's address and how the
+    /// source is translated wait for the addresses level, and a SNAT pool (NAT) never leaves.
+    #[test]
+    fn a_load_balancer_pool_leaves_its_addresses_behind_at_layout() {
+        use fathom_graph::BatchId;
+        use fathom_ir::scalar;
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(90)), "ai_reading pool fixture")
+            .expect("open batch");
+        let device = g
+            .insert_node(NodeKind::Device, fathom_id::Ulid(91), prov(9))
+            .expect("device");
+        let vs = g
+            .insert_node(NodeKind::VirtualServer, fathom_id::Ulid(92), prov(9))
+            .expect("virtual server");
+        g.set_field(
+            vs.into(),
+            VirtualServerField::Name.key(),
+            scalar::Identifier("web-vs".into()),
+            prov(9),
+        )
+        .expect("name");
+        g.set_field(
+            vs.into(),
+            VirtualServerField::Destination.key(),
+            scalar::IpAddr("172.16.0.10".parse().unwrap()),
+            prov(9),
+        )
+        .expect("destination");
+        g.set_field(
+            vs.into(),
+            VirtualServerField::Port.key(),
+            scalar::L4Port(443),
+            prov(9),
+        )
+        .expect("port");
+        let pool = g
+            .insert_node(NodeKind::LbPool, fathom_id::Ulid(93), prov(9))
+            .expect("pool");
+        g.set_field(
+            pool.into(),
+            LbPoolField::Name.key(),
+            scalar::Identifier("web-pool".into()),
+            prov(9),
+        )
+        .expect("pool name");
+        let member = g
+            .insert_node(NodeKind::LbPoolMember, fathom_id::Ulid(94), prov(9))
+            .expect("member");
+        g.set_field(
+            member.into(),
+            LbPoolMemberField::Address.key(),
+            scalar::IpAddr("10.50.0.21".parse().unwrap()),
+            prov(9),
+        )
+        .expect("member address");
+        g.set_field(
+            member.into(),
+            LbPoolMemberField::Port.key(),
+            scalar::L4Port(8443),
+            prov(9),
+        )
+        .expect("member port");
+        let snat = g
+            .insert_node(NodeKind::NatPool, fathom_id::Ulid(95), prov(9))
+            .expect("snat pool");
+        for (i, (kind, a, b)) in [
+            (EdgeKind::HasVirtualServer, device, vs),
+            (EdgeKind::HasLbPool, device, pool),
+            (EdgeKind::HasPoolMember, pool, member),
+            (EdgeKind::UsesPool, vs, pool),
+            (EdgeKind::SnatFrom, vs, snat),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            g.insert_edge(kind, fathom_id::Ulid(96 + i as u128), a, b, prov(9))
+                .expect("edge");
+        }
+        g.end_batch().expect("close batch");
+
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let text = String::from_utf8(
+            reading(&g, &layout)
+                .expect("a reading")
+                .document
+                .to_canonical_bytes(),
+        )
+        .unwrap();
+        for word in [
+            "web-vs",
+            "web-pool",
+            "443",
+            "8443",
+            "\"UsesPool\"",
+            "\"HasPoolMember\"",
+        ] {
+            assert!(text.contains(word), "{word} missing at layout: {text}");
+        }
+        for word in [
+            "172.16.0.10",
+            "10.50.0.21",
+            "destination",
+            "address",
+            "source_translation",
+            "SnatFrom",
+            "\"kind\":\"NatPool\"",
+        ] {
+            assert!(!text.contains(word), "{word} leaked at layout: {text}");
+        }
+
+        let both: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+        let text = String::from_utf8(
+            reading(&g, &both)
+                .expect("a reading")
+                .document
+                .to_canonical_bytes(),
+        )
+        .unwrap();
+        for word in ["172.16.0.10", "10.50.0.21"] {
+            assert!(text.contains(word), "{word} missing at addresses: {text}");
+        }
+        assert!(
+            !text.contains("SnatFrom") && !text.contains("\"kind\":\"NatPool\""),
+            "NAT leaked: {text}"
+        );
     }
 
     #[test]

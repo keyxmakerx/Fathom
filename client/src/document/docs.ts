@@ -46,7 +46,7 @@ function resolve(opts: Actor | undefined): { actor: string; now: number } {
 }
 
 /** `Docable` in `schema/schema.yaml`. */
-const DOCABLE_KINDS: readonly NodeKind[] = ['Device', 'PassiveNode', 'PhysicalPort', 'Cable', 'Rack'];
+const DOCABLE_KINDS: readonly NodeKind[] = ['Device', 'PassiveNode', 'PhysicalPort', 'Cable', 'Rack', 'StockItem'];
 
 export const MAX_TITLE = 120;
 export const MAX_BODY = 50_000;
@@ -194,7 +194,7 @@ export function addDoc(
     if (!owner || owner.absentSince !== undefined)
       throw new UnknownReferenceError(target.id, 'a live object in this design');
     if (!DOCABLE_KINDS.includes(parseNodeId(target.id).kind)) {
-      throw new DocRefusalError('not-docable', 'Docs attach to a device, port, cable, rack, model or the design.');
+      throw new DocRefusalError('not-docable', 'Docs attach to a device, port, cable, rack, spare, model or the design.');
     }
   }
   const { actor, now } = resolve(opts);
@@ -557,6 +557,14 @@ export function thingLabel(doc: Document, id: string): string {
     if (v !== '') return v;
   }
   return parseNodeId(id).kind;
+}
+
+/** What a doc is about, in words: "Model X", the thing's name, or "The design". The Docs panel and the
+ * Inventory list (#375) both say it this way. */
+export function docAbout(d: Pick<DocView, 'model' | 'ownerId' | 'ownerGone'>, label: (id: string) => string): string {
+  if (d.model) return `Model ${d.model}`;
+  if (d.ownerId) return d.ownerGone ? 'A removed item' : label(d.ownerId);
+  return 'The design';
 }
 
 /** Every doc in the design, for the Docs list. */

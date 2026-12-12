@@ -12,6 +12,14 @@ import {
   type TotpEnrolment,
 } from '../api/credentials';
 import { ApiRefusal } from '../api/errors';
+import {
+  addPasskey,
+  listPasskeys,
+  passkeysSupported,
+  removePasskey,
+  type PasskeyList,
+  type PasskeySummary,
+} from '../api/passkeys';
 import { fetchOrganisations, setTypeItYourself, type Organisation } from '../api/organisations';
 import { endOtherSessions, endSession, listSessions, type SessionSummary } from '../api/sessions';
 import { rememberOwnName } from '../ownName';
@@ -20,6 +28,7 @@ import { formatLastChange } from './inventory/rows';
 import { QrCode } from '../qr';
 import { Appearance } from './Appearance';
 import { describeAppCodeRefusal } from './appCodeRefusal';
+import { downloadBytes } from '../print/download';
 import '../styles/signin.css';
 import '../styles/authenticator.css';
 import { KeySaveActions, KeySaveConfirm } from './ui/KeySave';
@@ -120,6 +129,8 @@ export function Account({ address, purpose = 'settings', onDone, onClose, focus,
           {settings && <PasswordForm address={address} onSet={() => setSessionsRead((n) => n + 1)} />}
 
           {settings && <SignedInBrowsers key={sessionsRead} />}
+
+          {settings && <Passkeys hasAuthenticator={hasAuthenticator} />}
 
           {settings && <TypeItYourselfSettings onTurnedOn={onTypeItYourself} />}
 
@@ -595,6 +606,229 @@ export function SignedInBrowsers() {
   );
 }
 
+/** What the Passkeys section says instead of offering "Add a passkey", or `null` when it may
+ * offer it. Exported for its test. */
+export function passkeyBlocker(
+  list: PasskeyList | null,
+  hasAuthenticator: boolean | null,
+  supported: boolean,
+): string | null {
+  if (list && list.rpId === '') {
+    return 'Passkeys are off on this server. An admin turns them on by giving the server its public address.';
+  }
+  if (!supported) return 'This browser cannot make passkeys.';
+  if (hasAuthenticator === false) return 'Set up your authenticator app first. A passkey sits beside it, never instead of it.';
+  return null;
+}
+
+/** "Last used" for a passkey: `never` when it has not signed in yet. */
+function passkeyLastUsed(unixSeconds: number): string {
+  return unixSeconds === 0 ? 'Never used' : `Last used ${formatLastActive(unixSeconds)}`;
+}
+
+/** A browser's own refusal of the ceremony (the person cancelled, or it timed out), said
+ * plainly; anything else is the server's sentence. */
+function describePasskeyError(error: unknown): string {
+  if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) {
+    return 'No passkey was made. The request was cancelled or timed out.';
+  }
+  if (error instanceof DOMException && error.name === 'InvalidStateError') {
+    return 'This device already holds a passkey for your account.';
+  }
+  return describe(error);
+}
+
+type PasskeyAct = { kind: 'add' } | { kind: 'remove'; passkey: PasskeySummary };
+
+/**
+ * ADR-0100: passkeys beside the authenticator app. A passkey answers the second sign-in step
+ * with a touch instead of a typed code; the authenticator app and its recovery codes stay as
+ * the way back. Adding and removing each ask for the current verification code.
+ */
+export function Passkeys({ hasAuthenticator }: { hasAuthenticator: boolean | null }) {
+  const [list, setList] = useState<PasskeyList | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [act, setAct] = useState<PasskeyAct | null>(null);
+  const [name, setName] = useState('');
+  const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const [supported] = useState(passkeysSupported);
+
+  const load = useCallback(async () => {
+    try {
+      setList(await listPasskeys());
+      setLoadError(null);
+    } catch (error) {
+      console.error(error);
+      setLoadError('Could not load your passkeys.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  function start(next: PasskeyAct) {
+    setAct(next);
+    setName('');
+    setPassword('');
+    setCode('');
+    setRefusal(null);
+  }
+
+  async function confirm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!act) return;
+    setBusy(true);
+    setRefusal(null);
+    try {
+      if (act.kind === 'add') {
+        await addPasskey(password, code, name);
+      } else {
+        await removePasskey(act.passkey.id, code);
+      }
+      setAct(null);
+      setPassword('');
+      setCode('');
+      await load();
+    } catch (error) {
+      console.error(error);
+      setRefusal(describePasskeyError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const blocker = passkeyBlocker(list, hasAuthenticator, supported);
+  const passkeys = list?.passkeys ?? [];
+
+  return (
+    <div className="signin__section" data-testid="account-passkeys">
+      <h2 className="signin__heading" id="account-passkeys">
+        Passkeys
+      </h2>
+      <p className="signin__hint">
+        A passkey signs you in with your fingerprint, face or device PIN instead of a typed code. Your
+        authenticator app and recovery codes stay as the way back if you lose the device.
+      </p>
+      {loadError && (
+        <div className="signin__refusal" role="alert">
+          {loadError}
+        </div>
+      )}
+      {passkeys.length > 0 && (
+        <ul className="account__sessions">
+          {passkeys.map((passkey) => (
+            <li key={passkey.id} className="account__session">
+              <span className="account__session-info">
+                <span className="account__session-browser">{passkey.name}</span>
+                <span className="account__session-active">
+                  Added {formatLastActive(passkey.createdAtUnix)} · {passkeyLastUsed(passkey.lastUsedAtUnix)}
+                </span>
+                {passkey.synced && <span className="account__session-address">Synced to your other devices</span>}
+              </span>
+              <button
+                type="button"
+                className="signin__switch"
+                onClick={() => start({ kind: 'remove', passkey })}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {list && passkeys.length === 0 && !blocker && <p className="signin__hint">No passkeys yet.</p>}
+      {blocker ? (
+        <p className="signin__hint">{blocker}</p>
+      ) : (
+        list && !act && (
+          <button type="button" className="signin__switch" onClick={() => start({ kind: 'add' })}>
+            Add a passkey
+          </button>
+        )
+      )}
+      {act && (
+        <form className="signin__field" onSubmit={confirm}>
+          {act.kind === 'add' && (
+            <>
+              <label className="signin__label" htmlFor="passkey-name">
+                Name
+              </label>
+              <input
+                id="passkey-name"
+                className="signin__input"
+                type="text"
+                maxLength={64}
+                placeholder="Work laptop"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                disabled={busy}
+                required
+              />
+              <p className="signin__hint">So you can tell your passkeys apart.</p>
+            </>
+          )}
+          {act.kind === 'add' ? (
+            <ReauthFields
+              password={password}
+              code={code}
+              onPassword={setPassword}
+              onCode={setCode}
+              disabled={busy}
+              idPrefix="passkey-add"
+              codeHint="The current code from your authenticator app. Your browser then asks you to make the passkey, and your other signed-in browsers are signed out."
+            />
+          ) : (
+            <>
+              <label className="signin__label" htmlFor="passkey-code">
+                Verification code
+              </label>
+              <input
+                id="passkey-code"
+                className="signin__input signin__input--mono"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                spellCheck={false}
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+                disabled={busy}
+                required
+              />
+              <p className="signin__hint">
+                The current code from your authenticator app, to remove “{act.passkey.name}”. Your other signed-in
+                browsers are signed out.
+              </p>
+            </>
+          )}
+          <button
+            className="signin__submit"
+            type="submit"
+            disabled={
+              busy ||
+              code.trim().length === 0 ||
+              (act.kind === 'add' && (name.trim().length === 0 || password.length === 0))
+            }
+          >
+            {act.kind === 'add' ? (busy ? 'Waiting for your browser…' : 'Add passkey') : busy ? 'Removing…' : 'Remove passkey'}
+          </button>
+          <button type="button" className="signin__switch" onClick={() => setAct(null)} disabled={busy}>
+            Cancel
+          </button>
+          {refusal && (
+            <div className="signin__refusal" role="alert">
+              {refusal}
+            </div>
+          )}
+        </form>
+      )}
+    </div>
+  );
+}
+
 type EnrolmentStage =
   | { kind: 'idle' }
   | { kind: 'drawing' }
@@ -835,15 +1069,32 @@ export function AuthenticatorEnrolment({
 
 /** Replacing a confirmed authenticator asks for the current password and a current code from it
  * (ADR-0057 decision 3). Shown only once Replace is pressed. */
-export function ReauthFields({ password, code, onPassword, onCode, disabled }: { password: string; code: string; onPassword: (v: string) => void; onCode: (v: string) => void; disabled: boolean }) {
+export function ReauthFields({
+  password,
+  code,
+  onPassword,
+  onCode,
+  disabled,
+  idPrefix = 'authenticator-reauth',
+  codeHint = 'The current code from the authenticator being replaced.',
+}: {
+  password: string;
+  code: string;
+  onPassword: (v: string) => void;
+  onCode: (v: string) => void;
+  disabled: boolean;
+  /** Keeps the ids unique when two sections on one page ask for both. */
+  idPrefix?: string;
+  codeHint?: string;
+}) {
   return (
     <>
       <div className="signin__field">
-        <label className="signin__label" htmlFor="authenticator-reauth-password">
+        <label className="signin__label" htmlFor={`${idPrefix}-password`}>
           Current password
         </label>
         <input
-          id="authenticator-reauth-password"
+          id={`${idPrefix}-password`}
           className="signin__input"
           type="password"
           autoComplete="current-password"
@@ -853,11 +1104,11 @@ export function ReauthFields({ password, code, onPassword, onCode, disabled }: {
         />
       </div>
       <div className="signin__field">
-        <label className="signin__label" htmlFor="authenticator-reauth-code">
+        <label className="signin__label" htmlFor={`${idPrefix}-code`}>
           Verification code
         </label>
         <input
-          id="authenticator-reauth-code"
+          id={`${idPrefix}-code`}
           className="signin__input signin__input--mono"
           type="text"
           inputMode="numeric"
@@ -867,7 +1118,7 @@ export function ReauthFields({ password, code, onPassword, onCode, disabled }: {
           onChange={(event) => onCode(event.target.value)}
           disabled={disabled}
         />
-        <p className="signin__hint">The current code from the authenticator being replaced.</p>
+        <p className="signin__hint">{codeHint}</p>
       </div>
     </>
   );
@@ -1078,19 +1329,7 @@ export function recoveryCodeFile(address: string, codes: readonly string[]): str
  * trip: the codes are already on the page and asking for them again would be
  * a second chance to lose them. */
 function downloadRecoveryCodes(address: string, codes: readonly string[]): void {
-  const blob = new Blob([recoveryCodeFile(address, codes)], { type: 'text/plain;charset=utf-8' });
-  const href = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = href;
-  link.download = 'fathom-recovery-codes.txt';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  // **Revoked later, not on the next line.** `click()` only starts the
-  // download; a browser that has not yet read the blob when the URL is
-  // revoked saves an empty file, and the codes are on screen once. A few
-  // seconds is long past the read and long before the tab is closed.
-  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+  downloadBytes('fathom-recovery-codes.txt', recoveryCodeFile(address, codes), 'text/plain;charset=utf-8');
 }
 
 /** The server's own sentence, verbatim, or this screen's honest "it did not

@@ -24,6 +24,9 @@ import { Engine } from '../../engine/engine';
 import { refusalSentence } from '../../engine/mirror';
 import { buildCsv } from '../../print/csv';
 import { AiIdeasPanel, aiIdeasTab, useAiIdeas } from '../ai/AiIdeas';
+import { FoundPanel, foundTab, waitingCount } from '../found/FoundPanel';
+import { dotsByChassis } from '../found/status';
+import { StatusDotsContext, useFound, useStatus } from '../found/useFound';
 import { AiPreviewContext, createAiPreviewStore, drawnPreview } from '../ai/aiPreview';
 import { decideIdea, fetchIdeaChange, type AiIdea } from '../../api/ai';
 import { readChange, type Change } from '../../document/change';
@@ -90,29 +93,16 @@ import { createDesign, renameDesign } from '../../api/designs';
 import { writePlain } from '../../document/plain';
 import type { SideTab } from '../shell/sideSlot';
 import { VaultPlaceContext, type VaultPlace } from '../vault/useVault';
-import { ReadingContext, type ReadingPlace } from '../reading/store';
+import { ReadingContext, useReadSettings, type ReadingPlace } from '../reading/store';
 import { usePhone } from '../phone/usePhone';
 import { PhoneTabs } from '../phone/PhoneTabs';
+import { downloadBytes } from '../../print/download';
 import { ScanSheet } from '../phone/ScanSheet';
 import { VerifyOffer } from '../verify/VerifyOffer';
 import { VerifySheet } from '../verify/VerifySheet';
 import { offerFor, offerForCloset, useVerify } from '../verify/useVerify';
 import { canvasSelectionOf, parseScannedText, scanHash, type ScanTarget } from '../phone/scan';
 import { CloseButton } from '../ui/NavButtons';
-
-/** A download with no server round trip. The object URL is revoked a few
- * seconds later, not straight away — read too soon, a browser saves an empty file. */
-function downloadBytes(filename: string, bytes: Uint8Array, mime: string) {
-  const blob = new Blob([new Uint8Array(bytes)], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
 
 export interface DesignPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'children' | 'place'> {
   place: Place;
@@ -867,6 +857,17 @@ export function DesignPlace(props: DesignPlaceProps) {
         : null,
     [organisationId, designId, session.doc, session.canDraw, session.handleEdit],
   );
+  // Found and the monitor's up or down (sign-off research-discovery-status): only on a saved design in an
+  // organisation that reads devices. The Found tab is the organisation's Steward's alone (the server refuses
+  // anyone else); status is asked by anyone who can read the design, while it is open, and never stored.
+  const readSettings = useReadSettings(designId ? organisationId : null);
+  const readingOn = readSettings?.status === 'ready' && readSettings.value.server && readSettings.value.on && doc != null && !!designId;
+  const [foundOpen, setFoundOpen] = useState(false);
+  const found = useFound(organisationId, designId, readingOn);
+  const statusOn =
+    readingOn && (found.load?.status === 'refused' || (found.load?.status === 'ready' && found.load.value.choices.source !== null));
+  const status = useStatus(organisationId, designId, statusOn);
+  const statusDots = useMemo(() => (statusOn && doc != null ? dotsByChassis(doc, status.answer, status.now) : null), [statusOn, doc, status.answer, status.now]);
   const firmwareApi = useFirmwareApi({
     organisationId,
     scopeId,
@@ -1240,7 +1241,25 @@ export function DesignPlace(props: DesignPlaceProps) {
     ) : null;
   // On a phone the ideas are a bottom tab and a full-screen sheet instead (ADR-0075).
   const aiTab = phone ? null : aiIdeasTab(aiIdeas, aiIdeasOpen, setAiIdeasOpen, aiIdeasContent);
-  const designSideTabs = [...(docsTab != null ? [docsTab] : []), ...(aiTab != null ? [aiTab] : [])];
+  const foundContent =
+    foundOpen && doc != null ? (
+      <FoundPanel
+        organisation={organisationId}
+        designId={designId}
+        doc={doc}
+        load={found.load}
+        reload={found.reload}
+        canDraw={session.canDraw && pickedSave == null}
+        actor={accountId ?? undefined}
+        onApply={(next) => {
+          if (next !== doc) session.applyDocChange(next);
+        }}
+      />
+    ) : null;
+  const foundCount = useMemo(() => (doc != null ? waitingCount(doc, found.load) : 0), [doc, found.load]);
+  const foundMine = found.load != null && found.load.status !== 'loading' && found.load.status !== 'refused';
+  const foundSide = phone || !readingOn || !foundMine ? null : foundTab(foundCount, foundOpen, setFoundOpen, foundContent);
+  const designSideTabs = [...(docsTab != null ? [docsTab] : []), ...(aiTab != null ? [aiTab] : []), ...(foundSide != null ? [foundSide] : [])];
 
   // UI review r1 (ui-r1-work, pick A): Work is the design's fifth view. Pressing it keeps the design open, with the
   // bar, path and side panels as they were, and lists this design's work; "Every site" gives the whole list. Home
@@ -1333,6 +1352,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         session={session}
         onShowOnRack={showOnRack}
         onShowIssue={showIssue}
+        onOpenPlan={requestPlan}
         onSelectedChange={setSelectedId}
         onPrintableChange={setInventoryPrintable}
         notesActions={notesActions}
@@ -1369,7 +1389,9 @@ export function DesignPlace(props: DesignPlaceProps) {
               <LearnContext.Provider value={learn.api}>
                 <CollabContext.Provider value={collab}>
                   <WorkPlaceContext.Provider value={workPlace}>
-                    <ElementHistoryContext.Provider value={elementHistory}>{place}</ElementHistoryContext.Provider>
+                    <ElementHistoryContext.Provider value={elementHistory}>
+                      <StatusDotsContext.Provider value={statusDots}>{place}</StatusDotsContext.Provider>
+                    </ElementHistoryContext.Provider>
                   </WorkPlaceContext.Provider>
                 </CollabContext.Provider>
               </LearnContext.Provider>

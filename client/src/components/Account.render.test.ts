@@ -10,6 +10,8 @@ import {
   RecoveryCodesStage,
   recoveryCodeFile,
   SignedInBrowsers,
+  Passkeys,
+  passkeyBlocker,
 } from './Account';
 
 // Render-to-string smoke tests (see `SignIn.render.test.ts`'s note). Written
@@ -247,5 +249,29 @@ describe('the recovery-code file', () => {
     expect(file).toContain('cccc-dddd');
     expect(file).toMatch(/works once/);
     expect(file.toLowerCase()).not.toContain('backup code');
+  });
+});
+
+describe('the Passkeys section (ADR-0100)', () => {
+  it('is on the settings screen and not on the forced app-code one', () => {
+    expect(renderToStaticMarkup(createElement(Account, { address: 'owner@example.test' }))).toContain('Passkeys');
+    expect(
+      renderToStaticMarkup(createElement(Account, { address: 'owner@example.test', purpose: 'app-code' })),
+    ).not.toContain('account-passkeys');
+  });
+
+  it('says the authenticator app stays as the way back', () => {
+    const html = renderToStaticMarkup(createElement(Passkeys, { hasAuthenticator: true }));
+    expect(html).toContain('authenticator app and recovery codes stay as the way back');
+  });
+
+  it('says why it cannot add one: off on the server, a browser without passkeys, or no authenticator yet', () => {
+    const on = { rpId: 'fathom.example', passkeys: [] };
+    expect(passkeyBlocker({ rpId: '', passkeys: [] }, true, true)).toMatch(/off on this server/);
+    expect(passkeyBlocker(on, true, false)).toMatch(/This browser cannot/);
+    expect(passkeyBlocker(on, false, true)).toMatch(/authenticator app first/);
+    expect(passkeyBlocker(on, true, true)).toBeNull();
+    // Unknown is not "no": the server refuses a begin without a confirmed app code anyway.
+    expect(passkeyBlocker(on, null, true)).toBeNull();
   });
 });

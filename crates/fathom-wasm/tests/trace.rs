@@ -9,7 +9,7 @@ mod common;
 
 use fathom_wasm::protocol::{
     decode_reply, FaceRowView, ReplyView, ERR_BAD_FRAME, ERR_NOT_INITIALISED, FACE_PASTE,
-    FACE_TR_HEAD, FACE_TR_HOP, FACE_TR_POL,
+    FACE_TR_HEAD, FACE_TR_HOP, FACE_TR_MEMBER, FACE_TR_POL,
 };
 use fathom_wasm::shell::Shell;
 use fathom_wasm::{OP_PASTE, OP_TRACE};
@@ -249,5 +249,71 @@ set security nat destination rule-set from-vpn rule web then destination-nat poo
         end.strings[3].contains("holds 10.2.0.1 (sent to 10.2.0.100)"),
         "{}",
         end.strings[3]
+    );
+}
+
+/// ADR-0093: a trace that ended on a virtual address carries each member's walk and its reply,
+/// each a `FACE_TR_MEMBER` head followed by its own hops.
+#[test]
+fn member_walks_follow_the_trace_on_the_wire() {
+    use fathom_inventory::{Hop, MemberWalk, Trace};
+    let hop = |kind: &'static str, title: &str| Hop {
+        kind,
+        title: title.to_owned(),
+        detail: vec![format!("{title} detail")],
+        ..Hop::default()
+    };
+    let t = Trace {
+        from: "client".into(),
+        to: "172.16.0.10".into(),
+        hops: vec![hop("start", "client"), hop("pool", "f5-dmz")],
+        members: vec![MemberWalk {
+            label: "10.50.0.21:443 · web-1".into(),
+            to: Trace {
+                hops: vec![hop("start", "f5-dmz"), hop("end", "web-1")],
+                ..Trace::default()
+            },
+            back: Trace {
+                stopped: "no way back".into(),
+                hops: vec![hop("stop", "could not establish")],
+                ..Trace::default()
+            },
+            back_note: "the server replies to f5-dmz".into(),
+        }],
+        ..Trace::default()
+    };
+    let rows = face(&fathom_wasm::protocol::encode_trace_reply(&t));
+    let roles: Vec<u8> = rows.iter().map(|r| r.role).collect();
+    assert_eq!(
+        roles,
+        vec![
+            FACE_TR_HEAD,
+            FACE_TR_HOP,
+            FACE_TR_HOP,
+            FACE_TR_MEMBER,
+            FACE_TR_HOP,
+            FACE_TR_HOP,
+            FACE_TR_MEMBER,
+            FACE_TR_HOP
+        ]
+    );
+    assert_eq!(
+        rows[3].strings[..6],
+        ["1", "10.50.0.21:443 · web-1", "to", "", "", "2"]
+    );
+    assert_eq!(
+        rows[6].strings[..6],
+        [
+            "1",
+            "10.50.0.21:443 · web-1",
+            "back",
+            "no way back",
+            "the server replies to f5-dmz",
+            "1"
+        ]
+    );
+    assert_eq!(
+        rows[4].strings[0], "1",
+        "a member walk numbers its own hops from 1"
     );
 }

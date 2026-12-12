@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The server: the thing that thinks, while the browser looks (49 §5). WO-11's skeleton — it starts, it answers a health check, and it stores nothing."
+description = "The server: holds every organisation's designs encrypted in PostgreSQL, signs people in, checks every request's authority, and serves the HTTP API and live editing."
 
 [[bin]]
 name = "fathom-server"
@@ -163,6 +163,7 @@ fathom-ingest = { path = "../fathom-ingest" }
 # `fathom-orders` names only `fathom-schema`, already a dependency of this crate, so
 # gate-zero's closure count is unchanged by this line.
 fathom-orders = { path = "../fathom-orders" }
+fathom-http1 = { path = "../fathom-http1" }
 
 # ---------------------------------------------------------------------------
 # PHASE 2's KEY HIERARCHY. Every version below is `docs/PHASE-2-STORAGE-DESIGN.md`

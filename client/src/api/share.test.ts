@@ -22,9 +22,12 @@ vi.mock('../crypto/keys', async () => {
 });
 vi.mock('../state/sessionState', () => ({ getSession: () => ({ kind: 'steward', address: 'a@b.c', accountId: 'ME' }) }));
 
-import { ownKeyFingerprint, parseAccess, setShare, shareGrantBytes, type AccessPerson } from './share';
+import { grantBytes } from './grantBytes';
+import { makeSteward, ownKeyFingerprint, parseAccess, setShare, shareGrantBytes, stopSharing, type AccessPerson } from './share';
 
 const fpr = (n: number) => new Uint8Array(32).fill(n);
+/** A revocation's time must be now, by this browser's clock. */
+const NOW = Math.floor(Date.now() / 1000);
 /** This browser's own key fingerprint: what a proposal must name as the granter's. */
 let mine: Uint8Array = fpr(1);
 const grantFor = (capability: 'read' | 'draw', subject = 'P1') =>
@@ -46,7 +49,7 @@ beforeEach(async () => {
   signed.length = 0;
   answers = {
     'POST /organisations/O/scopes/S/grants/propose': proposal('read'),
-    'GET /organisations/O/scopes/S/grants/G/revoke': { at: 500, bytes: revokeFor('G', 500) },
+    'GET /organisations/O/scopes/S/grants/G/revoke': { at: NOW, bytes: revokeFor('G', NOW) },
   };
 });
 
@@ -147,10 +150,94 @@ describe('what the key will sign', () => {
   });
 
   it('refuses revoke bytes that are not a revocation of this grant at this time', async () => {
-    answers['GET /organisations/O/scopes/S/grants/G/revoke'] = { at: 500, bytes: revokeFor('OTHER', 500) };
+    answers['GET /organisations/O/scopes/S/grants/G/revoke'] = { at: NOW, bytes: revokeFor('OTHER', NOW) };
     await expect(setShare('O', 'S', person([{ grant: 'G', capability: 'read' }]), 'none')).rejects.toThrow(/other than this revocation/);
-    answers['GET /organisations/O/scopes/S/grants/G/revoke'] = { at: 500, bytes: revokeFor('G', 501) };
+    answers['GET /organisations/O/scopes/S/grants/G/revoke'] = { at: NOW, bytes: revokeFor('G', NOW + 1) };
     await expect(setShare('O', 'S', person([{ grant: 'G', capability: 'read' }]), 'none')).rejects.toThrow(/other than this revocation/);
     expect(signed.filter((s) => s.method === 'POST')).toEqual([]);
+  });
+});
+
+describe('removing access (#50)', () => {
+  const root = 'GET /organisations/O/grants/G/revoke';
+  it('takes back access given to the whole organisation on its own path', async () => {
+    answers[root] = { at: NOW, bytes: revokeFor('G', NOW) };
+    await stopSharing('O', null, 'G');
+    expect(signed.map((s) => `${s.method} ${s.path}`)).toEqual(['GET /organisations/O/grants/G/revoke', 'POST /organisations/O/grants/G/revoke']);
+  });
+
+  it('refuses a backdated revocation', async () => {
+    answers[root] = { at: NOW - 86_400, bytes: revokeFor('G', NOW - 86_400) };
+    await expect(stopSharing('O', null, 'G')).rejects.toThrow(/other than this revocation/);
+    expect(signed.filter((s) => s.method === 'POST')).toEqual([]);
+  });
+
+  it('refuses anything but a 32-byte hash between the grant and the time', async () => {
+    const padded = toHex(concatBytes(lp(utf8('fathom/grant/revoke/v1')), lp(utf8('O')), lp(utf8('G')), lp(new Uint8Array(40)), u64LE(NOW)));
+    answers[root] = { at: NOW, bytes: padded };
+    await expect(stopSharing('O', null, 'G')).rejects.toThrow(/other than this revocation/);
+  });
+});
+
+describe('making an existing member a Steward (#50)', () => {
+  const YEAR = 365 * 86_400;
+  const DAY = 86_400;
+  const stewardProposal = (sole: boolean, effectiveFrom: number, expires = NOW + YEAR) => ({
+    subject: 'P1',
+    capability: 'steward',
+    effective_from_unix: effectiveFrom,
+    auth_epoch: 3,
+    expires_at_unix: expires,
+    sole_steward_appointment: sole,
+    granter_key_fpr: toHex(mine),
+    subject_key_fpr: toHex(fpr(2)),
+    root_pubkey_fpr: toHex(fpr(3)),
+    bytes: toHex(
+      grantBytes({
+        organisation: 'O',
+        rootPubkeyFpr: fpr(3),
+        scope: '',
+        subject: 'P1',
+        subjectKeyFpr: fpr(2),
+        capability: 'steward',
+        granter: 'ME',
+        granterKeyFpr: mine,
+        effectiveFromUnix: effectiveFrom,
+        expiresAtUnix: expires,
+        soleSteward: sole,
+        authEpoch: 3,
+      }),
+    ),
+  });
+  const propose = 'POST /organisations/O/stewards/propose';
+
+  it('signs a sole appointment that waits a day, and says when it starts', async () => {
+    answers[propose] = stewardProposal(true, NOW + DAY);
+    answers['POST /organisations/O/stewards/sign'] = { needs_second: false };
+    const made = await makeSteward('O', null, 'P1', true, NOW);
+    expect(made).toEqual({ needsSecond: false, effectiveFromUnix: NOW + DAY });
+    expect(signed.map((s) => s.path)).toEqual(['/organisations/O/stewards/propose', '/organisations/O/stewards/sign']);
+  });
+
+  it('refuses a sole appointment that starts at once: one signature would make a Steward', async () => {
+    answers[propose] = stewardProposal(true, NOW);
+    await expect(makeSteward('O', null, 'P1', true, NOW)).rejects.toThrow(/skips the wait/);
+    expect(signed.map((s) => s.path)).toEqual(['/organisations/O/stewards/propose']);
+  });
+
+  it('refuses one needing a second Steward that starts later or earlier than now', async () => {
+    answers[propose] = stewardProposal(false, NOW - DAY);
+    await expect(makeSteward('O', null, 'P1', false, NOW)).rejects.toThrow(/skips the wait/);
+  });
+
+  it('refuses when the server’s answer is not what the page said before signing', async () => {
+    answers[propose] = stewardProposal(false, NOW);
+    await expect(makeSteward('O', null, 'P1', true, NOW)).rejects.toThrow(/needs a second Steward instead of waiting 24 hours/);
+    expect(signed.map((s) => s.path)).toEqual(['/organisations/O/stewards/propose']);
+  });
+
+  it('refuses an expiry past a year', async () => {
+    answers[propose] = stewardProposal(true, NOW + DAY, NOW + 2 * YEAR);
+    await expect(makeSteward('O', null, 'P1', true, NOW)).rejects.toThrow(/outside a year/);
   });
 });

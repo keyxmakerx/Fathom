@@ -41,7 +41,7 @@ use fathom_canon::Json;
 
 use crate::chain::EntryType;
 use crate::chains;
-use crate::grants::{self, Authority, AuthorityError, StewardCheck};
+use crate::grants::{self, Authority, AuthorityError};
 use crate::invitations::InviteError;
 
 /// `FATHOM_DEVICE_READER`'s default: the socket the compose `reader` profile shares.
@@ -450,12 +450,8 @@ pub async fn set(
     let organisation = auth.ctx.tenant().to_string();
     let actor = auth.ctx.actor().to_string();
     // A Steward, asked before any row is read.
-    let verified = grants::verify_authority_state(tx, auth).await?;
-    let mut check = StewardCheck::new();
-    if grants::steward_anchors(tx, auth, &verified, &mut check)
-        .await?
-        .is_empty()
-    {
+    // The organisation's Steward: what this sets is organisation-wide (`grants::is_steward`).
+    if !grants::is_steward(tx, auth).await? {
         return Err(InviteError::Authority(AuthorityError::NotAuthorised));
     }
     if on && !server_allows {

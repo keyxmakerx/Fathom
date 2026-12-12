@@ -136,7 +136,8 @@ export interface TracePolicy {
 
 export interface TraceHop {
   n: number;
-  kind: 'start' | 'device' | 'cable' | 'switch' | 'tunnel' | 'end' | 'stop';
+  /** `pool`: a load balancer's virtual address, where the walk hands over to its members (ADR-0093). */
+  kind: 'start' | 'device' | 'cable' | 'switch' | 'tunnel' | 'pool' | 'end' | 'stop';
   title: string;
   detail: string[];
   /** Display ids of the nodes to light on the canvas. */
@@ -151,6 +152,23 @@ export interface TraceHop {
   unplacedWhy: string;
 }
 
+/** One walk of a trace's own, or of a pool member's (its hops, and why it stopped short). */
+export interface TraceWalk {
+  /** Why the walk stopped short; empty when it got to the far end. */
+  stopped: string;
+  hops: TraceHop[];
+}
+
+/** One pool member after a walk that ended on a virtual address (ADR-0093): the walk to it, and the reply. */
+export interface TraceMember {
+  /** `10.50.0.21:443 · web-1`. */
+  label: string;
+  to: TraceWalk;
+  back: TraceWalk;
+  /** Where the reply goes, and why; empty when that is not established. */
+  backNote: string;
+}
+
 export interface TraceResult {
   from: string;
   to: string;
@@ -158,6 +176,8 @@ export interface TraceResult {
   /** Why the trace stopped short; empty when it reached the far end. */
   stopped: string;
   hops: TraceHop[];
+  /** Empty unless the walk ended on a load balancer's virtual address. */
+  members: TraceMember[];
 }
 
 function lines(s: string): string[] {
@@ -169,9 +189,22 @@ function readTraceReply(rows: FaceRow[]): TraceResult {
   if (!head || head.role !== FACES.FACE_TR_HEAD) {
     throw new Error(`OP_TRACE reply: record 0 is not the FACE_TR_HEAD (got role ${head?.role})`);
   }
-  const hops: TraceHop[] = [];
+  const ownHops: TraceHop[] = [];
+  let hops = ownHops;
+  const members: TraceMember[] = [];
   for (const row of rows.slice(1)) {
-    if (row.role === FACES.FACE_TR_HOP) {
+    if (row.role === FACES.FACE_TR_MEMBER) {
+      const walk: TraceWalk = { stopped: row.strings[3], hops: [] };
+      if (row.strings[2] === 'to') {
+        members.push({ label: row.strings[1], to: walk, back: { stopped: '', hops: [] }, backNote: '' });
+      } else {
+        const m = members[members.length - 1];
+        if (!m) throw new Error('OP_TRACE reply: a member reply arrived before its walk');
+        m.back = walk;
+        m.backNote = row.strings[4];
+      }
+      hops = walk.hops;
+    } else if (row.role === FACES.FACE_TR_HOP) {
       const [scope = '', unplacedWhy = ''] = row.strings[7].split('\n');
       hops.push({
         n: parseCount(row.strings[0], 'trace hop number'),
@@ -206,7 +239,7 @@ function readTraceReply(rows: FaceRow[]): TraceResult {
       throw new Error(`OP_TRACE reply: unexpected role ${row.role} (${row.roleName ?? 'unknown'})`);
     }
   }
-  return { from: head.strings[0], to: head.strings[1], flow: head.strings[2], stopped: head.strings[3], hops };
+  return { from: head.strings[0], to: head.strings[1], flow: head.strings[2], stopped: head.strings[3], hops: ownHops, members };
 }
 
 // --- OP_INSIDE (opcode 26), UI-SPEC "Inside a box" -------------------------

@@ -37,6 +37,14 @@ tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net"
 # The redaction gate (ADR-0082 §4.2): Fathom's own crate, by path, with no external dependency
 # (crates/fathom-ingest/Cargo.toml), so it adds nothing to this lockfile's closure.
 fathom-ingest = { path = "../../crates/fathom-ingest" }
+# HTTP/1.1 framing shared with the server's outside-vault client; Fathom's own, no dependencies.
+fathom-http1 = { path = "../../crates/fathom-http1" }
+# HTTPS to a monitoring system's API (ADR-0089 §9.3 and §9.4; sign-off research-discovery-status,
+# 11 Dec 2026): the same rustls, ring provider and Mozilla roots the server already carries
+# (crates/fathom-server/Cargo.toml; deps/decisions/{rustls,webpki-roots}.md there), blocking, so
+# no tokio-rustls. `ring` is already here under russh. No `logging`, so no `log`.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.10"
 
 [profile.release]
 panic = "abort"

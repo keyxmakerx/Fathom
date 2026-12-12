@@ -18,10 +18,10 @@ const enc = (s: string) => new TextEncoder().encode(s);
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
 describe('Rust-made change vectors', () => {
-  if (names.length === 0) {
-    it.skip('no vectors under client/src/document/vectors/change/ in this tree', () => {});
-    return;
-  }
+  // Missing vectors fail, never skip: a suite that passes with nothing to check proves nothing.
+  it('finds the vectors under client/src/document/vectors/change/', () => {
+    expect(names.length, 'no vectors under client/src/document/vectors/change/').toBeGreaterThan(0);
+  });
   for (const name of names) {
     const get = (f: string) => files[`./vectors/change/${name}/${f}`];
     it(`${name}: applies byte for byte and writes back identically`, () => {

@@ -65,6 +65,23 @@
   font-weight: 700;
 }
 
+/* #50: Invite someone new, inside the panel; the form and link card are People's own. */
+.share-panel__invite {
+  margin: 0 12px 8px;
+  padding: 4px 10px;
+  font: inherit;
+  font-weight: 700;
+  border: 1px solid var(--ink);
+  background: var(--page);
+  color: inherit;
+  cursor: pointer;
+}
+
+.share-panel .org-form {
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--hairline);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .share-panel { animation: none; }
 }

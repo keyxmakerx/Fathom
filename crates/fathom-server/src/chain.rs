@@ -361,6 +361,10 @@ pub enum EntryType {
     ResetSpent,
     /// One backup code was spent, in place of the app code.
     BackupCodeUsed,
+    /// A passkey was added beside the app code (ADR-0100, `0100`).
+    PasskeyAdded,
+    /// A passkey was retired by its owner, or by `recover-operator` (ADR-0100).
+    PasskeyRemoved,
 
     // ---- Organisation chain (§7.2) ---------------------------------------
     /// The first entry on an organisation's chain.
@@ -634,6 +638,15 @@ pub enum EntryType {
     /// One thing done on one order (migration `0075`, ADR-0084): the `order` id, the `seq`, the
     /// `action` word, the `actor`. Never an answer, a reason or any other text.
     OrderEvent,
+    /// A Steward added or removed a monitoring system Fathom reads (migration `0180`, ADR-0089
+    /// §9.3): the `source` id, the `system`, `action` (`added` or `removed`), the `actor`. Never
+    /// its address or login.
+    DeviceReadSourceSet,
+    /// A Steward's first-contact sweep across part of a listed range (migration `0180`; sign-off
+    /// research-discovery-status, #56 A): the `cidr`, how many addresses were `asked` and how
+    /// many `answered`, the `actor`. The one act where Fathom contacts addresses that are not yet
+    /// devices, so each run is its own entry.
+    DeviceReadSwept,
 }
 
 impl EntryType {
@@ -678,6 +691,8 @@ impl EntryType {
             Self::ResetRequested => "reset_requested",
             Self::ResetSpent => "reset_spent",
             Self::BackupCodeUsed => "backup_code_used",
+            Self::PasskeyAdded => "passkey_added",
+            Self::PasskeyRemoved => "passkey_removed",
             // ADR-0055 stream (b).
             Self::OperatorRecoveredFromHost => "operator_recovered_from_host",
             Self::OperatorKeyEnrolled => "operator_key_enrolled",
@@ -751,6 +766,8 @@ impl EntryType {
             Self::DeviceReadDismissed => "device_read_dismissed",
             Self::OrderTypeSaved => "order_type_saved",
             Self::OrderEvent => "order_event",
+            Self::DeviceReadSourceSet => "device_read_source_set",
+            Self::DeviceReadSwept => "device_read_swept",
         }
     }
 
@@ -795,6 +812,8 @@ impl EntryType {
             "reset_requested" => Some(Self::ResetRequested),
             "reset_spent" => Some(Self::ResetSpent),
             "backup_code_used" => Some(Self::BackupCodeUsed),
+            "passkey_added" => Some(Self::PasskeyAdded),
+            "passkey_removed" => Some(Self::PasskeyRemoved),
             // ADR-0055 stream (b).
             "operator_recovered_from_host" => Some(Self::OperatorRecoveredFromHost),
             "operator_key_enrolled" => Some(Self::OperatorKeyEnrolled),
@@ -868,6 +887,8 @@ impl EntryType {
             "device_read_dismissed" => Some(Self::DeviceReadDismissed),
             "order_type_saved" => Some(Self::OrderTypeSaved),
             "order_event" => Some(Self::OrderEvent),
+            "device_read_source_set" => Some(Self::DeviceReadSourceSet),
+            "device_read_swept" => Some(Self::DeviceReadSwept),
             _ => None,
         }
     }
@@ -916,7 +937,10 @@ impl EntryType {
             | Self::TotpEnrolled
             | Self::ResetRequested
             | Self::ResetSpent
-            | Self::BackupCodeUsed => &[ChainKind::Site],
+            | Self::BackupCodeUsed
+            // ADR-0100 (`0100`).
+            | Self::PasskeyAdded
+            | Self::PasskeyRemoved => &[ChainKind::Site],
             // ADR-0055 stream (b).
             | Self::OperatorRecoveredFromHost
             | Self::OperatorKeyEnrolled
@@ -990,7 +1014,9 @@ impl EntryType {
             | Self::DeviceReadEngineApproved
             | Self::DeviceReadDismissed
             | Self::OrderTypeSaved
-            | Self::OrderEvent => &[ChainKind::Org],
+            | Self::OrderEvent
+            | Self::DeviceReadSourceSet
+            | Self::DeviceReadSwept => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation
@@ -1005,14 +1031,6 @@ impl EntryType {
     /// Whether this type may appear on that chain kind.
     pub fn may_be_filed_on(self, kind: ChainKind) -> bool {
         self.kinds().contains(&kind)
-    }
-
-    /// Whether an entry of this type binds a stored payload version.
-    ///
-    /// False for every site and organisation type: they record an act. See
-    /// [`absent_content_binding`].
-    pub fn binds_a_payload(self) -> bool {
-        self.kinds() == [ChainKind::Design]
     }
 }
 
