@@ -14,13 +14,13 @@ const SHOTS = `${process.env.FATHOM_SHOTS ?? '/mnt/project-files/briefs/f5/shots
 mkdirSync(SHOTS, { recursive: true });
 const VERDICT = /\b(permitted|denied|allowed|blocked|reachable|unreachable|reaches|reached)\b/i;
 
-await withHarness(ROOT, 5362, async ({ browser, base }) => {
+await withHarness(ROOT, async ({ browser, entry }) => {
   for (const [scheme, viewport] of [['light', { width: 1440, height: 900 }], ['dark', { width: 1440, height: 900 }], ['phone', { width: 390, height: 844 }]]) {
     const context = await browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: scheme === 'dark' ? 'dark' : 'light' });
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(`${base}/drive.html?scene=lb`);
+    await page.goto(`${entry}?scene=lb`);
     // A phone opens on Find; the canvas is its own tab.
     const canvasTab = page.locator('.phone-tabs button', { hasText: /canvas/i });
     if (scheme === 'phone') await canvasTab.click({ timeout: 15_000 }).catch(() => {});

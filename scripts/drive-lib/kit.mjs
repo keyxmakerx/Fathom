@@ -249,24 +249,22 @@ export async function totpCode(secretBytes, step) {
 }
 
 /**
- * The harness every drawing drive copies by hand: write drive.html, copy harness.tsx, seed.ts and catalogue.json into
- * client/, start the dev server on `port`, launch Chromium, run `body({ browser, base })`, then remove every copied
- * file and stop the server, even on failure. Refuses to start if a copied file is already there. New drives use this;
- * the older ones still carry their own copy.
+ * The harness every drawing drive copies by hand: write this run's page, copy harness.tsx, seed.ts and
+ * catalogue.json into client/ under this run's names (`drive-lib/run.mjs`), start the dev server on a free port,
+ * launch Chromium, run `body({ browser, base, entry })` with `entry` the page's URL, then remove every copied file and
+ * stop the server, even on failure. Refuses to start if a copied file is already there. New drives use this; the
+ * older ones still carry their own copy.
  */
-export async function withHarness(root, port, body) {
+export async function withHarness(root, body) {
   const { execFileSync, spawn } = await import('node:child_process');
   const { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+  const { copyHarness, freePort, harnessFiles } = await import('./run.mjs');
   const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
   const { chromium } = pw.default ?? pw;
   const client = root + '/client';
   const lib = root + '/scripts/drive-lib';
-  const files = {
-    html: client + '/drive.html',
-    tsx: client + '/src/drive.tsx',
-    seed: client + '/src/drive-seed.ts',
-    catalogue: client + '/public/drive-catalogue.json',
-  };
+  const harness = harnessFiles(client);
+  const files = { html: harness.html, tsx: harness.tsx, seed: harness.seed, catalogue: harness.catalogue };
   if (!existsSync(client + '/public/engine/fathom_wasm.wasm')) {
     execFileSync('bash', [root + '/scripts/build-wasm.sh'], { cwd: root, stdio: 'inherit' });
   }
@@ -276,28 +274,30 @@ export async function withHarness(root, port, body) {
       process.exit(2);
     }
   }
+  const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
+  const entry = `${base}/${harness.page}`;
   let vite = null;
   let browser = null;
   try {
     writeFileSync(
       files.html,
       '<!doctype html>\n<html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />' +
-        '<title>Fathom drive preview (not shipped)</title></head>\n<body><div id="root"></div><script type="module" src="/src/drive.tsx"></script></body></html>\n',
+        `<title>Fathom drive preview (not shipped)</title></head>\n<body><div id="root"></div><script type="module" src="${harness.script}"></script></body></html>\n`,
     );
     mkdirSync(client + '/public', { recursive: true });
-    copyFileSync(lib + '/harness.tsx', files.tsx);
+    copyHarness(lib + '/harness.tsx', files.tsx, harness);
     copyFileSync(lib + '/seed.ts', files.seed);
     copyFileSync(lib + '/catalogue.json', files.catalogue);
     vite = spawn('npm', ['run', 'dev', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], { cwd: client, stdio: ['ignore', 'pipe', 'pipe'] });
     let log = '';
     vite.stdout.on('data', (d) => { log += d.toString(); });
     vite.stderr.on('data', (d) => { log += d.toString(); });
-    const up = await waitForServer(`${base}/drive.html`, 30_000);
-    check('client dev server answers /drive.html', up, up ? '' : log.slice(-2000));
+    const up = await waitForServer(entry, 30_000);
+    check('client dev server answers the harness page', up, up ? '' : log.slice(-2000));
     if (!up) throw new Error('dev server did not come up');
     browser = await chromium.launch({ executablePath: process.env.PW_CHROMIUM || '/opt/pw-browsers/chromium', args: ['--no-sandbox'] });
-    await body({ browser, base });
+    await body({ browser, base, entry });
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (vite) {
