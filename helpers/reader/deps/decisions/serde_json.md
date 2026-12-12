@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Job** | Reading and writing the reader's socket messages, one JSON object each way |
-| **Version** | `=1.0.154`, the version the Passbolt helper already records |
+| **Version** | `=1.0.157`, the version the Passbolt helper already records |
 | **Publisher** | serde-rs, by repository URL (`https://github.com/serde-rs/json`); the publisher caveat applies |
 | **Licence** | `MIT OR Apache-2.0` |
 | **Ships or tooling** | **Ships, in the reader's image only** |

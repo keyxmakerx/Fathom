@@ -148,10 +148,10 @@ against `00-LOOKALIKES.md` here, and OSV.
 | `rustversion` | `1.0.23` | MIT OR Apache-2.0 | transitive | no | yes | Tue, 07 Jul 2026 02:10:27 GMT | https://github.com/dtolnay/rustversion |
 | `sec1` | `0.7.3` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 17:13:47 GMT | https://github.com/RustCrypto/formats/tree/master/sec1 |
 | `semver` | `1.0.28` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 17:11:15 GMT | https://github.com/dtolnay/semver |
-| `serde` | `1.0.229` | MIT OR Apache-2.0 | transitive | yes | no | Sat, 18 Jul 2026 23:05:14 GMT | https://github.com/serde-rs/serde |
-| `serde_core` | `1.0.229` | MIT OR Apache-2.0 | transitive | yes | no | Sat, 18 Jul 2026 23:05:12 GMT | https://github.com/serde-rs/serde |
-| `serde_derive` | `1.0.229` | MIT OR Apache-2.0 | transitive | no | yes | Sat, 18 Jul 2026 23:05:08 GMT | https://github.com/serde-rs/serde |
-| `serde_json` | `1.0.154` | MIT OR Apache-2.0 | DIRECT | yes | no | Sun, 11 Oct 2026 15:31:47 GMT | https://github.com/serde-rs/json |
+| `serde` | `1.0.228` | MIT OR Apache-2.0 | transitive | yes | no | Sun, 28 Jun 2026 16:28:51 GMT | https://github.com/serde-rs/serde |
+| `serde_core` | `1.0.228` | MIT OR Apache-2.0 | transitive | yes | no | Sun, 28 Jun 2026 16:26:25 GMT | https://github.com/serde-rs/serde |
+| `serde_derive` | `1.0.228` | MIT OR Apache-2.0 | transitive | no | yes | Sun, 28 Jun 2026 16:27:15 GMT | https://github.com/serde-rs/serde |
+| `serde_json` | `1.0.157` | MIT OR Apache-2.0 | DIRECT | yes | no | Mon, 07 Dec 2026 03:08:16 GMT | https://github.com/serde-rs/json |
 | `serdect` | `0.2.0` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 16:55:10 GMT | https://github.com/RustCrypto/formats/tree/master/serdect |
 | `serdect` | `0.3.0` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 16:55:11 GMT | https://github.com/RustCrypto/formats |
 | `sha1` | `0.10.7` | MIT OR Apache-2.0 | transitive | no | no | Fri, 10 Jul 2026 14:30:12 GMT | https://github.com/RustCrypto/hashes |

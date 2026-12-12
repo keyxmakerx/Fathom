@@ -29,6 +29,7 @@ months.
 
 | crate | version | expires | why the young release is the safer one |
 |---|---|---|---|
+| `ecdsa` | `0.17.1` | 2026-12-17 | 0.17.0 was yanked from crates.io, and `cargo deny` fails on a yanked crate. RUSTSEC-2026-0662 (dated 2026-12-09, read from `rustsec/advisory-db` 2026-12-11) is why: `ecdsa` 0.17.0 under `p521` can leak a P-521 key through deterministic prehash signing. The server signs with P-256 (`p256`), not P-521, so the advisory itself does not reach it, but the yanked version cannot stay, and 0.17.1 is the only release after it. It moved `elliptic-curve` 0.14.1 to 0.14.3 (published 2026-10-25, outside the window). Published Wed, 09 Dec 2026 20:37:03 GMT; clears the window on its own 2026-12-16. |
 
 <!-- cooldown:end -->
 
