@@ -361,10 +361,26 @@ async function runProof(browser, ctxA, seed) {
   }
 
   // ---- a member who is not a steward: Jo, confirmed with Draw --------------------
-  const joTabs = await joined.jo.page.getByRole('tab').allInnerTexts();
-  check('N1. a drawer sees no Organisation tab, so no People, Waiting or emails', !joTabs.some((t) => /organisation/i.test(t)), JSON.stringify(joTabs));
-  const joHtml = await joined.jo.page.content();
+  // Home's own tabs only: the bar above has its own tablist (Diagram, Canvas, … Work), so "Work" is
+  // there twice by design, once as the bar's view and once as Home's list of the organisation's work.
+  const jp = joined.jo.page;
+  const joTabs = (await jp.locator('[role=tablist][aria-label=Home] [role=tab]').allInnerTexts()).map((t) => t.trim());
+  check('N1. a drawer sees no Steward tab, so no People, Waiting or emails', !joTabs.some((t) => /steward|organisation/i.test(t)), JSON.stringify(joTabs));
+  const joHtml = await jp.content();
   check('N1. no contact email is anywhere on a non-steward\'s page', !/@northwind\.example/.test(joHtml));
+  // Admin is the server's console (ADR-0055 decision 9, r116): offered to any account on the host
+  // the console answers on (this drive's 127.0.0.1), because only the press asks the server whether
+  // the account holds operator custody. Jo holds none: the server refuses, and the tab goes.
+  if (joTabs.some((t) => /^admin$/i.test(t))) {
+    await jp.getByTestId('console-entry').click();
+    await jp.locator('.home__error').waitFor({ timeout: 15000 });
+    const refused = (await jp.locator('.home__error').innerText()).replace(/\s+/g, ' ');
+    await jp.getByTestId('console-entry').waitFor({ state: 'detached', timeout: 15000 });
+    await jp.screenshot({ path: `${SHOTS}n2-drawer-admin-refused.png` });
+    check('N2. a drawer pressing Admin is refused by the server, and Admin goes', refused.length > 0, refused.slice(0, 200));
+  } else {
+    check('N2. a drawer pressing Admin is refused by the server, and Admin goes', true, 'not offered on this host');
+  }
 
   for (const j of Object.values(joined)) await j.ctx.close();
   await ctxA.close();
