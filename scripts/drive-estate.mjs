@@ -8,17 +8,26 @@
 //     a second page draws everything, both pan across the estate in the same steps, and at each stop every cable
 //     with a drawn point on screen, and every tag, on the second is in the first.
 //   * fix 3: no two tags on screen overlap, and no tag names a rack its own stub sits beside (a cable inside one
-//     rack is never stubbed; an end off screen has no tag).
+//     rack is never stubbed; an end off screen has no tag). Below 25 % there are no tags at all.
+//   * #72's budgets, on one data hall (LON1 as one design, fix 6): select, a one-device rename and wheel ticks,
+//     timed by bench-drawing.mjs, each within its budget (`BUDGETS`). CI runs this drive.
 //
 // Pictures of each place go to FATHOM_SHOTS (default /tmp/fathom-shots/estate), for the look card.
 //
 //   node scripts/drive-estate.mjs
 // Needs what bench-drawing.mjs needs: bash scripts/build-wasm.sh, `npm ci` in client/.
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { openBuiltHarness } from './drive-lib/builtHarness.mjs';
 
 const SHOTS = process.env.FATHOM_SHOTS ?? '/tmp/fathom-shots/estate';
+const HERE = dirname(fileURLToPath(import.meta.url));
+/** #72's budgets (its issue body: select 0.2 s, a one-device edit 0.3 s, and a smooth wheel), median of 3, in ms. A
+ * smooth wheel is taken as a tick drawn within 150 ms, inside a zoom band or across one. */
+const BUDGETS = { 'select a device': 200, 'edit (rename one device)': 300, 'wheel, inside a band': 150, 'wheel, across a band': 150 };
 mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 const check = (name, ok, detail = '') => {
@@ -220,6 +229,7 @@ try {
         const b = byY[j];
         if (a.x < b.x + b.w - 1 && b.x < a.x + a.w - 1 && a.y < b.y + b.h - 1 && b.y < a.y + a.h - 1) clashes.push(`${a.text} / ${b.text}`);
       }
+    if (z < 0.25) check(`${stop.name}: no tags below 25 %`, tags.length === 0, `${tags.length} tags`);
     check(`${stop.name}: no two tags on screen overlap`, clashes.length === 0, `${tags.length} tags${clashes.length ? `; ${clashes.length} overlaps, e.g. ${clashes[0]}` : ''}`);
     const selfish = tags.filter((t) => t.own != null && (t.text.includes(`in rack ${t.own} `) || t.text.endsWith(`in rack ${t.own}`)));
     check(`${stop.name}: no tag names the rack it sits beside`, selfish.length === 0, selfish.slice(0, 2).map((t) => `${t.text} at ${t.own}`).join('; '));
@@ -312,6 +322,19 @@ try {
   check('no uncaught page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 } finally {
   await h.close();
+}
+
+// ---- #72's budgets, on one data hall (fix 6: LON1 as one design, over 800 devices) ----
+// bench-drawing.mjs times them on a production build, median of 3; this fails the drive above a budget.
+{
+  const out = join(mkdtempSync(join(tmpdir(), 'fathom-estate-bench-')), 'bench.json');
+  console.log('==> #72 budgets on one data hall (LON1, 900 devices)');
+  execFileSync(process.execPath, [join(HERE, 'bench-drawing.mjs'), '--scene', 'scale', '--scale', '1.04', '--count', '900', '--sites', 'LON1', '--runs', '3', '--long-tasks', '15000', '--json', out], { stdio: 'inherit' });
+  const { summary } = JSON.parse(readFileSync(out, 'utf8'));
+  for (const [what, budget] of Object.entries(BUDGETS)) {
+    const ms = summary[what]?.median;
+    check(`one data hall: ${what} within ${budget} ms`, ms != null && ms <= budget, `median ${ms} ms of [${summary[what]?.all?.join(', ')}]`);
+  }
 }
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);
