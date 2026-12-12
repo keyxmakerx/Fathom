@@ -2,7 +2,7 @@
 // is drawn as the lens group is: one frame, the chosen half lit. It is not a view: the view bar keeps its views.
 
 import { DIAGRAM_ARRANGEMENTS, DIAGRAM_ARRANGEMENT_LABEL, type DiagramArrangement } from './diagramStyle';
-import { hint } from '../shell/hints';
+import { Segmented } from '../shell/Segmented';
 
 const WHY: Record<DiagramArrangement, string> = {
   by_cable: 'Boxes joined by their cables.',
@@ -11,20 +11,15 @@ const WHY: Record<DiagramArrangement, string> = {
 
 export function ArrangementSwitch({ value, onChange }: { value: DiagramArrangement; onChange: (next: DiagramArrangement) => void }) {
   return (
-    <div className="shell-bar__lenses" role="group" aria-label="Arrange the diagram" data-testid="arrangement-switch">
-      {DIAGRAM_ARRANGEMENTS.map((a) => (
-        <button
-          key={a}
-          type="button"
-          aria-pressed={a === value}
-          className={a === value ? 'shell-lens shell-lens--on' : 'shell-lens'}
-          data-testid={`arrangement-${a}`}
-          {...hint(DIAGRAM_ARRANGEMENT_LABEL[a], WHY[a])}
-          onClick={() => onChange(a)}
-        >
-          {DIAGRAM_ARRANGEMENT_LABEL[a]}
-        </button>
-      ))}
-    </div>
+    <Segmented
+      label="Arrange the diagram"
+      testId="arrangement-switch"
+      optionTestId={(a) => `arrangement-${a}`}
+      options={DIAGRAM_ARRANGEMENTS}
+      words={DIAGRAM_ARRANGEMENT_LABEL}
+      why={WHY}
+      value={value}
+      onChange={onChange}
+    />
   );
 }

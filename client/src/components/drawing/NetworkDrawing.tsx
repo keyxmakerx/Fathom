@@ -4,8 +4,8 @@
 // geometry is `networkLayout.ts`'s; the box is By cable's own (`DiagramBoxNode`); the camera is shared
 // (`diagramCamera.ts`). A box is placed by hand here only, and only by someone who may change the design.
 
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
-import { Background, ReactFlow, ReactFlowProvider, type Node, type NodeProps, type OnNodeDrag } from '@xyflow/react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { Background, ReactFlow, ReactFlowProvider, useViewport, type Node, type NodeProps, type OnNodeDrag } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import '../../styles/drawing.css';
 
@@ -31,6 +31,8 @@ import type { RoutingMarks } from './routingLens';
 import { enterOn, KEYS_SAID } from './nodeKey';
 import { SAID_AS, looseDeviceSays } from './thingSays';
 import { CollabLayer } from '../collab/CollabLayer';
+import { usePhone } from '../phone/usePhone';
+import { canvasToolRow } from '../shell/CanvasBar';
 
 export interface NetworkDrawingProps {
   doc: Document;
@@ -183,10 +185,38 @@ function ContainerNode({ data }: NodeProps<Node<ContainerData, 'netContainer'>>)
   );
 }
 
+/** On a phone the gutter of band titles is off the screen's left edge more often than not, so each band's title
+ * is pinned to that edge at the band's height instead, and pans up and down with it (Key Maker, 12 Dec 2026). */
+function PinnedBandTitles({ bands, bandKey, onBand }: { bands: readonly NetBand[]; bandKey: string | null; onBand: (key: string | null) => void }) {
+  const { y, zoom } = useViewport();
+  return (
+    <div className="drawing-net__pinned" data-testid="net-pinned-titles">
+      {bands.map((b) => (
+        <button
+          key={b.key}
+          type="button"
+          className={b.key === bandKey ? 'drawing-net__pin drawing-net__pin--on' : bandKey != null ? 'drawing-net__pin drawing-net--faded' : 'drawing-net__pin'}
+          style={{ top: b.y * zoom + y }}
+          aria-pressed={b.key === bandKey}
+          data-band={b.key}
+          onClick={(event) => {
+            ownPress(event);
+            onBand(b.key);
+          }}
+        >
+          {b.title}
+          {b.detail != null && <span className="drawing-net__pin-detail"> {b.detail}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const nodeTypes = { diagramBox: DiagramBoxNode, netInk: InkNode, netContainer: ContainerNode };
 const INK_PAD = 40;
 
 function NetworkInner({ doc, view, derived, overlays, spots, selected, onSelect, bandKey, onBand, onPlace, hostnameOf, zoom, onZoomChange, fitRequest, cameraHub, minimap, links, routing }: NetworkDrawingProps) {
+  const phone = usePhone();
   const { rf, band, wheel, setWheel, handleMove, handleMoveEnd } = useDiagramCamera({ zoom, onZoomChange, fitRequest, cameraHub, selected, onSelect });
   const rootRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -249,6 +279,24 @@ function NetworkInner({ doc, view, derived, overlays, spots, selected, onSelect,
     if (node.type !== 'diagramBox') return;
     setDragging({ id: node.id, x: node.position.x + lost.current.x, y: node.position.y + lost.current.y });
   }, []);
+  // The arrival fit stops at the least zoom on a narrow screen and centres there, which can leave the first band
+  // under the tool row (a phone). Then the drawing moves down to start just below the row. After the fit has
+  // landed: a frame is too soon for it.
+  useEffect(() => {
+    const frame = window.setTimeout(() => {
+      const row = canvasToolRow()?.getBoundingClientRect();
+      const pane = rootRef.current?.getBoundingClientRect();
+      const first = layout.bands[0];
+      if (row == null || row.height === 0 || pane == null || first == null) return;
+      const vp = rf.getViewport();
+      // The first band's line, with room above it for its title (pinned on a phone, in the gutter elsewhere).
+      const top = pane.top + vp.y + first.y * vp.zoom;
+      const below = row.bottom + 32;
+      if (top < below) void rf.setViewport({ ...vp, y: vp.y + below - top });
+    }, 250);
+    return () => window.clearTimeout(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once on arrival, after the fit
+  }, []);
   const handleDragStop: OnNodeDrag = useCallback(
     (_e, node) => {
       setDragging(null);
@@ -304,6 +352,7 @@ function NetworkInner({ doc, view, derived, overlays, spots, selected, onSelect,
       >
         <Background gap={U_PX} size={1} />
         <CanvasMiniMap enabled={minimap === true} />
+        {phone && <PinnedBandTitles bands={layout.bands} bandKey={bandKey} onBand={onBand} />}
       </ReactFlow>
       {openOverlay != null && <OverlayCard overlay={openOverlay} onClose={() => onBand(null)} />}
       {layout.bands.length === 0 ? (
@@ -311,7 +360,7 @@ function NetworkInner({ doc, view, derived, overlays, spots, selected, onSelect,
           <span>No networks in this design yet. A VLAN, subnet, Docker network or VPN added in Inventory › Networks draws here as a band.</span>
         </div>
       ) : (
-        <div className="drawing-lens-key" data-testid="by-network-key">
+        <div className="drawing-lens-key drawing-net__key" data-testid="by-network-key">
           <span>One line per interface · a dot where it joins</span>
         </div>
       )}

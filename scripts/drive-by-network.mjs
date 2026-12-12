@@ -176,6 +176,39 @@ try {
   await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
   await page.emulateMedia({ colorScheme: 'light' });
 
+  // A phone: the Canvas tab offers Rack | Diagram, and the Diagram its By cable | By network (Key Maker, 12 Dec).
+  const phone = await browser.newContext({ ...(pw.devices ?? pw.default?.devices)['iPhone 13'] });
+  const ph = await phone.newPage();
+  ph.on('pageerror', (e) => pageErrors.push(e.message));
+  await ph.goto(`${BASE}/drive.html?scene=by-network`);
+  await ph.waitForTimeout(2500);
+  await ph.getByText('Canvas', { exact: true }).last().click();
+  await ph.waitForTimeout(800);
+  check('a phone offers Rack | Diagram on the Canvas tab', (await ph.getByTestId('phone-look').count()) === 1 && (await ph.getByTestId('phone-look').isVisible()));
+  await ph.screenshot({ path: SHOTS + 'phone-rack.png' });
+  await ph.getByTestId('phone-look-diagram').click();
+  await ph.waitForSelector('.drawing-diagram-box');
+  const phSwitch = ph.getByTestId('arrangement-by_network');
+  check('and the Diagram offers By network', (await phSwitch.count()) === 1 && (await phSwitch.isVisible()));
+  check('no desk tool shows beside them', (await ph.getByTestId('lens-picker').count()) === 0 || !(await ph.getByTestId('lens-picker').isVisible()));
+  await ph.screenshot({ path: SHOTS + 'phone-diagram.png' });
+  await phSwitch.click();
+  await ph.waitForSelector('[data-testid="net-band"]');
+  await ph.waitForTimeout(600);
+  check('By network draws its bands on a phone', (await ph.locator('[data-testid="net-band"]').count()) >= 3);
+  await ph.screenshot({ path: SHOTS + 'phone-by-network.png' });
+  const pins = ph.locator('.drawing-net__pin');
+  check("each band title is pinned to the phone's left edge", (await pins.count()) === (await ph.locator('[data-testid="net-band"]').count()) && ((await pins.first().boundingBox())?.x ?? 99) < 20);
+  await pins.filter({ hasText: 'VLAN 20' }).first().click();
+  await ph.waitForTimeout(500);
+  check('a tapped band takes its corner ticks on a phone', (await ph.getByTestId('net-band-ticks').count()) === 1);
+  await ph.screenshot({ path: SHOTS + 'phone-by-network-band.png' });
+  await ph.emulateMedia({ colorScheme: 'dark' });
+  await ph.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await ph.waitForTimeout(300);
+  await ph.screenshot({ path: SHOTS + 'phone-by-network-dark.png' });
+  await phone.close();
+
   check('no page errors', pageErrors.length === 0, pageErrors.join(' | '));
 } finally {
   if (browser) await browser.close().catch(() => {});

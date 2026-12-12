@@ -1244,7 +1244,9 @@ network, one ink line per interface with a dot on each band it joins; a trunk is
 Boxes are placed by hand there only (`ArrangementPin`, schema 0.43; undoable), a new one landing under the
 first band it is on. A band selected ticks, lights its members, fades the rest and opens its network's page in
 the panel, the body Inventory › Networks opens under its row. Every lens works; Links is lit on arriving.
-`scripts/drive-by-network.mjs` drives it, the line check included.
+On a phone the Canvas tab keeps **Rack | Diagram** and the Diagram's switch at the top (the rest of the tool
+row folds away, `shell/Segmented.tsx`), and each band's title is pinned to the screen's left edge above its
+band. `scripts/drive-by-network.mjs` drives it, the line check and the phone included.
 A device whose role is switch shows its **port strip** in the Diagram look (r109 item 4;
 `components/drawing/portStrip.ts`): its data ports along the bottom of its box in faceplate order, two staggered
 rows past 16, a cabled one filled ink. Each of its lines leaves the box under its own port and drops below the

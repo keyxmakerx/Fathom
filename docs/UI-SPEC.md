@@ -60,7 +60,8 @@ across the organisation. The map image is not built.
 
 **The Diagram's two arrangements (ADR-0095, card d42).** By cable (boxes and their cables) and By network
 (boxes hung from a band per network, one ink line per interface, a dot where it joins). The switch sits in
-the tool row; it is not a view, and the view bar keeps its views.
+the tool row; it is not a view, and the view bar keeps its views. On a phone the Canvas tab offers Rack |
+Diagram and this switch, and the band titles are pinned to the screen's left edge (Key Maker, 2026-12-12).
 
 **Lenses.** Cables · Links · Routing · Power · Owner, one at a time. A lens changes marks and colours
 on the same boxes; it never moves or hides one. In Inventory it picks the columns. Routing is a lens,

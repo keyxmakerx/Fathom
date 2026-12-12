@@ -100,7 +100,9 @@ import { learnNotes } from '../learn/learnNotes';
 import { layerOn, loadLayers, saveLayers, type LayerId, type LayerSet } from '../drawing/layers';
 import { loadDiagramArrangement, loadDiagramStyle, saveDiagramArrangement, saveDiagramStyle, type DiagramArrangement, type DiagramStyle } from '../drawing/diagramStyle';
 import { loadCableColour, loadCableStyle, saveCableColour, saveCableStyle, type CableColour, type CableStyle } from '../drawing/cableStyle';
-import { loadLook, saveLook, type Look } from '../drawing/look';
+import { LOOKS, LOOK_LABEL, loadLook, saveLook, type Look } from '../drawing/look';
+import { Segmented } from '../shell/Segmented';
+import { usePhone } from '../phone/usePhone';
 import { InsideStop } from '../inside/InsideStop';
 import { ChecksSurface } from '../checks/ChecksPanel';
 import { totalCount } from '../checks/checksModel';
@@ -449,6 +451,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   }, [onSelectedChange, selectedId]);
   const resumeView = useResumeView({ accountId, designId, doc, hasFocus: initialFocus != null, selection, setSelection });
   // Rack or Diagram: this person's choice for this design, kept in this browser.
+  const phone = usePhone();
   const [look, setLookState] = useState<Look>(() => loadLook(accountId, session.designId));
   useEffect(() => setLookState(loadLook(accountId, session.designId)), [accountId, session.designId]);
   // Set by the first switch, so the Rack look refits on its return.
@@ -2541,6 +2544,13 @@ export function RacksPlace(props: RacksPlaceProps) {
           templateOwner={templateOwner}
           onApplyTemplate={canDraw ? handleApplyTemplate : undefined}
         />
+      ) : null}
+      {doc != null && phone ? (
+        // On a phone the tool row is folded away; Rack or Diagram, and the Diagram's arrangement, stay (Key Maker,
+        // 12 Dec 2026: the diagram and By network are offered on a phone too).
+        <InSideSlot id="canvas-tools">
+          <Segmented label="Look" testId="phone-look" options={LOOKS} words={LOOK_LABEL} value={look} onChange={changeLook} />
+        </InSideSlot>
       ) : null}
       {doc != null && look === 'diagram' ? (
         <InSideSlot id="canvas-tools">
