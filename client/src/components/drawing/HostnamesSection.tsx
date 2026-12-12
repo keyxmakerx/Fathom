@@ -116,6 +116,7 @@ export function HostnameForm({
   busy,
   onSubmit,
   onCancel,
+  onEdit,
   extra,
 }: {
   initial: HostnameView | null;
@@ -127,11 +128,16 @@ export function HostnameForm({
   busy: boolean;
   onSubmit: (change: HostnameChange) => void;
   onCancel: () => void;
+  /** Called on every edit, so a refusal of an earlier try stops showing once the person changes something. */
+  onEdit?: () => void;
   extra?: React.ReactNode;
 }) {
   const from = initial === null ? null : draftOf(initial, defaultServedBy);
   const [draft, setDraft] = useState<Draft>(from ?? draftOf(null, defaultServedBy));
-  const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
+  const set = (change: Partial<Draft>) => {
+    setDraft((d) => ({ ...d, ...change }));
+    onEdit?.();
+  };
   const send = (e: FormEvent) => {
     e.preventDefault();
     const change = changeFromDraft(draft, from, initial?.id ?? null);
@@ -305,6 +311,7 @@ function HostnameList({
                     busy={busy}
                     onSubmit={(change) => void run(change)}
                     onCancel={close}
+                    onEdit={() => setRefusal(null)}
                     extra={
                       <button type="button" className="btn btn-danger btn-small" onClick={() => setMode({ kind: 'remove', id: h.id })} disabled={busy}>
                         Remove from design
@@ -353,6 +360,7 @@ function HostnameList({
           busy={busy}
           onSubmit={(change) => void run(change)}
           onCancel={close}
+          onEdit={() => setRefusal(null)}
         />
       ) : onHostname != null && !startAdding ? (
         <button type="button" className="btn btn-quiet btn-small hostnames__add" onClick={() => setMode({ kind: 'add' })} data-testid="hostname-add">

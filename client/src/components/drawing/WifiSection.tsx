@@ -76,6 +76,7 @@ export function WifiForm({
   busy,
   onSubmit,
   onCancel,
+  onEdit,
   extra,
 }: {
   initial: WifiView | null;
@@ -83,11 +84,16 @@ export function WifiForm({
   busy: boolean;
   onSubmit: (patch: WifiPatch) => void;
   onCancel: () => void;
+  /** Called on every edit, so a refusal of an earlier try stops showing once the person changes something. */
+  onEdit?: () => void;
   extra?: React.ReactNode;
 }) {
   const from = initial === null ? null : draftOf(initial);
   const [draft, setDraft] = useState<Draft>(from ?? draftOf());
-  const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
+  const set = (change: Partial<Draft>) => {
+    setDraft((d) => ({ ...d, ...change }));
+    onEdit?.();
+  };
   const send = (e: FormEvent) => {
     e.preventDefault();
     const patch = patchOf(draft, from);
@@ -184,6 +190,7 @@ export function WifiSection({ deviceId, actions }: { deviceId: string; actions: 
             busy={busy}
             onSubmit={(patch) => void run({ kind: 'set', id: n.id, patch })}
             onCancel={close}
+            onEdit={() => setRefusal(null)}
             extra={
               <button type="button" className="btn-danger btn-small" onClick={() => setMode({ kind: 'remove', id: n.id })} disabled={busy}>
                 Remove from design
@@ -251,7 +258,7 @@ export function WifiSection({ deviceId, actions }: { deviceId: string; actions: 
           </>
         ) : null}
         {mode.kind === 'add' && onWifi != null ? (
-          <WifiForm initial={null} submit="Add network" busy={busy} onSubmit={(fields) => void run({ kind: 'add', deviceId: read.deviceId, fields: { ...fields, ssid: fields.ssid ?? '' } })} onCancel={close} />
+          <WifiForm initial={null} submit="Add network" busy={busy} onSubmit={(fields) => void run({ kind: 'add', deviceId: read.deviceId, fields: { ...fields, ssid: fields.ssid ?? '' } })} onCancel={close} onEdit={() => setRefusal(null)} />
         ) : onWifi != null ? (
           <button type="button" className="btn-small" onClick={() => setMode({ kind: 'add' })} data-testid="wifi-add">
             Add a network
