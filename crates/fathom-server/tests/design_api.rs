@@ -13073,7 +13073,7 @@ async fn a_design_keeps_the_engine_version_its_first_paste_read_with() {
             .await
             .expect("the image's engines are installed");
     }
-    let (estate, seconds) = bootstrap_with_stewards(&pool, &ring, 2).await;
+    let (estate, seconds) = bootstrap_stewards(&pool, &ring, 2).await;
     let (scope, design) = a_scope_and_design(&pool, &estate).await;
     let folder_steward =
         a_seconded_scope_steward(&pool, &ring, &estate, &seconds[0], "fay", scope).await;

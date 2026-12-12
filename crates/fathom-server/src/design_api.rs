@@ -466,8 +466,8 @@ mod ai_routes;
 mod body;
 mod device_read_routes;
 // The engine version each design reads with (ADR-0044 Rule 4).
-mod engine_pin_routes;
 mod discovery_routes;
+mod engine_pin_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;
 

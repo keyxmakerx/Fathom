@@ -1646,13 +1646,21 @@ async fn a_fresh_server_files_design_engine_pinned_on_an_organisation_chain() {
         .await
         .expect("tenant context");
     let inserted = tx
-        .execute(CLONE_ENTRY_SQL, &[&org.to_string(), &"design_engine_pinned"])
+        .execute(
+            CLONE_ENTRY_SQL,
+            &[&org.to_string(), &"design_engine_pinned"],
+        )
         .await
         .expect("`design_engine_pinned` belongs on an organisation chain");
     assert_eq!(inserted, 1);
     tx.rollback().await.expect("rollback");
     // And the types 0190 gathered are all still there: one from each migration it unioned.
-    for entry_type in ["order_event", "view_link_made", "log_shipping_set", "device_read_swept"] {
+    for entry_type in [
+        "order_event",
+        "view_link_made",
+        "log_shipping_set",
+        "device_read_swept",
+    ] {
         let tx = client.transaction().await.expect("begin");
         repo::open_tenant_context(&tx, org, account)
             .await
