@@ -167,6 +167,8 @@ pub struct EngineContext {
     /// the bytes (framing, signature, dictionary gates), so the answer for the same bytes is the
     /// same answer; the seal of the row they were read from is still verified on every read.
     checked: Mutex<BTreeMap<[u8; 32], Arc<Checked>>>,
+    /// [`short_of`]'s answers, by the dictionary's text and the floor it was held to.
+    short: Mutex<BTreeMap<[u8; 32], Vec<String>>>,
 }
 
 impl EngineContext {
@@ -209,6 +211,7 @@ impl EngineContext {
                 seed_authors,
                 shipped,
                 checked: Mutex::new(BTreeMap::new()),
+                short: Mutex::new(BTreeMap::new()),
             },
             warnings,
         ))
@@ -248,6 +251,13 @@ impl EngineContext {
         }
         cache.insert(digest, Arc::clone(&checked));
         Ok(checked)
+    }
+
+    fn short_cache(&self) -> std::sync::MutexGuard<'_, BTreeMap<[u8; 32], Vec<String>>> {
+        // Like `cache`: only answers a pure function gave.
+        self.short
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, BTreeMap<[u8; 32], Arc<Checked>>> {
@@ -1233,12 +1243,29 @@ fn dictionary_json(d: &engine_pack::PlatformDict, engine: &str, floor: bool) -> 
 /// ships for its platform and what this id has ever named. Installs, Enable and the image are all
 /// held to this already; serving checks it again, so a dictionary that falls short is never what
 /// guards its platform: it is left out, and the shipped one (the floor) guards it instead.
-fn short_of<'a>(
-    ctx: &'a EngineContext,
-    row: &'a EngineRow,
-    d: &engine_pack::PlatformDict,
-) -> Vec<&'a str> {
-    engine_pack::secrets_missing(d, &ctx.shipped, Some(&row.secret_floor))
+fn short_of(ctx: &EngineContext, row: &EngineRow, d: &engine_pack::PlatformDict) -> Vec<String> {
+    use sha2::{Digest, Sha256};
+    // Remembered by the dictionary's own text and what it is held to: the answer is a pure
+    // function of the two, and serving asks it on every page load.
+    let mut h = Sha256::new();
+    for (name, text) in &d.files {
+        h.update(name.as_bytes());
+        h.update([0]);
+        h.update(text.as_bytes());
+        h.update([0]);
+    }
+    h.update(floor_text(&row.secret_floor).as_bytes());
+    let key: [u8; 32] = h.finalize().into();
+    if let Some(hit) = ctx.short_cache().get(&key) {
+        return hit.clone();
+    }
+    let missing = engine_pack::secrets_missing(d, &ctx.shipped, Some(&row.secret_floor));
+    let mut cache = ctx.short_cache();
+    if cache.len() >= CHECKED_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, missing.clone());
+    missing
 }
 
 pub async fn served(
@@ -1283,7 +1310,7 @@ pub async fn served(
         for d in &checked.dictionaries {
             let missing = short_of(ctx, &row, d);
             if !missing.is_empty() {
-                tracing::error!(engine = %row.id, platform = %d.platform, missing = %missing.join("; "), "an enabled engine's dictionary names fewer secrets than it must; the shipped one guards its platform");
+                tracing::error!(engine = %row.id, platform = %d.platform, missing = %missing.join("; "), "an enabled engine's dictionary destroys fewer secrets than it must; the shipped one guards its platform");
                 continue;
             }
             dictionaries.push((d.platform.clone(), dictionary_json(d, &row.id, false)));

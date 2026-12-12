@@ -109,10 +109,17 @@ any of them, and a newer image never puts one back.
   a different key, or not signed, unless **Different signer** is ticked. Trust never drops without
   the operator saying so, and Remove then install is held to the same tick;
 - a platform's dictionary names fewer secret shapes than any version this server has had under
-  that id (removed ones included), or than the one the image ships. A secret's `where:` is part
-  of its shape: a pack may drop or widen one, never narrow or add one, since a secret narrowed to
-  a word no device writes is named and never matched. **No tick overrides this.** The gate may
-  only grow.
+  that id (removed ones included), or than the one the image ships. "Fewer" is decided by the
+  pack's own matcher, not by comparing names: every statement each of those secrets describes is
+  run through the new dictionary, in every way it could tell two apart, and each must land on a
+  `secret:` entry with the same label at the same position. A pack that names a secret and never
+  matches it (a narrowed `where:`, or a more specific entry with no `secret:` laid over it) is
+  refused. **No tick overrides this.** The gate may only grow.
+- a path word or `where:` token is not one plain word (no spaces, commas, `=` or `|`), or a
+  `where:` names one capture twice, so every secret the server records reads back exactly.
+
+`versions:` on an entry is read for presence only and never by the matcher, so it cannot narrow a
+secret.
 
 **Enable, Disable, Remove.** A disabled engine stays installed and is not handed to the gate.
 Enable is held to the secrets rule again, against what the image ships now, so an engine installed

@@ -328,13 +328,15 @@ pub struct Manifest {
 
 /// One platform's dictionary inside a pack: its files, in the order the loader wants them, and
 /// what it names as secret.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PlatformDict {
     pub platform: String,
     /// `(file name, text)`, sorted by name: `dictframe.rs` refuses any other order.
     pub files: Vec<(String, String)>,
     /// `Dictionary::secret_shapes`. Empty means the platform is redaction-unproven.
     pub secret_shapes: BTreeSet<String>,
+    /// The dictionary as the browser's gate compiles it, which [`secrets_missing`] asks.
+    pub compiled: std::sync::Arc<fathom_ingest::dict::Dictionary>,
 }
 
 /// A pack that passed every check: what the server stores, serves and shows.
@@ -551,10 +553,18 @@ pub fn check(bundle: &[u8], schema: &SchemaFacts) -> Result<Checked, PackRefused
                 dict.platform()
             )));
         }
+        // Every word a secret's record is written with must read back as itself, so what the
+        // server keeps as this id's floor is exactly what was installed.
+        if let Some(hazard) = dict.shape_hazards().into_iter().next() {
+            return Err(PackRefused::Dictionary(format!(
+                "dict/{platform}/: {hazard}"
+            )));
+        }
         dictionaries.push(PlatformDict {
             platform: platform.clone(),
             secret_shapes: dict.secret_shapes(),
             files,
+            compiled: std::sync::Arc::new(dict),
         });
     }
     Ok(Checked {
@@ -690,15 +700,17 @@ pub enum InstallKind {
     Reinstall,
 }
 
-/// What `dict` leaves out of what it must name as secret: everything the shipped (image)
-/// dictionary for its platform names, and everything any version under this engine id has named
-/// (`floor`). Shared by an install, Enable, the image keeping its engines in step, and serving.
-pub fn secrets_missing<'a>(
+/// What `dict` fails to destroy of what it must: every secret the shipped (image) dictionary for
+/// its platform names, and every secret any version under this engine id has named (`floor`),
+/// one sentence each. Decided by the dictionary's own matcher on every statement each secret
+/// describes ([`fathom_ingest::dict::Dictionary::keeps_secret`]), never by comparing shapes. The
+/// one check behind an install, Enable, the image keeping its engines in step, and serving.
+pub fn secrets_missing(
     dict: &PlatformDict,
-    shipped: &'a BTreeMap<String, BTreeSet<String>>,
-    floor: Option<&'a BTreeMap<String, BTreeSet<String>>>,
-) -> Vec<&'a str> {
-    let mut must: BTreeSet<&'a String> = BTreeSet::new();
+    shipped: &BTreeMap<String, BTreeSet<String>>,
+    floor: Option<&BTreeMap<String, BTreeSet<String>>>,
+) -> Vec<String> {
+    let mut must: BTreeSet<&String> = BTreeSet::new();
     if let Some(s) = shipped.get(&dict.platform) {
         must.extend(s.iter());
     }
@@ -706,13 +718,12 @@ pub fn secrets_missing<'a>(
         must.extend(s.iter());
     }
     must.into_iter()
-        .filter(|shape| {
-            !dict
-                .secret_shapes
-                .iter()
-                .any(|have| fathom_ingest::dict::shape_covers(have, shape))
+        .filter_map(|text| match fathom_ingest::dict::SecretShape::parse(text) {
+            Some(shape) => dict.compiled.keeps_secret(&shape).err(),
+            None => Some(format!(
+                "`{text}` cannot be read back, so it counts as kept"
+            )),
         })
-        .map(String::as_str)
         .collect()
 }
 
@@ -727,8 +738,9 @@ pub fn must_grow(
         let missing = secrets_missing(dict, shipped, floor);
         if !missing.is_empty() {
             return Err(PackRefused::Rule(format!(
-                "this engine's {} dictionary names fewer secrets than the one Fathom already \
-                 has, and the redaction gate may only grow. Missing: {}",
+                "this engine's {} dictionary destroys fewer secrets than the one Fathom already \
+                 has (it names fewer secrets, or lets a paste keep one it names), and the \
+                 redaction gate may only grow. {}",
                 dict.platform,
                 missing.join("; ")
             )));
@@ -1351,44 +1363,8 @@ mod tests {
     #[test]
     fn a_secret_narrowed_by_where_counts_as_missing() {
         // A pack that keeps the BGP key's path but narrows its `where:` to a word no device
-        // writes names the secret and never matches it.
-        let mut shipped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        shipped
-            .entry("junos-srx".into())
-            .or_default()
-            .insert("protocols $ authentication-key $ where 1=bgp".into());
-        let dict = |shape: &str| PlatformDict {
-            platform: "junos-srx".into(),
-            files: Vec::new(),
-            secret_shapes: [shape.to_owned()].into(),
-        };
-        let missing = |shape: &str| secrets_missing(&dict(shape), &shipped, None).len();
-        assert_eq!(missing("protocols $ authentication-key $ where 1=bgp"), 0);
-        assert_eq!(
-            missing("protocols $ authentication-key $ where 1=bgp,bmp"),
-            0,
-            "wider"
-        );
-        assert_eq!(
-            missing("protocols $ authentication-key $"),
-            0,
-            "no limit is wider"
-        );
-        assert_eq!(
-            missing("protocols $ authentication-key $ where 1=nobody"),
-            1
-        );
-        assert_eq!(
-            missing("protocols $ authentication-key $ where 1=bgp 3=x"),
-            1,
-            "added limit"
-        );
-        assert_eq!(
-            missing("protocols $ authentication-key $ where 1="),
-            1,
-            "malformed"
-        );
-
+        // writes names the secret and never matches it. (The other ways round a comparison of
+        // shapes are fathom-ingest's `a_pack_that_names_a_secret_and_never_matches_it_is_caught`.)
         // The same through a real pack: the shipped BGP key, narrowed to `[nobody]`.
         let real = checked(&juniper());
         let shipped: BTreeMap<String, BTreeSet<String>> = real
@@ -1397,7 +1373,8 @@ mod tests {
             .map(|d| (d.platform.clone(), d.secret_shapes.clone()))
             .collect();
         assert!(
-            shipped["junos-srx"].contains("protocols $ authentication-key $ where 1=bgp"),
+            shipped["junos-srx"]
+                .contains("protocols $ authentication-key $ |where 1=bgp |as password"),
             "{:?}",
             shipped["junos-srx"]
         );
@@ -1418,6 +1395,10 @@ mod tests {
         let narrowed = checked(&encode_body(&files));
         let err = install_kind(&narrowed, None, &shipped, Ticks::NONE).unwrap_err();
         assert!(err.to_string().contains("fewer secrets"), "{err}");
+        assert!(
+            err.to_string().contains("protocols bgp authentication-key"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1507,10 +1488,9 @@ mod tests {
         // The shipped dictionary names one shape this pack does not: refused, whatever the tick
         // and whether or not anything is installed.
         let mut shipped = shapes(&v1);
-        shipped
-            .get_mut("junos-srx")
-            .unwrap()
-            .insert("system root-authentication plain-text-password-value $".to_owned());
+        shipped.get_mut("junos-srx").unwrap().insert(
+            "system root-authentication plain-text-password-value $ |as password".to_owned(),
+        );
         for tick in [false, true] {
             let err = install_kind(
                 &v1,
