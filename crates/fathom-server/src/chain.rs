@@ -634,6 +634,17 @@ pub enum EntryType {
     /// One thing done on one order (migration `0075`, ADR-0084): the `order` id, the `seq`, the
     /// `action` word, the `actor`. Never an answer, a reason or any other text.
     OrderEvent,
+    /// A Steward of the whole organisation allowed view links or stopped them (migration
+    /// `0091`, #50): `allowed`, the new `generation`, the `actor`.
+    ViewLinksAllowed,
+    /// A view link made (migration `0091`): the `link` id, the `design`, its `version`, the
+    /// ticks (`addresses`, `notes`), `expires_at`, the `actor`. Never the token.
+    ViewLinkMade,
+    /// A view link opened by whoever held it (migration `0091`): the `link` id, the `design`,
+    /// the open's number. Filed by the system account, as nobody signed in.
+    ViewLinkOpened,
+    /// A view link ended early (migration `0091`): the `link` id, the `design`, the `actor`.
+    ViewLinkEnded,
 }
 
 impl EntryType {
@@ -751,6 +762,10 @@ impl EntryType {
             Self::DeviceReadDismissed => "device_read_dismissed",
             Self::OrderTypeSaved => "order_type_saved",
             Self::OrderEvent => "order_event",
+            Self::ViewLinksAllowed => "view_links_allowed",
+            Self::ViewLinkMade => "view_link_made",
+            Self::ViewLinkOpened => "view_link_opened",
+            Self::ViewLinkEnded => "view_link_ended",
         }
     }
 
@@ -868,6 +883,10 @@ impl EntryType {
             "device_read_dismissed" => Some(Self::DeviceReadDismissed),
             "order_type_saved" => Some(Self::OrderTypeSaved),
             "order_event" => Some(Self::OrderEvent),
+            "view_links_allowed" => Some(Self::ViewLinksAllowed),
+            "view_link_made" => Some(Self::ViewLinkMade),
+            "view_link_opened" => Some(Self::ViewLinkOpened),
+            "view_link_ended" => Some(Self::ViewLinkEnded),
             _ => None,
         }
     }
@@ -990,7 +1009,11 @@ impl EntryType {
             | Self::DeviceReadEngineApproved
             | Self::DeviceReadDismissed
             | Self::OrderTypeSaved
-            | Self::OrderEvent => &[ChainKind::Org],
+            | Self::OrderEvent
+            | Self::ViewLinksAllowed
+            | Self::ViewLinkMade
+            | Self::ViewLinkOpened
+            | Self::ViewLinkEnded => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation

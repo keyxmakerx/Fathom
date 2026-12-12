@@ -1170,14 +1170,12 @@ pub struct PlacementState {
     pub client_address: ClientAddress,
 }
 
-impl axum::extract::FromRequest<PlacementState> for Signed {
-    type Rejection = Refusal;
-
-    async fn from_request(
-        request: Request,
-        state: &PlacementState,
-    ) -> Result<Self, Self::Rejection> {
-        Signed::from_request_for(request, &state.sessions, &state.client_address).await
+impl crate::signed::SignedRoutes for PlacementState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &ClientAddress {
+        &self.client_address
     }
 }
 
@@ -1283,32 +1281,8 @@ async fn request_placement(
 }
 
 async fn verify(state: &PlacementState, signed: &Signed) -> Result<VerifiedSession, Refusal> {
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let result: Result<VerifiedSession, Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        // ADR-0057 decision 7: the ending delete a mismatch triggers must run on this
-        // transaction; the row just advanced is locked, so a separate connection's
-        // `DELETE` would wait forever.
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(session)
-    }
-    .await;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let session = result?;
+    // In a transaction of its own, committed whatever it decides (`Signed::verify_alone`).
+    let session = signed.verify_alone(state).await?;
     note_acting_operator(&session);
     Ok(session)
 }

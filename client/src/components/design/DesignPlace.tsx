@@ -1443,7 +1443,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         suppressed={pickedSave != null || !session.canDraw}
       />
       {sharing && (
-        <SharePanel organisationId={organisationId} scopeId={scopeId} title={designLabel} onClose={() => setSharing(false)} />
+        <SharePanel organisationId={organisationId} scopeId={scopeId} designId={designId} title={designLabel} onClose={() => setSharing(false)} />
       )}
     </AiPreviewContext.Provider>
     </PasteGateBoundary>

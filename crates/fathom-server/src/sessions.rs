@@ -214,7 +214,7 @@ pub const OPERATOR_IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// Which limit applies to a session of `kind`.
 fn idle_limit_seconds(kind: PrincipalKind) -> i64 {
     match kind {
-        PrincipalKind::Steward => ACCOUNT_IDLE_LIMIT.as_secs() as i64,
+        PrincipalKind::Account => ACCOUNT_IDLE_LIMIT.as_secs() as i64,
         PrincipalKind::Operator => OPERATOR_IDLE_LIMIT.as_secs() as i64,
     }
 }
@@ -291,6 +291,11 @@ pub const SWEEP_BATCH: i64 = 256;
 /// Not configurable: `FATHOM_SIGNIN_MAX_PER_SOURCE` is about sign-ins. Give it
 /// its own variable when a deployment needs one.
 pub const SETUP_STATE_MAX_PER_SOURCE: i32 = 600;
+
+/// How many view links one source may open in a [`SignInLimits::window`] (#50). A link opens
+/// at most 60 times an hour on its own (`view_links::OPENS_PER_HOUR`); this bounds a source
+/// trying many tokens, or many links, the setup-state way.
+pub const VIEW_LINK_OPENS_MAX_PER_SOURCE: i32 = 600;
 
 /// §13 item 7's shape, which the design does not specify. See
 /// `migrations/0013_sessions.sql` §D for the argument and
@@ -615,8 +620,11 @@ pub fn claimed_address_key(site_chain_key: &Key32, address: &str) -> [u8; 32] {
 /// `('account','operator')` — see `0013`'s departure 1.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PrincipalKind {
-    /// An account. §0: *"stewards hold the data."*
-    Steward,
+    /// An account: anyone who signs in to an organisation, as opposed to the machine-side
+    /// operator. Not the Steward *role* (`Capability::Steward`), which is a grant some accounts
+    /// hold; the wire and the database still spell this kind `steward` (§0: *"stewards hold the
+    /// data"*), so a stored session and an older client read the same.
+    Account,
     /// A machine-side administrator. §1.3, §4.5.
     Operator,
 }
@@ -624,14 +632,14 @@ pub enum PrincipalKind {
 impl PrincipalKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Steward => "steward",
+            Self::Account => "steward",
             Self::Operator => "operator",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "steward" => Some(Self::Steward),
+            "steward" => Some(Self::Account),
             "operator" => Some(Self::Operator),
             _ => None,
         }
@@ -815,6 +823,9 @@ pub struct VerifiedSession {
     kind: PrincipalKind,
     assurance: Assurance,
     expires_at_unix: i64,
+    /// When the session was issued, from its sealed row: what an organisation's sign-out
+    /// time is compared with ([`open_tenant_context`]).
+    issued_at_unix: i64,
 }
 
 impl VerifiedSession {
@@ -1355,7 +1366,7 @@ impl SessionStore {
         // equivalent of an address, and possession of the enrolled private key is
         // the whole of the factor.
         let principal = match kind {
-            PrincipalKind::Steward => account_by_address(&tx, address).await?,
+            PrincipalKind::Account => account_by_address(&tx, address).await?,
             PrincipalKind::Operator => operator_by_id(&tx, address).await?,
         };
         let claimed = claimed_address_key(&grants::site_chain_key(&tx, &self.ring).await?, address);
@@ -1697,20 +1708,41 @@ impl SessionStore {
     /// wants; a page reload is not, and an unauthenticated caller choosing how
     /// fast the sealed audit grows is the amplifier `0014` §B is written against.
     pub async fn check_setup_state_budget(&self, source: &str) -> Result<(), SessionError> {
+        self.check_page_budget("setup-state", SETUP_STATE_MAX_PER_SOURCE, source)
+            .await
+    }
+
+    /// `POST /view-links/open`'s per-source budget (#50): a page load by someone with no
+    /// account, so a bucket of its own for the reason [`Self::check_setup_state_budget`] gives,
+    /// at [`VIEW_LINK_OPENS_MAX_PER_SOURCE`]. Counted before the token is looked up, so a source
+    /// guessing tokens spends its budget whatever it guesses.
+    pub async fn check_view_link_budget(&self, source: &str) -> Result<(), SessionError> {
+        self.check_page_budget("view-link", VIEW_LINK_OPENS_MAX_PER_SOURCE, source)
+            .await
+    }
+
+    /// One page-load bucket: `bucket:` + the source under the `source` kind, in the sign-in
+    /// window and table, with no sealed entry.
+    async fn check_page_budget(
+        &self,
+        bucket: &str,
+        max: i32,
+        source: &str,
+    ) -> Result<(), SessionError> {
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         enter_session_custody(&tx).await?;
-        let key = format!("setup-state:{source}");
+        let key = format!("{bucket}:{source}");
         let count = self.count_attempt(&tx, "source", &key).await?.unwrap_or(0);
         leave_session_custody(&tx).await?;
         tx.commit().await?;
 
-        if count > SETUP_STATE_MAX_PER_SOURCE {
+        if count > max {
             // The line names the bucket, not the person: a source address is what
             // an operator needs to see a flood by.
             tracing::info!(
                 bucket = %key,
-                "a source has spent its setup-state budget for this window"
+                "a source has spent a page-load budget for this window"
             );
             return Err(SessionError::RateLimited {
                 retry_after_seconds: seconds_left_in_window(self.limits.window),
@@ -1877,7 +1909,7 @@ impl SessionStore {
         let principal_kind: Option<String> = consumed.get(2);
         if bound_pubkey != session_pubkey
             || principal.as_deref() != Some(account)
-            || principal_kind.as_deref() != Some(PrincipalKind::Steward.as_str())
+            || principal_kind.as_deref() != Some(PrincipalKind::Account.as_str())
         {
             leave_session_custody(&tx).await?;
             tx.commit().await?;
@@ -1999,7 +2031,7 @@ impl SessionStore {
         // operator plane always (resolution 8) and on any account with no
         // password set (every account that existed before this build).
         let credentials = match kind {
-            PrincipalKind::Steward => credentials::read_credentials(tx, &self.ring, &account)
+            PrincipalKind::Account => credentials::read_credentials(tx, &self.ring, &account)
                 .await
                 .map_err(|_| {
                     (
@@ -2021,7 +2053,7 @@ impl SessionStore {
         let challenge = session_challenge(session_pubkey, nonce, &self.deployment);
 
         let key: Option<SignInKey> = match kind {
-            PrincipalKind::Steward => {
+            PrincipalKind::Account => {
                 let disabled = tx
                     .query_opt(
                         "SELECT disabled_at IS NOT NULL FROM accounts WHERE id = $1",
@@ -2418,7 +2450,7 @@ impl SessionStore {
         // §7.2 names both; which one this is is the one fact a reader of the site
         // chain can group by without the metadata key.
         let entry_type = match kind {
-            PrincipalKind::Steward => EntryType::AccountSignin,
+            PrincipalKind::Account => EntryType::AccountSignin,
             PrincipalKind::Operator => EntryType::OperatorSignin,
         };
         let appended = chains::append_site(
@@ -2543,7 +2575,7 @@ impl SessionStore {
         // `row.evidence_key_id` is still the single value the MAC covers, so
         // `session_row_state` and its pinned vectors are untouched.
         let (account_evidence, operator_evidence) = match kind {
-            PrincipalKind::Steward => (row.evidence_key_id.clone(), None),
+            PrincipalKind::Account => (row.evidence_key_id.clone(), None),
             PrincipalKind::Operator => (None, row.evidence_key_id.clone()),
         };
         tx.execute(
@@ -2642,10 +2674,10 @@ impl SessionStore {
         // its absolute lifetime does not. Not deleted here (this row is not the
         // one this request is signed with); its idle death belongs to the next
         // request made under it, through `verify_inside`.
-        if row.idle_seconds >= idle_limit_seconds(PrincipalKind::Steward) {
+        if row.idle_seconds >= idle_limit_seconds(PrincipalKind::Account) {
             return Err(SessionError::SignInRefused);
         }
-        if row.principal_kind != PrincipalKind::Steward || row.principal_id != account {
+        if row.principal_kind != PrincipalKind::Account || row.principal_id != account {
             return Err(SessionError::SignInRefused);
         }
         authority::verify_es256(&row.session_pubkey, challenge, account_session_sig)
@@ -2887,7 +2919,7 @@ impl SessionStore {
         rate_limited: bool,
     ) {
         let entry_type = match kind {
-            PrincipalKind::Steward => EntryType::AccountSigninFailed,
+            PrincipalKind::Account => EntryType::AccountSigninFailed,
             PrincipalKind::Operator => EntryType::OperatorSigninFailed,
         };
         let metadata = entry_metadata(
@@ -3374,20 +3406,11 @@ impl SessionStore {
         // (4) The principal — on both planes.
         set_account_id(tx, &row.principal_id).await?;
         match row.principal_kind {
-            PrincipalKind::Steward => {
-                let disabled: Option<bool> = tx
-                    .query_opt(
-                        "SELECT disabled_at IS NOT NULL FROM accounts WHERE id = $1",
-                        &[&row.principal_id],
-                    )
-                    .await?
-                    .map(|r| r.get(0));
-                match disabled {
-                    Some(false) => {}
-                    Some(true) => return Err(SessionError::AccountDisabled),
-                    None => return Err(SessionError::NoSuchSession),
-                }
-            }
+            PrincipalKind::Account => match repo::account_disabled(tx, &row.principal_id).await? {
+                Some(false) => {}
+                Some(true) => return Err(SessionError::AccountDisabled),
+                None => return Err(SessionError::NoSuchSession),
+            },
             // **A suspended operator stops at the next request**, as `0013` §A
             // says of a disabled account and by the same mechanism: a column
             // re-read inside the transaction that will also authorise, never a
@@ -3416,7 +3439,7 @@ impl SessionStore {
         // operator session at its second request.
         if let Some(key_id) = &row.evidence_key_id {
             match row.principal_kind {
-                PrincipalKind::Steward => {
+                PrincipalKind::Account => {
                     match grants::signing_key_by_id(tx, &self.ring, key_id, now).await {
                         Ok(_) => {}
                         Err(AuthorityError::NoSigningKey) => {
@@ -3523,7 +3546,7 @@ impl SessionStore {
         // one act that matters. If decision 10 is read literally, delete the
         // stored-credential clause (`a_stored_credential`) and make
         // `tests/operators.rs`'s fixtures set a password and enrol a code first.
-        if row.principal_kind == PrincipalKind::Steward
+        if row.principal_kind == PrincipalKind::Account
             && !is_a_credential_path(&request.path)
             && credentials::holds_operator_custody(tx, &row.principal_id)
                 .await
@@ -3596,6 +3619,7 @@ impl SessionStore {
             kind: row.principal_kind,
             assurance: row.assurance,
             expires_at_unix: row.expires_at_unix,
+            issued_at_unix: row.issued_at_unix,
         })
     }
 
@@ -3709,7 +3733,7 @@ impl SessionStore {
             .query_opt(
                 "SELECT principal_id FROM sessions \
                   WHERE id = $1 AND principal_kind = $2",
-                &[&session_id, &PrincipalKind::Steward.as_str()],
+                &[&session_id, &PrincipalKind::Account.as_str()],
             )
             .await?
             .map(|r| r.get(0));
@@ -3722,7 +3746,7 @@ impl SessionStore {
             &tx,
             &self.ring,
             &self.deployment,
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             principal_id,
             session_id,
             by,
@@ -3767,13 +3791,116 @@ impl SessionStore {
         Ok(summaries)
     }
 
+    /// #50's Signed-in browsers for a whole organisation, or for one member of it: only
+    /// sessions that have opened `organisation` (#86). The caller has checked the asker
+    /// stewards it.
+    pub async fn list_in_organisation(
+        &self,
+        organisation: &str,
+        member: Option<&str>,
+    ) -> Result<(Vec<OrganisationSession>, bool), SessionError> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_organisation_sessions(&tx, organisation).await?;
+        let found = query_sessions_in_organisation(&tx, organisation, member).await?;
+        leave_session_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(found)
+    }
+
+    /// An administrator ends one of `member`'s sessions, **only if it has opened
+    /// `organisation`** (#86). Anything else, a session of someone else or one used only
+    /// elsewhere, is [`SessionError::NoSuchSession`], the same answer a made-up id gets.
+    pub async fn end_one_in_organisation(
+        &self,
+        organisation: &str,
+        member: &str,
+        session_id: &str,
+        by: &str,
+    ) -> Result<(), SessionError> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_organisation_sessions(&tx, organisation).await?;
+        let found = tx
+            .query_opt(
+                "SELECT 1 FROM sessions s \
+                   JOIN session_organisations so ON so.session_id = s.id \
+                  WHERE s.id = $1 AND s.principal_id = $2 AND s.principal_kind = $3 \
+                    AND so.organisation_id = $4",
+                &[
+                    &session_id,
+                    &member,
+                    &PrincipalKind::Account.as_str(),
+                    &organisation,
+                ],
+            )
+            .await?;
+        if found.is_none() {
+            leave_session_custody(&tx).await?;
+            tx.commit().await?;
+            return Err(SessionError::NoSuchSession);
+        }
+        revoke_one(
+            &tx,
+            &self.ring,
+            &self.deployment,
+            PrincipalKind::Account,
+            member,
+            session_id,
+            Some(by),
+        )
+        .await?;
+        leave_session_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// An administrator ends every session of `member` that has opened `organisation` (#86).
+    pub async fn end_member_in_organisation(
+        &self,
+        organisation: &str,
+        member: &str,
+        by: &str,
+    ) -> Result<(), SessionError> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_organisation_sessions(&tx, organisation).await?;
+        record_organisation_sign_out(&tx, organisation, Some(member), None).await?;
+        let rows = tx
+            .query(
+                "SELECT s.id FROM sessions s \
+                   JOIN session_organisations so ON so.session_id = s.id \
+                  WHERE s.principal_id = $1 AND s.principal_kind = $2 \
+                    AND so.organisation_id = $3",
+                &[&member, &PrincipalKind::Account.as_str(), &organisation],
+            )
+            .await?;
+        for row in &rows {
+            let session_id: String = row.get(0);
+            revoke_one(
+                &tx,
+                &self.ring,
+                &self.deployment,
+                PrincipalKind::Account,
+                member,
+                &session_id,
+                Some(by),
+            )
+            .await?;
+        }
+        leave_session_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Disable or re-enable an account, and record it on the site chain
     /// (§7.2's `account_disabled|enabled`).
     /// **Not reachable from any HTTP route in this build.** The operator surface
     /// that will call it (§5) is not built; what exists is the column, the
-    /// capability-gated write path, and the fact that a disabled account's live
-    /// sessions stop at their next request (`0013` §A has the policy that admits
-    /// the write).
+    /// capability-gated write path (`0013` §A has the policy that admits the
+    /// write), and, on disabling, every live session of the account ended
+    /// (#50, ASVS 5.0.0 7.4.2), so re-enabling revives none. The operator's
+    /// route is `OperatorStore::set_account_disabled`, which does the same.
     pub async fn set_account_disabled(
         &self,
         account: &str,
@@ -3807,6 +3934,11 @@ impl SessionStore {
             .await?;
         if changed == 0 {
             return Err(SessionError::NoSuchSession);
+        }
+        // ASVS 5.0.0 7.4.2 (#50), as `operators::set_account_disabled` does.
+        if disabled {
+            end_every_session_of_disabled_account(&tx, &self.ring, &self.deployment, account, None)
+                .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -3861,10 +3993,38 @@ pub async fn open_tenant_context(
     tenant: OrganisationId,
     session: &VerifiedSession,
 ) -> Result<TenantContext, SessionError> {
-    if session.kind != PrincipalKind::Steward {
+    if session.kind != PrincipalKind::Account {
         return Err(SessionError::NotATenantPrincipal);
     }
-    Ok(repo::open_tenant_context(tx, tenant, session.actor).await?)
+    let ctx = repo::open_tenant_context(tx, tenant, session.actor).await?;
+    // #50 (`0090`): a Steward signed this person out of this organisation after this session
+    // was issued. Their sessions that had opened it were ended then; this one had not, and
+    // must not open it now. One answer with a signed-out session: sign in again.
+    let signed_out = tx
+        .query_opt(
+            "SELECT 1 FROM organisation_sign_outs \
+              WHERE organisation_id = $1 AND account_id = $2 AND signed_out_at_unix > $3",
+            &[
+                &tenant.to_string(),
+                &session.actor.to_string(),
+                &session.issued_at_unix,
+            ],
+        )
+        .await?;
+    if signed_out.is_some() {
+        return Err(SessionError::SessionRevoked);
+    }
+    // #86 (`0090`): the first time this session opens this organisation, say so, so the
+    // organisation's Stewards see and end only sessions that have been used here. After
+    // membership was checked, under the tenant and account the policy binds; a conflict
+    // writes nothing and takes no row lock on any later request.
+    tx.execute(
+        "INSERT INTO session_organisations (session_id, organisation_id, account_id) \
+         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        &[&session.id, &tenant.to_string(), &session.actor.to_string()],
+    )
+    .await?;
+    Ok(ctx)
 }
 
 impl SessionStore {
@@ -3918,7 +4078,7 @@ impl SessionStore {
 /// principal belongs to no organisation, so the honest answer is a typed
 /// refusal rather than an empty list.
 pub fn account_without_tenant(session: &VerifiedSession) -> Result<AccountId, SessionError> {
-    if session.kind != PrincipalKind::Steward {
+    if session.kind != PrincipalKind::Account {
         return Err(SessionError::NotATenantPrincipal);
     }
     Ok(session.actor)
@@ -4216,6 +4376,9 @@ pub async fn end_other_sessions(
 /// ADR-0057 decision 8: ends every steward-plane session of `organisation` except those of
 /// `caller_account` (ASVS 5.0.0 7.4.5). Sets `app.tenant_id` itself, inside its own transaction:
 /// `sessions` has no organisation column, and the Steward check's transaction has committed.
+///
+/// **Only sessions that have opened this organisation** (`0090`, #86): a member's browser used
+/// only for another organisation is that organisation's business.
 pub async fn end_all_in_organisation_except(
     pool: &Pool,
     ring: &KeyRing,
@@ -4233,14 +4396,17 @@ pub async fn end_all_in_organisation_except(
     .await?;
     // Excluded by ACCOUNT, not by the one session this request happens to
     // be signed with — an admin's other open browsers are their own too.
+    record_organisation_sign_out(&tx, organisation, None, Some(caller_account)).await?;
     let rows = tx
         .query(
             "SELECT s.id, s.principal_id FROM sessions s \
+             JOIN session_organisations so ON so.session_id = s.id \
              JOIN memberships m ON m.account_id = s.principal_id \
-             WHERE m.organisation_id = $1 AND s.principal_kind = $2 AND s.principal_id <> $3",
+                               AND m.organisation_id = so.organisation_id \
+             WHERE so.organisation_id = $1 AND s.principal_kind = $2 AND s.principal_id <> $3",
             &[
                 &organisation,
-                &PrincipalKind::Steward.as_str(),
+                &PrincipalKind::Account.as_str(),
                 &caller_account,
             ],
         )
@@ -4252,7 +4418,7 @@ pub async fn end_all_in_organisation_except(
             &tx,
             ring,
             deployment,
-            PrincipalKind::Steward,
+            PrincipalKind::Account,
             &principal_id,
             &session_id,
             Some(caller_account),
@@ -4261,6 +4427,156 @@ pub async fn end_all_in_organisation_except(
     }
     leave_session_custody(&tx).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// Refuse, in `organisation`, every session issued up to now of `member` (or, with `None`, of
+/// every member but `except`): `0090`'s `organisation_sign_outs`, read by
+/// [`open_tenant_context`]. The ending that goes with it covers the sessions that had opened the
+/// organisation; this covers those that had not yet. The time is rounded UP to the second and a
+/// session's issue time is whole seconds rounded down, so one issued before it is always
+/// earlier; one issued in the same second just after is refused too, and signs in again. Needs
+/// `app.tenant_id` set to `organisation`.
+async fn record_organisation_sign_out(
+    tx: &Transaction<'_>,
+    organisation: &str,
+    member: Option<&str>,
+    except: Option<&str>,
+) -> Result<(), SessionError> {
+    tx.execute(
+        "INSERT INTO organisation_sign_outs (organisation_id, account_id, signed_out_at_unix) \
+         SELECT m.organisation_id, m.account_id, ceil(extract(epoch FROM now()))::bigint \
+           FROM memberships m \
+          WHERE m.organisation_id = $1 \
+            AND ($2::text IS NULL OR m.account_id = $2) \
+            AND ($3::text IS NULL OR m.account_id <> $3) \
+         ON CONFLICT (organisation_id, account_id) DO UPDATE \
+            SET signed_out_at_unix = GREATEST(organisation_sign_outs.signed_out_at_unix, \
+                                              EXCLUDED.signed_out_at_unix)",
+        &[&organisation, &member, &except],
+    )
+    .await?;
+    Ok(())
+}
+
+/// The most rows one organisation's Signed-in browsers list carries (#50). Past it the answer
+/// says so; an organisation with more live sessions than this ends them all at once instead.
+pub const ORGANISATION_SESSIONS_MAX: i64 = 5000;
+
+/// One row of an organisation's Signed-in browsers (#50, ASVS 5.0.0 7.4.5): whose session it is
+/// and what a Steward may see of it.
+#[derive(Clone, Debug)]
+pub struct OrganisationSession {
+    pub account: String,
+    pub summary: SessionSummary,
+}
+
+/// Session custody plus `app.tenant_id`, for the organisation-scoped reads and ends below. The
+/// caller has already decided, in a committed transaction, that the asker stewards
+/// `organisation` (the pattern [`end_all_in_organisation_except`] set).
+async fn enter_organisation_sessions(
+    tx: &Transaction<'_>,
+    organisation: &str,
+) -> Result<(), SessionError> {
+    enter_session_custody(tx).await?;
+    tx.execute(
+        "SELECT set_config('app.tenant_id', $1, true)",
+        &[&organisation],
+    )
+    .await?;
+    Ok(())
+}
+
+/// The live steward-plane sessions that have opened `organisation` (`0090`), of members still in
+/// it, optionally of one member, most recently active first. Expired and idle rows are left out
+/// as [`query_sessions_of`] does. At most [`ORGANISATION_SESSIONS_MAX`] rows; the flag says
+/// whether there were more.
+///
+/// **No address.** `bound_address_class` is left `None` and `address_changed` false: a Steward
+/// sees the browser and when it was last active, never where the person is (#86, pick A).
+async fn query_sessions_in_organisation(
+    tx: &Transaction<'_>,
+    organisation: &str,
+    member: Option<&str>,
+) -> Result<(Vec<OrganisationSession>, bool), SessionError> {
+    let rows = tx
+        .query(
+            "SELECT s.id, s.principal_id, s.browser_label, \
+                    EXTRACT(EPOCH FROM s.last_seen_at)::bigint, \
+                    EXTRACT(EPOCH FROM s.issued_at)::bigint, \
+                    s.expires_at > now(), \
+                    EXTRACT(EPOCH FROM (now() - s.last_seen_at))::bigint \
+               FROM sessions s \
+               JOIN session_organisations so ON so.session_id = s.id \
+               JOIN memberships m ON m.account_id = s.principal_id \
+                                 AND m.organisation_id = so.organisation_id \
+              WHERE so.organisation_id = $1 AND s.principal_kind = $2 \
+                AND ($3::text IS NULL OR s.principal_id = $3) \
+                AND s.expires_at > now() \
+              ORDER BY s.last_seen_at DESC, s.id \
+              LIMIT $4",
+            &[
+                &organisation,
+                &PrincipalKind::Account.as_str(),
+                &member,
+                &(ORGANISATION_SESSIONS_MAX + 1),
+            ],
+        )
+        .await?;
+    let idle_limit = idle_limit_seconds(PrincipalKind::Account);
+    let more = rows.len() as i64 > ORGANISATION_SESSIONS_MAX;
+    let list = rows
+        .iter()
+        .take(ORGANISATION_SESSIONS_MAX as usize)
+        .filter(|row| {
+            let not_expired: bool = row.get(5);
+            let idle_seconds: i64 = row.get(6);
+            not_expired && idle_seconds < idle_limit
+        })
+        .map(|row| OrganisationSession {
+            account: row.get(1),
+            summary: SessionSummary {
+                session_id: row.get(0),
+                browser_label: row.get(2),
+                bound_address_class: None,
+                address_changed: false,
+                last_active_unix: row.get(3),
+                issued_at_unix: row.get(4),
+            },
+        })
+        .collect();
+    Ok((list, more))
+}
+
+/// ASVS 5.0.0 7.4.2: **disabling an account ends every one of its sessions**, recorded as
+/// sign-outs (`0014` §D), not only refused at their next request. Before this a disabled
+/// account's rows stayed, so re-enabling it brought its old browsers back. Steward plane only:
+/// an operator bound to the account is the operator plane's, disabled there.
+///
+/// `by` is whoever disabled it, carried into each `account_signed_out` entry. The account's AI
+/// app connections end too: a token is a session an app holds; so do the view links it made.
+pub async fn end_every_session_of_disabled_account(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    deployment: &str,
+    account: &str,
+    by: Option<&str>,
+) -> Result<(), SessionError> {
+    end_other_sessions(
+        tx,
+        ring,
+        deployment,
+        PrincipalKind::Account,
+        account,
+        // No exception: no session id is the empty string.
+        "",
+        by,
+    )
+    .await?;
+    // And its AI app connections, by the same act (`ai::end_connections_of_disabled_account`).
+    crate::ai::end_connections_of_disabled_account(tx, account).await?;
+    // And the view links it made (`view_links::end_links_of_disabled_account`).
+    crate::view_links::end_links_of_disabled_account(tx, account).await?;
     Ok(())
 }
 
@@ -4279,7 +4595,7 @@ async fn revoke_one(
     by: Option<&str>,
 ) -> Result<(), SessionError> {
     let entry_type = match kind {
-        PrincipalKind::Steward => EntryType::AccountSignedOut,
+        PrincipalKind::Account => EntryType::AccountSignedOut,
         PrincipalKind::Operator => EntryType::OperatorSignedOut,
     };
     let mut fields = vec![
@@ -4494,10 +4810,10 @@ async fn query_sessions_of(
                FROM sessions \
               WHERE principal_id = $1 AND principal_kind = $2 \
               ORDER BY last_seen_at DESC",
-            &[&principal_id, &PrincipalKind::Steward.as_str()],
+            &[&principal_id, &PrincipalKind::Account.as_str()],
         )
         .await?;
-    let idle_limit = idle_limit_seconds(PrincipalKind::Steward);
+    let idle_limit = idle_limit_seconds(PrincipalKind::Account);
     Ok(rows
         .iter()
         .filter(|row| {
@@ -5057,7 +5373,7 @@ mod tests {
         let facts = SessionFacts {
             id: "01JQZ0000000000000000000AA",
             principal_id: "01JQZ0000000000000000000BB",
-            principal_kind: PrincipalKind::Steward,
+            principal_kind: PrincipalKind::Account,
             token_hash: &token_hash,
             session_pubkey: &pubkey,
             bound_nonce: &nonce,

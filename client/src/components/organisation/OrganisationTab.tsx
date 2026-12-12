@@ -16,12 +16,13 @@ import type { Organisation } from '../../api/organisations';
 import { fetchPeople, removeAccess, secondSteward, type AccessRow, type People } from '../../api/people';
 import { fetchRules, setRule, type PlanRules } from '../../api/planApprovals';
 import type { Place, Scope } from '../../api/scopes';
-import { shareWith } from '../../api/share';
+import { makeSteward, shareWith } from '../../api/share';
 import { AiPanel } from '../ai/AiPanel';
 import { canStewardFor } from '../home/capabilities';
 import { FoldersPanel, type FoldersPanelProps, type Loadable } from './FoldersPanel';
 import { InviteForm, LinkCard } from './InvitePanel';
-import { accessWords, dateTimeLabel } from './model';
+import { BrowsersPage } from './BrowsersPage';
+import { accessWords, dateTimeLabel, soleStewardAt } from './model';
 import { setTypeItYourself } from '../../api/organisations';
 import { setTermixFetch, setTermixOff } from '../../api/termix';
 import { PeopleList, PersonPage } from './PeoplePanel';
@@ -31,7 +32,8 @@ import { initialPageLink, showPageLink } from '../home/pageLink';
 import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
 import { MailPage } from './MailPage';
-import { shownRail } from './stewardRail';
+import { isOrganisationOnly, shownRail } from './stewardRail';
+import { ViewLinksPage } from './ViewLinksPage';
 import { NotFinishedMark } from '../ui/NotFinished';
 import { IpPlanPage } from './IpPlanPage';
 import { OrderTypesPage } from '../orders/OrderTypesPage';
@@ -44,6 +46,9 @@ type Page =
   | { kind: 'invite' }
   | { kind: 'link'; issued: IssuedInvitation; name: string; access: string; added: boolean; notAddedBecause: string | null }
   | { kind: 'waiting' }
+  // #50: every browser that opened the organisation, or one person's (`account`).
+  | { kind: 'browsers'; account?: string }
+  | { kind: 'view-links' }
   | { kind: 'folders' }
   | { kind: 'passwords' }
   | { kind: 'ai' }
@@ -138,6 +143,9 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
 
   const folders = scopes.status === 'ready' ? scopes.value.filter((s) => canStewardFor(s.capability)) : [];
   const waitingReady = waiting.status === 'ready';
+  // The organisation's Steward, as People says: only they see the organisation-wide pages and
+  // switches, which the server refuses a Steward of one folder. No until People has loaded.
+  const organisationSteward = people.status === 'ready' && people.value.organisationSteward === true;
   const needs = waitingReady ? waiting.value.waitingCount + waiting.value.seconding.length : 0;
 
   async function act(work: () => Promise<void>) {
@@ -192,23 +200,40 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
         onInvite={() => go({ kind: 'invite' })}
         onOpenWaiting={() => go({ kind: 'waiting' })}
         busy={busy}
-        onSetTermixEveryone={(off) =>
-          void act(async () => {
-            await setTermixOff(org, null, off);
-            reload();
-          })
+        onSetTermixEveryone={
+          organisationSteward
+            ? (off) =>
+                void act(async () => {
+                  await setTermixOff(org, null, off);
+                  reload();
+                })
+            : undefined
         }
-        onSetTermixFetch={(on) =>
-          void act(async () => {
-            await setTermixFetch(org, on);
-            reload();
-          })
+        onSetTermixFetch={
+          organisationSteward
+            ? (on) =>
+                void act(async () => {
+                  await setTermixFetch(org, on);
+                  reload();
+                })
+            : undefined
         }
       />
     );
   };
 
   function content() {
+    // Reached by its own address (`#steward/firmware`) by a Steward of one folder: say so rather
+    // than open a page whose every answer would be a refusal.
+    if (people.status === 'ready' && !organisationSteward && isOrganisationOnly(page.kind)) {
+      return (
+        <section className="org-page">
+          <p className="home__muted" data-testid="organisation-only">
+            Only the organisation’s Steward sets this. It applies to the whole organisation, and you are a Steward of some folders.
+          </p>
+        </section>
+      );
+    }
     if (page.kind === 'firmware') return <FirmwareSettingsPage organisationId={org} />;
     if (page.kind === 'device-reading') return <DeviceReadingPage organisationId={org} />;
     if (page.kind === 'order-types') return <OrderTypesPage organisationId={org} />;
@@ -224,6 +249,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
       );
     }
     if (page.kind === 'mail') return <MailPage organisationId={org} />;
+    if (page.kind === 'view-links') return <ViewLinksPage organisationId={org} organisationName={organisation.displayName} />;
     if (page.kind === 'teams') return <TeamsPage organisation={org} where="steward" scopes={scopes.status === 'ready' ? scopes.value : []} grantable={folders} />;
     if (page.kind === 'passwords') {
       return <PasswordsPage organisation={org} organisationName={organisation.displayName} mode="admin" />;
@@ -236,7 +262,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
           organisationId={org}
           organisationName={organisation.displayName}
           folders={scopes.status === 'ready' ? scopes.value : []}
-          onOpenRules={aiOnly ? undefined : () => go({ kind: 'ai-rules' })}
+          onOpenRules={aiOnly || !organisationSteward ? undefined : () => go({ kind: 'ai-rules' })}
           onOpenConnections={() => go({ kind: 'ai' })}
         />
       );
@@ -300,6 +326,18 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
         />
       );
     }
+    if (page.kind === 'browsers') {
+      const list = people.status === 'ready' ? people.value.people : [];
+      return (
+        <BrowsersPage
+          key={page.account ?? 'all'}
+          organisation={org}
+          people={list}
+          account={page.account ?? null}
+          onBack={page.account ? () => go({ kind: 'person', account: page.account as string }) : undefined}
+        />
+      );
+    }
     if (page.kind === 'waiting') {
       if (waiting.status === 'loading') return <p className="home__muted">Loading…</p>;
       if (waiting.status === 'error') {
@@ -340,6 +378,19 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
           onBack={() => go({ kind: 'people' })}
           onOpenWaiting={() => go({ kind: 'waiting' })}
           throughTeams={person.state === 'active' ? <ThroughTeams organisation={org} account={person.account} scopes={scopes.status === 'ready' ? scopes.value : []} /> : undefined}
+          browsers={
+            person.state === 'active' && organisationSteward && !person.you ? (
+              <div className="org-box" data-testid="person-browsers">
+                <div className="home__label">Signed-in browsers</div>
+                <p className="org-note">The browsers {person.name} has used here, and signing them out of one or all.</p>
+                <div className="org-actions">
+                  <button type="button" className="org-btn" onClick={() => go({ kind: 'browsers', account: person.account })}>
+                    See their browsers
+                  </button>
+                </div>
+              </div>
+            ) : undefined
+          }
           onRemove={(row: AccessRow) =>
             void act(async () => {
               const result = await removeAccess(org, row);
@@ -351,20 +402,23 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
               reload();
             })
           }
-          onSetTyping={(on) =>
-            void act(async () => {
-              await setTypeItYourself(org, person.account, on);
-              setNotice(
-                on
-                  ? `On. Commands are shown to ${person.name} to be typed. It is in the organisation’s history.`
-                  : `Off. ${person.name} gets copy buttons on commands again. It is in the organisation’s history.`,
-              );
-              reload();
-            })
+          onSetTyping={
+            organisationSteward
+              ? (on) =>
+                void act(async () => {
+                  await setTypeItYourself(org, person.account, on);
+                  setNotice(
+                    on
+                      ? `On. Commands are shown to ${person.name} to be typed. It is in the organisation’s history.`
+                      : `Off. ${person.name} gets copy buttons on commands again. It is in the organisation’s history.`,
+                  );
+                  reload();
+                })
+              : undefined
           }
           termixOffForEveryone={people.value.termixOff}
           onSetTermix={
-            people.value.termix
+            organisationSteward && people.value.termix
               ? (off) =>
                   void act(async () => {
                     await setTermixOff(org, person.account, off);
@@ -373,10 +427,22 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
                   })
               : undefined
           }
-          onGive={(capability, scopeId) =>
+          organisationName={organisation.displayName}
+          soleStewardAt={(scopeId) => soleStewardAt(people.value.people, scopeId)}
+          wholeOrganisation={organisationSteward}
+          onGive={(capability, scopeId, sole) =>
             void act(async () => {
-              await shareWith(org, scopeId, person.account, capability);
-              setNotice('Signed. They have that access now.');
+              if (capability === 'steward') {
+                const made = await makeSteward(org, scopeId, person.account, sole);
+                setNotice(
+                  made.needsSecond
+                    ? `Signed. ${person.name} becomes a Steward once another Steward approves it in Waiting for you.`
+                    : `Signed. ${person.name} becomes a Steward on ${dateTimeLabel(made.effectiveFromUnix)}, 24 hours from now.`,
+                );
+              } else if (scopeId !== null) {
+                await shareWith(org, scopeId, person.account, capability);
+                setNotice('Signed. They have that access now.');
+              }
               reload();
             })
           }
@@ -395,6 +461,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
 
   const current = page.kind === 'person' || page.kind === 'invite' || page.kind === 'link' ? 'people' : page.kind;
 
+
   if (aiOnly) {
     return (
       <div className="org">
@@ -406,7 +473,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
   return (
     <div className="org">
       <nav className="org-rail" aria-label="Steward">
-        {shownRail({ waitingReady }).map((group) => (
+        {shownRail({ waitingReady, organisationSteward }).map((group) => (
           <div className="org-rail__group" key={group.heading} role="group" aria-label={group.heading}>
             <div className="org-rail__heading">{group.heading}</div>
             {group.entries.map((entry) => (

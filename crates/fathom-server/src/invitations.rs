@@ -78,9 +78,9 @@ pub const CONFIRM_BATCH_MAX: usize = 500;
 /// and at confirm; nothing sweeps.
 pub const JOINED_WINDOW_SECONDS: i64 = 14 * 24 * 60 * 60;
 
-/// How long a steward grant made through an invitation lasts. `0011` refuses a
-/// steward grant with no expiry, and this is the number the owner chose.
-pub const STEWARD_GRANT_LIFETIME_SECONDS: i64 = 365 * 24 * 60 * 60;
+/// How long a steward grant lasts; one rule for invitations and for making an existing member
+/// a Steward (#50), kept in `grants.rs`.
+pub use crate::grants::STEWARD_GRANT_LIFETIME_SECONDS;
 
 /// The longest display name an invitation carries, in characters.
 pub const DISPLAY_NAME_MAX: usize = 100;
@@ -1267,6 +1267,7 @@ pub async fn people(
     let typing = crate::teaching::on_in_organisation(tx, &organisation).await?;
     let termix_off = crate::termix::off_in_organisation(tx, &organisation).await?;
     let termix_off_everyone = crate::termix::off_for_everyone(tx, &organisation).await?;
+    let organisation_steward = grants::is_steward(tx, auth).await?;
     let termix_fetch = crate::termix::fetch_on(tx, &organisation).await?;
     let added: BTreeSet<&str> = views
         .iter()
@@ -1349,6 +1350,10 @@ pub async fn people(
         ("waiting_count", Json::Int(waiting_count)),
         ("termix_off", Json::Bool(termix_off_everyone)),
         ("termix_fetch", Json::Bool(termix_fetch)),
+        // Whether the caller is the organisation's Steward (`grants::is_steward`), so the client
+        // offers the organisation-wide switches (Termix, type it yourself, device reading) only to
+        // someone the server will let use them. A Steward of one folder sees People, not those.
+        ("organisation_steward", Json::Bool(organisation_steward)),
     ]))
 }
 
@@ -1828,19 +1833,9 @@ async fn hide_outside_scope(
     Ok(Some(row))
 }
 
-/// The expiry a request implies: none for read and draw, and for a steward grant
-/// the one named or [`STEWARD_GRANT_LIFETIME_SECONDS`] from `now`. An expiry past
-/// that lifetime, or not in the future, is refused.
+/// [`grants::grant_expiry`], as an invitation error.
 fn grant_expiry(capability: Capability, asked: Option<i64>, now: i64) -> Result<i64, InviteError> {
-    if capability != Capability::Steward {
-        return Ok(0);
-    }
-    let latest = now + STEWARD_GRANT_LIFETIME_SECONDS;
-    match asked {
-        None => Ok(latest),
-        Some(at) if at > now + grants::SOLE_STEWARD_DELAY_SECONDS && at <= latest => Ok(at),
-        Some(_) => Err(InviteError::Malformed("expires at")),
-    }
+    grants::grant_expiry(capability, asked, now).map_err(|_| InviteError::Malformed("expires at"))
 }
 
 /// Propose a confirm: for each item the grant the caller would sign, as
@@ -2074,9 +2069,16 @@ pub async fn confirm(
             return Err(refuse(BatchReason::KeyChanged));
         }
 
-        let sole = grants::is_sole_steward_appointment(tx, &organisation, item.capability, now)
-            .await
-            .map_err(|e| batch_error_from(index, e))?;
+        let scope_text = item.scope.map(|s| s.to_string());
+        let sole = grants::is_sole_steward_appointment(
+            tx,
+            &organisation,
+            scope_text.as_deref(),
+            item.capability,
+            now,
+        )
+        .await
+        .map_err(|e| batch_error_from(index, e))?;
         let proposal = grants::GrantProposal {
             organisation: organisation.clone(),
             scope: item.scope.map(|s| s.to_string()),

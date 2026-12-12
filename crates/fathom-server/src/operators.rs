@@ -375,6 +375,24 @@ impl core::fmt::Display for OperatorError {
 
 impl std::error::Error for OperatorError {}
 
+impl OperatorError {
+    /// A session-plane failure met inside an operator act (ending a disabled account's
+    /// sessions, #50). Storage failures keep their own variant; anything else is a stored row
+    /// that did not verify, which is what every other variant of `SessionError` reachable from
+    /// `sessions::end_other_sessions` means.
+    fn from_session(e: crate::sessions::SessionError) -> Self {
+        use crate::sessions::SessionError as S;
+        match e {
+            S::Db(e) => OperatorError::Db(e),
+            S::Pool(e) => OperatorError::Pool(e),
+            S::Chain(e) => OperatorError::Chain(e),
+            S::Repo(e) => OperatorError::Repo(e),
+            S::Authority(e) => OperatorError::Authority(e),
+            _ => OperatorError::Unverifiable("session row"),
+        }
+    }
+}
+
 impl From<tokio_postgres::Error> for OperatorError {
     fn from(e: tokio_postgres::Error) -> Self {
         Self::Db(e)
@@ -2573,7 +2591,7 @@ impl OperatorStore {
         id_salt: &[u8; 16],
         genesis: &[GenesisGrant],
     ) -> Result<OrganisationId, OperatorError> {
-        if session.kind() != PrincipalKind::Steward {
+        if session.kind() != PrincipalKind::Account {
             return Err(OperatorError::EnrolmentRefused);
         }
         let creator: AccountId = session
@@ -2988,8 +3006,9 @@ impl OperatorStore {
 
     /// §1.1's "disable / re-enable an account".
     ///
-    /// A disabled account's live sessions stop at their next request, because
-    /// `sessions::verify_pending` re-reads the row in the authorising transaction.
+    /// A disabled account's sessions end here, recorded as sign-outs (ASVS 5.0.0 7.4.2, #50); before
+    /// that change they only stopped at their next request, because `sessions::verify_pending`
+    /// re-reads the row, and came back if the account was re-enabled.
     /// §1.1 also requires notifying every steward of every scope the account holds;
     /// **that notice is not built** (no mail path in this build).
     pub async fn set_account_disabled(
@@ -3022,7 +3041,7 @@ impl OperatorStore {
                 entry_type,
                 &[
                     ("account", Json::Str(account.to_string())),
-                    ("operator", Json::Str(acting)),
+                    ("operator", Json::Str(acting.clone())),
                     ("session", Json::Str(operator.id().to_string())),
                 ],
             ),
@@ -3039,9 +3058,23 @@ impl OperatorStore {
         if changed == 0 {
             return Err(OperatorError::NotFound("account"));
         }
-
         tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
             .await?;
+
+        // ASVS 5.0.0 7.4.2 (#50): disabling ends every session, recorded as sign-outs in this
+        // transaction, so re-enabling the account later brings none of them back.
+        if disabled {
+            crate::sessions::end_every_session_of_disabled_account(
+                &tx,
+                &self.ring,
+                &self.deployment,
+                account,
+                Some(&acting),
+            )
+            .await
+            .map_err(OperatorError::from_session)?;
+        }
+
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(())
@@ -6863,7 +6896,7 @@ impl OperatorStore {
         account: &VerifiedSession,
         public_key: &[u8],
     ) -> Result<OperatorKey, OperatorError> {
-        if account.kind() != PrincipalKind::Steward {
+        if account.kind() != PrincipalKind::Account {
             return Err(OperatorError::NotBoundToAnOperator);
         }
         if account.assurance() == Assurance::A0 {

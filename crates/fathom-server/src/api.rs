@@ -33,24 +33,20 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
-use axum::extract::{FromRequest, Path, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
-use deadpool_postgres::Transaction;
 
 use crate::authority::{self, Capability};
 use crate::crypto;
-use crate::crypto::unhex;
 use crate::grants::{self, Authority, AuthorityError, EpochWatch};
 use crate::keys;
 use crate::operators::{OperatorError, OperatorStore};
 use crate::repo::{self, OrganisationId, ScopeId};
-use crate::sessions::{
-    self, PrincipalKind, SessionError, SessionStore, SignedRequest, VerifiedSession,
-};
+use crate::sessions::{self, PrincipalKind, SessionError, SessionStore, VerifiedSession};
+use crate::signed::SignedRoutes;
 
 /// Everything the session routes need.
 #[derive(Clone)]
@@ -87,69 +83,16 @@ pub fn router(state: ApiState) -> Router {
 
 // ---- The extractor every protected route composes ----
 
-/// A request with a per-request proof that has **spent its single-use nonce**,
-/// ready to be verified inside the handler's own transaction (§4.1 clause (b)).
-///
-/// **Why it does not return a `VerifiedSession`:** verification once ran in its
-/// own transaction, committed before the handler opened a second for
-/// `open_tenant_context` and `authorise_account`, so an account disabled or grant
-/// revoked between the commits was checked against one state and authorised against
-/// another (§3.4, §4). A transaction cannot leave an extractor, so the *request* is
-/// carried and the handler opens one transaction for both halves.
-///
-/// **§13 item 1 is untouched**: a [`SessionStore::PendingRequest`] is not an
-/// actor, `VerifiedSession` has private fields and no public constructor, and
-/// `sessions::open_tenant_context` is the only bridge to the repository layer.
-///
-/// Holds the body as received: the signature covers its digest, and a handler
-/// re-reading it elsewhere would act on bytes nobody signed.
-///
-/// [`SessionStore::PendingRequest`]: sessions::PendingRequest
-pub struct Signed {
-    /// The proof, waiting for the transaction that will check it.
-    pub pending: sessions::PendingRequest,
-    pub body: Bytes,
-    /// This request's address as `ClientAddress` decided on arrival, captured here
-    /// because handlers may consume the headers, so [`Signed::verify`] can check it
-    /// (ADR-0057 decision 7).
-    pub address: String,
-}
+/// The one signed-request extractor, shared by every router whose requests carry a
+/// session's headers (`crate::signed`).
+pub use crate::signed::Signed;
 
-impl Signed {
-    /// Run the rest of §4.1 clause (b) **inside `tx`**, so what the handler
-    /// authorises next sees the snapshot the session was verified against.
-    ///
-    /// **Also checks this request's address against the session's bound one**
-    /// (ADR-0057 decision 7) in the same transaction, so a mismatch ends the session
-    /// before the handler acts.
-    pub async fn verify(
-        &self,
-        state: &ApiState,
-        tx: &Transaction<'_>,
-    ) -> Result<VerifiedSession, Refusal> {
-        let session = state.sessions.verify_pending(tx, &self.pending).await?;
-        state
-            .sessions
-            .check_session_address(tx, session.id(), &self.address)
-            .await?;
-        Ok(session)
+impl SignedRoutes for ApiState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
     }
-}
-
-/// As [`Signed::verify`], but commits `tx` whatever the outcome and hands it back
-/// on success. `verify` only borrows `tx`, so an ending it makes there would be
-/// undone when the route refuses the request that found it.
-async fn verify_and_commit<'a>(
-    signed: &Signed,
-    state: &ApiState,
-    tx: Transaction<'a>,
-) -> Result<(VerifiedSession, Transaction<'a>), Refusal> {
-    match signed.verify(state, &tx).await {
-        Ok(session) => Ok((session, tx)),
-        Err(e) => {
-            let _ = tx.commit().await;
-            Err(e)
-        }
+    fn client_address(&self) -> &crate::client_address::ClientAddress {
+        &self.client_address
     }
 }
 
@@ -170,102 +113,6 @@ pub const HEADER_SIGNATURE: &str = "fathom-signature";
 /// unauthenticated caller chooses how much memory is spent before the signature
 /// is checked. A design payload route will raise it deliberately.
 pub const MAX_SIGNED_BODY: usize = 1024 * 1024;
-
-impl Signed {
-    /// The extractor's body, **callable from any state type**.
-    ///
-    /// `admin.rs` has its own `State` (it carries an `OperatorStore`) and axum's
-    /// `FromRequest` is per state type. Without this, the admin surface would
-    /// re-type the header parsing (two spellings of one protocol is how a signature
-    /// stops verifying) or carry fields it does not use.
-    pub async fn from_request_for(
-        request: Request,
-        sessions: &SessionStore,
-        client_address: &crate::client_address::ClientAddress,
-    ) -> Result<Self, Refusal> {
-        signed_from_request(request, sessions, client_address).await
-    }
-}
-
-impl FromRequest<ApiState> for Signed {
-    type Rejection = Refusal;
-
-    /// **Everything a signature covers is taken from the request itself**: method and
-    /// path from the request line, the body digest from the bytes received, nonce,
-    /// timestamp and counter from signed headers. Nothing reads a claim about who is
-    /// calling: the session id names a row, and that row's public key is what the
-    /// signature must verify under.
-    ///
-    /// **The path is `path_and_query`**, so a query string is signed too (§4.2
-    /// `LP(path)`); an unsigned, rewritable query would be a hole for the first route
-    /// that takes a filter.
-    async fn from_request(request: Request, state: &ApiState) -> Result<Self, Self::Rejection> {
-        signed_from_request(request, &state.sessions, &state.client_address).await
-    }
-}
-
-async fn signed_from_request(
-    request: Request,
-    sessions: &SessionStore,
-    client_address: &crate::client_address::ClientAddress,
-) -> Result<Signed, Refusal> {
-    {
-        let (parts, body) = request.into_parts();
-        let method = parts.method.as_str().to_string();
-        let path = parts
-            .uri
-            .path_and_query()
-            .map(|p| p.as_str().to_string())
-            .unwrap_or_else(|| parts.uri.path().to_string());
-        let headers = parts.headers;
-        // Captured before the body is read (ADR-0057 decision 7), so it does not depend
-        // on how much a later caller consumed.
-        let address = client_address.of(&headers, &parts.extensions);
-
-        // A missing or unreadable header is `NotSigned`, not `Malformed`: someone who
-        // presented nothing is told to authenticate, and someone who presented rubbish
-        // must not learn which header they got right.
-        let unsigned = || Refusal::from(SessionError::NotSigned);
-        let session_id = header_text(&headers, HEADER_SESSION).map_err(|_| unsigned())?;
-        let nonce: [u8; 32] = header_hex(&headers, HEADER_NONCE)
-            .map_err(|_| unsigned())?
-            .as_slice()
-            .try_into()
-            .map_err(|_| unsigned())?;
-        let unix_ms = header_number(&headers, HEADER_TIMESTAMP).map_err(|_| unsigned())?;
-        let counter = header_number(&headers, HEADER_COUNTER).map_err(|_| unsigned())?;
-        let signature: [u8; 64] = header_hex(&headers, HEADER_SIGNATURE)
-            .map_err(|_| unsigned())?
-            .as_slice()
-            .try_into()
-            .map_err(|_| unsigned())?;
-
-        let body = axum::body::to_bytes(body, MAX_SIGNED_BODY)
-            .await
-            .map_err(|_| Refusal::from(SessionError::Malformed("request body")))?;
-
-        // The nonce is spent here in its own committed transaction, so a handler that
-        // fails or rolls back cannot leave a replayable one.
-        let pending = sessions
-            .begin_request(&SignedRequest {
-                session_id: &session_id,
-                method: &method,
-                path: &path,
-                body: &body,
-                nonce,
-                unix_ms,
-                counter,
-                signature,
-            })
-            .await?;
-
-        Ok(Signed {
-            pending,
-            body,
-            address,
-        })
-    }
-}
 
 // ---- Handlers ----
 
@@ -396,8 +243,9 @@ async fn nonce_handler(
     State(state): State<ApiState>,
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
-    let session_id = header_text(&headers, HEADER_SESSION)?;
-    let token = header_hex(&headers, HEADER_TOKEN)?;
+    let malformed = || Refusal::from(SessionError::Malformed("request headers"));
+    let session_id = crate::signed::header_text(&headers, HEADER_SESSION).ok_or_else(malformed)?;
+    let token = crate::signed::header_hex(&headers, HEADER_TOKEN).ok_or_else(malformed)?;
     let issued = state
         .sessions
         .issue_request_nonce_ex(&session_id, &token)
@@ -427,7 +275,7 @@ async fn sign_out_handler(
         .transaction()
         .await
         .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let (session, tx) = verify_and_commit(&signed, &state, tx).await?;
+    let (session, tx) = signed.verify_and_commit(&state, tx).await?;
     state.sessions.sign_out_in(&tx, &session).await?;
     tx.commit()
         .await
@@ -508,7 +356,7 @@ async fn capability(
         .await
         .map_err(|e| Refusal::from(SessionError::Db(e)))?;
 
-    let (session, tx) = verify_and_commit(signed, state, tx).await?;
+    let (session, tx) = signed.verify_and_commit(state, tx).await?;
     let ctx = sessions::open_tenant_context(&tx, tenant, &session).await?;
     let tenant_key = keys::tenant_key(&tx, &state.ring, &ctx)
         .await
@@ -618,54 +466,29 @@ pub fn credential_router(state: CredentialApiState) -> Router {
             post(admin_end_member_sessions_handler),
         )
         .route(
+            "/organisations/{organisation}/sessions",
+            axum::routing::get(admin_list_organisation_sessions_handler),
+        )
+        .route(
             "/organisations/{organisation}/sessions/end-all",
             post(admin_end_organisation_sessions_handler),
         )
         .with_state(state)
 }
 
-impl FromRequest<CredentialApiState> for Signed {
-    type Rejection = Refusal;
-
-    async fn from_request(
-        request: Request,
-        state: &CredentialApiState,
-    ) -> Result<Self, Self::Rejection> {
-        signed_from_request(request, &state.sessions, &state.client_address).await
+impl SignedRoutes for CredentialApiState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &crate::client_address::ClientAddress {
+        &self.client_address
     }
 }
 
-/// Verify a credential route's session inside one transaction, run the act, and
-/// commit: the shape of every signed route here.
+/// Verify a credential route's session in a transaction of its own, committed whatever
+/// the outcome (`Signed::verify_alone`).
 async fn verified(state: &CredentialApiState, signed: &Signed) -> Result<VerifiedSession, Refusal> {
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let result: Result<VerifiedSession, Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        // ADR-0057 decision 7: must run in the verification's transaction. The row just
-        // advanced is locked until it resolves, so a `DELETE` on another connection
-        // would wait forever.
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(session)
-    }
-    .await;
-    // Committed whatever the block decided: an advanced counter, idle death or
-    // address-mismatch ending would otherwise be rolled back.
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    result
+    Ok(signed.verify_alone(state).await?)
 }
 
 /// `POST /credentials/password`. Body: `LP(current) ‖ LP(new) ‖
@@ -882,7 +705,7 @@ async fn request_reset_handler(
     // source that spent its budget guessing at `/session` has spent it here.
     state
         .sessions
-        .check_source_budget(PrincipalKind::Steward, &source)
+        .check_source_budget(PrincipalKind::Account, &source)
         .await?;
     // **The same 200 over the cap as under it.** A 429 would say "this address has
     // asked recently", the enumeration the uniform answer prevents.
@@ -930,7 +753,7 @@ async fn redeem_reset_handler(
     let chosen = text(&fields[1], "credential")?;
     state
         .sessions
-        .check_source_budget(PrincipalKind::Steward, &source)
+        .check_source_budget(PrincipalKind::Account, &source)
         .await?;
     state
         .credentials
@@ -1087,10 +910,10 @@ async fn operator_setup_check_handler(
 
 // ---- ADR-0057 decision 8: signed-in browsers (OWASP ASVS 5.0.0 7.4.5, 7.5.2) ----
 
-/// Every route below is steward-plane: an operator principal has no "signed-in
+/// Every route below is account-plane: an operator principal has no "signed-in
 /// browsers" of its own (§2, `0004`) and belongs to no organisation.
-fn require_steward(session: &VerifiedSession) -> Result<(), Refusal> {
-    if session.kind() != PrincipalKind::Steward {
+fn require_account(session: &VerifiedSession) -> Result<(), Refusal> {
+    if session.kind() != PrincipalKind::Account {
         return Err(SessionError::NotATenantPrincipal.into());
     }
     Ok(())
@@ -1128,7 +951,7 @@ async fn list_own_sessions_handler(
     signed: Signed,
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
-    require_steward(&session)?;
+    require_account(&session)?;
     let _ = read_fields(&signed.body, 0)?;
     let account = session.principal_id();
     let list = state.sessions.list_sessions_of(&account).await?;
@@ -1145,7 +968,7 @@ async fn end_own_session_handler(
     signed: Signed,
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
-    require_steward(&session)?;
+    require_account(&session)?;
     let source = state.client_address.of(&headers, &extensions);
     let fields = read_fields(&signed.body, 2)?;
     let target = text(&fields[0], "session id")?;
@@ -1191,7 +1014,7 @@ async fn end_own_other_sessions_handler(
     signed: Signed,
 ) -> Result<Response, CredentialRefusal> {
     let session = verified(&state, &signed).await?;
-    require_steward(&session)?;
+    require_account(&session)?;
     let source = state.client_address.of(&headers, &extensions);
     let fields = read_fields(&signed.body, 1)?;
     let code = text(&fields[0], "verification code")?;
@@ -1219,7 +1042,7 @@ async fn end_own_other_sessions_handler(
         .map_err(|e| Refusal::from(SessionError::Db(e)))?;
     state
         .sessions
-        .end_other_sessions(&tx, PrincipalKind::Steward, &account, session.id(), None)
+        .end_other_sessions(&tx, PrincipalKind::Account, &account, session.id(), None)
         .await?;
     tx.commit()
         .await
@@ -1238,7 +1061,7 @@ async fn require_organisation_steward(
     session: &VerifiedSession,
     organisation: &str,
 ) -> Result<OrganisationId, CredentialRefusal> {
-    require_steward(session)?;
+    require_account(session)?;
     let tenant: OrganisationId = organisation
         .parse()
         .map_err(|_| Refusal::from(SessionError::Malformed("organisation id")))?;
@@ -1284,10 +1107,58 @@ async fn admin_list_member_sessions_handler(
     let session = verified(&state, &signed).await?;
     let member = admin_over_member(&state, &session, &organisation, &account).await?;
     let _ = read_fields(&signed.body, 0)?;
-    let list = state.sessions.list_sessions_of(&member).await?;
+    // Only sessions that have opened this organisation, with no address (#86, `0090`).
+    let (found, _) = state
+        .sessions
+        .list_in_organisation(&organisation_text(&organisation)?, Some(&member))
+        .await?;
+    let list: Vec<sessions::SessionSummary> = found.into_iter().map(|s| s.summary).collect();
     // Never this admin's own session on someone else's account: `""` equals no real
     // session id.
     Ok(bytes_response(write_session_summaries(&list, "")))
+}
+
+/// The organisation id in its canonical text, from path text a Steward check has already
+/// parsed: the form `session_organisations` and `memberships` store.
+fn organisation_text(organisation: &str) -> Result<String, Refusal> {
+    let tenant: OrganisationId = organisation
+        .parse()
+        .map_err(|_| Refusal::from(SessionError::Malformed("organisation id")))?;
+    Ok(tenant.to_string())
+}
+
+/// `GET /organisations/{organisation}/sessions`: #50's Signed-in browsers for the whole
+/// organisation (ASVS 5.0.0 7.4.5), for a Steward of its root. Only sessions that have opened
+/// this organisation, of people still in it, with no address (#86). No body.
+///
+/// Answer: `u32(count) ‖ u8(more)` then per row `LP(account) ‖` one
+/// [`write_session_summary`] record (address class empty, address changed 0, current 1 for the
+/// asker's own session). `more` is 1 when the organisation has more live sessions than
+/// [`sessions::ORGANISATION_SESSIONS_MAX`].
+async fn admin_list_organisation_sessions_handler(
+    State(state): State<CredentialApiState>,
+    Path(organisation): Path<String>,
+    signed: Signed,
+) -> Result<Response, CredentialRefusal> {
+    let session = verified(&state, &signed).await?;
+    let tenant = require_organisation_steward(&state, &session, &organisation).await?;
+    let _ = read_fields(&signed.body, 0)?;
+    let (found, more) = state
+        .sessions
+        .list_in_organisation(&tenant.to_string(), None)
+        .await?;
+    let mut out = Vec::with_capacity(16 + 128 * found.len());
+    crypto::u32_le(&mut out, found.len() as u32);
+    out.push(u8::from(more));
+    for row in &found {
+        crypto::lp(&mut out, row.account.as_bytes());
+        write_session_summary(
+            &mut out,
+            &row.summary,
+            row.summary.session_id == session.id(),
+        );
+    }
+    Ok(bytes_response(out))
 }
 
 /// Refuses an admin ending route whose `member` is the caller: ending one's own
@@ -1363,7 +1234,12 @@ async fn admin_end_member_session_handler(
     }
     match state
         .sessions
-        .end_one_of(&member, &target_session, Some(&session.principal_id()))
+        .end_one_in_organisation(
+            &organisation_text(&organisation)?,
+            &member,
+            &target_session,
+            &session.principal_id(),
+        )
         .await
     {
         Ok(()) => {}
@@ -1406,31 +1282,16 @@ async fn admin_end_member_sessions_handler(
             "verification code refused",
         ));
     }
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
+    // Every one of the member's sessions that has opened this organisation (#86), never the
+    // admin's own (`refuse_administering_self` refused that id).
     state
         .sessions
-        .end_other_sessions(
-            &tx,
-            PrincipalKind::Steward,
+        .end_member_in_organisation(
+            &organisation_text(&organisation)?,
             &member,
-            // No exception: this ends every one of the member's sessions, never the admin's
-            // own (`refuse_administering_self` refused that id).
-            "",
-            Some(&session.principal_id()),
+            &session.principal_id(),
         )
         .await?;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
     Ok(empty_response())
 }
 
@@ -1464,7 +1325,7 @@ async fn admin_end_organisation_sessions_handler(
     }
     state
         .sessions
-        .end_all_in_organisation_except(&organisation, &session.principal_id())
+        .end_all_in_organisation_except(&organisation_text(&organisation)?, &session.principal_id())
         .await?;
     Ok(empty_response())
 }
@@ -1650,25 +1511,6 @@ fn bytes_response(body: Vec<u8>) -> Response {
 
 // ---- Headers ----
 
-fn header_text(headers: &HeaderMap, name: &'static str) -> Result<String, Refusal> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .ok_or_else(|| SessionError::Malformed("request headers").into())
-}
-
-fn header_hex(headers: &HeaderMap, name: &'static str) -> Result<Vec<u8>, Refusal> {
-    let text = header_text(headers, name)?;
-    unhex(&text).ok_or_else(|| SessionError::Malformed("request headers").into())
-}
-
-fn header_number(headers: &HeaderMap, name: &'static str) -> Result<i64, Refusal> {
-    header_text(headers, name)?
-        .parse::<i64>()
-        .map_err(|_| SessionError::Malformed("request headers").into())
-}
-
 /// Which bucket a sign-in attempt counts against: the address as
 /// [`ApiState::client_address`] decides it (why the header is read from the right
 /// is in `crate::client_address`).
@@ -1803,6 +1645,15 @@ pub struct ClaimApiState {
     pub client_address: crate::client_address::ClientAddress,
 }
 
+impl SignedRoutes for ClaimApiState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &crate::client_address::ClientAddress {
+        &self.client_address
+    }
+}
+
 /// The claim route, to `merge` into the main router.
 pub fn claim_router(state: ClaimApiState) -> Router {
     Router::new()
@@ -1825,7 +1676,7 @@ async fn redeem_organisation_claim_handler(
     let source = state
         .client_address
         .of(request.headers(), request.extensions());
-    let signed = Signed::from_request_for(request, &state.sessions, &state.client_address).await?;
+    let signed = Signed::from_request_for(request, &state).await?;
     let fields = read_fields(&signed.body, 9)?;
     let token = &fields[0];
     let notice_address = text(&fields[1], "notice address")?;
@@ -1854,35 +1705,12 @@ async fn redeem_organisation_claim_handler(
     // (`admin.rs`): the claim token is a bearer secret too.
     state
         .sessions
-        .check_source_budget(PrincipalKind::Steward, &source)
+        .check_source_budget(PrincipalKind::Account, &source)
         .await?;
 
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let result: Result<VerifiedSession, Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        // ADR-0057 decision 7: same transaction as the verification, committed below
-        // whether this refuses or not (as `verify_and_commit`), so an ending delete is
-        // not lost.
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(session)
-    }
-    .await;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let session = result?;
+    // ADR-0057 decision 7: the address check runs in the verification's transaction,
+    // committed whether this refuses or not, so an ending delete is not lost.
+    let session = signed.verify_alone(&state).await?;
 
     let organisation = match state
         .operators

@@ -3,7 +3,7 @@
 **Status:** accepted 2026-09-24, on the owner's answers to closed questions (2026-09-23 and
 2026-09-24). **Amends** ADR-0055 decisions 2 and 10 (the token file) and ADR-0056 decision 2
 step 1 (the Setup token field). **Answers** the root-private-key question in `docs/NEXT.md`.
-Everything else in both ADRs stands. **Amended** 2026-09-25: decisions 6 to 8.
+Everything else in both ADRs stands. **Amended** 2026-09-25: decisions 6 to 8; 2026-12-11: decision 8 (below).
 
 ## The ask, in the owner's words
 
@@ -107,3 +107,16 @@ account session's absolute life (12 hours): one code per sign-in opens Admin. De
 unchanged: the proof counts only beside the grace token held in the tab's memory, so a reload or a
 copied profile still needs a code. The operator plane's own 15-minute idle limit (decision 4) is
 unchanged.
+
+## Amendment, 2026-12-11: what a Steward's list shows (#50, #86)
+
+Decision 8's "the same list for everyone" is narrowed by the owner's sign-off (cards
+"people-permissions-choices" and "people-permissions-screens", 11 Dec 2026). A Steward of the whole
+organisation sees, under Steward › Signed-in browsers, only the browsers that have opened that
+organisation (migration 0090), with the browser and when it was last active, never the address. A
+browser a member uses only for another organisation is that organisation's business. Signing a
+person, or everyone, out of an organisation ends their browsers that had opened it and refuses there
+any of their browsers issued before it, so a browser that kept quiet cannot open it afterwards; the
+person signs in again. Disabling an account ends every session it has, its AI app connections
+included, so enabling it again revives none (ASVS 5.0.0 7.4.2, read 2026-12-11).
+

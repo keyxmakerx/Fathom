@@ -531,8 +531,18 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   key and a key-check code to read out, and the steward confirms everyone waiting with one signature action
   (up to 500, full list shown first, proposal checked against the rows before signing); steward requests one
   at a time, second-steward approval in the same screen, per-person page with Remove and Give more access.
-  Not built: removing access given to the whole organisation (the server's revoke route needs a folder),
-  making an existing member a Steward, the contact email after confirmation.
+  #50: Remove works on access given to the whole organisation, and Give more access makes an existing
+  member a Steward (a day's wait for a sole Steward, otherwise a second Steward). Steward › Signed-in
+  browsers (the organisation's Steward only) lists every browser that has opened the organisation, 50
+  at a time with a search, and signs out one, one person's or everyone else's (ADR-0057 amendment
+  2026-12-11, migration 0090). Disabling an account ends its sessions, AI app connections and view
+  links. Share › Invite someone new adds a person to that design's folder only. **View links** (#50,
+  pick A, migration 0091): once a Steward of the whole organisation allows them (Steward › View links),
+  a Steward of a design's folder makes a read-only snapshot link from Share › View link, layout always,
+  addresses and notes when ticked, 1, 7 or 30 days; someone with no account opens it at `/view#…`; every
+  open is on the history, 60 an hour at most; it stops when ended, expired, switched off, or its maker
+  stops being a Steward there. Steward › AI is now "AI and API", with a script example through the
+  helper's signed `get` and `post`. Not built: the contact email after confirmation.
 - **About Fathom** (You panel) lists every shipped library and licence; `scripts/licences-npm.mjs` fails
   CI when a package's licence is off `deny.toml`'s list or the list and lockfile disagree (`--write` fixes).
 - **What a pasted Junos SRX config now records for the path trace** (ADR-0061 item 9, schema 0.17).
@@ -1112,8 +1122,8 @@ step commands. It is a teaching aid, not a control: the page's text can still be
 **View sharing** (ADR-0061 round 9, #102). A steward's **Share** button in the bar opens a panel with
 PERSON / CAN rows: **View** (see everything, change nothing) or **Draw**. Only people already in the
 organisation can be added. The grant is signed in the steward's enrolled browser and the server
-re-derives every signed field. Shares do not expire and cover everything inside the scope. Not built:
-outside invites, a public link.
+re-derives every signed field. Shares do not expire and cover everything inside the scope. Outside
+invites and view links (a read-only snapshot for someone with no account) came with #50.
 
 **Print pack** (#39, round 10). Print lists pages with counts: This view (also a PNG drawn by the browser
 from the canvas), Rack elevations, Cable schedule, Port map; "Make PDF" opens the preview and the browser's

@@ -52,6 +52,12 @@ import { bootLessonMirror } from '../lessons/useLessonChecks';
 import './home.css';
 import { EmptyState } from '../ui/EmptyState';
 import { SkeletonRows } from '../ui/Skeleton';
+import { readPref, writePref } from '../../prefs';
+
+/** Where this browser keeps the organisation Home last showed, per account. */
+export function homeOrganisationKey(accountId: string | null): string {
+  return `fathom.home.organisation.${accountId ?? 'anon'}`;
+}
 
 /** The design's access in the bar's words ("View only"), not the server's ("read"). */
 function accessWord(capability: string): string {
@@ -187,7 +193,13 @@ export function Home({
       .then((orgs) => {
         if (cancelled) return;
         setOrganisations({ status: 'ready', value: orgs });
-        setSelectedOrgId((current) => current ?? orgs[0]?.organisationId ?? null);
+        // The organisation this browser last showed, while it is still one of theirs: opening
+        // Home opens the organisation it shows, and that organisation's Steward then sees this
+        // browser under Signed-in browsers (#50). A browser used only for the second of two
+        // organisations should stop showing the first once it has been chosen.
+        const remembered = readPref(homeOrganisationKey(accountId));
+        const kept = orgs.find((o) => o.organisationId === remembered)?.organisationId;
+        setSelectedOrgId((current) => current ?? kept ?? orgs[0]?.organisationId ?? null);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -196,7 +208,13 @@ export function Home({
     return () => {
       cancelled = true;
     };
+    // Read once, for the account Home opened as.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (selectedOrgId !== null) writePref(homeOrganisationKey(accountId), selectedOrgId);
+  }, [accountId, selectedOrgId]);
 
   useEffect(() => {
     if (selectedOrgId === null) {
