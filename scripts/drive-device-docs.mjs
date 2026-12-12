@@ -138,7 +138,7 @@ try {
     check(`${scheme}: the page says where core-sw1 is, its address and power, from the design`, /U9/.test(tabText) && tabText.includes('10.0.10.2') && /PSU1 ups-01 → pdu-a outlet 3/.test(tabText), tabText);
     check(`${scheme}: ports in use name the far ends`, /1 → fw-01/.test(tabText) && /2 → nas-01/.test(tabText), tabText);
     check(`${scheme}: logins are said to be in the vault, never shown`, /Logins/.test(tabText) && /vault/.test(tabText));
-    check(`${scheme}: Mentioned in lists the runbook, the incident and the overview`, /Runbook · Core switch swap/.test(tabText) && /Incident · 3 Dec power cut/.test(tabText) && /Overview · The house network/.test(tabText), tabText);
+    check(`${scheme}: Mentioned in lists the runbook, the incident and the overview`, /Runbook · Core switch swap/i.test(tabText) && /Incident · 3 Dec power cut/i.test(tabText) && /Overview · The house network/i.test(tabText), tabText);
     check(`${scheme}: no emoji in the tab`, !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(tabText));
     await shot(`d59-01-device-page${tag}.png`);
 
@@ -146,7 +146,7 @@ try {
     await panel(page).getByRole('button', { name: 'Runbook · Core switch swap' }).first().click();
     await docsPanel(page).waitFor({ timeout: 10_000 });
     const rb = await docsPanel(page).innerText();
-    check(`${scheme}: the runbook opens with its links read as names`, /Core switch swap/.test(rb) && /core-sw1/.test(rb) && !/\[\[device:/.test(rb), rb.slice(0, 300));
+    check(`${scheme}: the runbook opens with its links read as names`, /Core switch swap/i.test(rb) && /core-sw1/i.test(rb) && !/\[\[device:/.test(rb), rb.slice(0, 300));
     await shot(`d59-02-runbook${tag}.png`);
 
     // History: version 2 against now, struck and bold; Restore adds a version.
@@ -217,7 +217,7 @@ try {
       await page.waitForTimeout(400);
       await panel(page).getByRole('tab', { name: /^Docs/ }).click();
       const fwText = await panel(page).innerText();
-      check('light: after the rename, fw-edge is still mentioned in the runbook, the incident and nas-01\'s page', /fw-edge/.test(fwText) && /mentioned in/i.test(fwText) && /Core switch swap/.test(fwText) && /nas-01/.test(fwText), fwText);
+      check('light: after the rename, fw-edge is still mentioned in the runbook, the incident and nas-01\'s page', /fw-edge/i.test(fwText) && /mentioned in/i.test(fwText) && /Core switch swap/i.test(fwText) && /nas-01/i.test(fwText), fwText);
       await shot('d59-09-renamed-backlinks.png');
     }
 

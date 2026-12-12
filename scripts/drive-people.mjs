@@ -256,8 +256,8 @@ async function runProof(browser, ctxA, seed) {
   await shotA('i2-link-card');
   check('I1. the link card shows the link and a sign-in name with no @', /\/invite#inv_[0-9a-f]{64}$/.test(jo.link) && !jo.signInName.includes('@'), jo.signInName);
   const cardText = (await A.getByTestId('invite-link-card').innerText()).replace(/\s+/g, ' ');
-  check('I1. it says Fathom does not email it and that it works once', /Fathom does not email this/.test(cardText) && /works once/.test(cardText));
-  await A.getByRole('button', { name: 'Invite someone else' }).click();
+  check('I1. it says Fathom has not mailed it and that it works once', /Fathom has not mailed this/.test(cardText) && /works once/.test(cardText));
+  await A.getByRole('button', { name: 'Add someone else' }).click();
 
   const mk = async (spec) => {
     const form = await invite(A, spec);
