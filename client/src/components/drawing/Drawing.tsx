@@ -42,7 +42,8 @@ import { useSuggestGhosts } from './suggestGhosts';
 import { TroubleCanvasBridge, useTroubleFade } from './troubleFade';
 import type { PortTarget } from './plansMarks';
 import { useSettledView } from './settledView';
-import { endOffScreen, stubTagText, type StubEnd } from './stubs';
+import { endOffScreen, stubTagText, type StubEnd, type Stubbed } from './stubs';
+import { farApart, stubEnds } from './farStubs';
 import { SAID_AS, cableSays, cablesSay } from './thingSays';
 import { viewShowsAny } from '../design/resume';
 import type { Bundle } from './bundles';
@@ -1555,22 +1556,35 @@ function DrawingInner({
   for (const rack of view.racks) for (const c of rack.chassis) chassisInfo.set(c.id, { hostname: c.hostname, rackLabel: rack.label });
   const centreOf = (b: PortPoint): { x: number; y: number } => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
   const stubbed = stubbedRef.current;
-  function stubFor(key: string, a: RealEnd, b: RealEnd, pa: PortPoint | null, pb: PortPoint | null, count = 1): [StubEnd, StubEnd] | undefined {
-    if (pa == null || pb == null) return undefined;
+  // A port with no box on the face shown (a rear port, seen from the front) stubs from its device's own box.
+  const deviceBox = (chassisId: string): PortPoint | null => {
+    const plate = plates.get(chassisId);
+    return plate == null ? null : { x: plate.x, y: plate.y, w: RACK_INNER_PX, h: (plate.node.data as ChassisNodeData).chassis.heightU * U_PX };
+  };
+  // Where each rack is drawn, for "far away" (`farStubs.ts`).
+  const rackAt = new Map<string, { x: number; y: number }>();
+  for (const n of nodes) if (n.type === 'rack') rackAt.set((n.data as RackNodeData).rack.id, n.position);
+  /** The stubs a cable or band draws instead of its whole line, and the boxes they start from; none: whole. */
+  function stubFor(key: string, a: RealEnd, b: RealEnd, pa: PortPoint | null, pb: PortPoint | null, count = 1): Stubbed | undefined {
+    const boxA = pa ?? deviceBox(a.chassisId);
+    const boxB = pb ?? deviceBox(b.chassisId);
+    if (boxA == null || boxB == null) return undefined;
     const was = stubbed.has(key);
-    const off = endOffScreen(centreOf(pa), settled.rect, settled.zoom, was) || endOffScreen(centreOf(pb), settled.rect, settled.zoom, was);
-    if (off) stubbed.add(key);
+    const off = [endOffScreen(centreOf(boxA), settled.rect, settled.zoom, was), endOffScreen(centreOf(boxB), settled.rect, settled.zoom, was)] as const;
+    const far = a.rackId != null && b.rackId != null && farApart(rackAt.get(a.rackId), rackAt.get(b.rackId), RACK_NODE_WIDTH + RACK_GAP_PX);
+    const which = stubEnds(far, off);
+    if (off[0] || off[1]) stubbed.add(key);
     else stubbed.delete(key);
-    if (!off) return undefined;
+    if (which == null) return undefined;
     // The stub at `own` names the far end `far`, and clears `own`'s rack frame.
-    const tag = (far: RealEnd, own: RealEnd): StubEnd => {
-      const info = chassisInfo.get(far.chassisId);
+    const tag = (farEnd: RealEnd, own: RealEnd): StubEnd => {
+      const info = chassisInfo.get(farEnd.chassisId);
       const rack = own.rackId != null ? rf.getInternalNode(rackNodeId(own.rackId)) : undefined;
       const y = rack?.internals.positionAbsolute.y;
       const frame = y != null && rack?.measured.height != null ? { top: y, bottom: y + rack.measured.height } : undefined;
-      return { text: stubTagText(info?.hostname ?? '', info?.rackLabel ?? null, count), panTo: far.chassisId, frame };
+      return { text: stubTagText(info?.hostname ?? '', info?.rackLabel ?? null, count), panTo: farEnd.chassisId, frame };
     };
-    return [tag(b, a), tag(a, b)];
+    return { stub: [tag(b, a), tag(a, b)], ends: [boxA, boxB] };
   }
   const handlePanTo = (chassisId: string) => {
     const n = rf.getInternalNode(chassisNodeId(chassisId));
@@ -1690,14 +1704,15 @@ function DrawingInner({
     const boxes: [PortPoint | null, PortPoint | null] = [portBox(real[0]!), real.length === 2 ? portBox(real[1]!) : null];
     const l0 = endLabels.get(`${cable.id}:0`);
     const l1 = endLabels.get(`${cable.id}:1`);
+    const stubbedHere = real.length === 2 ? stubFor(cable.id, real[0]!, real[1]!, boxes[0], boxes[1]) : undefined;
     const edgeData: CableEdgeData = {
       cable,
       onSelect: edgeHandlers.selectCable,
       onHoverChange: handleHoverCable,
       portPairLabel,
-      ends: boxes[0] != null || boxes[1] != null ? boxes : undefined,
+      ends: stubbedHere?.ends ?? (boxes[0] != null || boxes[1] != null ? boxes : undefined),
       endLabels: l0 != null && l1 != null ? [l0, l1] : undefined,
-      stub: real.length === 2 ? stubFor(cable.id, real[0]!, real[1]!, boxes[0], boxes[1]) : undefined,
+      stub: stubbedHere?.stub,
       onPanTo: edgeHandlers.panTo,
       dashed: dashedCableIds?.has(cable.id) ?? false,
       tied: tiePlan?.routes.get(cable.id),
@@ -1723,7 +1738,7 @@ function DrawingInner({
     } satisfies CableEdgeType;
   }
 
-  function stubForBundle(bundle: Bundle, pa: PortPoint | null, pb: PortPoint | null): [StubEnd, StubEnd] | undefined {
+  function stubForBundle(bundle: Bundle, pa: PortPoint | null, pb: PortPoint | null): Stubbed | undefined {
     const m = realEndsOf(bundle.members[0]!);
     const a = m.find((e) => e.chassisId === bundle.chassisA);
     const b = m.find((e) => e.chassisId === bundle.chassisB);
@@ -1746,14 +1761,16 @@ function DrawingInner({
       const mean = (f: (b: PortPoint) => number) => boxes.reduce((n, b) => n + f(b), 0) / boxes.length;
       return { x: mean((b) => b.x), y: mean((b) => b.y), w: mean((b) => b.w), h: mean((b) => b.h) };
     };
-    const ends: [PortPoint | null, PortPoint | null] = [side(bundle.chassisA), side(bundle.chassisB)];
+    const sides: [PortPoint | null, PortPoint | null] = [side(bundle.chassisA), side(bundle.chassisB)];
+    const stubbedHere = stubForBundle(bundle, sides[0], sides[1]);
     const bundleData: BundleEdgeData = {
       bundle,
       fanned,
       onFan: setFannedBundleKey,
-      ends,
-      stub: stubForBundle(bundle, ends[0], ends[1]),
+      ends: stubbedHere?.ends ?? sides,
+      stub: stubbedHere?.stub,
       onPanTo: edgeHandlers.panTo,
+      onHoverChange: handleHoverCable,
     };
     edges.push({
       id: `bundle:${bundle.key}`,

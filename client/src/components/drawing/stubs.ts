@@ -2,6 +2,8 @@
  * draws a short run out of each end, fading, and ends in a tag naming the far
  * end; clicking the tag pans there. Not a setting. Pure. */
 
+import type { PortPoint } from './cableEnds';
+
 /** How far a stub runs before it has faded out. */
 export const STUB_RUN_PX = 56;
 
@@ -17,6 +19,13 @@ export interface StubEnd {
   panTo: string;
   /** The frame (header included) of the rack this stub starts in, flow y, so its tag sits clear of it. */
   frame?: { top: number; bottom: number };
+}
+
+/** A cable or band drawn as stubs: each end's stub, and the box each starts from (a port's, or for a port
+ * with no box on the face shown, its device's). */
+export interface Stubbed {
+  stub: [StubEnd, StubEnd];
+  ends: [PortPoint, PortPoint];
 }
 
 /** An end this far (screen px) outside the visible canvas still counts as visible. */

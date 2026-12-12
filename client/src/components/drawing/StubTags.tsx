@@ -57,8 +57,8 @@ export function StubTags({
             type="button"
             className="drawing-stub__tag nodrag nopan"
             style={{ fontSize: `${12 / zoom}px`, transform: `translate(${r.d2.dx > 0 ? '0%' : r.d2.dx < 0 ? '-100%' : '-50%'}, ${r.d2.dy > 0 ? '0%' : r.d2.dy < 0 ? '-100%' : '-50%'}) translate(${r.end.x}px, ${r.end.y}px)` }}
-            onMouseEnter={() => onHover?.(true)}
-            onMouseLeave={() => onHover?.(false)}
+            data-stub-for={id}
+            onMouseEnter={() => (onHover != null ? hoverUntilLeft(id, onHover) : undefined)}
             onClick={(event: MouseEvent) => {
               event.stopPropagation();
               onPanTo(stubs[i]!.panTo);
@@ -70,4 +70,18 @@ export function StubTags({
       </EdgeLabels>
     </>
   );
+}
+
+/** Pointing at a tag lights its cable, which then draws whole with its tags drawn again: the tag under the pointer
+ * is a new element, and the old one's leave never comes. So the light goes out on the first pointer move that is
+ * not over one of this cable's tags, wherever the tags are by then. */
+function hoverUntilLeft(id: string, onHover: (on: boolean) => void): void {
+  onHover(true);
+  const move = (e: PointerEvent) => {
+    const tag = e.target instanceof Element ? e.target.closest('[data-stub-for]') : null;
+    if (tag?.getAttribute('data-stub-for') === id) return;
+    window.removeEventListener('pointermove', move, true);
+    onHover(false);
+  };
+  window.addEventListener('pointermove', move, true);
 }

@@ -5,21 +5,11 @@
 // Usage: bash scripts/build-wasm.sh (once), `npm ci` in client/, then
 //   node scripts/bench-drawing.mjs [--count 2100] [--runs 5] [--json out.json]
 // Overrides: FATHOM_ROOT, PW_PLAYWRIGHT, PW_CHROMIUM, FATHOM_DRIVE_CPU_THROTTLE.
-import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
-import { copyHarness, harnessFiles } from './drive-lib/run.mjs';
+import { openBuiltHarness } from './drive-lib/builtHarness.mjs';
 
-const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
-const { chromium } = pw.default ?? pw;
-
-const ROOT = process.env.FATHOM_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const CLIENT = join(ROOT, 'client');
-const DRIVE_LIB = join(ROOT, 'scripts/drive-lib');
-const CHROME = process.env.PW_CHROMIUM || '/opt/pw-browsers/chromium';
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : dflt;
@@ -41,34 +31,8 @@ const LONG_TASKS = Number(arg('long-tasks', '0'));
 // --probe-edges: after opening, describe the longest cables drawn across the screen (ends, stub or whole, size).
 const PROBE_EDGES = process.argv.includes('--probe-edges');
 
-if (!existsSync(join(CLIENT, 'public/engine/fathom_wasm.wasm'))) {
-  console.error('client/public/engine/fathom_wasm.wasm does not exist; run: bash scripts/build-wasm.sh');
-  process.exit(2);
-}
-
-// This run's own harness file names (drive-lib/run.mjs), so a drive running alongside is left alone.
-const HARNESS = harnessFiles(CLIENT);
-const HARNESS_FILES = [HARNESS.html, HARNESS.tsx, HARNESS.seed, HARNESS.catalogue];
-
-const vite = await import(pathToFileURL(createRequire(join(CLIENT, 'package.json')).resolve('vite')).href);
-const out = mkdtempSync(join(tmpdir(), 'fathom-bench-drawing-'));
-let server = null;
-let browser = null;
-try {
-  writeFileSync(HARNESS.html, `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>bench</title></head><body><div id="root"></div><script type="module" src="${HARNESS.script}"></script></body></html>\n`);
-  copyHarness(join(DRIVE_LIB, 'harness.tsx'), HARNESS.tsx, HARNESS);
-  copyFileSync(join(DRIVE_LIB, 'seed.ts'), HARNESS.seed);
-  copyFileSync(join(DRIVE_LIB, 'catalogue.json'), HARNESS.catalogue);
-  console.log('==> building the harness for production');
-  await vite.build({
-    root: CLIENT,
-    configFile: join(CLIENT, 'vite.config.ts'),
-    logLevel: 'error',
-    build: { outDir: out, emptyOutDir: true, minify: !PROFILE, rollupOptions: { input: { drive: HARNESS.html } } },
-  });
-} finally {
-  for (const f of HARNESS_FILES) rmSync(f, { force: true });
-}
+const harness = await openBuiltHarness({ minify: !PROFILE });
+const browser = harness.browser;
 
 /** Main-thread time in a trace by kind of work: the top-level events and the rendering steps inside them. */
 function printTrace(trace) {
@@ -120,9 +84,6 @@ const median = (xs) => {
 };
 
 try {
-  server = await vite.preview({ root: CLIENT, configFile: false, logLevel: 'error', build: { outDir: out }, preview: { host: '127.0.0.1', port: 0 } });
-  const base = server.resolvedUrls.local[0].replace(/\/$/, '');
-  browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await applyDriveCpuThrottle(page);
   const errors = [];
@@ -148,8 +109,7 @@ try {
   };
   await profileStart('open');
   const opened = Date.now();
-  await page.goto(`${base}/${HARNESS.page}?scene=${SCENE}&count=${COUNT}&scale=${arg('scale', '1')}`);
-  await page.waitForFunction((n) => document.querySelectorAll('.react-flow__node-chassis').length >= n, Math.min(COUNT, 1), { timeout: 600_000 });
+  await harness.open(page, SCENE, { count: COUNT, scale: arg('scale', '1') });
   await page.waitForTimeout(1500);
   console.log(`    ${await page.evaluate(() => document.querySelectorAll('.react-flow__node-chassis').length)} chassis nodes on the canvas`);
   console.log(`==> ${COUNT} devices drawn in ${((Date.now() - opened) / 1000).toFixed(1)} s`);
@@ -361,7 +321,5 @@ try {
   if (errors.length) console.log('page errors:', errors.slice(0, 5));
   if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ count: COUNT, runs: RUNS, summary }, null, 2));
 } finally {
-  await browser?.close();
-  await server?.close();
-  rmSync(out, { recursive: true, force: true });
+  await harness.close();
 }

@@ -29,6 +29,8 @@ export interface BundleEdgeData extends Record<string, unknown> {
   /** Far apart: stubs with tags naming each far end, as a lone cable's. */
   stub?: [StubEnd, StubEnd];
   onPanTo?: (chassisId: string) => void;
+  /** Pointing at a stub's tag lights the band as pointing at one of its cables does, so it draws whole. */
+  onHoverChange?: (cableId: string | null) => void;
 }
 
 export type BundleEdgeType = Edge<BundleEdgeData, 'bundle'>;
@@ -86,18 +88,24 @@ export function BundleEdge({ sourceX, sourceY, targetX, targetY, data }: EdgePro
   const midY = mid.y;
   const opacity = dimmed ? 'var(--phantom)' : 1;
 
-  if (data.stub != null && leads != null && data.onPanTo != null) {
+  // Far apart or off screen: stubs; while a tag is pointed at, or a member is lit, the whole band draws too.
+  const stubTags =
+    data.stub != null && leads != null && data.onPanTo != null ? (
+      <StubTags
+        id={bundle.key}
+        colour={bandColour}
+        width={`${width}px`}
+        points={[leads.a, leads.b]}
+        dirs={[{ dx: 0, dy: leads.a.dir }, { dx: 0, dy: leads.b.dir }]}
+        stubs={data.stub}
+        onPanTo={data.onPanTo}
+        onHover={(on) => data.onHoverChange?.(on ? bundle.members[0]!.id : null)}
+      />
+    ) : null;
+  if (stubTags != null && !pointedAt && !bundleLit) {
     return (
       <g className="drawing-bundle drawing-bundle--stub" data-bundle-key={bundle.key} style={{ opacity }}>
-        <StubTags
-          id={bundle.key}
-          colour={bandColour}
-          width={`${width}px`}
-          points={[leads.a, leads.b]}
-          dirs={[{ dx: 0, dy: leads.a.dir }, { dx: 0, dy: leads.b.dir }]}
-          stubs={data.stub}
-          onPanTo={data.onPanTo}
-        />
+        {stubTags}
       </g>
     );
   }
@@ -137,6 +145,7 @@ export function BundleEdge({ sourceX, sourceY, targetX, targetY, data }: EdgePro
           the fan opens and folds off the same region regardless of which
           visual (band or members) currently occupies it. */}
       <path d={d} fill="none" stroke="transparent" strokeWidth={Math.max(width + 12, 18)} pointerEvents="stroke" />
+      {stubTags}
     </g>
   );
 }
