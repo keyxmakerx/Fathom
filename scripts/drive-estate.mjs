@@ -246,6 +246,7 @@ try {
         const rows = page.locator('.drawing-stub__many .shell-popover__row');
         await rows.first().waitFor({ timeout: 5000 }).catch(() => {});
         const n = await rows.count();
+        await page.waitForTimeout(500); // the list's own fade-in, so the picture shows it as it rests
         await page.screenshot({ path: join(SHOTS, '2b-the-core-rack-a-tag-s-list.png') });
         const m = /(\d+) racks/.exec(said);
         check(`${stop.name}: a press on "${said}" lists its racks`, n > 0 && (m == null || n === Number(m[1])), `${n} entries`);

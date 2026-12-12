@@ -1903,6 +1903,10 @@
   max-height: 320px;
   overflow-y: auto;
 }
+/* Open, its list lies over every other tag: they are its siblings in the label layer, drawn after it. */
+.drawing-stub__many:has(> .shell-popover-host > [aria-pressed='true']) {
+  z-index: 1;
+}
 
 /* ---- the Diagram look: plain boxes, square lines ------------------------ */
 .drawing-diagram-box {
