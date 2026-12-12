@@ -548,6 +548,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0180_discovery_status.sql",
         sql: include_str!("../migrations/0180_discovery_status.sql"),
     },
+    // Cable corrections on the organisation's history, and a clear-out of old ones (#126).
+    // Above 0180, which redefines the same entry-type constraint.
+    Migration {
+        version: 190,
+        name: "0190_correction_chain.sql",
+        sql: include_str!("../migrations/0190_correction_chain.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

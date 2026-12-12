@@ -453,6 +453,18 @@ impl From<crypto::CryptoError> for DesignError {
         Self::Crypto(e)
     }
 }
+impl From<crate::chains::ChainStoreError> for DesignError {
+    fn from(e: crate::chains::ChainStoreError) -> Self {
+        use crate::chains::ChainStoreError as C;
+        match e {
+            C::Db(e) => Self::Db(e),
+            C::Keys(e) => Self::Keys(e),
+            C::Crypto(e) => Self::Crypto(e),
+            C::Corrupt(what) => Self::Corrupt(what),
+            C::NoDeployment => Self::Corrupt("deployment identity"),
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The payload's associated data

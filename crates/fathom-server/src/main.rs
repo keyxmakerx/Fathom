@@ -526,6 +526,8 @@ async fn main() -> ExitCode {
         Arc::clone(&operators),
         mail_tls,
     ));
+    // Decided cable corrections are kept a year (#126).
+    tokio::spawn(fathom_server::corrections::run_sweeps(pool.clone()));
 
     // ADR-0055 stream (c): where the console answers, as the console set it
     // (`src/placement.rs`). Loaded once; refreshed on every placement write, by the

@@ -647,6 +647,12 @@ pub enum EntryType {
     /// many `answered`, the `actor`. The one act where Fathom contacts addresses that are not yet
     /// devices, so each run is its own entry.
     DeviceReadSwept,
+    /// A cable correction sent from the floor (migration `0190`, #126): the `design`, `cable`,
+    /// `correction` id, its `kind` word and the `actor`. Never the text.
+    CorrectionSent,
+    /// A cable correction dismissed (migration `0190`, #126): the `design`, `cable`, `correction`
+    /// id and the `actor`. An accepted one is an ordinary design edit, already in its history.
+    CorrectionDismissed,
 }
 
 impl EntryType {
@@ -768,6 +774,8 @@ impl EntryType {
             Self::OrderEvent => "order_event",
             Self::DeviceReadSourceSet => "device_read_source_set",
             Self::DeviceReadSwept => "device_read_swept",
+            Self::CorrectionSent => "correction_sent",
+            Self::CorrectionDismissed => "correction_dismissed",
         }
     }
 
@@ -889,6 +897,8 @@ impl EntryType {
             "order_event" => Some(Self::OrderEvent),
             "device_read_source_set" => Some(Self::DeviceReadSourceSet),
             "device_read_swept" => Some(Self::DeviceReadSwept),
+            "correction_sent" => Some(Self::CorrectionSent),
+            "correction_dismissed" => Some(Self::CorrectionDismissed),
             _ => None,
         }
     }
@@ -1016,7 +1026,9 @@ impl EntryType {
             | Self::OrderTypeSaved
             | Self::OrderEvent
             | Self::DeviceReadSourceSet
-            | Self::DeviceReadSwept => &[ChainKind::Org],
+            | Self::DeviceReadSwept
+            | Self::CorrectionSent
+            | Self::CorrectionDismissed => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation
