@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 
-import { PORT_GLYPHS } from '../ports';
+import { GLYPH_SIZE, PORT_GLYPHS } from '../ports';
 import { CheckBadge } from '../checks/CheckBadge';
 import { PlannedAddressMark } from '../checks/PlannedMark';
 import { cableEndIsDrawn } from './cableEndSpot';
@@ -350,7 +350,7 @@ export function ChassisNode({ data }: NodeProps<ChassisNodeType>) {
                       port={port}
                       inlet={inlet}
                       glyphs={glyphs}
-                      scale={layout.scale}
+                      scale={box.w / GLYPH_SIZE[box.kind].w}
                       liveDrag={liveDrag}
                       portSheath={portSheath}
                       litCableId={litCableId}

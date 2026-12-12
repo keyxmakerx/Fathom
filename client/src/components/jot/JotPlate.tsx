@@ -4,7 +4,7 @@ import { useState, type JSX, type PointerEvent as ReactPointerEvent, type ReactN
 
 import { PORT_FACE_VALUES, faceWords } from '../../document/compat';
 import type { PortView } from '../../document/view';
-import { PORT_GLYPHS } from '../ports';
+import { GLYPH_SIZE, PORT_GLYPHS } from '../ports';
 import { connectorName, type PortBox } from '../drawing/faceplate';
 import { faceCaptions, type JotPlate } from './jotLayout';
 import type { SnappedPort } from './portArrange';
@@ -25,7 +25,9 @@ export interface PortDrag extends SnappedPort {
 function movable(plate: JotPlate, portId: string): boolean {
   if (plate.chassis.model !== '') return false;
   const port = plate.ports.find((p) => p.id === portId);
-  return port !== undefined && port.rowKind === undefined;
+  // A place is thousandths of the port's own face (ADR-0101) and this plate is the front: a port on
+  // another face is arranged in Draw faces.
+  return port !== undefined && port.rowKind === undefined && port.face === 'front';
 }
 
 
@@ -129,7 +131,7 @@ export function Plate(props: {
             onPointerMove={onMoveWire}
             onPointerUp={onEndWire}
           >
-            <Glyph cabled={cabled} scale={plate.layout.scale} title={port.label} />
+            <Glyph cabled={cabled} scale={box.w / GLYPH_SIZE[box.kind].w} title={port.label} />
           </button>
         );
       })}
