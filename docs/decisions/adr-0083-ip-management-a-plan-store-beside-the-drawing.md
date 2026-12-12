@@ -95,6 +95,9 @@ work, or an end date. Nothing in them frees a reservation that was forgotten.
    Steward with one click. A reservation linked to a piece of work becomes *In use* when its
    addresses are drawn, and is released when the work is cancelled. This answers the maintainer's
    point on #23411 (held resources exhaust a pool) without freeing anything nobody looked at.
+   *Note, 12 Dec 2026 (director):* "released when the work is cancelled" is built as a warning
+   with Release on the design's Checks, never automatic: work called off, or done with nothing
+   drawn in the reservation, warns and offers Release.
 
 4. **What the store covers.** *(card: What the first build covers, ticks)*
    - **IPv4 and IPv6** in one parser on both sides: the Rust `InterfaceAddress` scalar and a

@@ -4824,3 +4824,150 @@ async fn an_ai_suggests_an_ip_plan_entry_and_a_person_accepts_or_dismisses_it() 
         "a connection sees only its own ideas"
     );
 }
+
+async fn ai_call_owned(addr: SocketAddr, app: &AiApp, body: Vec<u8>) -> (String, Vec<u8>) {
+    ai_call(addr, app, "POST", "/ai/v1/ip-plan/ideas", &body).await
+}
+
+/// The director's check of #467 (12 Dec 2026). Deciding an IP plan idea needs Draw, as a
+/// design's ideas do; an idea's why is one clean line; an idea with no folder follows the
+/// strictest folder rule in force; and the IP plan itself refuses a credential or an invisible
+/// character whoever sends it.
+#[tokio::test]
+async fn ip_plan_ideas_need_draw_to_decide_and_no_folder_means_the_strictest_rule() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let owner = a_member(&pool, &ring, &estate, "ideas-owner", None, Capability::Draw).await;
+    let reader = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "ideas-reader",
+        None,
+        Capability::Read,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let building = place.building_a.to_string();
+    let policy = |version: i64, ideas_only: &[&str]| {
+        canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[&building])),
+            ("ideasOnlyScopes", strs(ideas_only)),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(version)),
+        ])
+    };
+    let policy_path = format!("/organisations/{o}/ai/policy");
+    let (status, body) = browser(addr, &steward, "POST", &policy_path, &policy(0, &[])).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let key = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+    let prefix = |p: &str, why: &str| {
+        canon(vec![
+            ("kind", s("IpamPrefix")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("prefix", s(p)),
+                    ("status", s("active")),
+                    ("is_pool", Json::Bool(false)),
+                    ("mark_utilised", Json::Bool(false)),
+                ]),
+            ),
+            ("why", s(why)),
+        ])
+    };
+    let suggest = |body: Vec<u8>| ai_call_owned(addr, &key, body);
+
+    // A why with a right-to-left override or a zero-width space is refused, not kept raw.
+    for bad in ["swap \u{202E}txet", "zero\u{200B}width"] {
+        let (status, body) = suggest(prefix("10.0.40.0/24", bad)).await;
+        assert_eq!(status, "400", "{}", text(&body));
+        assert!(text(&body).contains("invisible"), "{}", text(&body));
+    }
+
+    // No folder: it waits, as no folder is ideas-only yet.
+    let (status, body) = suggest(prefix("10.0.40.0/24", "the lab")).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let idea_id = str_of(&obj(&body), "id");
+    async fn decide(
+        addr: SocketAddr,
+        who: &LiveSession,
+        o: OrganisationId,
+        verb: &str,
+        id: &str,
+    ) -> (String, Vec<u8>) {
+        let path = format!("/organisations/{o}/ipam/ideas/{verb}");
+        let body = canon(vec![("id", s(id)), ("version", Json::Int(1))]);
+        browser(addr, who, "POST", &path, &body).await
+    }
+
+    // Someone who may only read sees it but may not dismiss it, and it is still there.
+    let reader_session = sign_in(addr, &reader).await;
+    let (status, body) = decide(addr, &reader_session, o, "dismiss", &idea_id).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("needs Draw"), "{}", text(&body));
+    let (status, body) = decide(addr, &reader_session, o, "accept", &idea_id).await;
+    assert_eq!(status, "403", "{}", text(&body));
+
+    // A folder asks for a second person, so the owner may not accept their own no-folder idea.
+    let (status, body) = decide(addr, &owner_session, o, "accept", &idea_id).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("second person"), "{}", text(&body));
+    let (status, body) = decide(addr, &steward, o, "accept", &idea_id).await;
+    assert_eq!(status, "200", "{}", text(&body));
+
+    // Once a folder takes ideas only, an idea with no folder is refused too.
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &policy_path,
+        &policy(1, &[&building]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let (status, body) = suggest(prefix("10.0.41.0/24", "more room")).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("ideas only"), "{}", text(&body));
+
+    // The plan's own create refuses a credential or an invisible character, from anyone.
+    for (note, says) in [
+        ("snmp-server community s3cr3tR0 RO", "password or key"),
+        ("lab\u{200B}net", "invisible"),
+    ] {
+        let (status, body) = browser(
+            addr,
+            &steward,
+            "POST",
+            &format!("/organisations/{o}/ipam/create"),
+            &canon(vec![
+                ("kind", s("prefix")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("prefix", s("10.0.42.0/24")),
+                        ("status", s("active")),
+                        ("is_pool", Json::Bool(false)),
+                        ("mark_utilised", Json::Bool(false)),
+                        ("note", s(note)),
+                    ]),
+                ),
+            ]),
+        )
+        .await;
+        assert_eq!(status, "422", "{}", text(&body));
+        assert!(text(&body).contains(says), "{says}: {}", text(&body));
+    }
+}

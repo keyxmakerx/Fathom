@@ -459,7 +459,66 @@ pub fn validate(kind: Kind, fields: &Fields) -> Result<Fields, IpamError> {
         }
     }
     check_kind_rules(kind, &out)?;
+    refuse_unsafe_text(kind, &out)?;
     Ok(out)
+}
+
+/// Whether `field` of a `kind` record names another record or a folder by its id. Those ids
+/// are ULIDs, which the redaction gate's bare check would read as a key; one in such a field is
+/// an id when it is exactly a canonical ULID, and only then.
+fn names_by_id(kind: Kind, field: &str) -> bool {
+    match field {
+        "vrf" | "folder" | "nat_outside" => true,
+        "holder" => kind == Kind::Reservation,
+        "vlan" => kind == Kind::Prefix,
+        "group" => kind == Kind::Vlan,
+        "range" => kind == Kind::Asn,
+        "parent" => kind == Kind::Reservation,
+        "import_targets" | "export_targets" => kind == Kind::Vrf,
+        _ => false,
+    }
+}
+
+/// Whether a value that leaves, or that an AI sends, in `field` of a `kind` record reads as a
+/// password or key. An id where an id belongs is not one.
+pub fn field_looks_secret(kind: Kind, field: &str, value: &Json) -> bool {
+    match value {
+        Json::Str(s) if names_by_id(kind, field) && crate::ai::canonical_ulid(s).is_some() => false,
+        Json::Str(s) => fathom_ingest::redact::looks_like_credential_bare(s),
+        Json::Arr(items) => items.iter().any(|v| field_looks_secret(kind, field, v)),
+        Json::Obj(m) => m.iter().any(|(k, v)| {
+            fathom_ingest::redact::looks_like_credential_bare(k) || field_looks_secret(kind, "", v)
+        }),
+        _ => false,
+    }
+}
+
+/// Rule 4 on the server: no text in the plan holds a control or invisible character
+/// (`field_defs::is_unsafe_char`), or reads as a password or key (the redaction gate's bare
+/// check), whoever sent it. Every create and update passes here through [`validate`].
+fn refuse_unsafe_text(kind: Kind, fields: &Fields) -> Result<(), IpamError> {
+    fn has_unsafe(v: &Json) -> bool {
+        match v {
+            Json::Str(s) => s
+                .chars()
+                .any(|c| !matches!(c, '\n' | '\r' | '\t') && crate::field_defs::is_unsafe_char(c)),
+            Json::Arr(items) => items.iter().any(has_unsafe),
+            _ => false,
+        }
+    }
+    for (name, value) in fields {
+        if has_unsafe(value) {
+            return Err(invalid(format!(
+                "{name} holds a control or invisible character; type it again"
+            )));
+        }
+        if field_looks_secret(kind, name, value) {
+            return Err(invalid(format!(
+                "{name} reads as a password or key, and the IP plan keeps none; leave it out"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The rules a field's own type cannot say.

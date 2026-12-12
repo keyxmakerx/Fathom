@@ -30,7 +30,7 @@ use fathom_canon::Json;
 use crate::ai::{covers, AiError, AiSession};
 use crate::ai_reading::Tier;
 use crate::grants::Authority;
-use crate::ipam::{self, IpamError, IpamKeys, Kind, Record};
+use crate::ipam::{self, field_looks_secret, IpamError, IpamKeys, Kind, Record};
 
 /// The plan kinds that leave, as the store spells them.
 const KINDS: [Kind; 9] = [
@@ -68,35 +68,6 @@ fn ipam_error(e: IpamError) -> AiError {
         IpamError::Authority(e) => AiError::Authority(e),
         IpamError::NotFound => AiError::NotFound,
         _ => AiError::Unverifiable("an IP plan record that does not open"),
-    }
-}
-
-/// Whether `field` of a `kind` record names another record or a folder by its id. Those ids
-/// are ULIDs, which the redaction gate's bare check would read as a key; one in such a field is
-/// an id when it is exactly a canonical ULID, and only then.
-fn names_by_id(kind: Kind, field: &str) -> bool {
-    match field {
-        "vrf" | "folder" | "nat_outside" => true,
-        "vlan" => kind == Kind::Prefix,
-        "group" => kind == Kind::Vlan,
-        "range" => kind == Kind::Asn,
-        "parent" => kind == Kind::Reservation,
-        "import_targets" | "export_targets" => kind == Kind::Vrf,
-        _ => false,
-    }
-}
-
-/// Whether a value that leaves, or that an AI sends, in `field` of a `kind` record reads as a
-/// password or key. An id where an id belongs is not one.
-pub fn field_looks_secret(kind: Kind, field: &str, value: &Json) -> bool {
-    match value {
-        Json::Str(s) if names_by_id(kind, field) && crate::ai::canonical_ulid(s).is_some() => false,
-        Json::Str(s) => fathom_ingest::redact::looks_like_credential_bare(s),
-        Json::Arr(items) => items.iter().any(|v| field_looks_secret(kind, field, v)),
-        Json::Obj(m) => m.iter().any(|(k, v)| {
-            fathom_ingest::redact::looks_like_credential_bare(k) || field_looks_secret(kind, "", v)
-        }),
-        _ => false,
     }
 }
 

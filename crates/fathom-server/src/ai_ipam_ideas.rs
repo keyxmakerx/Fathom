@@ -170,7 +170,7 @@ pub fn read_asked(body: &[u8], tiers: &BTreeSet<Tier>) -> Result<Asked, AiError>
     };
     let why = match m.remove("why") {
         None | Some(Json::Null) => String::new(),
-        Some(Json::Str(w)) if w.chars().count() <= 1000 => w.trim().to_string(),
+        Some(Json::Str(w)) => crate::ai::clean_line(&w, 1000, true)?,
         Some(_) => return Err(AiError::Malformed("why is text up to 1000 characters")),
     };
     if !m.is_empty() {
@@ -193,9 +193,8 @@ pub fn read_asked(body: &[u8], tiers: &BTreeSet<Tier>) -> Result<Asked, AiError>
     }
     if fields.iter().any(|(name, value)| {
         fathom_ingest::redact::looks_like_credential_bare(name)
-            || crate::ai_ipam::field_looks_secret(kind, name, value)
-    }) || fathom_ingest::redact::looks_like_credential_bare(&why)
-    {
+            || crate::ipam::field_looks_secret(kind, name, value)
+    }) {
         return Err(AiError::LooksSecret);
     }
     Ok(Asked { kind, fields, why })
@@ -331,20 +330,6 @@ async fn open_row(
     })
 }
 
-async fn folder_path(
-    tx: &Transaction<'_>,
-    organisation: &str,
-    folder: &str,
-) -> Result<Option<String>, AiError> {
-    Ok(tx
-        .query_opt(
-            "SELECT path FROM scopes WHERE organisation_id = $1 AND id = $2",
-            &[&organisation, &folder],
-        )
-        .await?
-        .map(|r| r.get(0)))
-}
-
 /// `POST /ai/v1/ip-plan/ideas`: one record an AI thinks belongs in the plan. Checked now, kept
 /// for a person to accept.
 pub async fn suggest(
@@ -387,14 +372,22 @@ pub async fn suggest(
                  folder",
             ))
         }
+        // A record with no folder belongs to the whole organisation, so it follows the strictest
+        // rule in force in any folder (director, 12 Dec 2026).
+        None if !session.policy.ideas_only_scopes.is_empty() => {
+            return Err(AiError::NotAllowed(
+                "some folders here take ideas only, so an idea for the whole organisation is \
+                 steps only too; name a folder, or tell the person what to add",
+            ))
+        }
         None => {}
         Some(f) => {
-            let path = folder_path(tx, &organisation, f)
-                .await?
-                .ok_or(AiError::ChangeRefused(
+            let path = crate::repo::scope_path(tx, &organisation, f).await?.ok_or(
+                AiError::ChangeRefused(
                     "The IP plan would refuse it: folder names no folder in this organisation"
                         .into(),
-                ))?;
+                ),
+            )?;
             if !covers(&session.key.scopes, &path) {
                 return Err(AiError::NotAllowed(
                     "that folder is outside the folders this connection reaches",
@@ -568,8 +561,9 @@ pub struct Decided {
 /// Accept or dismiss one idea. `if_version` is the version the person read. Accepting makes the
 /// record in the person's name with every store check run again (they need what the page needs
 /// to make it), and needs the connection to be live still; in a folder that asks for a second
-/// person, the connection's owner may not accept their own connection's idea. Dismissing needs
-/// Read on its folder and seals what the AI wrote over with nothing.
+/// person (anywhere, for an idea with no folder), the connection's owner may not accept their
+/// own connection's idea. Accepting and dismissing both need Draw on its folder; dismissing seals
+/// what the AI wrote over with nothing.
 pub async fn decide(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -588,6 +582,16 @@ pub async fn decide(
     {
         return Err(AiError::NotFound);
     }
+    // Deciding changes the plan, or throws away what the AI wrote: Draw, as for a design's ideas.
+    if !reader
+        .holds(tx, idea.folder.as_deref(), Capability::Draw)
+        .await
+        .map_err(refusal_person)?
+    {
+        return Err(AiError::NotAllowed(
+            "accepting or dismissing an idea for the IP plan needs Draw where it would go",
+        ));
+    }
     if idea.state != "open" || idea.version != if_version {
         return Err(AiError::Conflict {
             version: idea.version,
@@ -603,17 +607,23 @@ pub async fn decide(
                  accepted; add the record on the IP plan yourself",
             ))?;
         if idea.owner == me {
-            if let Some(f) = &idea.folder {
-                let policy = ai::read_policy(tx, auth.ring, &organisation, false).await?;
-                let path = folder_path(tx, &organisation, f).await?.unwrap_or_default();
-                if !policy.second_person_scopes.is_empty()
-                    && covers(&policy.second_person_scopes, &path)
-                {
-                    return Err(AiError::NotAllowed(
-                        "this folder needs a second person: someone other than the key's owner \
-                         accepts its ideas",
-                    ));
+            let policy = ai::read_policy(tx, auth.ring, &organisation, false).await?;
+            // No folder: the whole organisation, so any folder's second-person rule holds.
+            let needs_second = match &idea.folder {
+                None => !policy.second_person_scopes.is_empty(),
+                Some(f) => {
+                    let path = crate::repo::scope_path(tx, &organisation, f)
+                        .await?
+                        .unwrap_or_default();
+                    !policy.second_person_scopes.is_empty()
+                        && covers(&policy.second_person_scopes, &path)
                 }
+            };
+            if needs_second {
+                return Err(AiError::NotAllowed(
+                    "this needs a second person: someone other than the key's owner accepts \
+                     its ideas",
+                ));
             }
         }
         let keys_now = IpamKeys::derive(auth.tenant_key, &organisation);

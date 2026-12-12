@@ -1057,6 +1057,22 @@ pub(crate) async fn set_scope_place_in_tx(
     Ok(())
 }
 
+/// A scope's materialised path (`a.b.c`, ancestors first) in `organisation`, or `None` when the
+/// organisation has no such scope. The one place that reads it by id.
+pub(crate) async fn scope_path(
+    tx: &Transaction<'_>,
+    organisation: &str,
+    scope: &str,
+) -> Result<Option<String>, tokio_postgres::Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT path FROM scopes WHERE id = $1 AND organisation_id = $2",
+            &[&scope, &organisation],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
 /// Lists `root` and every descendant by one prefix match over `path`
 /// (`docs/PHASE-2-STORAGE-DESIGN.md` §2).
 pub async fn list_subtree(
@@ -1069,14 +1085,9 @@ pub async fn list_subtree(
     let tx = client.transaction().await?;
     authorise(&tx, tenant, actor).await?;
 
-    let root_row = tx
-        .query_opt(
-            "SELECT path FROM scopes WHERE id = $1 AND organisation_id = $2",
-            &[&root.to_string(), &tenant.to_string()],
-        )
+    let root_path = scope_path(&tx, &tenant.to_string(), &root.to_string())
         .await?
         .ok_or(RepoError::NoSuchScope)?;
-    let root_path: String = root_row.get(0);
 
     let rows = tx
         .query(
