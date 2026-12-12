@@ -32,10 +32,12 @@ export function StubTags({
   const runs = points.flatMap((p, i) => {
     const stub = stubs[i];
     if (stub == null) return [];
-    const d = dirs?.[i] ?? axisToward(p, points[1 - i]!);
-    const run = stubRunFor(p, d, stub.frame, zoom);
+    // Where the drawing chose for it to leave (toward the nearer end of its rack), or along the cable's own lead.
+    const from = stub.out ?? p;
+    const d = stub.out != null ? { dx: 0, dy: stub.out.dir } : (dirs?.[i] ?? axisToward(p, points[1 - i]!));
+    const run = stubRunFor(from, d, stub.frame, zoom);
     const tip = { x: run.end.x + (stub.nudge?.dx ?? 0), y: run.end.y + (stub.nudge?.dy ?? 0) };
-    return [{ i, from: p, ...run, tip, d2: d, stub }];
+    return [{ i, from, ...run, tip, d2: d, stub }];
   });
   return (
     <>
@@ -51,22 +53,33 @@ export function StubTags({
         <path key={r.i} d={r.d} fill="none" stroke={`url(#stub-fade-${id}-${r.i})`} strokeWidth={width} strokeLinecap="butt" className="drawing-stub__run" />
       ))}
       <EdgeLabels>
-        {runs.map((r) => (
-          <button
-            key={r.i}
-            type="button"
-            className="drawing-stub__tag nodrag nopan"
-            style={{ fontSize: `${12 / zoom}px`, transform: `translate(${r.d2.dx > 0 ? '0%' : r.d2.dx < 0 ? '-100%' : '-50%'}, ${r.d2.dy > 0 ? '0%' : r.d2.dy < 0 ? '-100%' : '-50%'}) translate(${r.tip.x}px, ${r.tip.y}px)` }}
-            data-stub-for={id}
-            onMouseEnter={() => (onHover != null ? hoverUntilLeft(id, onHover) : undefined)}
-            onClick={(event: MouseEvent) => {
-              event.stopPropagation();
-              onPanTo(r.stub.panTo);
-            }}
-          >
-            {r.stub.text}
-          </button>
-        ))}
+        {runs.map((r) => {
+          if (r.stub.noTag === true) return null;
+          const at = { fontSize: `${12 / zoom}px`, transform: `translate(${r.d2.dx > 0 ? '0%' : r.d2.dx < 0 ? '-100%' : '-50%'}, ${r.d2.dy > 0 ? '0%' : r.d2.dy < 0 ? '-100%' : '-50%'}) translate(${r.tip.x}px, ${r.tip.y}px)` };
+          // A tag for several far ends pans to none of them; its title lists them.
+          if (r.stub.many != null)
+            return (
+              <span key={r.i} className="drawing-stub__tag drawing-stub__tag--many" style={at} title={r.stub.many.join('\n')} data-stub-for={id}>
+                {r.stub.text}
+              </span>
+            );
+          return (
+            <button
+              key={r.i}
+              type="button"
+              className="drawing-stub__tag nodrag nopan"
+              style={at}
+              data-stub-for={id}
+              onMouseEnter={() => (onHover != null ? hoverUntilLeft(id, onHover) : undefined)}
+              onClick={(event: MouseEvent) => {
+                event.stopPropagation();
+                onPanTo(r.stub.panTo);
+              }}
+            >
+              {r.stub.text}
+            </button>
+          );
+        })}
       </EdgeLabels>
     </>
   );

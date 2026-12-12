@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { axisToward, boxOffScreen, endOffScreen, packStubTags, stubRun, stubTagText, visibleRect, type StubEnd, type TagSpot } from './stubs';
+import { axisToward, boxOffScreen, endOffScreen, mergePanelTags, packStubTags, stubOut, stubRun, stubTagText, visibleRect, type StubEnd, type TagSpot } from './stubs';
 
 describe('stubs', () => {
   it('is off screen only past the inset, and sticky at the edge', () => {
@@ -42,7 +42,7 @@ describe('stubs', () => {
 });
 
 describe('tags that would land on one another are spaced (i72 fix 3)', () => {
-  const spot = (key: string, x: number, y: number, dir: 1 | -1, text = '→ lon1-srv0155 · in rack LON1-A16'): TagSpot => ({ key, tip: { x, y }, dir, end: { text, panTo: key } as StubEnd });
+  const spot = (key: string, x: number, y: number, dir: 1 | -1, text = '→ lon1-srv0155 · in rack LON1-A16'): TagSpot => ({ key, own: key, tip: { x, y }, dir, end: { text, panTo: key } as StubEnd });
   /** The tag's box in flow px at zoom 1, as `drawing.css` draws it (12 px mono, 2 px by 6 px of padding, a border). */
   const box = (s: TagSpot) => {
     const w = s.end.text.length * 12 * 0.6 + 14;
@@ -73,7 +73,7 @@ describe('tags that would land on one another are spaced (i72 fix 3)', () => {
 
 describe('tags beside racks of different heights share one stack', () => {
   it('tips a little apart in one aisle are packed together', () => {
-    const mk = (key: string, x: number, y: number): TagSpot => ({ key, tip: { x, y }, dir: 1, end: { text: '→ lon2-a01-cpp5 · in rack LON2-A01 · ×2', panTo: key } as StubEnd });
+    const mk = (key: string, x: number, y: number): TagSpot => ({ key, own: key, tip: { x, y }, dir: 1, end: { text: '→ lon2-a01-cpp5 · in rack LON2-A01 · ×2', panTo: key } as StubEnd });
     const a = mk('a', 0, 1000);
     const b = mk('b', 10, 1012);
     packStubTags([a, b], 1);
@@ -86,8 +86,8 @@ describe('tags beside racks of different heights share one stack', () => {
 describe('the two sides of a narrow aisle', () => {
   it('tags hanging down from one row and up from the next overlap none another', () => {
     const text = '→ lon2-a01-cpp5 · in rack LON2-A01 · ×2';
-    const down = Array.from({ length: 8 }, (_, i): TagSpot => ({ key: `d${i}`, tip: { x: i * 3, y: 0 }, dir: 1, end: { text, panTo: 'x' } as StubEnd }));
-    const up = Array.from({ length: 8 }, (_, i): TagSpot => ({ key: `u${i}`, tip: { x: i * 3, y: 60 }, dir: -1, end: { text, panTo: 'x' } as StubEnd }));
+    const down = Array.from({ length: 8 }, (_, i): TagSpot => ({ key: `d${i}`, own: `d${i}`, tip: { x: i * 3, y: 0 }, dir: 1, end: { text, panTo: 'x' } as StubEnd }));
+    const up = Array.from({ length: 8 }, (_, i): TagSpot => ({ key: `u${i}`, own: `u${i}`, tip: { x: i * 3, y: 60 }, dir: -1, end: { text, panTo: 'x' } as StubEnd }));
     const all = [...down, ...up];
     packStubTags(all, 1);
     const h = 12 * 1.2 + 6;
@@ -101,5 +101,50 @@ describe('the two sides of a narrow aisle', () => {
         const [b0, b1] = span(all[j]!);
         expect(a0 < b1 && b0 < a1, `${all[i]!.key} and ${all[j]!.key}`).toBe(false);
       }
+  });
+});
+
+describe('one tag per patch panel, leaving toward the nearer end of its rack (card i72)', () => {
+  const frame = { top: 0, bottom: 1000 };
+  it('a stub leaves toward the nearer end of its rack frame, never down the length of the rack', () => {
+    const lead = { x: 0, y: 0, dir: 1 as const };
+    // A panel at the top of the rack, its port in the lower row: up and out of the port's top, not down past the fans.
+    expect(stubOut({ x: 100, y: 40, w: 10, h: 8 }, frame, lead)).toEqual({ x: 105, y: 40, dir: -1 });
+    expect(stubOut({ x: 100, y: 900, w: 10, h: 8 }, frame, lead)).toEqual({ x: 105, y: 908, dir: 1 });
+    expect(stubOut({ x: 100, y: 900, w: 10, h: 8 }, undefined, lead)).toBe(lead);
+  });
+
+  const far = (name: string, rack: string | null, count = 2) => ({ name, rack, count });
+  const spotOf = (key: string, own: string, x: number, dir: 1 | -1, f: { name: string; rack: string | null; count: number }): TagSpot => ({
+    key,
+    own,
+    tip: { x, y: 0 },
+    dir,
+    end: { text: stubTagText(f.name, f.rack, f.count), panTo: f.name, far: f },
+  });
+
+  it('every stub leaving one device the same way shares one tag, the one in the middle, with the count', () => {
+    const spots = [10, 20, 30, 40, 50].map((x, i) => spotOf(`t${i}`, 'cpp5', x, -1, far(`lon1-a${10 + i}-pp1`, `LON1-A${10 + i}`)));
+    const kept = mergePanelTags(spots);
+    expect(kept).toEqual([spots[2]]);
+    expect(spots[2]!.end.text).toBe('→ 5 racks · ×10');
+    expect(spots[2]!.end.many).toEqual(['lon1-a10-pp1 · in rack LON1-A10 · ×2', 'lon1-a11-pp1 · in rack LON1-A11 · ×2', 'lon1-a12-pp1 · in rack LON1-A12 · ×2', 'lon1-a13-pp1 · in rack LON1-A13 · ×2', 'lon1-a14-pp1 · in rack LON1-A14 · ×2']);
+    expect(spots.filter((s) => s.end.noTag === true).length).toBe(4);
+  });
+  it('names the one rack when every far end is in it, and the one device when they share it', () => {
+    const one = [spotOf('a', 'pp1', 0, 1, far('lon1-a01-cpp1', 'LON1-A01')), spotOf('b', 'pp1', 10, 1, far('lon1-a01-cpp4', 'LON1-A01'))];
+    expect(mergePanelTags(one)[0]!.end.text).toBe('→ 2 devices · in rack LON1-A01 · ×4');
+    const same = [spotOf('a', 'pp1', 0, 1, far('lon1-a01-cpp1', 'LON1-A01')), spotOf('b', 'pp1', 10, 1, far('lon1-a01-cpp1', 'LON1-A01', 1))];
+    const [kept] = mergePanelTags(same);
+    expect(kept!.end.text).toBe('→ lon1-a01-cpp1 · in rack LON1-A01 · ×3');
+    expect(kept!.end.many).toBeUndefined();
+  });
+  it('keeps the tags of other devices and of the other side apart, and lists at most twelve far ends', () => {
+    const spots = [spotOf('a', 'x', 0, 1, far('p', 'R1')), spotOf('b', 'x', 0, -1, far('q', 'R2')), spotOf('c', 'y', 0, 1, far('r', 'R3'))];
+    expect(mergePanelTags(spots)).toEqual(spots);
+    const many = Array.from({ length: 20 }, (_, i) => spotOf(`m${i}`, 'core', i, 1, far(`d${String(i).padStart(2, '0')}`, `R${i}`)));
+    const [kept] = mergePanelTags(many);
+    expect(kept!.end.many).toHaveLength(13);
+    expect(kept!.end.many![12]).toBe('and 8 more');
   });
 });

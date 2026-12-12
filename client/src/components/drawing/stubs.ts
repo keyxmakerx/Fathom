@@ -21,6 +21,32 @@ export interface StubEnd {
   frame?: { top: number; bottom: number };
   /** Where the tag moves from its stub's tip so it overlaps no other tag, flow px (`packStubTags`). */
   nudge?: { dx: number; dy: number };
+  /** Where the stub leaves its port and which way, flow (`stubOut`); without it, the cable's own lead. */
+  out?: StubOut;
+  /** The far end this stub names, for a tag that names several (`mergePanelTags`). */
+  far?: { name: string; rack: string | null; count: number };
+  /** No tag at this end: zoomed out below `TAGS_FROM_ZOOM`, or another stub from its device carries it. */
+  noTag?: boolean;
+  /** The far ends a tag names when it stands for several, one line each (`mergePanelTags`); it pans nowhere. */
+  many?: readonly string[];
+}
+
+/** A stub's start and its way up (-1) or down (1). */
+export interface StubOut {
+  x: number;
+  y: number;
+  dir: 1 | -1;
+}
+
+/** Below this zoom no stub draws a tag: at a whole hall, one tag a trunk covered the racks (card i72). */
+export const TAGS_FROM_ZOOM = 0.25;
+
+/** Where a stub leaves its port: out of the end of the port nearer its rack frame's top or bottom, and that way, so
+ * a stub never runs the length of its rack (the core rack's panels sit at its top). Without a frame, `lead`. */
+export function stubOut(box: PortPoint, frame: StubEnd['frame'], lead: StubOut): StubOut {
+  if (frame == null) return lead;
+  const up = box.y - frame.top <= frame.bottom - (box.y + box.h);
+  return { x: box.x + box.w / 2, y: up ? box.y : box.y + box.h, dir: up ? -1 : 1 };
 }
 
 /** Each end's stub, or null for an end that draws none: the end off screen, whose tag nobody would see. */
@@ -110,10 +136,58 @@ const STUB_TAG_METRICS: LabelMetrics = { charEm: 0.6, padEm: 0, padPx: 14, lineE
 /** One tag to be placed: where its stub's tip is, which way it hangs, and the end it belongs to. */
 export interface TagSpot {
   key: string;
+  /** The device the stub starts from. */
+  own: string;
   tip: Pt;
   /** 1: the tag hangs below its tip; -1: above. */
   dir: 1 | -1;
   end: StubEnd;
+}
+
+/** At most this many far ends listed in a tag's title; the rest are counted. */
+const MANY_LISTED = 12;
+
+/**
+ * One tag per device and side: every stub leaving one patch panel (or any device) the same way names its far ends
+ * in one tag with their count (card i72's core rack had a tower of 67). The tag kept is the one nearest the middle
+ * of the others; it names the one far end they share, or how many devices in how many racks, and lists them in its
+ * title. The rest draw their stubs and no tag. Returns the tags kept, to be spaced by `packStubTags`.
+ */
+export function mergePanelTags(spots: readonly TagSpot[]): TagSpot[] {
+  const groups = new Map<string, TagSpot[]>();
+  for (const s of spots) {
+    const k = `${s.own}|${s.dir}`;
+    const g = groups.get(k);
+    if (g == null) groups.set(k, [s]);
+    else g.push(s);
+  }
+  const kept: TagSpot[] = [];
+  for (const g of groups.values()) {
+    if (g.length === 1) {
+      kept.push(g[0]!);
+      continue;
+    }
+    const mid = g.reduce((n, s) => n + s.tip.x, 0) / g.length;
+    const lead = g.reduce((a, b) => (Math.abs(b.tip.x - mid) < Math.abs(a.tip.x - mid) ? b : a));
+    for (const s of g) if (s !== lead) s.end.noTag = true;
+    const fars = g.map((s) => s.end.far ?? { name: s.end.text, rack: null, count: 1 });
+    const count = fars.reduce((n, f) => n + f.count, 0);
+    const names = [...new Set(fars.map((f) => f.name))].sort();
+    const racks = [...new Set(fars.map((f) => f.rack ?? ''))];
+    if (names.length === 1) {
+      lead.end.text = stubTagText(names[0]!, fars[0]!.rack, count);
+    } else {
+      const where = racks.length === 1 ? ` · in rack ${racks[0]}` : names.length === racks.length ? '' : ` in ${racks.length} racks`;
+      const what = racks.length > 1 && names.length === racks.length ? `${racks.length} racks` : `${names.length} devices`;
+      lead.end.text = `→ ${what}${where} · ×${count}`;
+      const lines = fars
+        .map((f) => `${f.name === '' ? 'unnamed device' : f.name}${f.rack != null && f.rack !== '' ? ` · in rack ${f.rack}` : ''}${f.count > 1 ? ` · ×${f.count}` : ''}`)
+        .sort();
+      lead.end.many = lines.length > MANY_LISTED ? [...lines.slice(0, MANY_LISTED), `and ${lines.length - MANY_LISTED} more`] : lines;
+    }
+    kept.push(lead);
+  }
+  return kept;
 }
 
 /** Tags that would land on one another are spaced out, with the packer port labels use (`placeLabels`): tags on

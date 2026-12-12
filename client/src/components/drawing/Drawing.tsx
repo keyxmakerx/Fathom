@@ -44,7 +44,7 @@ import { useSuggestGhosts } from './suggestGhosts';
 import { TroubleCanvasBridge, useTroubleFade } from './troubleFade';
 import type { PortTarget } from './plansMarks';
 import { useSettledView } from './settledView';
-import { boxOffScreen, endOffScreen, packStubTags, stubRunFor, stubTagText, tagZoom, type StubEnd, type Stubbed, type TagSpot } from './stubs';
+import { boxOffScreen, endOffScreen, mergePanelTags, packStubTags, stubOut, stubRunFor, stubTagText, tagZoom, TAGS_FROM_ZOOM, type StubEnd, type Stubbed, type TagSpot } from './stubs';
 import { farApart, stubEnds } from './farStubs';
 import { splitStubs } from './stubEdges';
 import { newReachHeld, onReach, reachNodesFor } from './rackReach';
@@ -1612,9 +1612,11 @@ function DrawingInner({
       const rack = own.rackId != null ? rf.getInternalNode(rackNodeId(own.rackId)) : undefined;
       const y = rack?.internals.positionAbsolute.y;
       const frame = y != null && rack?.measured.height != null ? { top: y, bottom: y + rack.measured.height } : undefined;
-      const end: StubEnd = { text: stubTagText(info?.hostname ?? '', info?.rackLabel ?? null, count), panTo: farEnd.chassisId, frame };
-      const lead = i === 0 ? leads.a : leads.b;
-      if (note) tagSpots.push({ key: `${key}:${i}`, tip: stubRunFor(lead, { dx: 0, dy: lead.dir }, frame, shownZoom).end, dir: lead.dir, end });
+      // It leaves toward the nearer end of its rack (`stubOut`); zoomed far out it draws no tag (`TAGS_FROM_ZOOM`).
+      const out = stubOut(i === 0 ? boxA : boxB, frame, i === 0 ? leads.a : leads.b);
+      const far = { name: info?.hostname ?? '', rack: info?.rackLabel ?? null, count };
+      const end: StubEnd = { text: stubTagText(far.name, far.rack, count), panTo: farEnd.chassisId, frame, out, far, noTag: settled.zoom < TAGS_FROM_ZOOM };
+      if (note && end.noTag !== true) tagSpots.push({ key: `${key}:${i}`, own: own.chassisId, tip: stubRunFor(out, { dx: 0, dy: out.dir }, frame, shownZoom).end, dir: out.dir, end });
       return end;
     };
     return { stub: [tag(0, b, a), tag(1, a, b)], ends: [boxA, boxB] };
@@ -1907,7 +1909,8 @@ function DrawingInner({
       data: {},
     } satisfies CableOverlayEdgeType);
   }
-  packStubTags(tagSpots, shownZoom);
+  // One tag per device and side, then spaced apart (`stubs.ts`).
+  packStubTags(mergePanelTags(tagSpots), shownZoom);
   const steadyEdges = useStableEdges(edges);
 
   // What a press on a node selects. With Shift held it adds to, or takes from, what is already picked.

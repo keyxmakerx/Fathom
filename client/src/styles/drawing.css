@@ -1886,6 +1886,12 @@
 .drawing-stub__tag:focus-visible {
   border-color: var(--ink);
 }
+/* One tag for several far ends: it goes nowhere, its title lists them. */
+.drawing-stub__tag--many,
+.drawing-stub__tag--many:hover {
+  border-color: var(--hairline);
+  cursor: default;
+}
 
 /* ---- the Diagram look: plain boxes, square lines ------------------------ */
 .drawing-diagram-box {
