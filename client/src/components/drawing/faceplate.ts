@@ -244,6 +244,7 @@ const CONNECTOR_NAMES: Record<string, string> = {
   sc: 'SC',
   c13: 'C13',
   c14: 'C14',
+  usb: 'USB',
 };
 
 export function connectorName(connector: string): string {

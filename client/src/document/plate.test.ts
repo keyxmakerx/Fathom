@@ -98,6 +98,6 @@ describe('a template added to a box', () => {
 
   it('refuses a connector the schema does not know', () => {
     const made = addFreeBoxDoc(emptyDocument(), null, 0, 0, undefined);
-    expect(() => addTemplatePorts(made.doc, made.chassisId, [{ label: '1', connector: 'usb', face: 'front' }])).toThrow(/connector/);
+    expect(() => addTemplatePorts(made.doc, made.chassisId, [{ label: '1', connector: 'hdmi', face: 'front' }])).toThrow(/connector/);
   });
 });

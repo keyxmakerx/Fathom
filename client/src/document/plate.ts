@@ -53,7 +53,7 @@ export function clampPlate(n: number): number {
   return Math.max(0, Math.min(PLATE_SPAN, Math.round(n)));
 }
 
-function requireSketchChassis(doc: Document, chassisId: string): GraphNode {
+export function requireSketchChassis(doc: Document, chassisId: string): GraphNode {
   const node = findNode(doc, chassisId);
   if (!node || node.absentSince !== undefined || parseNodeId(chassisId).kind !== 'Chassis') throw new UnknownReferenceError(chassisId, 'Chassis');
   if (readChassisFields(node).model !== undefined) throw new SketchOnCatalogueChassisError(chassisId);

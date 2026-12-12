@@ -1201,8 +1201,8 @@ mod body {
         pub fn position<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::value::PortPosition, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(209))
         }
-        /// `PhysicalPort.connector` — `enum { rj45, sfp, sfp_plus, sfp28, qsfp, qsfp28, lc, sc, mpo, f, bnc, c13, c14, nema515r, nema515p, other }`, card `0..1`, emit `—`.
-        /// c13/c14 are the IEC 60320 power connectors — a PDU outlet is c13, a device PSU inlet is c14 (docs/UI-SPEC.md "Power"). ADR-0051 §1 adds nema515r and nema515p beside them: the North American household outlet and plug a tower UPS and many PDUs carry (NEMA 5-15), receptacle and plug the same pairing c13/c14 already model.
+        /// `PhysicalPort.connector` — `enum { rj45, sfp, sfp_plus, sfp28, qsfp, qsfp28, lc, sc, mpo, f, bnc, c13, c14, nema515r, nema515p, usb, other }`, card `0..1`, emit `—`.
+        /// c13/c14 are the IEC 60320 power connectors — a PDU outlet is c13, a device PSU inlet is c14 (docs/UI-SPEC.md "Power"). ADR-0051 §1 adds nema515r and nema515p beside them: the North American household outlet and plug a tower UPS and many PDUs carry (NEMA 5-15), receptacle and plug the same pairing c13/c14 already model. 0.43 adds usb, declared before other: the face editor draws a USB port as what it is (ADR-0101).
         pub fn connector<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::PhysicalPortConnector, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(210))
         }

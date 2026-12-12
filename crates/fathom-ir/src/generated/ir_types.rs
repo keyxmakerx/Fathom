@@ -4874,6 +4874,7 @@ mod body {
         C14,
         Nema515r,
         Nema515p,
+        Usb,
         Other,
         /// The generated unknown arm (62 §7 rule 2) — carries the
         /// unrecognised token verbatim; what makes a new variant a minor
@@ -4883,7 +4884,7 @@ mod body {
 
     impl PhysicalPortConnector {
         /// Declared tokens, declaration order.
-        pub const DECLARED: [&'static str; 16] = [
+        pub const DECLARED: [&'static str; 17] = [
             "rj45",
             "sfp",
             "sfp_plus",
@@ -4899,6 +4900,7 @@ mod body {
             "c14",
             "nema515r",
             "nema515p",
+            "usb",
             "other",
         ];
         /// Neutral token → variant; anything undeclared lands in `Unknown`.
@@ -4919,6 +4921,7 @@ mod body {
                 "c14" => PhysicalPortConnector::C14,
                 "nema515r" => PhysicalPortConnector::Nema515r,
                 "nema515p" => PhysicalPortConnector::Nema515p,
+                "usb" => PhysicalPortConnector::Usb,
                 "other" => PhysicalPortConnector::Other,
                 other => PhysicalPortConnector::Unknown(other.to_owned()),
             }
@@ -4941,6 +4944,7 @@ mod body {
                 PhysicalPortConnector::C14 => "c14",
                 PhysicalPortConnector::Nema515r => "nema515r",
                 PhysicalPortConnector::Nema515p => "nema515p",
+                PhysicalPortConnector::Usb => "usb",
                 PhysicalPortConnector::Other => "other",
                 PhysicalPortConnector::Unknown(t) => t,
             }
