@@ -3,21 +3,10 @@
 // wheel tick at estate size, so one such rule anywhere restyled every device on the canvas a tick (traced on LON1,
 // about 3,200 elements against 1,380 without). Write `> :where(:not(:first-child))` instead: same elements, same
 // specificity, and only the neighbours restyle.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import { describe, expect, it } from 'vitest';
 
-const SRC = fileURLToPath(new URL('..', import.meta.url));
-
-function sheets(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return sheets(path);
-    return name.endsWith('.css') ? [path] : [];
-  });
-}
+/** Every style sheet under `src`, by path, as text. */
+const SHEETS = import.meta.glob('../**/*.css', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 
 /** Selectors with a universal compound straight after `+` or `~`, comments left out. */
 function universalSiblings(css: string): string[] {
@@ -36,7 +25,8 @@ describe('sibling rules (#72)', () => {
   });
 
   it('no style sheet has a sibling rule whose right-hand side is every element', () => {
-    const found = sheets(SRC).flatMap((path) => universalSiblings(readFileSync(path, 'utf8')).map((s) => `${path.slice(SRC.length)}: ${s}`));
+    expect(Object.keys(SHEETS).length).toBeGreaterThan(20);
+    const found = Object.entries(SHEETS).flatMap(([path, css]) => universalSiblings(css).map((s) => `${path}: ${s}`));
     expect(found).toEqual([]);
   });
 });
