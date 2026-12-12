@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use deadpool_postgres::{Pool, Transaction};
 
-use crate::crypto::{self, Key32, NONCE_LEN};
+use super::sealed::{self, custody, Sealer};
+use crate::crypto;
 use crate::grants;
 use crate::ids;
 use crate::keys::KeyRing;
@@ -32,14 +33,39 @@ pub const KEEP_DAYS: i64 = 90;
 pub enum Kind {
     Reset,
     Invitation,
+    /// A work or order notice, at once.
+    Notice,
+    /// A security notice: always at once, never turned off (ADR-0085 decision 4).
+    Security,
+    /// A person's daily digest.
+    Digest,
+    /// The link that confirms an address a person added.
+    Confirm,
 }
 
 impl Kind {
+    pub const ALL: [Kind; 6] = [
+        Self::Reset,
+        Self::Invitation,
+        Self::Notice,
+        Self::Security,
+        Self::Digest,
+        Self::Confirm,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Reset => "reset",
             Self::Invitation => "invitation",
+            Self::Notice => "notice",
+            Self::Security => "security",
+            Self::Digest => "digest",
+            Self::Confirm => "confirm",
         }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
     }
 }
 
@@ -55,6 +81,12 @@ pub struct Draft {
     pub html: String,
     /// After this the mail is not worth sending (the link in it has stopped working).
     pub expires_at_unix: i64,
+    /// The account a notice is for: counted by the hourly cap.
+    pub account: Option<String>,
+    /// Mails about one thing share this, so mail apps thread them (`References`).
+    pub thread: Option<String>,
+    /// The one-click URL that turns this notice off (`List-Unsubscribe`, RFC 8058).
+    pub unsubscribe: Option<String>,
 }
 
 impl core::fmt::Debug for Draft {
@@ -75,6 +107,8 @@ pub struct Due {
     pub subject: String,
     pub text: String,
     pub html: String,
+    pub thread: Option<String>,
+    pub unsubscribe: Option<String>,
 }
 
 /// One row as Admin › Mail shows it.
@@ -100,6 +134,8 @@ pub enum MailError {
     Crypto(crypto::CryptoError),
     /// A row did not open or parse.
     Corrupt(&'static str),
+    /// A person's request that cannot be done, said in words they can act on.
+    Refused(&'static str),
 }
 
 impl core::fmt::Display for MailError {
@@ -110,6 +146,7 @@ impl core::fmt::Display for MailError {
             Self::Key(e) => write!(f, "key: {e}"),
             Self::Crypto(_) => write!(f, "crypto"),
             Self::Corrupt(what) => write!(f, "corrupt: {what}"),
+            Self::Refused(why) => write!(f, "{why}"),
         }
     }
 }
@@ -135,61 +172,8 @@ impl From<crypto::CryptoError> for MailError {
     }
 }
 
-async fn outbox_key(tx: &Transaction<'_>, ring: &KeyRing) -> Result<Key32, MailError> {
-    let site = grants::site_chain_key(tx, ring).await?;
-    Ok(crypto::hkdf_expand(&site, KDF_MAIL_OUTBOX))
-}
-
-fn aad(id: &str, part: &str) -> Vec<u8> {
-    let mut a = Vec::with_capacity(64);
-    crypto::lp(&mut a, AAD_MAIL_OUTBOX);
-    crypto::lp(&mut a, id.as_bytes());
-    crypto::lp(&mut a, part.as_bytes());
-    a
-}
-
-fn pack(fields: &[&str]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for f in fields {
-        crypto::lp(&mut out, f.as_bytes());
-    }
-    out
-}
-
-fn unpack(bytes: &[u8], n: usize) -> Result<Vec<String>, MailError> {
-    let mut rest = bytes;
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        let (f, r) = crypto::read_lp(rest).ok_or(MailError::Corrupt("mail fields"))?;
-        out.push(String::from_utf8(f.to_vec()).map_err(|_| MailError::Corrupt("mail fields"))?);
-        rest = r;
-    }
-    if !rest.is_empty() {
-        return Err(MailError::Corrupt("mail fields"));
-    }
-    Ok(out)
-}
-
-fn open_part(
-    key: &Key32,
-    id: &str,
-    part: &str,
-    ct: &[u8],
-    nonce: &[u8],
-) -> Result<Vec<u8>, MailError> {
-    let nonce: [u8; NONCE_LEN] = nonce
-        .try_into()
-        .map_err(|_| MailError::Corrupt("mail nonce"))?;
-    crypto::open(key, &nonce, ct, &aad(id, part)).map_err(|_| MailError::Corrupt("mail seal"))
-}
-
-async fn custody(tx: &Transaction<'_>, on: bool) -> Result<(), MailError> {
-    tx.execute(
-        "SELECT set_config('app.mail_custody', $1, true)",
-        &[&if on { "yes" } else { "no" }],
-    )
-    .await?;
-    Ok(())
+async fn sealer(tx: &Transaction<'_>, ring: &KeyRing) -> Result<Sealer, MailError> {
+    Sealer::open_with(tx, ring, KDF_MAIL_OUTBOX, AAD_MAIL_OUTBOX).await
 }
 
 /// Write a mail, in the caller's transaction. Answers its id.
@@ -199,18 +183,23 @@ pub async fn enqueue(
     draft: &Draft,
 ) -> Result<String, MailError> {
     let id = format!("mail_{}", ids::new_ulid());
-    let key = outbox_key(tx, ring).await?;
-    let summary = pack(&[&draft.to, &draft.what]);
-    let body = pack(&[&draft.to, &draft.subject, &draft.text, &draft.html]);
-    let summary_nonce = crypto::random_nonce()?;
-    let body_nonce = crypto::random_nonce()?;
-    let summary_ct = crypto::seal(&key, &summary_nonce, &summary, &aad(&id, "summary"))?;
-    let body_ct = crypto::seal(&key, &body_nonce, &body, &aad(&id, "body"))?;
+    let sealer = sealer(tx, ring).await?;
+    let summary = sealed::pack(&[&draft.to, &draft.what]);
+    let body = sealed::pack(&[
+        &draft.to,
+        &draft.subject,
+        &draft.text,
+        &draft.html,
+        draft.thread.as_deref().unwrap_or(""),
+        draft.unsubscribe.as_deref().unwrap_or(""),
+    ]);
+    let (summary_ct, summary_nonce) = sealer.seal(&id, "summary", &summary)?;
+    let (body_ct, body_nonce) = sealer.seal(&id, "body", &body)?;
     custody(tx, true).await?;
     tx.execute(
         "INSERT INTO mail_outbox (id, organisation_id, kind, state, summary_ct, summary_nonce, \
-                                  body_ct, body_nonce, expires_at) \
-         VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, to_timestamp($8))",
+                                  body_ct, body_nonce, expires_at, account_id) \
+         VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, to_timestamp($8), $9)",
         &[
             &id,
             &draft.organisation,
@@ -220,6 +209,7 @@ pub async fn enqueue(
             &body_ct,
             &body_nonce.as_slice(),
             &(draft.expires_at_unix as f64),
+            &draft.account,
         ],
     )
     .await?;
@@ -254,7 +244,7 @@ pub async fn claim_due(
         .await?;
     let mut due = Vec::with_capacity(rows.len());
     if !rows.is_empty() {
-        let key = outbox_key(&tx, ring).await?;
+        let sealer = sealer(&tx, ring).await?;
         for row in rows {
             let id: String = row.get(0);
             tx.execute(
@@ -265,12 +255,16 @@ pub async fn claim_due(
             .await?;
             let ct: Vec<u8> = row.get(2);
             let nonce: Vec<u8> = row.get(3);
-            match open_part(&key, &id, "body", &ct, &nonce).and_then(|b| unpack(&b, 4)) {
-                Ok(mut f) => {
-                    let html = f.pop().unwrap_or_default();
-                    let text = f.pop().unwrap_or_default();
-                    let subject = f.pop().unwrap_or_default();
-                    let to = f.pop().unwrap_or_default();
+            // Four fields before 0136, six after: a mail queued by the older server still goes.
+            match sealer
+                .open(&id, "body", &ct, &nonce)
+                .and_then(|b| sealed::unpack(&b, 4, 6))
+            {
+                Ok(f) => {
+                    let mut f = f.into_iter();
+                    let mut next = || f.next().unwrap_or_default();
+                    let (to, subject, text, html) = (next(), next(), next(), next());
+                    let (thread, unsubscribe) = (next(), next());
                     due.push(Due {
                         id,
                         attempts: row.get(1),
@@ -278,6 +272,8 @@ pub async fn claim_due(
                         subject,
                         text,
                         html,
+                        thread: Some(thread).filter(|t| !t.is_empty()),
+                        unsubscribe: Some(unsubscribe).filter(|u| !u.is_empty()),
                     });
                 }
                 Err(_) => {
@@ -390,10 +386,10 @@ pub async fn list_for_organisation(
             &[&organisation, &limit],
         )
         .await?;
-    let key = if rows.is_empty() {
+    let sealer = if rows.is_empty() {
         None
     } else {
-        Some(outbox_key(tx, ring).await?)
+        Some(sealer(tx, ring).await?)
     };
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -402,11 +398,11 @@ pub async fn list_for_organisation(
         let state: String = row.get(2);
         let ct: Vec<u8> = row.get(3);
         let nonce: Vec<u8> = row.get(4);
-        let (to, what) = match key
+        let (to, what) = match sealer
             .as_ref()
             .ok_or(MailError::Corrupt("mail key"))
-            .and_then(|k| open_part(k, &id, "summary", &ct, &nonce))
-            .and_then(|b| unpack(&b, 2))
+            .and_then(|k| k.open(&id, "summary", &ct, &nonce))
+            .and_then(|b| sealed::unpack(&b, 2, 2))
         {
             Ok(mut f) => {
                 let what = f.pop().unwrap_or_default();
@@ -416,11 +412,7 @@ pub async fn list_for_organisation(
         };
         out.push(Listed {
             id,
-            kind: if kind == "reset" {
-                Kind::Reset
-            } else {
-                Kind::Invitation
-            },
+            kind: Kind::parse(&kind).unwrap_or(Kind::Notice),
             state: match state.as_str() {
                 "queued" => "queued",
                 "sent" => "sent",
@@ -448,28 +440,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fields_round_trip_and_extra_bytes_are_refused() {
-        let packed = pack(&["a@b.c", "Reset", "t", "<p>h</p>"]);
-        assert_eq!(unpack(&packed, 4).unwrap()[3], "<p>h</p>");
-        let mut longer = packed.clone();
-        longer.push(0);
-        assert!(unpack(&longer, 4).is_err());
-    }
-
-    #[test]
     fn the_retry_schedule_is_the_decided_one() {
         // ADR-0085 decision 7: 1, 5, 30 minutes, then 2 and 12 hours; then failed.
         assert_eq!(RETRY_SECONDS, [60, 300, 1800, 7200, 43200]);
         assert_eq!(MAX_ATTEMPTS as usize, RETRY_SECONDS.len() + 1);
-    }
-
-    #[test]
-    fn a_summary_does_not_open_as_a_body() {
-        let key = Key32::from_bytes([7u8; 32]);
-        let nonce = [1u8; NONCE_LEN];
-        let ct = crypto::seal(&key, &nonce, b"x", &aad("mail_1", "summary")).unwrap();
-        assert!(open_part(&key, "mail_1", "body", &ct, &nonce).is_err());
-        assert!(open_part(&key, "mail_2", "summary", &ct, &nonce).is_err());
-        assert!(open_part(&key, "mail_1", "summary", &ct, &nonce).is_ok());
     }
 }

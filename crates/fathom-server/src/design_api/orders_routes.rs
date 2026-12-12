@@ -38,6 +38,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
+
+use crate::mail::notices;
+use crate::mail::people::NoticeKind;
 use fathom_canon::Json;
 
 use super::body::malformed;
@@ -410,10 +413,43 @@ async fn open_order_handler(
     };
     let view = in_org!(state, signed, organisation, |tx, auth| async {
         let view = orders::open_order(&tx, &auth, &type_id, answers).await?;
+        // ADR-0085: the receipt, to the person who placed it.
+        order_notice(&tx, &auth, &view, NoticeKind::OrderPlaced).await;
         orders::describe(&tx, &auth, &view).await
     }
     .await, or order_error_response);
     Ok(json_response(view))
+}
+
+/// An order notice to the person who placed the order: the receipt, or that it finished. Not
+/// when they finished it themselves.
+async fn order_notice(
+    tx: &deadpool_postgres::Transaction<'_>,
+    auth: &crate::grants::Authority<'_>,
+    view: &orders::OrderView,
+    kind: NoticeKind,
+) {
+    let actor = auth.ctx.actor().to_string();
+    let opener = view.order.opened_by().to_string();
+    if kind == NoticeKind::OrderDone && opener == actor {
+        return;
+    }
+    let by = match tx
+        .query_opt("SELECT display_name FROM accounts WHERE id = $1", &[&actor])
+        .await
+    {
+        Ok(Some(r)) if kind == NoticeKind::OrderDone => Some(r.get::<_, String>(0)),
+        _ => None,
+    };
+    let notice = notices::Notice {
+        account: opener,
+        organisation: auth.ctx.tenant().to_string(),
+        kind,
+        number: view.number,
+        title: view.order.definition().name.clone(),
+        by,
+    };
+    notices::guarded(tx, "order notice", notices::send(tx, auth.ring, &notice)).await;
 }
 
 async fn order_handler(
@@ -444,7 +480,17 @@ async fn act_handler(
         return Err(malformed("request body"));
     };
     let view = in_org!(state, signed, organisation, |tx, auth| async {
+        let was_open = tx
+            .query_opt(
+                "SELECT 1 FROM orders WHERE organisation_id = $1 AND id = $2 AND status = 'open'",
+                &[&auth.ctx.tenant().to_string(), &id],
+            )
+            .await?
+            .is_some();
         let view = orders::act(&tx, &auth, &id, &word, m).await?;
+        if was_open && view.order.status() != fathom_orders::engine::OrderStatus::Open {
+            order_notice(&tx, &auth, &view, NoticeKind::OrderDone).await;
+        }
         orders::describe(&tx, &auth, &view).await
     }
     .await, or order_error_response);

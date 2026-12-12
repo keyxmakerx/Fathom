@@ -2773,6 +2773,18 @@ impl SessionStore {
             )
         })?;
 
+        // ADR-0085: a sign-in from a new browser and network is mailed. Never fails the sign-in.
+        if kind == PrincipalKind::Account {
+            crate::mail::notices::signed_in(
+                tx,
+                &self.ring,
+                &account,
+                row.bound_address_class.as_deref(),
+                row.browser_label.as_deref(),
+            )
+            .await;
+        }
+
         Ok((
             account.clone(),
             SignedIn {

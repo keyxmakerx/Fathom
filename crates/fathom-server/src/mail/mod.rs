@@ -7,11 +7,15 @@
 //! authenticator code, and an invitation mail carries the link but never the sign-in name,
 //! which the Steward hands over another way.
 //!
-//! Two mails exist today: the password reset (ADR-0055 decision 7) and an invitation link a
-//! Steward chose to send by mail. Work, order and security notices follow when their screens do.
+//! The password reset (ADR-0055 decision 7), an invitation link a Steward chose to send, and
+//! the notices (`notices`, ADR-0106): work and order notices each person chooses, the daily
+//! digest, and security mails nobody can turn off.
 
 pub mod message;
+pub mod notices;
 pub mod outbox;
+pub mod people;
+pub mod sealed;
 pub mod smtp;
 
 use std::sync::Arc;
@@ -195,6 +199,9 @@ pub fn reset_draft(to: &str, link: &str, expires_at_unix: i64, lifetime_hours: i
         text,
         html,
         expires_at_unix,
+        account: None,
+        thread: None,
+        unsubscribe: None,
     }
 }
 
@@ -233,10 +240,21 @@ pub fn invitation_draft(
         text,
         html,
         expires_at_unix,
+        account: None,
+        thread: None,
+        unsubscribe: None,
     }
 }
 
+/// A notice's `References` thread and one-click unsubscribe URL; empty for every other mail.
+#[derive(Clone, Debug, Default)]
+pub struct Threading {
+    pub thread: Option<String>,
+    pub unsubscribe: Option<String>,
+}
+
 /// Write one mail out and hand it to the relay.
+#[allow(clippy::too_many_arguments)]
 pub async fn deliver(
     settings: &SmtpSettings,
     tls: &smtp::Tls,
@@ -245,6 +263,7 @@ pub async fn deliver(
     subject: &str,
     text: &str,
     html: &str,
+    threading: &Threading,
 ) -> Result<String, smtp::SendError> {
     let bytes = message::Message {
         from: settings.from_address.clone(),
@@ -254,6 +273,8 @@ pub async fn deliver(
         html: html.to_string(),
         id: id.trim_start_matches("mail_").to_string(),
         date_unix: crate::crypto::now_unix(),
+        thread: threading.thread.clone(),
+        unsubscribe: threading.unsubscribe.clone(),
     }
     .render()
     .map_err(|what| smtp::SendError {
@@ -302,6 +323,10 @@ pub async fn tick(
                 &mail.subject,
                 &mail.text,
                 &mail.html,
+                &Threading {
+                    thread: mail.thread.clone(),
+                    unsubscribe: mail.unsubscribe.clone(),
+                },
             )
             .await
             {
@@ -319,8 +344,8 @@ pub async fn tick(
     Ok(n)
 }
 
-/// The worker: a tick every [`TICK`], and the 90-day clear-out once an hour. Errors are logged
-/// and the loop goes on.
+/// The worker: a tick every [`TICK`], the digest pass every half hour, and the 90-day clear-out
+/// once an hour. Errors are logged and the loop goes on.
 pub async fn run(
     pool: Pool,
     ring: Arc<KeyRing>,
@@ -338,6 +363,11 @@ pub async fn run(
         if ticks.is_multiple_of(180) {
             if let Err(e) = outbox::prune(&pool).await {
                 tracing::warn!(error = %e, "the mail worker could not clear old mail");
+            }
+        }
+        if ticks.is_multiple_of(90) {
+            if let Err(e) = notices::digest_pass(&pool, &ring).await {
+                tracing::warn!(error = %e, "the mail worker could not finish a digest pass");
             }
         }
         ticks = ticks.wrapping_add(1);

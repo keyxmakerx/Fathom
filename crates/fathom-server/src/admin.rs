@@ -1151,6 +1151,7 @@ async fn test_send_setting(
          settings you saved work.\n",
         "<p>This is a test message from Fathom's operator console. If you can read it, the \
          mail settings you saved work.</p>",
+        &crate::mail::Threading::default(),
     )
     .await;
     tracing::info!(change = %change, sent = answer.is_ok(), "an operator sent an SMTP test message");

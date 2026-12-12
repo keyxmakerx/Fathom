@@ -540,6 +540,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // Notices by mail: a person's address and choices, the digest, new-place sign-ins, a
+    // Steward's titles switch (ADR-0085 part two, ADR-0106). 0136 to 0138 were given to this work
+    // by the director thread.
+    Migration {
+        version: 136,
+        name: "0136_mail_notices.sql",
+        sql: include_str!("../migrations/0136_mail_notices.sql"),
+    },
     // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
     // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
     // 0189 were given to this work by the director thread.
