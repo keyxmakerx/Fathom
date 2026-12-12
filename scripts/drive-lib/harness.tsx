@@ -448,12 +448,20 @@ async function main() {
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });
     }
+    // `unproven=eos`: that platform served without its `secrets.yaml`, as an engine that names no
+    // secrets would be (ADR-0044 Rule 2), so the paste card's refusal can be seen.
+    const served = () => {
+      const unproven = params.get('unproven');
+      return treeDictionaries().map((d) =>
+        d.platform === unproven ? { ...d, files: d.files.filter((f) => f.name !== 'secrets.yaml') } : d,
+      );
+    };
     if (method === 'GET' && p === '/engines/dictionaries') {
-      return json({ engines: [], dictionaries: treeDictionaries().map((d) => ({ ...d, engine: 'tree', floor: false })) });
+      return json({ engines: [], dictionaries: served().map((d) => ({ ...d, engine: 'tree', floor: false })) });
     }
     // The same for an open design (ADR-0044 Rule 4): the tree is the image's own dictionary, so nothing is pinned.
     if (method === 'GET' && /^\/organisations\/[^/]+\/designs\/[^/]+\/engines$/.test(p)) {
-      return json({ engines: [], dictionaries: treeDictionaries().map((d) => ({ ...d, engine: 'tree', floor: true })), steward: false, stamp: 'tree' });
+      return json({ engines: [], dictionaries: served().map((d) => ({ ...d, engine: 'tree', floor: true })), steward: false, stamp: 'tree' });
     }
     // The tab checks this before each paste; the tree never changes under it.
     if (method === 'GET' && /^\/organisations\/[^/]+\/designs\/[^/]+\/engines\/stamp$/.test(p)) {

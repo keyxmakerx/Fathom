@@ -129,21 +129,7 @@ async fn floor_platforms(pool: &Pool, ring: &KeyRing, ctx: &EngineContext) -> Ve
 /// An image like this one, with Juniper at `version` and, when `drop_tacacs` is set, the SRX
 /// dictionary no longer naming the TACACS+ key as secret. Built in a copy of the corpus.
 fn image(name: &str, version: i32, drop_tacacs: bool) -> EngineContext {
-    fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            let target = to.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy(&entry.path(), &target);
-            } else {
-                std::fs::copy(entry.path(), &target).unwrap();
-            }
-        }
-    }
-    let at = std::env::temp_dir().join(format!("fathom-engines-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&at);
-    copy(&root().join("corpus"), &at.join("corpus"));
+    let at = support::corpus_copy(name);
     let manifest = at.join("corpus/engines/juniper/engine.yaml");
     let m = std::fs::read_to_string(&manifest).unwrap();
     std::fs::write(

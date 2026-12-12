@@ -15,7 +15,7 @@ use crate::protocol::{
     ERR_EQUIP_FRAME, ERR_EQUIP_STORE, ERR_FIELD_VALUE, ERR_INGEST_REFUSED, ERR_LINK_CHOICE,
     ERR_NOTHING_UNDERSTOOD, ERR_NOT_INITIALISED, ERR_NO_CABLE, ERR_NO_DICTIONARY, ERR_NO_ELEMENT,
     ERR_NO_LINK, ERR_PASTE_CHOICE, ERR_PASTE_FRAME, ERR_PLAIN_REFUSED, ERR_PLATFORM_CHOICE,
-    ERR_RESYNC, ERR_UNKNOWN_OP, ERR_WELD_REFUSED,
+    ERR_REDACTION_UNPROVEN, ERR_RESYNC, ERR_UNKNOWN_OP, ERR_WELD_REFUSED,
 };
 #[cfg(feature = "demo-estate")]
 use crate::OP_ESTATE_DEMO;
@@ -135,7 +135,8 @@ impl Shell {
 
     /// The dictionary choice, the ingest run, and the typed refusals both paste doors
     /// share (`OP_PASTE`, `OP_PASTE_INTO`, ADR-0052 §4): no dictionary yet, a platform
-    /// that cannot be told, and a paste that bound nothing.
+    /// that cannot be told, a platform whose dictionary names no secret, and a paste that
+    /// bound nothing.
     ///
     /// `hint` is the platform the page named (a device's model, or the operator's
     /// answer). With none, the platform is detected: the rules-CSV header is an exact
@@ -286,6 +287,17 @@ impl Shell {
             self.detect_set_form(text)?
         };
 
+        // ADR-0044 Rule 2: a platform whose dictionary names no secret is redaction-unproven,
+        // and its config is refused, not warned about. The gate above still ran; what it
+        // destroyed is not the point: nothing from a reading with no named secrets is kept.
+        if self
+            .dicts
+            .get(platform.as_str())
+            .is_some_and(|d| d.redaction_unproven())
+        {
+            return Err(protocol::encode_error(ERR_REDACTION_UNPROVEN, &platform));
+        }
+
         // A paste that bound nothing is not an estate. The binder seeds a `Device` root
         // before reading a statement, so a Cisco config, or Junos in curly-brace form,
         // would validate, weld and **silently replace the operator's estate with an empty
@@ -366,6 +378,12 @@ impl Shell {
     /// and `fathom_ingest::redact_only`'s stages are the set-form ones, so each loaded
     /// platform's secret-bearing statements are destroyed, never just one's. A later pass
     /// reads the earlier pass's output; drop rows are summed (their offsets are per pass).
+    ///
+    /// The block-config and `ip` platforms' statements are destroyed here by the shared rules
+    /// their readers also ask (`raw_walk`'s words, `Statement`, `sa_key`), proved entry by entry
+    /// by `dict::tests::every_block_pack_secret_is_caught_by_every_gate`. Their readers are not
+    /// run over a note: a later reader would sketch a whole line an earlier pass had already
+    /// redacted in place.
     /// Writes nothing: `self.estate` is untouched on success or refusal.
     fn redact_text(&self, req: &[u8]) -> Vec<u8> {
         let mut dicts = self

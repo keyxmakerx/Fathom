@@ -13,7 +13,7 @@
 //! either that capture or the tree's post-gate segments, where a redacted
 //! position holds marker text and carries the `redacted` flag.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dict::{self, Dictionary, Match, PathSeg, ValueSpec};
 use crate::frame::{ByteSpan, LineOrdinal, LineOutcome, LogicalLine, Outcome};
@@ -60,7 +60,7 @@ pub struct RedactionEntry {
 /// one-to-one; Unknown covers 14 §9.4's safety-net detections, which have no
 /// graph-side label. Extending SecretLabel itself is WO-01 §7 trigger 5 —
 /// owner/planning work, not this crate's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RedactLabel {
     Psk,
     CertKey,
@@ -210,7 +210,7 @@ impl DetectorSet {
 /// Closing it needs a value-shaped rule — a URL with a userinfo component is a
 /// credential wherever it appears — which is a different instrument from this
 /// list and is not built.
-pub const SECRET_WORD_LIST: [&str; 30] = [
+pub const SECRET_WORD_LIST: [&str; 32] = [
     "key",
     "keys",
     "key-string",
@@ -268,6 +268,11 @@ pub const SECRET_WORD_LIST: [&str; 30] = [
     "private-key",
     "bindpw",
     "otp_seed",
+    // TP-Link's SNMPv3 user passwords, `… cmode SHA cpwd P emode DES epwd P` (TP-Link
+    // "Configuring SNMP & RMON", read 2026-12-12; `omada-sw/secrets.yaml`). Added 2026-12-12 when
+    // a TP-Link line inside a paste read as another platform, or in a note, kept its `cpwd`.
+    "cpwd",
+    "epwd",
 ];
 
 // ---------------------------------------------------------------------------
@@ -349,6 +354,9 @@ pub(crate) fn gate_with_forced(
     let mut edits: Vec<Edit> = Vec::new();
     let mut already: BTreeSet<u32> = BTreeSet::new();
 
+    // The label a forced position is destroyed under: the matched entry's, when that entry
+    // names this very position a secret; otherwise `unknown`. A label is a word in the marker
+    // and the manifest, never a reason to destroy less.
     for (at, pos) in forced {
         let Some(stmt) = stmts.get(*at) else {
             continue;
@@ -356,12 +364,19 @@ pub(crate) fn gate_with_forced(
         let Some(token) = stmt.tokens.get(*pos) else {
             continue;
         };
+        let label = matches
+            .get(*at)
+            .and_then(|m| m.entry)
+            .and_then(|e| dict.entry(e))
+            .filter(|e| e.secret_pos() == Some(*pos))
+            .and_then(|e| e.secret)
+            .unwrap_or(RedactLabel::Unknown);
         edits.push(Edit {
             start: token.span.start,
             end: token.span.end,
-            text: marker(RedactLabel::Unknown),
+            text: marker(label),
             ordinal: stmt.line,
-            label: RedactLabel::Unknown,
+            label,
             detectors: DetectorSet::PATH,
             node: stmt.path.get(*pos).copied(),
             quarantine: false,
@@ -385,6 +400,26 @@ pub(crate) fn gate_with_forced(
         gate_unshaped(capture, dict, line, &mut edits);
     }
     gate_wrapped_tails(capture, dict, outcomes, unshaped, noise, &mut edits);
+    // A line the sweep quarantines whole loses its labelled edits to the sketch, which destroys
+    // more; the sketch takes the label an entry named there when the line has exactly one, so the
+    // manifest still says what was on the line.
+    let mut named: BTreeMap<u32, BTreeSet<RedactLabel>> = BTreeMap::new();
+    for edit in edits
+        .iter()
+        .filter(|e| !e.quarantine && e.label != RedactLabel::Unknown)
+    {
+        named.entry(edit.ordinal.0).or_default().insert(edit.label);
+    }
+    for edit in edits
+        .iter_mut()
+        .filter(|e| e.quarantine && e.label == RedactLabel::Unknown)
+    {
+        if let Some(labels) = named.get(&edit.ordinal.0) {
+            if let [only] = labels.iter().copied().collect::<Vec<_>>()[..] {
+                edit.label = only;
+            }
+        }
+    }
 
     // Deterministic, non-overlapping edit order. A bracket list expands into
     // several statements sharing their head tokens, so the same position can
@@ -600,6 +635,7 @@ fn gate_statement(
         None => args.extend(m.known_prefix..segs.len()),
     }
     let secret_pos = entry.and_then(|e| e.secret.and_then(|_| e.secret_pos()));
+    let statement = statement_of(&segs);
     let mut first_hit: Option<usize> = None;
     let mut hit: BTreeSet<usize> = BTreeSet::new();
 
@@ -738,7 +774,7 @@ fn gate_statement(
             // lost the addresses it exists to record (`38` §14.4: the secrets
             // are 2% of the file, the other 98% is the network).
             Some(e) if at >= e.path.len() => {
-                raw_walk(&segs, at)
+                raw_walk(&segs, at, &statement)
                     || (at == e.path.len() && !e.secret_exempt && dict::leaf_name_walk(&e.path, at))
             }
             Some(e) => {
@@ -746,7 +782,7 @@ fn gate_statement(
                 // keys group14` line forces (§12 item 2).
                 !e.secret_exempt && dict::leaf_name_walk(&e.path, at)
             }
-            None => raw_walk(&segs, at),
+            None => raw_walk(&segs, at, &statement),
         };
         if leaf_hit {
             detectors |= DetectorSet::LEAF_NAME;
@@ -869,6 +905,7 @@ fn gate_unshaped(capture: &str, dict: &Dictionary, line: &UnshapedLine, edits: &
             w
         })
         .collect();
+    let statement = statement_of(&words);
     let mut detectors = 0u8;
     let mut label = RedactLabel::Unknown;
     for (at, text) in words.iter().enumerate() {
@@ -935,7 +972,7 @@ fn gate_unshaped(capture: &str, dict: &Dictionary, line: &UnshapedLine, edits: &
         // one preceding token is enough for it to have something to read — and
         // at `>= 2` the shape `key-string <secret>` was missed outright, which
         // is a live secret form on Arista, Omada and Sodola.
-        if at >= 1 && raw_walk(&words, at) {
+        if at >= 1 && raw_walk(&words, at, &statement) {
             detectors |= DetectorSet::LEAF_NAME;
         }
     }
@@ -982,11 +1019,22 @@ fn gate_unshaped(capture: &str, dict: &Dictionary, line: &UnshapedLine, edits: &
 /// text, not a fact. The bound-statement path keeps the exact match, because
 /// there redaction is driven by the dictionary and precision is the point.
 fn key_names_a_secret(lhs: &str) -> bool {
+    let lhs = uncommented(lhs);
     if dict::is_secret_word(lhs) {
         return true;
     }
     lhs.split(['_', '-', '.'])
         .any(|part| !part.is_empty() && dict::is_secret_word(part))
+}
+
+/// A key with the comment marker written against it taken off: `#psk="…"`, the line
+/// `wpa_passphrase` prints above the hashed key with the passphrase itself in it
+/// (`printf("\t#psk=\"%s\"\n", passphrase)` in hostap's `wpa_supplicant/wpa_passphrase.c`, read
+/// 2026-12-12 at the github.com/rsta2/hostap mirror, main; w1.fi could not be reached), and a
+/// setting commented out where it stood (`#password=…`, `;secret=…`). A commented secret is
+/// still a secret: the line is stored as pasted.
+fn uncommented(lhs: &str) -> &str {
+    lhs.trim_start_matches(['#', ';', '!'])
 }
 
 /// A token and its pieces, as described above `key_names_a_secret`.
@@ -1063,7 +1111,7 @@ fn sweep_key_names_a_secret(lhs: &str) -> bool {
         return true;
     }
     let fold = |s: &str| s.to_ascii_lowercase().replace('_', "-");
-    let whole = fold(lhs);
+    let whole = fold(uncommented(lhs));
     let last = whole.rsplit('.').next().unwrap_or("").to_owned();
     SWEEP_KEY_LIST.iter().any(|w| *w == whole || *w == last)
 }
@@ -1228,13 +1276,54 @@ fn adjacent_secret_word(text: &str) -> bool {
     false
 }
 
-fn raw_walk(texts: &[String], at: usize) -> bool {
+fn raw_walk(texts: &[String], at: usize, statement: &Statement) -> bool {
     texts
         .iter()
         .take(at)
         .rev()
         .take(2)
         .any(|t| dict::is_secret_word(t))
+        || sa_key(texts, at)
+        // The statements [`Statement`] knows, within the same two words: an SNMP host's
+        // community (`snmp-server host ADDR COMMUNITY`), SNMPv3 `auth`/`priv`, the VRRP, HSRP
+        // and GLBP keys. The block-config readers and the server's check already read them; a
+        // device line inside a paste read as another platform, or in a note, is read the same.
+        || (1..=2).any(|back| at.checked_sub(back).is_some_and(|k| statement.names_a_secret(k)))
+}
+
+/// [`Statement`] over one line's words, built once per line so [`raw_walk`] stays linear. Read
+/// loosely, as the block-config reader reads it: a device's line, not prose.
+fn statement_of(texts: &[String]) -> Statement {
+    let lower: Vec<String> = texts.iter().map(|t| t.to_lowercase()).collect();
+    let words: Vec<&str> = lower.iter().map(String::as_str).collect();
+    Statement::new(&words, true)
+}
+
+/// The algorithm words `ip xfrm` writes a key two words after, by iproute2's own names for them
+/// (`algo_types` in `ip/ipxfrm.c`; `comp` has none and is not here). One list: the `ip` reader
+/// (`iproute.rs`) and [`sa_key`] both read it.
+pub(crate) const SA_KEY_WORDS: [&str; 4] = ["enc", "auth", "auth-trunc", "aead"];
+
+/// An IPsec SA's key, wherever the paste was read as and with or without its `src … dst …`
+/// header: whatever stands two words after one of [`SA_KEY_WORDS`] (`enc cbc(aes) KEY`,
+/// `auth-trunc hmac(sha256) KEY 128`, `aead rfc4106(gcm(aes)) KEY 128`). Every length and shape
+/// counts, because every one is a key a host takes (all read 2026-12-12):
+///
+/// - iproute2's `xfrm_algo_parse` (`ip/xfrm_state.c`, main) takes `0x` and any number of hex
+///   digits, an odd count padded, and otherwise copies the word itself as the key;
+/// - the kernel's netlink path (`verify_one_alg`, `net/xfrm/xfrm_user.c`, torvalds/linux master)
+///   checks only that the attribute is as long as the key it declares;
+/// - the algorithms then take keys far shorter than any shape detector reads: Blowfish from 4
+///   bytes (`BF_MIN_KEY_SIZE`, `include/crypto/blowfish.h`), HMAC from 1 (`hmac_setkey`,
+///   `crypto/hmac.c`, which refuses short keys only under FIPS).
+///
+/// The type words are not secret words, so nothing else here catches the key. The cost is the
+/// word two after `auth` in a line that is not an SA, which on every platform shipped is a
+/// credential too (`snmp-server user U G v3 auth sha PASS`).
+fn sa_key(texts: &[String], at: usize) -> bool {
+    at.checked_sub(2)
+        .and_then(|k| texts.get(k))
+        .is_some_and(|k| SA_KEY_WORDS.iter().any(|w| k.eq_ignore_ascii_case(w)))
 }
 
 /// Whether `word` is one of [`SECRET_WORD_LIST`]'s words, read the way [`raw_walk`] reads a
@@ -1321,6 +1410,17 @@ fn bare(text: &str) -> bool {
             shaped_at = Some(at);
         }
         if run_together(w) {
+            return true;
+        }
+        // An IPsec SA's key ([`sa_key`]), narrowed for text that may be prose: `ip xfrm state`
+        // prints the kernel's algorithm name, and every keyed one carries brackets (`cbc(aes)`,
+        // `hmac(sha256)`; the `.name`s in `net/xfrm/xfrm_algo.c`, torvalds/linux master, read
+        // 2026-12-12), so `auth via LDAP` reads clean. A short name typed on a command line
+        // (`enc aes KEY`) is the gate's to destroy, which reads any.
+        let back = |n: usize| at.checked_sub(n).and_then(|i| words.get(i)).copied();
+        if back(2).is_some_and(|k| SA_KEY_WORDS.contains(&k))
+            && back(1).is_some_and(|alg| alg.contains('('))
+        {
             return true;
         }
         if at >= last {
@@ -1894,7 +1994,12 @@ impl Statement {
         let shared = (matches!(w, "simple" | "encrypt" | "text" | "plain")
             && prev.starts_with("authentication"))
             || (matches!(w, "des" | "aes") && self.encryption.is_some_and(|e| e < at))
-            || (self.snmp_user.is_some_and(|o| o < at) && matches!(w, "auth" | "priv"))
+            || (self.snmp_user.is_some_and(|o| o < at)
+                && (matches!(w, "auth" | "priv")
+                    // EdgeSwitch's run-together forms, `auth-sha PASS priv-des PASS` (the
+                    // EdgeSwitch CLI Reference `unifi-sw/secrets.yaml` cites, read 2026-12-12).
+                    || w.starts_with("auth-")
+                    || w.starts_with("priv-")))
             || (self.usm_user.is_some_and(|o| o < at)
                 && matches!(w, "authentication-mode" | "privacy-mode"));
         // The rest read a word a person may write in a sentence about the statement, so not

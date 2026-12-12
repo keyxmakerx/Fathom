@@ -147,6 +147,8 @@ export const ERRORS = {
   /** OP_SYNC could not append; the module is unchanged and the page sends OP_LOAD_PLAIN. */
   ERR_RESYNC: 22,
   ERR_PLATFORM_CHOICE: 23,
+  /** The paste was read as a platform whose dictionary names no secret (ADR-0044 Rule 2); nothing is stored. */
+  ERR_REDACTION_UNPROVEN: 24,
 } as const;
 
 /** The FDLT reply header (`protocol.rs`'s `header()`, `HEADER_LEN`). */

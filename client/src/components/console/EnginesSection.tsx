@@ -287,9 +287,9 @@ export function EnginesSectionView({
       {unproven.length > 0 && (
         <p className="console__warn" data-testid="admin-engines-unproven">
           {unproven.join(", ")} {unproven.length === 1 ? "names" : "name"} no
-          secrets. A paste for {unproven.length === 1 ? "it" : "them"} is
-          protected only by the checks built into Fathom, which catch secrets by
-          their shape and not by where they sit in the config.
+          secrets, so a config pasted for {unproven.length === 1 ? "it" : "them"}{" "}
+          is refused until {unproven.length === 1 ? "its engine names them" : "their engines name them"}.
+          Devices entered by hand are not affected.
         </p>
       )}
       {overview.floor.length > 0 && (

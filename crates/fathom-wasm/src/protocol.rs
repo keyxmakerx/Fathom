@@ -484,6 +484,11 @@ pub const ERR_RESYNC: u16 = 22;
 /// re-posts naming one; it never picks. Nothing is stored on this refusal.
 pub const ERR_PLATFORM_CHOICE: u16 = 23;
 
+/// `OP_PASTE` / `OP_PASTE_INTO`: the paste was read as a platform whose loaded dictionary names
+/// no secret (ADR-0044 Rule 2: *redaction-unproven*). Not a warning: the config is refused, and
+/// nothing is stored. The detail is the platform. Hand-entered inventory is unaffected.
+pub const ERR_REDACTION_UNPROVEN: u16 = 24;
+
 /// The platforms a paste frame's flag byte can name, in bits 1..=4 (value 0 = detect;
 /// bit 0 is `confirm`; bits 5..=7 must be clear). Append-only, like the opcode table; `client/src/engine/frames.ts`
 /// mirrors it and a test holds the two together.

@@ -3,7 +3,7 @@
 engine: arista
 name: Arista EOS
 vendor: arista
-version: 1
+version: 2
 platforms: [eos]
 author: Fathom
 licence: CC-BY-SA-4.0

@@ -15,7 +15,7 @@
 // `pasteInto` above forward to `engine.ts`'s other doors; it does not
 // decode `OP_INSIDE` itself.
 import { Engine, EngineError, EngineTrap, ERRORS, type CableEnd, type CheckFinding, type ChecksResult, type HeldThing, type InsideFaces, type PasteResult, type PlanClashes, type PlanStepPreview, type RunningHere, type TraceResult } from './engine';
-import type { PastePlatform } from './frames';
+import { PLATFORM_WORDS, type PastePlatform } from './frames';
 import { errorName } from './protocol.constants';
 import { readPlain, writeDelta, writePlain } from '../document/plain';
 import type { Document } from '../document/model';
@@ -215,6 +215,11 @@ export function refusalSentence(error: unknown): string {
         return 'This device already carries a live capture. Fathom will not paste a second one over it — export what is here, or wait for reconciliation, before trying again.';
       }
       return `Fathom refused this paste: ${error.detail}`;
+    case ERRORS.ERR_REDACTION_UNPROVEN: {
+      // ADR-0044 Rule 2's sentence, with the platform named. The detail is the platform.
+      const words = PLATFORM_WORDS[error.detail as PastePlatform] ?? error.detail;
+      return `Fathom cannot take this ${words} config: this platform's engine declares no secrets, and a config cannot be accepted until it does. Nothing was stored. Admin › Engines shows which engines name none.`;
+    }
     case ERRORS.ERR_PLATFORM_CHOICE:
       return `Fathom cannot tell which kind of device this is from (${error.detail.split(',').join(' or ')}). Say which, and paste again.`;
     case ERRORS.ERR_BAD_UTF8:

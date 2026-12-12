@@ -69,6 +69,17 @@ pub fn csv_dict_frame() -> Vec<u8> {
     frame_of(&platform_sources("opnsense"))
 }
 
+/// One platform's `OP_DICT` frame without the file named `leave_out`: a dictionary as an engine
+/// that names fewer of its files would ship it.
+#[allow(dead_code)]
+pub fn platform_frame_without(platform: &str, leave_out: &str) -> Vec<u8> {
+    let sources: Vec<(String, String)> = platform_sources(platform)
+        .into_iter()
+        .filter(|(name, _)| name != leave_out)
+        .collect();
+    frame_of(&sources)
+}
+
 fn frame_of(sources: &[(String, String)]) -> Vec<u8> {
     let keys = field_keys();
     let mut files: Vec<(u8, &str, &str)> = sources

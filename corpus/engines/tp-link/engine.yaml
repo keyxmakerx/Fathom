@@ -3,7 +3,7 @@
 engine: tp-link
 name: TP-Link Omada switches
 vendor: tp-link
-version: 1
+version: 2
 platforms: [omada-sw]
 author: Fathom
 licence: CC-BY-SA-4.0
