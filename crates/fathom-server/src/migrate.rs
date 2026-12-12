@@ -545,6 +545,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // A folder's hard stop on clashing work, and change freezes (ADR-0107; #315, #316). The
+    // director gave this work 0139 to 0141.
+    Migration {
+        version: 139,
+        name: "0139_plan_stops.sql",
+        sql: include_str!("../migrations/0139_plan_stops.sql"),
+    },
     // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
     // d49). Numbered 0150: the director gave this build 0150 to 0159.
     Migration {

@@ -248,3 +248,61 @@ pub(super) async fn mark_clashes(
     }
     Ok(accounts)
 }
+
+/// The Work tab's planned plans under a standing freeze's folder (ADR-0107 §3): each gets its
+/// window and zone and the freezes that reach it, and the browser says whether the window falls
+/// in one, on the site's clock. Nothing is added while no freeze stands.
+pub(super) async fn mark_freezes(
+    tx: &deadpool_postgres::Transaction<'_>,
+    auth: &crate::grants::Authority<'_>,
+    organisation: &str,
+    hits: &mut [Hit],
+) -> Result<(), RouteError> {
+    let freezes = crate::plan_stops::freezes_now(tx, auth)
+        .await
+        .map_err(SessionError::Authority)?;
+    if freezes.is_empty() {
+        return Ok(());
+    }
+    let mut covering: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
+    for h in hits.iter_mut() {
+        let Some(e) = Entry::from_row(&h.design, &h.row) else {
+            continue;
+        };
+        if e.kind != "plan" || e.stage != "planned" || e.start.is_empty() {
+            continue;
+        }
+        if !covering.contains_key(&h.design) {
+            let scope: Option<String> = tx
+                .query_opt(
+                    "SELECT scope_id FROM designs WHERE id = $1 AND organisation_id = $2",
+                    &[&h.design, &organisation],
+                )
+                .await
+                .map_err(SessionError::Db)?
+                .and_then(|r| r.get(0));
+            let set = crate::grants::covering_scopes(tx, organisation, scope.as_deref())
+                .await
+                .map_err(SessionError::Authority)?;
+            covering.insert(h.design.clone(), set);
+        }
+        let reach = &covering[&h.design];
+        let on: Vec<Json> = freezes
+            .iter()
+            .filter(|f| reach.contains(&f.scope))
+            .map(crate::plan_stops::freeze_json)
+            .collect();
+        let Json::Obj(row) = &mut h.row else {
+            continue;
+        };
+        if !on.is_empty() {
+            let mut w = BTreeMap::new();
+            w.insert("start".into(), Json::Str(e.start.clone()));
+            w.insert("end".into(), Json::Str(e.end.clone()));
+            w.insert("zone".into(), Json::Str(e.zone.clone()));
+            row.insert("window".into(), Json::Obj(w));
+            row.insert("freezes".into(), Json::Arr(on));
+        }
+    }
+    Ok(())
+}

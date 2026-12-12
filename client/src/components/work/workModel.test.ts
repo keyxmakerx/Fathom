@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parseDesignWork, parseWork, type WorkRow } from '../../api/work';
 import { DEVICE_WORDS } from '../drawing/contextMenuItems';
-import { NO_FILTERS, WORK_EMPTY, busyWords, clashWords, initialsOfName, loadFilters, saveFilters, startFilters, isLate, numberOf, sections, sitesOf, stateLine, whereOf, whoOf } from './workModel';
+import { NO_FILTERS, WORK_EMPTY, busyWords, clashWords, clashes, frozenWords, initialsOfName, loadFilters, saveFilters, startFilters, isLate, numberOf, sections, sitesOf, stateLine, whereOf, whoOf } from './workModel';
 
 const enc = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
 
@@ -29,6 +29,7 @@ function row(over: Partial<WorkRow>): WorkRow {
     clashes: [],
     unseen: null,
     busy: [],
+    freezeCheck: null,
     ...over,
   };
 }
@@ -228,5 +229,17 @@ describe('Work that clashes (sign-off r105 part 2)', () => {
     expect(all.clashing).toBe(1);
     const only = sections([quiet, loud], { ...NO_FILTERS, clashes: true }, 'me');
     expect([...only.now, ...only.coming].map((r) => r.element)).toEqual(['p2']);
+  });
+});
+
+describe('A planned window in a change freeze (ADR-0107 §3)', () => {
+  const freeze = { id: 'F', scope: null, from: Date.UTC(2026, 11, 24) / 1000, to: Date.UTC(2026, 11, 27) / 1000, zone: 'Europe/London', reason: 'Holiday freeze', by: 'A', at: 0 };
+
+  it('is marked as a clash on the site clock, and not when it falls outside', () => {
+    const inside = row({ freezeCheck: { start: '2026-12-25T09:00', end: '', zone: 'Europe/London', freezes: [freeze] } });
+    expect(frozenWords(inside)).toMatch(/^In a change freeze: Holiday freeze/);
+    expect(clashes(inside)).toBe(true);
+    const after = row({ freezeCheck: { start: '2026-12-28T09:00', end: '', zone: 'Europe/London', freezes: [freeze] } });
+    expect(frozenWords(after)).toBe('');
   });
 });

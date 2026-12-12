@@ -6,6 +6,7 @@
 import { body } from './fieldDefinitions';
 import { parseEstate, type EstateHit } from './estate';
 import { signedFetch } from './signedFetch';
+import { parseFreeze, type Freeze } from './planApprovals';
 import { parseClashList, type ElsewhereClash, type Unseen } from './workClashes';
 
 export type WorkRowKind = 'plan' | 'issue' | 'spare';
@@ -40,6 +41,9 @@ export interface WorkRow {
   unseen: Unseen | null;
   /** Other plans its person is on at the same time. */
   busy: Busy[];
+  /** A planned plan under a standing freeze's folder: its window, its site's zone (or empty), and
+   * those freezes (ADR-0107 §3); null otherwise. */
+  freezeCheck: { start: string; end: string; zone: string; freezes: Freeze[] } | null;
 }
 
 /** Another plan the same person is on then. */
@@ -106,7 +110,14 @@ function rowOf(hit: EstateHit, raw: Record<string, unknown>): WorkRow | null {
     comments: num(w.comments),
     ...parseClashList(raw.clashes),
     busy: parseBusy(raw.busy),
+    freezeCheck: parseFreezeCheck(raw.window, raw.freezes),
   };
+}
+
+function parseFreezeCheck(window: unknown, freezes: unknown): WorkRow['freezeCheck'] {
+  if (window == null || typeof window !== 'object' || !Array.isArray(freezes) || freezes.length === 0) return null;
+  const w = window as Record<string, unknown>;
+  return { start: str(w.start), end: str(w.end), zone: str(w.zone), freezes: freezes.map(parseFreeze) };
 }
 
 export function parseWork(bytes: Uint8Array): WorkAnswer {

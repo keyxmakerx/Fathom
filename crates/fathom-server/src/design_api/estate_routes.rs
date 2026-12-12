@@ -601,6 +601,7 @@ async fn work_handler(
     let mut accounts: Vec<String> = if done {
         Vec::new()
     } else {
+        super::work_clash_routes::mark_freezes(&tx, &auth, &org, &mut hits).await?;
         super::work_clash_routes::mark_clashes(&tx, &keys, &org, &mut hits, &readable).await?
     };
 

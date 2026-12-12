@@ -22,7 +22,8 @@ import { PlanDevices } from '../termix/PlanDevices';
 import { PlanSnippets } from '../termix/PlanSnippets';
 import { AlertingReminder, WindowNote, useTermixWindow } from '../termix/PlanWindow';
 import { SeenBox, SeenKept } from './SeenBox';
-import { EmergencyFlag, PlanApprovalSection, usePlanApproval, type PlanApprovalState } from './PlanApproval';
+import { EmergencyFlag, FreezeWarning, PlanApprovalSection, usePlanApproval, type PlanApprovalState } from './PlanApproval';
+import { sureClashes } from './planStopsModel';
 import { reachable } from '../termix/planDevices';
 
 /** The devices a plan, or one of its steps, names, with their management addresses (ADR-0080 decision 2). */
@@ -136,7 +137,8 @@ function PlanMode({ controller, plan, approval }: { controller: PlansController;
       <ReleaseNotes controller={controller} plan={plan} />
       <PlanApprovalSection state={approval} canEdit={canEdit} onEmergencyStarted={() => void controller.start().then((ok) => (ok ? termixWindow.started() : undefined))} />
       <PlanClashes controller={controller} />
-      <WhatNext controller={controller} plan={plan} held={approval?.startHeld ?? false} onStart={(note) => void controller.start(note).then((ok) => (ok ? termixWindow.started() : undefined))} />
+      <FreezeWarning state={approval} />
+      <WhatNext controller={controller} plan={plan} held={approval?.startHeld ? (approval.stopWhy ?? true) : false} onStart={(note) => void controller.start(note).then((ok) => (ok ? termixWindow.started() : undefined))} />
       {canEdit && <AddStepForm controller={controller} stepCount={plan.steps.length} />}
     </>
   );
@@ -443,7 +445,7 @@ export function PlanPanel({ controller, plan, besideChecks }: { controller: Plan
   const appliedRef = useRef(applied);
   appliedRef.current = applied;
   const mode = panelMode(plan);
-  const approval = usePlanApproval(plan);
+  const approval = usePlanApproval(plan, sureClashes(controller.clashes, controller.unseen));
   const body = useRef<HTMLDivElement>(null);
   const lastMode = useRef(`${mode}|${plan.stage}`);
   // Opened with nothing holding focus (Open panel just went): the panel takes it.

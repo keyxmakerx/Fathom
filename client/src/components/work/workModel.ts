@@ -2,6 +2,7 @@
 
 import type { Present, WorkAnswer, WorkRow, WorkRowKind } from '../../api/work';
 import { numberWord } from '../../document/work';
+import { browserZone, freezeWords, windowInFreeze } from '../../api/planStops';
 
 export type KindFilter = 'all' | WorkRowKind;
 
@@ -80,7 +81,16 @@ export interface Sections {
 
 /** Whether a row meets other work, or its person is on another plan then. */
 export function clashes(r: WorkRow): boolean {
-  return r.clashes.length > 0 || r.unseen != null || r.busy.length > 0;
+  return r.clashes.length > 0 || r.unseen != null || r.busy.length > 0 || frozenWords(r) !== '';
+}
+
+/** "In a change freeze: Holiday freeze, …" when a planned window falls in one, read on its site's
+ * clock (this browser's when the site names none); "" otherwise. */
+export function frozenWords(r: WorkRow): string {
+  const c = r.freezeCheck;
+  if (c == null) return '';
+  const f = windowInFreeze(c.start, c.end, c.zone || browserZone(), c.freezes);
+  return f ? `In a change freeze: ${freezeWords(f)}` : '';
 }
 
 const numbered = (c: { number: number | null; title: string }): string => (c.number != null ? numberWord(c.number) : c.title);

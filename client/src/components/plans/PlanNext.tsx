@@ -135,7 +135,7 @@ export function PlanClashes({ controller }: { controller: PlansController }) {
 
 /** While planning: start the maintenance, or call the plan off. Replaces the lone Start work. With other work open on
  * the same devices, Start asks once more, and Start anyway leaves a note on the plan naming it (sign-off r105 "act" A). */
-export function WhatNext({ controller, plan, onStart, held = false }: { controller: PlansController; plan: Plan; onStart: (note?: string) => void; held?: boolean }) {
+export function WhatNext({ controller, plan, onStart, held = false }: { controller: PlansController; plan: Plan; onStart: (note?: string) => void; held?: boolean | string }) {
   const [asking, setAsking] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [reason, setReason] = useState<CallOffReason>('not_needed');
@@ -180,7 +180,7 @@ export function WhatNext({ controller, plan, onStart, held = false }: { controll
             <button
               type="button"
               className="btn btn-main"
-              disabled={plan.steps.length === 0 || held}
+              disabled={plan.steps.length === 0 || held !== false}
               onClick={() => (clashCount > 0 ? setConfirming(true) : onStart())}
               data-testid="plans-start"
             >
@@ -193,7 +193,9 @@ export function WhatNext({ controller, plan, onStart, held = false }: { controll
           <p className="plans-note">
             {plan.steps.length === 0
               ? 'Add a step before the maintenance can start.'
-              : held
+              : typeof held === 'string'
+                ? held
+                : held
                 ? 'It can start once this version of the plan is approved.'
                 : plan.windowStart === ''
                 ? 'No window is set, so it can start whenever you are ready.'

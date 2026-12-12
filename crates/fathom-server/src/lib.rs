@@ -117,6 +117,7 @@ pub mod orders;
 pub mod outbound_tls;
 pub mod passkeys;
 pub mod plan_approval;
+pub mod plan_stops;
 pub mod repo;
 pub mod rls;
 pub mod roles;

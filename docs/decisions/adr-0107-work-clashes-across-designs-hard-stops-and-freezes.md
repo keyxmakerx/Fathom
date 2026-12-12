@@ -44,8 +44,33 @@ index), ADR-0084 decision 18 (what an order holds), migration 0072 (plan approva
 
 ## 2. A Steward's hard stop (#315)
 
-To follow.
+1. **A folder rule like approval's.** A Steward of a folder signs `clash_stop` on or off for it and
+   the folders inside it. It is a `plan_rules` row (migration 0139, column `kind`), in the authority
+   head's digest and judged at its chain position, as 0072's rule is. The default is off.
+2. **The bytes are new** (`fathom/plan/stop/v1`, `plan_stop_bytes`), so a stop never verifies as an
+   approval rule. 0072's rows keep their bytes and their seal state; a stop's seal state adds its
+   own fields.
+3. **What stops a start**, checked on the one write path beside the approval gate (a live change
+   and a whole save alike): another open plan or open issue in its own design, read from the graph
+   the change leaves; open work in another design whose window **surely** overlaps (a "may" from §1.5
+   still only warns); or a thing an open order holds. The server judges by every design, not by what
+   the person may read, and the refusal names nothing.
+4. **An emergency start lifts it.** A counting `emergency` approval over the plan as it reads now
+   lets it start; it stays flagged until approved after the fact, as 0072 has it. A `before`
+   approval does not lift a stop: approving a plan is not approving its clash.
 
 ## 3. Change freezes (#316)
 
-To follow.
+1. **A freeze is a signed row too** (`kind` `freeze`): a start and an end instant, the zone the
+   Steward set them in, and a reason. The reason is sealed under the organisation content key, as an
+   emergency start's is; the signature covers the words. A Steward ends one early with a signed
+   withdrawal naming it. A freeze is at most a year and a day, and must end in the future.
+2. **Instants, not wall times, on the server.** The browser turns the Steward's wall times into
+   instants in the chosen zone (`Intl`); the server compares instants with now and needs no time zone
+   database. "Holidays at every site" across zones is one freeze per zone.
+3. **While a freeze is in force on a folder or any folder around it, no plan there may start**
+   (to `doing` or straight to `recorded`, as the approval gate counts a start), unless it carries a
+   counting emergency start.
+4. **Warned ahead.** Any member sees the standing freezes. The plan panel and the Work tab mark a
+   planned window that falls in one, compared in the browser in the site's zone (or the browser's
+   when the site names none), so people move work before the freeze rather than at it.

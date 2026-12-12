@@ -12,6 +12,9 @@ const state = (over: Partial<PlanApprovalState>): PlanApprovalState => ({
   names: {},
   inStep: false,
   startHeld: false,
+  stopWhy: null,
+  freezes: [],
+  freezeWarning: null,
   busy: false,
   error: null,
   loadError: null,
@@ -40,5 +43,23 @@ describe('PlanApprovalSection when the approval could not be read', () => {
     const html = render(state({ required: true, loadError: 'Could not read this plan to check its approval: boom' }));
     expect(html).toContain('This folder asks for plans to be approved');
     expect(html).toContain('boom');
+  });
+});
+
+describe('PlanApprovalSection when a folder stop holds the plan (ADR-0107)', () => {
+  const entry = { plan: 'P', title: 'T', stage: 'planned', digest: 'd', approved: false, flagged: false, approvals: [], asks: [], mayApprove: true, mayEmergency: true, mayApproveAfter: false, maySendBack: true };
+
+  it('says why, and offers only an emergency start where approval is not asked', () => {
+    const html = render(state({ entry, inStep: true, stopWhy: 'This folder stops clashing work. Move it, or start it as an emergency.' }));
+    expect(html).toContain('Before it starts');
+    expect(html).toContain('data-testid="plans-stop-why"');
+    expect(html).toContain('data-testid="plans-emergency"');
+    expect(html).not.toContain('data-testid="plans-approve"');
+    expect(html).not.toContain('This folder asks for plans to be approved');
+  });
+
+  it('still offers an emergency start to an approved plan a freeze holds', () => {
+    const html = render(state({ required: true, entry: { ...entry, approved: true }, inStep: true, stopWhy: 'A change freeze is in force.' }));
+    expect(html).toContain('data-testid="plans-emergency"');
   });
 });

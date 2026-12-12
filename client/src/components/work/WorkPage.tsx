@@ -10,7 +10,7 @@ import {
   KIND_FILTERS,
   KIND_WORD,
   busyWords,
-  clashWords,
+  clashWords, frozenWords,
   isLate,
   numberOf,
   sections,
@@ -265,7 +265,8 @@ function WorkSection({
 function ClashMarks({ row, people }: { row: WorkRow; people: Record<string, string> }) {
   const clash = clashWords(row);
   const busy = busyWords(row, people);
-  if (clash === '' && busy === '' && row.unseen == null) return null;
+  const frozen = frozenWords(row);
+  if (clash === '' && busy === '' && frozen === '' && row.unseen == null) return null;
   return (
     <span className="work__clashes" data-testid="work-clash-marks">
       {row.clashes.length > 0 ? (
@@ -274,6 +275,11 @@ function ClashMarks({ row, people }: { row: WorkRow; people: Record<string, stri
         </span>
       ) : null}
       {busy !== '' ? <span className="work__clash">{busy}</span> : null}
+      {frozen !== '' ? (
+        <span className="work__clash" data-testid="work-frozen">
+          {frozen}
+        </span>
+      ) : null}
       {row.unseen ? <span className="work__clash work__clash--unseen">{unseenWords(row.unseen)}</span> : null}
     </span>
   );

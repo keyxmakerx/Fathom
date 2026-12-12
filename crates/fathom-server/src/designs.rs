@@ -935,7 +935,7 @@ async fn refuse_unapproved_starts_in_version(
         Err(e) => return Err(e),
     };
     // A graph is not `Send`: both are built, compared and dropped before the next await.
-    let starting = {
+    let (starting, stop_facts) = {
         let after =
             fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
         let before = match &current {
@@ -943,15 +943,18 @@ async fn refuse_unapproved_starts_in_version(
                 .map_err(|_| DesignError::Corrupt("design head"))?,
             None => fathom_graph::Graph::new(),
         };
-        crate::plan_approval::plans_starting(&before, &after)
+        let starting = crate::plan_approval::plans_starting(&before, &after);
+        let facts = crate::plan_stops::start_facts(&after, &starting);
+        (starting, facts)
     };
     let scope_text = scope.map(|s| s.to_string());
-    match crate::plan_approval::refuse_unapproved_starts(
+    match crate::plan_stops::refuse_starts(
         tx,
         auth,
         &design_text,
         scope_text.as_deref(),
         &starting,
+        &stop_facts,
     )
     .await
     .map_err(DesignError::Authority)?
@@ -2291,12 +2294,13 @@ async fn write_change_as(
     // r102-plan-approval). Checked before anything is stored; refused, the copy is dropped.
     if !applied.starting.is_empty() {
         let scope_text = scope.map(|s| s.to_string());
-        match crate::plan_approval::refuse_unapproved_starts(
+        match crate::plan_stops::refuse_starts(
             tx,
             auth,
             &design_text,
             scope_text.as_deref(),
             &applied.starting,
+            &applied.stop_facts,
         )
         .await
         {

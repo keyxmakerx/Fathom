@@ -428,13 +428,16 @@ pub async fn check(
                     *name = format!("{device} {port}").trim().to_string();
                 }
             }
-            // A held port on a link to another site holds that link too.
+        }
+        // A held port (or a starting plan's, read from its graph) on a link to another site
+        // reaches that link too: the index knows where the link lands.
+        if e.far.is_empty() {
             let far: Vec<(String, String, String)> = e
                 .ports
                 .iter()
                 .filter_map(|(id, _)| {
-                    rows.get(&(e.design.clone(), e.devices[0].0.clone()))
-                        .and_then(|m| {
+                    e.devices.iter().find_map(|(d, _, _)| {
+                        rows.get(&(e.design.clone(), d.clone())).and_then(|m| {
                             list(m, "ports")
                                 .into_iter()
                                 .find(|p| s(p, "id") == *id)
@@ -443,6 +446,7 @@ pub async fn check(
                                     (!d.is_empty() && !f.is_empty()).then(|| (id.clone(), d, f))
                                 })
                         })
+                    })
                 })
                 .collect();
             e.far = far;

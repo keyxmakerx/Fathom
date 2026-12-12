@@ -917,3 +917,15 @@
 .practice-welcome__card--own .signin__toggle {
   margin: var(--s2) 0 var(--s3);
 }
+
+/* ADR-0107: a folder's change freezes, under its row. */
+.home-folders__freezes {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.home-folders__freeze-list {
+  margin: 0;
+  padding-left: var(--s4);
+  font-size: var(--t-small);
+}

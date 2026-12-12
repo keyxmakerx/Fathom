@@ -28,7 +28,7 @@ use fathom_graph::{Graph, NodeId};
 use fathom_ir::bag::FieldKey;
 use fathom_ir::generated::ir_types::{EdgeKind, MaintenancePlanField, NodeKind, PlanStepField};
 
-use crate::authority::{self, PlanApprovalFacts, PlanRuleFacts, RowFacts};
+use crate::authority::{self, PlanApprovalFacts, PlanRuleFacts, PlanStopFacts, RowFacts};
 use crate::chain::EntryType;
 use crate::chains;
 use crate::crypto::{self, hex, now_unix, Key32};
@@ -68,7 +68,7 @@ fn text(value: Option<Json>) -> String {
     }
 }
 
-fn field(graph: &Graph, id: NodeId, key: FieldKey) -> String {
+pub(crate) fn field(graph: &Graph, id: NodeId, key: FieldKey) -> String {
     text(graph.node_field(id, key))
 }
 
@@ -162,12 +162,37 @@ pub fn plans_starting(before: &Graph, after: &Graph) -> Vec<PlanFacts> {
 // A. A folder's rule
 // ---------------------------------------------------------------------------
 
+/// The kinds of folder rule (migration 0139): 0072's approval rule, a hard stop on clashing
+/// work, and a change freeze.
+pub const RULE_APPROVAL: &str = "approval";
+pub const RULE_CLASH_STOP: &str = "clash_stop";
+pub const RULE_FREEZE: &str = "freeze";
+
+/// A change freeze's own fields (ADR-0107 §3). The reason is sealed; `reason` is its words once
+/// opened, `""` before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Freeze {
+    pub from_unix: i64,
+    pub to_unix: i64,
+    pub zone: String,
+    pub reason: String,
+    pub reason_ct: Vec<u8>,
+    pub reason_nonce: Vec<u8>,
+    pub key_epoch: i32,
+}
+
 #[derive(Clone, Debug)]
 pub struct PlanRule {
     pub id: String,
     pub organisation_id: String,
     pub scope_id: Option<String>,
+    /// [`RULE_APPROVAL`], [`RULE_CLASH_STOP`] or [`RULE_FREEZE`].
+    pub kind: String,
     pub required: bool,
+    /// A freeze (`required`); `None` for every other row.
+    pub freeze: Option<Freeze>,
+    /// The freeze a withdrawal ends.
+    pub freeze_of: Option<String>,
     pub signed_by: String,
     pub signer_key_fpr: [u8; 32],
     pub signature: Vec<u8>,
@@ -178,7 +203,8 @@ pub struct PlanRule {
 }
 
 const RULE_COLUMNS: &str = "id, organisation_id, scope_id, required, signed_by, signer_key_fpr, \
-     signature, at_unix, auth_epoch, chain_seq, row_seal";
+     signature, at_unix, auth_epoch, chain_seq, row_seal, kind, freeze_from, freeze_to, \
+     freeze_zone, freeze_of, reason_ct, reason_nonce, key_epoch";
 
 /// Every plan rule of one organisation, in chain order.
 pub(crate) async fn read_rules(
@@ -197,11 +223,27 @@ pub(crate) async fn read_rules(
     rows.iter()
         .map(|row| {
             let fpr: Vec<u8> = row.get(5);
+            let from: Option<i64> = row.get(12);
+            let freeze = match (from, row.get::<_, Option<i64>>(13)) {
+                (Some(from_unix), Some(to_unix)) => Some(Freeze {
+                    from_unix,
+                    to_unix,
+                    zone: row.get::<_, Option<String>>(14).unwrap_or_default(),
+                    reason: String::new(),
+                    reason_ct: row.get::<_, Option<Vec<u8>>>(16).unwrap_or_default(),
+                    reason_nonce: row.get::<_, Option<Vec<u8>>>(17).unwrap_or_default(),
+                    key_epoch: row.get::<_, Option<i32>>(18).unwrap_or_default(),
+                }),
+                _ => None,
+            };
             Ok(PlanRule {
                 id: row.get(0),
                 organisation_id: row.get(1),
                 scope_id: row.get(2),
+                kind: row.get(11),
                 required: row.get(3),
+                freeze,
+                freeze_of: row.get(15),
                 signed_by: row.get(4),
                 signer_key_fpr: as_32(&fpr, "plan rule signer key fingerprint")?,
                 signature: row.get(6),
@@ -237,6 +279,19 @@ fn rule_state(r: &PlanRule) -> Vec<u8> {
         "signer_key_fpr".to_string(),
         Json::Str(hex(&r.signer_key_fpr)),
     );
+    // A stop's own fields (migration 0139); an approval rule's state is 0072's, so its seal holds.
+    if r.kind != RULE_APPROVAL {
+        map.insert("kind".to_string(), Json::Str(r.kind.clone()));
+        map.insert("freeze_of".to_string(), opt(&r.freeze_of));
+        if let Some(f) = &r.freeze {
+            map.insert("freeze_from".to_string(), Json::Int(f.from_unix));
+            map.insert("freeze_to".to_string(), Json::Int(f.to_unix));
+            map.insert("freeze_zone".to_string(), Json::Str(f.zone.clone()));
+            map.insert("reason_ct".to_string(), Json::Str(hex(&f.reason_ct)));
+            map.insert("reason_nonce".to_string(), Json::Str(hex(&f.reason_nonce)));
+            map.insert("key_epoch".to_string(), Json::Int(i64::from(f.key_epoch)));
+        }
+    }
     Json::Obj(map).to_canonical_bytes()
 }
 
@@ -267,7 +322,29 @@ impl crate::sealed_list::SealedRow for PlanRule {
     }
 }
 
+/// What the signer signed: 0072's bytes for an approval rule, `plan_stop_bytes` for a stop. A
+/// freeze's reason must be opened first.
 fn rule_bytes(organisation: &str, root_fpr: &[u8; 32], r: &PlanRule) -> Vec<u8> {
+    if r.kind != RULE_APPROVAL {
+        let f = r.freeze.clone().unwrap_or_default();
+        return authority::plan_stop_bytes(&PlanStopFacts {
+            organisation,
+            root_pubkey_fpr: root_fpr,
+            rule_id: &r.id,
+            scope: r.scope_id.as_deref().unwrap_or(""),
+            kind: &r.kind,
+            required: r.required,
+            from_unix: f.from_unix,
+            to_unix: f.to_unix,
+            zone: &f.zone,
+            reason: &f.reason,
+            freeze_of: r.freeze_of.as_deref().unwrap_or(""),
+            signer: &r.signed_by,
+            signer_key_fpr: &r.signer_key_fpr,
+            at_unix: r.at_unix,
+            auth_epoch: r.auth_epoch,
+        });
+    }
     authority::plan_rule_bytes(&PlanRuleFacts {
         organisation,
         root_pubkey_fpr: root_fpr,
@@ -300,8 +377,9 @@ async fn signed_by(
         && authority::verify_es256(&key.public_key, message, signature).is_ok())
 }
 
-/// Does this rule count: seal, signature, and a Steward of its folder at its chain position?
-async fn rule_counts(
+/// Does this rule count: seal, signature, and a Steward of its folder at its chain position? A
+/// freeze's reason must be opened first ([`open_freeze_reasons`]), or its signature fails.
+pub(crate) async fn rule_counts(
     tx: &Transaction<'_>,
     ring: &KeyRing,
     state: &AuthorityState,
@@ -350,12 +428,13 @@ async fn rule_on(
     root_fpr: &[u8; 32],
     pass: &Mutex<QuorumPass>,
     scope: &Option<String>,
+    kind: &str,
 ) -> Result<Option<bool>, AuthorityError> {
     for r in state
         .plan_rules
         .iter()
         .rev()
-        .filter(|r| &r.scope_id == scope)
+        .filter(|r| &r.scope_id == scope && r.kind == kind)
     {
         if rule_counts(tx, ring, state, root_fpr, pass, r).await? {
             return Ok(Some(r.required));
@@ -364,8 +443,9 @@ async fn rule_on(
     Ok(None)
 }
 
-/// Must a plan in `scope` be approved before it starts? Yes when the folder or any folder
-/// around it (or the whole organisation) asks.
+/// Does a rule of `kind` ([`RULE_APPROVAL`] or [`RULE_CLASH_STOP`]) hold for plans in `scope`?
+/// Yes when the folder or any folder around it (or the whole organisation) asks.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn required_in(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -373,13 +453,14 @@ pub(crate) async fn required_in(
     root_fpr: &[u8; 32],
     pass: &Mutex<QuorumPass>,
     scope: Option<&str>,
+    kind: &str,
 ) -> Result<bool, AuthorityError> {
-    if state.plan_rules.is_empty() {
+    if !state.plan_rules.iter().any(|r| r.kind == kind) {
         return Ok(false);
     }
     let covering = grants::covering_scopes(tx, &state.organisation, scope).await?;
     for s in &covering {
-        if rule_on(tx, ring, state, root_fpr, pass, s).await? == Some(true) {
+        if rule_on(tx, ring, state, root_fpr, pass, s, kind).await? == Some(true) {
             return Ok(true);
         }
     }
@@ -391,7 +472,13 @@ pub(crate) async fn required_in(
 pub struct RuleProposal {
     pub rule_id: String,
     pub scope: Option<String>,
+    /// [`RULE_APPROVAL`], [`RULE_CLASH_STOP`] or [`RULE_FREEZE`].
+    pub kind: String,
     pub required: bool,
+    /// A freeze's window, zone and reason (the reason in the clear: it is signed).
+    pub freeze: Option<Freeze>,
+    /// The freeze a withdrawal ends.
+    pub freeze_of: Option<String>,
     pub signer: String,
     pub signer_key_fpr: [u8; 32],
     pub at_unix: i64,
@@ -406,7 +493,10 @@ impl RuleProposal {
             id: self.rule_id.clone(),
             organisation_id: organisation.to_string(),
             scope_id: self.scope.clone(),
+            kind: self.kind.clone(),
             required: self.required,
+            freeze: self.freeze.clone(),
+            freeze_of: self.freeze_of.clone(),
             signed_by: self.signer.clone(),
             signer_key_fpr: self.signer_key_fpr,
             signature: Vec::new(),
@@ -475,8 +565,17 @@ async fn check_rule_now(
     {
         return Err(refuse());
     }
+    if p.kind == RULE_FREEZE {
+        return crate::plan_stops::check_freeze_now(tx, ring, state, root_fpr, pass, now, p).await;
+    }
+    if (p.kind != RULE_APPROVAL && p.kind != RULE_CLASH_STOP)
+        || p.freeze.is_some()
+        || p.freeze_of.is_some()
+    {
+        return Err(refuse());
+    }
     // Saying again what already stands is refused, so the log only holds changes.
-    if rule_on(tx, ring, state, root_fpr, pass, &p.scope)
+    if rule_on(tx, ring, state, root_fpr, pass, &p.scope, &p.kind)
         .await?
         .unwrap_or(false)
         == p.required
@@ -486,12 +585,37 @@ async fn check_rule_now(
     Ok(())
 }
 
-/// Fix the bytes for a folder's rule a Steward wants to sign.
+/// What a Steward asks of a folder: which kind of rule, and a freeze's own fields.
+#[derive(Clone, Debug, Default)]
+pub struct RuleAsk {
+    pub kind: String,
+    pub required: bool,
+    pub freeze: Option<Freeze>,
+    pub freeze_of: Option<String>,
+}
+
+/// Fix the bytes for a folder's approval rule a Steward wants to sign.
 pub async fn propose_rule(
     tx: &Transaction<'_>,
     auth: &grants::Authority<'_>,
     scope: Option<String>,
     required: bool,
+    signer_key_fpr: &[u8; 32],
+) -> Result<RuleProposal, AuthorityError> {
+    let ask = RuleAsk {
+        kind: RULE_APPROVAL.into(),
+        required,
+        ..RuleAsk::default()
+    };
+    propose_rule_of(tx, auth, scope, ask, signer_key_fpr).await
+}
+
+/// Fix the bytes for any folder rule (an approval rule, a hard stop, a freeze or its end).
+pub async fn propose_rule_of(
+    tx: &Transaction<'_>,
+    auth: &grants::Authority<'_>,
+    scope: Option<String>,
+    ask: RuleAsk,
     signer_key_fpr: &[u8; 32],
 ) -> Result<RuleProposal, AuthorityError> {
     let actor = auth.ctx.actor().to_string();
@@ -500,7 +624,10 @@ pub async fn propose_rule(
     let mut proposal = RuleProposal {
         rule_id: ids::new_ulid().to_string(),
         scope,
-        required,
+        kind: ask.kind,
+        required: ask.required,
+        freeze: ask.freeze,
+        freeze_of: ask.freeze_of,
         signer: actor.clone(),
         signer_key_fpr: *signer_key_fpr,
         at_unix: now_unix(),
@@ -584,6 +711,7 @@ pub async fn commit_rule(
             &[
                 ("rule", Json::Str(proposal.rule_id.clone())),
                 ("scope", opt(&proposal.scope)),
+                ("kind", Json::Str(proposal.kind.clone())),
                 ("required", Json::Bool(proposal.required)),
                 ("actor", Json::Str(actor.clone())),
                 ("at", Json::Int(proposal.at_unix)),
@@ -594,12 +722,21 @@ pub async fn commit_rule(
     let mut row = proposal.as_rule(&organisation);
     row.signature = signature.to_vec();
     row.chain_seq = appended.seq;
+    if let Some(f) = &mut row.freeze {
+        let (ct, nonce, epoch) = seal_text(tx, auth, "plan_rules", &row.id, &f.reason).await?;
+        f.reason_ct = ct;
+        f.reason_nonce = nonce.to_vec();
+        f.key_epoch = epoch;
+    }
     let seal = rule_seal(&grants::row_key_for(auth.ring, &organisation), &row);
+    let f = row.freeze.clone();
     tx.execute(
         "INSERT INTO plan_rules \
              (id, organisation_id, scope_id, required, signed_by, signer_key_fpr, signature, \
-              at_unix, auth_epoch, chain_seq, row_seal) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+              at_unix, auth_epoch, chain_seq, row_seal, kind, freeze_from, freeze_to, \
+              freeze_zone, freeze_of, reason_ct, reason_nonce, key_epoch) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
+                 $18, $19)",
         &[
             &row.id,
             &organisation,
@@ -612,6 +749,14 @@ pub async fn commit_rule(
             &row.auth_epoch,
             &row.chain_seq,
             &seal.to_vec(),
+            &row.kind,
+            &f.as_ref().map(|f| f.from_unix),
+            &f.as_ref().map(|f| f.to_unix),
+            &f.as_ref().map(|f| f.zone.clone()),
+            &row.freeze_of,
+            &f.as_ref().map(|f| f.reason_ct.clone()),
+            &f.as_ref().map(|f| f.reason_nonce.clone()),
+            &f.as_ref().map(|f| f.key_epoch),
         ],
     )
     .await?;
@@ -619,22 +764,23 @@ pub async fn commit_rule(
     Ok(row.id)
 }
 
-/// Every folder's own rule as it stands now: `(folder, required)`, `None` for the whole
-/// organisation. Folders with no counting rule are left out.
+/// Every folder's own approval rule and hard stop as they stand now: `(folder, kind, required)`,
+/// `None` for the whole organisation. Folders with no counting rule of a kind are left out.
 pub async fn rules_now(
     tx: &Transaction<'_>,
     auth: &grants::Authority<'_>,
-) -> Result<Vec<(Option<String>, bool)>, AuthorityError> {
+) -> Result<Vec<(Option<String>, String, bool)>, AuthorityError> {
     let verified = grants::verify_authority_state(tx, auth).await?;
     let pass = Mutex::new(QuorumPass::default());
-    let scopes: BTreeSet<Option<String>> = verified
+    let scopes: BTreeSet<(Option<String>, String)> = verified
         .state
         .plan_rules
         .iter()
-        .map(|r| r.scope_id.clone())
+        .filter(|r| r.kind != RULE_FREEZE)
+        .map(|r| (r.scope_id.clone(), r.kind.clone()))
         .collect();
     let mut out = Vec::new();
-    for scope in scopes {
+    for (scope, kind) in scopes {
         if let Some(required) = rule_on(
             tx,
             auth.ring,
@@ -642,10 +788,11 @@ pub async fn rules_now(
             &verified.root_fpr,
             &pass,
             &scope,
+            &kind,
         )
         .await?
         {
-            out.push((scope, required));
+            out.push((scope, kind, required));
         }
     }
     Ok(out)
@@ -701,7 +848,7 @@ fn text_aad(organisation: &str, table: &str, id: &str, epoch: i32) -> Vec<u8> {
 }
 
 /// Seal a reason or a note under the organisation content key.
-async fn seal_text(
+pub(crate) async fn seal_text(
     tx: &Transaction<'_>,
     auth: &grants::Authority<'_>,
     table: &str,
@@ -723,20 +870,20 @@ async fn seal_text(
 }
 
 /// Opens reasons and notes, one key per epoch.
-struct Opener<'a> {
+pub(crate) struct Opener<'a> {
     auth: &'a grants::Authority<'a>,
     keys: BTreeMap<i32, Key32>,
 }
 
 impl<'a> Opener<'a> {
-    fn new(auth: &'a grants::Authority<'a>) -> Self {
+    pub(crate) fn new(auth: &'a grants::Authority<'a>) -> Self {
         Opener {
             auth,
             keys: BTreeMap::new(),
         }
     }
 
-    async fn open(
+    pub(crate) async fn open(
         &mut self,
         tx: &Transaction<'_>,
         table: &str,
@@ -763,7 +910,7 @@ impl<'a> Opener<'a> {
     }
 }
 
-fn nonce_of(bytes: &[u8]) -> Result<[u8; crypto::NONCE_LEN], AuthorityError> {
+pub(crate) fn nonce_of(bytes: &[u8]) -> Result<[u8; crypto::NONCE_LEN], AuthorityError> {
     bytes
         .try_into()
         .map_err(|_| AuthorityError::Corrupt("plan approval nonce"))
@@ -1451,25 +1598,49 @@ pub async fn refuse_unapproved_starts(
         &verified.root_fpr,
         &pass,
         scope,
+        RULE_APPROVAL,
     )
     .await?
     {
         return Ok(None);
     }
     let approvals = read_approvals(tx, auth, &verified.organisation, design).await?;
-    'plans: for plan in starting {
-        for a in approvals.iter().filter(|a| {
-            a.plan_id == plan.plan
-                && a.plan_digest == plan.digest
-                && (a.kind == KIND_BEFORE || a.kind == KIND_EMERGENCY)
-        }) {
-            if approval_holds(tx, auth.ring, &verified.organisation, &verified.root_fpr, a).await? {
-                continue 'plans;
-            }
+    for plan in starting {
+        if !carries(
+            tx,
+            auth.ring,
+            &verified.organisation,
+            &verified.root_fpr,
+            &approvals,
+            plan,
+            &[KIND_BEFORE, KIND_EMERGENCY],
+        )
+        .await?
+        {
+            return Ok(Some(NEEDS_APPROVAL));
         }
-        return Ok(Some(NEEDS_APPROVAL));
     }
     Ok(None)
+}
+
+/// Does `plan`, as it reads now, carry a counting approval of one of `kinds`?
+pub(crate) async fn carries(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    root_fpr: &[u8; 32],
+    approvals: &[Approval],
+    plan: &PlanFacts,
+    kinds: &[&str],
+) -> Result<bool, AuthorityError> {
+    for a in approvals.iter().filter(|a| {
+        a.plan_id == plan.plan && a.plan_digest == plan.digest && kinds.contains(&a.kind.as_str())
+    }) {
+        if approval_holds(tx, ring, organisation, root_fpr, a).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -1525,6 +1696,7 @@ pub async fn status(
         &verified.root_fpr,
         &pass,
         scope,
+        RULE_APPROVAL,
     )
     .await?;
     let approvals = read_approvals(tx, auth, &verified.organisation, design).await?;

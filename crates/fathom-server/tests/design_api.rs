@@ -9683,6 +9683,18 @@ fn a_payload_with_linked_work(
     far: Option<(&str, &str)>,
     plan: (&str, &str, &str, &str),
 ) -> (Vec<u8>, String, String, String) {
+    a_payload_with_work_at(seed, hostname, serial, far, plan, "planned")
+}
+
+/// [`a_payload_with_linked_work`] with the plan at `stage`.
+fn a_payload_with_work_at(
+    seed: u128,
+    hostname: &str,
+    serial: &str,
+    far: Option<(&str, &str)>,
+    plan: (&str, &str, &str, &str),
+    stage: &str,
+) -> (Vec<u8>, String, String, String) {
     use fathom_ir::generated::ir_types::{
         ChassisField, DeviceField, ExternalPeerField, MaintenancePlanField, MaintenancePlanStage,
         PhysicalPortField, PlanStepField, PlanStepKind,
@@ -9786,7 +9798,7 @@ fn a_payload_with_linked_work(
     g.set_field(
         p.into(),
         MaintenancePlanField::Stage.key(),
-        MaintenancePlanStage::from_token("planned"),
+        MaintenancePlanStage::from_token(stage),
         prov.clone(),
     )
     .expect("stage");
@@ -13267,4 +13279,161 @@ async fn a_whole_version_save_and_a_rename_are_both_queued_for_the_log_server() 
     let (status, said) = call(addr, &estate.steward, "POST", &rename, b"Core, 4th floor").await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
     assert_eq!(spooled().await, before + 2, "and so is the rename");
+}
+
+/// Sign a folder rule over HTTP as `steward`: propose `fields`, sign the bytes, send it back.
+async fn sign_plan_rule(
+    addr: SocketAddr,
+    estate: &Estate,
+    steward: &Person,
+    mut fields: Vec<(&str, fathom_canon::Json)>,
+) -> String {
+    use fathom_canon::Json;
+    let base = format!("/organisations/{}/plan-rules", estate.organisation);
+    let key = hex(steward.key.fingerprint());
+    fields.push(("key", jstr(&key)));
+    let (status, proposal) = call(
+        addr,
+        steward,
+        "POST",
+        &format!("{base}/propose"),
+        &canon(fields),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&proposal));
+    let Ok(Json::Obj(mut m)) = Json::parse_canonical(&proposal) else {
+        panic!("a proposal");
+    };
+    let Some(Json::Str(bytes)) = m.get("bytes").cloned() else {
+        panic!("its bytes");
+    };
+    let bytes: Vec<u8> = (0..bytes.len() / 2)
+        .map(|i| u8::from_str_radix(&bytes[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    m.insert("signature".into(), jstr(&hex(steward.key.sign(&bytes))));
+    let back = Json::Obj(m).to_canonical_bytes();
+    let (status, signed) = call(addr, steward, "POST", &format!("{base}/sign"), &back).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&signed));
+    json_field(&signed, "rule")
+}
+
+/// **A folder's stops on the write path (ADR-0107 §2, §3).** A Steward signs a hard stop on
+/// clashing work over HTTP: a save that starts a plan on the same box (by serial) as open work in
+/// another design, at a time that surely overlaps, is refused, and the refusal names nothing.
+/// Then a freeze in force refuses any start, and ending it lets the start through.
+#[tokio::test]
+async fn a_folder_stop_and_a_freeze_refuse_a_start_on_the_write_path() {
+    use fathom_canon::Json;
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_, x) = a_scope_and_design(&pool, &estate).await;
+    let (_, y) = a_scope_and_design(&pool, &estate).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let steward = &estate.steward;
+    let (x_id, y_id) = (x.to_string(), y.to_string());
+    let save = |design: String, payload: Vec<u8>, base: i64| {
+        let organisation = estate.organisation;
+        async move {
+            let path =
+                format!("/organisations/{organisation}/designs/{design}/versions?base={base}");
+            let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &payload);
+            call(addr, steward, "POST", &path, &body).await
+        }
+    };
+    // Open work in X on a box with serial SNX40040, in the small hours of 6 November.
+    let (px, _, _, _) = a_payload_with_linked_work(
+        81,
+        "core-x",
+        "SNX40040",
+        None,
+        ("X core swap", "2026-11-06T01:00Z", "2026-11-06T03:00Z", ""),
+    );
+    let (status, body) = save(x_id.clone(), px, 0).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    // Wait until X's work is in the index (rebuilt a moment after the save goes quiet).
+    let page = format!("/organisations/{}/work/page", estate.organisation);
+    let mut indexed = false;
+    let mut last = String::new();
+    for _ in 0..60 {
+        let (_, body) = call(addr, steward, "POST", &page, &canon(vec![])).await;
+        last = String::from_utf8_lossy(&body).into_owned();
+        if last.contains("X core swap") {
+            indexed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(indexed, "X's work reached the index: {last}");
+    let on = |required: bool| {
+        vec![
+            ("kind", jstr("clash_stop")),
+            ("required", Json::Bool(required)),
+        ]
+    };
+    sign_plan_rule(addr, &estate, steward, on(true)).await;
+
+    // Y's plan on the same box, overlapping X's window.
+    let y_plan = |stage: &str| {
+        a_payload_with_work_at(
+            82,
+            "core-y",
+            "SNX40040",
+            None,
+            (
+                "Y the same box",
+                "2026-11-06T02:00Z",
+                "2026-11-06T04:00Z",
+                "",
+            ),
+            stage,
+        )
+        .0
+    };
+    let (status, body) = save(y_id.clone(), y_plan("doing"), 0).await;
+    let refused = String::from_utf8_lossy(&body).into_owned();
+    assert_ne!(status, "200", "{refused}");
+    assert!(refused.contains("clashing work"), "{refused}");
+    assert!(
+        !refused.contains("X core swap") && !refused.contains(&x_id),
+        "the refusal names nothing: {refused}"
+    );
+    // Planned, it saves: a clash only stops a start.
+    let (status, body) = save(y_id.clone(), y_plan("planned"), 0).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    sign_plan_rule(addr, &estate, steward, on(false)).await;
+    let now = now_unix();
+    let freeze = sign_plan_rule(
+        addr,
+        &estate,
+        steward,
+        vec![
+            ("kind", jstr("freeze")),
+            ("required", Json::Bool(true)),
+            ("from", Json::Int(now - 60)),
+            ("to", Json::Int(now + 3600)),
+            ("zone", jstr("Europe/London")),
+            ("reason", jstr("Quarter-end close")),
+        ],
+    )
+    .await;
+    let (status, body) = save(y_id.clone(), y_plan("doing"), 1).await;
+    let refused = String::from_utf8_lossy(&body).into_owned();
+    assert_ne!(status, "200", "{refused}");
+    assert!(refused.contains("change freeze"), "{refused}");
+    let rules = format!("/organisations/{}/plan-rules", estate.organisation);
+    let (status, body) = call(addr, steward, "GET", &rules, b"").await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("Quarter-end close"));
+
+    let end = vec![
+        ("kind", jstr("freeze")),
+        ("required", Json::Bool(false)),
+        ("freeze_of", jstr(&freeze)),
+    ];
+    sign_plan_rule(addr, &estate, steward, end).await;
+    let (status, body) = save(y_id.clone(), y_plan("doing"), 1).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
 }
