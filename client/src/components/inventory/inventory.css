@@ -2414,3 +2414,31 @@ button.inv-path__host {
   flex: none;
   margin: var(--s2) 0;
 }
+/* INV-6: on a phone the row wraps. Find takes the first line whole (it was squeezed to its label and could
+   not be typed in), and Back and the lens share the second, the lens filling what is left, so the row no
+   longer runs 37 px off the screen. */
+@media (max-width: 760px) {
+  .inv-toolrow {
+    flex-wrap: wrap;
+    padding-left: var(--s3);
+    padding-bottom: var(--s2);
+  }
+  .inv-toolrow > .inv-find {
+    flex: 1 1 100%;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .inv-toolrow__back {
+    margin-left: 0;
+  }
+  .inv-toolrow > .shell-bar__lenses {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+  }
+  .inv-toolrow > .shell-bar__lenses > * {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 4px;
+  }
+}
