@@ -32,3 +32,21 @@ describe('far away (ADR-0061 line 83)', () => {
     expect(stubEnds(false, [true, false])).not.toBeNull();
   });
 });
+
+describe('tags only where they are seen (i72 fix 3)', () => {
+  it('an end off screen draws no stub and no tag', () => {
+    expect(stubEnds(true, [true, false])).toEqual([false, true]);
+    expect(stubEnds(true, [false, true])).toEqual([true, false]);
+    expect(stubEnds(false, [true, false])).toEqual([false, true]);
+  });
+  it('a far-away cable with both ends off screen draws nothing', () => {
+    expect(stubEnds(true, [true, true])).toEqual([false, false]);
+  });
+  it('a near cable with both ends off screen draws whole: it may cross the screen', () => {
+    expect(stubEnds(false, [true, true])).toBeNull();
+  });
+  it('a cable within one rack never stubs: the screen edge cuts it', () => {
+    expect(stubEnds(false, [true, false], true)).toBeNull();
+    expect(stubEnds(false, [true, true], true)).toBeNull();
+  });
+});

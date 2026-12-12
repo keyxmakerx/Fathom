@@ -23,11 +23,16 @@ export function farApart(a: Pt | undefined, b: Pt | undefined, pitch: number): b
   return Math.abs(a.y - b.y) > SAME_ROW_PX || Math.abs(a.x - b.x) > (FAR_RACKS + 0.5) * pitch;
 }
 
-/** Which ends of a cable draw a stub, or null when it draws whole. `far`: its racks are far apart;
- * `off`: whether each end is off screen. */
-export function stubEnds(far: boolean, off: readonly [boolean, boolean]): readonly [boolean, boolean] | null {
-  if (!far && !off[0] && !off[1]) return null;
-  return BOTH;
+/** Which ends of a cable draw a stub, or null when it draws whole (i72 plan, fixes 1 and 3).
+ *
+ * - Far apart: a stub at each end that is on screen, and none at an end off screen, where its tag would sit in an
+ *   aisle beside a rack nobody is looking at. Both ends off screen: nothing.
+ * - Near: whole while both ends are on screen, or both are off (it may cross the screen); with one end off, a stub
+ *   at the end on screen only.
+ * - Both ends in one rack: always whole. The screen edge simply cuts it; a tag would name a device in the rack
+ *   it sits beside. */
+export function stubEnds(far: boolean, off: readonly [boolean, boolean], sameRack = false): readonly [boolean, boolean] | null {
+  if (sameRack) return null;
+  if (!far && off[0] === off[1]) return null;
+  return [!off[0], !off[1]];
 }
-
-const BOTH = [true, true] as const;

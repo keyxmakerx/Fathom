@@ -91,26 +91,44 @@ export interface PlacedLabel {
   dy: number;
 }
 
+/** How big a label is, in units of its font size, and how far the first line sits from its point. */
+export interface LabelMetrics {
+  /** One character's width. */
+  charEm: number;
+  /** Room beside the text, both sides together: in font sizes, and in flow px (a box's padding and border). */
+  padEm: number;
+  padPx: number;
+  /** One line's step: its height in font sizes, and the flow px of box and space below it. */
+  lineEm: number;
+  gapPx: number;
+  /** The first line's distance from its point. */
+  firstEm: number;
+}
+
+/** Port labels: bare mono text, the first line just clear of the port. */
+export const PORT_LABEL_METRICS: LabelMetrics = { charEm: 0.62, padEm: 0.5, padPx: 0, lineEm: 1, gapPx: 1.5, firstEm: 0.9 };
+
 /** Offsets for port labels so none overlaps another: labels sharing a row of
  * the drawing and a side are packed left to right, and one that would touch
  * its neighbour steps one line further out. `fontPx` is the label size in flow px. */
-export function placeLabels(items: readonly LabelItem[], fontPx: number): Map<string, PlacedLabel> {
+export function placeLabels(items: readonly LabelItem[], fontPx: number, metrics: LabelMetrics = PORT_LABEL_METRICS): Map<string, PlacedLabel> {
   const out = new Map<string, PlacedLabel>();
   const groups = new Map<string, LabelItem[]>();
   for (const item of items) {
     const key = `${Math.round(item.y / 4)}|${item.dir}`;
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
-  const charW = fontPx * 0.62;
+  const charW = fontPx * metrics.charEm;
+  const line = fontPx * metrics.lineEm + metrics.gapPx;
   for (const members of groups.values()) {
     const rights: number[] = [];
     for (const item of [...members].sort((p, q) => p.x - q.x)) {
-      const w = item.text.length * charW + fontPx * 0.5;
+      const w = item.text.length * charW + fontPx * metrics.padEm + metrics.padPx;
       const left = item.x - w / 2;
       let level = rights.findIndex((r) => r <= left);
       if (level === -1) level = rights.length;
       rights[level] = left + w;
-      out.set(item.key, { dx: 0, dy: item.dir * (fontPx * 0.9 + level * (fontPx + 1.5)) });
+      out.set(item.key, { dx: 0, dy: item.dir * (fontPx * metrics.firstEm + level * line) });
     }
   }
   return out;

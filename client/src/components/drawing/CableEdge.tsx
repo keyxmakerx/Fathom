@@ -15,7 +15,7 @@ import { useLive, useLiveStore } from './liveStore';
 import { PlanEdgeTag } from './PlanGhostEdge';
 import { TONE_COLOUR, type PlanEdgeMark } from './plansMarks';
 import { StubTags } from './StubTags';
-import type { StubEnd } from './stubs';
+import type { StubPair } from './stubs';
 import { prefersReducedMotion } from './motion';
 import { ownPress } from './ownPress';
 import { needsHairlineOutline, SHEATH_VAR } from './sheath';
@@ -45,7 +45,7 @@ export interface CableEdgeData extends Record<string, unknown> {
   /** Close in: each end's port label and where to put it. */
   endLabels?: [{ text: string } & PlacedLabel, { text: string } & PlacedLabel];
   /** Far apart: each end draws a short fading run and a tag naming the far end. */
-  stub?: [StubEnd, StubEnd];
+  stub?: StubPair;
   onPanTo?: (chassisId: string) => void;
   /** A ticked VLAN group's own trunk member, drawn dashed while that group
    * is on and no other ticked VLAN group also carries it untagged

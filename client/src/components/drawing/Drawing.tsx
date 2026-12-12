@@ -42,7 +42,7 @@ import { useSuggestGhosts } from './suggestGhosts';
 import { TroubleCanvasBridge, useTroubleFade } from './troubleFade';
 import type { PortTarget } from './plansMarks';
 import { useSettledView } from './settledView';
-import { endOffScreen, stubTagText, type StubEnd, type Stubbed } from './stubs';
+import { endOffScreen, packStubTags, stubRunFor, stubTagText, tagZoom, type StubEnd, type Stubbed, type TagSpot } from './stubs';
 import { farApart, stubEnds } from './farStubs';
 import { SAID_AS, cableSays, cablesSay } from './thingSays';
 import { viewShowsAny } from '../design/resume';
@@ -1564,27 +1564,35 @@ function DrawingInner({
   // Where each rack is drawn, for "far away" (`farStubs.ts`).
   const rackAt = new Map<string, { x: number; y: number }>();
   for (const n of nodes) if (n.type === 'rack') rackAt.set((n.data as RackNodeData).rack.id, n.position);
-  /** The stubs a cable or band draws instead of its whole line, and the boxes they start from; none: whole. */
-  function stubFor(key: string, a: RealEnd, b: RealEnd, pa: PortPoint | null, pb: PortPoint | null, count = 1): Stubbed | undefined {
+  /** The stubs a cable or band draws instead of its whole line, and the boxes they start from; none: whole.
+   * Each tag drawn is noted in `tagSpots`, to be spaced from the others once every edge is built. */
+  const tagSpots: TagSpot[] = [];
+  const shownZoom = tagZoom(settled.zoom);
+  function stubFor(key: string, a: RealEnd, b: RealEnd, pa: PortPoint | null, pb: PortPoint | null, count = 1, note = true): Stubbed | undefined {
     const boxA = pa ?? deviceBox(a.chassisId);
     const boxB = pb ?? deviceBox(b.chassisId);
     if (boxA == null || boxB == null) return undefined;
     const was = stubbed.has(key);
     const off = [endOffScreen(centreOf(boxA), settled.rect, settled.zoom, was), endOffScreen(centreOf(boxB), settled.rect, settled.zoom, was)] as const;
     const far = a.rackId != null && b.rackId != null && farApart(rackAt.get(a.rackId), rackAt.get(b.rackId), RACK_NODE_WIDTH + RACK_GAP_PX);
-    const which = stubEnds(far, off);
+    const which = stubEnds(far, off, a.rackId != null && a.rackId === b.rackId);
     if (off[0] || off[1]) stubbed.add(key);
     else stubbed.delete(key);
     if (which == null) return undefined;
+    const leads = leadsFor(boxA, boxB, { x: 0, y: 0 }, { x: 0, y: 0 });
     // The stub at `own` names the far end `far`, and clears `own`'s rack frame.
-    const tag = (farEnd: RealEnd, own: RealEnd): StubEnd => {
+    const tag = (i: 0 | 1, farEnd: RealEnd, own: RealEnd): StubEnd | null => {
+      if (!which[i]) return null;
       const info = chassisInfo.get(farEnd.chassisId);
       const rack = own.rackId != null ? rf.getInternalNode(rackNodeId(own.rackId)) : undefined;
       const y = rack?.internals.positionAbsolute.y;
       const frame = y != null && rack?.measured.height != null ? { top: y, bottom: y + rack.measured.height } : undefined;
-      return { text: stubTagText(info?.hostname ?? '', info?.rackLabel ?? null, count), panTo: farEnd.chassisId, frame };
+      const end: StubEnd = { text: stubTagText(info?.hostname ?? '', info?.rackLabel ?? null, count), panTo: farEnd.chassisId, frame };
+      const lead = i === 0 ? leads.a : leads.b;
+      if (note) tagSpots.push({ key: `${key}:${i}`, tip: stubRunFor(lead, { dx: 0, dy: lead.dir }, frame, shownZoom).end, dir: lead.dir, end });
+      return end;
     };
-    return { stub: [tag(b, a), tag(a, b)], ends: [boxA, boxB] };
+    return { stub: [tag(0, b, a), tag(1, a, b)], ends: [boxA, boxB] };
   }
   const handlePanTo = (chassisId: string) => {
     const n = rf.getInternalNode(chassisNodeId(chassisId));
@@ -1672,7 +1680,7 @@ function DrawingInner({
       if (real.length !== 2) continue;
       const a = portBox(real[0]!);
       const b = portBox(real[1]!);
-      if (a == null || b == null || waypointsByCable.has(cable.id) || stubFor(cable.id, real[0]!, real[1]!, a, b) != null) continue;
+      if (a == null || b == null || waypointsByCable.has(cable.id) || stubFor(cable.id, real[0]!, real[1]!, a, b, 1, false) != null) continue;
       inputs.push({ id: cable.id, chassis: [real[0]!.chassisId, real[1]!.chassisId], leads: leadsFor(a, b, { x: 0, y: 0 }, { x: 0, y: 0 }) });
     }
     return planTies(inputs);
@@ -1855,6 +1863,7 @@ function DrawingInner({
       data: {},
     } satisfies CableOverlayEdgeType);
   }
+  packStubTags(tagSpots, shownZoom);
   const steadyEdges = useStableEdges(edges);
 
   // What a press on a node selects. With Shift held it adds to, or takes from, what is already picked.

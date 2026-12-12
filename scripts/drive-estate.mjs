@@ -4,6 +4,8 @@
 //
 //   * fix 1: no cable drawn whole spans more than four rack pitches: a far-away cable is stubs with tags
 //     (ADR-0061 line 83), not a rope across the hall.
+//   * fix 3: no two tags on screen overlap, and no tag names a rack its own stub sits beside (a cable inside one
+//     rack is never stubbed; an end off screen has no tag).
 //
 // Pictures of each place go to FATHOM_SHOTS (default /tmp/fathom-shots/estate), for the look card.
 //
@@ -29,8 +31,9 @@ try {
   await h.open(page, 'scale', { count: 1992, scale: 1.04 });
   await page.waitForTimeout(3000);
   // The scene's own made-up data opens Checks on 610 findings: fold the panel, so the canvas is the whole picture.
+  // It comes once the worker has run them.
   const fold = page.getByRole('button', { name: 'Fold Checks' });
-  if ((await fold.count()) > 0) await fold.first().click();
+  if (await fold.first().waitFor({ timeout: 60_000 }).then(() => true, () => false)) await fold.first().click();
   await page.waitForTimeout(500);
 
   const pane = await page.locator('.react-flow__pane').boundingBox();
@@ -70,16 +73,23 @@ try {
     await page.mouse.up({ button: 'middle' });
   };
   const centre = { x: pane.x + pane.width / 2, y: pane.y + pane.height / 2 };
-  const goTo = async (label, z) => {
-    await fit();
-    // Bring the rack to the middle, zoom in about it there, then centre it again.
-    for (let i = 0; i < 2; i += 1) {
+  /** Pan in steps no longer than the pane until `label`'s rack is in the middle. */
+  const bringToCentre = async (label) => {
+    for (let i = 0; i < 30; i += 1) {
       const at = await rackBox(label);
       if (at == null) throw new Error(`no rack ${label} on the canvas`);
-      await pan(at, centre);
-      await page.waitForTimeout(300);
-      if (i === 0) await zoomTo(z, centre);
+      const dx = Math.max(-(pane.width / 2 - 60), Math.min(pane.width / 2 - 60, centre.x - at.x));
+      const dy = Math.max(-(pane.height / 2 - 60), Math.min(pane.height / 2 - 60, centre.y - at.y));
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      await pan({ x: centre.x - dx / 2, y: centre.y - dy / 2 }, { x: centre.x + dx / 2, y: centre.y + dy / 2 });
+      await page.waitForTimeout(250);
     }
+  };
+  const goTo = async (label, z) => {
+    await fit();
+    await bringToCentre(label);
+    await zoomTo(z, centre);
+    await bringToCentre(label);
     await settle();
   };
 
@@ -103,6 +113,7 @@ try {
         if (e.querySelector('.drawing-cable--stub, .drawing-bundle--stub') != null) continue;
         let w = 0;
         for (const p of e.querySelectorAll('path:not(.drawing-stub__run)')) {
+          if (p.closest('clipPath') != null) continue;
           const b = p.getBBox();
           w = Math.max(w, b.width);
         }
@@ -126,6 +137,39 @@ try {
     console.log(`==> ${stop.name} (zoom ${z.toFixed(2)})`);
     const whole = await wholeCables();
     const wide = whole.filter((c) => c.w > 4 * pitch).sort((a, b) => b.w - a.w);
+    const tags = await page.evaluate(() => {
+      const pane = document.querySelector('.react-flow__pane').getBoundingClientRect();
+      const racks = [...document.querySelectorAll('.react-flow__node-rack')].map((el) => ({ label: el.querySelector('.drawing-rack__name')?.textContent?.trim(), r: el.getBoundingClientRect() }));
+      const out = [];
+      for (const el of document.querySelectorAll('.drawing-stub__tag')) {
+        const r = el.getBoundingClientRect();
+        if (r.right < pane.left || r.left > pane.right || r.bottom < pane.top || r.top > pane.bottom) continue;
+        // Its own rack: the one its stub comes from, in its column: above it for a tag that hangs down from its
+        // tip, below it for one that stands up (the tag's own translate says which).
+        const down = /translate\(-?[\d.]+%, 0%\)/.test(el.style.transform);
+        const cx = (r.left + r.right) / 2;
+        let own = null;
+        let best = Infinity;
+        for (const k of racks) {
+          if (cx < k.r.left || cx > k.r.right) continue;
+          const gap = down ? r.top - k.r.bottom : k.r.top - r.bottom;
+          if (gap >= -2 && gap < best) [best, own] = [gap, k.label];
+        }
+        out.push({ text: el.textContent, own, x: r.left, y: r.top, w: r.width, h: r.height });
+      }
+      return out;
+    });
+    const clashes = [];
+    const byY = [...tags].sort((a, b) => a.y - b.y);
+    for (let i = 0; i < byY.length; i += 1)
+      for (let j = i + 1; j < byY.length && byY[j].y < byY[i].y + byY[i].h; j += 1) {
+        const a = byY[i];
+        const b = byY[j];
+        if (a.x < b.x + b.w - 1 && b.x < a.x + a.w - 1 && a.y < b.y + b.h - 1 && b.y < a.y + a.h - 1) clashes.push(`${a.text} / ${b.text}`);
+      }
+    check(`${stop.name}: no two tags on screen overlap`, clashes.length === 0, `${tags.length} tags${clashes.length ? `; ${clashes.length} overlaps, e.g. ${clashes[0]}` : ''}`);
+    const selfish = tags.filter((t) => t.own != null && (t.text.includes(`in rack ${t.own} `) || t.text.endsWith(`in rack ${t.own}`)));
+    check(`${stop.name}: no tag names the rack it sits beside`, selfish.length === 0, selfish.slice(0, 2).map((t) => `${t.text} at ${t.own}`).join('; '));
     check(`${stop.name}: no cable drawn whole spans more than four racks`, wide.length === 0, wide.length === 0 ? `${whole.length} drawn whole` : `${wide.length}: ${wide.slice(0, 3).map((c) => `${c.says} ${c.w}`).join('; ')}`);
   }
   check('no uncaught page errors', errors.length === 0, errors.slice(0, 3).join(' | '));

@@ -2,7 +2,7 @@
  * draws a short run out of each end, fading, and ends in a tag naming the far
  * end; clicking the tag pans there. Not a setting. Pure. */
 
-import type { PortPoint } from './cableEnds';
+import { placeLabels, type LabelMetrics, type PortPoint } from './cableEnds';
 
 /** How far a stub runs before it has faded out. */
 export const STUB_RUN_PX = 56;
@@ -19,12 +19,17 @@ export interface StubEnd {
   panTo: string;
   /** The frame (header included) of the rack this stub starts in, flow y, so its tag sits clear of it. */
   frame?: { top: number; bottom: number };
+  /** Where the tag moves from its stub's tip so it overlaps no other tag, flow px (`packStubTags`). */
+  nudge?: { dx: number; dy: number };
 }
+
+/** Each end's stub, or null for an end that draws none: the end off screen, whose tag nobody would see. */
+export type StubPair = [StubEnd | null, StubEnd | null];
 
 /** A cable or band drawn as stubs: each end's stub, and the box each starts from (a port's, or for a port
  * with no box on the face shown, its device's). */
 export interface Stubbed {
-  stub: [StubEnd, StubEnd];
+  stub: StubPair;
   ends: [PortPoint, PortPoint];
 }
 
@@ -58,6 +63,17 @@ export function stubTagText(hostname: string, rackLabel: string | null, count = 
   return `→ ${name}${where}${count > 1 ? ` · ×${count}` : ''}`;
 }
 
+/** The zoom tags are drawn for: bucketed, so only a real zoom change re-renders them. */
+export const tagZoom = (zoom: number): number => Math.max(0.05, Math.round(zoom * 20) / 20);
+
+/** One end's stub run from `p` heading `d`. A vertical stub runs on past its rack's frame edge so the tag at its
+ * tip sits in the gap, clear of the frame and any header. */
+export function stubRunFor(p: Pt, d: { dx: number; dy: number }, frame: StubEnd['frame'], zoom: number): { d: string; end: Pt } {
+  const clearY = frame == null ? undefined : d.dy > 0 ? frame.bottom : frame.top;
+  const past = clearY != null && d.dx === 0 && (clearY - p.y) * d.dy >= 0 ? Math.abs(clearY - p.y) + 6 / zoom : 0;
+  return stubRun(p, d.dx, d.dy, Math.max(STUB_RUN_PX, past));
+}
+
 /** A straight run of `len` px from `from` along the unit direction `(dx, dy)`. */
 export function stubRun(from: Pt, dx: number, dy: number, len = STUB_RUN_PX): { d: string; end: Pt } {
   const end = { x: from.x + dx * len, y: from.y + dy * len };
@@ -70,4 +86,62 @@ export function axisToward(a: Pt, b: Pt): { dx: number; dy: number } {
   const ddx = b.x - a.x;
   const ddy = b.y - a.y;
   return Math.abs(ddx) >= Math.abs(ddy) ? { dx: ddx >= 0 ? 1 : -1, dy: 0 } : { dx: 0, dy: ddy >= 0 ? 1 : -1 };
+}
+
+/** A stub tag's box (`drawing.css`'s `.drawing-stub__tag`): mono text at 1.2 lines, 2 px by 6 px of padding and a
+ * hairline border, with 2 px kept between two tags. Its tip sits at the tag's edge, so the first line is at 0. */
+const STUB_TAG_METRICS: LabelMetrics = { charEm: 0.6, padEm: 0, padPx: 14, lineEm: 1.2, gapPx: 8, firstEm: 0 };
+
+/** One tag to be placed: where its stub's tip is, which way it hangs, and the end it belongs to. */
+export interface TagSpot {
+  key: string;
+  tip: Pt;
+  /** 1: the tag hangs below its tip; -1: above. */
+  dir: 1 | -1;
+  end: StubEnd;
+}
+
+/** Tags that would land on one another are spaced out, with the packer port labels use (`placeLabels`): tags on
+ * one side of an aisle go left to right, and one that would touch its neighbour steps a line further out. Tips
+ * a tag's height apart or less count as one stack, from the tip nearest the rack, so racks of different heights
+ * side by side still share it. Sets each end's `nudge`. `zoom` is the zoom tags are drawn for (`tagZoom`). */
+export function packStubTags(spots: readonly TagSpot[], zoom: number): void {
+  const font = 12 / zoom;
+  const tall = font * STUB_TAG_METRICS.lineEm + STUB_TAG_METRICS.gapPx;
+  // Each stack's base: the tip nearest its racks (the highest for tags hanging down, the lowest for tags above).
+  const base = new Map<TagSpot, number>();
+  for (const dir of [1, -1] as const) {
+    const side = spots.filter((s) => s.dir === dir).sort((a, b) => (a.tip.y - b.tip.y) * dir);
+    let start = 0;
+    for (let i = 1; i <= side.length; i += 1) {
+      if (i < side.length && Math.abs(side[i]!.tip.y - side[i - 1]!.tip.y) <= tall) continue;
+      for (let j = start; j < i; j += 1) base.set(side[j]!, side[start]!.tip.y);
+      start = i;
+    }
+  }
+  const placed = placeLabels(
+    spots.map((s) => ({ key: s.key, x: s.tip.x, y: base.get(s) ?? s.tip.y, dir: s.dir, text: s.end.text })),
+    font,
+    STUB_TAG_METRICS,
+  );
+  // Then across stacks: the two sides of one aisle, or stacks side by side, can still meet. Each tag, nearest its
+  // rack first, steps a line further out until it touches no tag already placed.
+  const w = (s: TagSpot) => s.end.text.length * font * STUB_TAG_METRICS.charEm + STUB_TAG_METRICS.padPx;
+  const h = font * STUB_TAG_METRICS.lineEm + STUB_TAG_METRICS.gapPx - 2;
+  const order = [...spots].sort((a, b) => Math.abs(placed.get(a.key)?.dy ?? 0) - Math.abs(placed.get(b.key)?.dy ?? 0));
+  const CELL = 512;
+  const grid = new Map<number, { x: number; y: number; w: number; h: number }[]>();
+  const cells = (x0: number, x1: number) => Array.from({ length: Math.floor(x1 / CELL) - Math.floor(x0 / CELL) + 1 }, (_, i) => Math.floor(x0 / CELL) + i);
+  for (const s of order) {
+    const width = w(s);
+    const x = s.tip.x - width / 2;
+    let dy = (placed.get(s.key)?.dy ?? 0) + (base.get(s) ?? s.tip.y) - s.tip.y;
+    const rectAt = (d: number) => ({ x, y: s.dir > 0 ? s.tip.y + d : s.tip.y + d - h, w: width, h });
+    const hits = (r: { x: number; y: number; w: number; h: number }) =>
+      cells(r.x, r.x + r.w).some((c) => (grid.get(c) ?? []).some((o) => r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h));
+    for (let n = 0; n < 200 && hits(rectAt(dy)); n += 1) dy += s.dir * (h + 2);
+    const r = rectAt(dy);
+    for (const c of cells(r.x, r.x + r.w)) grid.set(c, [...(grid.get(c) ?? []), r]);
+    s.end.nudge = dy === 0 ? undefined : { dx: 0, dy };
+  }
 }

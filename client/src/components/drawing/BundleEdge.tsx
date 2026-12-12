@@ -9,7 +9,7 @@ import { useLive, useLiveStore } from './liveStore';
 import { PlanEdgeTag } from './PlanGhostEdge';
 import { TONE_COLOUR, type PlanEdgeMark } from './plansMarks';
 import { StubTags } from './StubTags';
-import type { StubEnd } from './stubs';
+import type { StubPair } from './stubs';
 
 export interface BundleEdgeData extends Record<string, unknown> {
   bundle: Bundle;
@@ -27,7 +27,7 @@ export interface BundleEdgeData extends Record<string, unknown> {
   /** Where the band meets each device: the mean of its members' ports there. */
   ends?: [PortPoint | null, PortPoint | null];
   /** Far apart: stubs with tags naming each far end, as a lone cable's. */
-  stub?: [StubEnd, StubEnd];
+  stub?: StubPair;
   onPanTo?: (chassisId: string) => void;
   /** Pointing at a stub's tag lights the band as pointing at one of its cables does, so it draws whole. */
   onHoverChange?: (cableId: string | null) => void;
