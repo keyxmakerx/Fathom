@@ -14,6 +14,9 @@ import { viewOf } from './document/view';
 import { newUlid } from './document/ulid';
 import { notesOf } from './document/notes';
 import { Engine } from './engine/engine';
+// The tree's dictionaries stand in for `GET /engines/dictionaries` (ADR-0044 Phase 5): what a new
+// server serves. This file is copied into the client only while a drive runs.
+import { treeDictionaries } from './engine/treeDictionaries';
 import { Mirror } from './engine/mirror';
 import { setSession } from './state/sessionState';
 import {
@@ -184,7 +187,7 @@ set security policies from-zone trust to-zone untrust policy allow-web then perm
 async function seedTraceScene(catalogue: ReturnType<typeof catalogueFrom>) {
   const base = seedCanvasScene(catalogue, ME);
   const fw = viewOf(base, catalogue).racks.flatMap((r) => r.chassis).find((c) => c.hostname === 'fw-01')!;
-  const mirror = new Mirror(await Engine.init());
+  const mirror = new Mirror(await Engine.init(undefined, treeDictionaries()));
   mirror.load(base);
   return mirror.pasteInto(fw.deviceId, TRACE_CONFIG).doc;
 }
@@ -291,7 +294,7 @@ async function main() {
   const driveFiles: Record<string, Uint8Array> = {};
   let verifyEngine: Engine | null = null;
   try {
-    verifyEngine = await Engine.init();
+    verifyEngine = await Engine.init(undefined, treeDictionaries());
   } catch (e) {
     window.__saveLoadFailures__.push(`the verifying engine itself failed to boot: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -400,6 +403,9 @@ async function main() {
     }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });
+    }
+    if (method === 'GET' && p === '/engines/dictionaries') {
+      return json({ engines: [], dictionaries: treeDictionaries().map((d) => ({ ...d, engine: 'tree', floor: false })) });
     }
     if (method === 'GET' && p === '/organisations') {
       // `orgs=many` (sign-off ui-r1-narrow): two more organisations and a practice space, for Home's list and picker.
