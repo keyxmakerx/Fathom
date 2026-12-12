@@ -30,12 +30,14 @@ const JSON_OUT = arg('json', null);
 // `cable-groups-speed` places COUNT devices one by one; `scale` is the bulk estate (scripts/drive-lib/seed.ts).
 const SCENE = arg('scene', 'cable-groups-speed');
 // --profile: a CPU profile from opening to the first draw, its top self time printed, then stop.
-const PROFILE = arg('profile', null); // open | wheel | select | edit | cross | save
+const PROFILE = arg('profile', null); // open | settle (with --long-tasks) | wheel | select | edit | cross | save
 const WHEEL_DELTA = Number(arg('wheel-delta', '40'));
 // --trace wheel|select|edit: a browser trace of that gesture, its main-thread time by kind of work.
 const TRACE = arg('trace', null);
 // --shots DIR: a screenshot after opening, after the wheel ticks and after a select, to look at what was timed.
 const SHOTS = arg('shots', null);
+// --long-tasks MS: after opening, list every task over 200 ms in the next MS ms (what blocks clicks once drawn).
+const LONG_TASKS = Number(arg('long-tasks', '0'));
 
 if (!existsSync(join(CLIENT, 'public/engine/fathom_wasm.wasm'))) {
   console.error('client/public/engine/fathom_wasm.wasm does not exist; run: bash scripts/build-wasm.sh');
@@ -154,6 +156,23 @@ try {
     if (SHOTS != null) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
   };
   await shot('1-opened');
+  if (LONG_TASKS > 0) {
+    await profileStart('settle');
+    const long = await page.evaluate(
+      (ms) =>
+        new Promise((done) => {
+          const seen = [];
+          const t0 = performance.now();
+          new PerformanceObserver((list) => {
+            for (const e of list.getEntries()) if (e.duration > 200) seen.push([Math.round(e.startTime - t0), Math.round(e.duration)]);
+          }).observe({ type: 'longtask', buffered: false });
+          setTimeout(() => done(seen), ms);
+        }),
+      LONG_TASKS,
+    );
+    console.log(`    tasks over 200 ms in the ${LONG_TASKS} ms after opening (start, length): ${JSON.stringify(long)}`);
+    await profileStop('settle');
+  }
 
   // Resolves two frames after the page has done what `act` set off: the frame that drew it has been presented.
   await page.evaluate(() => {
