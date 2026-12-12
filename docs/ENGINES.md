@@ -140,6 +140,13 @@ its signer's fingerprint (`engine_installed`, `engine_set`, `engine_author_key_s
 the same transaction as the row; the page shows that history. Each row is sealed under the site
 row key, and a row whose seal does not verify is not served.
 
+**Redaction-unproven is refused** (ADR-0044 Rule 2). A paste read as a platform whose loaded
+dictionary names no secret is refused by the gate before anything is stored
+(`ERR_REDACTION_UNPROVEN`), with the ADR's sentence: "this platform's engine declares no secrets;
+a config cannot be accepted until it does." Hand entry is unaffected. Every dictionary the image
+ships names its secrets (`every_shipped_platform_names_a_secret`), so the refusal falls on an
+installed engine that names none; Admin › Engines lists those platforms.
+
 ## Pinned per design
 
 ADR-0044 Rule 4's second half: installing a newer engine never quietly changes what an existing
@@ -187,10 +194,6 @@ the image's engines install unsigned.
 
 ## Not built yet
 
-- **The redaction-unproven refusal** (ADR-0044 Rule 2 and §7): Admin › Engines shows a platform that
-  names no secret, but the paste sheet does not refuse it yet. Four of the image's dictionaries
-  (`eos`, `linux-host`, `omada-sw`, `unifi-sw`) name none today; refusing would stop those pastes.
-  It comes with its own sign-off card.
 - **An engine carries the capture it was written against** (ADR-0044 §4): not checked.
 - **The catalogue and teaching corpus** are still read from the tree (ADR-0044 Phase 6).
 - **Fetch from a URL**: deferred by the ADR until the server has an HTTP client for another reason.

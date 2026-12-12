@@ -267,6 +267,62 @@ fn ipsec_keys_pasted_under_a_record_are_destroyed() {
     assert!(text.contains("192.0.2.10/24"));
 }
 
+/// Under an SA's `src A dst B` header each key line is dropped as a `psk` (ADR-0044 Rule 2: the
+/// platform names its secrets). The sweep still destroys the line whole, for its long hex key. The forms are `__xfrm_algo_print`'s in
+/// iproute2's `ip/ipxfrm.c` (read 2026-12-12): `aead` adds its ICV length and `-s` adds `(N bits)`.
+/// A key line under an interface's record is no SA's, so it is destroyed under `unknown`, down
+/// to the shortest key the kernel takes (40 bits, `cbc(cast5)`; `net/xfrm/xfrm_algo.c`, read
+/// 2026-12-12), which no other detector sees.
+#[test]
+fn sa_keys_are_dropped_as_keys() {
+    use fathom_ingest::redact::RedactLabel;
+    let paste = "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 1000\n\
+    \x20\x20\x20\x20inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n\
+    src 192.0.2.10 dst 203.0.113.7\n\
+    \tproto esp spi 0xc1a2b3c4 reqid 1 mode tunnel\n\
+    \tauth-trunc hmac(sha256) 0x6f7a3562e5e18fafa95683bf589c6c98c2be237732a5403e22a3e48c65654314 128\n\
+    \tenc cbc(aes) 0x77bbcc462b7217af56052a6cb6c008af4052542a13d674e1d6136f6df9c8522e\n\
+    src 203.0.113.7 dst 192.0.2.10\n\
+    \tproto esp spi 0x0a0b0c0d reqid 2 mode tunnel\n\
+    \taead rfc4106(gcm(aes)) 0x2b7e151628aed2a6abf7158809cf4f3c2b7e1516 128\n\
+    \tauth hmac(sha1) 0x00112233445566778899aabbccddeeff00112233 (160 bits)\n\
+    \tcomp deflate\n\
+    3: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 1000\n\
+    \tenc cbc(aes) 0x37110356f80804e83ceb23ecb4e7be5508445a4fdd0eb4814dbdde00dffa6033\n\
+    \tenc cbc(cast5) 0x5e1f2a3b4c\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for (ordinal, line) in paste.lines().enumerate() {
+        let labels: Vec<RedactLabel> = out
+            .drops
+            .entries
+            .iter()
+            .filter(|e| e.ordinal.0 as usize == ordinal)
+            .map(|e| e.label)
+            .collect();
+        let key_line = ["enc ", "auth ", "auth-trunc ", "aead "]
+            .iter()
+            .any(|k| line.trim_start().starts_with(k));
+        let want = match (key_line, ordinal) {
+            (false, _) => continue,
+            (true, 12 | 13) => RedactLabel::Unknown,
+            (true, _) => RedactLabel::Psk,
+        };
+        assert_eq!(labels, vec![want], "{line}");
+    }
+    for key in [
+        "6f7a3562e5e18faf",
+        "77bbcc462b7217af",
+        "2b7e151628aed2a6",
+        "0011223344556677",
+        "37110356f80804e8",
+        "5e1f2a3b4c",
+    ] {
+        assert!(!text.contains(key), "an SA key survived:\n{text}");
+    }
+    assert!(text.contains("192.0.2.10/24"));
+}
+
 #[test]
 fn the_one_line_forms_bind_the_same() {
     let paste = "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n\

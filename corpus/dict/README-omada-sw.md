@@ -54,6 +54,13 @@ and a paste that binds nothing is refused as not understood.
 
 ## Secrets
 
+`secrets.yaml` names the forms below so each is dropped under its own label (ADR-0044 Rule 2; a platform
+that names none is refused). Re-read 2026-12-12: "Configuring AAA" (`radius-server host IP [auth-port P]
+… key …`, `tacacs-server host IP [port P] [timeout T] [key …]`, `enable admin password|secret`),
+"Configuring SNMP & RMON" (`snmp-server community`, `user … cpwd … epwd`, `host IP PORT NAME …`) and
+the T1700G-28TQ CLI Reference p. 64 (`user name N [privilege …] secret|password …`). `auth-port` is
+itself a credential keyword to the reader, so on those lines the port goes with the key.
+
 TP-Link's own guides (Managing System §3.2, Configuring AAA, Configuring SNMP & RMON on
 tp-link.com/configuration-guides; the TL-SG3428 CLI Reference Guide pp. 46-54 via manualowl.com) give
 these credential lines:

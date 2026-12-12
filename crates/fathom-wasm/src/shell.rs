@@ -15,7 +15,7 @@ use crate::protocol::{
     ERR_EQUIP_FRAME, ERR_EQUIP_STORE, ERR_FIELD_VALUE, ERR_INGEST_REFUSED, ERR_LINK_CHOICE,
     ERR_NOTHING_UNDERSTOOD, ERR_NOT_INITIALISED, ERR_NO_CABLE, ERR_NO_DICTIONARY, ERR_NO_ELEMENT,
     ERR_NO_LINK, ERR_PASTE_CHOICE, ERR_PASTE_FRAME, ERR_PLAIN_REFUSED, ERR_PLATFORM_CHOICE,
-    ERR_RESYNC, ERR_UNKNOWN_OP, ERR_WELD_REFUSED,
+    ERR_REDACTION_UNPROVEN, ERR_RESYNC, ERR_UNKNOWN_OP, ERR_WELD_REFUSED,
 };
 #[cfg(feature = "demo-estate")]
 use crate::OP_ESTATE_DEMO;
@@ -134,7 +134,8 @@ impl Shell {
 
     /// The dictionary choice, the ingest run, and the typed refusals both paste doors
     /// share (`OP_PASTE`, `OP_PASTE_INTO`, ADR-0052 §4): no dictionary yet, a platform
-    /// that cannot be told, and a paste that bound nothing.
+    /// that cannot be told, a platform whose dictionary names no secret, and a paste that
+    /// bound nothing.
     ///
     /// `hint` is the platform the page named (a device's model, or the operator's
     /// answer). With none, the platform is detected: the rules-CSV header is an exact
@@ -284,6 +285,17 @@ impl Shell {
         } else {
             self.detect_set_form(text)?
         };
+
+        // ADR-0044 Rule 2: a platform whose dictionary names no secret is redaction-unproven,
+        // and its config is refused, not warned about. The gate above still ran; what it
+        // destroyed is not the point: nothing from a reading with no named secrets is kept.
+        if self
+            .dicts
+            .get(platform.as_str())
+            .is_some_and(|d| d.secret_shapes().is_empty())
+        {
+            return Err(protocol::encode_error(ERR_REDACTION_UNPROVEN, &platform));
+        }
 
         // A paste that bound nothing is not an estate. The binder seeds a `Device` root
         // before reading a statement, so a Cisco config, or Junos in curly-brace form,

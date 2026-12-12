@@ -13,7 +13,7 @@
 //! either that capture or the tree's post-gate segments, where a redacted
 //! position holds marker text and carries the `redacted` flag.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dict::{self, Dictionary, Match, PathSeg, ValueSpec};
 use crate::frame::{ByteSpan, LineOrdinal, LineOutcome, LogicalLine, Outcome};
@@ -60,7 +60,7 @@ pub struct RedactionEntry {
 /// one-to-one; Unknown covers 14 §9.4's safety-net detections, which have no
 /// graph-side label. Extending SecretLabel itself is WO-01 §7 trigger 5 —
 /// owner/planning work, not this crate's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RedactLabel {
     Psk,
     CertKey,
@@ -349,6 +349,9 @@ pub(crate) fn gate_with_forced(
     let mut edits: Vec<Edit> = Vec::new();
     let mut already: BTreeSet<u32> = BTreeSet::new();
 
+    // The label a forced position is destroyed under: the matched entry's, when that entry
+    // names this very position a secret; otherwise `unknown`. A label is a word in the marker
+    // and the manifest, never a reason to destroy less.
     for (at, pos) in forced {
         let Some(stmt) = stmts.get(*at) else {
             continue;
@@ -356,12 +359,19 @@ pub(crate) fn gate_with_forced(
         let Some(token) = stmt.tokens.get(*pos) else {
             continue;
         };
+        let label = matches
+            .get(*at)
+            .and_then(|m| m.entry)
+            .and_then(|e| dict.entry(e))
+            .filter(|e| e.secret_pos() == Some(*pos))
+            .and_then(|e| e.secret)
+            .unwrap_or(RedactLabel::Unknown);
         edits.push(Edit {
             start: token.span.start,
             end: token.span.end,
-            text: marker(RedactLabel::Unknown),
+            text: marker(label),
             ordinal: stmt.line,
-            label: RedactLabel::Unknown,
+            label,
             detectors: DetectorSet::PATH,
             node: stmt.path.get(*pos).copied(),
             quarantine: false,
@@ -385,6 +395,26 @@ pub(crate) fn gate_with_forced(
         gate_unshaped(capture, dict, line, &mut edits);
     }
     gate_wrapped_tails(capture, dict, outcomes, unshaped, noise, &mut edits);
+    // A line the sweep quarantines whole loses its labelled edits to the sketch, which destroys
+    // more; the sketch takes the label an entry named there when the line has exactly one, so the
+    // manifest still says what was on the line.
+    let mut named: BTreeMap<u32, BTreeSet<RedactLabel>> = BTreeMap::new();
+    for edit in edits
+        .iter()
+        .filter(|e| !e.quarantine && e.label != RedactLabel::Unknown)
+    {
+        named.entry(edit.ordinal.0).or_default().insert(edit.label);
+    }
+    for edit in edits
+        .iter_mut()
+        .filter(|e| e.quarantine && e.label == RedactLabel::Unknown)
+    {
+        if let Some(labels) = named.get(&edit.ordinal.0) {
+            if let [only] = labels.iter().copied().collect::<Vec<_>>()[..] {
+                edit.label = only;
+            }
+        }
+    }
 
     // Deterministic, non-overlapping edit order. A bracket list expands into
     // several statements sharing their head tokens, so the same position can
@@ -1176,6 +1206,32 @@ fn raw_walk(texts: &[String], at: usize) -> bool {
         .rev()
         .take(2)
         .any(|t| dict::is_secret_word(t))
+        || sa_key(texts, at)
+}
+
+/// An IPsec SA's key as `ip xfrm state` prints it, wherever the paste was read as: `0x` and hex,
+/// two tokens after one of iproute2's keyed algorithm types (`enc cbc(aes) 0x…`, `auth-trunc
+/// hmac(sha256) 0x… 128`). `__xfrm_algo_print` writes the type, the algorithm and then the key
+/// (`ip/ipxfrm.c`, iproute2, read 2026-12-12), and the shortest key the kernel takes is 40 bits,
+/// ten hex digits (`cbc(cast5)` and `cbc(blowfish)`, `sadb_alg_minbits = 40` in the kernel's
+/// `net/xfrm/xfrm_algo.c`, read 2026-12-12): shorter than [`long_hex`] sees, and the type words
+/// are not secret words, so neither of the other detectors catches it.
+fn sa_key(texts: &[String], at: usize) -> bool {
+    let Some(text) = texts.get(at) else {
+        return false;
+    };
+    let hex = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .is_some_and(|h| h.len() >= 10 && h.chars().all(|c| c.is_ascii_hexdigit()));
+    hex && at
+        .checked_sub(2)
+        .and_then(|k| texts.get(k))
+        .is_some_and(|k| {
+            ["enc", "auth", "auth-trunc", "aead"]
+                .iter()
+                .any(|w| k.eq_ignore_ascii_case(w))
+        })
 }
 
 /// [`raw_walk`]'s own rule -- a [`SECRET_WORD_LIST`] word within the two

@@ -102,6 +102,20 @@ export function packDict(dict: PlatformDictionary): Uint8Array {
 export const PASTE_PLATFORMS = ['junos-srx', 'junos-ex', 'edgeos', 'opnsense', 'routeros', 'pfsense', 'linux-host', 'omada-sw', 'unifi-sw', 'eos'] as const;
 export type PastePlatform = (typeof PASTE_PLATFORMS)[number];
 
+/** The platform names as a person says them, for the "which device is this from?" question and a refusal. */
+export const PLATFORM_WORDS: Readonly<Record<PastePlatform, string>> = {
+  'junos-srx': 'Juniper SRX',
+  'junos-ex': 'Juniper EX',
+  edgeos: 'Ubiquiti EdgeOS',
+  opnsense: 'OPNsense',
+  routeros: 'MikroTik RouterOS',
+  pfsense: 'pfSense',
+  'linux-host': 'Linux (ip addr)',
+  'omada-sw': 'TP-Link Omada switch',
+  'unifi-sw': 'UniFi switch',
+  eos: 'Arista EOS',
+};
+
 /** `OP_PASTE`'s frame (`shell.rs`'s `Shell::paste`): an 8-byte little-endian
  * clock, 16 bytes of entropy, one confirm byte, then the pasted text
  * verbatim and un-decoded. `nonce` must be 16 bytes from the host's CSPRNG

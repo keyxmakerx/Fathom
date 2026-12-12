@@ -58,6 +58,10 @@ passes. Whatever comes before the header is skipped.
 
 ## Secrets
 
+`secrets.yaml` names the forms below so each is dropped under its own label (ADR-0044 Rule 2; a platform
+that names none is refused). The reference was re-read 2026-12-12; it gives `tacacs-server keystring`
+with no value (it prompts), so that form is not named and is destroyed under `unknown`.
+
 The EdgeSwitch CLI Command Reference (help.uisp.com article 22591720570135; manualslib 858408) gives:
 
 - `username "u" password V [level L] [encrypted]`. The value comes after `password`, and `encrypted` is a

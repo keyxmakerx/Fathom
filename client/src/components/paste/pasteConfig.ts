@@ -52,19 +52,7 @@ export interface PastePreview {
 
 type Actor = { actor?: string };
 
-/** The platform names as a person says them, for the "which device is this from?" question. */
-export const PLATFORM_WORDS: Readonly<Record<PastePlatform, string>> = {
-  'junos-srx': 'Juniper SRX',
-  'junos-ex': 'Juniper EX',
-  edgeos: 'Ubiquiti EdgeOS',
-  opnsense: 'OPNsense',
-  routeros: 'MikroTik RouterOS',
-  pfsense: 'pfSense',
-  'linux-host': 'Linux (ip addr)',
-  'omada-sw': 'TP-Link Omada switch',
-  'unifi-sw': 'UniFi switch',
-  eos: 'Arista EOS',
-};
+export { PLATFORM_WORDS } from '../../engine/frames';
 
 /** A platform the engine can be told, or null for anything else (a hand-typed or unknown model). */
 export function pastePlatform(value: string | null): PastePlatform | null {

@@ -2974,6 +2974,26 @@ mod tests {
         assert_eq!(d.token_map("DhGroup", "group999"), None);
     }
 
+    /// ADR-0044 Rule 2: a platform whose dictionary names no secret is redaction-unproven, and a
+    /// paste read as it is refused. Every dictionary the image ships names at least one, so the
+    /// refusal falls only on an engine an operator installed without them.
+    #[test]
+    fn every_shipped_platform_names_a_secret() {
+        let dir = repo_root().join("corpus").join("dict");
+        let mut platforms: Vec<String> = fs::read_dir(&dir)
+            .expect("corpus/dict")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        platforms.sort();
+        assert!(platforms.len() >= 10, "{platforms:?}");
+        for p in &platforms {
+            let d = Dictionary::load_platform(&repo_root(), p).expect("ships");
+            assert!(!d.secret_shapes().is_empty(), "{p} names no secret");
+        }
+    }
+
     /// #104 item 4: a paste is gated by ONE dictionary, the one it sniffed as. A secret
     /// another platform's dictionary names must still be destroyed by the generic
     /// backstop (the secret-word walk), or a paste misread as the wrong platform keeps
@@ -2993,13 +3013,21 @@ mod tests {
         for (owner, d) in platforms.iter().zip(&dicts) {
             for e in d.entries.iter().filter(|e| e.secret.is_some()) {
                 let Some(pos) = e.secret_pos() else { continue };
+                // An SA key is never a passphrase: `ip xfrm state` prints `0x` and hex, at
+                // least 40 bits of it (`linux-host/secrets.yaml`; `redact::sa_key`). The
+                // shortest real one stands in, so the test is of what a host prints.
+                let secret = if e.id.starts_with("linux-host/xfrm.") {
+                    "0x0011223344"
+                } else {
+                    SECRET
+                };
                 let words: Vec<String> = e
                     .path
                     .iter()
                     .enumerate()
                     .map(|(at, seg)| match seg {
                         PathSeg::Literal(t) => t.clone(),
-                        PathSeg::Capture(_) if at == pos => SECRET.to_owned(),
+                        PathSeg::Capture(_) if at == pos => secret.to_owned(),
                         PathSeg::Capture(_) => "x1".to_owned(),
                     })
                     .collect();
@@ -3007,7 +3035,7 @@ mod tests {
                 for (other, g) in platforms.iter().zip(&dicts) {
                     let out = crate::redact_only(line.as_bytes(), g).expect("within caps");
                     assert!(
-                        !out.text.text().contains(SECRET),
+                        !out.text.text().contains(secret),
                         "`{}` ({owner}) survives {other}'s gate: {line}",
                         e.id
                     );

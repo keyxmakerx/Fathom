@@ -3,7 +3,7 @@
 engine: ubiquiti
 name: Ubiquiti
 vendor: ubiquiti
-version: 1
+version: 2
 platforms: [edgeos, unifi-sw]
 author: Fathom
 licence: CC-BY-SA-4.0

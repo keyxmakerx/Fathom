@@ -1536,7 +1536,8 @@ into the distroless runtime stage from the build stage. `FATHOM_SCHEMA_ROOT` ove
   until Fathom's own key exists. `fathom-server engine` builds, signs and inspects packs
   (`docs/ENGINES.md`). Pinned per design (2026-12-12): every version is kept, a design reads with
   the version its first paste read with unless a newer one destroys more, and a Steward moves it under
-  Search › Reading engines, seeing what would change. Not built: the redaction-unproven refusal. The catalogue
+  Search › Reading engines, seeing what would change. The redaction-unproven refusal (2026-12-12): a paste read
+  as a platform whose dictionary names no secret is refused in the gate; every shipped dictionary names some. The catalogue
   and teaching corpus are still read from `corpus/` at start. Every device fact is cited with its read
   date; every credential test uses the length the device accepts.
   - **Home-lab catalogue** (2026-10-10): MikroTik, TP-Link, Netgear, Netgate, Protectli, QNAP, Synology,
@@ -1563,8 +1564,7 @@ into the distroless runtime stage from the build stage. `FATHOM_SCHEMA_ROOT` ove
     (`crates/fathom-ingest/tests/arista_eos.rs`).
   - Every explainer carries `reviewed_by: <named human>`, which means unreviewed; the Learn screens
     say *Unreviewed* on each one (OPEN-QUESTIONS E2, ADR-0066).
-  - **Engine gaps:** ADR-0044 rule 2's redaction-unproven refusal is not built; the
-    core floor is the only fence. A credential typed into the free-text description cell of the
+  - **Engine gaps:** A credential typed into the free-text description cell of the
     OPNsense CSV is not caught (pinned in `opnsense_csv.rs`). The `<named human>` placeholder is a
     warning, not a build failure, because the shipping gate does not exist. A dictionary cannot bind
     `lacp_mode`, an interface form or a `NextHop` (`ValueTy` has no arm). The catalogue has a plain SFP

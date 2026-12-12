@@ -263,6 +263,10 @@ fn errors() -> Vec<Entry> {
             name: "ERR_PLATFORM_CHOICE",
             code: p::ERR_PLATFORM_CHOICE as u32,
         },
+        Entry {
+            name: "ERR_REDACTION_UNPROVEN",
+            code: p::ERR_REDACTION_UNPROVEN as u32,
+        },
     ]
 }
 
