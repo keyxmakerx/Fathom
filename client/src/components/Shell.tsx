@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import '../styles/shell.css';
 import { Bar } from './shell/Bar';
@@ -203,7 +203,14 @@ export function Shell({
     return ref;
   }, []);
   const slotIds = [...(sideTabs ?? []).map((t) => t.id), ...(toolsOnCanvas ? ['canvas-tools', 'jump-trail', 'canvas-note'] : [])];
-  const slots = sideTabs == null && !toolsOnCanvas ? null : Object.fromEntries(slotIds.map((id) => [id, sideEls[id] ?? null]));
+  // One object while the slots and their elements hold: it is a context over the whole canvas, and a new one each
+  // render made React visit every node on it at each zoom (#72).
+  const hasSlots = sideTabs != null || toolsOnCanvas;
+  const slotKey = slotIds.join('\n');
+  const slots = useMemo(
+    () => (hasSlots ? Object.fromEntries((slotKey === '' ? [] : slotKey.split('\n')).map((id) => [id, sideEls[id] ?? null])) : null),
+    [hasSlots, slotKey, sideEls],
+  );
   const chooseRight = useCallback(
     (t: RightTab) => {
       setSideActive(null);

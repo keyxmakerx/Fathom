@@ -34,6 +34,8 @@ const PROFILE = arg('profile', null); // open | wheel | select | edit
 const WHEEL_DELTA = Number(arg('wheel-delta', '40'));
 // --trace wheel|select|edit: a browser trace of that gesture, its main-thread time by kind of work.
 const TRACE = arg('trace', null);
+// --shots DIR: a screenshot after opening, after the wheel ticks and after a select, to look at what was timed.
+const SHOTS = arg('shots', null);
 
 if (!existsSync(join(CLIENT, 'public/engine/fathom_wasm.wasm'))) {
   console.error('client/public/engine/fathom_wasm.wasm does not exist; run: bash scripts/build-wasm.sh');
@@ -148,6 +150,10 @@ try {
   console.log(`    ${await page.evaluate(() => document.querySelectorAll('.react-flow__node-chassis').length)} chassis nodes on the canvas`);
   console.log(`==> ${COUNT} devices drawn in ${((Date.now() - opened) / 1000).toFixed(1)} s`);
   await profileStop('open');
+  const shot = async (name) => {
+    if (SHOTS != null) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
+  };
+  await shot('1-opened');
 
   // Resolves two frames after the page has done what `act` set off: the frame that drew it has been presented.
   await page.evaluate(() => {
@@ -203,6 +209,7 @@ try {
     throw new Error('profile written');
   }
   console.log(`    zoom now ${(await zoom()).toFixed(3)}, band ${await band()}`);
+  await shot('2-after-wheel');
 
   // Zoom in until ports are drawn, at the first device, so hover and select act on drawn plates.
   await page.keyboard.press('Escape');
@@ -229,6 +236,10 @@ try {
   }
 
   await profileStop('select');
+  await page.mouse.click(inView[0]?.x ?? cx, inView[0]?.y ?? cy);
+  await page.waitForTimeout(300);
+  await shot('3-selected');
+  await page.keyboard.press('Escape');
 
   // Hover: onto a device plate and off it again.
   for (let i = 0; i < Math.min(RUNS, inView.length); i += 1) {

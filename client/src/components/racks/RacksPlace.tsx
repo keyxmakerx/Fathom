@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Rea
 
 import { useAiPreview } from '../ai/aiPreview';
 import { FIT_CARD_EVENT } from '../drawing/Parts';
+import { useSteadyHandlers } from '../drawing/useSteady';
 import { askPanel } from '../drawing/Editor';
 import { devicePaletteActions } from '../drawing/devicePaletteActions';
 import { createShelfChange, takeOutChange } from '../drawing/editorChanges';
@@ -1951,14 +1952,18 @@ export function RacksPlace(props: RacksPlaceProps) {
   // r116: every action by name, the ones that left the short menu too: Ctrl K and Inventory's hand-off.
   const deviceActionsFor = (id: string) => deviceMenuItems(id, panelMenu, { free: realView.free.some((f) => f.id === id), inPanel: true, all: true });
   // Sign-off r60: a name in Plans, Checks, History, It's down or Trace selects its thing here.
-  const selectThing = (id: string): boolean => {
-    const sel = doc != null ? canvasSelectionOf(doc, id) : null;
-    if (sel == null) return false;
-    setJot(null);
-    setSelection(sel);
-    if (sel.kind === 'cable') setRevealRequest({ cableId: sel.id });
-    return true;
-  };
+  // One identity, as it goes into a context above the drawing: a new one each render made React visit every node
+  // on the canvas at each zoom the bar was told of (#72).
+  const { selectThing } = useSteadyHandlers({
+    selectThing: (id: string): boolean => {
+      const sel = doc != null ? canvasSelectionOf(doc, id) : null;
+      if (sel == null) return false;
+      setJot(null);
+      setSelection(sel);
+      if (sel.kind === 'cable') setRevealRequest({ cableId: sel.id });
+      return true;
+    },
+  });
   // A device's own ids (its device, chassis, ports and cards): what a plan, a check or an AI idea may name.
   const deviceIdsOf = (chassisId: string): ReadonlySet<string> => {
     const c = deviceChassis(realView, chassisId);

@@ -1514,9 +1514,9 @@ function DrawingInner({
   // Asked for each cable end several times a render; the same while the view, the nodes and the stop are.
   const portBoxes = useCacheFor<PortPoint | null>([view, nodes, cameraStop]);
   function portBox(end: { portId: string; chassisId: string }): PortPoint | null {
-    const key = `${end.chassisId}|${end.portId}`;
-    let box = portBoxes.get(key);
-    if (box === undefined) portBoxes.set(key, (box = measurePortBox(end)));
+    // A port's id is its own across the design, so it alone is the key: no string built per call.
+    let box = portBoxes.get(end.portId);
+    if (box === undefined) portBoxes.set(end.portId, (box = measurePortBox(end)));
     return box;
   }
   function measurePortBox(end: { portId: string; chassisId: string }): PortPoint | null {
@@ -1736,12 +1736,13 @@ function DrawingInner({
       const mean = (f: (b: PortPoint) => number) => boxes.reduce((n, b) => n + f(b), 0) / boxes.length;
       return { x: mean((b) => b.x), y: mean((b) => b.y), w: mean((b) => b.w), h: mean((b) => b.h) };
     };
+    const ends: [PortPoint | null, PortPoint | null] = [side(bundle.chassisA), side(bundle.chassisB)];
     const bundleData: BundleEdgeData = {
       bundle,
       fanned,
       onFan: setFannedBundleKey,
-      ends: [side(bundle.chassisA), side(bundle.chassisB)],
-      stub: stubForBundle(bundle, side(bundle.chassisA), side(bundle.chassisB)),
+      ends,
+      stub: stubForBundle(bundle, ends[0], ends[1]),
       onPanTo: edgeHandlers.panTo,
     };
     edges.push({
@@ -2336,14 +2337,22 @@ function DrawingInner({
   const keptCableKey = cablesMarked('troubleLit');
   const keptCableIds = useMemo(() => new Set(keptCableKey === '' ? [] : keptCableKey.split('|')), [keptCableKey]);
   // A name on the canvas edits in place only for someone who may edit.
-  const nameEdit = useMemo<NameEditApi | null>(() => (canDraw && onRename ? { rename: onRename } : null), [canDraw, onRename]);
+  // Both go through contexts every node reads, so each keeps one identity while editing stays allowed: a new value
+  // makes React visit every node, and the parent hands down new callbacks on each zoom it is told of (#72).
+  const contextHandlers = useSteadyHandlers({
+    rename: (target: Parameters<NameEditApi['rename']>[0], value: string) => void onRename?.(target, value),
+    edit: (change: EditorChange) => void onEdit?.(change),
+  });
+  const mayRename = canDraw && onRename != null;
+  const nameEdit = useMemo<NameEditApi | null>(() => (mayRename ? { rename: contextHandlers.rename } : null), [mayRename, contextHandlers]);
   // A tie on a run slides along it, or comes off when dragged clear (`CableRunMarks.tsx`).
+  const mayEditRuns = canDraw && onEdit != null;
   const cableRunActions = useMemo<CableRunActions | null>(
     () =>
-      canDraw && onEdit != null
-        ? { moveTie: (id, at) => void onEdit({ kind: 'cable-tie-move', id, at }), removeTie: (id) => void onEdit({ kind: 'cable-tie-remove', id }) }
+      mayEditRuns
+        ? { moveTie: (id, at) => contextHandlers.edit({ kind: 'cable-tie-move', id, at }), removeTie: (id) => contextHandlers.edit({ kind: 'cable-tie-remove', id }) }
         : null,
-    [canDraw, onEdit],
+    [mayEditRuns, contextHandlers],
   );
 
   // One identity each for the life of the drawing: React Flow hands these to every node (`useSteady.ts`).

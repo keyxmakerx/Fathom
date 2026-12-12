@@ -23,6 +23,7 @@ export class CableScale {
   private step = 0;
   private layer: ElementCSSInlineStyle | null = null;
   private spots: HTMLCollectionOf<Element> | null = null;
+  private given = new WeakMap<Element, number>();
 
   follow(container: HTMLElement | null, zoom: number): void {
     if (container == null) return;
@@ -49,8 +50,11 @@ export class CableScale {
     if (this.spots == null || this.k === 0) return;
     const want = String(this.k);
     for (let i = 0; i < this.spots.length; i += 1) {
-      const style = (this.spots[i] as unknown as ElementCSSInlineStyle).style;
-      if (style.getPropertyValue('--cable-k') !== want) style.setProperty('--cable-k', want);
+      const spot = this.spots[i]!;
+      // What each spot was given is kept here, not read back from its style: a style read costs far more.
+      if (this.given.get(spot) === this.k) continue;
+      this.given.set(spot, this.k);
+      (spot as unknown as ElementCSSInlineStyle).style.setProperty('--cable-k', want);
     }
   }
 }
