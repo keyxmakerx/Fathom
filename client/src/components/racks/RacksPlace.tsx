@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useAiPreview } from '../ai/aiPreview';
 import { FIT_CARD_EVENT } from '../drawing/Parts';
@@ -1291,7 +1291,11 @@ export function RacksPlace(props: RacksPlaceProps) {
   // Small aids over the canvas: the mini-map and cable colour key (both switched in the Show menu), the port
   // peek, and the trail of where you have been with Alt+Left and Alt+Right.
   const canvasAids = useCanvasAids(accountId);
-  const keyRows = useMemo(() => (look === 'rack' ? colourKeyRows(doc, realView) : []), [doc, realView, look]);
+  // The key works out every network in the design (`deriveNetworks`), about a quarter of a second at estate size, so
+  // it follows an edit a moment later rather than holding up the frame that shows it (#72).
+  const keyDoc = useDeferredValue(doc);
+  const keyView = useDeferredValue(realView);
+  const keyRows = useMemo(() => (look === 'rack' ? colourKeyRows(keyDoc, keyView) : []), [keyDoc, keyView, look]);
   const keyOn = colourKeyShown(canvasAids.prefs.colourKey, keyRows.length);
   const [keyCableIds, setKeyCableIds] = useState<ReadonlySet<string> | null>(null);
   const showAids = useMemo(

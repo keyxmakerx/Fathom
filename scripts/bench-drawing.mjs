@@ -288,7 +288,18 @@ try {
       await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
       await cdp.send('Profiler.start');
     }
+    // When the new name is first on the page, polled each frame, beside when the page has finished with the edit.
+    await page.evaluate((want) => {
+      window.__nameShown = null;
+      const t0 = performance.now();
+      const look = () => {
+        if ([...document.querySelectorAll('.drawing-chassis__hostname')].some((el) => el.textContent === want)) window.__nameShown = performance.now() - t0;
+        else requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    }, `bench-${i}`);
     record('edit (rename one device)', await timed(() => page.keyboard.press('Enter')));
+    record('edit, new name first shown', await page.evaluate(() => window.__nameShown ?? NaN));
     if (PROFILE === 'save') saveProfiles.push((await cdp.send('Profiler.stop')).profile);
     await page.waitForFunction((n) => (window.__saveCount__ ?? 0) > n, saves, { timeout: 60_000 }).catch(() => {});
     await page.waitForTimeout(400);
