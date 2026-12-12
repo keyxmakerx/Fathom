@@ -763,3 +763,95 @@ pub async fn give_password_and_app_code(
     .expect("give the account a password and an app code");
     tx.commit().await.expect("commit");
 }
+
+/// An organisation made by §6.1's genesis, with one root Steward holding an enrolled key, so the
+/// sealed grant walk (`grants::holds`, `members_holding`) answers for real. Answers the
+/// organisation and its Steward. Added for the mail tests (ADR-0106); `tests/orders.rs` has the
+/// same genesis with several stewards.
+#[allow(dead_code)]
+pub async fn a_stewarded_organisation(
+    pool: &Pool,
+    ring: &fathom_server::keys::KeyRing,
+    name: &str,
+) -> (
+    fathom_server::repo::OrganisationId,
+    fathom_server::repo::AccountId,
+) {
+    use fathom_server::authority::{self, Capability, GrantFacts, SoftwareKey};
+    use fathom_server::grants::{self, Authority, EpochWatch, GenesisGrant};
+    use fathom_server::repo;
+    let unique = format!(
+        "{name}-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let steward = repo::create_account(pool, &format!("{unique}@example.org"), name)
+        .await
+        .expect("steward account")
+        .id;
+    let key = SoftwareKey::random().unwrap();
+    let root = SoftwareKey::random().unwrap();
+    let salt = [0x5au8; 16];
+    let organisation_id = authority::derive_organisation_id(&root.public_key(), &salt);
+    let root_fpr = authority::key_fingerprint(&root.public_key());
+    let subject_key_fpr = authority::key_fingerprint(&key.public_key());
+    let now = fathom_server::crypto::now_unix();
+    let year = now + 365 * 24 * 3600;
+    let facts = GrantFacts {
+        organisation: &organisation_id,
+        root_pubkey_fpr: &root_fpr,
+        scope: "",
+        subject: &steward.to_string(),
+        subject_key_fpr: &subject_key_fpr,
+        capability: Capability::Steward,
+        granter: None,
+        granter_key_fpr: &root_fpr,
+        effective_from_unix: now,
+        expires_at_unix: year,
+        sole_steward_appointment: false,
+        auth_epoch: 1,
+    };
+    let request = GenesisGrant {
+        subject: steward,
+        subject_key_fpr,
+        capability: Capability::Steward,
+        effective_from_unix: now,
+        expires_at_unix: year,
+        signature: root.sign(&authority::grant_bytes(&facts)),
+    };
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let genesis = grants::bootstrap_organisation(
+        &tx,
+        ring,
+        steward,
+        &unique,
+        &root.public_key(),
+        &salt,
+        &[request],
+    )
+    .await
+    .expect("genesis");
+    tx.commit().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let ctx = repo::open_tenant_context(&tx, genesis.organisation, steward)
+        .await
+        .expect("tenant context");
+    let tenant_key = fathom_server::keys::tenant_key(&tx, ring, &ctx)
+        .await
+        .expect("tenant key");
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    grants::enrol_software_key(&tx, &auth, &key.public_key())
+        .await
+        .expect("enrol");
+    tx.commit().await.unwrap();
+    (genesis.organisation, steward)
+}

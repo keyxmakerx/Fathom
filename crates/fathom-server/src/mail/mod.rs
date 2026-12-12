@@ -172,6 +172,25 @@ pub fn check_public_url(url: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The longest piece of someone's text a mail carries.
+pub const SCREENED_MAX_CHARS: usize = 120;
+
+/// **The one screen for text people wrote that goes into a mail** (a work title, an order
+/// type, a name, a browser label, an organisation's name): kept only when it has no hidden or
+/// direction-changing character and nothing credential-shaped, read the way a pasted line is
+/// (`looks_like_credential_bare`). Otherwise the text is dropped and the mail goes without it.
+/// A mail leaves Fathom's encryption, so it never carries a password someone typed into a title.
+pub fn screened(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty()
+        || t.chars().any(crate::field_defs::is_unsafe_char)
+        || fathom_ingest::redact::looks_like_credential_bare(t)
+    {
+        return None;
+    }
+    Some(t.chars().take(SCREENED_MAX_CHARS).collect())
+}
+
 /// The words of a password-reset mail.
 pub fn reset_draft(to: &str, link: &str, expires_at_unix: i64, lifetime_hours: i64) -> Draft {
     let text = format!(
@@ -376,6 +395,26 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
+    use super::screened;
+
+    #[test]
+    fn someones_text_in_a_mail_is_dropped_when_it_hides_or_holds_a_secret() {
+        assert_eq!(
+            screened("  Replace core switch "),
+            Some("Replace core switch".into())
+        );
+        assert_eq!(screened("Change iDRAC root/calvin on rack 4"), None);
+        assert_eq!(screened("password Summer2024!"), None);
+        assert_eq!(screened("Order \u{202e}gnp.exe"), None);
+        assert_eq!(screened("zero\u{200b}width"), None);
+        assert_eq!(screened("   "), None);
+        assert_eq!(
+            screened(&"Replace the core switch in rack four. ".repeat(20))
+                .map(|t| t.chars().count()),
+            Some(super::SCREENED_MAX_CHARS)
+        );
+    }
+
     use super::*;
 
     #[test]

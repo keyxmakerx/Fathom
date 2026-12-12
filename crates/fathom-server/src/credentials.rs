@@ -2537,6 +2537,19 @@ impl CredentialStore {
         if issued_seq < row.credential_seq {
             return Err(CredentialError::TokenRefused);
         }
+        // Issuing a link ends every older one: only the newest link mailed to an account works,
+        // so a link left in a mailbox stops working once another is asked for.
+        let newer: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM password_reset_tokens \
+                  WHERE account_id = $1 AND issued_seq > $2",
+                &[&account, &issued_seq],
+            )
+            .await?
+            .get(0);
+        if newer > 0 {
+            return Err(CredentialError::TokenRefused);
+        }
 
         // **Spent before the password is checked.** The token is single use whatever
         // happens next, so a live token with a refused password cannot be retried.

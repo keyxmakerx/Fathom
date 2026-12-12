@@ -155,7 +155,7 @@ impl Message {
 pub fn encode_subject(subject: &str) -> String {
     let clean: String = subject
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !crate::field_defs::is_unsafe_char(*c))
         .take(SUBJECT_MAX)
         .collect();
     if clean.bytes().all(|b| (0x20..0x7f).contains(&b)) && !clean.contains("=?") {

@@ -1772,8 +1772,9 @@ impl SessionStore {
     }
 
     /// One page-load bucket: `bucket:` + the source under the `source` kind, in the sign-in
-    /// window and table, with no sealed entry.
-    async fn check_page_budget(
+    /// window and table, with no sealed entry. Also a signed-in act's own bucket, keyed by
+    /// account (`mail-confirm`, ADR-0106).
+    pub(crate) async fn check_page_budget(
         &self,
         bucket: &str,
         max: i32,

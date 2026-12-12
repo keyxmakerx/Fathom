@@ -11,7 +11,6 @@
 use std::collections::BTreeMap;
 
 use deadpool_postgres::Transaction;
-use sha2::{Digest, Sha256};
 
 use super::message::plausible_address;
 use super::outbox::MailError;
@@ -26,6 +25,10 @@ const AAD_PEOPLE: &[u8] = b"fathom/mail/people/aad/v1";
 pub const CONFIRM_LIFETIME_SECONDS: i64 = 24 * 3600;
 /// How soon another confirmation link may be sent.
 pub const CONFIRM_RESEND_SECONDS: i64 = 60;
+/// Confirmation links one account may ask for in the sign-in rate window.
+pub const CONFIRMS_PER_WINDOW: i32 = 3;
+/// The tag a confirmation token is hashed under (`crypto::token_hash`).
+const CONFIRM_TOKEN_TAG: &[u8] = b"fathom/mail/people/confirm/v1";
 /// When a digest goes, by default: 07:00 UTC.
 pub const DEFAULT_DIGEST_HOUR: i16 = 7;
 
@@ -272,7 +275,7 @@ pub async fn settings(
 }
 
 fn token_hash(token: &[u8]) -> Vec<u8> {
-    Sha256::digest(token).to_vec()
+    crate::crypto::token_hash(CONFIRM_TOKEN_TAG, token).to_vec()
 }
 
 /// Start adding `address`: hold it, sealed, beside the hash of a new 32-byte token, and answer
@@ -301,6 +304,13 @@ pub async fn begin_address(
         custody(tx, false).await?;
         return Err(MailError::Refused(
             "A link was sent a moment ago. Wait a minute before asking for another.",
+        ));
+    }
+    custody(tx, false).await?;
+    // A confirmation mail counts with the notices in the hourly cap (ADR-0085 decision 7).
+    if super::notices::sent_this_hour(tx, account).await? >= super::notices::HOURLY_CAP {
+        return Err(MailError::Refused(
+            "Fathom has mailed you a lot this hour. Try again later.",
         ));
     }
     let mut token = [0u8; 32];

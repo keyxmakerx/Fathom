@@ -304,6 +304,11 @@ async fn address_handler(State(state): State<DesignApiState>, signed: Signed) ->
     let address = need_str(&mut m, "address")?;
     let mut client = pool_client(&state).await?;
     let (tx, account) = own(&state, &signed, &mut client).await?;
+    // Each link mails someone who may not have asked: the shared rate buckets, per account.
+    state
+        .sessions
+        .check_page_budget("mail-confirm", people::CONFIRMS_PER_WINDOW, &account)
+        .await?;
     let token = people::begin_address(&tx, &state.ring, &account, &address).await?;
     notices::confirmation(&tx, &state.ring, &account, address.trim(), &token).await?;
     answer_settings(&state, tx, &account).await

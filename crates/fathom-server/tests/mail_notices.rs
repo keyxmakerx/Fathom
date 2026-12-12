@@ -9,12 +9,14 @@ use std::sync::Arc;
 use deadpool_postgres::Pool;
 use fathom_server::chains;
 use fathom_server::crypto::Key32;
+use fathom_server::grants::{Authority, EpochWatch};
+use fathom_server::keys;
 use fathom_server::keys::KeyRing;
 use fathom_server::mail::notices::{self, Notice, Security, WorkSeen};
 use fathom_server::mail::outbox::{self, MailError};
 use fathom_server::mail::people::{self, Address, How, NoticeKind};
 use fathom_server::mail::{self, Mail};
-use fathom_server::repo;
+use fathom_server::repo::{self, ScopeKind};
 
 const MASTER: [u8; 32] = [23; 32];
 const TAG: &str = "mail_notices";
@@ -351,30 +353,29 @@ async fn a_sign_in_from_a_new_place_is_mailed_and_the_first_one_is_not() {
 }
 
 #[tokio::test]
-async fn a_rebuild_tells_the_new_assignee_unless_they_made_the_change() {
+async fn a_rebuild_tells_only_assignees_who_can_read_the_design() {
     let _serial = SERIAL.lock().await;
     let pool = deployment().await;
     let ring = ring();
-    let (owner, org, _) = a_person(&pool).await;
-    let assignee_address = format!("{}@example.org", unique("a"));
-    let assignee = repo::create_account(&pool, &assignee_address, "Ana")
+    let (org, steward) = support::a_stewarded_organisation(&pool, &ring, "Ann").await;
+    let scope = repo::create_scope(&pool, org, steward, None, ScopeKind::Network, "net")
         .await
-        .unwrap();
-    let assignee = assignee.id.to_string();
+        .expect("a place")
+        .id;
+    // A member with no grant on the place, and someone outside the organisation.
+    let member = repo::create_account(&pool, &format!("{}@example.org", unique("m")), "Ana")
+        .await
+        .unwrap()
+        .id;
+    repo::add_member(&pool, org, steward, member, repo::Role::Member)
+        .await
+        .expect("membership");
     let outsider = repo::create_account(&pool, &format!("{}@example.org", unique("o")), "Out")
         .await
         .unwrap()
         .id
         .to_string();
-    {
-        let su = support::superuser_on_isolated(TAG).await;
-        su.execute(
-            "INSERT INTO memberships (account_id, organisation_id, role) VALUES ($1, $2, 'member')",
-            &[&assignee, &org],
-        )
-        .await
-        .expect("membership");
-    }
+    let (steward_s, member_s) = (steward.to_string(), member.to_string());
     let seen = |element: &str, assigned: &str| WorkSeen {
         element: element.into(),
         number: 7,
@@ -384,20 +385,30 @@ async fn a_rebuild_tells_the_new_assignee_unless_they_made_the_change() {
         assigned: assigned.into(),
         differently: 0,
     };
-    let before = [seen("p1", ""), seen("p2", "")];
-    let after = [seen("p1", &assignee), seen("p2", &outsider)];
+    let before = [seen("p1", ""), seen("p2", ""), seen("p3", "")];
+    let after = [
+        seen("p1", &steward_s),
+        seen("p2", &member_s),
+        seen("p3", &outsider),
+    ];
     let mut client = pool.get().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    tx.execute("SELECT set_config('app.tenant_id', $1, true)", &[&org])
+    let ctx = repo::open_tenant_context(&tx, org, steward)
         .await
-        .unwrap();
-    tx.execute("SELECT set_config('app.account_id', $1, true)", &[&owner])
-        .await
-        .unwrap();
+        .expect("tenant context");
+    let tenant_key = keys::tenant_key(&tx, &ring, &ctx).await.unwrap();
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring: &ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
     notices::after_rebuild(
         &tx,
-        &ring,
-        &org,
+        &auth,
+        scope,
+        &org.to_string(),
         "01JDESIGN0000000000000000X",
         1,
         2,
@@ -406,9 +417,88 @@ async fn a_rebuild_tells_the_new_assignee_unless_they_made_the_change() {
     )
     .await;
     tx.commit().await.unwrap();
-    // The member hears of it; someone outside the organisation does not.
-    assert_eq!(outbox_of(&assignee).await.len(), 1);
+    // The Steward can read the place and hears of it; a member without a grant there and
+    // someone outside the organisation do not.
+    assert_eq!(outbox_of(&steward_s).await.len(), 1);
+    assert!(outbox_of(&member_s).await.is_empty());
     assert!(outbox_of(&outsider).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_secret_in_a_title_or_a_name_never_reaches_mail() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let (account, org, address) = a_person(&pool).await;
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let mut n = notice(&account, &org, NoticeKind::WorkAssigned);
+    n.title = "Change iDRAC root/calvin on rack 4".into();
+    n.by = Some("Sam \u{202e}moc.live".into());
+    notices::send(&tx, &ring, &n).await.unwrap();
+    tx.commit().await.unwrap();
+    let mail = mail::outbox::claim_due(&pool, &ring, 200).await.unwrap();
+    let ours: Vec<_> = mail.iter().filter(|m| m.to == address).collect();
+    assert_eq!(ours.len(), 1, "the notice still goes");
+    assert_eq!(ours[0].subject, "W-42 was assigned to you.");
+    assert!(!ours[0].text.contains("calvin") && !ours[0].html.contains("calvin"));
+    assert!(!ours[0].text.contains('\u{202e}'));
+}
+
+#[tokio::test]
+async fn a_digest_written_after_titles_go_off_carries_none() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let (account, org, address) = a_person(&pool).await;
+    let hour = ((fathom_server::crypto::now_unix().rem_euclid(86_400)) / 3600) as i16;
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    people::set_choices(&tx, &account, &[], Some(hour))
+        .await
+        .unwrap();
+    let mut n = notice(&account, &org, NoticeKind::WorkDone);
+    n.by = Some("Kit Moss".into());
+    notices::send(&tx, &ring, &n).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(waiting_of(&account).await, 1);
+    // Titles go off while the notice waits.
+    let tx = client.transaction().await.unwrap();
+    people::set_titles_shown(&tx, &org, &account, false)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    notices::digest_pass(&pool, &ring).await.expect("digest");
+    let mail = mail::outbox::claim_due(&pool, &ring, 200).await.unwrap();
+    let ours: Vec<_> = mail.iter().filter(|m| m.to == address).collect();
+    assert_eq!(ours.len(), 1);
+    assert!(ours[0].text.contains("W-42 is done."), "{}", ours[0].text);
+    assert!(!ours[0].text.contains("Replace core switch"));
+    assert!(!ours[0].text.contains("Kit Moss"));
+}
+
+#[tokio::test]
+async fn confirmation_links_are_rationed_with_the_notices() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let (account, org, _) = a_person(&pool).await;
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    for _ in 0..notices::HOURLY_CAP {
+        notices::send(
+            &tx,
+            &ring,
+            &notice(&account, &org, NoticeKind::WorkAssigned),
+        )
+        .await
+        .unwrap();
+    }
+    let refused = people::begin_address(&tx, &ring, &account, "new@example.net").await;
+    assert!(
+        matches!(refused, Err(MailError::Refused(_))),
+        "a full hour of mail leaves no room for a confirmation link: {refused:?}"
+    );
 }
 
 #[tokio::test]

@@ -103,11 +103,11 @@ export function MailView({
           onChange={(e) => onTitles?.(e.target.checked)}
           data-testid="steward-mail-titles"
         />{' '}
-        Put work titles and order types in notices
+        Put titles and names in notices
       </label>
       <p className="org-field__hint">
         {data.titles
-          ? 'A notice reads “W-12 “Replace core switch” was assigned to you.” Turn this off if titles say more than a mailbox should hold.'
+          ? 'A notice reads “W-12 “Replace core switch” was assigned to you by Sam Lee.” Turn this off if titles or names say more than a mailbox should hold.'
           : 'A notice reads “W-12 was assigned to you.” and nothing more: the title is only in Fathom.'}
       </p>
       {titlesError && (

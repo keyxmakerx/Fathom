@@ -179,7 +179,8 @@ async fn rebuild(
     if let (true, Some((from, before))) = (replaced, before) {
         if from < stored.version {
             notices_after(
-                &state.ring,
+                &auth,
+                scope.ok_or("design scope")?,
                 &tx,
                 &organisation,
                 &design_text,
@@ -197,7 +198,8 @@ async fn rebuild(
 
 #[allow(clippy::too_many_arguments)]
 async fn notices_after(
-    ring: &crate::keys::KeyRing,
+    auth: &Authority<'_>,
+    scope: ScopeId,
     tx: &deadpool_postgres::Transaction<'_>,
     organisation: &str,
     design: &str,
@@ -213,7 +215,18 @@ async fn notices_after(
         .iter()
         .filter_map(|r| WorkSeen::from_built(r, numbers.get(&r.element).copied()))
         .collect();
-    notices::after_rebuild(tx, ring, organisation, design, from, to, &before, &after).await;
+    notices::after_rebuild(
+        tx,
+        auth,
+        scope,
+        organisation,
+        design,
+        from,
+        to,
+        &before,
+        &after,
+    )
+    .await;
     Ok(())
 }
 

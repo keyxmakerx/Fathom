@@ -872,6 +872,30 @@ async fn a_reset_token_is_spent_by_the_first_attempt_whatever_the_outcome() {
     assert!(site_entries_of("password_set").await >= 1);
 }
 
+/// **Asking for a new link ends the older one at once**, before any password changes: A, then
+/// B, and A no longer works while B does.
+#[tokio::test]
+async fn a_new_reset_link_ends_the_older_unused_one() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let person = an_account(&pool, "twolinks").await;
+    set_password_directly(&pool, &ring, &creds, &person, A_REAL_PASSWORD).await;
+
+    let a = a_reset_token(&pool, &ring, &creds, &person).await;
+    let b = a_reset_token(&pool, &ring, &creds, &person).await;
+    let old = creds.redeem_reset(&a, ANOTHER_REAL_PASSWORD).await;
+    assert!(
+        matches!(old, Err(CredentialError::TokenRefused)),
+        "the older link stopped working when the newer one was issued: {old:?}"
+    );
+    creds
+        .redeem_reset(&b, ANOTHER_REAL_PASSWORD)
+        .await
+        .expect("the newest link still works");
+}
+
 /// **No reset for an account without a password and a confirmed app code.** The mailed link
 /// would be a way in by itself (ADR-0055 decision 7, ADR-0085 "Keeps"), so such an address
 /// takes the same branch as one that belongs to nobody.

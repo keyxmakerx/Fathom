@@ -761,9 +761,9 @@ const TABLES: &[TableClaim] = &[
         },
         why: "where a person's notices go when their sign-in is not that address: a confirmed \
               address and one waiting for its link, both sealed. In the clear: the account, the \
-              SHA-256 of the waiting link's token (a hash of a random token, not a secret's \
-              stand-in), when it was sent and expires, the digest hour and when the last digest \
-              went.",
+              tagged SHA-256 of the waiting link's token (`crypto::token_hash` of a random \
+              token, not a secret's stand-in), when it was sent and expires, the digest hour and \
+              when the last digest went.",
     },
     TableClaim {
         name: "mail_choices",
@@ -777,8 +777,8 @@ const TABLES: &[TableClaim] = &[
             under: "a subkey of the site chain key (`fathom/mail/waiting/v1`), never in \
                     PostgreSQL; the AAD names the row.",
         },
-        why: "notices waiting for a person's digest: one sealed sentence each, which may name a \
-              work item's title. In the clear: the account, the organisation, the kind, when.",
+        why: "notices waiting for a person's digest: each one's number, title and name, sealed \
+              together. In the clear: the account, the organisation, the kind, when.",
     },
     TableClaim {
         name: "mail_places",

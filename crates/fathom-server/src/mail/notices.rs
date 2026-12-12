@@ -16,7 +16,7 @@ use fathom_canon::Json;
 use super::message::html_escape;
 use super::outbox::{self, Draft, Kind, MailError};
 use super::people::{self, Address, How, NoticeKind};
-use super::sealed::{custody, Sealer};
+use super::sealed::{custody, pack, unpack, Sealer};
 use crate::crypto::now_unix;
 use crate::keys::KeyRing;
 
@@ -46,18 +46,20 @@ pub struct Notice {
 }
 
 /// The one sentence a notice is.
+/// The title and the name pass [`super::screened`] here, so no notice, at once or in a digest,
+/// carries text that hides characters or holds a secret.
 pub fn sentence(n: &Notice) -> String {
-    let what = if n.title.is_empty() {
-        crate::estate::number_word(n.number)
-    } else {
-        format!(
+    let what = match super::screened(&n.title) {
+        None => crate::estate::number_word(n.number),
+        Some(title) => format!(
             "{} \u{201c}{}\u{201d}",
             crate::estate::number_word(n.number),
-            n.title
-        )
+            title
+        ),
     };
     let by =
         n.by.as_deref()
+            .and_then(super::screened)
             .map(|b| format!(" by {b}"))
             .unwrap_or_default();
     match n.kind {
@@ -120,25 +122,16 @@ pub async fn send(tx: &Transaction<'_>, ring: &KeyRing, n: &Notice) -> Result<()
         Address::None => return Ok(()),
         a => a.get().unwrap_or_default().to_string(),
     };
-    let mut n = n.clone();
-    if !people::titles_shown(tx, &n.organisation).await? {
-        n.title.clear();
-    }
-    let line = sentence(&n);
     if how == How::Now && sent_this_hour(tx, &n.account).await? >= HOURLY_CAP {
         how = How::Digest;
     }
     if how == How::Digest {
-        return wait_for_digest(
-            tx,
-            ring,
-            &n.account,
-            Some(&n.organisation),
-            n.kind.as_str(),
-            &line,
-        )
-        .await;
+        // Kept as its parts, so the titles switch is applied when the digest is written.
+        return wait_for_digest(tx, ring, n).await;
     }
+    let mut n = n.clone();
+    plain_if_titles_off(tx, &mut n).await?;
+    let line = sentence(&n);
     // Orders sit on the Work page beside the work list.
     let open = format!("{base}/#work");
     let choices = format!("{base}/#account-mail");
@@ -194,11 +187,13 @@ pub fn kind_words(kind: NoticeKind) -> &'static str {
     }
 }
 
-async fn sent_this_hour(tx: &Transaction<'_>, account: &str) -> Result<i64, MailError> {
+/// Notices and address confirmations written for `account` in the last hour.
+pub async fn sent_this_hour(tx: &Transaction<'_>, account: &str) -> Result<i64, MailError> {
     custody(tx, true).await?;
     let n: i64 = tx
         .query_one(
-            "SELECT count(*) FROM mail_outbox WHERE account_id = $1 AND kind = 'notice' \
+            "SELECT count(*) FROM mail_outbox WHERE account_id = $1 \
+               AND kind IN ('notice', 'confirm') \
                AND created_at > now() - interval '1 hour'",
             &[&account],
         )
@@ -212,27 +207,67 @@ async fn waiting_sealer(tx: &Transaction<'_>, ring: &KeyRing) -> Result<Sealer, 
     Sealer::open_with(tx, ring, KDF_WAITING, AAD_WAITING).await
 }
 
+/// ADR-0106 decision 6: with titles off, a notice says the number and what happened, and no
+/// title or name.
+async fn plain_if_titles_off(tx: &Transaction<'_>, n: &mut Notice) -> Result<(), MailError> {
+    if !people::titles_shown(tx, &n.organisation).await? {
+        n.title.clear();
+        n.by = None;
+    }
+    Ok(())
+}
+
 async fn wait_for_digest(
     tx: &Transaction<'_>,
     ring: &KeyRing,
-    account: &str,
-    organisation: Option<&str>,
-    kind: &str,
-    line: &str,
+    n: &Notice,
 ) -> Result<(), MailError> {
     let id = format!("mw_{}", crate::ids::new_ulid());
-    let (ct, nonce) = waiting_sealer(tx, ring)
-        .await?
-        .seal(&id, "line", line.as_bytes())?;
+    let number = n.number.to_string();
+    let parts = pack(&[&number, &n.title, n.by.as_deref().unwrap_or("")]);
+    let (ct, nonce) = waiting_sealer(tx, ring).await?.seal(&id, "line", &parts)?;
     custody(tx, true).await?;
     tx.execute(
         "INSERT INTO mail_waiting (id, account_id, organisation_id, kind, line_ct, line_nonce) \
          VALUES ($1, $2, $3, $4, $5, $6)",
-        &[&id, &account, &organisation, &kind, &ct, &nonce.as_slice()],
+        &[
+            &id,
+            &n.account,
+            &n.organisation,
+            &n.kind.as_str(),
+            &ct,
+            &nonce.as_slice(),
+        ],
     )
     .await?;
     custody(tx, false).await?;
     Ok(())
+}
+
+/// A waiting notice, opened, as its sentence under the organisation's switch as it is now.
+async fn waiting_line(
+    tx: &Transaction<'_>,
+    account: &str,
+    organisation: Option<String>,
+    kind: &str,
+    plain: &[u8],
+) -> Result<Option<String>, MailError> {
+    let (Some(organisation), Some(kind)) = (organisation, NoticeKind::parse(kind)) else {
+        return Ok(None);
+    };
+    let f = unpack(plain, 3, 3)?;
+    let mut n = Notice {
+        account: account.to_string(),
+        organisation,
+        kind,
+        number: f[0]
+            .parse()
+            .map_err(|_| MailError::Corrupt("waiting notice"))?,
+        title: f[1].clone(),
+        by: (!f[2].is_empty()).then(|| f[2].clone()),
+    };
+    plain_if_titles_off(tx, &mut n).await?;
+    Ok(Some(sentence(&n)))
 }
 
 // ---------------------------------------------------------------------------
@@ -275,8 +310,9 @@ pub async fn security(
             "A new sign-in to your Fathom account".to_string(),
             format!(
                 "Someone signed in to your Fathom account from a browser and network it has not \
-                 used before ({browser}). If it was you, there is nothing to do. If it was not, \
-                 change your password and end your other sessions under Your account."
+                 used before ({}). If it was you, there is nothing to do. If it was not, \
+                 change your password and end your other sessions under Your account.",
+                super::screened(browser).unwrap_or_else(|| "an unknown browser".to_string())
             ),
             None,
         ),
@@ -288,8 +324,10 @@ pub async fn security(
             "AI key stopped".to_string(),
             "One of your Fathom AI keys was stopped".to_string(),
             format!(
-                "One of your AI keys in {organisation_name} was stopped by {}. Apps using it \
+                "One of your AI keys in {} was stopped by {}. Apps using it \
                  can no longer read Fathom. Open Fathom to see which key and why.",
+                super::screened(organisation_name)
+                    .unwrap_or_else(|| "one of your organisations".to_string()),
                 if *by_operator {
                     "this server's operator"
                 } else {
@@ -358,7 +396,9 @@ pub async fn signed_in(
     address_class: Option<&str>,
     browser: Option<&str>,
 ) {
-    let network = address_class.map(network_of).unwrap_or_default();
+    let network = address_class
+        .and_then(crate::client_address::network_of)
+        .unwrap_or_default();
     let browser = browser.unwrap_or("Unknown browser");
     guarded(tx, "new sign-in", async {
         if people::new_place(tx, ring, account, &[&network, browser]).await? {
@@ -367,15 +407,6 @@ pub async fn signed_in(
         Ok(())
     })
     .await;
-}
-
-/// The network part of an address class (`client_address::address_class`).
-pub fn network_of(class: &str) -> String {
-    if class.contains(':') {
-        class.split(':').take(3).collect::<Vec<_>>().join(":")
-    } else {
-        class.rsplit_once('.').map_or(class, |(n, _)| n).to_string()
-    }
 }
 
 /// The confirmation mail for an address a person added. Never says whose account it is.
@@ -530,7 +561,8 @@ pub fn work_changes(
 #[allow(clippy::too_many_arguments)]
 pub async fn after_rebuild(
     tx: &Transaction<'_>,
-    ring: &KeyRing,
+    auth: &crate::grants::Authority<'_>,
+    scope: crate::repo::ScopeId,
     organisation: &str,
     design: &str,
     from_version: i64,
@@ -572,17 +604,32 @@ pub async fn after_rebuild(
                 .map(|r| r.get::<_, String>(0)),
             _ => None,
         };
+        // Only someone who can read the design now is told: the same walk a request of theirs
+        // would run (`grants::members_holding`), one pass for everyone in this rebuild.
+        let candidates: Vec<String> = changes
+            .iter()
+            .map(|c| c.0.clone())
+            .filter(|a| !authors.contains(a))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let readers: BTreeSet<String> = crate::grants::members_holding(
+            tx,
+            auth,
+            scope,
+            &candidates,
+            crate::authority::Capability::Read,
+        )
+        .await
+        .map_err(|_| MailError::Corrupt("who can read the design"))?
+        .into_iter()
+        .collect();
+        let ring = auth.ring;
         for (account, kind, number, title) in changes {
-            if authors.contains(&account) {
-                continue;
-            }
-            let member = tx
-                .query_opt(
-                    "SELECT 1 FROM memberships WHERE organisation_id = $1 AND account_id = $2",
-                    &[&organisation, &account],
-                )
-                .await?;
-            if member.is_none() {
+            if !readers.contains(&account) {
                 continue;
             }
             let n = Notice {
@@ -689,8 +736,8 @@ async fn digest_one(pool: &Pool, ring: &KeyRing, account: &str) -> Result<bool, 
     }
     let rows = tx
         .query(
-            "SELECT id, line_ct, line_nonce FROM mail_waiting WHERE account_id = $1 \
-              ORDER BY created_at, id LIMIT 200",
+            "SELECT id, line_ct, line_nonce, organisation_id, kind FROM mail_waiting \
+              WHERE account_id = $1 ORDER BY created_at, id LIMIT 200",
             &[&account],
         )
         .await?;
@@ -706,7 +753,11 @@ async fn digest_one(pool: &Pool, ring: &KeyRing, account: &str) -> Result<bool, 
             &r.get::<_, Vec<u8>>(1),
             &r.get::<_, Vec<u8>>(2),
         ) {
-            lines.push(String::from_utf8_lossy(&plain).into_owned());
+            if let Some(line) =
+                waiting_line(&tx, account, r.get(3), &r.get::<_, String>(4), &plain).await?
+            {
+                lines.push(line);
+            }
         }
         ids.push(id);
     }
@@ -790,62 +841,121 @@ async fn due_in(
     let tenant: crate::repo::OrganisationId = organisation
         .parse()
         .map_err(|_| MailError::Corrupt("organisation id"))?;
-    let mut client = pool.get().await?;
-    let tx = client.transaction().await?;
-    let ctx = crate::repo::open_clock_context(&tx, tenant)
-        .await
-        .map_err(|_| MailError::Corrupt("organisation context"))?;
-    let tenant_key = crate::keys::tenant_key(&tx, ring, &ctx)
-        .await
-        .map_err(|_| MailError::Corrupt("organisation key"))?;
-    let keys = crate::estate::IndexKeys::derive(&tenant_key, organisation);
-    let designs: Vec<String> = tx
-        .query(
-            "SELECT id FROM designs WHERE organisation_id = $1",
-            &[&organisation],
-        )
-        .await?
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
-    let hits = crate::estate::work(&tx, &keys, organisation, &designs, false, 1000)
-        .await
-        .map_err(|_| MailError::Corrupt("estate index"))?;
-    for hit in hits {
-        let Some(w) = WorkSeen::from_row(&hit.row) else {
-            continue;
-        };
-        let when = match &hit.row {
-            Json::Obj(m) => match m.get("work") {
-                Some(Json::Obj(w)) => match w.get("when") {
-                    Some(Json::Str(s)) => s.clone(),
+    let mut due: Vec<(String, Notice)> = Vec::new();
+    {
+        let mut client = pool.get().await?;
+        let tx = client.transaction().await?;
+        let ctx = crate::repo::open_clock_context(&tx, tenant)
+            .await
+            .map_err(|_| MailError::Corrupt("organisation context"))?;
+        let tenant_key = crate::keys::tenant_key(&tx, ring, &ctx)
+            .await
+            .map_err(|_| MailError::Corrupt("organisation key"))?;
+        let keys = crate::estate::IndexKeys::derive(&tenant_key, organisation);
+        let scopes: BTreeMap<String, String> = tx
+            .query(
+                "SELECT id, scope_id FROM designs WHERE organisation_id = $1",
+                &[&organisation],
+            )
+            .await?
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        let designs: Vec<String> = scopes.keys().cloned().collect();
+        let hits = crate::estate::work(&tx, &keys, organisation, &designs, false, 1000)
+            .await
+            .map_err(|_| MailError::Corrupt("estate index"))?;
+        for hit in hits {
+            let Some(w) = WorkSeen::from_row(&hit.row) else {
+                continue;
+            };
+            let when = match &hit.row {
+                Json::Obj(m) => match m.get("work") {
+                    Some(Json::Obj(w)) => match w.get("when") {
+                        Some(Json::Str(s)) => s.clone(),
+                        _ => String::new(),
+                    },
                     _ => String::new(),
                 },
                 _ => String::new(),
-            },
-            _ => String::new(),
-        };
-        if !w.open || w.assigned.is_empty() || !when.starts_with(tomorrow) {
-            continue;
+            };
+            if !w.open || w.assigned.is_empty() || !when.starts_with(tomorrow) {
+                continue;
+            }
+            let Some(scope) = scopes.get(&hit.design) else {
+                continue;
+            };
+            due.push((
+                scope.clone(),
+                Notice {
+                    account: w.assigned,
+                    organisation: organisation.to_string(),
+                    kind: NoticeKind::WorkDue,
+                    number: w.number,
+                    title: w.title,
+                    by: None,
+                },
+            ));
         }
-        let n = Notice {
-            account: w.assigned,
-            organisation: organisation.to_string(),
-            kind: NoticeKind::WorkDue,
-            number: w.number,
-            title: w.title,
-            by: None,
-        };
-        guarded(&tx, "due tomorrow", send(&tx, ring, &n)).await;
+        custody(&tx, true).await?;
+        tx.execute(
+            "UPDATE mail_organisations SET due_checked_on = (now() AT TIME ZONE 'UTC')::date \
+              WHERE organisation_id = $1",
+            &[&organisation],
+        )
+        .await?;
+        custody(&tx, false).await?;
+        tx.commit().await?;
     }
-    custody(&tx, true).await?;
-    tx.execute(
-        "UPDATE mail_organisations SET due_checked_on = (now() AT TIME ZONE 'UTC')::date \
-          WHERE organisation_id = $1",
-        &[&organisation],
-    )
-    .await?;
-    custody(&tx, false).await?;
+    let watch = crate::grants::EpochWatch::new();
+    for (scope, n) in due {
+        if let Err(e) = due_one(pool, ring, &watch, tenant, &scope, &n).await {
+            tracing::warn!(error = %e, "a due-tomorrow notice could not be written");
+        }
+    }
+    Ok(())
+}
+
+/// One "due tomorrow" notice, in a transaction opened as its recipient, and only when they are
+/// a member who is not disabled and can read the design: the walk a request of theirs would run.
+async fn due_one(
+    pool: &Pool,
+    ring: &KeyRing,
+    watch: &crate::grants::EpochWatch,
+    tenant: crate::repo::OrganisationId,
+    scope: &str,
+    n: &Notice,
+) -> Result<(), MailError> {
+    let (Ok(actor), Ok(scope)) = (
+        n.account.parse::<crate::repo::AccountId>(),
+        scope.parse::<crate::repo::ScopeId>(),
+    ) else {
+        return Ok(());
+    };
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    let Ok(ctx) = crate::repo::open_tenant_context(&tx, tenant, actor).await else {
+        return Ok(());
+    };
+    if crate::repo::account_disabled(&tx, &n.account).await? != Some(false) {
+        return Ok(());
+    }
+    let tenant_key = crate::keys::tenant_key(&tx, ring, &ctx)
+        .await
+        .map_err(|_| MailError::Corrupt("organisation key"))?;
+    let auth = crate::grants::Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch,
+    };
+    let may_read =
+        crate::grants::holds(&tx, &auth, Some(scope), crate::authority::Capability::Read)
+            .await
+            .map_err(|_| MailError::Corrupt("who can read the design"))?;
+    if may_read {
+        guarded(&tx, "due tomorrow", send(&tx, ring, n)).await;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -928,9 +1038,7 @@ mod tests {
     }
 
     #[test]
-    fn a_network_is_the_block_not_the_address() {
-        assert_eq!(network_of("203.0.113.7"), "203.0.113");
-        assert_eq!(network_of("2001:db8:1:2::"), "2001:db8:1");
+    fn a_day_is_its_utc_date() {
         assert_eq!(iso_date(1_794_679_445), "2026-11-14");
     }
 

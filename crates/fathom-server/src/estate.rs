@@ -710,14 +710,30 @@ pub fn query_terms(query: &str) -> Vec<String> {
 // Storage
 // ---------------------------------------------------------------------------
 
+/// One rebuild of a design at a time across every server: the scheduler that coalesces
+/// rebuilds is per process, and behind a load balancer two servers can rebuild one design at
+/// once. Held to the end of the caller's transaction; taking it again in the same transaction
+/// is free.
+async fn lock_design(tx: &Transaction<'_>, organisation: &str, design: &str) -> Result<(), String> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&format!("fathom estate index|{organisation}|{design}")],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 /// The work rows the index holds for `design`, opened, and the version they were built at;
-/// `None` when the design was never indexed. What a rebuild compares against (ADR-0106).
+/// `None` when the design was never indexed. What a rebuild compares against (ADR-0106). Takes
+/// the rebuild's lock first, so what it reads is what [`replace_design`] replaces.
 pub async fn work_rows_of_design(
     tx: &Transaction<'_>,
     keys: &IndexKeys,
     organisation: &str,
     design: &str,
 ) -> Result<Option<(i64, Vec<Json>)>, String> {
+    lock_design(tx, organisation, design).await?;
     let built = tx
         .query_opt(
             "SELECT design_version FROM estate_built WHERE organisation_id = $1 AND design_id = $2",
@@ -755,15 +771,7 @@ pub async fn replace_design(
     rows: &[Row],
 ) -> Result<bool, String> {
     let db = |e: tokio_postgres::Error| e.to_string();
-    // One rebuild of a design at a time across every server: the scheduler that coalesces
-    // rebuilds is per process, and behind a load balancer two servers can rebuild one design
-    // at once. Held to the end of the caller's transaction.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        &[&format!("fathom estate index|{organisation}|{design}")],
-    )
-    .await
-    .map_err(db)?;
+    lock_design(tx, organisation, design).await?;
     // A rebuild that read an older version than the one already indexed has nothing to add,
     // and replacing would put the older rows back.
     let built = tx
