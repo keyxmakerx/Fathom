@@ -1,11 +1,12 @@
 // #295: a device in a known rack at an unknown unit (schema 0.47, MountedIn.position_u 0..1).
 import { describe, expect, it } from 'vitest';
-import { moveChassis, mountSpotUnknown, movePlacement } from './commands';
+import { HolderNotEmptyError, moveChassis, mountSpotUnknown, movePlacement, removeHolder } from './commands';
 import { at, device, house } from './docFixture';
 import { setRackHeight } from './edit';
 import { edgesOut, type Document } from './model';
 import { undo, undoable } from './undo';
 import { rackDevices, rackSpot, viewOf } from './view';
+import { addDevice, docWithRack } from '../import/testkit';
 
 const ACTOR = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 
@@ -59,5 +60,14 @@ describe('a device in a known rack, spot unknown (#295)', () => {
   it('refuses a unit that is taken, as any move does', () => {
     const { doc, rackId, chassis } = withSpotUnknown();
     expect(() => moveChassis(doc, chassis, rackId, 5, 'front', at())).toThrow();
+  });
+
+  it('still holds its rack: a rack whose only device is spot unknown is not removed', () => {
+    const { doc: withRack, rackId } = docWithRack();
+    const withNas = addDevice(withRack, 'nas-01');
+    const deviceId = withNas.nodes.find((n) => n.id.startsWith('device:'))!.id;
+    const chassis = edgesOut(withNas, deviceId, 'HasChassis')[0]!.to;
+    const doc = mountSpotUnknown(withNas, chassis, rackId, 1, at());
+    expect(() => removeHolder(doc, rackId, at())).toThrow(HolderNotEmptyError);
   });
 });
