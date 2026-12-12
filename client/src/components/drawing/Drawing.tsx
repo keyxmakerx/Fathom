@@ -148,7 +148,6 @@ import { useCacheFor, useSteadyHandlers } from './useSteady';
 import { useBandRemeasure } from './bandRemeasure';
 import { CableScale } from './cableScale';
 import { useStableEdges, useStableList } from './stableEdges';
-import { useDrawOnScreen } from './virtualise';
 import { sayZoom } from '../shell/liveZoom';
 import { useSettle } from './useSettle';
 import { liveSagPath, markFreshCable } from './cableMotion';
@@ -2337,7 +2336,6 @@ function DrawingInner({
   // Last, so it sees each node as React Flow will: one that has only moved keeps its measured size, and its
   // cables stay on the page while it moves (`movedNodes.ts`).
   const shownNodes = useMovedNodes(shown.nodes);
-  const drawOnScreen = useDrawOnScreen(shownNodes.length);
   // Every drawn cable's id, for the copy above the devices (`CableTopLayer`); the ones a Show, a plan or a
   // trace has faded, which get no copy; and the ones "It's down" is checking, which a selected cable does not
   // dim. The same array and sets while what is in them is the same.
@@ -2434,7 +2432,6 @@ function DrawingInner({
         proOptions={PRO_OPTIONS}
         onNodeDrag={flow.onNodeDrag}
         onNodeDragStop={flow.onNodeDragStop}
-        onlyRenderVisibleElements={drawOnScreen}
         minZoom={zoomFloor}
         maxZoom={MAX_ZOOM}
         // Left-drag on empty canvas pans (Shift+drag is the marquee); the middle button, Space+drag, the wheel or a trackpad pan too (pinch zooms).
