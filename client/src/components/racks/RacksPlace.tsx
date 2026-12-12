@@ -175,6 +175,7 @@ import { EMPTY_HINT, autoOpenEquipment } from './emptyHints';
 import { cameraStopAt } from '../drawing/geometry';
 import { cameraForStop } from './zoomAim';
 import { siteLinkTouching } from '../../document/siteLinks';
+import { useAddressLinkFindings } from '../checks/addressLinks';
 import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
 import { fetchOrderHolds } from '../../api/orders';
@@ -571,7 +572,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
   const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
-  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
+  const addressFindings = useAddressLinkFindings(doc, canDraw ? applyDocChange : undefined, accountId ?? undefined);
+  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings, ...addressFindings], [linkFindings, planChecks.findings, addressFindings]);
   const planAside = useMemo(
     () =>
       planChecks.ignored > 0
