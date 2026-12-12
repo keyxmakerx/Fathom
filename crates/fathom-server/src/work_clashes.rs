@@ -323,7 +323,7 @@ fn meet(mine: &Entry, mx: &Expanded, other: &Entry, ox: &Expanded) -> Option<Mee
 #[derive(Clone, Debug)]
 pub enum Found {
     /// In a design the caller may read: named in full.
-    Named { other: Entry, meeting: Meeting },
+    Named { other: Box<Entry>, meeting: Meeting },
     /// In a design they can't: only their own devices, and whether it may only overlap.
     Unseen { meeting: Meeting },
 }
@@ -516,7 +516,7 @@ pub async fn check(
             };
             if readable.contains(&other.design) {
                 named.push(Found::Named {
-                    other: other.clone(),
+                    other: Box::new(other.clone()),
                     meeting,
                 });
             } else if !meeting.by_serial {
