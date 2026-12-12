@@ -95,6 +95,9 @@ export function SecuritySection({ actingOperatorId, security, pending, names, on
                         <div className="flag__what">{w.what}</div>
                         <div className="flag__meta">{w.meta}</div>
                       </div>
+                      {f.account === actingOperatorId ? (
+                        <div className="flag__meta">About you: another admin answers it.</div>
+                      ) : (
                       <div className="sign-card__row">
                         <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => void run(f.id, () => decideFlag(f, 'looks_fine'))}>
                           Looks fine
@@ -103,6 +106,7 @@ export function SecuritySection({ actingOperatorId, security, pending, names, on
                           Looked into it
                         </button>
                       </div>
+                      )}
                     </div>
                   );
                 })}

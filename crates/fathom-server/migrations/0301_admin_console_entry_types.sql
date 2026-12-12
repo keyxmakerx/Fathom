@@ -1,14 +1,20 @@
 -- 0301 -- three site entry types for the Admin console rework (ADR-0108).
 --
 -- `operator_request_cancelled` (ADR-0055 decision 3's cancel button), `admin_check_recorded`
--- (Health's key-file and backup tick-offs) and `security_flag_decided` (Security's "Looks fine").
+-- (Health's key-file tick-off) and `security_flag_decided` (Security's "Looks fine" and "Looked
+-- into it").
 -- Entry-type redefinitions live in the 0300 block (wave 2 allocations), so this runs after
--- 0190 on a new server and keeps its whole list. It holds 0190's union plus these three,
--- mirrored by `EntryType::kinds()`. If 0300 (engine pinning) lands first, the combiner keeps the
--- highest file as the full union, 0300's type included.
+-- 0190 and 0300 on a new server and keeps the whole list: 0190's union, 0300's
+-- `design_engine_pinned` (engine pinning, #466, which lands first), and these three, mirrored by
+-- `EntryType::kinds()`. A later file that redefines the list must hold all of these.
 --
--- Nothing here reads a table, so invariant 11 does not arise; the NO FORCE / FORCE pair around
--- chain_entries is 0075's, kept as it was.
+-- It also gives `0015` §G's seconder fence its other half (ADR-0108 decision 9): an admin and the
+-- seat they asked for are a sponsor pair, and neither seconds the other. The fence already
+-- refused a seconder the requester created; it now also refuses the requester's own creator.
+--
+-- The migration itself reads no table, so invariant 11 does not arise: the fence reads
+-- `operators` only when it fires, as `SECURITY DEFINER` with the search path pinned, as `0015`
+-- §G's did. The NO FORCE / FORCE pair around chain_entries is 0075's, kept as it was.
 
 ALTER TABLE chain_entries NO FORCE ROW LEVEL SECURITY;
 
@@ -127,7 +133,65 @@ ALTER TABLE chain_entries
                                 -- 0150, log shipping.
                                 'log_shipping_set', 'trail_reading_set',
                                 -- 0180, discovery.
-                                'device_read_source_set', 'device_read_swept'))
+                                'device_read_source_set', 'device_read_swept',
+                                -- 0300, the engine version a design reads with (#466).
+                                'design_engine_pinned'))
     );
 
 ALTER TABLE chain_entries FORCE ROW LEVEL SECURITY;
+
+-- ---------------------------------------------------------------------------
+-- The seconder fence, both ways round (ADR-0108 decision 9). `0015` §G's function as it was,
+-- plus the clause that reads the requester's `created_by`.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fathom_seconder_is_independent() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+DECLARE
+    seconder_created_by text;
+    seconder_first_signin timestamptz;
+    seconder_disabled timestamptz;
+    requester_created_by text;
+BEGIN
+    IF NEW.seconded_by IS NULL THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT created_by, first_independent_signin_at, disabled_at
+      INTO seconder_created_by, seconder_first_signin, seconder_disabled
+      FROM operators WHERE id = NEW.seconded_by;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'the seconder is not an operator (admin design 5.5)';
+    END IF;
+
+    IF seconder_disabled IS NOT NULL THEN
+        RAISE EXCEPTION 'a disabled operator cannot second (admin design 5.5)';
+    END IF;
+
+    IF seconder_created_by IS NOT NULL AND seconder_created_by = NEW.requested_by THEN
+        RAISE EXCEPTION
+            'the seconder was created by the requester, so two ids are not two humans '
+            '(admin design 5.5)';
+    END IF;
+
+    SELECT created_by INTO requester_created_by FROM operators WHERE id = NEW.requested_by;
+    IF requester_created_by IS NOT NULL AND requester_created_by = NEW.seconded_by THEN
+        RAISE EXCEPTION
+            'the seconder asked for the requester''s seat, so two ids may be one human '
+            '(ADR-0108 decision 9)';
+    END IF;
+
+    IF seconder_first_signin IS NULL THEN
+        RAISE EXCEPTION
+            'the seconder has no independent sign-in on record (admin design 5.5)';
+    END IF;
+
+    IF seconder_first_signin > now() - interval '7 days' THEN
+        RAISE EXCEPTION
+            'the seconder''s first independent sign-in is newer than the longest delay window '
+            'in force (admin design 5.5)';
+    END IF;
+
+    RETURN NEW;
+END
+$fn$;

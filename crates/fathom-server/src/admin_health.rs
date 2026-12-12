@@ -5,7 +5,8 @@
 //!   come from `GET /admin/backups`, which already reads the backup service's status.
 //! - `POST /admin/health/checks/{what}` — empty body: "I checked the copy".
 //! - `GET  /admin/security` — the four signals, whether each is on, and what they flag.
-//! - `POST /admin/security/flags/{flag}` — `LP(signal) ‖ LP(decision)`: an admin's word on a flag.
+//! - `POST /admin/security/flags/{flag}` — `LP(signal) ‖ LP(decision)`: an admin's word on a flag the
+//!   history raises now, never on one about themselves.
 //!
 //! Turning a signal off is a settings change (`security_signals`), so it waits for a second
 //! admin like every other: switching off an alarm is what someone in the wrong seat would do.
@@ -208,7 +209,8 @@ async fn security(State(state): State<HealthState>, signed: Signed) -> Result<Re
     let flags = found
         .iter()
         .map(|f| {
-            let decision = match decided.get(&f.id) {
+            // An answer dated before its flag is about something else and is not shown.
+            let decision = match answer_to(&decided, f) {
                 Some(d) => obj([
                     ("decision", Json::Str(d.decision.clone())),
                     ("by", Json::Str(d.by.clone())),
@@ -255,9 +257,16 @@ async fn decide_flag(
     if !well_formed {
         return Err(AdminRefusal(OperatorError::NotFound("a security flag of that name")).into());
     }
-    state
-        .console
-        .operators
+    // Only a flag the history raises now may be answered: an id guessed ahead of its event
+    // would otherwise arrive already cleared. And nobody clears a flag about themselves.
+    let operators = &state.console.operators;
+    let entries = operators
+        .security_entries(&session, SECURITY_SCAN)
+        .await
+        .map_err(AdminRefusal)?;
+    let raised = flags(&read_entries(entries), now_unix(), &all_signals());
+    may_decide(&raised, &flag, &signal, &session.principal_id()).map_err(AdminRefusal)?;
+    operators
         .decide_security_flag(&session, &flag, &signal, &decision)
         .await
         .map_err(AdminRefusal)?;
@@ -456,6 +465,29 @@ pub struct Decision {
     pub decision: String,
     pub by: String,
     pub at_unix: i64,
+}
+
+/// Whether `me` may answer `flag`: only a flag the history raises now (an id guessed ahead of
+/// its event would otherwise arrive already answered), and never one about themselves.
+pub fn may_decide(
+    raised: &[Flag],
+    flag: &str,
+    signal: &str,
+    me: &str,
+) -> Result<(), OperatorError> {
+    let Some(found) = raised.iter().find(|f| f.id == flag && f.signal == signal) else {
+        return Err(OperatorError::NotFound("a security flag of that name"));
+    };
+    if found.account == me {
+        return Err(OperatorError::NotFound("a flag about someone else"));
+    }
+    Ok(())
+}
+
+/// The answer that stands on `flag`: the newest, unless it is dated before the flag, when it
+/// was about something else.
+pub fn answer_to<'a>(decided: &'a BTreeMap<String, Decision>, flag: &Flag) -> Option<&'a Decision> {
+    decided.get(&flag.id).filter(|d| d.at_unix >= flag.at_unix)
 }
 
 /// The newest word on each flag.
@@ -664,6 +696,68 @@ mod tests {
         assert_eq!(
             signals_summary(b"new_admin"),
             "turns off: failed_signins, new_address, unusual_hours"
+        );
+    }
+
+    #[test]
+    fn only_a_raised_flag_about_someone_else_may_be_answered() {
+        let f = |id: &str, signal: &'static str, account: &str| Flag {
+            id: id.into(),
+            signal,
+            at_unix: NOW,
+            account: account.into(),
+            name: String::new(),
+            from: String::new(),
+            count: 1,
+        };
+        let raised = vec![
+            f("new_admin:7", "new_admin", "op-b"),
+            f("new_address:9", "new_address", "op-a"),
+        ];
+        assert!(may_decide(&raised, "new_admin:7", "new_admin", "op-a").is_ok());
+        assert!(
+            may_decide(&raised, "new_admin:8", "new_admin", "op-a").is_err(),
+            "a flag the history has not raised (a guessed id) is refused"
+        );
+        assert!(
+            may_decide(&raised, "new_admin:7", "new_address", "op-a").is_err(),
+            "the signal must match the flag"
+        );
+        assert!(
+            may_decide(&raised, "new_address:9", "new_address", "op-a").is_err(),
+            "nobody answers a flag about themselves"
+        );
+        assert!(may_decide(&raised, "new_address:9", "new_address", "op-b").is_ok());
+    }
+
+    #[test]
+    fn an_answer_dated_before_its_flag_does_not_stand() {
+        let flag = Flag {
+            id: "new_admin:7".into(),
+            signal: "new_admin",
+            at_unix: NOW,
+            account: "op-b".into(),
+            name: String::new(),
+            from: String::new(),
+            count: 1,
+        };
+        let mut decided = BTreeMap::new();
+        decided.insert(
+            "new_admin:7".to_string(),
+            Decision {
+                decision: "looks_fine".into(),
+                by: "op-a".into(),
+                at_unix: NOW - 60,
+            },
+        );
+        assert!(
+            answer_to(&decided, &flag).is_none(),
+            "answered before it happened"
+        );
+        decided.get_mut("new_admin:7").unwrap().at_unix = NOW + 60;
+        assert_eq!(
+            answer_to(&decided, &flag).map(|d| d.by.as_str()),
+            Some("op-a")
         );
     }
 }

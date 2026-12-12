@@ -582,10 +582,10 @@ pub enum EntryType {
     /// An admin cancelled an operator request before it applied: `request`, `display_name`,
     /// `cancelled_by`.
     OperatorRequestCancelled,
-    /// An admin ticked off a check Fathom cannot make itself (`what`: `key_file` or `backups`),
+    /// An admin ticked off a check Fathom cannot make itself (`what`: `key_file`, the one `operators::ADMIN_CHECKS` names),
     /// with `by`. Health shows the newest of each.
     AdminCheckRecorded,
-    /// An admin decided a Security flag: `flag`, `signal`, `decision` (`looks_fine`), `by`.
+    /// An admin decided a Security flag: `flag`, `signal`, `decision` (`looks_fine` or `looked_into`), `by`.
     SecurityFlagDecided,
     // ADR-0055 stream (c) -- console placement (decision 11, migration
     // `0020_console_placement.sql` §C). Written by `placement.rs`. Not in

@@ -118,7 +118,10 @@ impl OperatorStore {
             out.operators.push(PendingOperatorRequest {
                 caller_may_sign: facts.seconded_by.is_none()
                     && needs_second
-                    && me.is_eligible_to_second(&facts.requested_by, now),
+                    && me.is_eligible_to_second(
+                        &verify_operator_row(&tx, &self.ring, &facts.requested_by).await?,
+                        now,
+                    ),
                 id: facts.id,
                 display_name: facts.display_name,
                 address: facts.address,
@@ -156,7 +159,10 @@ impl OperatorStore {
             out.settings.push(PendingSettingChange {
                 caller_may_sign: setting.facts.seconded_by.is_none()
                     && needs_second
-                    && me.is_eligible_to_second(&setting.facts.requested_by, now),
+                    && me.is_eligible_to_second(
+                        &verify_operator_row(&tx, &self.ring, &setting.facts.requested_by).await?,
+                        now,
+                    ),
                 id: setting.facts.id.clone(),
                 key: setting.facts.key.clone(),
                 requested_by: setting.facts.requested_by.clone(),
@@ -168,18 +174,16 @@ impl OperatorStore {
             });
         }
 
-        // Seats made by a request whose bound account has no password yet.
+        // Seats made by a request whose bound account nobody has set up yet (ADR-0108 decision 6).
         tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
             .await?;
         let seats = tx
             .query(
-                "SELECT r.created_operator_id, r.display_name, r.address, r.requested_by \
+                "SELECT r.created_operator_id, r.display_name, r.address, r.requested_by, b.account_id \
                    FROM operator_requests r \
                    JOIN operators o ON o.id = r.created_operator_id \
                    JOIN operator_account_bindings b ON b.operator_id = o.id \
-                   JOIN accounts a ON a.id = b.account_id \
                   WHERE r.applied_at IS NOT NULL AND o.disabled_at IS NULL \
-                    AND a.password_hash IS NULL \
                   ORDER BY r.applied_at",
                 &[],
             )
@@ -187,6 +191,10 @@ impl OperatorStore {
         tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
             .await?;
         for row in &seats {
+            let account: String = row.get(4);
+            if !account_never_set_up(&tx, &account).await? {
+                continue;
+            }
             let operator_id: String = row.get(0);
             let requested_by: String = row.get(3);
             out.seats.push(SeatAwaitingSetup {
@@ -301,20 +309,18 @@ impl OperatorStore {
         if seat.disabled_at_unix != 0 || seat.created_by.as_deref() != Some(acting.as_str()) {
             return Err(REFUSED);
         }
-        tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
-            .await?;
-        let unset = tx
+        let account: Option<String> = tx
             .query_opt(
-                "SELECT a.password_hash IS NULL FROM operator_account_bindings b \
-                   JOIN accounts a ON a.id = b.account_id WHERE b.operator_id = $1",
+                "SELECT account_id FROM operator_account_bindings WHERE operator_id = $1",
                 &[&operator_id],
             )
             .await?
-            .map(|r| r.get::<_, bool>(0));
-        tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
-            .await?;
-        if unset != Some(true) {
-            return Err(REFUSED);
+            .map(|r| r.get(0));
+        // A live account takes its seat by signing in with its own credential: a code here
+        // would set a password beside (or instead of) one it already has.
+        match account {
+            Some(account) if account_never_set_up(&tx, &account).await? => {}
+            _ => return Err(REFUSED),
         }
 
         self.expire_live_tokens(&tx, Purpose::Setup, operator_id, "setup_code_handed_over")
@@ -380,4 +386,71 @@ pub struct SpentSetup {
     /// server's own start or its host (`recover-operator`). Such a code may only set a first
     /// password: it never replaces one a person already chose.
     pub first_setup_only: bool,
+}
+
+/// ADR-0108 decision 6: an account nobody has set up. No password, no app code, no passkey, no
+/// browser key, and no session on record. Only such an account takes a setup code another admin
+/// issued; a live one takes its admin seat by signing in with what it already has.
+///
+/// Reads under the custodies each table asks for, and puts every setting back as it found it,
+/// so a caller's own custody is unchanged.
+pub(crate) async fn account_never_set_up(
+    tx: &Transaction<'_>,
+    account: &str,
+) -> Result<bool, OperatorError> {
+    const SETTINGS: [&str; 4] = [
+        "app.account_custody",
+        "app.session_custody",
+        "app.credential_custody",
+        "app.account_id",
+    ];
+    let mut before = Vec::with_capacity(SETTINGS.len());
+    for name in SETTINGS {
+        let value: Option<String> = tx
+            .query_one("SELECT current_setting($1, true)", &[&name])
+            .await?
+            .get(0);
+        before.push(value.unwrap_or_default());
+        let on = if name == "app.account_id" {
+            account
+        } else {
+            "yes"
+        };
+        tx.execute("SELECT set_config($1, $2, true)", &[&name, &on])
+            .await?;
+    }
+    let row = tx
+        .query_opt(
+            "SELECT a.password_hash IS NULL AND a.totp_enrolled_at IS NULL \
+                AND NOT EXISTS (SELECT 1 FROM account_passkeys p WHERE p.account_id = a.id) \
+                AND NOT EXISTS (SELECT 1 FROM account_keys k WHERE k.account_id = a.id) \
+                AND NOT EXISTS (SELECT 1 FROM sessions s \
+                                 WHERE s.principal_id = a.id AND s.principal_kind = 'steward') \
+               FROM accounts a WHERE a.id = $1",
+            &[&account],
+        )
+        .await?;
+    for (name, value) in SETTINGS.iter().zip(&before) {
+        tx.execute("SELECT set_config($1, $2, true)", &[name, value])
+            .await?;
+    }
+    Ok(row.map(|r| r.get::<_, bool>(0)).unwrap_or(false))
+}
+
+impl OperatorStore {
+    /// [`sponsor_pair`], read from the register in the act's own transaction: refused as
+    /// [`OperatorError::SeconderNotIndependent`], the answer `0015` §G's trigger gives.
+    pub(crate) async fn refuse_sponsor_pair(
+        &self,
+        tx: &Transaction<'_>,
+        seconder: &str,
+        requester: &str,
+    ) -> Result<(), OperatorError> {
+        let a = verify_operator_row(tx, &self.ring, seconder).await?;
+        let b = verify_operator_row(tx, &self.ring, requester).await?;
+        if sponsor_pair(&a, &b) {
+            return Err(OperatorError::SeconderNotIndependent);
+        }
+        Ok(())
+    }
 }

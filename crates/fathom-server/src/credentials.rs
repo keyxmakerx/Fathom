@@ -2744,6 +2744,12 @@ impl CredentialStore {
         if require_pending && row.password_hash.is_some() {
             return Err(CredentialError::TokenRefused);
         }
+        // ADR-0108 decision 6: a code another admin issued sets the first credential of an
+        // account nobody has set up, and nothing on a live one (a passkey or a browser key
+        // without a password is live). That person takes the seat by signing in.
+        if spent.first_setup_only && !operators::account_never_set_up(&tx, &account).await? {
+            return Err(CredentialError::TokenRefused);
+        }
 
         check_password(new_password, &address)?;
         let password_hash = hash_password_blocking(new_password).await?;
