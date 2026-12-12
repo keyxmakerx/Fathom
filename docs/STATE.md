@@ -142,7 +142,7 @@ makes it irrelevant.
   assignee or whoever asked. A holder of emergency start may start it with a reason; it stays flagged
   until approved after. A change, or a whole-version save, that moves a plan to doing or recorded is
   refused without one. Reasons and notes are sealed under the organisation content key. No email about
-  plans yet (ADR-0085's work notices); orders' stage approvals wait on ADR-0084.
+  plans yet (ADR-0085's work notices). Orders' stage sign-offs are ADR-0084's (decisions 17 and 20).
 - **0013: sessions** (`sessions.rs`, `api.rs`; admin §4). A signed message on every request that
   reaches design payload or vault ciphertext, single-use nonces, a browser-held session key, a MAC
   under a site-scoped row key.
@@ -340,7 +340,12 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   finished by the engine, as a sealed event, once the estate index shows its plan recorded, when the
   order is next read or acted on. A job past its `due` is marked Overdue with its type's rules, each
   ticked "done by Fathom" once the clock has carried it out: shown to the lead, handed back to the
-  team's queue, handed to another team, or (an optional job) moved on. `scripts/drive-orders.mjs` walks it against the real server.
+  team's queue, handed to another team, or (an optional job) moved on. Whoever may sign a stage off
+  may send it back instead, with a reason, to itself or an earlier stage in its lane; a stage waiting
+  for your sign-off is in the Work tab's "For you" column; a Steward marks a stage as needing a
+  sign-off on the board (ADR-0084 decision 20). Two open orders holding the same port, or a device
+  one holds whole, are named on the order page, the Work tab's rows and the port picker, warned
+  and never stopped (decision 21, `order_holds.rs`). `scripts/drive-orders.mjs` walks it against the real server.
 - **The alpha network-model items, MOD-1 to MOD-7 (sign-off r-model-gaps, schema 0.42, 2026-12-09).**
   The connector's `whoami` lists each access level, whether the key has it and what it opens, and
   `keptFromAI` names the kinds no level opens; a reading's `hidden` counts what it left out by kind and

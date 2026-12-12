@@ -228,7 +228,7 @@ fn check_text(text: &str, max: usize, what: &'static str) -> Result<(), OrderErr
     Ok(())
 }
 
-fn check_value(v: &Value) -> Result<(), OrderError> {
+pub(crate) fn check_value(v: &Value) -> Result<(), OrderError> {
     match v {
         Value::Text(t) | Value::Date(t) => check_text(t, MAX_ANSWER_CHARS, "an answer"),
         Value::List(items) => {
@@ -271,6 +271,7 @@ fn check_action(a: &Action) -> Result<(), OrderError> {
             Ok(())
         }
         Action::SendBack { reason, .. }
+        | Action::SendBackStage { reason, .. }
         | Action::Cancel { reason, .. }
         | Action::CancelOrder { reason } => check_text(reason, MAX_REASON_CHARS, "a reason"),
         Action::LinkPlan { design, plan, .. } => {
@@ -371,7 +372,8 @@ pub fn action_word(a: &Action) -> &'static str {
         Action::Tick { .. } => "tick",
         Action::LinkPlan { .. } => "link_plan",
         Action::Finish { .. } => "finish",
-        Action::SendBack { .. } => "send_back",
+        // A stage sent back in place of its sign-off is a send-back too; its keys say which.
+        Action::SendBack { .. } | Action::SendBackStage { .. } => "send_back",
         Action::Cancel { .. } => "cancel",
         Action::Approve { .. } => "approve",
         Action::CancelOrder { .. } => "cancel_order",
@@ -418,6 +420,11 @@ pub fn action_to_json(a: &Action) -> Json {
             ("reason", Json::Str(reason.clone())),
         ]),
         Action::Approve { stage } => obj(vec![("stage", Json::Str(stage.clone()))]),
+        Action::SendBackStage { stage, to, reason } => obj(vec![
+            ("stage", Json::Str(stage.clone())),
+            ("to", Json::Str(to.clone())),
+            ("reason", Json::Str(reason.clone())),
+        ]),
         Action::CancelOrder { reason } => obj(vec![("reason", Json::Str(reason.clone()))]),
         Action::Overdue { job, rule } => obj(vec![
             ("job", Json::Str(job.clone())),
@@ -500,6 +507,11 @@ pub fn action_from_json(
             job: take(&mut m, "job")?,
             design: take(&mut m, "design")?,
             plan: take(&mut m, "plan")?,
+        },
+        "send_back" if m.contains_key("stage") => Action::SendBackStage {
+            stage: take(&mut m, "stage")?,
+            to: take(&mut m, "to")?,
+            reason: take(&mut m, "reason")?,
         },
         "send_back" => Action::SendBack {
             job: take(&mut m, "job")?,

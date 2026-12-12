@@ -16,7 +16,7 @@ import {
   type OrderTypeLine,
   type TeamNames,
 } from '../../api/orders';
-import { addJob, addStage, moveJob, moveStage, type Edit } from './boardEdit';
+import { addJob, addStage, moveJob, moveStage, setApproval, type Edit } from './boardEdit';
 import { OrderBoard, type BoardEdit } from './OrderBoard';
 import { KIND_WORDS, fileNameOf, matchTeams, setIdOf, setsUsed, whenWords } from './orderModel';
 import { BLANK, STARTERS, STARTER_SETS } from './starters';
@@ -297,6 +297,7 @@ function TypeEditor({
         moveStage: (line, to) => fromBoard(moveStage(source, boardDef, line, to)),
         addJob: (stageLine) => fromBoard(addJob(source, boardDef, stageLine)),
         addStage: (laneLine) => fromBoard(addStage(source, boardDef, laneLine)),
+        setApproval: (stageLine, on) => fromBoard(setApproval(source, boardDef, stageLine, on)),
       }
     : null;
 

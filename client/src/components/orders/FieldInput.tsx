@@ -11,8 +11,11 @@ export function FieldInput({
   value,
   onChange,
   id,
+  orderId = null,
 }: {
   organisationId: string;
+  /** The order this answers, once it is open. */
+  orderId?: string | null;
   field: OrderField;
   value: AnswerValue | undefined;
   onChange: (raw: string | AnswerValue | null) => void;
@@ -64,7 +67,7 @@ export function FieldInput({
     }
     case 'device':
     case 'port':
-      return <RefPicker organisationId={organisationId} kind={field.kind} label={field.label} value={isRef(value) ? value : null} onChange={(v) => onChange(v)} />;
+      return <RefPicker organisationId={organisationId} kind={field.kind} label={field.label} value={isRef(value) ? value : null} onChange={(v) => onChange(v)} orderId={orderId} />;
     case 'prefix':
       return (
         <input

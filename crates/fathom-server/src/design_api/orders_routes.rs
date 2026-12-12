@@ -19,8 +19,12 @@
 //!   type, type_version, opened_by, opened_at, status, updated_at}], "people": {id: name}}`,
 //!   newest first.
 //! - `GET  /organisations/{o}/orders/holds`: `{"holds": [{order, number, code, name, job,
-//!   job_name, team, field, design, device, port}]}`, what the open orders
-//!   hold (decision 18), for the work-clash check beside a plan.
+//!   job_name, team, field, design, device, port, meets}]}`, what the open orders
+//!   hold (decision 18), for the work-clash check beside a plan. `meets` lists, by place, the
+//!   other orders' holds on the same thing (`crate::order_holds`).
+//! - `POST /organisations/{o}/orders/holds/meet`: body `{"refs": [{design, device, port?}],
+//!   "except": order id | null}`. `{"holds": [..as above], "meets": [[place, ..] per ref]}`:
+//!   which holds a device or port about to be picked would meet. Saves nothing.
 //! - `POST /organisations/{o}/orders`: body `{"type", "answers"}`, answers keyed by field.
 //!   Answers the order as `GET` below does.
 //! - `GET  /organisations/{o}/orders/{id}`: the order as it stands: answers, lanes with their
@@ -28,7 +32,7 @@
 //!   teams (`you`), and the names of its people and teams. A `makes: plan` job whose plan is now
 //!   recorded is finished by the engine first.
 //! - `POST /organisations/{o}/orders/{id}/act`: body `{"action", ..}` with the action's own
-//!   keys (`job`, `step`, `done`, `field`, `value`, `reason`, `stage`, `design`, `plan`).
+//!   keys (`job`, `step`, `done`, `field`, `value`, `reason`, `stage`, `to`, `design`, `plan`).
 //!   Answers the order. The engine's refusal is `409 {"error": "refused", "message"}`.
 
 use std::collections::BTreeMap;
@@ -46,9 +50,12 @@ use super::{
     DesignApiState, RouteError, Signed,
 };
 use crate::grants::{self, Authority};
+use crate::order_holds;
 use crate::orders::{self, OrderError, OrderType, TypeRequest};
 use crate::sessions::SessionError;
 use crate::wire::obj;
+use fathom_orders::engine::Value;
+use fathom_orders::FieldKind;
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -75,6 +82,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/orders/holds",
             get(holds_handler),
+        )
+        .route(
+            "/organisations/{organisation}/orders/holds/meet",
+            post(holds_meet_handler),
         )
         .route(
             "/organisations/{organisation}/orders/{id}",
@@ -360,6 +371,35 @@ async fn finished_orders_handler(
     list(state, organisation, signed, true).await
 }
 
+fn holds_json(held: Vec<orders::HeldBy>, meets: Option<Vec<Vec<usize>>>) -> Json {
+    let opt = |v: Option<String>| v.map_or(Json::Null, Json::Str);
+    let places = |p: Vec<usize>| Json::Arr(p.into_iter().map(|i| Json::Int(i as i64)).collect());
+    let mut meets = meets.map(Vec::into_iter);
+    Json::Arr(
+        held.into_iter()
+            .map(|h| {
+                let mut fields = vec![
+                    ("order", Json::Str(h.order)),
+                    ("number", Json::Int(h.number)),
+                    ("code", opt(h.code)),
+                    ("name", Json::Str(h.name)),
+                    ("job", Json::Str(h.job)),
+                    ("job_name", Json::Str(h.job_name)),
+                    ("team", Json::Str(h.team)),
+                    ("field", Json::Str(h.field)),
+                    ("design", Json::Str(h.design)),
+                    ("device", Json::Str(h.device)),
+                    ("port", opt(h.port)),
+                ];
+                if let Some(m) = meets.as_mut().and_then(Iterator::next) {
+                    fields.push(("meets", places(m)));
+                }
+                obj(fields)
+            })
+            .collect(),
+    )
+}
+
 async fn holds_handler(
     State(state): State<DesignApiState>,
     PathExtractor(organisation): PathExtractor<String>,
@@ -369,29 +409,49 @@ async fn holds_handler(
         &tx, &auth
     )
     .await, or order_error_response);
-    let opt = |v: Option<String>| v.map_or(Json::Null, Json::Str);
+    let meets = order_holds::meets(&held);
     Ok(json_response(obj(vec![(
         "holds",
-        Json::Arr(
-            held.into_iter()
-                .map(|h| {
-                    obj(vec![
-                        ("order", Json::Str(h.order)),
-                        ("number", Json::Int(h.number)),
-                        ("code", opt(h.code)),
-                        ("name", Json::Str(h.name)),
-                        ("job", Json::Str(h.job)),
-                        ("job_name", Json::Str(h.job_name)),
-                        ("team", Json::Str(h.team)),
-                        ("field", Json::Str(h.field)),
-                        ("design", Json::Str(h.design)),
-                        ("device", Json::Str(h.device)),
-                        ("port", opt(h.port)),
-                    ])
-                })
-                .collect(),
-        ),
+        holds_json(held, Some(meets)),
     )])))
+}
+
+async fn holds_meet_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut m = object_body(&signed.body, &["refs", "except"])?;
+    let Some(Json::Arr(items)) = m.remove("refs") else {
+        return Err(malformed("refs must be a list"));
+    };
+    if items.len() > order_holds::MAX_ASKED {
+        return Err(malformed("too many refs"));
+    }
+    let except = match m.remove("except") {
+        None | Some(Json::Null) => None,
+        Some(Json::Str(s)) => Some(s),
+        Some(_) => return Err(malformed("except must be an order id")),
+    };
+    let mut asked = Vec::with_capacity(items.len());
+    for item in items {
+        let v = orders::value_from_json(FieldKind::Port, item)
+            .and_then(|v| orders::check_value(&v).map(|()| v));
+        match v {
+            Ok(Value::Ref(r)) => asked.push(r),
+            _ => return Err(malformed("a ref is {design, device, port?}")),
+        }
+    }
+    let held = in_org!(state, signed, organisation, |tx, auth| orders::held(
+        &tx, &auth
+    )
+    .await, or order_error_response);
+    let meets = order_holds::meeting(&held, &asked, except.as_deref());
+    let places = |p: Vec<usize>| Json::Arr(p.into_iter().map(|i| Json::Int(i as i64)).collect());
+    Ok(json_response(obj(vec![
+        ("holds", holds_json(held, None)),
+        ("meets", Json::Arr(meets.into_iter().map(places).collect())),
+    ])))
 }
 
 async fn open_order_handler(
@@ -437,7 +497,8 @@ async fn act_handler(
     let mut m = object_body(
         &signed.body,
         &[
-            "action", "job", "step", "done", "field", "value", "reason", "stage", "design", "plan",
+            "action", "job", "step", "done", "field", "value", "reason", "stage", "to", "design",
+            "plan",
         ],
     )?;
     let Some(Json::Str(word)) = m.remove("action") else {

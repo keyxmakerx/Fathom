@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import type { Definition, JobDef, StageDef } from '../../api/orders';
-import { addJob, addStage, moveJob, moveStage, type Edit } from './boardEdit';
+import { addJob, addStage, moveJob, moveStage, setApproval, type Edit } from './boardEdit';
 
 const DIA = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../corpus/orders/dia.yaml'), 'utf8');
 
@@ -86,5 +86,24 @@ describe('dragging the board', () => {
     expect(one.split('\n')[40]).toBe('      - { id: job-1, name: New job, team: network-design }');
     const two = ok(addStage(DIA, dia, 17));
     expect(two.split('\n').slice(-6)).toEqual(['', '  - id: stage-1', '    name: New stage', '    jobs:', '      - { id: job-1, name: New job, team: field }', '']);
+  });
+
+  it('marks a stage as needing a sign-off under its name, and takes the mark out again, touching no other line', () => {
+    const on = ok(setApproval(DIA, dia, 53, true));
+    expect(on.split('\n').slice(52, 56)).toEqual(['  - id: install', '    name: Installation', '    approval: approve_plans', '    jobs:']);
+    expect(ok(setApproval(on, dia, 53, false))).toBe(DIA);
+    // Design already asks: on changes nothing, off takes only its line out.
+    expect(ok(setApproval(DIA, dia, 29, true))).toBe(DIA);
+    const off = ok(setApproval(DIA, dia, 29, false));
+    expect(off.split('\n').length).toBe(DIA.split('\n').length - 1);
+    expect(off).not.toContain('approval:');
+    // A job's own keys deeper in the stage are never read as the stage's.
+    expect(ok(setApproval(DIA, dia, 17, false))).toBe(DIA);
+  });
+
+  it('refuses to mark a stage written on one line', () => {
+    const src = ['stages:', '  - { id: a, name: A, jobs: [{ id: j, name: J, team: t }] }', ''].join('\n');
+    const def: Definition = { ...dia, lanes: [{ ...dia.lanes[0], line: 2, stages: [stage('a', 2, [job('j', 2, 't')])] }] };
+    expect(setApproval(src, def, 2, true)).toEqual({ ok: false, why: 'That stage is written on one line in the file, so it can only be changed there.' });
   });
 });

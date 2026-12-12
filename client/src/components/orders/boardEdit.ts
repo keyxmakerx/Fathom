@@ -171,3 +171,33 @@ export function addStage(source: string, def: Definition, laneLine: number): Edi
   lines.splice(b.end, 0, ...add);
   return { ok: true, source: lines.join('\n') };
 }
+
+/** The only power a stage's `approval` may name for now (ADR-0084 decision 17). */
+export const SIGN_OFF_POWER = 'approve_plans';
+
+/** Whether a stage asks for a sign-off: adds `approval: approve_plans` under its name, or takes its `approval` line out. */
+export function setApproval(source: string, def: Definition, stageLine: number, on: boolean): Edit {
+  const stage = def.lanes.flatMap((l) => l.stages).find((s) => s.line === stageLine);
+  if (stage == null) return { ok: false, why: 'The file has changed since the board was drawn. Try again in a moment.' };
+  if (!stageAlone(source, def, stageLine) || stage.jobs.some((j) => j.line === stageLine)) return { ok: false, why: `That stage ${ONE_LINE}.` };
+  const lines = source.split('\n');
+  const b = block(lines, stageLine);
+  if (b == null) return { ok: false, why: 'The file has changed since the board was drawn. Try again in a moment.' };
+  const first = lines[b.start];
+  const after = first.slice(b.dash + 1);
+  const key = b.dash + 1 + (after.length - after.trimStart().length);
+  if (first.slice(key).startsWith('{') || first.slice(key).startsWith('approval:')) return { ok: false, why: `That stage ${ONE_LINE}.` };
+  // The stage's own keys: its first line's, then each line at that depth.
+  const own = [b.start];
+  for (let i = b.start + 1; i < b.end; i += 1) if (!blank(lines[i]) && indentOf(lines[i]) === key) own.push(i);
+  const at = own.find((i) => lines[i].slice(i === b.start ? key : indentOf(lines[i])).startsWith('approval:'));
+  if (!on) {
+    if (at === undefined) return { ok: true, source };
+    lines.splice(at, 1);
+    return { ok: true, source: lines.join('\n') };
+  }
+  if (at !== undefined) return { ok: true, source };
+  const name = own.find((i) => lines[i].slice(i === b.start ? key : indentOf(lines[i])).startsWith('name:')) ?? b.start;
+  lines.splice(name + 1, 0, `${' '.repeat(key)}approval: ${SIGN_OFF_POWER}`);
+  return { ok: true, source: lines.join('\n') };
+}

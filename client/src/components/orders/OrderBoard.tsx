@@ -16,6 +16,8 @@ export interface BoardEdit {
   moveStage(line: number, to: Place): void;
   addJob(stageLine: number): void;
   addStage(laneLine: number): void;
+  /** Whether a stage asks for a sign-off (decision 17). */
+  setApproval(stageLine: number, on: boolean): void;
 }
 
 type Dragging = { kind: 'job' | 'stage'; line: number } | null;
@@ -148,7 +150,22 @@ export function OrderBoard({
                     {edit ? <span className="order-board__grip" aria-hidden="true">⋮⋮ </span> : null}
                     {i + 1} · {stage.name}
                   </span>
-                  {stage.approval ? <span className="order-board__signoff">Signed off</span> : null}
+                  {edit ? (
+                    <button
+                      type="button"
+                      className={`order-board__signoff order-board__signoff--toggle${stage.approval ? ' is-on' : ''}`}
+                      aria-pressed={stage.approval != null}
+                      draggable={false}
+                      onDragStart={(e) => e.preventDefault()}
+                      onClick={() => edit.setApproval(stage.line, stage.approval == null)}
+                      title={stage.approval ? 'Someone who signs off plans for one of its teams, or a Steward, signs this stage off before the next starts. Choose to take that out.' : 'Choose to have this stage signed off before the next one starts.'}
+                      data-testid={`board-signoff-${stage.id}`}
+                    >
+                      {stage.approval ? '✓ Signed off' : '+ Sign-off'}
+                    </button>
+                  ) : stage.approval ? (
+                    <span className="order-board__signoff">Signed off</span>
+                  ) : null}
                 </div>
                 {stage.jobs.map((job) => {
                   const waits = job.needs.map((n) => jobById(definition, n)?.name ?? n);
