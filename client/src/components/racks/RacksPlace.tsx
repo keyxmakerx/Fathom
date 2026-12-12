@@ -737,14 +737,13 @@ export function RacksPlace(props: RacksPlaceProps) {
           // saved document's own provenance on reopen (`document/capture.ts`'s
           // `captureOf`, ADR-0052 §3) rather than kept from this reply, so
           // only the `Document` it returns is used here.
-          const { doc: nextDoc } = mirror.pasteInto(deviceId, text, platform ?? (doc ? devicePlatform(doc, deviceId) : null) ?? undefined);
-          // The module already holds exactly this document — its own
-          // `OP_EXPORT_PLAIN` is what `nextDoc` was read back from
-          // (`mirror.ts`'s `pasteInto`) — so the next call to reach for the
-          // mirror (a hover, a second paste, the inside stop) must not pay
-          // `writePlain`/`loadPlain` again for a round-trip that already
-          // happened.
-          mirrorLoadedDocRef.current = nextDoc;
+          const { doc: nextDoc } = mirror.pasteInto(deviceId, text, platform ?? (doc ? devicePlatform(doc, deviceId) : null) ?? undefined, accountId ?? undefined);
+          // `nextDoc` names the signed-in account on what the paste wrote
+          // (`mirror.ts`'s `pasteInto`); the module still holds it as
+          // `LOCAL`'s, so it is not the document the module holds, and the
+          // next call to reach for the mirror (a hover, a second paste, the
+          // inside stop) loads this one in first.
+          mirrorLoadedDocRef.current = null;
           applyDocChange(nextDoc);
           const pasted = captureOf(nextDoc, deviceId);
           if (pasted != null) setPastedNote(pastedNotice(countsOfCapture(pasted)));
@@ -761,7 +760,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           else setPasteRefusal(refusalSentence(error));
         });
     },
-    [withMirror, applyDocChange, doc, mirrorLoadedDocRef],
+    [withMirror, applyDocChange, doc, mirrorLoadedDocRef, accountId],
   );
 
   // ADR-0052 §5 — "when a chassis is selected

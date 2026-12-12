@@ -189,7 +189,7 @@ export function previewPaste(
   const made = createFreeBox(doc, { ...opts, x: at.x, y: at.y });
   const device = made.deviceId;
   mirror.load(made.doc);
-  const { doc: parsed, result } = mirror.pasteInto(device, text, platform);
+  const { doc: parsed, result } = mirror.pasteInto(device, text, platform, opts?.actor);
 
   const interfaces = interfacesOf(parsed, device);
   const reading = readingOf(parsed, made.doc);
@@ -207,7 +207,7 @@ export function previewPaste(
   if (match !== null && !match.hasCapture && !match.ambiguous) {
     mirror.load(doc);
     // A paste into a device reads as that device's own platform when it has one.
-    attachDoc = mirror.pasteInto(match.deviceId, text, devicePlatform(doc, match.deviceId) ?? platform).doc;
+    attachDoc = mirror.pasteInto(match.deviceId, text, devicePlatform(doc, match.deviceId) ?? platform, opts?.actor).doc;
   }
 
   return {

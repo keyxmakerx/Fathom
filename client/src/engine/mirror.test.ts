@@ -136,6 +136,26 @@ describe('Mirror', () => {
     expect(view!.lines.some((l) => l.mark === 'built')).toBe(true);
   });
 
+  it('names the signed-in account on what a paste wrote, and nothing it did not write (ADR-0053 §3)', () => {
+    const ME = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+    const mirror = new Mirror(engine);
+    const seeded = createSketchDevice(emptyDocument());
+    const deviceId = seeded.nodes.find((n) => parseNodeId(n.id).kind === 'Device')!.id;
+    mirror.load(seeded);
+    const { doc } = mirror.pasteInto(deviceId, PASTE, undefined, ME);
+
+    const last = doc.batches[doc.batches.length - 1];
+    const named = new Set(last.ops.flatMap((op) => ('prov' in op ? [op.prov] : [])));
+    expect(named.size).toBeGreaterThan(5);
+    for (const r of doc.provenance) {
+      if (named.has(r.id)) expect(r.assertedBy).toBe(ME);
+    }
+    // What the design already held keeps its own author.
+    for (const r of seeded.provenance) expect(doc.provenance.find((x) => x.id === r.id)).toEqual(r);
+    // And the capture still reads back, whoever wrote it.
+    expect(captureOf(doc, deviceId)).not.toBeNull();
+  });
+
   it('refuses a second paste onto a device that already carries a live capture, with a sentence naming why (ADR-0052 §5\'s amendment)', () => {
     const mirror = new Mirror(engine);
     const seeded = createSketchDevice(emptyDocument());
