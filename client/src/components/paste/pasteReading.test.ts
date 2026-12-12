@@ -15,6 +15,7 @@ import { emptyDocument } from '../../document/model';
 import { writePlain } from '../../document/plain';
 import { Engine } from '../../engine/engine';
 import { Mirror } from '../../engine/mirror';
+import { treeDictionaries } from '../../engine/treeDictionaries';
 import { fileLoader } from '../../engine/wasm';
 import { previewPaste } from './pasteConfig';
 import { PasteCard } from './PasteCard';
@@ -54,7 +55,7 @@ function bytesInclude(hay: Uint8Array, needle: string): boolean {
 
 let mirror: Mirror;
 beforeAll(async () => {
-  mirror = new Mirror(await Engine.init(fileLoader(WASM_PATH)));
+  mirror = new Mirror(await Engine.init(fileLoader(WASM_PATH), treeDictionaries()));
 });
 
 describe('an OPNsense config.xml, read for the card', () => {
