@@ -242,7 +242,8 @@ fn schema_version_is_the_trees() {
     // fields (StockItem.carrier, StockItem.tracking), field keys 770 and 771; and a spare's firmware (INV-4),
     // StockItem.version and .platform, 772 and 773; MINOR.
     // 0.45 -> 0.46: a doc's kind. One optional field (Doc.kind), field key 780; MINOR.
-    assert_eq!(SCHEMA_VERSION, "0.46");
+    // 0.46 -> 0.47: VlanMember.native (860) and MountedIn.position_u relaxed to 0..1; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.47");
 }
 
 #[test]

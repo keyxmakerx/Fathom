@@ -235,7 +235,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.44 -> 0.45 is shipments on spares (INV-3): `in_transit` on `StockItem.state`, two optional fields (770, 771);
     // and a spare's firmware (INV-4): `StockItem.version` and `.platform` (772, 773).
     // 0.45 -> 0.46 is a doc's kind: one optional field, `Doc.kind` (780).
-    assert_eq!(tree.version.as_deref(), Some("0.46"));
+    // 0.46 -> 0.47: a trunk's native VLAN, `VlanMember.native` (860), and `MountedIn.position_u` 1 -> 0..1.
+    assert_eq!(tree.version.as_deref(), Some("0.47"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

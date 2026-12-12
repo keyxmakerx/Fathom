@@ -716,3 +716,5 @@ fields:
   StockItem.platform: 773
   # 0.46: a doc's kind (#59); keys 780-789 were set aside for this build
   Doc.kind: 780
+  # 0.47: native VLAN on a trunk (#86); keys 860-869 were set aside for this build
+  VlanMember.native: 860
