@@ -74,7 +74,12 @@ export function RefPicker({
     : chosen && kind === 'port'
       ? chosen.ports.map((p) => ({ design: chosen.design, device: chosen.element, port: p.id }))
       : hits.map((h) => ({ design: h.design, device: h.element }));
-  const meeting = useMeeting(organisationId, offered, orderId);
+  const { holds: meeting, failed: meetFailed } = useMeeting(organisationId, offered, orderId);
+  const unchecked = meetFailed ? (
+    <span className="order-ref__held" role="note" data-testid="ref-held-unchecked">
+      Could not check which open orders hold {kind === 'port' ? 'these ports' : 'these devices'}.
+    </span>
+  ) : null;
 
   useEffect(() => {
     if (q.trim().length < 2) {
@@ -107,6 +112,7 @@ export function RefPicker({
             Also held by {meeting[0].map(heldByWords).join('; ')}. Fathom warns and doesn’t stop you.
           </span>
         ) : null}
+        {unchecked}
         <button
           type="button"
           className="order-link"
@@ -150,6 +156,7 @@ export function RefPicker({
           <button type="button" className="order-link" onClick={() => setChosen(null)}>
             Another device
           </button>
+          {unchecked}
         </>
       ) : (
         <>
@@ -176,6 +183,7 @@ export function RefPicker({
             </span>
           ) : null}
           {note ? <span className="org-sub">{note}</span> : null}
+          {hits.length > 0 && kind === 'device' ? unchecked : null}
         </>
       )}
     </span>

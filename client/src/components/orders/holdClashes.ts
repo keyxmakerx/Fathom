@@ -57,25 +57,40 @@ export function useOrderHolds(organisationId: string, key: string): readonly Ord
 }
 
 type Asked = { design: string; device: string; port?: string | null };
+type Meet = (asked: readonly Asked[]) => Promise<{ holds: OrderHold[]; meets: number[][] }>;
+
+/** The most the server answers in one ask (`order_holds::MAX_ASKED`). */
+export const MEET_CHUNK = 512;
+
+/** Asks in chunks the server takes, and puts the answers back in order: for each thing asked, the holds it meets.
+ * Any chunk that fails fails the whole ask, so a missing warning is never read as "nothing held". */
+export async function meetInChunks(meet: Meet, asked: readonly Asked[]): Promise<OrderHold[][]> {
+  const out: OrderHold[][] = [];
+  for (let i = 0; i < asked.length; i += MEET_CHUNK) {
+    const r = await meet(asked.slice(i, i + MEET_CHUNK));
+    for (const m of r.meets) out.push(m.map((k) => r.holds[k]).filter((h): h is OrderHold => h != null));
+  }
+  return out;
+}
 
 /** For each device or port about to be picked, the open orders' holds it would meet (the server's rule), leaving out
- * `except`'s own. Null until it answers, and when it can't: a warning that can't be had is left out, never guessed. */
-export function useMeeting(organisationId: string, asked: readonly Asked[], except: string | null): OrderHold[][] | null {
-  const [meeting, setMeeting] = useState<{ key: string; holds: OrderHold[][] } | null>(null);
+ * `except`'s own. `holds` is null until it answers; `failed` says the check could not be made, so the page says so. */
+export function useMeeting(organisationId: string, asked: readonly Asked[], except: string | null): { holds: OrderHold[][] | null; failed: boolean } {
+  const [meeting, setMeeting] = useState<{ key: string; holds: OrderHold[][] | null; failed: boolean } | null>(null);
   const key = `${except ?? ''}#${asked.map((a) => `${a.design}/${a.device}/${a.port ?? ''}`).join('|')}`;
   useEffect(() => {
     if (asked.length === 0) return;
     let live = true;
-    meetHolds(organisationId, asked, except).then(
-      (r) => live && setMeeting({ key, holds: r.meets.map((m) => m.map((i) => r.holds[i]).filter((h): h is OrderHold => h != null)) }),
-      () => undefined,
+    meetInChunks((part) => meetHolds(organisationId, part, except), asked).then(
+      (holds) => live && setMeeting({ key, holds, failed: false }),
+      () => live && setMeeting({ key, holds: null, failed: true }),
     );
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is asked's and except's identity
   }, [organisationId, key]);
-  return meeting?.key === key ? meeting.holds : null;
+  return meeting?.key === key ? { holds: meeting.holds, failed: meeting.failed } : { holds: null, failed: false };
 }
 
 /** "held by W-1042 · DIA" for a picker's option, or empty. */

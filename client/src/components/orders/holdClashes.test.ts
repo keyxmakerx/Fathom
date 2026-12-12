@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { OrderHold } from '../../api/orders';
-import { heldShort, sharedHolds, sharedRowWords, sharedWith } from './holdClashes';
+import { heldShort, MEET_CHUNK, meetInChunks, sharedHolds, sharedRowWords, sharedWith } from './holdClashes';
 
 const hold = (order: string, number: number, meets: number[], over: Partial<OrderHold> = {}): OrderHold => ({
   order,
@@ -35,5 +35,32 @@ describe('two open orders holding the same thing', () => {
     expect(sharedRowWords({ others: [], ports: true })).toBeNull();
     expect(heldShort([holds[0], holds[0]])).toBe(' · held by W-1042 · DIA');
     expect(heldShort(undefined)).toBe('');
+  });
+});
+
+describe('asking about a device with many ports', () => {
+  const ports = Array.from({ length: 576 }, (_, i) => ({ design: 'D', device: 'big', port: `p${i}` }));
+
+  it('asks in chunks the server takes and keeps every answer in its place', async () => {
+    const sizes: number[] = [];
+    const held = hold('O9', 1050, [], { device: 'big', port: 'p575' });
+    const got = await meetInChunks(async (part) => {
+      sizes.push(part.length);
+      return { holds: [held], meets: part.map((a) => (a.port === 'p575' ? [0] : [])) };
+    }, ports);
+    expect(sizes).toEqual([MEET_CHUNK, 64]);
+    expect(got).toHaveLength(576);
+    expect(got[575].map((h) => h.order)).toEqual(['O9']);
+    expect(got.slice(0, 575).every((m) => m.length === 0)).toBe(true);
+  });
+
+  it('fails the whole ask when any chunk fails, never answering "nothing held"', async () => {
+    let n = 0;
+    const ask = meetInChunks(async () => {
+      n += 1;
+      if (n === 2) throw new Error('refused');
+      return { holds: [], meets: Array.from({ length: MEET_CHUNK }, () => []) };
+    }, ports);
+    await expect(ask).rejects.toThrow('refused');
   });
 });
