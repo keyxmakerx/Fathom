@@ -30,7 +30,7 @@ const JSON_OUT = arg('json', null);
 // `cable-groups-speed` places COUNT devices one by one; `scale` is the bulk estate (scripts/drive-lib/seed.ts).
 const SCENE = arg('scene', 'cable-groups-speed');
 // --profile: a CPU profile from opening to the first draw, its top self time printed, then stop.
-const PROFILE = arg('profile', null); // open | wheel | select | edit
+const PROFILE = arg('profile', null); // open | wheel | select | edit | cross | save
 const WHEEL_DELTA = Number(arg('wheel-delta', '40'));
 // --trace wheel|select|edit: a browser trace of that gesture, its main-thread time by kind of work.
 const TRACE = arg('trace', null);
@@ -168,6 +168,7 @@ try {
   };
   const results = {};
   const crossProfiles = [];
+  const saveProfiles = [];
   const record = (name, ms) => {
     (results[name] ??= []).push(ms);
     console.log(`    ${name}: ${Math.round(ms)} ms`);
@@ -282,11 +283,21 @@ try {
     if (!(await field.waitFor({ timeout: 10_000 }).then(() => true, () => false))) break;
     await field.fill(`bench-${i}`);
     const saves = await page.evaluate(() => window.__saveCount__ ?? 0);
+    // --profile save: only from the Enter to the frame that shows the new name, each rename's profile added up.
+    if (PROFILE === 'save') {
+      await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
+      await cdp.send('Profiler.start');
+    }
     record('edit (rename one device)', await timed(() => page.keyboard.press('Enter')));
+    if (PROFILE === 'save') saveProfiles.push((await cdp.send('Profiler.stop')).profile);
     await page.waitForFunction((n) => (window.__saveCount__ ?? 0) > n, saves, { timeout: 60_000 }).catch(() => {});
     await page.waitForTimeout(400);
   }
   await profileStop('edit');
+  if (PROFILE === 'save') {
+    printProfile(saveProfiles);
+    throw new Error('profile written');
+  }
 
   console.log(`\n${COUNT} devices, median of ${RUNS} (ms):`);
   const summary = {};

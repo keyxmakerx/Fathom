@@ -147,7 +147,7 @@ import { useMovedNodes } from './movedNodes';
 import { useCacheFor, useSteadyHandlers } from './useSteady';
 import { useBandRemeasure } from './bandRemeasure';
 import { CableScale } from './cableScale';
-import { useStableEdges } from './stableEdges';
+import { useStableEdges, useStableList } from './stableEdges';
 import { useDrawOnScreen } from './virtualise';
 import { useSettle } from './useSettle';
 import { liveSagPath, markFreshCable } from './cableMotion';
@@ -156,6 +156,9 @@ import { CanvasMiniMap } from './CanvasMiniMap';
 import { LooseCableNode, looseCableNodeId, type LooseCableNodeData, type LooseCableNodeType } from './LooseCableNode';
 import { looseRect, LOOSE_NODE_W, LOOSE_RUN_PX } from './looseEnd';
 import { isLoosePort } from './missingLinks';
+
+/** No cables: one array, so a view without any reads the same each render. */
+const NO_CABLES: readonly CableView[] = [];
 
 const NODE_TYPES = {
   rack: RackNode,
@@ -844,9 +847,12 @@ function DrawingInner({
   // real `view`, never this filtered list, so a hidden cable never removes
   // anything but itself, its bundle and nothing at all off a port's own
   // fill.
+  // Each cable keeps its object across a new view while it reads the same, so the edges built from it compare by
+  // identity, not member by member: an edit builds a new view of every cable (#72).
+  const viewCables = useStableList(view.cables ?? NO_CABLES);
   const drawnCables = useMemo(
-    () => (drawnCableIds ? (view.cables ?? []).filter((c) => drawnCableIds.has(c.id)) : (view.cables ?? [])),
-    [view.cables, drawnCableIds],
+    () => (drawnCableIds ? viewCables.filter((c) => drawnCableIds.has(c.id)) : viewCables),
+    [viewCables, drawnCableIds],
   );
 
   // Decision 7 — "Port fill comes from every cable, not only the drawn

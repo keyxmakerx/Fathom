@@ -22,15 +22,21 @@ export function sameData(a: unknown, b: unknown, depth = 0): boolean {
   return true;
 }
 
-/** The edges as built, each handed back as last render's object when it holds the same data, and the same array when
- * every edge is: the drawing builds its edges afresh on each render, and React Flow redraws an edge whose object is
- * new. At estate size that was every cable on a select, a zoom or an edit (#72). Handlers in an edge's data must be
- * steady (`useSteady.ts`) for it to keep its object. */
-export function useStableEdges<E extends Edge>(edges: E[]): E[] {
-  const [held] = useState(() => ({ refs: new StableRef<E>(), last: [] as E[] }));
-  const out = edges.map((e) => held.refs.get(e.id, e, sameData));
+/** Items with ids, each handed back as last render's object when it holds the same data, and the same array when
+ * every item is. */
+export function useStableList<T extends { id: string }>(items: readonly T[]): T[] {
+  const [held] = useState(() => ({ refs: new StableRef<T>(), last: [] as T[] }));
+  const out = items.map((e) => held.refs.get(e.id, e, sameData));
   held.refs.sweep();
   const same = out.length === held.last.length && out.every((e, i) => e === held.last[i]);
   if (!same) held.last = out;
   return held.last;
+}
+
+/** The edges as built, kept as last render's objects where they hold the same data: the drawing builds its edges
+ * afresh on each render, and React Flow redraws an edge whose object is new. At estate size that was every cable on a
+ * select, a zoom or an edit (#72). Handlers in an edge's data must be steady (`useSteady.ts`) for it to keep its
+ * object. */
+export function useStableEdges<E extends Edge>(edges: E[]): E[] {
+  return useStableList(edges);
 }
