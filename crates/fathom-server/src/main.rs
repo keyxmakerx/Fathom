@@ -446,6 +446,8 @@ async fn main() -> ExitCode {
         Arc::new(fathom_server::device_read::SocketTransport { path })
             as Arc<dyn fathom_server::device_read::Transport>
     });
+    // The log shipping worker opens an HTTPS token's vault login under the same key.
+    let ship_fathom_key = fathom_key.clone();
     let designs = fathom_server::design_api::DesignApiState {
         sessions: Arc::clone(&sessions),
         watch,
@@ -460,6 +462,7 @@ async fn main() -> ExitCode {
         ai_connector,
         termix: config.termix.clone(),
         device_reader: device_reader.clone(),
+        log_ship: Arc::new(config.log_ship.clone()),
     };
 
     // The operator plane. ADR-0055 decision 3: the quorum is `min(2, live
@@ -501,6 +504,28 @@ async fn main() -> ExitCode {
         Arc::clone(&operators),
         mail_tls,
     ));
+
+    // Sign-off d49: each organisation's trail to its own log server, when the operator lists one.
+    if config.log_ship.hosts.is_empty() {
+        tracing::info!(
+            "FATHOM_LOG_SHIPPING_HOSTS is not set: no organisation can ship its trail to a log server"
+        );
+    } else {
+        tracing::info!(
+            hosts = ?config.log_ship.hosts,
+            "log shipping: Stewards may send their organisation's trail to these hosts only, over \
+             TLS to a certificate they pin"
+        );
+    }
+    // Run either way: with no host listed it sends nothing, but still bounds what waits for
+    // an organisation that had turned shipping on (attack round, finding 3).
+    fathom_server::log_ship::worker::spawn(
+        pool.clone(),
+        Arc::clone(&ring),
+        Arc::new(config.log_ship.clone()),
+        fathom_server::db::listener_config(&config).ok(),
+        ship_fathom_key,
+    );
 
     // ADR-0055 stream (c): where the console answers, as the console set it
     // (`src/placement.rs`). Loaded once; refreshed on every placement write, by the

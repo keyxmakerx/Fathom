@@ -634,6 +634,13 @@ pub enum EntryType {
     /// One thing done on one order (migration `0075`, ADR-0084): the `order` id, the `seq`, the
     /// `action` word, the `actor`. Never an answer, a reason or any other text.
     OrderEvent,
+    /// A Steward turned log shipping on or off, or changed where it goes or what it carries
+    /// (sign-off d49, migration `0150`): `on`, `transport`, `host`, `port`, `path`, `level`, the
+    /// pinned certificate's `pin`, the vault login it uses (`credential`), and the `actor`.
+    LogShippingSet,
+    /// A Steward set whether only Draw and Steward read a folder's trail (sign-off d49, migration
+    /// `0150`): the `scope`, `draw_and_up`, and the `actor`.
+    TrailReadingSet,
 }
 
 impl EntryType {
@@ -751,6 +758,8 @@ impl EntryType {
             Self::DeviceReadDismissed => "device_read_dismissed",
             Self::OrderTypeSaved => "order_type_saved",
             Self::OrderEvent => "order_event",
+            Self::LogShippingSet => "log_shipping_set",
+            Self::TrailReadingSet => "trail_reading_set",
         }
     }
 
@@ -868,6 +877,8 @@ impl EntryType {
             "device_read_dismissed" => Some(Self::DeviceReadDismissed),
             "order_type_saved" => Some(Self::OrderTypeSaved),
             "order_event" => Some(Self::OrderEvent),
+            "log_shipping_set" => Some(Self::LogShippingSet),
+            "trail_reading_set" => Some(Self::TrailReadingSet),
             _ => None,
         }
     }
@@ -990,7 +1001,9 @@ impl EntryType {
             | Self::DeviceReadEngineApproved
             | Self::DeviceReadDismissed
             | Self::OrderTypeSaved
-            | Self::OrderEvent => &[ChainKind::Org],
+            | Self::OrderEvent
+            | Self::LogShippingSet
+            | Self::TrailReadingSet => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation

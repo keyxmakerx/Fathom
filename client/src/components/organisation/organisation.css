@@ -806,3 +806,48 @@
     font-size: 0.875em;
   }
 }
+
+/* Steward › Log shipping (sign-off d49). */
+.org-ship {
+  align-items: baseline;
+  row-gap: var(--s2);
+}
+
+.org-ship__server {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-wrap: wrap;
+}
+
+.org-ship__port {
+  width: 9ch; /* five digits and the field's padding */
+}
+
+.org-ship__fp {
+  overflow-wrap: anywhere;
+}
+
+.org-ship__host {
+  display: inline-block;
+  padding: 0 var(--s1);
+  border: var(--rule-hair) solid var(--ink);
+  margin-right: var(--s1);
+  text-transform: uppercase;
+  letter-spacing: var(--control-track);
+  font-size: var(--t-micro);
+}
+
+.org-ship__ok {
+  font-size: var(--t-small);
+  padding: var(--s1) var(--s2);
+  border: var(--rule-hair) solid var(--control-line);
+  background: var(--control-on);
+}
+
+.org-ship__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}

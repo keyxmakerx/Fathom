@@ -1,3 +1,4 @@
+import type { TrailShow } from './trailFilter';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useAiPreview } from '../ai/aiPreview';
@@ -296,6 +297,8 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
    * the place component, never the session: nothing reloads, no queued
    * save is lost. */
   session: DesignSession;
+  /** Sign-off d49: the Trail's Show on canvas, drawn as tracked changes while no plan is open. */
+  trailShow?: TrailShow | null;
   /** The camera's continuous zoom, kept in agreement with the bar's
    * stepped `zoom`/`onZoomIn`/`onZoomOut` by the caller (`App.tsx`) — the
    * same single number, two ways to move it. */
@@ -426,6 +429,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     onDeviceOpened,
     loadFirstSave,
     engine,
+    trailShow = null,
     ...shellProps
   } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, applyDocChange, handleEdit, reloadDesign } = session;
@@ -596,6 +600,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     // ADR-0084 decision 18: what open orders hold shows beside the plan's other work.
     loadHolds: loadOrderHolds,
     designId: session.designId,
+    trailShow,
   });
   // "It's down" (ADR-0061 troubleshooting): the draft stays in memory; Plan a fix opens the plan in the plans surface.
   const trouble = useTroubleController({

@@ -685,6 +685,35 @@ const TABLES: &[TableClaim] = &[
               times, and the mail server's own reply, which is what Steward › Mail shows.",
     },
     TableClaim {
+        name: "organisation_log_shipping",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "Sign-off d49: where an organisation's trail is shipped (a host the operator listed, a \
+              port and a path), how, how much each entry carries, the pinned certificate's SHA-256 \
+              and subject, the id of the vault login an HTTPS token comes from, who set it, and \
+              the sender's last result. The token is never kept here: it is opened from the vault \
+              under vault.key for each batch.",
+    },
+    TableClaim {
+        name: "log_ship_spool",
+        protection: Protection::KeyProtected {
+            columns: &["body_ct"],
+            under: "a subkey of the site chain key (`fathom/log-ship/v1`). The AAD names the \
+                  organisation and the part.",
+        },
+        why:
+            "Sign-off d49: trail entries waiting to be shipped. Who, when, which design, the kind \
+              of change and (as the Steward chose) the thing's name and values are all sealed in \
+              `body_ct`; in the clear only the organisation id and when it was queued.",
+    },
+    TableClaim {
+        name: "scope_trail_reading",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "Sign-off d49: a folder's rule that only Draw and Steward read its trail. Two ids, one \
+              boolean, who set it and when.",
+    },
+    TableClaim {
         name: "operator_requests",
         protection: Protection::NoKeyProtectedMaterial,
         why: "§5.5's two operator assertions for creating an operator: a display name, the two \

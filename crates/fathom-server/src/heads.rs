@@ -20,7 +20,8 @@ use std::thread;
 use fathom_graph::{Actor, Graph, UserId};
 use fathom_id::Ulid;
 use fathom_workspace::{
-    apply_change_in_place, compact, read_change, read_plain, write_plain, KEEP_BATCHES,
+    apply_change_in_place_with, compact, read_change, read_plain, write_plain, Reversal,
+    KEEP_BATCHES,
 };
 use tokio::sync::oneshot;
 
@@ -60,6 +61,8 @@ pub struct Applied {
     /// The plans this change starts, as it leaves them (sign-off r102-plan-approval): the
     /// caller refuses the change when the folder asks for approval and one has none.
     pub starting: Vec<crate::plan_approval::PlanFacts>,
+    /// What the change says, for a shipped trail entry (sign-off d49).
+    pub facts: crate::log_ship::facts::ChangeFacts,
 }
 
 /// In-memory bytes are several times the serialised size.
@@ -94,8 +97,14 @@ fn build(rebuild: &Rebuild) -> Result<(Graph, usize), String> {
     let mut cost = rebuild.base.len();
     for (doc, author) in &rebuild.changes {
         let change = read_change(doc).map_err(|e| format!("stored change: {e}"))?;
-        apply_change_in_place(&mut graph, &change, Actor::User(UserId(*author)))
-            .map_err(|e| format!("stored change: {e}"))?;
+        // A stored put-back was checked when it was written (sign-off d49).
+        apply_change_in_place_with(
+            &mut graph,
+            &change,
+            Actor::User(UserId(*author)),
+            Reversal::AnyAuthor,
+        )
+        .map_err(|e| format!("stored change: {e}"))?;
         cost += doc.len();
     }
     Ok((graph, cost.saturating_mul(COST_FACTOR)))
@@ -224,14 +233,16 @@ impl Shard {
         change: &[u8],
         actor: Ulid,
         want_plain: bool,
+        reversal: Reversal,
     ) -> Result<Applied, HeadError> {
         self.head_at(key, rebuild)?;
         let head = &self.heads[&key.design];
         let doc = read_change(change).map_err(|e| HeadError::Refused(e.to_string()))?;
         let mut next = head.graph.clone();
-        apply_change_in_place(&mut next, &doc, Actor::User(UserId(actor)))
+        apply_change_in_place_with(&mut next, &doc, Actor::User(UserId(actor)), reversal)
             .map_err(|e| HeadError::Refused(e.to_string()))?;
         let starting = crate::plan_approval::plans_starting(&head.graph, &next);
+        let facts = crate::log_ship::facts::facts(&head.graph, &next, &doc);
         let mut cost = head.cost.saturating_add(change.len() * COST_FACTOR);
         // A checkpoint is only worth having if it reads back; one that does
         // not is skipped (the change itself still stands) and logged. It is
@@ -274,6 +285,7 @@ impl Shard {
             ticket,
             plain,
             starting,
+            facts,
         })
     }
 }
@@ -367,10 +379,11 @@ impl HeadStore {
         change: Vec<u8>,
         actor: Ulid,
         want_plain: bool,
+        reversal: Reversal,
     ) -> Result<Applied, HeadError> {
         let key = key.clone();
         self.run(&key.design.clone(), move |shard| {
-            shard.apply(&key, rebuild.as_ref(), &change, actor, want_plain)
+            shard.apply(&key, rebuild.as_ref(), &change, actor, want_plain, reversal)
         })
         .await?
     }
@@ -487,6 +500,7 @@ mod tests {
                     &change,
                     Ulid::from_parts(1_700_000_000_000, 1).unwrap(),
                     false,
+                    Reversal::OwnOnly,
                 )
                 .expect("applies");
             let pending = shard.pending["d"].2;

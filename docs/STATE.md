@@ -407,6 +407,24 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   Steward › Mail (`GET /organisations/{o}/mail`, `MailPage.tsx`) lists the organisation's mail with the
   relay's reply. Not built: the other security mails, work and order notices, the digest, each person's
   choices.
+- **Shipping the trail to a log server (sign-off d49, migration 0150, 2026-12-11).** `src/log_ship/`: a Steward
+  turns it on in Steward › Estate › Log shipping (`GET/POST /organisations/{o}/log-shipping`, `.../look`,
+  `.../test`). Syslog over TLS (RFC 5425 framing, port 6514) or HTTPS JSON with a token login the Steward holds in
+  the vault (`vault_fathom::use_login_for_shipping`). The server's certificate is pinned by SHA-256
+  (`outbound_tls.rs`, rustls 0.23, no session resumption, no early data); the host must be on the operator's list
+  (`FATHOM_LOG_SHIPPING_HOSTS`, `host` or `ORG=host`, `config.rs`), checked again before every send. Each entry carries
+  who, when, which design, the kind of change and the thing's name; "names and values" adds layout and address
+  values only (`log_ship/facts.rs`, `ai_reading::layout_or_address_field`). Notes, documents, login fields and files
+  never leave. Entries spool sealed per organisation (`log_ship_spool`) and leave in order, narrowed at send to the
+  level chosen then; only pointing shipping at another host or turning it off drops what waits, counted and said. On, off and elsewhere are chain entries (`LogShippingSet`). Not built: a Fathom client
+  certificate; the console's view of the allow-list; IPv6 literal hosts (names only).
+- **Trail reading per folder and putting back a colleague's change (sign-off d49).** A folder's Steward can hide
+  the Trail panel of every design in it, and in the folders inside it, from view-only readers
+  (`trail_reading.rs`, `scope_trail_reading`, chain entry `TrailReadingSet`); a design open to someone who can
+  only view then carries `fathom-trail: hidden` and the client draws no Trail panel. The changes the drawing is
+  built from still reach the browser: this hides the trail, it does not keep authorship secret. A Steward on the
+  design's folder may put back anyone's change as a new change naming whose it reverses
+  (`fathom-workspace` `Reversal::AnyAuthor`); a drawer still puts back only their own.
 - **Not built:** a passkey as the phishing-resistant
   second factor NIST asks for; the console UI for a second operator's own signature on a request that
   needs one; a way for the console to hand a requested colleague their setup token (it is minted and
@@ -1003,6 +1021,13 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   and do not reach the drawing, which would move a selected device. A drag over a row still selects its words
   (`drive-undo-notes.mjs`). A save that drew nothing different is listed in those words, and one that edited one
   thing names it.
+- **Trail filters, plan view and Put this back (sign-off d49).** The Trail panel filters by who, when, what kind
+  (devices, cables, addresses, docs, plans, other), on which thing and under which maintenance plan
+  (`racks/trailFilter.ts`); "N of M changes · Show on canvas" marks the matching things in the plan colour.
+  A plan's view lists its steps with each step's window, the changes made under it, "Outside any step", and the
+  outcome only as the plan's owner wrote it. A Steward on the design's folder sees "Put this back…" on a
+  colleague's change, refused by name where later work depends on it (`document/undo.ts` `putBack`).
+  Steward › Folders has "Hide the Trail panel from view-only readers" per folder, inherited below.
 - **History trail follow-ups (r161).** A device with no name is told apart by where it stands, "an unnamed device
   in R1 U12" or "on Shelf A", in the trail, in Undo's sentences and on the "changed just after you" card
   (`document/liveDoc.ts` `ownName`; Undo's "taken by" leaves the place off, since the sentence says it). A refusal about a

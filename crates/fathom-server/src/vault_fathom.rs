@@ -54,7 +54,7 @@ const TAG_COPY_AAD: &[u8] = b"fathom/vault/fathom-copy/v1";
 pub const DEFAULT_VAULT_KEY: &str = "file:///var/lib/fathom/keys/vault.key";
 
 /// What Fathom may open a login for. Each is a word on the login's card and in the history.
-pub const PURPOSES: [&str; 3] = ["autopopulate", "check", "read"];
+pub const PURPOSES: [&str; 4] = ["autopopulate", "check", "read", "ship"];
 
 // ---------------------------------------------------------------------------
 // The server's vault key
@@ -844,14 +844,65 @@ pub async fn use_login(
         auth,
         fk,
         credential,
-        design,
-        element,
+        Place::Device {
+            design,
+            element,
+            unmarked_ok: false,
+        },
         purpose,
-        false,
         &|_: &Meta| Ok(()),
     )
     .await
     .map(|(login, _)| login)
+}
+
+/// Fathom opens a Mode B login of the kind API for the organisation's log shipping (sign-off
+/// d49), at a Steward's save. Filed on the chain first, with purpose `ship`. Answers the login
+/// and its epoch, so the worker uses its copy only while the login is still at that epoch.
+pub async fn use_login_for_shipping(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    fk: &FathomKey,
+    credential: &str,
+) -> Result<(UsedLogin, i32), VaultError> {
+    let (login, _) = open_for(
+        tx,
+        auth,
+        fk,
+        credential,
+        Place::Organisation,
+        "ship",
+        &|meta: &Meta| {
+            if meta.kind != "api" {
+                return Err(VaultError::NotAllowed(
+                    "a log server's token is a login of the kind API; its password is the token",
+                ));
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let epoch: i32 = tx
+        .query_one(
+            "SELECT epoch FROM vault.entries WHERE organisation_id = $1 AND id = $2",
+            &[&auth.ctx.tenant().to_string(), &credential],
+        )
+        .await?
+        .get(0);
+    Ok((login, epoch))
+}
+
+/// Where Fathom uses a login: on one device of a design, or for the whole organisation.
+enum Place<'a> {
+    /// Needs Draw on the design, and the login marked as used on the element unless
+    /// `unmarked_ok` (a Steward set it for the device's range).
+    Device {
+        design: &'a str,
+        element: &'a str,
+        unmarked_ok: bool,
+    },
+    /// Needs a Steward of the organisation (sign-off d49's log shipping).
+    Organisation,
 }
 
 /// [`use_login`] for device reading (ADR-0082 §4.1): the login must carry the read-only tick
@@ -877,10 +928,12 @@ pub async fn use_login_to_read(
         auth,
         fk,
         credential,
-        design,
-        element,
+        Place::Device {
+            design,
+            element,
+            unmarked_ok: by_range,
+        },
         "read",
-        by_range,
         &|meta: &Meta| {
             if !meta.read_only {
                 return Err(VaultError::NotAllowed(
@@ -918,17 +971,76 @@ async fn open_for(
     auth: &Authority<'_>,
     fk: &FathomKey,
     credential: &str,
-    design: &str,
-    element: &str,
+    place: Place<'_>,
     purpose: &str,
-    unmarked_ok: bool,
     accept: &(dyn Fn(&Meta) -> Result<(), VaultError> + Sync),
 ) -> Result<(UsedLogin, Meta), VaultError> {
     let tenant = auth.ctx.tenant().to_string();
-    let me = auth.ctx.actor().to_string();
     if !PURPOSES.contains(&purpose) {
         return Err(VaultError::Malformed("purpose"));
     }
+    // The design and element a read is filed against; the whole organisation is "" and
+    // "organisation", which `vault.fathom_reads` takes as it stands.
+    let (design, element, unmarked_ok) = match place {
+        Place::Device {
+            design,
+            element,
+            unmarked_ok,
+        } => {
+            authorise_design(tx, auth, &tenant, design).await?;
+            (design, element, unmarked_ok)
+        }
+        Place::Organisation => {
+            if !grants::is_steward(tx, auth).await? {
+                return Err(VaultError::NotAllowed(
+                    "only a Steward lets Fathom use a login for the whole organisation",
+                ));
+            }
+            // Sign-off d49 attack round: being a Steward is not enough to send a login's
+            // password somewhere. The Steward must hold the login themselves, at its current
+            // epoch, as anyone who hands Fathom a login must (§13.5 R1).
+            let epoch: i32 = tx
+                .query_opt(
+                    "SELECT epoch FROM vault.entries \
+                      WHERE organisation_id = $1 AND id = $2 AND deleted_at IS NULL",
+                    &[&tenant, &credential],
+                )
+                .await?
+                .ok_or(VaultError::NotFound)?
+                .get(0);
+            require_holder(
+                tx,
+                &tenant,
+                &auth.ctx.actor().to_string(),
+                credential,
+                epoch,
+                "choose a login you hold yourself: Fathom uses a login for the whole organisation only for someone who can open it",
+            )
+            .await?;
+            ("", "organisation", true)
+        }
+    };
+    open_checked(
+        tx,
+        auth,
+        fk,
+        credential,
+        design,
+        element,
+        purpose,
+        unmarked_ok,
+        accept,
+    )
+    .await
+}
+
+/// Draw on `design`, or refused as Fathom refuses to use a login for anyone else.
+async fn authorise_design(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    tenant: &str,
+    design: &str,
+) -> Result<(), VaultError> {
     let scope = tx
         .query_opt(
             "SELECT scope_id FROM designs WHERE id = $1 AND organisation_id = $2",
@@ -948,6 +1060,25 @@ async fn open_for(
         }
         Err(e) => return Err(e.into()),
     }
+    Ok(())
+}
+
+/// The login opened, once the caller is authorised: its copy must be on, current and under this
+/// server's key, and `accept` must pass. Filed on the chain before the copy is opened.
+#[allow(clippy::too_many_arguments)]
+async fn open_checked(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    fk: &FathomKey,
+    credential: &str,
+    design: &str,
+    element: &str,
+    purpose: &str,
+    unmarked_ok: bool,
+    accept: &(dyn Fn(&Meta) -> Result<(), VaultError> + Sync),
+) -> Result<(UsedLogin, Meta), VaultError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let me = auth.ctx.actor().to_string();
     let row = tx
         .query_opt(
             "SELECT e.epoch, e.meta_ct, e.meta_nonce, e.meta_key_epoch, c.state, c.copy_epoch, \
@@ -1015,26 +1146,40 @@ async fn open_for(
         ));
     }
     accept(&meta)?;
-    let appended = chains::append_org(
-        tx,
-        auth.ring,
-        auth.ctx,
-        auth.tenant_key,
+    let metadata = entry_metadata(
         EntryType::VaultRead,
-        &entry_metadata(
+        &[
+            ("credential", Json::Str(credential.to_string())),
+            ("epoch", Json::Int(epoch as i64)),
+            ("purpose", Json::Str(purpose.to_string())),
+            ("design", Json::Str(design.to_string())),
+            ("element", Json::Str(element.to_string())),
+            ("asked_by", Json::Str(me.clone())),
+            ("server_key", Json::Str(key_id.clone())),
+        ],
+    );
+    // The log shipping worker's own reads are filed but not shipped (`append_org_unshipped`).
+    let appended = if purpose == "ship" {
+        chains::append_org_unshipped(
+            tx,
+            auth.ring,
+            auth.ctx,
+            auth.tenant_key,
             EntryType::VaultRead,
-            &[
-                ("credential", Json::Str(credential.to_string())),
-                ("epoch", Json::Int(epoch as i64)),
-                ("purpose", Json::Str(purpose.to_string())),
-                ("design", Json::Str(design.to_string())),
-                ("element", Json::Str(element.to_string())),
-                ("asked_by", Json::Str(me.clone())),
-                ("server_key", Json::Str(key_id.clone())),
-            ],
-        ),
-    )
-    .await?;
+            &metadata,
+        )
+        .await?
+    } else {
+        chains::append_org(
+            tx,
+            auth.ring,
+            auth.ctx,
+            auth.tenant_key,
+            EntryType::VaultRead,
+            &metadata,
+        )
+        .await?
+    };
     tx.execute(
         "INSERT INTO vault.fathom_reads (organisation_id, id, entry_id, epoch, purpose, design_id, \
             element_id, asked_by, chain_seq) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
