@@ -6,7 +6,7 @@
 import { useCallback, useContext, useMemo, type ReactNode } from 'react';
 import type { FactBlockView, LoginsOf } from '../../document/docFacts';
 import type { FactSet } from '../../document/docRefs';
-import { parseNodeId } from '../../document/model';
+import { nodeKindOf } from '../../document/liveDoc';
 import { useVault, VaultPlaceContext } from '../vault/useVault';
 import type { DocsApi } from './context';
 import type { Refs } from './markdown';
@@ -25,13 +25,7 @@ export function useLoginNames(): LoginsOf {
   );
 }
 
-function isDoc(id: string): boolean {
-  try {
-    return parseNodeId(id).kind === 'Doc';
-  } catch {
-    return false;
-  }
-}
+const isDoc = (id: string): boolean => nodeKindOf(id) === 'Doc';
 
 export function RefChip({ api, id }: { api: DocsApi; id: string }) {
   const label = api.refLabel(id);

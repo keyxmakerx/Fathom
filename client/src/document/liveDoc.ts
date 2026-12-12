@@ -18,6 +18,7 @@ import {
   type Batch,
   type Document,
   type FieldPresence,
+  type NodeKind,
   type Op,
 } from './model';
 import { newUlid } from './ulid';
@@ -420,14 +421,15 @@ export function ownName(doc: Document, id: string, where = true): string | null 
   if (!node) return null;
   const own = NAME_FIELDS.map((k) => node.fields[k]).find((e) => e?.presence === 'set' && typeof e.value === 'string');
   if (own) return own.value as string;
-  if (kindOf(id) !== 'Device') return null;
+  if (nodeKindOf(id) !== 'Device') return null;
   // One taken away is called what it was last called.
   if (node.absentSince !== undefined) return nameItHad(doc, id) ?? 'an unnamed device';
   const at = where ? whereItStands(doc, id) : null;
   return at === null ? 'an unnamed device' : `an unnamed device ${at}`;
 }
 
-function kindOf(id: string): string | null {
+/** The node kind a design id names, or null when it is not a well-formed node id. */
+export function nodeKindOf(id: string): NodeKind | null {
   try {
     return parseNodeId(id).kind;
   } catch {
@@ -462,8 +464,8 @@ export function elementName(doc: Document, id: string, where = true): string {
     if (!findNode(doc, cur)) break;
     const own = ownName(doc, cur, where);
     if (own !== null) return own;
-    if (kindOf(cur) === 'Cable') return cableWords(doc, cur, where);
-    if (kindOf(cur) === null) break;
+    if (nodeKindOf(cur) === 'Cable') return cableWords(doc, cur, where);
+    if (nodeKindOf(cur) === null) break;
     const up = everyEdgeIn(doc, cur).find((e) => e.absentSince === undefined);
     if (!up) break;
     cur = up.from;

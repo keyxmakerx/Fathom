@@ -35,6 +35,7 @@ import {
 } from './model';
 import type { CanonValue } from './canon';
 import { newUlid } from './ulid';
+import { oneLine, stripUnsafe } from '../import/text';
 
 interface Actor {
   actor?: string;
@@ -48,6 +49,7 @@ function resolve(opts: Actor | undefined): { actor: string; now: number } {
 /** `Docable` in `schema/schema.yaml`. */
 const DOCABLE_KINDS: readonly NodeKind[] = ['Device', 'PassiveNode', 'PhysicalPort', 'Cable', 'Rack'];
 
+// The server holds the same caps (doc_rules.rs), in characters.
 export const MAX_TITLE = 120;
 export const MAX_BODY = 50_000;
 export const MAX_LINKS = 20;
@@ -149,16 +151,20 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
+// The server refuses a doc whose title or text holds an invisible or direction-changing
+// character (doc_rules.rs); a title is drawn as a chip inside other docs, so one could make a
+// runbook read wrong. They are taken out here, where the person still sees the result.
 function cleanTitle(raw: string, what: string): string {
-  const t = raw.replace(/\s+/g, ' ').trim();
+  const t = oneLine(raw);
   if (t.length === 0) throw new DocRefusalError('empty-title', `${what} needs some words.`);
   if (t.length > MAX_TITLE) throw new DocRefusalError('too-long', `${what} is longer than ${MAX_TITLE} characters.`);
   return t;
 }
 
 function cleanBody(raw: string): string {
-  if (raw.length > MAX_BODY) throw new DocRefusalError('too-long', `A doc body is at most ${MAX_BODY} characters.`);
-  return raw;
+  const body = stripUnsafe(raw);
+  if (body.length > MAX_BODY) throw new DocRefusalError('too-long', `A doc body is at most ${MAX_BODY} characters.`);
+  return body;
 }
 
 /** http and https only, shown by host. Anything else (javascript:, data:, file:, relative) is not a link. */

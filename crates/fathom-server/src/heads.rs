@@ -231,6 +231,7 @@ impl Shard {
         let mut next = head.graph.clone();
         apply_change_in_place(&mut next, &doc, Actor::User(UserId(actor)))
             .map_err(|e| HeadError::Refused(e.to_string()))?;
+        crate::doc_rules::check_change(&head.graph, &next, &doc).map_err(HeadError::Refused)?;
         let starting = crate::plan_approval::plans_starting(&head.graph, &next);
         let mut cost = head.cost.saturating_add(change.len() * COST_FACTOR);
         // A checkpoint is only worth having if it reads back; one that does

@@ -5,8 +5,8 @@
 
 import { thingLabel } from './docs';
 import type { FactSet } from './docRefs';
-import { asNumber, asString, edgesIn, edgesOut, fieldValue, findNode, parseNodeId, readPremisesFields, type Document } from './model';
-import { standsAt } from './liveDoc';
+import { asNumber, asString, edgesIn, edgesOut, fieldValue, findNode, readPremisesFields, type Document } from './model';
+import { nodeKindOf, standsAt } from './liveDoc';
 import { chainWords, connectorOf, deviceOfPort, farEnd, feedWords, INLETS, OUTLETS, portsOf, powerFeed } from './powerChain';
 
 export interface FactRow {
@@ -35,14 +35,6 @@ const live = (doc: Document, id: string) => {
   const n = findNode(doc, id);
   return n && n.absentSince === undefined ? n : undefined;
 };
-
-function kindOf(id: string): string | null {
-  try {
-    return parseNodeId(id).kind;
-  } catch {
-    return null;
-  }
-}
 
 function text(doc: Document, id: string, key: string): string | undefined {
   const n = live(doc, id);
@@ -149,7 +141,7 @@ function rackBlock(doc: Document, rackId: string): FactBlockView {
 
 /** The block a `[[facts <id> <set>]]` line draws as, now. */
 export function factBlock(doc: Document, id: string, set: FactSet, logins: LoginsOf): FactBlockView {
-  const kind = kindOf(id);
+  const kind = nodeKindOf(id);
   if (!live(doc, id)) return { heading: 'From the design', rows: [], more: 0, missing: 'The thing these facts were about has been removed.' };
   if (kind === 'Device') return deviceBlock(doc, id, set, logins);
   if (kind === 'Rack' && set === 'summary') return rackBlock(doc, id);

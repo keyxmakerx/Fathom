@@ -1,12 +1,14 @@
 // What a doc's body names (#59, sign-off d59): `[[<node id>]]` links a thing by its id, and a line holding only
 // `[[facts <node id>]]` is a live fact block, drawn from the graph each time the doc
 // opens; `[[facts:ports <node id>]]` draws its ports in use. Both are stored by id (conventions, invariant 7), so a
-// rename never breaks one; the words shown are read when it is drawn. The id always ends against `]]`. Pure: no React, no storage of its own. The server's credential check reads a link as prose and
-// passes it: the `]]` closing the id keeps the ULID from reading as a token, which is why a fact set comes before the id (pinned in `fathom-workspace`).
+// rename never breaks one; the words shown are read when it is drawn. Pure: no React, no storage of its own.
+// The credential check that every saved doc goes through on the server (fathom-workspace's doc_text.rs, called from
+// fathom-server's design_api.rs and heads.rs) takes out a link that names a thing in this design and screens any other
+// as the text it holds, so link syntax cannot hide a value.
 
 import { allDocs, docKindWord, thingLabel, type DocView } from './docs';
-import { elementName } from './liveDoc';
-import { asNumber, edgesIn, fieldValue, findNode, parseNodeId, type Document, type NodeKind } from './model';
+import { elementName, nodeKindOf } from './liveDoc';
+import { asNumber, fieldValue, findNode, type Document, type NodeKind } from './model';
 
 const ID = '[a-z][a-z0-9-]*:[0-9A-HJKMNP-TV-Z]{26}';
 /** One link inside a line. */
@@ -48,14 +50,6 @@ export function linksIn(body: string): string[] {
   return [...seen];
 }
 
-function kindOf(id: string): NodeKind | null {
-  try {
-    return parseNodeId(id).kind;
-  } catch {
-    return null;
-  }
-}
-
 /** "Mentioned in": the docs whose body links to `id`, other than the docs already on it, newest first. */
 export function mentionsOf(doc: Document, id: string): DocView[] {
   return allDocs(doc)
@@ -67,7 +61,7 @@ export function mentionsOf(doc: Document, id: string): DocView[] {
 export function refLabel(doc: Document, id: string): string {
   const n = findNode(doc, id);
   if (!n || n.absentSince !== undefined) return 'a removed item';
-  const kind = kindOf(id);
+  const kind = nodeKindOf(id);
   if (kind === 'Doc') {
     const d = allDocs(doc).find((v) => v.id === id);
     return d ? `${docKindWord(d.kind)} · ${d.title}` : 'a doc';
@@ -107,7 +101,7 @@ export function linkTargets(doc: Document, query: string, opts?: { limit?: numbe
   const vlanSeen = new Set<number>();
   for (const [kind, what] of PICKABLE) {
     for (const n of doc.nodes) {
-      if (n.absentSince !== undefined || n.id === opts?.except || kindOf(n.id) !== kind) continue;
+      if (n.absentSince !== undefined || n.id === opts?.except || nodeKindOf(n.id) !== kind) continue;
       if (kind === 'Vlan') {
         const vid = asNumber(fieldValue(n.fields, 'Vlan.vlan_id'));
         if (vid === undefined || vlanSeen.has(vid)) continue;
@@ -154,10 +148,5 @@ export function linkedWords(doc: Document, body: string): string[] {
 
 /** The doc a doc id in a link names, if it is still there. */
 export function linkedDoc(doc: Document, id: string): DocView | undefined {
-  return kindOf(id) === 'Doc' ? allDocs(doc).find((d) => d.id === id) : undefined;
-}
-
-/** How many docs are on `id` or link to it: the Docs tab's count. */
-export function docsCount(doc: Document, id: string): number {
-  return edgesIn(doc, id, 'DocOn').filter((e) => e.absentSince === undefined).length + mentionsOf(doc, id).length;
+  return nodeKindOf(id) === 'Doc' ? allDocs(doc).find((d) => d.id === id) : undefined;
 }
