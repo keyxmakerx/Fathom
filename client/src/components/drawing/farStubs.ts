@@ -34,5 +34,5 @@ export function farApart(a: Pt | undefined, b: Pt | undefined, pitch: number): b
 export function stubEnds(far: boolean, off: readonly [boolean, boolean], sameRack = false): readonly [boolean, boolean] | null {
   if (sameRack) return null;
   if (!far && off[0] === off[1]) return null;
-  return [!off[0], !off[1]];
+  return [true, true];
 }

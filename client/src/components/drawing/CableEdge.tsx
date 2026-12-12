@@ -46,6 +46,8 @@ export interface CableEdgeData extends Record<string, unknown> {
   endLabels?: [{ text: string } & PlacedLabel, { text: string } & PlacedLabel];
   /** Far apart: each end draws a short fading run and a tag naming the far end. */
   stub?: StubPair;
+  /** One of a stubbed cable's two edges, the one that draws only its stub, even while lit (`stubEdges.ts`). */
+  stubOnly?: boolean;
   onPanTo?: (chassisId: string) => void;
   /** A ticked VLAN group's own trunk member, drawn dashed while that group
    * is on and no other ticked VLAN group also carries it untagged
@@ -212,7 +214,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
         onHover={(on) => onHoverChange(on ? cable.id : null)}
       />
     ) : null;
-  if (stubTags != null && !lit) {
+  if (stubTags != null && (!lit || data.stubOnly === true)) {
     return (
       <g className="drawing-cable drawing-cable--stub" data-cable-id={cable.id} style={{ opacity }}>
         {stubTags}

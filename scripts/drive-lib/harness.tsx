@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App';
 import { Hints } from './components/shell/Hints';
+import { drawOnScreen } from './components/drawing/virtualise';
 import { concatBytes, lp, u64LE } from './crypto/bytes';
 import { generateKeyPair } from './crypto/keys';
 import { readPlain, SCHEMA_VERSION, writePlain } from './document/plain';
@@ -193,6 +194,8 @@ async function main() {
   window.__driveActors__ = { me: ME, colleague: COLLEAGUE };
   const params = new URLSearchParams(window.location.search);
   const scene = params.get('scene') ?? 'empty';
+  // `onScreenFrom`: how many nodes before the canvas draws only what is on screen (drive-estate.mjs draws all).
+  if (params.get('onScreenFrom') != null) drawOnScreen.from = Number(params.get('onScreenFrom'));
   const capability = params.get('capability') === 'read' ? 'read' : 'steward';
 
   const cat = await (await fetch('/drive-catalogue.json')).json();

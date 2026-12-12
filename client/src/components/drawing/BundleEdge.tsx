@@ -28,6 +28,8 @@ export interface BundleEdgeData extends Record<string, unknown> {
   ends?: [PortPoint | null, PortPoint | null];
   /** Far apart: stubs with tags naming each far end, as a lone cable's. */
   stub?: StubPair;
+  /** One of a stubbed cable's two edges, the one that draws only its stub, even while lit (`stubEdges.ts`). */
+  stubOnly?: boolean;
   onPanTo?: (chassisId: string) => void;
   /** Pointing at a stub's tag lights the band as pointing at one of its cables does, so it draws whole. */
   onHoverChange?: (cableId: string | null) => void;
@@ -102,7 +104,7 @@ export function BundleEdge({ sourceX, sourceY, targetX, targetY, data }: EdgePro
         onHover={(on) => data.onHoverChange?.(on ? bundle.members[0]!.id : null)}
       />
     ) : null;
-  if (stubTags != null && !pointedAt && !bundleLit) {
+  if (stubTags != null && ((!pointedAt && !bundleLit) || data.stubOnly === true)) {
     return (
       <g className="drawing-bundle drawing-bundle--stub" data-bundle-key={bundle.key} style={{ opacity }}>
         {stubTags}

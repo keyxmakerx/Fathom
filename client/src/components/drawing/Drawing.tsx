@@ -44,6 +44,8 @@ import type { PortTarget } from './plansMarks';
 import { useSettledView } from './settledView';
 import { endOffScreen, packStubTags, stubRunFor, stubTagText, tagZoom, type StubEnd, type Stubbed, type TagSpot } from './stubs';
 import { farApart, stubEnds } from './farStubs';
+import { splitStubs } from './stubEdges';
+import { useDrawOnScreen } from './virtualise';
 import { SAID_AS, cableSays, cablesSay } from './thingSays';
 import { viewShowsAny } from '../design/resume';
 import type { Bundle } from './bundles';
@@ -1754,6 +1756,11 @@ function DrawingInner({
   }
 
   const edges: Edge[] = [];
+  // A stubbed cable is an edge per stub, each at its own device (`stubEdges.ts`).
+  const splitStubsOf = (edge: CableEdgeType): CableEdgeType[] => {
+    const real = realEndsOf(edge.data!.cable);
+    return real.length === 2 ? splitStubs(edge, [real[0]!.chassisId, real[1]!.chassisId]) : [edge];
+  };
   const bundledCableIds = new Set(splitBundles ? [] : bundles.filter((b) => b.members.length > 1).flatMap((b) => b.members.map((m) => m.id)));
 
   for (const bundle of splitBundles ? [] : bundles) {
@@ -1780,7 +1787,9 @@ function DrawingInner({
       onPanTo: edgeHandlers.panTo,
       onHoverChange: handleHoverCable,
     };
-    edges.push({
+    edges.push(
+      ...splitStubs(
+        {
       id: `bundle:${bundle.key}`,
       type: 'bundle',
       source: chassisNodeId(bundle.chassisA),
@@ -1792,14 +1801,17 @@ function DrawingInner({
       selectable: false,
       zIndex: 5,
       data: bundleData,
-    } satisfies BundleEdgeType);
+    } satisfies BundleEdgeType,
+        [bundle.chassisA, bundle.chassisB],
+      ),
+    );
 
     if (fanned) {
       for (const member of bundle.members) {
         const real = member.ends.filter((e): e is { portId: string; chassisId: string; rackId: string | null } => 'portId' in e);
         const label = real.length === 2 ? `${portLabel(real[0].portId)} ↔ ${portLabel(real[1].portId)}` : undefined;
         const built = buildCableEdge(member, label);
-        if (built) edges.push(built);
+        if (built) edges.push(...splitStubsOf(built));
       }
     }
   }
@@ -1807,7 +1819,7 @@ function DrawingInner({
   for (const cable of drawnCables) {
     if (bundledCableIds.has(cable.id)) continue; // drawn above, as the bundle's band and (when fanned) its members
     const built = buildCableEdge(cable);
-    if (built) edges.push(built);
+    if (built) edges.push(...splitStubsOf(built));
   }
   // Missing links: a cable with one end connected is no edge (it has no far node). It draws as a
   // column leaving its port, in one of two looks (`LooseCableNode.tsx`). Only for a port with a box
@@ -1846,7 +1858,15 @@ function DrawingInner({
 
   // The top cable layer: one edge, after every cable, that draws the pointed-at cable again on
   // top (`CableOverlayEdge.tsx`). It needs a node to hang on; any device's bundle handle will do.
-  const overlayAnchor = plates.keys().next().value;
+  // A device on screen where there is one: drawing only what is on screen draws no edge on a device off it.
+  let overlayAnchor: string | undefined;
+  for (const [id, plate] of plates) {
+    overlayAnchor ??= id;
+    if (!endOffScreen({ x: plate.x, y: plate.y }, settled.rect, settled.zoom, false)) {
+      overlayAnchor = id;
+      break;
+    }
+  }
   if (edges.length > 0 && overlayAnchor != null) {
     edges.push({
       id: CABLE_OVERLAY_EDGE_ID,
@@ -2362,6 +2382,7 @@ function DrawingInner({
   // Last, so it sees each node as React Flow will: one that has only moved keeps its measured size, and its
   // cables stay on the page while it moves (`movedNodes.ts`).
   const shownNodes = useMovedNodes(shown.nodes);
+  const drawOnScreen = useDrawOnScreen(shownNodes.length);
   // Every drawn cable's id, for the copy above the devices (`CableTopLayer`); the ones a Show, a plan or a
   // trace has faded, which get no copy; and the ones "It's down" is checking, which a selected cable does not
   // dim. The same array and sets while what is in them is the same.
@@ -2458,6 +2479,7 @@ function DrawingInner({
         proOptions={PRO_OPTIONS}
         onNodeDrag={flow.onNodeDrag}
         onNodeDragStop={flow.onNodeDragStop}
+        onlyRenderVisibleElements={drawOnScreen}
         minZoom={zoomFloor}
         maxZoom={MAX_ZOOM}
         // Left-drag on empty canvas pans (Shift+drag is the marquee); the middle button, Space+drag, the wheel or a trackpad pan too (pinch zooms).

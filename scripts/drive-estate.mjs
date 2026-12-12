@@ -4,6 +4,9 @@
 //
 //   * fix 1: no cable drawn whole spans more than four rack pitches: a far-away cable is stubs with tags
 //     (ADR-0061 line 83), not a rope across the hall.
+//   * fix 4: drawing only what is on screen (on, as shipped, at 800 devices) leaves out nothing drawn on screen:
+//     a second page draws everything, both pan across the estate in the same steps, and at each stop every cable
+//     with a drawn point on screen, and every tag, on the second is in the first.
 //   * fix 3: no two tags on screen overlap, and no tag names a rack its own stub sits beside (a cable inside one
 //     rack is never stubbed; an end off screen has no tag).
 //
@@ -24,11 +27,13 @@ const check = (name, ok, detail = '') => {
 };
 
 const h = await openBuiltHarness();
-try {
+const errors = [];
+
+/** The estate on a page of its own, and the camera on it. `params` go on the harness URL. */
+async function openEstate(params = {}) {
   const page = await h.browser.newPage({ viewport: { width: 1440, height: 900 } });
-  const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await h.open(page, 'scale', { count: 1992, scale: 1.04 });
+  await h.open(page, 'scale', { count: 1992, scale: 1.04, ...params });
   await page.waitForTimeout(3000);
   // The scene's own made-up data opens Checks on 610 findings: fold the panel, so the canvas is the whole picture.
   // It comes once the worker has run them.
@@ -37,21 +42,18 @@ try {
   await page.waitForTimeout(500);
 
   const pane = await page.locator('.react-flow__pane').boundingBox();
-  const zoomNow = () => page.evaluate(() => Number(/scale\(([\d.]+)\)/.exec(document.querySelector('.react-flow__viewport').style.transform)?.[1] ?? 'NaN'));
-  const settle = () => page.waitForTimeout(900);
+  const centre = { x: pane.x + pane.width / 2, y: pane.y + pane.height / 2 };
+  const viewport = () =>
+    page.evaluate(() => {
+      const m = /translate\(([-\d.]+)px, ([-\d.]+)px\) scale\(([\d.]+)\)/.exec(document.querySelector('.react-flow__viewport').style.transform);
+      const r = document.querySelector('.react-flow__pane').getBoundingClientRect();
+      return { x: Number(m[1]) + r.left, y: Number(m[2]) + r.top, zoom: Number(m[3]) };
+    });
+  const zoomNow = async () => (await viewport()).zoom;
   const fit = async () => {
     await page.getByRole('button', { name: 'Fit to view' }).click();
     await page.waitForTimeout(1200);
   };
-  const rackBox = (label) =>
-    page.evaluate((want) => {
-      for (const el of document.querySelectorAll('.react-flow__node-rack')) {
-        if (el.querySelector('.drawing-rack__name')?.textContent?.trim() !== want) continue;
-        const r = el.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 200) };
-      }
-      return null;
-    }, label);
   /** Ctrl+wheel at `at` until the zoom is about `z` (a wheel zooms about the pointer, so `at` stays put). */
   const zoomTo = async (z, at) => {
     await page.mouse.move(at.x, at.y);
@@ -72,29 +74,54 @@ try {
     await page.mouse.move(to.x, to.y, { steps: 4 });
     await page.mouse.up({ button: 'middle' });
   };
-  const centre = { x: pane.x + pane.width / 2, y: pane.y + pane.height / 2 };
-  /** Pan in steps no longer than the pane until `label`'s rack is in the middle. */
-  const bringToCentre = async (label) => {
-    for (let i = 0; i < 30; i += 1) {
-      const at = await rackBox(label);
-      if (at == null) throw new Error(`no rack ${label} on the canvas`);
-      const dx = Math.max(-(pane.width / 2 - 60), Math.min(pane.width / 2 - 60, centre.x - at.x));
-      const dy = Math.max(-(pane.height / 2 - 60), Math.min(pane.height / 2 - 60, centre.y - at.y));
+  /** Pan in steps no longer than the pane until the flow point `at` is in the middle. */
+  const bringToCentre = async (at) => {
+    for (let i = 0; i < 40; i += 1) {
+      const v = await viewport();
+      const sx = v.x + at.x * v.zoom;
+      const sy = v.y + at.y * v.zoom;
+      const dx = Math.max(-(pane.width / 2 - 60), Math.min(pane.width / 2 - 60, centre.x - sx));
+      const dy = Math.max(-(pane.height / 2 - 60), Math.min(pane.height / 2 - 60, centre.y - sy));
       if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
       await pan({ x: centre.x - dx / 2, y: centre.y - dy / 2 }, { x: centre.x + dx / 2, y: centre.y + dy / 2 });
       await page.waitForTimeout(250);
     }
   };
-  const goTo = async (label, z) => {
-    await fit();
-    await bringToCentre(label);
-    await zoomTo(z, centre);
-    await bringToCentre(label);
-    await settle();
+  return { page, pane, centre, zoomNow, fit, zoomTo, pan, bringToCentre };
+}
+
+/** Where every rack is, in flow units, read off a page that draws everything: label to the middle of its top. */
+const rackFlow = (page) =>
+  page.evaluate(() => {
+    const out = {};
+    for (const el of document.querySelectorAll('.react-flow__node-rack')) {
+      const m = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(el.style.transform);
+      const label = el.querySelector('.drawing-rack__name')?.textContent?.trim();
+      if (m && label) out[label] = { x: Number(m[1]) + el.offsetWidth / 2, y: Number(m[2]) + Math.min(el.offsetHeight / 2, 400) };
+    }
+    return out;
+  });
+
+try {
+  // A page that draws everything, to compare against, and the page as it ships, drawing only what is on screen.
+  const all = await openEstate({ onScreenFrom: 1e9 });
+  const racks = await rackFlow(all.page);
+  const cam = await openEstate();
+  const { page, pane } = cam;
+  const settle = () => page.waitForTimeout(900);
+  const goTo = async (c, label, z) => {
+    await c.fit();
+    await c.bringToCentre(racks[label]);
+    await c.zoomTo(z, c.centre);
+    await c.bringToCentre(racks[label]);
+    await c.page.waitForTimeout(900);
   };
+  const { fit, zoomNow } = cam;
+  const inPage = await page.evaluate(() => document.querySelectorAll('.react-flow__node-chassis').length);
+  console.log(`    ${inPage} of 1,992 devices in the page with on-screen-only drawing`);
 
   // One rack pitch in flow units: the step between neighbouring racks in a row.
-  const pitch = await page.evaluate(() => {
+  const pitch = await all.page.evaluate(() => {
     const at = [...document.querySelectorAll('.react-flow__node-rack')].map((el) => {
       const m = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(el.style.transform);
       return m ? { x: Number(m[1]), y: Number(m[2]) } : null;
@@ -123,8 +150,8 @@ try {
     });
 
   const stops = [
-    { name: "the card's view: LON1 row B at 78 %", go: () => goTo('LON1-B18', 0.78) },
-    { name: 'the core rack LON1-A01 at 35 %', go: () => goTo('LON1-A01', 0.35) },
+    { name: "the card's view: LON1 row B at 78 %", go: () => goTo(cam, 'LON1-B18', 0.78) },
+    { name: 'the core rack LON1-A01 at 35 %', go: () => goTo(cam, 'LON1-A01', 0.35) },
     { name: 'the whole estate', go: fit },
   ];
   for (const [i, stop] of stops.entries()) {
@@ -172,6 +199,78 @@ try {
     check(`${stop.name}: no tag names the rack it sits beside`, selfish.length === 0, selfish.slice(0, 2).map((t) => `${t.text} at ${t.own}`).join('; '));
     check(`${stop.name}: no cable drawn whole spans more than four racks`, wide.length === 0, wide.length === 0 ? `${whole.length} drawn whole` : `${wide.length}: ${wide.slice(0, 3).map((c) => `${c.says} ${c.w}`).join('; ')}`);
   }
+  // ---- fix 4: drawing only what is on screen leaves out nothing that is drawn on screen ----
+  // Both pages go to the card's view and pan across the estate in the same steps. At each stop, every cable with a
+  // drawn point inside the pane on the page that draws everything is in the other page too, and so is every tag.
+  const seen = (p, everything) =>
+    p.evaluate((everything) => {
+      const pane = document.querySelector('.react-flow__pane').getBoundingClientRect();
+      const inPane = (x, y) => x >= pane.left && x <= pane.right && y >= pane.top && y <= pane.bottom;
+      const cables = new Set();
+      for (const e of document.querySelectorAll('.react-flow__edge')) {
+        const says = e.getAttribute('aria-label');
+        if (!says) continue;
+        if (!everything) {
+          cables.add(says);
+          continue;
+        }
+        let on = false;
+        for (const path of e.querySelectorAll('path')) {
+          if (on) break;
+          if (path.closest('clipPath') != null || path.getAttribute('stroke') === 'transparent') continue;
+          const m = path.getScreenCTM();
+          const length = path.getTotalLength();
+          if (m == null || !(length > 0)) continue;
+          const n = Math.max(2, Math.min(80, Math.ceil((length * m.a) / 16)));
+          for (let i = 0; i <= n && !on; i += 1) {
+            const pt = path.getPointAtLength((length * i) / n);
+            on = inPane(m.a * pt.x + m.c * pt.y + m.e, m.b * pt.x + m.d * pt.y + m.f);
+          }
+        }
+        if (on) cables.add(says);
+      }
+      const tags = [];
+      for (const el of document.querySelectorAll('.drawing-stub__tag')) {
+        const r = el.getBoundingClientRect();
+        if (r.right > pane.left && r.left < pane.right && r.bottom > pane.top && r.top < pane.bottom) tags.push(el.textContent);
+      }
+      return { cables: [...cables], tags };
+    }, everything);
+  await Promise.all([goTo(all, 'LON1-B18', 0.78), goTo(cam, 'LON1-B18', 0.78)]);
+  const step = { x: pane.width * 0.7, y: pane.height * 0.7 };
+  const moves = [[1, 0], [1, 0], [1, 0], [0, 1], [-1, 0], [-1, 0], [-1, 0], [0, 1], [1, 0], [1, 0]];
+  let stopsChecked = 0;
+  for (const [n, [mx, my]] of [[0, 0], ...moves].entries()) {
+    if (mx !== 0 || my !== 0) {
+      for (const c of [all, cam]) {
+        const from = { x: c.centre.x + (mx * step.x) / 2, y: c.centre.y + (my * step.y) / 2 };
+        await c.pan(from, { x: from.x - mx * step.x, y: from.y - my * step.y });
+        await c.page.mouse.move(c.pane.x + c.pane.width - 4, c.pane.y + c.pane.height - 4);
+      }
+    }
+    await Promise.all([all.page.waitForTimeout(1500), cam.page.waitForTimeout(1500)]);
+    const want = await seen(all.page, true);
+    const have = await seen(cam.page, false);
+    const missing = want.cables.filter((c) => !have.cables.includes(c));
+    const left = [...have.tags];
+    const tagsMissing = want.tags.filter((t) => {
+      const i = left.indexOf(t);
+      if (i < 0) return true;
+      left.splice(i, 1);
+      return false;
+    });
+    if (n === 0 || n === moves.length) await cam.page.screenshot({ path: join(SHOTS, `pan-${n}.png`) });
+    check(
+      `panning, stop ${n + 1}: every cable and tag drawn on screen is in the page`,
+      missing.length === 0 && tagsMissing.length === 0,
+      `${want.cables.length} cables and ${want.tags.length} tags on screen` +
+        (missing.length ? `; ${missing.length} cables missing, e.g. ${missing.slice(0, 2).join('; ')}` : '') +
+        (tagsMissing.length ? `; ${tagsMissing.length} tags missing, e.g. ${tagsMissing[0]}` : ''),
+    );
+    stopsChecked += 1;
+  }
+  console.log(`    ${stopsChecked} stops compared`);
+
   check('no uncaught page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 } finally {
   await h.close();
