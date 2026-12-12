@@ -720,6 +720,7 @@ three chain levels are the admin design's §7.1; the migration is `0009_chains_a
 | `fathom/site/operator/request/v1` | the bytes an operator signs to request a new operator (admin §5.5) | 0015 |
 | `fathom/webauthn/user-handle/v1` | an account's WebAuthn user handle: `H(LP(tag) ‖ LP(deployment) ‖ LP(account))`. Stable per account, so a password manager keeps one entry, and carries no address (ADR-0100) | 0100, `webauthn.rs` |
 | `fathom/webauthn/signin/v1` | the challenge a passkey signs at sign-in: `H(LP(tag) ‖ LP(session challenge))`, so the assertion is spent with the sign-in nonce and is worthless for any other session key (ADR-0100) | 0100, `webauthn.rs` |
+| `fathom/engine/v1` | the bytes an engine author signs: `LP(label) ‖ LP(body)`, the body being the pack's every file in path order (ES256, low-S, raw r‖s) — ADR-0044 Phase 5, `docs/ENGINES.md` | 0170, `engine_pack.rs` |
 | `fathom/grant/challenge/v1`, `fathom/grant/second/challenge/v1` | **Reserved. Nothing writes them.** WebAuthn challenges, admin §15.4 | — |
 | `fathom/scope/move/v1`, `fathom/device/reparent/v1` | **Reserved. Nothing writes them.** Admin §3.6 | — |
 

@@ -545,6 +545,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // Engines as signed data packs and the operator's trusted author keys (ADR-0044 Phase 5,
+    // card research-engines-pastes). Numbered from the range 0170 to 0179 this work was given.
+    Migration {
+        version: 170,
+        name: "0170_engines.sql",
+        sql: include_str!("../migrations/0170_engines.sql"),
+    },
     // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
     // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
     // 0189 were given to this work by the director thread.

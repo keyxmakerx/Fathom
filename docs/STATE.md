@@ -479,8 +479,9 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   (· Issued once this session has minted a token): account shells and invitations, organisation shells and
   claims, operators, console placement and the SMTP setting. The organisation claim signs the genesis grant in the
   browser, shows the recovery key once, then forgets it (ADR-0057). Not on the console: the two-person
-  verbs (no assertion by the enrolled key yet), the site trail, an account list. ADR-0068's Admin rework
-  (Health first, a left-hand section list, Engines) is decided, not built.
+  verbs (no assertion by the enrolled key yet), the site trail, an account list. An Engines tab
+  (2026-12-11, `docs/ENGINES.md`) sits after Firmware. The rest of ADR-0068's Admin rework (Health
+  first, a left-hand section list) is decided, not built.
 - **First Home for the person who set the server up** (ADR-0069; sign-off r123): with no organisation yet, two
   cards side by side, under Home's tabs. **Open sample** makes the practice space and opens the sample home lab
   (r147: the card says what it opens; "practice lab" names only the sample with mistakes). **Start your own
@@ -1577,10 +1578,21 @@ into the distroless runtime stage from the build stage. `FATHOM_SCHEMA_ROOT` ove
   and exported as written, with a warning mark. That is the decision, not a bug.
 - **A paste creates no cables or ports.** Ports are drawn, described or made from a pattern by hand;
   cables are drawn, or added from a neighbour-list suggestion a person ticks.
-- **Engines are files in the tree.** ADR-0044 describes signed data packs; none of its Phase 5
-  exists (no `engine.yaml`, signature, install, chain entry or pinning). The server reads
-  `corpus/catalogue/` from disk at start; the client compiles `corpus/dict/` into its bundle. Every
-  device fact is cited with its read date; every credential test uses the length the device accepts.
+- **Engines are signed packs the operator installs (ADR-0044 Phase 5 part one, card
+  research-engines-pastes, 2026-12-11).** One file per engine (`engine_pack.rs`, label
+  `fathom/engine/v1`, ES256 low-S), stored in `engines` (migration `0170`), every act a sealed site
+  chain entry. Admin › Engines installs, enables, disables, removes and exports, and keeps the trusted
+  author keys; anything signed by another key shows "unvouched" with its fingerprint. An older version
+  needs the Downgrade tick, a different signer than the last one (kept through Remove) the Different
+  signer tick; fewer secret shapes than any earlier version or the shipped one is refused outright, at
+  install, Enable and image updates alike, and a platform whose engine is off or falls short gets the
+  shipped dictionary, so the gate never drops below what shipped. The
+  browser's gate gets its dictionaries from `GET /engines/dictionaries`, no longer from its bundle. The
+  image's engines are built from `corpus/engines/` and `corpus/dict/` on start; they install unsigned
+  until Fathom's own key exists. `fathom-server engine` builds, signs and inspects packs
+  (`docs/ENGINES.md`). Not built: pinning per design, the redaction-unproven refusal. The catalogue
+  and teaching corpus are still read from `corpus/` at start. Every device fact is cited with its read
+  date; every credential test uses the length the device accepts.
   - **Home-lab catalogue** (2026-10-10): MikroTik, TP-Link, Netgear, Netgate, Protectli, QNAP, Synology,
     Raspberry Pi, Lenovo and Intel models, plus UPS and rack makers (APC, CyberPower, Tripp Lite, Panduit,
     ICC); `ls corpus/catalogue` is the list.

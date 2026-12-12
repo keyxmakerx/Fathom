@@ -10,6 +10,7 @@ import { Mirror } from '../../engine/mirror';
 import { fileLoader } from '../../engine/wasm';
 import { modelRows, ownTargetLines, setDeviceTarget, setFirmwareHold, setRunningVersion, setTarget, setVersionPlatform } from '../../document/firmware';
 import { NOW, addBareDevice, estate } from '../../document/firmwareFixture';
+import { treeDictionaries } from '../../engine/treeDictionaries';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../../public/engine/fathom_wasm.wasm');
@@ -17,7 +18,7 @@ if (!existsSync(WASM_PATH)) throw new Error(`${WASM_PATH} does not exist. Run \`
 
 let engine: Engine;
 beforeAll(async () => {
-  engine = await Engine.init(fileLoader(WASM_PATH));
+  engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
 describe('the Firmware page and the check agree', () => {
