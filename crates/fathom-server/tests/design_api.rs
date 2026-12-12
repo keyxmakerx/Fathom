@@ -11744,7 +11744,6 @@ async fn unsorted_an_entry_keeps_the_order_it_came_in_against_sealed() {
     assert_eq!(clear, 0);
 }
 
-
 #[tokio::test]
 async fn unsorted_an_entry_and_a_photo_are_sealed_at_rest_and_bound_to_their_rows() {
     let _site = support::lock_the_site_chain().await;
