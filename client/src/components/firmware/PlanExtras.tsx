@@ -149,7 +149,7 @@ function CommandCopy({ step, scope, imageId }: { step: PlanStep; scope: LinkStat
     <p className="plans-step__actions">
       <button
         type="button"
-        className="plans-btn"
+        className="btn"
         disabled={scope.busy}
         onClick={async () => {
           let text = step.after;
@@ -227,8 +227,8 @@ function GroupLink({ group, scope, plan }: { group: UpgradeGroup; scope: LinkSta
         <div className="fw-link-box">
           <div className="fw-link-box__url">{maskedLink(link.url)}</div>
           <div className="fw-link-box__row">
-            <CopyButton text={link.url} label="Copy link" className="plans-btn" />
-            <button type="button" className="plans-btn" disabled={scope.busy} onClick={() => void scope.issue(imageId, scope.warningsOf(group.fetchStep!.id))}>
+            <CopyButton text={link.url} label="Copy link" className="btn" />
+            <button type="button" className="btn" disabled={scope.busy} onClick={() => void scope.issue(imageId, scope.warningsOf(group.fetchStep!.id))}>
               Get another
             </button>
           </div>
@@ -241,7 +241,7 @@ function GroupLink({ group, scope, plan }: { group: UpgradeGroup; scope: LinkSta
         </div>
       ) : (
         <p>
-          <button type="button" className="plans-btn" disabled={scope.busy || imageId === null} onClick={() => void scope.issue(imageId, scope.warningsOf(group.fetchStep!.id))}>
+          <button type="button" className="btn" disabled={scope.busy || imageId === null} onClick={() => void scope.issue(imageId, scope.warningsOf(group.fetchStep!.id))}>
             {scope.busy ? 'Getting…' : 'Get a one-time link'}
           </button>
           <span className="plans-note"> {imageId === null ? "No image in Fathom for this model's chosen version." : 'Works once, then expires. Fathom never logs in to the device.'}</span>

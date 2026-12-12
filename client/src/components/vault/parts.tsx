@@ -6,6 +6,7 @@ import { KIND_LABELS, type VaultEntry, type VaultOverview } from '../../api/vaul
 import { fingerprintText } from '../../vault/crypto';
 import { readPref, writePref } from '../../prefs';
 import { getSession } from '../../state/sessionState';
+import { KeySaveActions } from '../ui/KeySave';
 
 const DAY = 86_400_000;
 
@@ -108,23 +109,7 @@ export function KitSheet({ kind, organisationName, code, fingerprint }: { kind: 
           Fingerprint: <Fingerprint fpr={fingerprint} />
         </p>
       )}
-      <div className="vault-actions vault-kit__actions">
-        <button type="button" className="vault-btn" onClick={download}>
-          Download
-        </button>
-        <button
-          type="button"
-          className="vault-btn"
-          onClick={() => {
-            void navigator.clipboard?.writeText(code).then(() => setCopied(true));
-          }}
-        >
-          {copied ? 'Copied' : 'Copy'}
-        </button>
-        <button type="button" className="vault-btn" onClick={print}>
-          Print
-        </button>
-      </div>
+      <KeySaveActions className="vault-actions vault-kit__actions" copyText={code} copied={copied} onCopy={() => void navigator.clipboard?.writeText(code).then(() => setCopied(true))} onDownload={download} onPrint={print} />
     </div>
   );
 }

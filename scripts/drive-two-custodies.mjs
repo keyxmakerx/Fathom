@@ -404,7 +404,7 @@ async function arriveAtTheDoor(page, url) {
   await page.goto(`${url}/`, { waitUntil: 'networkidle' });
   await page.waitForSelector('.home, #signin-password', { timeout: 20000 });
   if ((await page.locator('.home').count()) > 0) {
-    await page.click('.home__panel .home__btn');
+    await page.click('.home__panel .btn');
     await page.waitForSelector('#signin-password', { timeout: 20000 });
   }
 }
@@ -549,7 +549,7 @@ async function main() {
     refusedOnEntry === 0 && (await page.locator('.console__id').count()) === 1,
     refusedOnEntry === 0 ? '' : (await page.locator('.home [role="alert"]').innerText()).slice(0, 90),
   );
-  const operatorId = (await page.locator('.console__id').innerText()).trim();
+  const operatorId = ((await page.locator('.console__id').getAttribute('data-operator-id')) ?? '').trim();
   check('and it names the operator id', /^[0-9A-HJKMNP-TV-Z]{26}$/.test(operatorId), operatorId);
   await shot('the-console');
 
@@ -575,7 +575,7 @@ async function main() {
   await page.waitForSelector('.console__section', { timeout: 20000 });
   check(
     'and back into the console, again with no sign-in',
-    (await page.locator('.console__id').innerText()).trim() === operatorId,
+    ((await page.locator('.console__id').getAttribute('data-operator-id')) ?? '').trim() === operatorId,
   );
   await shot('back-in-the-console');
 

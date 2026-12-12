@@ -8,7 +8,8 @@ import type { ClosetView } from '../drawing/contract';
 export const EQUIPMENT_SIDE = 'right';
 
 /** What a design with nothing in it says (ADR-0060 decision 4). */
-export const EMPTY_HINT = `An empty design. Open the Equipment tab on the ${EQUIPMENT_SIDE} edge and drag a device onto the rack, or right-click the canvas to add a rack or a wall.`;
+// UI review polish: it said to open the Equipment tab while that tab was already open beside it.
+export const EMPTY_HINT = `An empty design. Drag a device from the Equipment tab on the ${EQUIPMENT_SIDE} edge onto the rack, or right-click the canvas to add a rack or a surface.`;
 
 /** What an opened device with nothing yet in it says. */
 export const JOT_HINT = `Open the Equipment tab on the ${EQUIPMENT_SIDE} edge, then drag an item here or click it. Draw a cable from one port to another.`;

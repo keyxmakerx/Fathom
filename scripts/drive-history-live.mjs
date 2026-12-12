@@ -325,11 +325,11 @@ async function runProof(browser, seed) {
 
   // Ann looks at the save before Bob's change: read-only, then Restore.
   await rows(A).nth(1).click();
-  await A.locator('.history__btn', { hasText: 'Back to now' }).waitFor({ timeout: 10000 });
+  await A.locator('.btn', { hasText: 'Back to now' }).waitFor({ timeout: 10000 });
   const pastOk = await until(async () => (await labels(A)).includes('core-sw-01') && !(await labels(A)).includes('bob-was-here'), 10000);
   check('H3. picking the save before Bob\'s change shows the old name on the canvas', !!pastOk, await labels(A));
   await shotA('h3-past-save');
-  await A.locator('.history__btn', { hasText: 'Restore this version' }).click();
+  await A.locator('.btn', { hasText: 'Restore this version' }).click();
   await A.getByRole('alertdialog').getByRole('button', { name: 'Restore', exact: true }).click();
 
   const aBack = await until(async () => (await labels(A)).includes('core-sw-01') && !(await labels(A)).includes('bob-was-here'), 10000);

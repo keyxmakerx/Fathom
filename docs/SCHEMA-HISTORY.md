@@ -161,3 +161,7 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.43
 
 0.43 is shipments on spares (INV-3, #376; ADR-0096, proposed 2026-12-11): one enum variant, `in_transit`, on StockItem.state, declared after `on_order`; and two optional Text fields, StockItem.carrier and StockItem.tracking (field keys 770 and 771, from the range given to this work so two threads' keys do not collide). `due` keeps meaning the expected date. Both fields are typed only: Fathom never looks a tracking number up, and the AI reading never lists it. Nothing removed, retyped or reordered on the wire. 62 §16.2: a new variant on a closed enum and a new optional field are each minor. Whole change = MINOR. The reader still opens 0.10 to 0.42.
+
+## 0.44
+
+0.44 is a spare that holds docs (VER-5, ADR-0094 decision 10, Verify plan approved 2026-11-30): StockItem joins the Docable class, so a DocOn edge may point at a spare. Turning an Unsorted entry into a spare keeps the photo of its box on the spare's own "Photo" doc, as a device's photo is kept. Nothing removed, retyped or reordered; no field key. 62 §16.2: widening a reference edge's target class is minor. Whole change = MINOR. The reader still opens 0.10 to 0.43. (Built at 0.43 off the combined branch, then put after INV-3's 0.43 when VER-6 was built on it; the combiner renumbers if another bump lands first.)

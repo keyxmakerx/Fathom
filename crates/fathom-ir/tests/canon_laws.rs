@@ -238,7 +238,8 @@ fn schema_version_is_the_trees() {
     // 0.41 -> 0.42: `ups` and `pdu` on `Device.role` (MOD-7); no field key; MINOR.
     // 0.42 -> 0.43: shipments on spares. `in_transit` on StockItem.state and two optional
     // fields (StockItem.carrier, StockItem.tracking), field keys 770 and 771; MINOR.
-    assert_eq!(SCHEMA_VERSION, "0.43");
+    // 0.43 -> 0.44: StockItem joins the Docable class (VER-5); no field key; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.44");
 }
 
 #[test]

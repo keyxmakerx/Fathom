@@ -200,6 +200,18 @@ pub enum DesignError {
         state: String,
         version: i64,
     },
+    /// An Unsorted entry or photo (migration `0120`) that fails the place, node, text or picture
+    /// rules.
+    InvalidUnsorted(&'static str),
+    /// Too much waiting in Unsorted, or too many photos.
+    UnsortedCap(&'static str),
+    /// No such Unsorted entry or photo on this design (or not one the caller may see).
+    NoSuchUnsorted,
+    /// An entry already sorted or discarded, or changed since the caller read it.
+    UnsortedConflict {
+        state: String,
+        version: i64,
+    },
     /// Larger than [`MAX_PAYLOAD_BYTES`].
     PayloadTooLarge {
         bytes: usize,
@@ -323,6 +335,11 @@ impl fmt::Display for DesignError {
                 f.write_str(why)
             }
             Self::NoSuchCount => f.write_str("no such count"),
+            Self::InvalidUnsorted(why) | Self::UnsortedCap(why) => f.write_str(why),
+            Self::NoSuchUnsorted => f.write_str("no such unsorted entry"),
+            Self::UnsortedConflict { state, version } => {
+                write!(f, "that entry is {state} at version {version}")
+            }
             Self::CountConflict { state, version } => {
                 write!(f, "that count is {state} at version {version}")
             }

@@ -2,11 +2,12 @@
 // Shipped or on order → Arrived (which store and bin; a spare). A device can arrive as a device to place instead:
 // pinned on the canvas at the next open spot, with its model and serial. Each is one undo step.
 
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import type { Document } from '../../document/model';
 import { arriveAsDevice, listStores, receiveStock, shipStock, type StockItemView } from '../../document/stock';
 import { viewOf } from '../../document/view';
 import { openCanvasSpots } from '../racks/canvasSpots';
+import { ReceiveOrder, receivingOrder } from '../receive/receiveOrder';
 
 type Move = '' | 'ship' | 'arrive';
 
@@ -29,6 +30,8 @@ export function ShipmentMoves({
   actor: { actor: string } | undefined;
 }) {
   const [move, setMove] = useState<Move>('');
+  // VER-6: Receive on a phone, with this order filled in, so each serial is scanned as it comes off.
+  const receive = useContext(ReceiveOrder);
   const [ship, setShip] = useState({ carrier: '', tracking: '', due: item.due ?? '' });
   const [arrive, setArrive] = useState({ store: item.storeId ?? '', bin: item.bin ?? '' });
   if (item.state !== 'on_order' && item.state !== 'in_transit') return null;
@@ -50,6 +53,11 @@ export function ShipmentMoves({
         <button type="button" aria-expanded={move === 'arrive'} onClick={() => toggle('arrive')}>
           It arrived
         </button>
+        {receive ? (
+          <button type="button" onClick={() => receive(receivingOrder(item))} title="Opens Receive with this order: each serial scanned waits in Unsorted, to sort into this order">
+            Scan serials as they come off
+          </button>
+        ) : null}
         {item.part === 'device' ? (
           <button type="button" onClick={placeLater} title="It becomes a device on the canvas, with its model and serial, to place in a rack later">
             Arrived: place it later

@@ -43,6 +43,31 @@ describe('shipments on spares (ADR-0096)', () => {
     expect(() => receiveStock(spare, id, {}, at())).toThrow(/Only something on order or in transit/);
   });
 
+  it('one box of a counted order arrives with its serial; the rest stay in transit; one undo step (VER-6)', () => {
+    const { doc, storeId } = ordered();
+    const made = addStock(doc, { part: 'device', state: 'on_order', model: 'EX2300-24P', count: 3 }, at());
+    const id = made.ids[0]!;
+    const shipped = shipStock(made.doc, id, { carrier: 'DHL', tracking: 'AB123' }, at());
+    const before = shipped.batches.length;
+    const one = receiveStock(shipped, id, { storeId, bin: 'bin 2', count: 1, serial: 'FOC2145X0AB' }, at());
+    expect(one.batches.length).toBe(before + 1);
+    expect(stockItem(one, id)).toMatchObject({ state: 'in_transit', count: 2, serial: null, carrier: 'DHL', tracking: 'AB123' });
+    const arrived = listStock(one).filter((i) => i.serial === 'FOC2145X0AB');
+    expect(arrived).toHaveLength(1);
+    expect(arrived[0]).toMatchObject({ state: 'spare', count: 1, model: 'EX2300-24P', storeId, bin: 'bin 2', carrier: null, tracking: null });
+    // The same serial again is refused, and a serial needs a count of one.
+    expect(() => receiveStock(one, id, { count: 1, serial: 'FOC2145X0AB' }, at())).toThrow(/in stock already/);
+    expect(() => receiveStock(one, id, { count: 2, serial: 'FOC2145X0AC' }, at())).toThrow(/one at a time/);
+    expect(() => receiveStock(one, id, { serial: 'FOC2145X0AC' }, at())).toThrow(/one at a time/);
+    // The last one takes the item itself: nothing is left on order.
+    const two = receiveStock(one, id, { count: 1, serial: 'FOC2145X0AC' }, at());
+    const last = receiveStock(two, id, { count: 1, serial: 'FOC2145X0AD' }, at());
+    expect(stockItem(last, id)).toMatchObject({ state: 'spare', count: 1, serial: 'FOC2145X0AD' });
+    expect(listStock(last).filter((i) => i.model === 'EX2300-24P' && (i.state === 'in_transit' || i.state === 'on_order'))).toHaveLength(0);
+    // Undo of the first arrival brings the order back to three.
+    expect(stockItem(undo(one, one.batches.at(-1)!.id, at()), id)).toMatchObject({ count: 3, state: 'in_transit' });
+  });
+
   it('going back to On order from in transit drops the carrier and tracking', () => {
     const { doc, id } = ordered();
     const again = markOnOrder(shipStock(doc, id, { carrier: 'DHL', tracking: 'AB123' }, at()), id, { due: '2026-12-20' }, at());

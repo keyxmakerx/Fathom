@@ -1,3 +1,4 @@
+import { BackButton } from './ui/NavButtons';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 
 import {
@@ -13,6 +14,7 @@ import {
 import { ApiRefusal } from '../api/errors';
 import { fetchOrganisations, setTypeItYourself, type Organisation } from '../api/organisations';
 import { endOtherSessions, endSession, listSessions, type SessionSummary } from '../api/sessions';
+import { rememberOwnName } from '../ownName';
 import { getSession } from '../state/sessionState';
 import { formatLastChange } from './inventory/rows';
 import { QrCode } from '../qr';
@@ -20,6 +22,7 @@ import { Appearance } from './Appearance';
 import { describeAppCodeRefusal } from './appCodeRefusal';
 import '../styles/signin.css';
 import '../styles/authenticator.css';
+import { KeySaveActions, KeySaveConfirm } from './ui/KeySave';
 
 export interface AccountProps {
   /** Whose account this is — the address of the live session. Shown, and
@@ -95,24 +98,22 @@ export function Account({ address, purpose = 'settings', onDone, onClose, focus,
   // its top, and Back is at the top where it is seen first.
   const settings = purpose === 'settings';
   return (
-    <div className={settings ? 'signin signin--account' : 'signin'}>
-      <div className={settings ? 'signin__card account__card' : 'signin__card'}>
+    // Sign-off ui-r1-rules: the settings are a page inside the app, under the bar, with the one Back at its top
+    // left. Only the app-code demand, which nothing else may be reached around, keeps the sign-in card.
+    <div className={settings ? 'account-page' : 'signin'}>
+      <div className={settings ? 'account__card' : 'signin__card'}>
+        {settings && onClose && <BackButton className="account__back" onClick={onClose} />}
         <div className="account__head">
-          <h1 className="signin__title">{settings ? 'Your account' : 'Fathom'}</h1>
-          {settings && onClose && (
-            <button type="button" className="account__back" onClick={onClose}>
-              Back
-            </button>
-          )}
+          <h1 className={settings ? 'page-head__title' : 'signin__title'}>{settings ? 'Your account' : 'Fathom'}</h1>
         </div>
         <p className="signin__subtitle">
           {purpose === 'app-code'
             ? 'This account is a server admin, so it needs an authenticator app before anything else.'
-            : `Your credentials, ${address}.`}
+            : `Signed in as ${address}.`}
         </p>
 
         <div className={settings ? 'account__grid' : undefined}>
-          {settings && <NameForm />}
+          {settings && <NameForm address={address} />}
 
           {settings && <Appearance />}
 
@@ -251,7 +252,7 @@ export function TypeItYourselfSettings({ onTurnedOn }: { onTurnedOn?: (organisat
 /** The name other people see beside this person's work: the people list,
  * history, the dots of who else is here. Set from the address when the account
  * was made; changed here. */
-function NameForm() {
+function NameForm({ address }: { address: string }) {
   const [name, setName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -261,7 +262,10 @@ function NameForm() {
     let cancelled = false;
     fetchOwnName()
       .then((current) => {
-        if (!cancelled) setName(current);
+        if (!cancelled) {
+          setName(current);
+          rememberOwnName(address, current);
+        }
       })
       .catch((error) => {
         console.error(error);
@@ -270,7 +274,7 @@ function NameForm() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [address]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -279,7 +283,10 @@ function NameForm() {
     setDone(false);
     setBusy(true);
     try {
-      setName(await setOwnName(name));
+      const saved = await setOwnName(name);
+      setName(saved);
+      // The bar's letters follow the new name at once (UI review r1, H7).
+      rememberOwnName(address, saved);
       setDone(true);
     } catch (error) {
       console.error(error);
@@ -495,6 +502,13 @@ export function SignedInBrowsers() {
   }
 
   const others = sessions?.filter((s) => !s.isCurrent) ?? [];
+  // Polish (ui-r1-rules): one browser reopened all afternoon left a wall of identical rows. This one first, then the
+  // five most recently active; the rest wait behind "Show all", and "Sign out all other browsers" still reaches them.
+  const [showAll, setShowAll] = useState(false);
+  const SHOWN = 5;
+  const ordered = sessions == null ? null : [...sessions].sort((x, y) => Number(y.isCurrent) - Number(x.isCurrent) || y.lastActiveUnix - x.lastActiveUnix);
+  const listed = ordered == null ? null : showAll ? ordered : ordered.slice(0, SHOWN + 1);
+  const hidden = ordered == null || listed == null ? 0 : ordered.length - listed.length;
 
   return (
     <div className="signin__section">
@@ -506,9 +520,9 @@ export function SignedInBrowsers() {
           {loadError}
         </div>
       )}
-      {sessions && (
+      {listed && (
         <ul className="account__sessions">
-          {sessions.map((session) => (
+          {listed.map((session) => (
             <li key={session.sessionId} className="account__session">
               <span className="account__session-info">
                 <span className="account__session-browser">{session.browserLabel ?? 'Unknown browser'}</span>
@@ -532,6 +546,11 @@ export function SignedInBrowsers() {
             </li>
           ))}
         </ul>
+      )}
+      {hidden > 0 && (
+        <button type="button" className="signin__switch" onClick={() => setShowAll(true)} data-testid="account-sessions-more">
+          Show all {hidden + (listed?.length ?? 0)}
+        </button>
       )}
       {others.length > 0 && (
         <button type="button" className="signin__switch" onClick={() => start({ kind: 'others' })}>
@@ -1030,33 +1049,9 @@ export function RecoveryCodesStage({
           </li>
         ))}
       </ul>
-      <div className="authenticator__row">
-        <button type="button" className="signin__switch" onClick={() => onCopy?.()}>
-          {copied ? 'Copied.' : 'Copy all'}
-        </button>
-        <button type="button" className="signin__switch" onClick={() => onDownload?.()}>
-          Download as text file
-        </button>
-      </div>
-      {/* A button carrying the checkbox role, not an `<input type=checkbox>`:
-          `design/tokens.css` sets `appearance: none` on every input, which
-          leaves a native checkbox with nothing to draw. `aria-checked` is
-          what a screen reader reads, and it is the same control. */}
-      <button
-        type="button"
-        role="checkbox"
-        aria-checked={saved}
-        className={saved ? 'signin__toggle signin__toggle--on' : 'signin__toggle'}
-        onClick={() => onSavedChange(!saved)}
-      >
-        <span className="signin__toggle-box" aria-hidden="true">
-          {saved ? '✓' : ''}
-        </span>
-        <span>I have saved these.</span>
-      </button>
-      <button className="signin__submit" type="button" disabled={!saved} onClick={onDone}>
-        Done
-      </button>
+      {/* Sign-off ui-r1-rules: the one key-saving step, as for an organisation's key and the vault's kit. */}
+      <KeySaveActions onCopy={() => onCopy?.()} copied={copied} onDownload={() => onDownload?.()} onPrint={() => window.print()} />
+      <KeySaveConfirm saved={saved} onSavedChange={onSavedChange} savedLabel="I have saved these." onContinue={onDone} onCard />
     </div>
   );
 }

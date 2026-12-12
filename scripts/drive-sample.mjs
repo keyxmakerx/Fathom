@@ -301,11 +301,11 @@ try {
     const back = await cameraZoom();
     check('and - moves it back', Math.abs(back - leftAt) < 0.01, `${nearer} to ${back}`);
 
-    // Hide on the question card lasts the visit. It once came back each time a device was opened and left.
+    // The question card's × lasts the visit. It once came back each time a device was opened and left.
     const questionCard = page.getByTestId('ready-questions');
     check('the reopened sample offers its questions', (await questionCard.count()) === 1);
     if ((await questionCard.count()) === 1) {
-      await questionCard.getByRole('button', { name: 'Hide' }).click();
+      await questionCard.getByRole('button', { name: 'Close Try a question' }).click();
       await page.locator('.react-flow__node-chassis', { hasText: 'router-1' }).first().dispatchEvent('contextmenu', { button: 2, clientX: 0, clientY: 0 });
       await page.locator('.drawing-context-menu__item', { hasText: /^Open$/ }).click();
       await page.waitForSelector('[data-testid=jot]', { timeout: 10_000 });

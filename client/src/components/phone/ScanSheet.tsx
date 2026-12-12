@@ -1,36 +1,20 @@
 // Scan, from inside Fathom (ADR-0075 decision 3). The camera is asked for only when this opens, the
 // browser's own barcode reader does the reading (no package: OPEN-QUESTIONS A3), and the frames never
 // leave the phone; only the text it reads is used. Where the browser has no reader (Safari on iPhone
-// keeps it off: caniuse "BarcodeDetector API", read 2026-10-26), the sheet says so and the person
-// types instead. A Fathom label still opens from the phone's own Camera app on every phone.
+// keeps it off), Fathom's engine reads the striped codes serials carry instead (VER-R, #400;
+// `frameReader.ts`). Typing stays the path that always works, and a Fathom label still opens from
+// the phone's own Camera app on every phone.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import './phone.css';
 import { useGhostRef } from '../shell/ghost';
 import { useModal } from '../shell/useModal';
+import { CloseButton } from '../ui/NavButtons';
+import { browserReader, engineReader, type FrameReader } from './frameReader';
 
-/** The slice of the Barcode Detection API this uses (not in TypeScript's DOM library). */
-interface DetectedBarcode {
-  rawValue: string;
-}
-interface BarcodeDetectorLike {
-  detect(source: CanvasImageSource): Promise<DetectedBarcode[]>;
-}
-interface BarcodeDetectorCtor {
-  new (opts?: { formats?: string[] }): BarcodeDetectorLike;
-  getSupportedFormats?(): Promise<string[]>;
-}
-
-/** QR for Fathom's own labels; the 1D and 2D codes serials come in on optics, PSUs and boxes. */
-const WANTED = ['qr_code', 'code_128', 'code_39', 'data_matrix', 'ean_13', 'upc_a'];
 const TICK_MS = 250;
 
 export type CameraState = 'starting' | 'looking' | 'no-reader' | 'no-camera' | 'refused';
-
-function detectorCtor(): BarcodeDetectorCtor | null {
-  const ctor = (globalThis as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
-  return typeof ctor === 'function' ? ctor : null;
-}
 
 export interface ScanSheetProps {
   /** What was read or typed, trimmed and not empty. */
@@ -47,6 +31,8 @@ export interface ScanSheetProps {
 export function ScanSheet({ onResult, onClose, message, title = 'Scan', children }: ScanSheetProps) {
   const [state, setState] = useState<CameraState>('starting');
   const [typed, setTyped] = useState('');
+  /** Fathom's own reader is reading: striped codes only, so Fathom labels go to the Camera app. */
+  const [own, setOwn] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const last = useRef('');
   const fieldId = useId();
@@ -54,11 +40,6 @@ export function ScanSheet({ onResult, onClose, message, title = 'Scan', children
   resultRef.current = onResult;
 
   useEffect(() => {
-    const Ctor = detectorCtor();
-    if (!Ctor) {
-      setState('no-reader');
-      return undefined;
-    }
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       setState('no-camera');
       return undefined;
@@ -67,14 +48,13 @@ export function ScanSheet({ onResult, onClose, message, title = 'Scan', children
     let timer: ReturnType<typeof setTimeout> | null = null;
     let live = true;
     void (async () => {
-      let formats = WANTED;
-      try {
-        const have = (await Ctor.getSupportedFormats?.()) ?? WANTED;
-        formats = WANTED.filter((f) => have.includes(f));
-      } catch {
-        // keep the wanted list; the constructor refuses what it cannot read
+      // The browser's reader where there is one, Fathom's where there is not.
+      let reader: FrameReader | null = await browserReader();
+      if (!reader) {
+        reader = await engineReader();
+        if (live && reader) setOwn(true);
       }
-      if (formats.length === 0) {
+      if (!reader) {
         if (live) setState('no-reader');
         return;
       }
@@ -91,12 +71,11 @@ export function ScanSheet({ onResult, onClose, message, title = 'Scan', children
       video.current.srcObject = stream;
       await video.current.play().catch(() => {});
       setState('looking');
-      const detector = new Ctor({ formats });
+      const using = reader;
       const tick = async () => {
         if (!live || !video.current) return;
         try {
-          const found = await detector.detect(video.current);
-          const text = found.map((b) => b.rawValue.trim()).find((t) => t !== '');
+          const text = await using.read(video.current);
           // The same code held in view reads every tick; it is handed on once, not every 250 ms.
           if (text && text !== last.current) {
             last.current = text;
@@ -133,9 +112,7 @@ export function ScanSheet({ onResult, onClose, message, title = 'Scan', children
     <div className="phone-scan" role="dialog" aria-modal="true" aria-label={title === 'Scan' ? 'Scan a label' : title} ref={sheetRef}>
       <div className="phone-scan__head">
         <span className="phone-scan__title">{title}</span>
-        <button type="button" className="phone-scan__close" onClick={onClose}>
-          Close
-        </button>
+        <CloseButton className="phone-scan__close" what={title} onClick={onClose} />
       </div>
       {(state === 'starting' || state === 'looking') && (
         <div className="phone-scan__camera">
@@ -145,7 +122,10 @@ export function ScanSheet({ onResult, onClose, message, title = 'Scan', children
       )}
       <p className="phone-scan__say" role="status">
         {state === 'starting' && 'Starting the camera…'}
-        {state === 'looking' && 'Point at a Fathom label or a serial barcode.'}
+        {state === 'looking' &&
+          (own
+            ? 'Point at a serial barcode. Fathom labels open from your phone’s Camera app.'
+            : 'Point at a Fathom label or a serial barcode.')}
         {state === 'no-reader' && (
           <>
             This browser can't read barcodes. Fathom labels still open from your phone's Camera app. Type a serial

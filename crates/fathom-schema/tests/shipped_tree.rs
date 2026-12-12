@@ -230,7 +230,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.40 -> 0.41: two optional SystemSettings fields, telnet_enabled and http_enabled.
     // 0.41 -> 0.42 is `ups` and `pdu` on `Device.role` (MOD-7): two enum variants, no key.
     // 0.42 -> 0.43 is shipments on spares (INV-3): `in_transit` on `StockItem.state`, two optional fields.
-    assert_eq!(tree.version.as_deref(), Some("0.43"));
+    // 0.43 -> 0.44 is StockItem joining Docable (VER-5): a spare holds docs and a photo.
+    assert_eq!(tree.version.as_deref(), Some("0.44"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

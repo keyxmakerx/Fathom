@@ -5,9 +5,11 @@ import {
   createOrganisationShell,
   fetchNotices,
   issueAccountEnrolment,
+  listAccounts,
   listOperators,
   listOrganisations,
   setAccountDisabled,
+  type AccountRow,
   type Invitation,
   type Notice,
   type OperatorRow,
@@ -43,8 +45,8 @@ import '../../styles/console.css';
  * Every write here mints or changes something an operator answers for, and
  * every token shown is shown once: the server keeps only a hash
  * (`admin.rs`: *"the token is answered once and never again"*). Nothing is
- * emailed in this build, so the token is handed over out of band by the
- * operator reading it off this board.
+ * emailed, even once mail is set up, so the token is handed over out of band
+ * by the operator reading it off this board.
  */
 export interface ConsoleProps {
   /** The signed-in operator's id (`sessionState.address` for an operator
@@ -72,6 +74,8 @@ interface Minted {
 export function Console({ operatorId, onClaimNow }: ConsoleProps) {
   const [operators, setOperators] = useState<Loaded<OperatorRow[]>>({ status: 'loading' });
   const [organisations, setOrganisations] = useState<Loaded<OrganisationRow[]>>({ status: 'loading' });
+  // UI review r1: the accounts, so a form picks one by name instead of asking for a typed id.
+  const [accounts, setAccounts] = useState<Loaded<AccountRow[]>>({ status: 'loading' });
   const [minted, setMinted] = useState<Minted[]>([]);
   // One section at a time, Accounts first (owner, 2026-10-12).
   // `#admin/firmware` opens on Firmware (sign-off r71, "its own URL").
@@ -116,6 +120,9 @@ export function Console({ operatorId, onClaimNow }: ConsoleProps) {
       listOrganisations()
         .then((value) => setOrganisations({ status: 'ready', value }))
         .catch((error: unknown) => setOrganisations({ status: 'error', message: describe(error) })),
+      listAccounts()
+        .then((value) => setAccounts({ status: 'ready', value }))
+        .catch((error: unknown) => setAccounts({ status: 'error', message: describe(error) })),
     ];
     // A notice that cannot be fetched is not a notice that does not exist,
     // but there is nothing honest to show in its place: the banner stays
@@ -197,8 +204,8 @@ export function Console({ operatorId, onClaimNow }: ConsoleProps) {
     <div className="console">
       {/* The page's title and tabs are Home's (ADR-0060 decision 7); this says whose acts these are. */}
       <p className="console__who">
-        Signed in as <code className="console__id">{operatorId}</code>, a server admin, on <code>{host}</code>. Your
-        sign-in key is kept in this browser, and everything you do here is signed with it.
+        Signed in as <SignedInAs operatorId={operatorId} operators={operators} />, a server admin, on <code>{host}</code>.
+        Your sign-in key is kept in this browser, and everything you do here is signed with it.
       </p>
       <p className="console__note">For whoever runs this server: accounts, organisations, mail, backups.</p>
 
@@ -222,12 +229,12 @@ export function Console({ operatorId, onClaimNow }: ConsoleProps) {
           </h2>
           <p className="console__note">
             A new account stays empty until the person opens their invitation and sets up sign-in in their browser.
-            Fathom does not email invitations: copy the code from Invitations and give it to them yourself. Each
-            code works once and runs out.
+            You hand the invitation over yourself: it is shown once, under Invitations, and Admin does not send it by
+            mail, even once mail is set up in Settings. Each invitation works once and runs out.
           </p>
-          <AccountForm onMinted={onMinted} />
-          <ReissueForm onMinted={onMinted} />
-          <DisableForm />
+          <AccountForm onMinted={onMinted} onMade={refresh} />
+          <ReissueForm accounts={accounts} onMinted={onMinted} />
+          <DisableForm accounts={accounts} onChanged={refresh} />
         </section>
       )}
 
@@ -277,7 +284,7 @@ export function Console({ operatorId, onClaimNow }: ConsoleProps) {
             empty="No server admin is registered, which cannot be: you are one."
             render={(rows) => <Operators actingOperatorId={operatorId} rows={rows} onChanged={refresh} />}
           />
-          <button type="button" className="console__btn" onClick={refresh}>
+          <button type="button" className="btn" onClick={refresh}>
             Refresh
           </button>
         </section>
@@ -361,7 +368,7 @@ export function Console({ operatorId, onClaimNow }: ConsoleProps) {
                         here.
                       </p>
                       {onClaimNow && (
-                        <button type="button" className="console__btn btn-main" onClick={() => onClaimNow(claim)}>
+                        <button type="button" className="btn btn-main" onClick={() => onClaimNow(claim)}>
                           Claim it now
                         </button>
                       )}
@@ -397,7 +404,7 @@ function ListBlock<T>({
   return <>{render(loaded.value)}</>;
 }
 
-function AccountForm({ onMinted }: { onMinted: (m: Minted) => void }) {
+function AccountForm({ onMinted, onMade }: { onMinted: (m: Minted) => void; onMade: () => void }) {
   const [address, setAddress] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -410,6 +417,7 @@ function AccountForm({ onMinted }: { onMinted: (m: Minted) => void }) {
     try {
       const invitation = await createAccountShell(address.trim(), displayName.trim());
       onMinted({ kind: 'account', label: `Invitation for ${address.trim()} (${displayName.trim()})`, invitation });
+      onMade();
       setAddress('');
       setDisplayName('');
     } catch (e) {
@@ -450,7 +458,7 @@ function AccountForm({ onMinted }: { onMinted: (m: Minted) => void }) {
       />
       <button
         type="submit"
-        className="console__btn btn-main"
+        className="btn btn-main"
         disabled={busy || address.trim().length < 3 || displayName.trim().length === 0}
       >
         {busy ? 'Creating…' : 'Create the account and its invitation'}
@@ -464,18 +472,75 @@ function AccountForm({ onMinted }: { onMinted: (m: Minted) => void }) {
   );
 }
 
-function ReissueForm({ onMinted }: { onMinted: (m: Minted) => void }) {
+/** The signed-in server admin by name and address, from the register; the id only while the register loads or if
+ * this id is not in it. */
+function SignedInAs({ operatorId, operators }: { operatorId: string; operators: Loaded<OperatorRow[]> }) {
+  const me = operators.status === 'ready' ? operators.value.find((row) => row.id === operatorId) : undefined;
+  // The id stays on the element for the browser drives; a person reads the name.
+  if (me === undefined) {
+    return (
+      <code className="console__id" data-operator-id={operatorId}>
+        {operatorId}
+      </code>
+    );
+  }
+  return (
+    <span className="console__id console__id--named" data-operator-id={operatorId} title={operatorId}>
+      <strong>{me.displayName}</strong>
+      {me.address !== null && me.address !== me.displayName && <> ({me.address})</>}
+    </span>
+  );
+}
+
+/** How an account reads in a picker: its name, then its address when that says something more. */
+export function accountLabel(row: AccountRow): string {
+  const who = row.address !== '' && row.address !== row.displayName ? `${row.displayName} · ${row.address}` : row.displayName || row.address;
+  return row.disabled ? `${who} (turned off)` : who;
+}
+
+/** UI review r1: a picker of the server's accounts, by name, in place of a typed account id. */
+function AccountPicker({
+  id,
+  accounts,
+  value,
+  onChange,
+  disabled,
+}: {
+  id: string;
+  accounts: Loaded<AccountRow[]>;
+  value: string;
+  onChange: (accountId: string) => void;
+  disabled: boolean;
+}) {
+  if (accounts.status === 'loading') return <SkeletonRows rows={1} />;
+  if (accounts.status === 'error') return <p className="console__error">{accounts.message}</p>;
+  const rows = [...accounts.value].sort((a, b) => accountLabel(a).localeCompare(accountLabel(b)));
+  return (
+    <select id={id} className="console__select" value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled || rows.length === 0}>
+      <option value="">{rows.length === 0 ? 'No accounts yet' : 'Choose an account…'}</option>
+      {rows.map((row) => (
+        <option key={row.id} value={row.id}>
+          {accountLabel(row)}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function ReissueForm({ accounts, onMinted }: { accounts: Loaded<AccountRow[]>; onMinted: (m: Minted) => void }) {
   const [accountId, setAccountId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const chosen = accounts.status === 'ready' ? accounts.value.find((row) => row.id === accountId) : undefined;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (chosen === undefined) return;
     setBusy(true);
     setError(null);
     try {
-      const invitation = await issueAccountEnrolment(accountId.trim());
-      onMinted({ kind: 'reissue', label: `New invitation for account ${accountId.trim()}`, invitation });
+      const invitation = await issueAccountEnrolment(chosen.id);
+      onMinted({ kind: 'reissue', label: `New invitation for ${accountLabel(chosen)}`, invitation });
       setAccountId('');
     } catch (e) {
       setError(describe(e));
@@ -492,19 +557,10 @@ function ReissueForm({ onMinted }: { onMinted: (m: Minted) => void }) {
         out to the email already on the account; you cannot choose another.
       </p>
       <label className="console__label" htmlFor="console-reissue-id">
-        Account id
+        Account
       </label>
-      <input
-        id="console-reissue-id"
-        className="console__input console__input--mono"
-        type="text"
-        autoComplete="off"
-        value={accountId}
-        onChange={(e) => setAccountId(e.target.value)}
-        disabled={busy}
-        required
-      />
-      <button type="submit" className="console__btn btn-main" disabled={busy || accountId.trim().length === 0}>
+      <AccountPicker id="console-reissue-id" accounts={accounts} value={accountId} onChange={setAccountId} disabled={busy} />
+      <button type="submit" className="btn btn-main" disabled={busy || chosen === undefined}>
         {busy ? 'Making…' : 'Make'}
       </button>
       {error && (
@@ -516,19 +572,22 @@ function ReissueForm({ onMinted }: { onMinted: (m: Minted) => void }) {
   );
 }
 
-function DisableForm() {
+function DisableForm({ accounts, onChanged }: { accounts: Loaded<AccountRow[]>; onChanged: () => void }) {
   const [accountId, setAccountId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const chosen = accounts.status === 'ready' ? accounts.value.find((row) => row.id === accountId) : undefined;
 
   async function act(disabled: boolean) {
+    if (chosen === undefined) return;
     setBusy(true);
     setError(null);
     setDone(null);
     try {
-      await setAccountDisabled(accountId.trim(), disabled);
-      setDone(`Account ${accountId.trim()} ${disabled ? 'disabled' : 're-enabled'}.`);
+      await setAccountDisabled(chosen.id, disabled);
+      setDone(`${chosen.displayName || chosen.address} is turned ${disabled ? 'off' : 'on'}.`);
+      onChanged();
     } catch (e) {
       setError(describe(e));
     } finally {
@@ -544,30 +603,31 @@ function DisableForm() {
         organisation. A Steward of that organisation does that.
       </p>
       <label className="console__label" htmlFor="console-disable-id">
-        Account id
+        Account
       </label>
-      <input
+      <AccountPicker
         id="console-disable-id"
-        className="console__input console__input--mono"
-        type="text"
-        autoComplete="off"
+        accounts={accounts}
         value={accountId}
-        onChange={(e) => setAccountId(e.target.value)}
+        onChange={(id) => {
+          setAccountId(id);
+          setDone(null);
+        }}
         disabled={busy}
       />
       <div className="console__row">
         <button
           type="button"
-          className="console__btn btn-main"
-          disabled={busy || accountId.trim().length === 0}
+          className="btn btn-main"
+          disabled={busy || chosen === undefined || chosen.disabled}
           onClick={() => act(true)}
         >
           Turn off
         </button>
         <button
           type="button"
-          className="console__btn"
-          disabled={busy || accountId.trim().length === 0}
+          className="btn"
+          disabled={busy || chosen === undefined || !chosen.disabled}
           onClick={() => act(false)}
         >
           Turn on
@@ -624,7 +684,7 @@ function OrganisationForm({ onMinted }: { onMinted: (m: Minted) => void }) {
         disabled={busy}
         required
       />
-      <button type="submit" className="console__btn btn-main" disabled={busy || displayName.trim().length === 0}>
+      <button type="submit" className="btn btn-main" disabled={busy || displayName.trim().length === 0}>
         {busy ? 'Creating…' : 'Create the organisation and its setup link'}
       </button>
       {error && (

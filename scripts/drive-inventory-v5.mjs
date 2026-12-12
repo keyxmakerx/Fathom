@@ -383,7 +383,7 @@ try {
   await page.locator('.inv-rackp .inv-page__list--rack button').first().click();
   await page.waitForSelector('.inv-plug', { timeout: 10_000 });
   await page.getByRole('tab', { name: /^Notes/ }).click();
-  check('a device reached by a link still has its Notes', (await page.locator('textarea[placeholder="add a note"]').count()) === 1);
+  check('a device reached by a link still has its Notes', (await page.locator('textarea[placeholder="Add a note"]').count()) === 1);
   await page.getByRole('tab', { name: /^History/ }).click();
   check('and its History', (await page.locator('.inv-page__body').innerText()).length > 0);
   await page.waitForTimeout(400); // the address follows a tab a moment after the click

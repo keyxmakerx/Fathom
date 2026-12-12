@@ -410,7 +410,7 @@ async function runProof(ctx) {
 
   await C.reload();
   await openMyPasswords(C);
-  check('5. Cy, who holds nothing, sees no passwords at all', /No passwords are shared with you yet/.test(await C.getByTestId('vault-passwords').innerText()));
+  check('5. Cy, who holds nothing, sees no passwords at all', /No logins are shared with you yet/.test(await C.getByTestId('vault-passwords').innerText()));
   await shot(C, '10-cy-sees-nothing');
 
   // ---- 6. the admin sees both, reads only one, and opens Bob's with the sheet ---------------
