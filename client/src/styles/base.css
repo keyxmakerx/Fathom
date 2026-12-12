@@ -210,7 +210,7 @@
   background: transparent;
   color: var(--muted);
 }
-:where(.btn-group) > :where(* + *) {
+:where(.btn-group) > :where(:not(:first-child)) {
   border-left: var(--rule-hair) solid var(--control-line);
 }
 :where(.btn-group) > :where(button:not(:disabled):hover),
