@@ -121,7 +121,7 @@ export function nextLabel(taken: ReadonlySet<string>, prefix: string): string {
 }
 
 /** A short count of a face's ports, "8 RJ45 · 4 SFP+ · con · usb", for the panel's Faces list. */
-export function faceSummary(ports: readonly PortView[], names: (connector: string) => string): string {
+export function faceSummary(ports: ReadonlyArray<Pick<PortView, 'label' | 'connector' | 'service'>>, names: (connector: string) => string): string {
   const named: string[] = [];
   const counts = new Map<string, number>();
   for (const p of ports) {

@@ -218,6 +218,7 @@ try {
     await page.waitForSelector('.face-panel__said');
     check('[save] saved to the catalogue, version 1', (await page.locator('.face-panel__said').innerText()).includes('Edge 4, version 1'));
     check('[save] the box says what it was drawn as', (await T(page, 'face-model').innerText()).includes('Edge 4'));
+    check('[save] unvouched, and the maker is not offered Sign', (await T(page, 'face-model').innerText()).includes('Unvouched') && (await page.getByRole('button', { name: /to sign/ }).count()) === 0);
     await shot(page, 'faces-06-saved');
     await leave(page);
 
@@ -245,15 +246,27 @@ try {
     await shot(page, 'faces-08-moving');
     await page.mouse.up();
     await settle(page);
+    check('[changed since] a box edited after its save no longer claims the version', (await T(page, 'face-model').innerText()).includes('Changed since'));
+    // Version 2 is saved as though by someone else, so the drive's Steward may review and sign it.
+    await page.evaluate(() => { window.__drawnByOther__ = true; });
     await page.getByRole('button', { name: 'Save as a model…' }).click();
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.waitForSelector('.face-panel__said');
     check('[version 2] saved as the next version', (await page.locator('.face-panel__said').innerText()).includes('version 2'));
+    await page.getByRole('button', { name: 'Review version 2 to sign…' }).click();
+    await settle(page, 200);
+    const preview = await T(page, 'drawing-preview').innerText();
+    check('[sign] the Sign view shows the catalogue version, with its citation', preview.includes('Version 2 as the catalogue holds it') && preview.includes('8 RJ45') && preview.includes('page 12'), preview);
+    await shot(page, 'faces-08b-sign');
+    await page.getByRole('button', { name: 'Sign version 2 as drawn here' }).click();
+    await settle(page);
+    check('[sign] signed, the box says it is vouched for', (await T(page, 'face-model').innerText()).includes('Vouched for by a Steward'), await T(page, 'face-model').innerText());
     await leave(page);
 
     await openDevice(page, 'fw-02');
     check('[banner] fw-02 says its model has a newer drawing', (await T(page, 'model-banner').count()) === 1);
     const words = await T(page, 'model-banner').innerText();
+    check('[banner] says the newer version is vouched', /vouched for by a Steward/.test(words), words);
     check('[banner] offers this box, all, and what changes', /Update this box/i.test(words) && /Update all 2 boxes/i.test(words) && /See what changes/i.test(words), words);
     await page.getByRole('button', { name: 'See what changes' }).click();
     await settle(page, 200);

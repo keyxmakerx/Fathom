@@ -162,6 +162,8 @@ declare global {
     __noSignal__?: boolean;
     /** A drive sets this to make every save answer 503, to prove what the client does then. */
     __failSaves__?: boolean;
+    /** d62: versions saved from now on were drawn by someone else, so the drive's Steward may sign them. */
+    __drawnByOther__?: boolean;
     /** The design's AI ideas, as the server lists them (ADR-0072); none unless a script sets some. */
     __aiIdeas__?: unknown[];
   }
@@ -410,9 +412,17 @@ async function main() {
       const id = sent.model ?? `01JMODEL${String(new Set(drawnModels.map((m) => m.id)).size + 1).padStart(18, '0')}`;
       const have = drawnModels.filter((m) => m.id === id).length;
       if (sent.model !== undefined && sent.base !== have) return json({ error: 'conflict', current: have }, 409);
-      const made = { id, version: have + 1, createdBy: ME, createdAt: Math.floor(Date.now() / 1000), drawing: sent.drawing, signedBy: null };
+      const made = { id, version: have + 1, createdBy: window.__drawnByOther__ ? 'another-account' : ME, createdAt: Math.floor(Date.now() / 1000), drawing: sent.drawing, signedBy: null };
       drawnModels.push(made);
       return json(made);
+    }
+    const signing = /^(.*)\/drawn-models\/([^/]+)\/versions\/(\d+)\/sign$/.exec(p);
+    if (signing && signing[1] === org && method === 'POST') {
+      const v = drawnModels.find((m) => m.id === decodeURIComponent(signing[2]!) && m.version === Number(signing[3]));
+      if (!v) return json({ error: 'not found' }, 404);
+      if (v.createdBy === ME) return json({ error: 'the maker cannot sign' }, 403);
+      v.signedBy = ME;
+      return new Response(null, { status: 204 });
     }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });

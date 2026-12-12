@@ -4,9 +4,10 @@
 import { useState, type JSX } from 'react';
 
 import type { PortFace } from '../../../document/compat';
-import { BAY_SHAPES, type BoxKind, type FaceMarkView, type MarkPlace, type MarkShape } from '../../../document/faceMarks';
+import { BAY_SHAPES, type BoxKind, type Drawing, type FaceMarkView, type MarkPlace, type MarkShape } from '../../../document/faceMarks';
 import type { ChassisView } from '../../../document/view';
 import { connectorName } from '../../drawing/faceplate';
+import { DrawingPreview } from './DrawingPreview';
 import { EDITOR_FACES, FACE_NAMES, faceOffered, faceSummary, type PortRect } from './faceItems';
 import { PRESETS, layOut, type PresetName } from './facePresets';
 
@@ -24,14 +25,26 @@ export interface FacePanelModel {
   loaded: boolean;
   error: string | null;
   /** The model and version this box was drawn from, if it was saved or placed from one. */
-  current: { id: string; name: string; version: number; latest: number; signedBy: string | null } | null;
-  /** A Steward of the organisation who did not draw this version may vouch for it. */
+  current: {
+    id: string;
+    name: string;
+    version: number;
+    latest: number;
+    signedBy: string | null;
+    /** Do the box's faces still equal that version's drawing? Only then does its vouch count here. */
+    matches: boolean;
+    /** Is the model's newest version vouched for? */
+    latestSigned: boolean;
+  } | null;
+  /** The catalogue's copy of that version, which is what a Steward signs. */
+  signing: { drawing: Drawing; version: number } | null;
+  /** A Steward of the organisation who did not draw this version may vouch for it, once. */
   canSign: boolean;
   /** Saves the box's drawing; resolves to the words to show. */
   onSave: (meta: SaveMeta, asNewVersion: boolean) => Promise<string>;
   onSign: () => Promise<void>;
   /** The newest version of every model in the catalogue, to draw this box from. */
-  choices: Array<{ id: string; name: string; version: number }>;
+  choices: Array<{ id: string; name: string; version: number; signed: boolean }>;
   /** Draws this box from a model. Answers the ports the drawing has not got when no choice was made
    * (nothing changed), else null. */
   onUse: (modelId: string, removeGone?: boolean) => string[] | null;
@@ -217,8 +230,14 @@ function ModelSection({ chassis, model }: { chassis: ChassisView; model: FacePan
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState(false);
   const cur = model.current;
-  const [meta, setMeta] = useState<SaveMeta>({ name: cur?.name ?? (chassis.hostname || ''), vendor: '', cite: '', read_on: '', note: '' });
+  // A next version starts from the words of the version the box was drawn from, citation included.
+  const startingMeta = (): SaveMeta => {
+    const was = model.signing?.drawing;
+    return { name: cur?.name ?? (chassis.hostname || ''), vendor: was?.vendor ?? '', cite: was?.cite ?? '', read_on: was?.read_on ?? '', note: was?.note ?? '' };
+  };
+  const [meta, setMeta] = useState<SaveMeta>(startingMeta);
   const [asNew, setAsNew] = useState(cur === null);
   const set = (k: keyof SaveMeta) => (e: { target: { value: string } }) => setMeta((m) => ({ ...m, [k]: e.target.value }));
 
@@ -239,6 +258,7 @@ function ModelSection({ chassis, model }: { chassis: ChassisView; model: FacePan
     setFailed(null);
     try {
       await model.onSign();
+      setReviewing(false);
     } catch (e) {
       setFailed(e instanceof Error ? e.message : String(e));
     } finally {
@@ -252,15 +272,30 @@ function ModelSection({ chassis, model }: { chassis: ChassisView; model: FacePan
       {cur ? (
         <p className="face-panel__quiet" data-testid="face-model">
           Drawn as <b>{cur.name}</b>, version {cur.version}
-          {cur.latest > cur.version ? ` (version ${cur.latest} is newer)` : ''}. {cur.signedBy ? 'Vouched for by a Steward.' : 'Unvouched until a Steward signs it.'}
+          {cur.latest > cur.version ? ` (version ${cur.latest} is newer and ${cur.latestSigned ? 'vouched' : 'unvouched'})` : ''}.{' '}
+          {!cur.matches ? 'Changed since: this box no longer matches that version, so no Steward has vouched for what it shows.' : cur.signedBy ? 'Vouched for by a Steward.' : 'Unvouched until a Steward signs it.'}
         </p>
       ) : (
         <p className="face-panel__quiet">Not saved as a model yet. Saved, it goes in the organisation’s catalogue for every box like this one.</p>
       )}
-      {cur && model.canSign && !cur.signedBy && (
-        <button type="button" className="btn btn-small" disabled={busy} onClick={() => void sign()}>
-          Sign version {cur.version}
+      {cur && model.canSign && model.signing && !reviewing && (
+        <button type="button" className="btn btn-small" onClick={() => setReviewing(true)}>
+          Review version {model.signing.version} to sign…
         </button>
+      )}
+      {cur && model.canSign && model.signing && reviewing && (
+        <div className="face-panel__sign" role="group" aria-label={`Sign version ${model.signing.version}`}>
+          <DrawingPreview drawing={model.signing.drawing} version={model.signing.version} />
+          <p className="face-panel__quiet">Signing vouches for the drawing above, which every box placed from this version gets, not for this box as it is now.</p>
+          <div className="face-panel__row">
+            <button type="button" className="btn btn-small btn-main" disabled={busy} onClick={() => void sign()}>
+              Sign version {model.signing.version} as drawn here
+            </button>
+            <button type="button" className="btn btn-small btn-quiet" onClick={() => setReviewing(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
       )}
       {said && (
         <p className="face-panel__said" role="status">
@@ -276,7 +311,7 @@ function ModelSection({ chassis, model }: { chassis: ChassisView; model: FacePan
       {!model.available ? (
         <p className="face-panel__quiet">This design is in no organisation, so there is no catalogue to keep a model in.</p>
       ) : !open ? (
-        <button type="button" className="btn face-panel__wide" onClick={() => setOpen(true)} disabled={!model.loaded}>
+        <button type="button" className="btn face-panel__wide" onClick={() => (setMeta(startingMeta()), setOpen(true))} disabled={!model.loaded}>
           Save as a model…
         </button>
       ) : (
@@ -344,7 +379,7 @@ function UseModel({ model }: { model: FacePanelModel }): JSX.Element {
         <select value={pick} onChange={(e) => (setPick(e.target.value), setGone(null))} data-testid="face-use-model">
           {model.choices.map((c) => (
             <option key={c.id} value={c.id}>
-              {c.name} · version {c.version}
+              {c.name} · version {c.version} · {c.signed ? 'vouched' : 'unvouched'}
             </option>
           ))}
         </select>

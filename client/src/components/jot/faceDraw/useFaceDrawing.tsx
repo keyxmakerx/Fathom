@@ -11,6 +11,7 @@ import {
   editFace,
   markDrawnAs,
   planUpdate,
+  sameFaces,
   setMarkText,
   type FaceEdit,
 } from '../../../document/faceMarks';
@@ -42,13 +43,20 @@ export function useFaceDrawing(args: { doc: Document | null; write: Write; organ
       const versions = ref ? (models.models.get(ref.id) ?? []) : [];
       const mine = versions.find((v) => v.version === ref?.version);
       const newest = versions[versions.length - 1];
-      const current = ref ? { id: ref.id, name: (mine ?? newest)?.drawing.name ?? 'this model', version: ref.version, latest: Math.max(ref.version, newest?.version ?? 0), signedBy: mine?.signedBy ?? null } : null;
+      // The box says it is drawn from a version only while its faces still are that version: a box
+      // edited since, or pointed at a version it was never drawn from, does not borrow its vouch.
+      const shape = { kind: boxKindOf(device), heightU: device.heightU };
+      const matches = doc !== null && mine !== undefined && sameFaces(captureDrawing(doc, device.id, shape, { name: '' }), mine.drawing);
+      const current = ref
+        ? { id: ref.id, name: (mine ?? newest)?.drawing.name ?? 'this model', version: ref.version, latest: Math.max(ref.version, newest?.version ?? 0), signedBy: mine?.signedBy ?? null, matches, latestSigned: (newest?.signedBy ?? null) !== null }
+        : null;
       return {
         available: organisationId !== null,
         loaded: models.loaded,
         error: models.error,
         current,
-        canSign: models.steward && mine !== undefined && mine.createdBy !== accountId,
+        signing: mine ? { drawing: mine.drawing, version: mine.version } : null,
+        canSign: models.steward && mine !== undefined && mine.signedBy === null && mine.createdBy !== accountId,
         onSave: async (meta: SaveMeta, asNewVersion: boolean) => {
           const now = latest.current.doc;
           if (!now) throw new Error('The design is not open.');
@@ -61,7 +69,7 @@ export function useFaceDrawing(args: { doc: Document | null; write: Write; organ
         onSign: async () => {
           if (current) await models.sign(current.id, current.version);
         },
-        choices: [...models.models.values()].map((vs) => vs[vs.length - 1]!).map((v) => ({ id: v.id, name: v.drawing.name, version: v.version })),
+        choices: [...models.models.values()].map((vs) => vs[vs.length - 1]!).map((v) => ({ id: v.id, name: v.drawing.name, version: v.version, signed: v.signedBy !== null })),
         onUse: (modelId: string, removeGone?: boolean) => {
           const vs = models.models.get(modelId) ?? [];
           const v = vs[vs.length - 1];
@@ -74,7 +82,7 @@ export function useFaceDrawing(args: { doc: Document | null; write: Write; organ
         },
       };
     },
-    [models, organisationId, accountId],
+    [doc, models, organisationId, accountId],
   );
 
   const renderFaceEditor = useCallback(
@@ -115,6 +123,7 @@ export function useFaceDrawing(args: { doc: Document | null; write: Write; organ
             from: ref.version,
             to: newest.version,
             savedAt: newest.createdAt,
+            signed: newest.signedBy !== null,
             others: others.length,
             plan,
             removedAll,

@@ -621,6 +621,31 @@ function applyDrawingInto(b: Build, chassisId: string, drawing: Drawing, ref: { 
   setNodeField(b, chassisId, 'Chassis.drawn_version', uint(ref.version, 16));
 }
 
+/** Does a box's drawing show the same faces as a catalogue version's? Ports by face and label, with
+ * their connector, service and centre (a millimetre either way, the rounding a plate place keeps);
+ * marks exactly. The name, vendor and citation are the version's own and not compared. A box that
+ * says it was drawn from a version but no longer matches it is "changed since", and never shows
+ * that version's signature. */
+export function sameFaces(box: Drawing, version: Drawing): boolean {
+  if (box.kind !== version.kind || (box.kind === 'rack' && (box.height_u ?? 1) !== (version.height_u ?? 1))) return false;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1;
+  const markKey = (m: DrawnMark) => JSON.stringify([m.shape, m.x_mm, m.y_mm, m.w_mm ?? null, m.h_mm ?? null, m.points ?? null, m.text ?? null]);
+  for (const f of PORT_FACE_VALUES) {
+    const a = box.faces[f] ?? { ports: [], marks: [] };
+    const b = version.faces[f] ?? { ports: [], marks: [] };
+    if (a.ports.length !== b.ports.length || a.marks.length !== b.marks.length) return false;
+    const theirs = new Map(b.ports.map((p) => [p.label, p]));
+    for (const p of a.ports) {
+      const q = theirs.get(p.label);
+      if (!q || q.connector !== p.connector || (q.service ?? null) !== (p.service ?? null) || !near(p.x_mm, q.x_mm) || !near(p.y_mm, q.y_mm)) return false;
+    }
+    const mine = a.marks.map(markKey).sort();
+    const other = b.marks.map(markKey).sort();
+    if (mine.some((k, i) => k !== other[i])) return false;
+  }
+  return true;
+}
+
 /** Every live box in the design drawn from model `modelId`, with the version each was drawn from. */
 export function boxesDrawnFrom(doc: Document, modelId: string): Array<{ id: string; version: number }> {
   return doc.nodes

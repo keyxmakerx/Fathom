@@ -15,6 +15,7 @@ import {
   planUpdate,
   placeMarks,
   removeMarks,
+  sameFaces,
   setMarkText,
   UpdateNeedsChoiceError,
   type Drawing,
@@ -166,5 +167,18 @@ describe('one face edit (the editor)', () => {
     expect(() => editFace(cabled, chassisId, FREE, 'front', { removePorts: [port.id] })).toThrow(CabledPortError);
     const gone = editFace(doc, chassisId, FREE, 'front', { removePorts: [port.id] });
     expect(portByLabel(gone, chassisId, 'igc0')).toBeUndefined();
+  });
+});
+
+describe('a box against the version it was drawn from', () => {
+  it('matches until a face is edited, and never matches another drawing', () => {
+    const { doc, chassisId } = box(2);
+    const FREE = { kind: 'free' as const, heightU: 1 };
+    const drawn = captureDrawing(doc, chassisId, FREE, { name: 'Edge 4' });
+    expect(sameFaces(captureDrawing(doc, chassisId, FREE, { name: 'other words' }), drawn)).toBe(true);
+    const edited = editFace(doc, chassisId, FREE, 'front', { addMarks: [{ face: 'front', shape: 'light', x: 5, y: 5 }] });
+    expect(sameFaces(captureDrawing(edited, chassisId, FREE, { name: 'Edge 4' }), drawn)).toBe(false);
+    const other: Drawing = { name: 'Edge 4', kind: 'free', faces: { front: { ports: [{ label: 'igc0', connector: 'rj45', x_mm: 1, y_mm: 1 }], marks: [] } } };
+    expect(sameFaces(drawn, other)).toBe(false);
   });
 });

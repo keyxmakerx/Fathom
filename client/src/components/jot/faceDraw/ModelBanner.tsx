@@ -13,6 +13,8 @@ export interface BannerUpdate {
   to: number;
   /** When the newer version was saved, seconds since 1970. */
   savedAt: number;
+  /** Has a Steward vouched for the newer version? */
+  signed: boolean;
   /** Other boxes in the design drawn from an older version of the same model. */
   others: number;
   /** What updating this box would change. */
@@ -40,7 +42,7 @@ export function ModelBanner({ u }: { u: BannerUpdate }): JSX.Element {
     <div className="model-banner" role="region" aria-label="Newer drawing" data-testid="model-banner" onPointerDown={(e) => e.stopPropagation()}>
       <p className="model-banner__head">{u.host}’s model has a newer drawing.</p>
       <p className="model-banner__body">
-        {u.name} version {u.to} was saved on {day}. {u.host} keeps the drawing it was placed with, version {u.from}, until you say so.
+        {u.name} version {u.to} was saved on {day} and is {u.signed ? 'vouched for by a Steward' : 'unvouched: no Steward has signed it yet'}. {u.host} keeps the drawing it was placed with, version {u.from}, until you say so.
       </p>
       {asking === null ? (
         <div className="model-banner__row">

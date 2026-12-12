@@ -435,3 +435,48 @@
     border-top: var(--rule-hair) solid var(--hairline);
   }
 }
+
+/* The Sign view: the catalogue's version, drawn from its own content. */
+.face-panel__sign {
+  margin: var(--s2) 0;
+  padding: var(--s2);
+  border: 1px solid var(--hairline);
+}
+.drawing-preview {
+  margin: 0;
+}
+.drawing-preview__row {
+  display: grid;
+  grid-template-columns: 3.5em 1fr;
+  gap: var(--s1);
+  align-items: start;
+  margin: var(--s1) 0;
+}
+.drawing-preview__row > .face-panel__quiet {
+  grid-column: 2;
+  margin: 0;
+}
+.drawing-preview__name {
+  font-size: var(--t-small);
+}
+.drawing-preview__face {
+  width: 100%;
+  max-height: 120px;
+}
+.drawing-preview__plate {
+  fill: var(--page);
+  stroke: var(--ink);
+  stroke-width: 1;
+}
+.drawing-preview__mark {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+.drawing-preview__port {
+  fill: var(--ink);
+}
+.drawing-preview__nocite {
+  background: var(--caution-wash);
+  padding: var(--s1);
+}

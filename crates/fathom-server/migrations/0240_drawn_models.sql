@@ -47,6 +47,15 @@ CREATE POLICY drawn_models_readable ON drawn_models
 CREATE POLICY drawn_models_insertable ON drawn_models
     FOR INSERT WITH CHECK (organisation_id = current_setting('app.tenant_id', true));
 
+-- Every version is kept: no role, the owner's included, updates, deletes or truncates one
+-- (the same fence 0071 and 0072 put on their tables).
+CREATE TRIGGER drawn_models_append_only
+    BEFORE UPDATE OR DELETE ON drawn_models
+    FOR EACH ROW EXECUTE FUNCTION fathom_authority_is_append_only();
+CREATE TRIGGER drawn_models_no_truncate
+    BEFORE TRUNCATE ON drawn_models
+    FOR EACH STATEMENT EXECUTE FUNCTION fathom_authority_is_append_only();
+
 -- ---------------------------------------------------------------------------
 -- B. drawn_model_signatures
 -- ---------------------------------------------------------------------------
@@ -62,7 +71,7 @@ CREATE TABLE IF NOT EXISTS drawn_model_signatures (
     nonce           bytea       NOT NULL CHECK (octet_length(nonce) = 12),
     PRIMARY KEY (organisation_id, model_id, version),
     FOREIGN KEY (organisation_id, model_id, version)
-        REFERENCES drawn_models (organisation_id, model_id, version) ON DELETE CASCADE
+        REFERENCES drawn_models (organisation_id, model_id, version)
 );
 
 ALTER TABLE drawn_model_signatures ENABLE ROW LEVEL SECURITY;
@@ -74,3 +83,10 @@ CREATE POLICY drawn_model_signatures_readable ON drawn_model_signatures
     FOR SELECT USING (organisation_id = current_setting('app.tenant_id', true));
 CREATE POLICY drawn_model_signatures_insertable ON drawn_model_signatures
     FOR INSERT WITH CHECK (organisation_id = current_setting('app.tenant_id', true));
+
+CREATE TRIGGER drawn_model_signatures_append_only
+    BEFORE UPDATE OR DELETE ON drawn_model_signatures
+    FOR EACH ROW EXECUTE FUNCTION fathom_authority_is_append_only();
+CREATE TRIGGER drawn_model_signatures_no_truncate
+    BEFORE TRUNCATE ON drawn_model_signatures
+    FOR EACH STATEMENT EXECUTE FUNCTION fathom_authority_is_append_only();

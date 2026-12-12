@@ -3352,6 +3352,11 @@ fn validate_payload(body: &[u8]) -> Result<(u32, &[u8]), RouteError> {
     if let Some((kind, line)) = fathom_workspace::find_credential(&graph) {
         return Err(DesignError::CredentialInPayload { kind, line }.into());
     }
+    // A drawn face's marks are bounded and plain (ADR-0101 §3): the one check `heads.rs` runs
+    // on every change, run here on every whole version and every new design.
+    if let Some(why) = crate::drawn_models::bad_marks_in(&graph) {
+        return Err(DesignError::ChangeRefused(why.to_string()).into());
+    }
 
     Ok((schema_version, payload))
 }

@@ -13,6 +13,7 @@ import { FaceEditor } from './FaceEditor';
 import type { FacePanelModel } from './FacePanel';
 import { FacePanel } from './FacePanel';
 import { portRects } from './faceItems';
+import { DrawingPreview } from './DrawingPreview';
 import { ModelBanner } from './ModelBanner';
 
 function freeBox(): { chassis: ChassisView; doc: ReturnType<typeof emptyDocument>; id: string } {
@@ -23,7 +24,7 @@ function freeBox(): { chassis: ChassisView; doc: ReturnType<typeof emptyDocument
   return { chassis, doc, id: made.chassisId };
 }
 
-const model: FacePanelModel = { available: true, loaded: true, error: null, current: null, canSign: false, onSave: async () => '', onSign: async () => {}, choices: [], onUse: () => null };
+const model: FacePanelModel = { available: true, loaded: true, error: null, current: null, signing: null, canSign: false, onSave: async () => '', onSign: async () => {}, choices: [], onUse: () => null };
 const noop = () => {};
 
 describe('the face editor, first drawn', () => {
@@ -68,14 +69,59 @@ describe('the newer-drawing banner', () => {
     const drawing: Drawing = { name: 'Edge 4', kind: 'free', faces: { front: { ports: [{ label: 'xe0', connector: 'sfp_plus', x_mm: 20, y_mm: 20 }], marks: [] } } };
     const plan = planUpdate(doc, id, drawing);
     const html = renderToStaticMarkup(
-      createElement(ModelBanner, { u: { host: 'fw-01', name: 'Edge 4', from: 1, to: 2, savedAt: 1_765_000_000, others: 2, plan, removedAll: plan.removed, onUpdate: noop } }),
+      createElement(ModelBanner, { u: { host: 'fw-01', name: 'Edge 4', from: 1, to: 2, savedAt: 1_765_000_000, signed: false, others: 2, plan, removedAll: plan.removed, onUpdate: noop } }),
     );
     expect(html).toContain('fw-01’s model has a newer drawing.');
     expect(html).toContain('Edge 4 version 2');
+    expect(html).toContain('unvouched: no Steward has signed it yet');
     expect(html).toContain('version 1, until you say so');
     expect(html).toContain('Update this box');
     expect(html).toContain('Update all 3 boxes');
     expect(html).toContain('See what changes');
     expect(plan.removed.map((r) => r.label).sort()).toEqual(['xe1', 'xe2', 'xe3']);
+  });
+});
+
+describe('the model a box is drawn from', () => {
+  const drawing: Drawing = {
+    name: 'Edge 4',
+    kind: 'free',
+    faces: { front: { ports: [{ label: 'xe0', connector: 'sfp_plus', x_mm: 20, y_mm: 20 }], marks: [{ shape: 'rect', x_mm: 0, y_mm: 0, w_mm: 200, h_mm: 100 }] }, rear: { ports: [], marks: [{ shape: 'psu_bay', x_mm: 10, y_mm: 10 }] } },
+    cite: 'Edge 4 hardware guide, page 12',
+    read_on: '2026-12-01',
+  };
+  const current = { id: 'm1', name: 'Edge 4', version: 1, latest: 1, signedBy: 'steward-1', matches: true, latestSigned: true };
+  const panel = (m: FacePanelModel) => {
+    const { chassis } = freeBox();
+    return renderToStaticMarkup(createElement(FacePanel, { chassis, face: 'front', kind: 'free', size: { w: 210, h: 450 }, selectedIds: new Set<string>(), ports: [], marks: [], onLayOut: noop, onSetText: noop, onPlaceMark: noop, model: m }));
+  };
+
+  it('says vouched only while the box still matches the signed version', () => {
+    expect(panel({ ...model, current })).toContain('Vouched for by a Steward.');
+    const edited = panel({ ...model, current: { ...current, matches: false } });
+    expect(edited).toContain('Changed since');
+    expect(edited).not.toContain('Vouched for by a Steward.');
+  });
+
+  it('offers a Steward the catalogue version to review, never the box', () => {
+    const html = panel({ ...model, current: { ...current, signedBy: null }, signing: { drawing, version: 1 }, canSign: true });
+    expect(html).toContain('Review version 1 to sign');
+    expect(panel({ ...model, current: { ...current, signedBy: null }, signing: { drawing, version: 1 }, canSign: false })).not.toContain('to sign');
+  });
+
+  it('draws the version from its own content, with its citation', () => {
+    const html = renderToStaticMarkup(createElement(DrawingPreview, { drawing, version: 3 }));
+    expect(html).toContain('Version 3 as the catalogue holds it');
+    expect(html).toContain('1 SFP+');
+    expect(html).toContain('1 PSU bay');
+    expect(html).toContain('From: Edge 4 hardware guide, page 12, read on 2026-12-01.');
+    expect(html.match(/drawing-preview__port/g)).toHaveLength(1);
+    expect(renderToStaticMarkup(createElement(DrawingPreview, { drawing: { ...drawing, cite: undefined }, version: 3 }))).toContain('No citation');
+  });
+
+  it('says on Use whether each newest version is vouched', () => {
+    const html = panel({ ...model, choices: [{ id: 'm1', name: 'Edge 4', version: 2, signed: false }, { id: 'm2', name: 'Core 8', version: 1, signed: true }] });
+    expect(html).toContain('Edge 4 · version 2 · unvouched');
+    expect(html).toContain('Core 8 · version 1 · vouched');
   });
 });

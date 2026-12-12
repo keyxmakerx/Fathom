@@ -2195,8 +2195,6 @@ async fn write_change_as(
     // kind retired was answered above, and stored changes replay without this.
     fathom_workspace::refuse_retired_kinds(&parsed)
         .map_err(|e| DesignError::ChangeRefused(e.to_string()))?;
-    // A drawn mark's points and text are bounded and plain (ADR-0101 §3).
-    crate::drawn_models::refuse_bad_marks(&parsed)?;
 
     let (current, tip) = head_snapshot(tx, &design_text, &tenant).await?;
     if current == 0 {

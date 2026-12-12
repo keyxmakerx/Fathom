@@ -34,10 +34,14 @@ a face, nothing held a face's size, and a template was a list of ports, not a dr
    version kept, sealed under the organisation content key as faceplate templates are (the seal, open and
    lock code is shared, `org_sealed.rs`). Anyone with `draw` saves; the server rebuilds the drawing from
    known keys and refuses anything else, caps its counts and lengths, and refuses text with unsafe
-   characters (`field_defs::is_unsafe_char`), and the same check runs on a `FaceMark`'s text and corners
-   in every written change. A version is **unvouched until signed** by a Steward at the organisation's
-   root who did not save it; the save form asks where the drawing comes from and washes the box while
-   it is empty. No models were kept in a browser, so none move up.
+   characters (`field_defs::is_unsafe_char`). The same bounds hold for `FaceMark`s in a design on every
+   write path (`drawn_models::bad_marks_in`, run on the graph a change would make in `heads::apply` and
+   on every whole save in `validate_payload`): plain text of at most 64 characters, at most 64 corners,
+   every millimetre at most 5000, and at most 256 marks on one box. Versions and signatures are
+   append-only in the database (the same triggers as migrations 0071 and 0072). A version is
+   **unvouched until signed** by a Steward at the organisation's root who did not save it; the save
+   form asks where the drawing comes from, washes the box while it is empty, and starts a next version
+   from the citation of the one before. No models were kept in a browser, so none move up.
 5. **A placed box keeps its drawing.** `Chassis.drawn_model` and `drawn_version` say which version it was
    drawn from. A newer version is never applied silently: the opened box says so and offers **Update this
    box**, **Update all** (every box drawn from an older version of that model, one undo step) and **See
@@ -45,7 +49,13 @@ a face, nothing held a face's size, and a template was a list of ports, not a dr
    cable. A port the new drawing has not got is named first and the update waits for the choice: keep it,
    or take it off (a cable in it stays, with a loose end in Missing links). A box with no drawing yet can
    be drawn from any saved model the same way.
-6. **What does not happen here.** The editor never takes off a cabled port; jot mode's own removal does
+6. **A vouch belongs to the catalogue's version, not to a box.** The Sign view draws the version from
+   the catalogue's own copy, with its citation, and signs that version; it never shows the opened box.
+   A box says it is vouched for only while its faces still equal that version's drawing (`sameFaces`:
+   the same ports by label, connector and service within a millimetre, and the same marks). A box
+   edited since, or pointed at a version it was not drawn from, says **Changed since** instead. The
+   update banner and the list of models to draw from say whether each newest version is vouched.
+7. **What does not happen here.** The editor never takes off a cabled port; jot mode's own removal does
    that. A bay does not yet know which part sits in it: it draws its slot name.
 
 ## Consequences

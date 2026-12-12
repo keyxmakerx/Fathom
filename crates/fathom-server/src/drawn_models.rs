@@ -11,17 +11,18 @@
 //! the organisation content key ([`org_sealed`]); a signature is a sealed row of its own whose
 //! associated data binds the version it signs.
 //!
-//! This module also holds [`refuse_bad_marks`], the server's check on the `FaceMark` text a
-//! design change carries (ADR-0101 §3): a polyline's points are bounded and well formed, and a
-//! label holds no control or invisible characters.
+//! This module also holds [`bad_marks_in`], the server's check on the `FaceMark`s a design
+//! write would leave (ADR-0101 §3): corners, text, place and size bounded and plain, and at most
+//! 256 marks on a box.
 
 use std::collections::BTreeMap;
 
 use deadpool_postgres::Transaction;
 use fathom_canon::Json;
-use fathom_graph::{Op, StoredPresence};
-use fathom_ir::generated::ir_types::FaceMarkField;
-use fathom_workspace::Change;
+use fathom_graph::{Graph, NodeId};
+use fathom_ir::bag::{typed, FieldKey};
+use fathom_ir::generated::ir_types::{EdgeKind, FaceMarkField, NodeKind};
+use fathom_ir::scalar::Text;
 
 use crate::designs::DesignError;
 use crate::field_defs::{is_unsafe_char, require_draw};
@@ -669,62 +670,155 @@ pub async fn sign(
 }
 
 // ---------------------------------------------------------------------------
-// The check on a design change
+// The check on every write of a design
 // ---------------------------------------------------------------------------
 
-fn strings_in<'a>(j: &'a Json, out: &mut Vec<&'a str>) {
-    match j {
-        Json::Str(s) => out.push(s),
-        Json::Arr(items) => items.iter().for_each(|i| strings_in(i, out)),
-        Json::Obj(m) => m.values().for_each(|v| strings_in(v, out)),
-        _ => {}
-    }
-}
-
-/// Refuses a change that sets a `FaceMark.points` the drawing would not accept (more than 64
-/// corners, or not `"x,y x,y"` in millimetres), or a `FaceMark.text` holding control or
-/// invisible characters or longer than 64 characters. Run where a change is submitted.
-pub fn refuse_bad_marks(change: &Change) -> Result<(), DesignError> {
+/// What is wrong with the face marks in a design, if anything (ADR-0101 §3): a mark's corners
+/// (at most 64, `"x,y x,y"`, each at most 5000 mm), its text (at most 64 characters, no control or
+/// invisible characters), its place and size (at most 5000 mm), or more than 256 marks on one box.
+/// Read on the graph a write would leave, so a change and a whole version meet the one check:
+/// `heads.rs` runs it on every change as it applies, `design_api.rs`'s `validate_payload` on every
+/// whole version and every new design. A value a mark once held is checked too, as the redaction
+/// gate's history walk is, so a bad value cannot ride in a version's history.
+pub fn bad_marks_in(graph: &Graph) -> Option<&'static str> {
     let points = FaceMarkField::Points.key();
     let text = FaceMarkField::Text.key();
-    let mut values = change.values.iter();
-    for op in &change.batch.ops {
-        let Op::SetField { key, presence, .. } = op else {
-            continue;
-        };
-        if *presence != StoredPresence::Set {
-            continue;
-        }
-        let Some(value) = values.next() else {
-            break;
-        };
-        if *key != points && *key != text {
-            continue;
-        }
-        let mut found = Vec::new();
-        strings_in(value, &mut found);
-        for s in found {
-            if *key == points && !points_ok(s) {
-                return Err(DesignError::ChangeRefused(
-                    "a polyline's points are \"x,y x,y\" in millimetres, at most 64".to_string(),
-                ));
+    let sizes = [
+        FaceMarkField::XMm.key(),
+        FaceMarkField::YMm.key(),
+        FaceMarkField::WMm.key(),
+        FaceMarkField::HMm.key(),
+    ];
+    let text_ok = |s: &str| !s.chars().any(is_unsafe_char) && s.chars().count() <= MAX_LABEL_CHARS;
+    let texts = |node: &fathom_graph::Node, key: FieldKey| -> Vec<String> {
+        let mut out: Vec<String> = typed::<Text, _>(node, key)
+            .ok()
+            .map(|t| t.0.clone())
+            .into_iter()
+            .collect();
+        if let Some(history) = graph.history(node.id.into(), key) {
+            for entry in history.entries() {
+                if let Some(t) = entry.value.as_ref().and_then(|v| v.downcast_ref::<Text>()) {
+                    out.push(t.0.clone());
+                }
             }
-            if *key == text
-                && (s.chars().any(is_unsafe_char) || s.chars().count() > MAX_LABEL_CHARS)
-            {
-                return Err(DesignError::ChangeRefused(
-                    "a mark's text is at most 64 characters, without control or invisible characters"
-                        .to_string(),
-                ));
+        }
+        out
+    };
+    for node in graph.nodes_of_kind(NodeKind::FaceMark) {
+        if texts(node, points).iter().any(|p| !points_ok(p)) {
+            return Some(
+                "a polyline's points are \"x,y x,y\" in millimetres, at most 64, each at most 5000",
+            );
+        }
+        if texts(node, text).iter().any(|t| !text_ok(t)) {
+            return Some(
+                "a mark's text is at most 64 characters, without control or invisible characters",
+            );
+        }
+        for key in sizes {
+            if typed::<u32, _>(node, key).is_ok_and(|v| i64::from(*v) > MAX_MM) {
+                return Some("a mark's place and size are at most 5000 mm");
             }
         }
     }
-    Ok(())
+    let mut per_box: BTreeMap<NodeId, usize> = BTreeMap::new();
+    for edge in graph.edges_of_kind(EdgeKind::HasMark) {
+        if edge.absent_since.is_some() {
+            continue;
+        }
+        let n = per_box.entry(edge.from).or_default();
+        *n += 1;
+        if *n > MAX_MARKS {
+            return Some("a box has at most 256 marks");
+        }
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A box with `n` marks; the first one's text and points as given.
+    fn a_box_with_marks(n: usize, text: Option<&str>, points: Option<&str>, x_mm: u32) -> Graph {
+        use fathom_graph::{
+            Actor, BatchId, Confidence, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
+        };
+        use fathom_id::Ulid;
+        let prov = |k: u128| ProvenanceRecord {
+            id: ProvenanceId(Ulid(k)),
+            origin: Origin::Hand,
+            asserted_at: Timestamp(0),
+            asserted_by: Actor::User(UserId(Ulid(9))),
+            confidence: Confidence::Asserted,
+            supersedes: None,
+        };
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(Ulid(1)), "marks").unwrap();
+        let chassis = g.insert_node(NodeKind::Chassis, Ulid(2), prov(3)).unwrap();
+        for i in 0..n as u128 {
+            let mark = g
+                .insert_node(NodeKind::FaceMark, Ulid(100 + i), prov(10_000 + i))
+                .unwrap();
+            g.insert_edge(
+                EdgeKind::HasMark,
+                Ulid(20_000 + i),
+                chassis,
+                mark,
+                prov(30_000 + i),
+            )
+            .unwrap();
+            g.set_field(
+                mark.into(),
+                FaceMarkField::XMm.key(),
+                x_mm,
+                prov(40_000 + i),
+            )
+            .unwrap();
+            if i == 0 {
+                if let Some(t) = text {
+                    g.set_field(
+                        mark.into(),
+                        FaceMarkField::Text.key(),
+                        Text(t.into()),
+                        prov(50_000),
+                    )
+                    .unwrap();
+                }
+                if let Some(p) = points {
+                    g.set_field(
+                        mark.into(),
+                        FaceMarkField::Points.key(),
+                        Text(p.into()),
+                        prov(50_001),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        g.end_batch().unwrap();
+        g
+    }
+
+    #[test]
+    fn marks_are_bounded_and_plain_on_every_write() {
+        assert_eq!(
+            bad_marks_in(&a_box_with_marks(3, Some("PSU 1"), Some("0,0 10,10"), 40)),
+            None
+        );
+        assert!(bad_marks_in(&a_box_with_marks(1, Some("PSU\u{202e}1"), None, 0)).is_some());
+        assert!(bad_marks_in(&a_box_with_marks(1, Some(&"x".repeat(65)), None, 0)).is_some());
+        let many = vec!["1,1"; 65].join(" ");
+        assert!(bad_marks_in(&a_box_with_marks(1, None, Some(&many), 0)).is_some());
+        assert!(bad_marks_in(&a_box_with_marks(1, None, Some("9999,9999"), 0)).is_some());
+        assert!(bad_marks_in(&a_box_with_marks(1, None, None, 5001)).is_some());
+        assert_eq!(
+            bad_marks_in(&a_box_with_marks(MAX_MARKS, None, None, 0)),
+            None
+        );
+        assert!(bad_marks_in(&a_box_with_marks(MAX_MARKS + 1, None, None, 0)).is_some());
+    }
 
     fn obj(pairs: &[(&str, Json)]) -> Json {
         Json::Obj(
@@ -838,48 +932,6 @@ mod tests {
             )]),
         )]);
         assert!(clean_drawing(drawing("rack", far)).is_err());
-    }
-
-    fn change_setting(key: fathom_ir::bag::FieldKey, value: Json) -> Change {
-        use fathom_graph::{Batch, BatchId, ElementId, NodeId, ProvenanceId};
-        use fathom_id::Ulid;
-        use fathom_ir::generated::ir_types::NodeKind;
-        let u = |n: u128| Ulid::from_parts(1_700_000_000_000, n).unwrap();
-        Change {
-            batch: Batch {
-                id: BatchId(u(1)),
-                label: "draw".into(),
-                ops: vec![Op::SetField {
-                    element: ElementId::Node(NodeId {
-                        kind: NodeKind::FaceMark,
-                        ulid: u(2),
-                    }),
-                    key,
-                    presence: StoredPresence::Set,
-                    prov: ProvenanceId(u(3)),
-                }],
-                comment: None,
-                reverses: None,
-            },
-            provenance: Vec::new(),
-            values: vec![value],
-        }
-    }
-
-    #[test]
-    fn a_design_change_with_bad_points_or_unsafe_mark_text_is_refused() {
-        let points = FaceMarkField::Points.key();
-        let text = FaceMarkField::Text.key();
-        assert!(refuse_bad_marks(&change_setting(points, Json::Str("0,0 10,10".into()))).is_ok());
-        let many = vec!["1,1"; 65].join(" ");
-        assert!(refuse_bad_marks(&change_setting(points, Json::Str(many))).is_err());
-        assert!(refuse_bad_marks(&change_setting(points, Json::Str("0,0;rm".into()))).is_err());
-        assert!(refuse_bad_marks(&change_setting(text, Json::Str("PSU 1".into()))).is_ok());
-        assert!(refuse_bad_marks(&change_setting(text, Json::Str("PSU\u{202e}1".into()))).is_err());
-        assert!(refuse_bad_marks(&change_setting(text, Json::Str("x".repeat(65)))).is_err());
-        // Another field's text is not this check's business.
-        let other = fathom_ir::generated::ir_types::FaceMarkField::Face.key();
-        assert!(refuse_bad_marks(&change_setting(other, Json::Str("x".repeat(65)))).is_ok());
     }
 
     #[test]
