@@ -1,4 +1,4 @@
-# ADR-0095: Guests on a hypervisor, and reading Proxmox over its API
+# ADR-0103: Guests on a hypervisor, and reading Proxmox over its API
 
 **Status:** accepted 2026-12-11. Key Maker approved Sign-offs card `d57-proxmox-over-the-api` with
 every pick as pre-selected: a guest is owned by its node and drawn on the Inside stop; a guest
@@ -83,7 +83,12 @@ The same steps as an SNMP or SSH read (ADR-0082 "As built"), with Proxmox's part
    string in the reader, whatever its field, and one it flags is dropped and counted; the server
    runs it again and withholds one that still looks like a password. What it cannot do: a name
    is a DNS name, and a DNS name like `root-pw-Summer2024` is not one the detector can tell from
-   a host name. Only what is shaped like a hash or a key is stopped there.
+   a host name. Only what is shaped like a hash or a key is stopped there. Hidden characters
+   are the server's to stop: before its second gate, every text in a Proxmox reading holding a
+   control, invisible or bidi character (`field_defs::is_unsafe_char`, the rule a field write
+   obeys) is replaced and counted, so a name can't display as something else and a zero-width
+   space can't split a secret past the detector. The reader only trims controls and length; one
+   rule in one place (attack round two, 12 Dec 2026).
 6. **Bounded.** Every socket read and write, the handshake's included, is held to the read's
    deadline; an answer is at most 4 MiB however it is framed; a NIC keeps at most 16 addresses.
 

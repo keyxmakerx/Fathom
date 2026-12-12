@@ -49,7 +49,7 @@ pub const DEVICE_PURPOSES: [&str; 4] = ["system", "inventory", "interfaces", "ll
 pub const MACARP_PURPOSES: [&str; 4] = ["interfaces", "lldp", "mac", "arp"];
 
 /// How a device is read. Each has its own confirmed identity at an address: an SNMPv3 agent's
-/// engine id, an SSH server's host key, a Proxmox node's TLS certificate (ADR-0095).
+/// engine id, an SSH server's host key, a Proxmox node's TLS certificate (ADR-0103).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
     Snmp,
@@ -1124,7 +1124,7 @@ pub fn ssh_job(target: &Target, platform: &str, host_key: Option<&str>) -> Json 
     ])
 }
 
-/// The Proxmox job the reader takes (`proxmox_read`, ADR-0095). It names no path: the reader
+/// The Proxmox job the reader takes (`proxmox_read`, ADR-0103). It names no path: the reader
 /// holds the only list of calls. Without a confirmed certificate the reader learns it, sends no
 /// token and reads nothing.
 pub fn proxmox_job(target: &Target, certificate: Option<&str>) -> Json {
@@ -1251,6 +1251,30 @@ pub fn gate(v: &mut Json) -> usize {
         }
         Json::Arr(items) => items.iter_mut().map(gate).sum(),
         Json::Obj(m) => m.values_mut().map(gate).sum(),
+        _ => 0,
+    }
+}
+
+/// What a text holding a hidden character reads as instead (ADR-0103 §3.5).
+pub const HIDDEN: &str = "[withheld: it held hidden characters]";
+
+/// The server's own check over a Proxmox reading: every text holding a control, invisible or
+/// bidi character ([`crate::field_defs::is_unsafe_char`], the same rule a field write obeys) is
+/// replaced by [`HIDDEN`], so a name never displays as something it is not and a zero-width
+/// character can't split a secret past the detector. The reader trims names too, but this is the
+/// gate. Answers how many texts it replaced.
+pub fn refuse_hidden(v: &mut Json) -> usize {
+    match v {
+        Json::Str(text) => {
+            if text.chars().any(crate::field_defs::is_unsafe_char) {
+                *text = HIDDEN.to_string();
+                1
+            } else {
+                0
+            }
+        }
+        Json::Arr(items) => items.iter_mut().map(refuse_hidden).sum(),
+        Json::Obj(m) => m.values_mut().map(refuse_hidden).sum(),
         _ => 0,
     }
 }
@@ -1390,11 +1414,18 @@ pub fn kept(answer: &Json, kind: &str) -> Json {
             }
         }
     }
-    let withheld = if kind == "config" {
-        gate_config(&mut reading)
+    // Hidden characters first: a zero-width space inside a secret would hide it from the gate.
+    let hidden = if kind == "proxmox" {
+        refuse_hidden(&mut reading)
     } else {
-        gate(&mut reading)
+        0
     };
+    let withheld = hidden
+        + if kind == "config" {
+            gate_config(&mut reading)
+        } else {
+            gate(&mut reading)
+        };
     out.insert("withheld".into(), Json::Int(withheld as i64));
     out.insert("digest".into(), s(&digest(&reading)));
     out.insert("reading".into(), reading);

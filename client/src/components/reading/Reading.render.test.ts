@@ -321,7 +321,7 @@ describe('how an identity is shown for typing', () => {
   });
 });
 
-describe('a Proxmox host, read over its API (ADR-0095, card d57)', () => {
+describe('a Proxmox host, read over its API (ADR-0103, card d57)', () => {
   const CERT = '7B:22:0A:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:3C:D9:E1';
   const kept = {
     id: 'p1',

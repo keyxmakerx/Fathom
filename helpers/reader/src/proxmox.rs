@@ -1,4 +1,4 @@
-//! Reading a Proxmox VE node over its API (ADR-0095; sign-off d57). HTTPS GET only, to a fixed
+//! Reading a Proxmox VE node over its API (ADR-0103; sign-off d57). HTTPS GET only, to a fixed
 //! list of paths built here, never named by a job; the reader has no POST, PUT or DELETE.
 //!
 //! The certificate is Proxmox's version of the SSH host key:
@@ -719,16 +719,10 @@ pub fn node_name_ok(n: &str) -> bool {
 /// A name or label the gate lets through, with control characters gone; `None`, counted, when
 /// the gate stops it.
 fn clean_name(s: &str, cut: &mut Cut) -> Option<String> {
-    // Controls, and the marks that turn text around (U+202A-202E, U+2066-2069, U+200E/F,
-    // U+061C), which would let a name read differently on screen than it is.
-    let s: String = s
-        .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
-        })
-        .take(128)
-        .collect();
+    // A plain trim: controls out, 128 characters at most. The check for invisible and bidi
+    // characters is the server's (`device_reading::refuse_hidden`, the rule a field write obeys),
+    // one rule in one place; a second, weaker copy here would only look like a gate.
+    let s: String = s.chars().filter(|c| !c.is_control()).take(128).collect();
     if s.trim().is_empty() {
         return None;
     }
@@ -1119,10 +1113,15 @@ mod tests {
             None
         );
         assert_eq!(cut.drops, 1);
-        // Marks that turn text around are taken out of a name.
+        // Controls are trimmed here. Marks that turn text around are left for the server, whose
+        // check withholds the whole text (one rule in one place).
+        assert_eq!(
+            clean_name("gi\u{0007}tea", &mut cut).as_deref(),
+            Some("gitea")
+        );
         assert_eq!(
             clean_name("gitea\u{202E}exe.", &mut cut).as_deref(),
-            Some("giteaexe.")
+            Some("gitea\u{202E}exe.")
         );
     }
 

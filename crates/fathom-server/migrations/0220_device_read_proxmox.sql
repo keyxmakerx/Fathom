@@ -1,4 +1,4 @@
--- 0220 -- reading a Proxmox node over its API (ADR-0095; sign-off d57, Key Maker, 11 December
+-- 0220 -- reading a Proxmox node over its API (ADR-0103; sign-off d57, Key Maker, 11 December
 -- 2026). Numbers 0220-0229 were given to this build by the director.
 --
 -- A. CERTIFICATES beside engine ids and host keys. A Proxmox node's TLS certificate is confirmed

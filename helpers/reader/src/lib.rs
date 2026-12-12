@@ -2,7 +2,7 @@
 //! to a network device, and only to read: SNMPv3 GetRequest, GetNextRequest and GetBulkRequest, and
 //! SSH `exec` of an exact command from a fixed per-platform list. Nothing here can write to a
 //! device. It answers `ping`, `snmp_read`, `ssh_read` and `proxmox_read` (HTTPS GET to a Proxmox
-//! node's API from a fixed list, ADR-0095).
+//! node's API from a fixed list, ADR-0103).
 //!
 //! # The protocol
 //!
@@ -402,7 +402,7 @@ fn ssh_read(m: &Map<String, Value>) -> Result<Value, Refused> {
 }
 
 /// `proxmox_read`. The job is `{version: 1, device, address, port, ranges, certificate}` and the
-/// login `{token, secret}`, a Proxmox API token (ADR-0095).
+/// login `{token, secret}`, a Proxmox API token (ADR-0103).
 ///
 /// - Without `certificate` the reader only learns the certificate the node presents and answers
 ///   `outcome: "certificate"`: no token is sent to a certificate nobody confirmed. The login may

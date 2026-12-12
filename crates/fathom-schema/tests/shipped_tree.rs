@@ -101,8 +101,8 @@ fn shipped_tree_declaration_counts_hold() {
     // `Hostname`, `DnsServer`, `DnsZone`), +9 edges (`HasWifiNetwork`, `Broadcasts`,
     // `HasHostname`, `ServedBy`, `RoutedVia`, `HasDnsServer`, `HasDnsZone`, `Serves`,
     // `Forwards`), +1 class (`DnsHost`), +17 keys (680-696).
-    // Guests on a hypervisor (schema 0.45, ADR-0095): +2 kinds (`Guest`, `GuestNic`), +4 edges
-    // (`HasGuest`, `HasGuestNic`, `VNicOn`, `BridgePort`), +10 keys (660-669).
+    // Guests on a hypervisor (schema 0.45, ADR-0103): +2 kinds (`Guest`, `GuestNic`), +4 edges
+    // (`HasGuest`, `HasGuestNic`, `VNicOn`, `BridgePort`), +10 keys (710-719).
     assert_eq!(tree.kinds.len(), 101, "kind count");
     assert_eq!(tree.edges.len(), 155, "edge count");
     // Custom-field values (2026-10-02, schema 0.16): +1 kind (`FieldValue`), +1 edge
@@ -134,7 +134,7 @@ fn shipped_tree_declaration_counts_hold() {
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
     // 583 -> 600: Wi-Fi, hostnames and DNS (680-696, schema 0.44).
-    // 600 -> 610: guests on a hypervisor (660-669, schema 0.45).
+    // 600 -> 610: guests on a hypervisor (710-719, schema 0.45).
     assert_eq!(fk.entries.len(), 610, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
@@ -238,7 +238,7 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.40 -> 0.41: two optional SystemSettings fields, telnet_enabled and http_enabled.
     // 0.41 -> 0.42 is `ups` and `pdu` on `Device.role` (MOD-7): two enum variants, no key.
     // 0.42 -> 0.44 is Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10 to MOD-12).
-    // 0.44 -> 0.45 is guests on a hypervisor (ADR-0095): two kinds, four edges, a variant, a field.
+    // 0.44 -> 0.45 is guests on a hypervisor (ADR-0103): two kinds, four edges, a variant, a field.
     assert_eq!(tree.version.as_deref(), Some("0.45"));
 }
 

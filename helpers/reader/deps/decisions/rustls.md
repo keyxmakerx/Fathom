@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Job** | TLS to a Proxmox node's API (ADR-0095, sign-off d57), with the node's certificate pinned by a person: a custom verifier accepts exactly the confirmed certificate and checks the handshake signature with rustls's own `verify_tls12_signature`/`verify_tls13_signature` (`src/proxmox.rs`) |
+| **Job** | TLS to a Proxmox node's API (ADR-0103, sign-off d57), with the node's certificate pinned by a person: a custom verifier accepts exactly the confirmed certificate and checks the handshake signature with rustls's own `verify_tls12_signature`/`verify_tls13_signature` (`src/proxmox.rs`) |
 | **Version** | `=0.23.46`, `default-features = false`, features `ring`, `std`, `tls12`. The version and provider the server already ships (`deps/decisions/rustls.md`, approved 2026-10-26); no `logging`, no `aws-lc-rs`, no `webpki-roots` (nothing here is trusted because a CA signed it) |
 | **Publisher** | rustls project (`https://github.com/rustls/rustls`) |
 | **Licence** | `Apache-2.0 OR ISC OR MIT` |

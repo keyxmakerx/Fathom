@@ -1,4 +1,4 @@
-// The Inside stop of a hypervisor (ADR-0095, card d57, mockup d57-3): the jacks at the edge, a
+// The Inside stop of a hypervisor (ADR-0103, card d57, mockup d57-3): the jacks at the edge, a
 // bond as a box with its jacks, a VLAN-aware bridge as a small switch, and each guest as a card
 // with a jack per virtual NIC. Drawn from the design, from `hypervisorLayout`; every line starts
 // and ends on the boxes it joins. Virtual links have no sheath colour.

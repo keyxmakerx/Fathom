@@ -292,7 +292,7 @@
   outline-offset: 1px;
 }
 
-/* A hypervisor's inside (ADR-0095, card d57): bonds, bridges and guests. Ink and hairline only;
+/* A hypervisor's inside (ADR-0103, card d57): bonds, bridges and guests. Ink and hairline only;
    a stopped guest is grey. The links are virtual: ink, no sheath colour. */
 .hv { display: block; flex: none; font-family: var(--sans); }
 .hv text { fill: var(--ink); font-size: var(--t-small); }

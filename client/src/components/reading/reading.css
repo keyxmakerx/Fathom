@@ -103,7 +103,7 @@ table.macs tr.hit td { background: var(--caution-wash); }
 .reading-tab .config-platform .lbl { color: var(--ink); }
 .reading-tab .opt-inline { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 
-/* A Proxmox host (ADR-0095, card d57): the Read dialog's facts, the token commands, the review. */
+/* A Proxmox host (ADR-0103, card d57): the Read dialog's facts, the token commands, the review. */
 .read-dialog .pve-facts { display: grid; grid-template-columns: 110px minmax(0, 1fr); row-gap: 6px; column-gap: 10px; align-items: baseline; }
 .read-dialog .pve-facts .lbl { margin-bottom: 0; }
 .read-dialog .m, .reading-tab .m { font-family: var(--mono); font-size: var(--t-mono); }

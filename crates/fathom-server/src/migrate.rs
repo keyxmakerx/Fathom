@@ -512,7 +512,7 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
-    // Proxmox over its API: certificates beside host keys, and a `proxmox` reading (ADR-0095).
+    // Proxmox over its API: certificates beside host keys, and a `proxmox` reading (ADR-0103).
     // Numbered from 0220: the director gave this build 0220 to 0229.
     Migration {
         version: 220,

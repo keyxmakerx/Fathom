@@ -67,7 +67,7 @@ export interface UsableLogin {
 /**
  * Read-only logins this device may be read with: marked on it, or set for its range, and copied for Fathom
  * to use. Over SNMP, SNMP logins that name their authentication; over SSH, logins; over the Proxmox
- * API, API logins (the token id as the user, its secret as the password; ADR-0095).
+ * API, API logins (the token id as the user, its secret as the password; ADR-0103).
  */
 export function usableLogins(
   entries: readonly VaultEntry[],
@@ -133,7 +133,7 @@ function useDevice(deviceId: string) {
   const sshOff = loading ?? whyOff(s, address, sshLogins, 'ssh');
   const proxmoxOff = loading ?? whyOff(s, address, proxmoxLogins, 'proxmox');
   const proxmox = state.panel.status === 'ready' ? state.panel.value.proxmox : [];
-  // A Proxmox host: read over its API when it has been before, or when an API login is offered and no SNMP one is (ADR-0095).
+  // A Proxmox host: read over its API when it has been before, or when an API login is offered and no SNMP one is (ADR-0103).
   const isProxmox = proxmox.length > 0 || (proxmoxLogins.length > 0 && logins.length === 0);
   const latest = state.panel.status === 'ready' ? (state.panel.value.readings[0] ?? null) : null;
   const dismissed = state.panel.status === 'ready' ? state.panel.value.dismissed : [];
@@ -670,7 +670,7 @@ function Configuration({ d, deviceId }: { d: Device; deviceId: string }) {
   );
 }
 
-/** A Proxmox host read over its API (ADR-0095): when, what it found, and the review. */
+/** A Proxmox host read over its API (ADR-0103): when, what it found, and the review. */
 function ProxmoxPart({ d, deviceId }: { d: Device; deviceId: string }) {
   const [review, setReview] = useState(false);
   const latest = d.proxmox[0] ?? null;

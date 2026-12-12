@@ -1,4 +1,4 @@
-// What a Proxmox reading says against what the design says (ADR-0095 §4, card d57). Pure, no
+// What a Proxmox reading says against what the design says (ADR-0103 §4, card d57). Pure, no
 // React. One row per node, bridge and guest: Match, New, Differ, Moved, or Gone. Nodes are matched
 // by name; guests by their number on the nodes of the cluster, then by a NIC's MAC. "Gone" is a
 // guest the design has on one of those nodes that Proxmox no longer lists: it is never ticked for

@@ -182,7 +182,7 @@ pub struct Range {
     pub prefix: u8,
     pub snmp_port: u16,
     pub ssh_port: u16,
-    /// A Proxmox node's API port (ADR-0095): 8006 unless the Steward says otherwise.
+    /// A Proxmox node's API port (ADR-0103): 8006 unless the Steward says otherwise.
     pub proxmox_port: u16,
     /// The vault login a Steward set for reading inside this range (r90, logins by range): its
     /// entry id, never the login itself. A device in the range is read with it without each

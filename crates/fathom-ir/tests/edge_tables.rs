@@ -145,7 +145,7 @@ fn slot_type_covers_every_registry_key() {
         FIELD_KEYS.len(),
         // 580 -> 583: plaintext management (646, 647) and DhcpServer (648), schema 0.41.
         // 583 -> 600: Wi-Fi, hostnames and DNS (680-696), schema 0.44.
-        // 600 -> 610: guests on a hypervisor (660-669), schema 0.45.
+        // 600 -> 610: guests on a hypervisor (710-719), schema 0.45.
         610,
         "the registry the tables are cut from"
     );

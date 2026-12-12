@@ -1,4 +1,4 @@
-// A Proxmox host in the device panel (ADR-0095, card d57): the three commands that make a
+// A Proxmox host in the device panel (ADR-0103, card d57): the three commands that make a
 // read-only token, what the newest reading found, and the review that turns it into suggestions.
 // Every row is a suggestion; nothing is written until Accept, and then as one undo step. "Gone" is
 // never ticked for you.

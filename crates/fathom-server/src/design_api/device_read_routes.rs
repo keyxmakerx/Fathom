@@ -6,7 +6,7 @@
 //!   confirm?, platform?}`, kind `device` or `macarp` (SNMPv3) or `config` (SSH, the platform's
 //!   fixed commands; `platform` only when the design names none, and only one the reader has a
 //!   list for). Answers one of:
-//!   Kind `proxmox` reads a Proxmox node and its cluster over the API (ADR-0095).
+//!   Kind `proxmox` reads a Proxmox node and its cluster over the API (ADR-0103).
 //!   `{"outcome": "confirm", protocol, engineId | hostKey and keyType | certificate, state, previous}` — what
 //!   answers at the device's address is not confirmed yet, and nothing but "who are you" was sent
 //!   to it; the person types the last 8 characters of the engine id or host key and sends them

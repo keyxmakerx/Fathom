@@ -577,15 +577,15 @@ mod body {
         /// the Site through HasDnsZone; a Serves edge from each DnsServer that answers it. The
         /// records inside a zone are not modelled.
         DnsZone,
-        /// A virtual machine or container a hypervisor runs (ADR-0095): Proxmox's QEMU VM or LXC
+        /// A virtual machine or container a hypervisor runs (ADR-0103): Proxmox's QEMU VM or LXC
         /// container, owned by the node that runs it now. Not a Device: a guest moves between the
         /// nodes of a cluster and is numbered by the cluster, so it has a lifecycle and an
-        /// identity a box in a rack does not (ADR-0037's three-limb test, answered in ADR-0095).
+        /// identity a box in a rack does not (ADR-0037's three-limb test, answered in ADR-0103).
         /// Name, number, kind and state only. No description, cloud-init or start-up fields: a
         /// guest's config keeps passwords and keys there, and a credential is protected by never
         /// arriving (CLAUDE.md rule 4).
         Guest,
-        /// One virtual NIC of a guest (ADR-0095): Proxmox's net0, net1. Its bridge is a VNicOn
+        /// One virtual NIC of a guest (ADR-0103): Proxmox's net0, net1. Its bridge is a VNicOn
         /// edge to the host's Interface, its VLAN the tag the hypervisor puts on its frames.
         GuestNic,
     }
@@ -1351,7 +1351,7 @@ mod body {
                 NodeKind::Chassis => &[crate::bag::FieldKey(18), crate::bag::FieldKey(19), crate::bag::FieldKey(20), crate::bag::FieldKey(21)],
                 NodeKind::RedundancyGroup => &[crate::bag::FieldKey(22), crate::bag::FieldKey(23), crate::bag::FieldKey(24), crate::bag::FieldKey(25), crate::bag::FieldKey(26)],
                 NodeKind::ExternalPeer => &[crate::bag::FieldKey(27), crate::bag::FieldKey(28), crate::bag::FieldKey(29), crate::bag::FieldKey(30), crate::bag::FieldKey(31), crate::bag::FieldKey(543), crate::bag::FieldKey(544)],
-                NodeKind::Interface => &[crate::bag::FieldKey(32), crate::bag::FieldKey(33), crate::bag::FieldKey(34), crate::bag::FieldKey(35), crate::bag::FieldKey(36), crate::bag::FieldKey(37), crate::bag::FieldKey(38), crate::bag::FieldKey(39), crate::bag::FieldKey(40), crate::bag::FieldKey(660)],
+                NodeKind::Interface => &[crate::bag::FieldKey(32), crate::bag::FieldKey(33), crate::bag::FieldKey(34), crate::bag::FieldKey(35), crate::bag::FieldKey(36), crate::bag::FieldKey(37), crate::bag::FieldKey(38), crate::bag::FieldKey(39), crate::bag::FieldKey(40), crate::bag::FieldKey(710)],
                 NodeKind::AggregateInterface => &[crate::bag::FieldKey(41), crate::bag::FieldKey(42), crate::bag::FieldKey(43), crate::bag::FieldKey(44), crate::bag::FieldKey(45), crate::bag::FieldKey(46), crate::bag::FieldKey(47), crate::bag::FieldKey(48)],
                 NodeKind::RethInterface => &[crate::bag::FieldKey(49), crate::bag::FieldKey(50), crate::bag::FieldKey(51), crate::bag::FieldKey(52), crate::bag::FieldKey(53), crate::bag::FieldKey(54)],
                 NodeKind::TunnelInterface => &[crate::bag::FieldKey(55), crate::bag::FieldKey(56), crate::bag::FieldKey(57), crate::bag::FieldKey(58)],
@@ -1445,8 +1445,8 @@ mod body {
                 NodeKind::Hostname => &[crate::bag::FieldKey(686), crate::bag::FieldKey(687), crate::bag::FieldKey(688)],
                 NodeKind::DnsServer => &[crate::bag::FieldKey(690), crate::bag::FieldKey(691), crate::bag::FieldKey(692), crate::bag::FieldKey(693)],
                 NodeKind::DnsZone => &[crate::bag::FieldKey(694), crate::bag::FieldKey(695)],
-                NodeKind::Guest => &[crate::bag::FieldKey(661), crate::bag::FieldKey(662), crate::bag::FieldKey(663), crate::bag::FieldKey(664), crate::bag::FieldKey(665)],
-                NodeKind::GuestNic => &[crate::bag::FieldKey(666), crate::bag::FieldKey(667), crate::bag::FieldKey(668), crate::bag::FieldKey(669)],
+                NodeKind::Guest => &[crate::bag::FieldKey(711), crate::bag::FieldKey(712), crate::bag::FieldKey(713), crate::bag::FieldKey(714), crate::bag::FieldKey(715)],
+                NodeKind::GuestNic => &[crate::bag::FieldKey(716), crate::bag::FieldKey(717), crate::bag::FieldKey(718), crate::bag::FieldKey(719)],
             }
         }
     }
@@ -1889,12 +1889,12 @@ mod body {
         Forwards,
         /// The node that runs the guest now. A guest that moves is re-owned, HasContainer's shape.
         HasGuest,
-        /// ADR-0095.
+        /// ADR-0103.
         HasGuestNic,
-        /// ADR-0095. The host interface a guest NIC plugs into, normally a bridge (vmbr0). A
+        /// ADR-0103. The host interface a guest NIC plugs into, normally a bridge (vmbr0). A
         /// virtual link: drawn on the Inside stop, never a cable, so it has no sheath.
         VNicOn,
-        /// ADR-0095. A host interface enslaved to a bridge (Linux bridge-ports): bond0 or a NIC to
+        /// ADR-0103. A host interface enslaved to a bridge (Linux bridge-ports): bond0 or a NIC to
         /// vmbr0. The bridge is an Interface of form `bridge`.
         BridgePort,
     }
@@ -8978,7 +8978,7 @@ mod body {
                 InterfaceField::Duplex => crate::bag::FieldKey(38),
                 InterfaceField::FlowControl => crate::bag::FieldKey(39),
                 InterfaceField::VlanTagging => crate::bag::FieldKey(40),
-                InterfaceField::VlanAware => crate::bag::FieldKey(660),
+                InterfaceField::VlanAware => crate::bag::FieldKey(710),
             }
         }
     }
@@ -13338,11 +13338,11 @@ mod body {
         /// The stable wire key (`schema/field-keys.yaml`).
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
-                GuestField::Name => crate::bag::FieldKey(661),
-                GuestField::Vmid => crate::bag::FieldKey(662),
-                GuestField::GuestType => crate::bag::FieldKey(663),
-                GuestField::State => crate::bag::FieldKey(664),
-                GuestField::Template => crate::bag::FieldKey(665),
+                GuestField::Name => crate::bag::FieldKey(711),
+                GuestField::Vmid => crate::bag::FieldKey(712),
+                GuestField::GuestType => crate::bag::FieldKey(713),
+                GuestField::State => crate::bag::FieldKey(714),
+                GuestField::Template => crate::bag::FieldKey(715),
             }
         }
     }
@@ -13379,10 +13379,10 @@ mod body {
         /// The stable wire key (`schema/field-keys.yaml`).
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
-                GuestNicField::Name => crate::bag::FieldKey(666),
-                GuestNicField::Mac => crate::bag::FieldKey(667),
-                GuestNicField::VlanTag => crate::bag::FieldKey(668),
-                GuestNicField::Address => crate::bag::FieldKey(669),
+                GuestNicField::Name => crate::bag::FieldKey(716),
+                GuestNicField::Mac => crate::bag::FieldKey(717),
+                GuestNicField::VlanTag => crate::bag::FieldKey(718),
+                GuestNicField::Address => crate::bag::FieldKey(719),
             }
         }
     }
@@ -14590,16 +14590,6 @@ mod body {
         ("SystemSettings.telnet_enabled", 646),
         ("SystemSettings.http_enabled", 647),
         ("DhcpServer.group_name", 648),
-        ("Interface.vlan_aware", 660),
-        ("Guest.name", 661),
-        ("Guest.vmid", 662),
-        ("Guest.guest_type", 663),
-        ("Guest.state", 664),
-        ("Guest.template", 665),
-        ("GuestNic.name", 666),
-        ("GuestNic.mac", 667),
-        ("GuestNic.vlan_tag", 668),
-        ("GuestNic.address", 669),
         ("WifiNetwork.ssid", 680),
         ("WifiNetwork.bands", 681),
         ("WifiNetwork.vlan_id", 682),
@@ -14617,18 +14607,28 @@ mod body {
         ("DnsZone.name", 694),
         ("DnsZone.note", 695),
         ("Forwards.domain", 696),
+        ("Interface.vlan_aware", 710),
+        ("Guest.name", 711),
+        ("Guest.vmid", 712),
+        ("Guest.guest_type", 713),
+        ("Guest.state", 714),
+        ("Guest.template", 715),
+        ("GuestNic.name", 716),
+        ("GuestNic.mac", 717),
+        ("GuestNic.vlan_tag", 718),
+        ("GuestNic.address", 719),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 88] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 90] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01, 0x00, 0xe0, 0x04, 0x00, 0x41, 0x4c, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x41, 0x4c, 0x00, 0x80, 0x13,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

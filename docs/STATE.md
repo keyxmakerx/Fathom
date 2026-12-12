@@ -1365,7 +1365,7 @@ browser or an unencrypted Ed25519 or ECDSA key pasted (RSA and keys with a passp
 the login's sealed secret, with its public key shown to put on the device. The reader signs with it, so
 the device is never handed a secret.
 
-**Proxmox over its API** (ADR-0095, card d57; schema 0.45, field keys 660-669; migration 0220; draft).
+**Proxmox over its API** (ADR-0103, card d57; schema 0.45, field keys 710-719; migration 0220; draft).
 A third way to read: a Proxmox VE node's HTTPS API, with an API token kept in the vault as an `api` login
 ticked read-only. The reader (`helpers/reader/src/proxmox.rs`, rustls in the reader's own lockfile) learns
 the node's certificate first and sends nothing; a person confirms it by its last 16 hex digits, and from
@@ -1379,7 +1379,7 @@ copied), gates every copied string, and holds every socket read to the deadline.
 for Gone, nodes by name and guests by number then MAC, written by `document/guests.ts` as one undo step;
 another device the reading names is changed only through its own ticked row. A hypervisor's Inside stop
 (`components/inside/HypervisorInside.tsx`) draws its bonds, bridges and guests from the design. Guest agent
-reads are not built (ADR-0095 §2).
+reads are not built (ADR-0103 §2).
 
 **Termix in the work** (ADR-0080 decisions 2 to 11; schema 0.34, field keys 552-554; migration 0063;
 `components/termix/`, `components/plans/SeenBox.tsx`, `components/plans/checkSeen.ts`). Every part is

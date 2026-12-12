@@ -698,18 +698,6 @@ fields:
   SystemSettings.http_enabled: 647
   # 0.41: DHCP servers (sign-off r145)
   DhcpServer.group_name: 648
-  # 0.45: guests on a hypervisor (ADR-0095, sign-off d57). Keys 660 to 669, clear of the
-  # load balancers' 649-657 on their own branch and of 0.44's 680 to 696.
-  Interface.vlan_aware: 660
-  Guest.name: 661
-  Guest.vmid: 662
-  Guest.guest_type: 663
-  Guest.state: 664
-  Guest.template: 665
-  GuestNic.name: 666
-  GuestNic.mac: 667
-  GuestNic.vlan_tag: 668
-  GuestNic.address: 669
   # 0.44: Wi-Fi networks (MOD-10)
   WifiNetwork.ssid: 680
   WifiNetwork.bands: 681
@@ -730,3 +718,15 @@ fields:
   DnsZone.name: 694
   DnsZone.note: 695
   Forwards.domain: 696
+  # 0.45: guests on a hypervisor (ADR-0103, sign-off d57). Keys 710 to 719, the range the
+  # director assigned (ledger, 11 Dec 2026).
+  Interface.vlan_aware: 710
+  Guest.name: 711
+  Guest.vmid: 712
+  Guest.guest_type: 713
+  Guest.state: 714
+  Guest.template: 715
+  GuestNic.name: 716
+  GuestNic.mac: 717
+  GuestNic.vlan_tag: 718
+  GuestNic.address: 719

@@ -16,7 +16,7 @@ export interface ReadRange {
   cidr: string;
   snmpPort: number;
   sshPort: number;
-  /** A Proxmox node's API port (ADR-0095); 8006 unless a Steward set another. */
+  /** A Proxmox node's API port (ADR-0103); 8006 unless a Steward set another. */
   proxmoxPort?: number;
   /** A read-only SNMP login (a vault entry id) a Steward set for the whole range, or null. */
   login?: string | null;
@@ -107,7 +107,7 @@ const READ = 'device reading answer';
  */
 export type ReadKind = 'device' | 'macarp' | 'config' | 'proxmox';
 
-/** How a device is read: SNMPv3, SSH, or a Proxmox node's API (ADR-0095). */
+/** How a device is read: SNMPv3, SSH, or a Proxmox node's API (ADR-0103). */
 export type ReadProtocol = 'snmp' | 'ssh' | 'proxmox';
 
 /**
@@ -248,7 +248,7 @@ export interface ReadingPanel {
   readings: KeptReading[];
   /** Configurations read over SSH, newest first; only the newest carries its text. */
   configs: KeptReading[];
-  /** Proxmox readings (ADR-0095), newest first; only the newest carries its reading. */
+  /** Proxmox readings (ADR-0103), newest first; only the newest carries its reading. */
   proxmox: KeptReading[];
   macArp: KeptReading | null;
   macArpChanges: { mac: { new: number; gone: number }; arp: { new: number; gone: number } } | null;

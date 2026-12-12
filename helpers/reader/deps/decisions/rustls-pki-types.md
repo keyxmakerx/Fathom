@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Job** | The certificate, key and server-name types rustls takes (ADR-0095) |
+| **Job** | The certificate, key and server-name types rustls takes (ADR-0103) |
 | **Version** | `1.15.1`, the version the server's lock holds (`deps/decisions/00-CLOSURE-SERVER.md`) |
 | **Publisher** | rustls project (`https://github.com/rustls/pki-types`) |
 | **Licence** | `MIT OR Apache-2.0` |

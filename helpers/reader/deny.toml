@@ -56,7 +56,7 @@ reason = "C7, as in the workspace's deny.toml. The owner chose ring for SSH (r87
 [[bans.deny]]
 name = "ring"
 # The owner's exception for this reader (r87-reader-packages, question 2 A): ring under russh, for
-# SSH reads only. `wrappers` makes it mechanical: a second parent fails the build. ADR-0095 adds
+# SSH reads only. `wrappers` makes it mechanical: a second parent fails the build. ADR-0103 adds
 # rustls and rustls-webpki, for TLS to a Proxmox node (sign-off d57, packages tick, waiting on
 # Key Maker; deps/decisions/rustls.md).
 wrappers = ["russh", "rustls", "rustls-webpki"]

@@ -790,7 +790,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   // again the moment it is.
   const renderInsideStop = useCallback(
     (chassis: ChassisView) => {
-      // A hypervisor's inside is drawn from the design itself: its bridges and guests (ADR-0095).
+      // A hypervisor's inside is drawn from the design itself: its bridges and guests (ADR-0103).
       if (doc != null && hasHypervisorInside(doc, chassis.deviceId)) return <HypervisorInside doc={doc} chassis={chassis} litPortLabel={litPortLabel} />;
       if (mirrorRef.current == null) return null;
       // Loaded on demand, the same reference-equality dedupe `withMirror`

@@ -1,4 +1,4 @@
-// Where everything inside a hypervisor goes on its Inside stop (ADR-0095, card d57, mockup
+// Where everything inside a hypervisor goes on its Inside stop (ADR-0103, card d57, mockup
 // d57-3): the jacks at the edge, the bonds and interfaces a bridge rides on, each bridge (a
 // VLAN-aware one as a small switch), and the guests as cards with a jack per virtual NIC. Pure, no
 // React: every line is worked out from the boxes it joins, so it starts and ends on them.

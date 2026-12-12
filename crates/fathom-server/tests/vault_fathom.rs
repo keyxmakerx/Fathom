@@ -1939,7 +1939,7 @@ async fn refuse(
     .expect("counted")
 }
 
-/// ADR-0095 §3: a Proxmox node is confirmed by its certificate's SHA-256, by the last 8 hex
+/// ADR-0103 §3: a Proxmox node is confirmed by its certificate's SHA-256, by the last 8 hex
 /// digits a person reads off the node's Certificates page, apart from anything else at that
 /// address; only a read-only `api` login reads it; and the range's login waits for a Steward,
 /// since the token goes to whatever holds that certificate.
@@ -2141,6 +2141,55 @@ async fn a_proxmox_certificate_is_confirmed_on_its_own_and_only_a_read_only_api_
 
 /// The token reaches the reader as `{token, secret}` with the confirmed certificate in the job,
 /// and a Proxmox reading is kept through the gate like any other (CLAUDE.md rule 4).
+/// The server's own check, whatever the reader did (attack round two on ADR-0103): a text from a
+/// Proxmox reading holding a hidden character is replaced and counted, as a field write would
+/// refuse it. A zero-width space inside a secret would otherwise split it past the detector.
+#[test]
+fn a_proxmox_text_with_a_hidden_character_is_withheld_by_the_server() {
+    let names = [
+        "password\u{200B}Summer2024!",
+        "gi\u{2028}tea",
+        "pi\u{FEFF}hole",
+        "soft\u{00AD}hyphen",
+        "word\u{2060}joiner",
+        "private\u{E000}use",
+        "tag\u{E0041}s",
+        "vs\u{FE0F}16",
+    ];
+    let guests: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            format!(
+                r#"{{"vmid":{},"node":"pve-01","type":"lxc","status":"running","template":false,"name":"{}","tags":[],"nics":[]}}"#,
+                200 + i,
+                n
+            )
+        })
+        .collect();
+    let answer = parse(&format!(
+        r#"{{"outcome":"read","reading":{{"nodes":[{{"name":"pve-01","online":true,"local":true,"interfaces":[]}}],
+            "guests":[{{"vmid":104,"node":"pve-01","type":"qemu","status":"running","template":false,"name":"gitea","tags":[],"nics":[]}},{}]}}}}"#,
+        guests.join(",")
+    ));
+    let body = device_reading::kept(&answer, "proxmox");
+    let kept = String::from_utf8(body.to_canonical_bytes()).unwrap();
+    assert!(!kept.contains("Summer2024"), "{kept}");
+    for n in names {
+        assert!(!kept.contains(n), "{n:?} reached the store: {kept}");
+    }
+    assert_eq!(
+        kept.matches(device_reading::HIDDEN).count(),
+        names.len(),
+        "{kept}"
+    );
+    assert!(kept.contains(r#""name":"gitea""#), "{kept}");
+    assert!(
+        kept.contains(&format!(r#""withheld":{}"#, names.len())),
+        "{kept}"
+    );
+}
+
 #[tokio::test]
 async fn a_proxmox_reading_goes_through_the_gate_and_is_kept_as_its_own_kind() {
     let t = target("01J0000000000000000000000D", "10.20.0.42");

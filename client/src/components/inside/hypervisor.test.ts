@@ -53,7 +53,7 @@ function host(): { doc: Document; deviceId: string; ports: PortView[] } {
 const onEdge = (p: { x: number; y: number }, box: Box) =>
   ((p.x === box.x || p.x === box.x + box.w) && p.y >= box.y && p.y <= box.y + box.h) || ((p.y === box.y || p.y === box.y + box.h) && p.x >= box.x && p.x <= box.x + box.w);
 
-describe('the Inside stop of a hypervisor (ADR-0095, mockup d57-3)', () => {
+describe('the Inside stop of a hypervisor (ADR-0103, mockup d57-3)', () => {
   it('draws the bond, the bridges and every guest, a stopped one quiet', () => {
     const { doc, deviceId, ports } = host();
     expect(hasHypervisorInside(doc, deviceId)).toBe(true);

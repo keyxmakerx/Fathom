@@ -47,7 +47,7 @@ function keysOf(rows: ReturnType<typeof reviewProxmox>): Set<string> {
   return new Set(rows.filter((r) => r.ticked).map((r) => r.key));
 }
 
-describe('a Proxmox reading against the design (ADR-0095 §4)', () => {
+describe('a Proxmox reading against the design (ADR-0103 §4)', () => {
   it('refuses what the reader does not write, and keeps guests whose settings were not read', () => {
     expect(readProxmox(null)).toBeNull();
     expect(readProxmox({ nodes: 'x', guests: [] })).toBeNull();
