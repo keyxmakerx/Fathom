@@ -952,6 +952,10 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   (`components/paste/`) and shows a card: hostname, platform, interfaces, what the gate destroyed by kind
   (never values), attach to the same-named device or add a new one. Nothing is stored until you choose.
   Not built: replacing a device's capture; a cable to a free box on the full canvas.
+- **The bench** (ADR-0102, `components/bench/`). Pull out a rack, shelf, wall, device or a picked group
+  and they open together; Bring in… adds more by name; Turn round shows rears, inlets and a free box's
+  sides; a cable drawn there is recorded as on the rack. Where things sit is never kept; Delete pushes a
+  plate back and a lead in hand from it springs back. Driven by `scripts/drive-bench.mjs`.
 - **Config drawer and inside stop** (ADR-0052): the gate runs in the browser; a driven run proves seven
   device-length credentials absent from every save body. The drawer shows the six rules, a black block
   where a value was destroyed and a lit port per built line. Readers see text only. Inside shows a

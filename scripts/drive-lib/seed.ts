@@ -1429,6 +1429,35 @@ export function seedPowerScene(catalogue: CatalogueModel[], me: string): Documen
   return working;
 }
 
+/** The bench (ADR-0102): the power scene's rack with a shelf of two boxes at U2, an ONT on a wall, and an
+ * unplaced eight-port switch to bring in. */
+export function seedBenchScene(catalogue: CatalogueModel[], me: string): Document {
+  let working = seedPowerScene(catalogue, me);
+  const rack = firstRack(working, catalogue);
+  const premisesId = working.nodes.find((n) => parseNodeId(n.id).kind === 'Premises')!.id;
+  const before = working;
+  working = createShelf(working, rack.id, { positionU: 2, label: 'Shelf A', actor: me });
+  const shelfId = newestNode(before, working, 'PassiveNode');
+  working = resizeShelf(working, shelfId, { slots: 2 }, { actor: me, catalogue });
+  for (const [name, slot, count] of [['nuc-01', 1, 2], ['nas-02', 2, 4]] as const) {
+    const t = newSketchDevice(working, name, me);
+    working = placeOnShelf(t.doc, t.chassisId, shelfId, slot, { actor: me });
+    for (let i = 0; i < count; i += 1) working = addSketchPort(working, t.chassisId, { label: `eth${i}`, connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+    working = addSketchPort(working, t.chassisId, { label: 'DC', connector: 'c14', service: 'power', face: 'rear' }, { actor: me });
+  }
+  const wall = newSurface(working, premisesId, { label: 'Study wall', form: 'wall', actor: me });
+  working = wall.doc;
+  const ont = newSketchDevice(working, 'ont-01', me);
+  working = fixTo(ont.doc, ont.chassisId, wall.surfaceId, { xMm: 200, yMm: 800 }, { actor: me });
+  working = addSketchPort(working, ont.chassisId, { label: 'eth0', connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  working = addSketchPort(working, ont.chassisId, { label: 'pon', connector: 'sc', service: 'pon', face: 'front' }, { actor: me });
+  working = addSketchPort(working, ont.chassisId, { label: 'reset', connector: 'other', service: 'other', face: 'left' }, { actor: me });
+  const spare = newSketchDevice(working, 'switch-8', me);
+  working = spare.doc;
+  for (let i = 1; i <= 8; i += 1) working = addSketchPort(working, spare.chassisId, { label: String(i), connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  return working;
+}
+
 function findDevice(doc: Document, chassisId: string): string {
   const e = doc.edges.find((x) => x.to === chassisId && x.id.startsWith('has-chassis:'));
   if (!e) throw new Error(`no device holds ${chassisId}`);

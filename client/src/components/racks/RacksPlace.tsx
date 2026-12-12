@@ -48,6 +48,9 @@ import { viewOf, type ChassisView, type ClosetView } from '../../document/view';
 import { refusalSentence } from '../../engine/mirror';
 import { useDesignEngine, useMirrorFor, type DesignEngine } from '../design/useDesignEngine';
 import { JotView } from '../jot/JotView';
+import { BenchView } from '../bench/BenchView';
+import { pullOut } from '../bench/benchItems';
+import type { BenchItem } from '../bench/benchLayout';
 import { ShelfRoom } from './ShelfRoom';
 import { deviceChassis, jotPlates, jotSpot, originOf } from '../jot/jotLayout';
 import { PasteCard, type PasteState } from '../paste/PasteCard';
@@ -1261,6 +1264,10 @@ export function RacksPlace(props: RacksPlaceProps) {
     onDeviceOpenedRef.current?.(id, deviceChassis(realViewRef.current, id)?.hostname ?? '');
   }, []);
   const leaveJot = useCallback(() => setJot(null), []);
+  // ADR-0102: the bench. Racks, shelves, walls and boxes pulled out together; what is on it is scratch, kept
+  // only while it is open, and nothing on it moves a device.
+  const [bench, setBench] = useState<BenchItem[] | null>(null);
+  const leaveBench = useCallback(() => setBench(null), []);
   // Sign-off r63: stepping into a shelf. It sits over the canvas like an opened device; a device opened
   // from it sits over it in turn, and leaving that comes back to the shelf.
   const [shelfOpen, setShelfOpen] = useState<string | null>(null);
@@ -1901,7 +1908,20 @@ export function RacksPlace(props: RacksPlaceProps) {
     setSelection({ kind: 'chassis', id });
     askPanel(event, id);
   };
+  // Pull out a device that is one of several picked together brings the whole group.
+  const handlePullOut = (target: BenchItem) => {
+    const targets: BenchItem[] = target.kind === 'chassis' && groupIds.length > 1 && groupIds.includes(target.id) ? groupIds.map((id) => ({ kind: 'chassis', id })) : [target];
+    const items = pullOut(realView, targets);
+    if (items.length === 0) {
+      setCanvasNotice('There is nothing on it to pull out.');
+      return;
+    }
+    setJot(null);
+    setShelfOpen(null);
+    setBench(items);
+  };
   const deviceMenu: Partial<MenuActions> = {
+    onPullOut: handlePullOut,
     onShowInInventory: onOpenInventory,
     onTakeOut: canDraw ? (id) => void handleEdit(takeOutChange(id)) : undefined,
     // r116: the rack, port and cable menus' own actions.
@@ -2154,6 +2174,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         actor={actorOpts(accountId)}
         canDraw={canDraw}
         onClear={() => setGroupClear((n) => n + 1)}
+        onPullOut={() => handlePullOut({ kind: 'chassis', id: groupIds[0]! })}
       />
     ) : selectedPanel != null ? (
       <>
@@ -2279,10 +2300,20 @@ export function RacksPlace(props: RacksPlaceProps) {
           ]
         : shelfPath;
 
+  const designTail = shellProps.path[shellProps.path.length - 1];
+  const benchPath: PathPart[] =
+    bench != null && designTail != null
+      ? [
+          ...shellProps.path.slice(0, -1),
+          { ...designTail, opensTree: false, hint: 'Back to the canvas', onSelect: () => { designTail.onSelect?.(); leaveBench(); } },
+          { label: 'Bench' },
+        ]
+      : jotPath;
+
   return (
     <PowerLensContext.Provider value={powerKeys}>
     <SelectThing.Provider value={selectThing}>
-    <Shell {...shellProps} path={jotPath} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip onReset={canDraw && loadFirstSave != null ? resetSample : undefined} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
+    <Shell {...shellProps} path={benchPath} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip onReset={canDraw && loadFirstSave != null ? resetSample : undefined} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
           <MissingLinksChip found={missingLinks} onGo={handleGoToMissingLink} />
         ) : undefined
@@ -2453,6 +2484,21 @@ export function RacksPlace(props: RacksPlaceProps) {
           onResetPorts={canDraw ? handleResetPorts : undefined}
           templateOwner={templateOwner}
           onApplyTemplate={canDraw ? handleApplyTemplate : undefined}
+        />
+      ) : null}
+      {bench != null && doc != null ? (
+        <BenchView
+          view={realView}
+          items={bench}
+          onItemsChange={setBench}
+          canDraw={canDraw}
+          selected={selection}
+          onSelect={setSelection}
+          onBack={leaveBench}
+          onConnect={handleJotConnect}
+          onDisconnect={handleDisconnect}
+          fitRequest={fitRequest}
+          paused={pasteState != null || jot != null}
         />
       ) : null}
       {doc != null ? (
