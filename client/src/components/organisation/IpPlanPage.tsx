@@ -24,6 +24,7 @@ import {
   type Want,
 } from '../../api/ipPlan';
 import { Engine } from '../../engine/engine';
+import { PlanIdeas, usePlanIdeas } from '../ai/AiIdeas';
 import { gateTable } from '../../import/gate';
 import { applyPlanImport, importCounts, outsideAggregates, planImport, type ApplyResult, type ImportFile } from '../../import/ipPlanImport';
 import { readFile } from '../../import/read';
@@ -247,6 +248,7 @@ export function IpPlanPage({ organisationId, folders, names, you }: IpPlanPagePr
     setLoad({ status: 'loading' });
     reload();
   }, [reload]);
+  const ideas = usePlanIdeas(organisationId);
 
   if (load.status === 'loading') return <p className="home__muted">Loading…</p>;
   if (load.status === 'error') {
@@ -280,6 +282,10 @@ export function IpPlanPage({ organisationId, folders, names, you }: IpPlanPagePr
         const taken = await takeNext(org, parent.id, want, key, hold);
         reload();
         return taken;
+      }}
+      ideas={{
+        waiting: ideas.planOpen.length,
+        panel: <PlanIdeas organisationId={org} state={ideas} canDraw alwaysShow onDecided={reload} />,
       }}
       onDownload={(name, csv) => downloadBytes(name, new TextEncoder().encode(csv), 'text/csv')}
       onReadFiles={async (files) => {
@@ -318,24 +324,30 @@ export interface IpPlanViewProps {
   /** Read NetBox files through the redaction gate. Absent: the page offers no import. */
   onReadFiles?: (files: File[]) => Promise<GatedTable[]>;
   onApplyImport?: (files: readonly ImportFile[], alsoChange: boolean) => Promise<ApplyResult>;
+  /** The AI's waiting ideas for the plan (sign-off r-ipam-ideas): how many, and the panel that
+   * decides them. Absent: the page offers no AI ideas. */
+  ideas?: { waiting: number; panel: ReactNode };
   /** For a test or a screenshot: where the page opens. */
   initialTab?: PlanTab;
   initialSelected?: string | null;
   initialForm?: { kind: PlanKind; id: string | null } | null;
+  initialSide?: 'ideas' | 'import';
 }
 
-type Side = { mode: 'none' } | { mode: 'import' } | { mode: 'record'; id: string } | { mode: 'form'; kind: PlanKind; id: string | null; preset?: Draft };
+type Side = { mode: 'none' } | { mode: 'import' } | { mode: 'ideas' } | { mode: 'record'; id: string } | { mode: 'form'; kind: PlanKind; id: string | null; preset?: Draft };
 
 export function IpPlanView(props: IpPlanViewProps) {
-  const { plan, folders, names, you, initialTab = 'addresses', initialSelected = null, initialForm = null } = props;
+  const { plan, folders, names, you, initialTab = 'addresses', initialSelected = null, initialForm = null, initialSide } = props;
   const records = plan.records;
   const [tab, setTab] = useState<PlanTab>(initialTab);
-  const [side, setSide] = useState<Side>(initialForm ? { mode: 'form', ...initialForm } : initialSelected ? { mode: 'record', id: initialSelected } : { mode: 'none' });
+  const [side, setSide] = useState<Side>(
+    initialForm ? { mode: 'form', ...initialForm } : initialSelected ? { mode: 'record', id: initialSelected } : initialSide ? { mode: initialSide } : { mode: 'none' },
+  );
   const [vrf, setVrf] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   // Where the panel sits above the list, bring it into view when it opens or changes.
   const sideRef = useRef<HTMLElement | null>(null);
-  const sideKey = side.mode === 'none' ? '' : side.mode === 'import' ? 'import' : side.mode === 'record' ? side.id : `${side.kind}-${side.id ?? 'new'}`;
+  const sideKey = side.mode === 'none' ? '' : side.mode === 'import' || side.mode === 'ideas' ? side.mode : side.mode === 'record' ? side.id : `${side.kind}-${side.id ?? 'new'}`;
   useEffect(() => {
     if (sideKey !== '') sideRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [sideKey]);
@@ -637,6 +649,18 @@ export function IpPlanView(props: IpPlanViewProps) {
   let aside: ReactNode = null;
   if (side.mode === 'import' && props.onReadFiles && props.onApplyImport) {
     aside = <NetboxImport records={records} onRead={props.onReadFiles} onApply={props.onApplyImport} onClose={() => setSide({ mode: 'none' })} />;
+  } else if (side.mode === 'ideas' && props.ideas) {
+    aside = (
+      <div className="ipplan__panel" data-testid="ip-plan-ideas-panel">
+        <div className="ipplan__panel-head">
+          <div className="ipplan__panel-title">AI ideas</div>
+          <button type="button" className="org-link" onClick={() => setSide({ mode: 'none' })}>
+            Close
+          </button>
+        </div>
+        {props.ideas.panel}
+      </div>
+    );
   } else if (side.mode === 'form') {
     const record = side.id ? (byId.get(side.id) ?? null) : null;
     aside = (
@@ -692,6 +716,11 @@ export function IpPlanView(props: IpPlanViewProps) {
       <div className="ipplan__head">
         <div className="org-page__title">IP plan</div>
         <div className="ipplan__head-actions">
+          {props.ideas && (props.ideas.waiting > 0 || side.mode === 'ideas') && (
+            <button type="button" className="btn btn-small" aria-pressed={side.mode === 'ideas'} onClick={() => setSide({ mode: 'ideas' })} data-testid="ip-plan-ideas">
+              AI ideas{props.ideas.waiting > 0 ? ` (${props.ideas.waiting})` : ''}
+            </button>
+          )}
           {props.onReadFiles && (
             <button type="button" className="btn btn-small" aria-pressed={side.mode === 'import'} onClick={() => setSide({ mode: 'import' })} data-testid="ip-plan-import">
               Read NetBox files
@@ -841,12 +870,12 @@ function NetboxImport({
         </button>
       </div>
       <p className="org-sub">
-        Pick one or more CSV files exported from NetBox, or made by Download for NetBox: aggregates, prefixes, IP ranges, IP addresses, VRFs, VLAN groups, VLANs, ASN ranges and ASNs. Every
-        value passes the redaction gate first, and nothing is added until you press Add.
+        Pick one or more CSV files exported from NetBox or made by Download for NetBox, or JSON saved from NetBox’s API: route targets, VRFs, aggregates, prefixes, IP ranges, IP
+        addresses, VLAN groups, VLANs, ASN ranges and ASNs. Every value passes the redaction gate first, and nothing is added until you press Add.
       </p>
       <label className="org-field">
         <span className="org-field__label">Files</span>
-        <input type="file" multiple accept=".csv,.txt" onChange={(e) => void take(e.target.files)} data-testid="ip-plan-import-file" />
+        <input type="file" multiple accept=".csv,.txt,.json" onChange={(e) => void take(e.target.files)} data-testid="ip-plan-import-file" />
       </label>
       {busy && <p className="org-sub">{busy}</p>}
       {error && (

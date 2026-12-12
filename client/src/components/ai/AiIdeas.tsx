@@ -30,6 +30,32 @@ export interface AiIdeasState {
   reload: () => void;
 }
 
+/** What `PlanIdeas` needs: the IP plan's waiting ideas, and a way to ask again once one is decided. */
+export interface PlanIdeasState {
+  plan: PlanIdea[];
+  planOpen: PlanIdea[];
+  reload: () => void;
+}
+
+/** Ask for something now and every two minutes after, while it is shown. */
+function useRefresh(reload: () => void): void {
+  useEffect(() => {
+    reload();
+    const timer = setInterval(reload, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [reload]);
+}
+
+/** The organisation's IP plan ideas alone, for the IP plan page (sign-off r-ipam-ideas). */
+export function usePlanIdeas(organisationId: string): PlanIdeasState {
+  const [plan, setPlan] = useState<PlanIdea[]>([]);
+  const reload = useCallback(() => {
+    fetchPlanIdeas(organisationId).then(setPlan, () => setPlan([]));
+  }, [organisationId]);
+  useRefresh(reload);
+  return { plan, planOpen: plan.filter((i) => i.state === 'open'), reload };
+}
+
 /** The design's AI ideas, asked for when it opens and every two minutes after. */
 export function useAiIdeas(organisationId: string, designId: string): AiIdeasState {
   const [ideas, setIdeas] = useState<AiIdea[]>([]);
@@ -38,11 +64,7 @@ export function useAiIdeas(organisationId: string, designId: string): AiIdeasSta
     fetchIdeas(organisationId, designId).then(setIdeas, () => setIdeas([]));
     fetchPlanIdeas(organisationId).then(setPlan, () => setPlan([]));
   }, [organisationId, designId]);
-  useEffect(() => {
-    reload();
-    const timer = setInterval(reload, REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [reload]);
+  useRefresh(reload);
   const open = ideas.filter((i) => i.state === 'open');
   const targets = new Set(open.flatMap((i) => i.steps.map((s) => s.target).filter((t): t is string => t !== null)));
   const planOpen = plan.filter((i) => i.state === 'open');
@@ -121,6 +143,7 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
       await decideIdea(organisationId, designId, idea, verb);
       if (shown === idea.id) onPreview?.(null);
       state.reload();
+      onDecided?.();
     } catch (e) {
       setError(aiError(e));
     } finally {
@@ -256,11 +279,11 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
 /** The IP plan's waiting AI ideas (MOD-3, sign-off r-model-gaps-build): one record each, which
  * Accept adds to the organisation's IP plan as the person accepting, with every plan check run
  * again, and Dismiss throws away. */
-export function PlanIdeas({ organisationId, state, canDraw }: { organisationId: string; state: AiIdeasState; canDraw: boolean }) {
+export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysShow = false }: { organisationId: string; state: PlanIdeasState; canDraw: boolean; onDecided?: () => void; alwaysShow?: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  if (state.planOpen.length === 0 && done === null) return null;
+  if (state.planOpen.length === 0 && done === null && !alwaysShow) return null;
 
   async function decide(idea: PlanIdea, verb: 'accept' | 'dismiss') {
     setBusy(idea.id);
@@ -270,6 +293,7 @@ export function PlanIdeas({ organisationId, state, canDraw }: { organisationId: 
       await decidePlanIdea(organisationId, idea, verb);
       setDone(verb === 'accept' ? `${planIdeaHeadline(idea).replace(/^Add /, 'Added ').replace(/^Reserve /, 'Reserved ')} to the IP plan.` : 'Dismissed. Nothing of it was kept.');
       state.reload();
+      onDecided?.();
     } catch (e) {
       setError(aiError(e));
     } finally {
@@ -299,6 +323,7 @@ export function PlanIdeas({ organisationId, state, canDraw }: { organisationId: 
           {done}
         </p>
       )}
+      {state.planOpen.length === 0 && done === null && <p className="ai-muted">No AI ideas are waiting for the IP plan.</p>}
       {state.planOpen.map((idea) => {
         const details = planIdeaDetails(idea);
         return (

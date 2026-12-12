@@ -540,6 +540,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // An AI's ideas for the IP plan (MOD-3; sign-off r-model-gaps-build, r-ipam-ideas). 0133 to
+    // 0135 were given to the IP plan thread.
+    Migration {
+        version: 133,
+        name: "0133_ai_ipam_ideas.sql",
+        sql: include_str!("../migrations/0133_ai_ipam_ideas.sql"),
+    },
     // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
     // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
     // 0189 were given to this work by the director thread.
@@ -547,13 +554,6 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 180,
         name: "0180_discovery_status.sql",
         sql: include_str!("../migrations/0180_discovery_status.sql"),
-    },
-    // An AI's ideas for the IP plan (MOD-3; sign-off r-model-gaps-build, r-ipam-ideas). 0133 to
-    // 0135 were given to the IP plan thread.
-    Migration {
-        version: 133,
-        name: "0133_ai_ipam_ideas.sql",
-        sql: include_str!("../migrations/0133_ai_ipam_ideas.sql"),
     },
 ];
 

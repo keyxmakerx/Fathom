@@ -83,6 +83,8 @@ function scalar(v: unknown): string | null {
 function labelOf(v: unknown): string | null {
   const s = scalar(v);
   if (s !== null) return s;
+  // A NetBox range of integers, such as a VLAN group's [100, 199] (both ends included).
+  if (Array.isArray(v) && v.length === 2 && v.every((x) => Number.isSafeInteger(x))) return `${v[0]}-${v[1]}`;
   if (isObject(v)) {
     for (const k of LABEL_KEYS) {
       const x = Object.hasOwn(v, k) ? scalar(v[k]) : null;
