@@ -1030,8 +1030,10 @@ async function runProof(browser, seed) {
   const narrowBar = await settled(() => barNow(one), { same: (a, b) => a === b, timeoutMs: 10000 });
   await one.setViewportSize({ width: 1440, height: 900 });
   await settled(() => barNow(one), { from: narrowBar, same: (a, b) => a === b, timeoutMs: 15000 });
-  // Undo has failed to come back to the bar here, rarely, and why is not known. When it does not, the check says
-  // what the bar holds, and whether a change of view puts it right, and the run goes on.
+  // Undo once failed to come back to the bar here, now and then: the bar kept the widths it had folded at in the
+  // phone layout, and a desk-wide bar did not unfold until the view changed. The bar now starts again from nothing
+  // folded when it grows (`shell/Bar.tsx`). If it ever fails again, the check says what the bar holds, and whether
+  // a change of view puts it right, and the run goes on.
   const barHolds = (page) =>
     page.evaluate(() => {
       const bar = document.querySelector('.shell-bar');

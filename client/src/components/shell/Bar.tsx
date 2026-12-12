@@ -126,6 +126,11 @@ export function Bar({
   const foldRef = useRef(0);
   foldRef.current = fold;
   const neededRef = useRef<(number | undefined)[]>([]);
+  // The width the bar was last measured at. The widths in `neededRef` were taken from the bar as it stood when each
+  // fold was made; a window that grows (a phone layout turned back into a desk one) can hold a different bar, so they
+  // can ask for more room than the wide bar needs and leave Undo folded until the view changes. A bar that grows
+  // starts again from nothing folded and folds what it must, as a change of content does.
+  const availRef = useRef(0);
   const contentKey = [place, path.map((p) => p.label).join('/'), presence.length, account.initials, viewOnly, onShare != null, onPrint != null, doing?.length ?? 0].join('|');
   useLayoutEffect(() => {
     neededRef.current = [];
@@ -139,7 +144,15 @@ export function Bar({
       const kids = Array.from(container.children) as HTMLElement[];
       const total = kids.reduce((sum, el) => sum + naturalWidth(el), 0) + BAR_GAP * Math.max(0, kids.length - 1) + BAR_PAD * 2;
       const level = foldRef.current;
-      const next = nextFoldLevel({ level, total, avail: container.clientWidth, needed: neededRef.current });
+      const avail = container.clientWidth;
+      const grew = avail > availRef.current;
+      availRef.current = avail;
+      if (grew && level > 0) {
+        neededRef.current = [];
+        setFold(0);
+        return;
+      }
+      const next = nextFoldLevel({ level, total, avail, needed: neededRef.current });
       if (next > level) neededRef.current[level] = total;
       if (next !== level) setFold(next);
     }

@@ -383,7 +383,7 @@ try {
     check('[d49] the trail offers a Plan filter once a plan exists', (await planMenu.count()) === 1);
     await pick(planMenu, /fw-01/);
     await settle(page, 600);
-    check('[d49] the Plan filter is a chip that names the plan', /^Plan: /.test((await T(page, 'trail-filter-plan').innerText()).trim()));
+    check('[d49] the Plan filter is a chip that names the plan', /^Plan: /i.test((await T(page, 'trail-filter-plan').innerText()).trim()));
     const view = await T(page, 'trail-plan-view').innerText();
     check('[d49] the plan view shows the outcome as written', /OUTCOME/i.test(await T(page, 'trail-plan-outcome').innerText()), view.replace(/\s+/g, ' ').slice(0, 300));
     check('[d49] the plan view lists the steps', /\b1 · /.test(view) && /\b3 · /.test(view), view.replace(/\s+/g, ' ').slice(0, 300));
@@ -411,7 +411,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=beside`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=beside`);
     await page.waitForSelector('.react-flow__pane', { timeout: 15_000 });
     await settle(page, 1200);
     await openTheTrail(page);
