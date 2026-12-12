@@ -260,6 +260,9 @@ pub const FACE_CLASH_WHO: u8 = 41;
 /// `OP_WORK_CLASHES` on a device: `<plan display id> <its finished steps there, newest first,
 /// display ids one per line>`.
 pub const FACE_RUNNING: u8 = 42;
+/// `OP_BARCODE`'s one row: the format, in the Barcode Detection API's words (`code_128`,
+/// `code_39`, `ean_13`, `upc_a`) · the text read, printable ASCII.
+pub const FACE_BARCODE: u8 = 43;
 
 // --- the shape reply (`49` §19 phase 0, item 3) ---
 
@@ -1769,6 +1772,19 @@ pub fn encode_running_reply(rows: &[fathom_inventory::Running]) -> Vec<u8> {
         write_face_record(&mut records, &rec);
     }
     face_reply(records, rows.len(), blob)
+}
+
+/// `OP_BARCODE`'s reply: one `FACE_BARCODE` row, or none when nothing was read.
+pub fn encode_barcode_reply(read: Option<(&str, &str)>) -> Vec<u8> {
+    let mut blob = Blob::default();
+    let mut records: Vec<u8> = Vec::new();
+    let mut count = 0;
+    if let Some((format, text)) = read {
+        let rec = face_slots(&mut blob, FACE_BARCODE, 2, &[format, text]);
+        write_face_record(&mut records, &rec);
+        count = 1;
+    }
+    face_reply(records, count, blob)
 }
 
 /// `OP_VAULT_KDF`'s reply: one `FACE_VAULT_KEY` row.

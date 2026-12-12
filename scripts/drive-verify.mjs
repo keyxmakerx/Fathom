@@ -17,6 +17,8 @@
 //   - An order arrives (VER-6): an order of three is shipped; at 390 px "Scan serials as they come off"
 //     opens Receive with it; at a desk the three come off the order as one device and two spares, and
 //     one Undo puts the order back in transit.
+//   - Scan with Fathom's own reader (VER-R): with no browser reader, at 390 px, a camera showing a
+//     box label puts its Code 128 serial into Receive once, and the box waits in Unsorted.
 //   - Receive and Unsorted (VER-5): the count's stranger waits in Unsorted; at 390 px three boxes are
 //     received with a photo each and a note; at a desk they become one device and two spares in one
 //     step, with their serials and photos, and one Undo takes all three back.
@@ -400,6 +402,7 @@ async function runProof(browser, ctxA, seed) {
 
   await receiveAndSort(browser, A, db, settle, inv);
   await receiveAnOrder(A, db, settle, inv);
+  await scanWithFathomsReader(A, settle);
   check('Z1. no page errors', errors.length === 0, errors.join(' | '));
 }
 
@@ -648,6 +651,76 @@ async function receiveAnOrder(A, db, settle, inv) {
   await openOrder();
   const back = (await A.getByTestId('stock-panel').innerText()).replace(/\s+/g, ' ');
   check('O11. one Undo puts the order back in transit, and the spares go', /In transit/i.test(back) && !ORDER.slice(1).some((s) => back.includes(s)), back.slice(0, 500));
+}
+
+// ---- Scan on a phone with no barcode reader (VER-R, #400) ---------------------------------------
+// Headless Chromium here has no Barcode Detection API, as Safari on iPhone has none, so the sheet
+// uses Fathom's own reader in the engine module. The camera is a canvas showing a box label, tilted
+// a little and softened, standing in for getUserMedia: everything after the camera is the real path
+// (the video element, the frame grab, the module's read, the Receive row).
+const CAM_SERIAL = 'CAM-SN-0042';
+// Its Code 128 modules, as zxing-cpp 3.2.2's encoder writes them.
+const CAM_MODULES =
+  '1101001000010001000110101000110001011101100010011011100110111010001011100011010011011100101110111101101100110010110111000101001100001100011101011';
+async function scanWithFathomsReader(A, settle) {
+  await A.setViewportSize(PHONE);
+  await settle(600);
+  await A.evaluate(({ modules, serial }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 960;
+    canvas.height = 720;
+    const g = canvas.getContext('2d');
+    let tick = 0;
+    const draw = () => {
+      tick += 1;
+      g.filter = 'none';
+      g.fillStyle = '#b58a55';
+      g.fillRect(0, 0, 960, 720);
+      g.save();
+      g.translate(480, 360);
+      g.rotate((3 * Math.PI) / 180);
+      g.fillStyle = '#f4f1ea';
+      g.fillRect(-380, -150, 760, 300);
+      g.filter = 'blur(0.7px)';
+      g.fillStyle = '#1c1c1c';
+      const px = 4;
+      const left = -(modules.length * px) / 2;
+      for (let i = 0; i < modules.length; i++) if (modules[i] === '1') g.fillRect(left + i * px, -90, px, 120);
+      g.filter = 'none';
+      g.font = '600 28px monospace';
+      g.textAlign = 'center';
+      g.fillText('S/N ' + serial, 0, 80);
+      g.restore();
+      // A speck that moves, so the stream keeps sending frames.
+      g.fillStyle = '#b58a55';
+      g.fillRect(tick % 900, 700, 4, 4);
+    };
+    draw();
+    setInterval(draw, 100);
+    const stream = canvas.captureStream(10);
+    navigator.mediaDevices.getUserMedia = async () => stream;
+  }, { modules: CAM_MODULES, serial: CAM_SERIAL });
+
+  if (A.viewportSize().width <= 760) await A.getByLabel('Kind', { exact: true }).selectOption('unsorted');
+  await A.locator('.unsorted-page').waitFor({ timeout: 10000 });
+  await A.locator('.unsorted-page__toolbar button', { hasText: /^Receive/ }).click();
+  const sheet = A.getByRole('dialog', { name: /Receiving/ });
+  await sheet.waitFor({ timeout: 10000 });
+  const read = await A.locator('[data-testid=receive-rows] li', { hasText: CAM_SERIAL })
+    .waitFor({ timeout: 20000 })
+    .then(() => true, () => false);
+  const say = await sheet.locator('.phone-scan__say').innerText();
+  check('S1. with no browser reader, Fathom\'s reader reads the serial off the camera into Receive', read, say);
+  check('S2. the sheet says what this reader reads, and sends Fathom labels to the Camera app', /Point at a serial barcode/.test(say) && /Camera app/.test(say), say);
+  const rows = await A.locator('[data-testid=receive-rows] li', { hasText: CAM_SERIAL }).count();
+  await settle(1500);
+  const after = await A.locator('[data-testid=receive-rows] li', { hasText: CAM_SERIAL }).count();
+  check('S3. a label held in view is received once, not every frame', rows === 1 && after === 1, `${rows} then ${after}`);
+  await A.screenshot({ path: `${SHOTS}2026-12-12-scan-phone-reading.png` });
+  await A.getByRole('button', { name: 'Done', exact: true }).click();
+  await settle(500);
+  const listed = await A.locator('[data-testid=unsorted-list] li').allInnerTexts();
+  check('S4. the scanned box waits in Unsorted', listed.some((t) => t.includes(CAM_SERIAL)), listed.join(' || '));
 }
 
 async function cleanup() {

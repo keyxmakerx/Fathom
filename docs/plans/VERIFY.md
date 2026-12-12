@@ -118,6 +118,12 @@ code written here: size, what it reads (Code 128, Code 39, Data Matrix, EAN-13, 
 it is maintained, its advisories, and the dependency gates' rules. Every claim looked up with source
 and date (CLAUDE.md rule 1). Output: a proposed decision record. No code.
 
+**Built 2026-12-12, after the research (`/mnt/project-files/briefs/research/400-iphone-barcode-reader.md`,
+option A, approved through the director):** a reader written here, with no new crate, in
+`crates/fathom-barcode`, compiled into the engine module as `OP_BARCODE`. The Scan sheet uses it where
+the browser has no reader of its own, so typing stays the path that always works. Proved by
+`scripts/drive-verify.mjs` S1 to S4. QR and Data Matrix are left out, as the research advised.
+
 ## Questions the owner answered (all as recommended, r29-verify)
 
 | # | Question | Answer | Turned down |

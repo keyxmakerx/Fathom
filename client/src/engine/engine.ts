@@ -842,6 +842,31 @@ export class Engine {
     return view.rows;
   }
 
+  /** The module alone, without the dictionaries `init` hands it: enough for opcodes that need no
+   * estate and no grammar, such as `OP_BARCODE`, and quicker to start on a phone. */
+  static async forReading(loadBytes: ByteLoader = fetchLoader(DEFAULT_MODULE_URL)): Promise<Engine> {
+    return new Engine(await loadWasm(loadBytes));
+  }
+
+  /** `OP_BARCODE` (VER-R, #400): a striped barcode read from one RGBA frame, as a canvas's
+   * `getImageData` gives it, or null when nothing was read. A frame the module refuses (too large,
+   * the wrong length) throws. */
+  readBarcode(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray): { format: string; text: string } | null {
+    const head = new Uint8Array(9);
+    const view = new DataView(head.buffer);
+    view.setUint32(0, width, true);
+    view.setUint32(4, height, true);
+    head[8] = 1;
+    const frame = concatBytes(head, new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength));
+    const rows = this.callFaces(OPCODES.OP_BARCODE, frame);
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    if (rows.length !== 1 || row.role !== FACES.FACE_BARCODE) {
+      throw new Error('OP_BARCODE reply: not one FACE_BARCODE row');
+    }
+    return { format: row.strings[0], text: row.strings[1] };
+  }
+
   /** `OP_VAULT_KDF` (ADR-0043 §6): the 32-byte key that seals a person's vault key, from their
    * passphrase and the 128-bit vault key on their Emergency Kit. Argon2id lives in the module, not
    * in JavaScript, so the browser and the RFC 9106 vector check run the same code. */
