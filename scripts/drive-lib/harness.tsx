@@ -240,7 +240,7 @@ async function main() {
   else if (scene === 'trace') doc = await seedTraceScene(catalogue);
   else if (scene === 'verify') doc = seedVerifyScene(ME);
   else if (scene === 'estate') doc = seedBulkEstate(ME, 0.15);
-  else if (scene === 'scale') doc = seedBulkEstate(ME, Number(params.get('scale') ?? '1'));
+  else if (scene === 'scale') doc = seedBulkEstate(ME, Number(params.get('scale') ?? '1'), params.get('sites')?.split(','));
   else if (scene === 'cable-groups') doc = seedCableGroupsScene(catalogue, ME);
   else if (scene === 'cable-groups-speed') doc = seedCableGroupsSpeedScene(catalogue, ME, Number(params.get('count') ?? '2100'));
   else doc = seedEmptyDesign();

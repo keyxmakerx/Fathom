@@ -4,6 +4,9 @@
 //
 // Usage: bash scripts/build-wasm.sh (once), `npm ci` in client/, then
 //   node scripts/bench-drawing.mjs [--count 2100] [--runs 5] [--json out.json]
+// The estate as a design holds it (ADR-0074: one data hall per design), LON1 alone, about 900 devices:
+//   node scripts/bench-drawing.mjs --scene scale --scale 1.04 --sites LON1 --count 900
+// The whole made-up estate in one design, as card i72 was timed: --scene scale --scale 1.04 --count 1992
 // Overrides: FATHOM_ROOT, PW_PLAYWRIGHT, PW_CHROMIUM, FATHOM_DRIVE_CPU_THROTTLE.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -109,7 +112,7 @@ try {
   };
   await profileStart('open');
   const opened = Date.now();
-  await harness.open(page, SCENE, { count: COUNT, scale: arg('scale', '1') });
+  await harness.open(page, SCENE, { count: COUNT, scale: arg('scale', '1'), ...(arg('sites', null) != null ? { sites: arg('sites', null) } : {}) });
   await page.waitForTimeout(1500);
   console.log(`    ${await page.evaluate(() => document.querySelectorAll('.react-flow__node-chassis').length)} chassis nodes on the canvas`);
   console.log(`==> ${COUNT} devices drawn in ${((Date.now() - opened) / 1000).toFixed(1)} s`);

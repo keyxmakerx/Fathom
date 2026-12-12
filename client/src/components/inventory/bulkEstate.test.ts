@@ -28,3 +28,14 @@ describe('the made-up estate', () => {
     expect(a.doc.nodes.length).toBe(b.doc.nodes.length);
   });
 });
+
+describe('one data hall per design (ADR-0074; #72, i72 plan fix 6)', () => {
+  it('LON1 alone is one design of its own, still over the 800 devices where the canvas draws only what is on screen', () => {
+    const hall = bulkEstate({ scale: 1.04, sites: ['LON1'] });
+    expect(hall.stats.devices).toBeGreaterThan(800);
+    expect(hall.stats.devices).toBeLessThan(bulkEstate({ scale: 1.04 }).stats.devices / 2);
+    const said = JSON.stringify(hall.doc.nodes);
+    expect(said).toContain('LON1-A01');
+    for (const other of ['LON2-', 'MAN1-', 'BRS1-', 'EDI1-']) expect(said).not.toContain(other);
+  });
+});

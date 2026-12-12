@@ -826,8 +826,8 @@ export function seedLookScene(catalogue: CatalogueModel[], me: string): Document
 
 /** Inventory v5's drives: a made-up estate (components/inventory/bulkEstate.ts). `scale` 1 is about
  * 1,900 devices, 13,000 ports and 5,000 cables. */
-export function seedBulkEstate(me: string, scale: number): Document {
-  return bulkEstate({ scale, actor: me }).doc;
+export function seedBulkEstate(me: string, scale: number, sites?: readonly string[]): Document {
+  return bulkEstate({ scale, actor: me, sites }).doc;
 }
 
 /** The lowest-numbered UNCABLED front RJ45 port — `frontRj45`'s own doc,

@@ -14,6 +14,9 @@ export interface BulkOptions {
   /** 1 is the full estate (~2,000 devices, ~12,000 ports, ~5,000 cables); smaller scales it down. */
   scale?: number;
   seed?: number;
+  /** Only these sites, by code (LON1, LON2, MAN1, BRS1, EDI1); all of them when absent. ADR-0074 keeps each site's
+   * designs in its own folder, so one data hall is one design: the bench opens LON1 alone (#72, i72 plan fix 6). */
+  sites?: readonly string[];
   actor?: string;
   now?: number;
 }
@@ -204,7 +207,7 @@ export function bulkEstate(opts: BulkOptions = {}): BulkEstate {
 
   const gige = (prefix: string, n: number): Array<[string, string, string?]> => Array.from({ length: n }, (_, i) => [`${prefix}${i}`, 'rj45']);
 
-  for (const site of SITES) {
+  for (const site of SITES.filter((x) => opts.sites == null || opts.sites.includes(x.code))) {
     const rowLetters = 'ABCDEFGH';
     const rackOf: Array<{ id: string; label: string; row: string }> = [];
     site.rows.forEach((count, ri) => {
