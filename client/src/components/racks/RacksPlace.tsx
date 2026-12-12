@@ -162,8 +162,8 @@ import { SkeletonRacks } from '../ui/Skeleton';
 import { useSavedViews } from './useSavedViews';
 import { findEdge, findNode } from '../../document/model';
 import { colourKeyShown, useCanvasAids } from '../drawing/canvasAids';
-import { colourKeyRows } from '../drawing/colourKey';
-import { ColourKey } from '../drawing/ColourKey';
+import { colourKeyCount } from '../drawing/colourKey';
+import { ColourKeyFor } from '../drawing/ColourKey';
 import { PortPeek } from '../drawing/PortPeek';
 import { QuickCard } from '../drawing/QuickCard';
 import { JumpTrail } from './JumpTrail';
@@ -1298,12 +1298,13 @@ export function RacksPlace(props: RacksPlaceProps) {
   // it follows an edit a moment later rather than holding up the frame that shows it (#72).
   const keyDoc = useDeferredValue(doc);
   const keyView = useDeferredValue(realView);
-  const keyRows = useMemo(() => (look === 'rack' ? colourKeyRows(keyDoc, keyView) : []), [keyDoc, keyView, look]);
-  const keyOn = colourKeyShown(canvasAids.prefs.colourKey, keyRows.length);
+  // The key's rows are worked out only while it is open (`ColourKey`); the bar needs only how many there are.
+  const keyCount = useMemo(() => (look === 'rack' ? colourKeyCount(keyView) : 0), [keyView, look]);
+  const keyOn = colourKeyShown(canvasAids.prefs.colourKey, keyCount);
   const [keyCableIds, setKeyCableIds] = useState<ReadonlySet<string> | null>(null);
   const showAids = useMemo(
-    () => showAidsFor(canvasAids.prefs, { rack: look === 'rack', colours: keyRows.length }, (id) => canvasAids.toggle(id, keyOn)),
-    [canvasAids, look, keyRows.length, keyOn],
+    () => showAidsFor(canvasAids.prefs, { rack: look === 'rack', colours: keyCount }, (id) => canvasAids.toggle(id, keyOn)),
+    [canvasAids, look, keyCount, keyOn],
   );
   const jumpExists = useCallback(
     (spot: { selection: { id: string } | null; jotId: string | null }) => {
@@ -2293,7 +2294,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   return (
     <PowerLensContext.Provider value={powerKeys}>
     <SelectThing.Provider value={selectThing}>
-    <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
+    <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyCount > 0 ? <ColourKeyFor doc={keyDoc} view={keyView} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
           <MissingLinksChip found={missingLinks} onGo={handleGoToMissingLink} />
         ) : undefined

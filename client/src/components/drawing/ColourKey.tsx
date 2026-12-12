@@ -2,12 +2,21 @@
 // in use and what they mean (`colourKey.ts`). Click a row to light those cables and dim the rest; click it
 // again to put everything back.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import '../../styles/canvas-aids.css';
 
 import type { Sheath } from '../../document/cables';
-import type { KeyRow } from './colourKey';
+import type { Document } from '../../document/model';
+import type { ClosetView } from './contract';
+import { colourKeyRows, type KeyRow } from './colourKey';
 import { SHEATH_VAR, needsHairlineOutline } from './sheath';
+
+/** The key for a design, its rows worked out here, while it is open, not on every edit: they read the design's
+ * VLANs (#72). */
+export function ColourKeyFor({ doc, view, onHighlight }: { doc: Document | null; view: ClosetView; onHighlight: (cableIds: ReadonlySet<string> | null) => void }) {
+  const rows = useMemo(() => colourKeyRows(doc, view), [doc, view]);
+  return <ColourKey rows={rows} onHighlight={onHighlight} />;
+}
 
 export function ColourKey({ rows, onHighlight }: { rows: readonly KeyRow[]; onHighlight: (cableIds: ReadonlySet<string> | null) => void }) {
   const [active, setActive] = useState<Sheath | null>(null);
