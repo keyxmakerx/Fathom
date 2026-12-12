@@ -891,11 +891,12 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
     // The Steward list's organisation-only pages (`stewardRail.ts`), each with the server check
     // this test proves refuses a Steward of one folder. A page marked there and not proved here,
     // or proved here and not marked there, fails: the rail hides exactly what the server refuses.
-    const ORGANISATION_ONLY: [&str; 7] = [
+    const ORGANISATION_ONLY: [&str; 8] = [
         "browsers",
         "view-links",
         "firmware",
         "device-reading",
+        "log-shipping",
         "order-types",
         "mail",
         "ai-rules",
@@ -1008,6 +1009,19 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
         not_authorised(&teach),
         "type it yourself for someone else: {:?}",
         teach.err()
+    );
+    // Log shipping (sign-off d49): its page, its Look and its save each ask `grants::is_steward`
+    // (`log_ship::require_steward`); `tests/invitations.rs` drives the routes.
+    let shipping = fathom_server::log_ship::view(
+        &tx,
+        &auth,
+        &fathom_server::log_ship::LogShipConfig::default(),
+    )
+    .await;
+    assert!(
+        not_authorised(&shipping),
+        "Log shipping: {:?}",
+        shipping.err()
     );
     let reading = device_read::set(&tx, &auth, false, None, true).await;
     assert!(
