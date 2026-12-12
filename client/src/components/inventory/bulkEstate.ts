@@ -225,12 +225,14 @@ export function bulkEstate(opts: BulkOptions = {}): BulkEstate {
 
     if (site.kind === 'dc') {
       const core = rackOf[0]!;
-      const cores = [1, 2].map((k) => racked(`${lc}-core${k}`, 'switch', core.id, 44 - k, 1, serial('WS'), Array.from({ length: 48 }, (_, i): [string, string] => [`xe-0/0/${i}`, 'lc'])));
+      const edgeRacks = rackOf.slice(1);
+      // A port for each edge rack's uplink and one for its firewall, in whole 48-port line cards: no port takes two cables.
+      const corePorts = 48 * Math.ceil((edgeRacks.length + 1) / 48);
+      const cores = [1, 2].map((k) => racked(`${lc}-core${k}`, 'switch', core.id, 44 - k, 1, serial('WS'), Array.from({ length: corePorts }, (_, i): [string, string] => [`xe-${Math.floor(i / 48)}/0/${i % 48}`, 'lc'])));
       [1, 2].forEach((k) => {
         const fw = racked(`${lc}-fw${k}`, 'firewall', core.id, 38 - k * 2, 2, serial('CW'), Array.from({ length: 8 }, (_, i): [string, string] => [`xe-1/0/${i}`, 'lc']));
-        cable(fw.ports[0]!, cores[k - 1]!.ports[46]!, 'twinax', 1, 'black');
+        cable(fw.ports[0]!, cores[k - 1]!.ports[corePorts - 2]!, 'twinax', 1, 'black');
       });
-      const edgeRacks = rackOf.slice(1);
       const coreRacks = Math.max(1, Math.ceil((edgeRacks.length * 2) / 24));
       const corePanels = Array.from({ length: coreRacks }, (_, k) => panel(`${lc}-${core.label.toLowerCase().slice(-3)}-cpp${k + 1}`, core.id, 47 - k, 24, 'lc'));
       let trunk = 0;
@@ -250,7 +252,7 @@ export function bulkEstate(opts: BulkOptions = {}): BulkEstate {
           cable(tor.ports[36 + u]!, pp.front[u]!, 'mmf', 2, 'aqua');
           const lab = cable(pp.rear[u]!, cp.rear[cpPort]!, 'mmf', int(18, 64), 'aqua');
           if (!known.trunkLabel && lab) known.trunkLabel = lab;
-          cable(cp.front[cpPort]!, cores[u]!.ports[ri % 40]!, 'mmf', 2, 'aqua');
+          cable(cp.front[cpPort]!, cores[u]!.ports[ri]!, 'mmf', 2, 'aqua');
         });
         const servers = int(8, 12);
         let u = 42;
@@ -268,7 +270,7 @@ export function bulkEstate(opts: BulkOptions = {}): BulkEstate {
           u -= h + (rnd() < 0.25 ? int(1, 3) : 0);
           cable(host.ports[0]!, tor.ports[s * 2]!, 'cat6', pick([1, 2, 3]), 'blue');
           if (rnd() < 0.85) cable(host.ports[1]!, tor.ports[s * 2 + 1]!, 'cat6', pick([1, 2, 3]), 'blue');
-          cable(host.ports[3]!, tor.ports[30 + (s % 6)]!, 'cat6', pick([1, 2]), 'yellow');
+          cable(host.ports[3]!, tor.ports[24 + s]!, 'cat6', pick([1, 2]), 'yellow');
         }
         if (!known.unlabelledRack && rnd() < 0.2) known.unlabelledRack = r.label;
       });
