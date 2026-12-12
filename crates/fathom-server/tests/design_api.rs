@@ -9561,7 +9561,8 @@ fn a_payload_with_linked_work(
         supersedes: None,
     };
     let mut g = Graph::new();
-    g.begin_batch(BatchId(at(3)), "clash fixture").expect("open batch");
+    g.begin_batch(BatchId(at(3)), "clash fixture")
+        .expect("open batch");
     let device = g
         .insert_node(NodeKind::Device, at(4), prov.clone())
         .expect("device");
@@ -9605,8 +9606,13 @@ fn a_payload_with_linked_work(
                 (ExternalPeerField::FarDesign.key(), far_design),
                 (ExternalPeerField::FarElement.key(), far_port),
             ] {
-                g.set_field(peer.into(), key, scalar::Identifier(value.into()), prov.clone())
-                    .expect("far end");
+                g.set_field(
+                    peer.into(),
+                    key,
+                    scalar::Identifier(value.into()),
+                    prov.clone(),
+                )
+                .expect("far end");
             }
             g.set_field(
                 peer.into(),
@@ -9651,8 +9657,13 @@ fn a_payload_with_linked_work(
     let step = g
         .insert_node(NodeKind::PlanStep, at(14), prov.clone())
         .expect("step");
-    g.set_field(step.into(), PlanStepField::Ordinal.key(), 1u32, prov.clone())
-        .expect("ordinal");
+    g.set_field(
+        step.into(),
+        PlanStepField::Ordinal.key(),
+        1u32,
+        prov.clone(),
+    )
+    .expect("ordinal");
     g.set_field(
         step.into(),
         PlanStepField::Kind.key(),
@@ -9724,7 +9735,12 @@ async fn work_clashes_across_designs_named_where_readable_and_unseen_where_not()
         "edge-a",
         "SNA10010",
         Some((&b_id, &b_port)),
-        ("A uplink swap", "2026-11-04T22:00", "2026-11-05T02:00", &sam),
+        (
+            "A uplink swap",
+            "2026-11-04T22:00",
+            "2026-11-05T02:00",
+            &sam,
+        ),
     );
     let (pc, _, _, _) = a_payload_with_linked_work(
         73,
@@ -9757,9 +9773,8 @@ async fn work_clashes_across_designs_named_where_readable_and_unseen_where_not()
     }
 
     let clashes = format!("/organisations/{}/work/clashes", estate.organisation);
-    let ask = |design: &str, plan: &str| {
-        canon(vec![("design", jstr(design)), ("plan", jstr(plan))])
-    };
+    let ask =
+        |design: &str, plan: &str| canon(vec![("design", jstr(design)), ("plan", jstr(plan))]);
     // The rebuilds run after the saves go quiet; poll until all four are in.
     let mut text = String::new();
     for _ in 0..60 {
@@ -9771,13 +9786,26 @@ async fn work_clashes_across_designs_named_where_readable_and_unseen_where_not()
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    assert!(text.contains("B firmware"), "the far device's plan, named: {text}");
+    assert!(
+        text.contains("B firmware"),
+        "the far device's plan, named: {text}"
+    );
     assert!(
         text.contains("edge-a xe-0/0/1"),
         "named by the reader's own end of the link: {text}"
     );
-    assert!(text.contains("\"unseen\""), "work they can't open is said: {text}");
-    for secret in ["C hidden work", "edge-c", &c_id, "D serial twin", &d_id, "SNC30030"] {
+    assert!(
+        text.contains("\"unseen\""),
+        "work they can't open is said: {text}"
+    );
+    for secret in [
+        "C hidden work",
+        "edge-c",
+        &c_id,
+        "D serial twin",
+        &d_id,
+        "SNC30030",
+    ] {
         assert!(!text.contains(secret), "nothing of {secret} leaks: {text}");
     }
 
@@ -9793,7 +9821,14 @@ async fn work_clashes_across_designs_named_where_readable_and_unseen_where_not()
     // The steward reads D, so the serial twin is named there.
     let mut text = String::new();
     for _ in 0..20 {
-        let (_, body) = call(addr, &estate.steward, "POST", &clashes, &ask(&b_id, &b_plan)).await;
+        let (_, body) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &clashes,
+            &ask(&b_id, &b_plan),
+        )
+        .await;
         text = String::from_utf8_lossy(&body).into_owned();
         if text.contains("D serial twin") {
             break;
@@ -9822,7 +9857,10 @@ async fn work_clashes_across_designs_named_where_readable_and_unseen_where_not()
         text.contains("B firmware") && text.contains("A uplink swap"),
         "{text}"
     );
-    assert!(text.contains("edge-b xe-0/0/1"), "the held port, by name: {text}");
+    assert!(
+        text.contains("edge-b xe-0/0/1"),
+        "the held port, by name: {text}"
+    );
 
     // The Work tab: each row carries its clashes, and Sam is busy on both.
     let work = format!("/organisations/{}/work/page", estate.organisation);
@@ -9831,7 +9869,10 @@ async fn work_clashes_across_designs_named_where_readable_and_unseen_where_not()
     let text = String::from_utf8_lossy(&body);
     assert!(text.contains("\"clashes\""), "{text}");
     assert!(text.contains("\"busy\""), "{text}");
-    assert!(!text.contains("\"touch\""), "the reach stays on the server: {text}");
+    assert!(
+        !text.contains("\"touch\""),
+        "the reach stays on the server: {text}"
+    );
     for secret in ["C hidden work", "edge-c", "D serial twin"] {
         assert!(!text.contains(secret), "nothing of {secret} leaks: {text}");
     }

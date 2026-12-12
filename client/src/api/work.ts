@@ -6,6 +6,7 @@
 import { body } from './fieldDefinitions';
 import { parseEstate, type EstateHit } from './estate';
 import { signedFetch } from './signedFetch';
+import { parseClashList, type ElsewhereClash, type Unseen } from './workClashes';
 
 export type WorkRowKind = 'plan' | 'issue' | 'spare';
 
@@ -33,6 +34,29 @@ export interface WorkRow {
   stepsDone: number;
   stepsDifferently: number;
   comments: number;
+  /** Other open work on the same devices at the same time, in any design (sign-off r105 part 2). */
+  clashes: ElsewhereClash[];
+  /** Other work in designs this person can't open, on these devices then. */
+  unseen: Unseen | null;
+  /** Other plans its person is on at the same time. */
+  busy: Busy[];
+}
+
+/** Another plan the same person is on then. */
+export interface Busy {
+  design: string;
+  element: string;
+  number: number | null;
+  title: string;
+  maybe: boolean;
+}
+
+function parseBusy(raw: unknown): Busy[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((x) => {
+    const o = (x ?? {}) as Record<string, unknown>;
+    return { design: str(o.design), element: str(o.element), number: typeof o.number === 'number' ? o.number : null, title: str(o.title), maybe: o.maybe === true };
+  });
 }
 
 export interface Present {
@@ -80,6 +104,8 @@ function rowOf(hit: EstateHit, raw: Record<string, unknown>): WorkRow | null {
     stepsDone: num(w.stepsDone),
     stepsDifferently: num(w.stepsDifferently),
     comments: num(w.comments),
+    ...parseClashList(raw.clashes),
+    busy: parseBusy(raw.busy),
   };
 }
 

@@ -747,7 +747,10 @@ mod tests {
 
     #[test]
     fn knows_a_zoned_window() {
-        assert!(window_is_zoned("2026-11-04T22:00Z", "2026-11-04T23:00+01:00"));
+        assert!(window_is_zoned(
+            "2026-11-04T22:00Z",
+            "2026-11-04T23:00+01:00"
+        ));
         assert!(window_is_zoned("2026-11-04T22:00:00-05:00", ""));
         assert!(!window_is_zoned("2026-11-04T22:00", "2026-11-04T23:00Z"));
         assert!(!window_is_zoned("2026-11-04", ""));

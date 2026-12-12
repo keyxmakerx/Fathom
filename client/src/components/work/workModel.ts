@@ -25,11 +25,13 @@ export const KIND_WORD: Record<WorkRowKind, string> = { plan: 'Maintenance', iss
 export interface Filters {
   kind: KindFilter;
   mine: boolean;
+  /** Only work that clashes with other work, or whose person is on two things then (sign-off r105). */
+  clashes: boolean;
   /** A design id, or '' for every site. */
   design: string;
 }
 
-export const NO_FILTERS: Filters = { kind: 'all', mine: false, design: '' };
+export const NO_FILTERS: Filters = { kind: 'all', mine: false, clashes: false, design: '' };
 
 /** UI review r1 (ui-r1-work): inside a design, Work keeps its own filters for that design, so Home's list and
  * each design's list are each left as they were. */
@@ -51,7 +53,7 @@ export function loadFilters(storage: Pick<Storage, 'getItem'> | undefined, organ
     if (raw == null || typeof raw !== 'object') return startFilters(designId);
     const r = raw as Record<string, unknown>;
     const kind = KIND_FILTERS.find(([k]) => k === r.kind)?.[0] ?? 'all';
-    return { kind, mine: r.mine === true, design: typeof r.design === 'string' ? r.design : '' };
+    return { kind, mine: r.mine === true, clashes: r.clashes === true, design: typeof r.design === 'string' ? r.design : '' };
   } catch {
     return startFilters(designId);
   }
@@ -72,6 +74,38 @@ export interface Sections {
   coming: WorkRow[];
   /** How many rows each kind filter would show, with Mine and the site applied. */
   counts: Record<KindFilter, number>;
+  /** How many of those clash: what the Clashes chip would show. */
+  clashing: number;
+}
+
+/** Whether a row meets other work, or its person is on another plan then. */
+export function clashes(r: WorkRow): boolean {
+  return r.clashes.length > 0 || r.unseen != null || r.busy.length > 0;
+}
+
+const numbered = (c: { number: number | null; title: string }): string => (c.number != null ? numberWord(c.number) : c.title);
+
+/** "Clashes with W-41, W-38": other work on the same devices then, by number. "May clash" when only the time zones
+ * say so. */
+export function clashWords(r: WorkRow): string {
+  const sure = r.clashes.filter((c) => !c.maybe).map(numbered);
+  const maybe = r.clashes.filter((c) => c.maybe).map(numbered);
+  const parts: string[] = [];
+  if (sure.length > 0) parts.push(`Clashes with ${sure.join(', ')}`);
+  if (maybe.length > 0) parts.push(`May clash with ${maybe.join(', ')} (another time zone)`);
+  return parts.join(' · ');
+}
+
+/** "Sam is on W-40 then": the person's other plans at the same time. */
+export function busyWords(r: WorkRow, people: Record<string, string>): string {
+  if (r.busy.length === 0) return '';
+  const who = people[r.assigned] ?? 'The same person';
+  const sure = r.busy.filter((b) => !b.maybe).map(numbered);
+  const maybe = r.busy.filter((b) => b.maybe).map(numbered);
+  const parts: string[] = [];
+  if (sure.length > 0) parts.push(`${who} is on ${sure.join(', ')} then`);
+  if (maybe.length > 0) parts.push(`${who} may be on ${maybe.join(', ')} then (another time zone)`);
+  return parts.join(' · ');
 }
 
 function isNow(r: WorkRow): boolean {
@@ -92,8 +126,9 @@ export function sections(rows: readonly WorkRow[], filters: Filters, you: string
   const scoped = rows.filter((r) => (!filters.mine || (you !== '' && r.assigned === you)) && (filters.design === '' || r.design === filters.design));
   const counts: Record<KindFilter, number> = { all: scoped.length, plan: 0, issue: 0, spare: 0 };
   for (const r of scoped) counts[r.kind] += 1;
-  const shown = scoped.filter((r) => filters.kind === 'all' || r.kind === filters.kind);
-  return { now: shown.filter(isNow).sort(byWhen), coming: shown.filter((r) => !isNow(r)).sort(byWhen), counts };
+  const kinded = scoped.filter((r) => filters.kind === 'all' || r.kind === filters.kind);
+  const shown = filters.clashes ? kinded.filter(clashes) : kinded;
+  return { now: shown.filter(isNow).sort(byWhen), coming: shown.filter((r) => !isNow(r)).sort(byWhen), counts, clashing: kinded.filter(clashes).length };
 }
 
 /** The designs the rows come from, by name, for the site menu. `here`, the open design, is always one of them,

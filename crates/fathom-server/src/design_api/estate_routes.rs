@@ -604,18 +604,16 @@ async fn work_handler(
         super::work_clash_routes::mark_clashes(&tx, &keys, &org, &mut hits, &readable).await?
     };
 
-    accounts.extend(hits
-        .iter()
-        .filter_map(|h| match &h.row {
-            Json::Obj(m) => match m.get("work") {
-                Some(Json::Obj(w)) => match w.get("assigned") {
-                    Some(Json::Str(a)) if !a.is_empty() => Some(a.clone()),
-                    _ => None,
-                },
+    accounts.extend(hits.iter().filter_map(|h| match &h.row {
+        Json::Obj(m) => match m.get("work") {
+            Some(Json::Obj(w)) => match w.get("assigned") {
+                Some(Json::Str(a)) if !a.is_empty() => Some(a.clone()),
                 _ => None,
             },
             _ => None,
-        }));
+        },
+        _ => None,
+    }));
     accounts.sort();
     accounts.dedup();
     let names = names_of(&tx, &org, &accounts).await?;

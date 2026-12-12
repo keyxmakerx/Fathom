@@ -47,14 +47,12 @@ fn serial_key(serial: &str) -> String {
 /// A serial number as it is compared: lowercased, and only one that could identify a device (four
 /// characters or more, with a digit, nothing but letters, digits, `-`, `.` and `/`).
 fn serials(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split_whitespace()
-        .map(str::to_lowercase)
-        .filter(|s| {
-            s.chars().count() >= 4
-                && s.chars().any(|c| c.is_ascii_digit())
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '/'))
-        })
+    text.split_whitespace().map(str::to_lowercase).filter(|s| {
+        s.chars().count() >= 4
+            && s.chars().any(|c| c.is_ascii_digit())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '/'))
+    })
 }
 
 /// The terms an open plan's or issue's row is found by. The `/` keeps them out of reach of a
@@ -150,7 +148,11 @@ impl Entry {
             },
             title: s(m, "name"),
             stage: s(w, "state"),
-            start: if kind == "plan" { s(w, "when") } else { String::new() },
+            start: if kind == "plan" {
+                s(w, "when")
+            } else {
+                String::new()
+            },
             end: s(t, "end"),
             zone: s(t, "zone"),
             assigned: s(w, "assigned"),
@@ -259,12 +261,9 @@ fn expand(e: &Entry, far: &FarDevices) -> Expanded {
     // near port, and named by it.
     for (port, far_design, far_port) in &e.far {
         let near = port_name(port);
-        x.ports
-            .insert(port_key(far_design, far_port), near.clone());
+        x.ports.insert(port_key(far_design, far_port), near.clone());
         if let Some(device) = far.get(&(far_design.clone(), far_port.clone())) {
-            x.devices
-                .entry(dev_key(far_design, device))
-                .or_insert(near);
+            x.devices.entry(dev_key(far_design, device)).or_insert(near);
         }
     }
     x
@@ -393,7 +392,11 @@ pub async fn check(
     // link may land on.
     let mut pairs: Vec<(String, String)> = mine
         .iter()
-        .flat_map(|e| e.devices.iter().map(|(d, _, _)| (e.design.clone(), d.clone())))
+        .flat_map(|e| {
+            e.devices
+                .iter()
+                .map(|(d, _, _)| (e.design.clone(), d.clone()))
+        })
         .collect();
     pairs.sort();
     pairs.dedup();
@@ -432,12 +435,13 @@ pub async fn check(
                 .filter_map(|(id, _)| {
                     rows.get(&(e.design.clone(), e.devices[0].0.clone()))
                         .and_then(|m| {
-                            list(m, "ports").into_iter().find(|p| s(p, "id") == *id).and_then(
-                                |p| {
+                            list(m, "ports")
+                                .into_iter()
+                                .find(|p| s(p, "id") == *id)
+                                .and_then(|p| {
                                     let (d, f) = (s(p, "farDesign"), s(p, "farElement"));
                                     (!d.is_empty() && !f.is_empty()).then(|| (id.clone(), d, f))
-                                },
-                            )
+                                })
                         })
                 })
                 .collect();
@@ -458,7 +462,11 @@ pub async fn check(
         terms.extend(x.serials.keys().map(|sn| serial_key(sn)));
         for (id, _, _) in &e.devices {
             if let Some(m) = rows.get(&(e.design.clone(), id.clone())) {
-                terms.extend(list(m, "ports").into_iter().map(|p| port_key(&e.design, &s(p, "id"))));
+                terms.extend(
+                    list(m, "ports")
+                        .into_iter()
+                        .map(|p| port_key(&e.design, &s(p, "id"))),
+                );
             }
         }
     }
@@ -553,7 +561,11 @@ pub fn same_person(entries: &[Entry]) -> Vec<Vec<(usize, When)>> {
     let mut by_person: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, e) in entries.iter().enumerate() {
         let span = e.span();
-        if e.kind == "plan" && !e.assigned.is_empty() && span.from != i64::MIN && span.to != i64::MAX {
+        if e.kind == "plan"
+            && !e.assigned.is_empty()
+            && span.from != i64::MIN
+            && span.to != i64::MAX
+        {
             by_person.entry(e.assigned.as_str()).or_default().push(i);
         }
     }
@@ -650,19 +662,55 @@ mod tests {
 
     #[test]
     fn two_zones_may_overlap_within_a_day() {
-        let a = plan("A", "p1", "2026-11-04T22:00", "2026-11-05T02:00", "America/Chicago");
-        let b = plan("B", "p2", "2026-11-05T04:00", "2026-11-05T06:00", "Europe/London");
+        let a = plan(
+            "A",
+            "p1",
+            "2026-11-04T22:00",
+            "2026-11-05T02:00",
+            "America/Chicago",
+        );
+        let b = plan(
+            "B",
+            "p2",
+            "2026-11-05T04:00",
+            "2026-11-05T06:00",
+            "Europe/London",
+        );
         assert_eq!(when(&a, &b), Some(When::Maybe));
-        let far = plan("B", "p3", "2026-11-08T04:00", "2026-11-08T06:00", "Europe/London");
+        let far = plan(
+            "B",
+            "p3",
+            "2026-11-08T04:00",
+            "2026-11-08T06:00",
+            "Europe/London",
+        );
         assert_eq!(when(&a, &far), None);
-        let za = plan("A", "p4", "2026-11-04T22:00-06:00", "2026-11-05T02:00-06:00", "America/Chicago");
-        let zb = plan("B", "p5", "2026-11-05T09:00Z", "2026-11-05T10:00Z", "Europe/London");
+        let za = plan(
+            "A",
+            "p4",
+            "2026-11-04T22:00-06:00",
+            "2026-11-05T02:00-06:00",
+            "America/Chicago",
+        );
+        let zb = plan(
+            "B",
+            "p5",
+            "2026-11-05T09:00Z",
+            "2026-11-05T10:00Z",
+            "Europe/London",
+        );
         assert_eq!(when(&za, &zb), None, "both windows carry offsets: exact");
     }
 
     #[test]
     fn an_issue_or_no_window_meets_anything() {
-        let a = plan("A", "p1", "2026-11-04T22:00", "2026-11-05T02:00", "America/Chicago");
+        let a = plan(
+            "A",
+            "p1",
+            "2026-11-04T22:00",
+            "2026-11-05T02:00",
+            "America/Chicago",
+        );
         let issue = Entry {
             design: "B".into(),
             kind: "issue".into(),
@@ -670,7 +718,10 @@ mod tests {
             ..Entry::default()
         };
         assert_eq!(when(&a, &issue), Some(When::Overlap));
-        assert_eq!(when(&a, &plan("B", "p", "", "", "Asia/Tokyo")), Some(When::Overlap));
+        assert_eq!(
+            when(&a, &plan("B", "p", "", "", "Asia/Tokyo")),
+            Some(When::Overlap)
+        );
     }
 
     #[test]
@@ -687,7 +738,13 @@ mod tests {
         assert_eq!(m.devices, vec![("port:1".into(), "edge-a xe-0/0/1".into())]);
         assert!(!m.by_serial);
         // Without the link, nothing.
-        assert!(meet(&mine, &expand(&mine, &FarDevices::new()), &theirs, &expand(&theirs, &far)).is_none());
+        assert!(meet(
+            &mine,
+            &expand(&mine, &FarDevices::new()),
+            &theirs,
+            &expand(&theirs, &far)
+        )
+        .is_none());
     }
 
     #[test]
@@ -717,6 +774,9 @@ mod tests {
         let got = same_person(&[a, b, c]);
         assert_eq!(got[0], vec![(1, When::Overlap)]);
         assert_eq!(got[1], vec![(0, When::Overlap)]);
-        assert!(got[2].is_empty(), "a plan with no window says nothing about when");
+        assert!(
+            got[2].is_empty(),
+            "a plan with no window says nothing about when"
+        );
     }
 }

@@ -150,7 +150,12 @@ impl Touch {
     fn to_json(&self) -> Json {
         let s = |v: &str| Json::Str(v.to_string());
         let obj = |pairs: Vec<(&str, &str)>| {
-            Json::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), s(v))).collect())
+            Json::Obj(
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), s(v)))
+                    .collect(),
+            )
         };
         let mut m = BTreeMap::new();
         m.insert(
@@ -158,7 +163,9 @@ impl Touch {
             Json::Arr(
                 self.devices
                     .iter()
-                    .map(|(id, name, serial)| obj(vec![("id", id), ("name", name), ("serial", serial)]))
+                    .map(|(id, name, serial)| {
+                        obj(vec![("id", id), ("name", name), ("serial", serial)])
+                    })
                     .collect(),
             ),
         );
@@ -177,7 +184,11 @@ impl Touch {
                 self.far
                     .iter()
                     .map(|(port, design, element)| {
-                        obj(vec![("port", port), ("design", design), ("element", element)])
+                        obj(vec![
+                            ("port", port),
+                            ("design", design),
+                            ("element", element),
+                        ])
                     })
                     .collect(),
             ),

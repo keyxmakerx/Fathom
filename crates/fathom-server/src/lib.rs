@@ -84,7 +84,6 @@ pub mod device_reading;
 pub mod discovery;
 pub mod engine;
 pub mod estate;
-pub mod work_clashes;
 pub mod faceplate_templates;
 pub mod field_defs;
 pub mod firmware;
@@ -131,6 +130,7 @@ pub mod vault_fathom;
 pub mod vault_outside;
 pub mod webauthn;
 pub mod wire;
+pub mod work_clashes;
 // ADR-0055 stream (a): the person's credential — a password, an app code, ten
 // backup codes and the two ways back in. Added at the END of this list so the
 // other two ADR-0055 streams' additions land beside it and the merge is
