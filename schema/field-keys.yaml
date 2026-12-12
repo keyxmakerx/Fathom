@@ -698,3 +698,14 @@ fields:
   SystemSettings.http_enabled: 647
   # 0.41: DHCP servers (sign-off r145)
   DhcpServer.group_name: 648
+  # 0.43: drawn equipment faces (ADR-0101, d62)
+  Chassis.drawn_model: 790
+  Chassis.drawn_version: 791
+  FaceMark.face: 792
+  FaceMark.shape: 793
+  FaceMark.x_mm: 794
+  FaceMark.y_mm: 795
+  FaceMark.w_mm: 796
+  FaceMark.h_mm: 797
+  FaceMark.points: 798
+  FaceMark.text: 799

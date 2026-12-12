@@ -171,6 +171,14 @@ pub enum DesignError {
     InvalidTemplate(&'static str),
     /// No such faceplate template in this organisation.
     NoSuchTemplate,
+    /// A drawn model (migration `0240`, ADR-0101) that fails the name, face, port or mark rules.
+    InvalidModel(&'static str),
+    /// No such drawn model, or version of one, in this organisation.
+    NoSuchModel,
+    /// A drawn model gained a version since the caller read it.
+    ModelConflict {
+        current: i32,
+    },
     /// A Cables list (migration `0076`) of the wrong shape or size.
     InvalidCableView(&'static str),
     /// A cable correction that fails the kind, cable or text rules.
@@ -316,6 +324,11 @@ impl fmt::Display for DesignError {
             }
             Self::InvalidTemplate(why) | Self::InvalidCableView(why) => f.write_str(why),
             Self::NoSuchTemplate => f.write_str("no such faceplate template"),
+            Self::InvalidModel(why) => f.write_str(why),
+            Self::NoSuchModel => f.write_str("no such model in the organisation's catalogue"),
+            Self::ModelConflict { current } => {
+                write!(f, "that model is now at version {current}")
+            }
             Self::InvalidCorrection(why) | Self::CorrectionCap(why) => f.write_str(why),
             Self::CorrectionLooksSecret => f.write_str("correction text looks like a credential"),
             Self::NoSuchCorrection => f.write_str("no such correction"),

@@ -512,6 +512,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // The organisation's drawn models and their signatures, sealed, insert only (d62, ADR-0101).
+    // Numbered 0240 from the director's block for this build thread.
+    Migration {
+        version: 240,
+        name: "0240_drawn_models.sql",
+        sql: include_str!("../migrations/0240_drawn_models.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

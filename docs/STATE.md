@@ -299,6 +299,12 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   most 200. `cable_views.rs`: each person's own Cables list per design, sealed, 64 KB at most, read
   only by its owner. Neither is a design field or writes a chain entry. The browser sends up what it
   kept before, once, and clears its copy; with no organisation it keeps them as before.
+- **Drawn equipment faces (ADR-0101; schema 0.43, migration 0240; 2026-12-12, draft).** Draw faces on a
+  hand-typed box in jot mode: one face at a time at scale, palette of connectors, bays, marks and outline
+  shapes, guides then a 1 mm grid, layout presets, the selection panel. `drawn_models.rs` keeps every
+  version of a model sealed under the organisation content key, signed by a root Steward who did not save
+  it; a box keeps the version it was drawn from and offers Update this box, Update all and See what changes.
+  A box says vouched only while its faces equal the signed version; face marks are bounded on every write.
 - **Orders on the server (ADR-0084 piece 2's server half; migration 0075; 2026-11-03).**
   `orders.rs` keeps order types (a Steward's, each save a new version, slugs matched to standing
   teams) and orders (any member opens one; W- numbers from the shared work counter). An order's
@@ -952,6 +958,10 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   (`components/paste/`) and shows a card: hostname, platform, interfaces, what the gate destroyed by kind
   (never values), attach to the same-named device or add a new one. Nothing is stored until you choose.
   Not built: replacing a device's capture; a cable to a free box on the full canvas.
+- **The bench** (ADR-0102, `components/bench/`). Pull out a rack, shelf, wall, device or a picked group
+  and they open together; Bring in… adds more by name; Turn round shows rears, inlets and a free box's
+  sides; a cable drawn there is recorded as on the rack. Where things sit is never kept; Delete pushes a
+  plate back and a lead in hand from it springs back. Driven by `scripts/drive-bench.mjs`.
 - **Config drawer and inside stop** (ADR-0052): the gate runs in the browser; a driven run proves seven
   device-length credentials absent from every save body. The drawer shows the six rules, a black block
   where a value was destroyed and a lit port per built line. Readers see text only. Inside shows a

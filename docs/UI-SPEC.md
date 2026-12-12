@@ -309,10 +309,11 @@ only (Ctrl Z, Ctrl Shift Z). On Home and the admin surfaces neither place is mar
 cluster is absent, because none is the camera. Home shows no presence: it is not a shared document.
 (The account menu's contents changed under ADR-0060 decision 7.)
 
-**Two questions, unsettled:**
-- A plate pushed out while a lead is in hand from one of its ports: the lead springs back, follows the
-  plate off, or blocks the push-out.
-- A maintenance record spanning scopes: which scope's chain seals the outcome (`OPEN-QUESTIONS` D10).
+**Settled (ADR-0102, 2026-12-11):** a plate pushed out while a lead is in hand from one of its ports: the
+lead springs back to your hand and nothing is recorded.
+
+**One question, unsettled:** a maintenance record spanning scopes: which scope's chain seals the outcome
+(`OPEN-QUESTIONS` D10).
 
 ## The building
 
@@ -346,6 +347,10 @@ pulling a plate in does not move the device, nothing remembers where plates were
 recorded exactly as one drawn on the rack. Every single-plate rule holds (compatible ports only, one
 cable per port, droop on the drag, colour on release, a portal when the cable leaves the closet), and
 presence rings appear on pulled-in plates.
+
+**Built as the bench (ADR-0102).** **Pull out** on a rack, shelf, wall, device or a picked group opens
+them together on a bench under the path "… › Bench"; **Bring in…** finds more by name; **Turn round**
+shows the rear, inlets as ports, a free-standing box's sides too. Back or Esc puts everything back.
 
 **The far-end picker suggests; it never records** (ADR-0038). Candidates carry a reason each (the
 device at the far end of the panel port you are on, the same rack, the same closet, a config line

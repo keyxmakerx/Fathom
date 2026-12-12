@@ -81,6 +81,7 @@ export const PORT_CONNECTOR_VALUES = [
   'c14',
   'nema515r',
   'nema515p',
+  'usb',
   'other',
 ] as const;
 export type PortConnector = (typeof PORT_CONNECTOR_VALUES)[number];

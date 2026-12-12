@@ -1566,6 +1566,16 @@ export function addSketchPortRange(doc: Document, chassisId: string, fields: Add
   return withBatch(working, batch);
 }
 
+/** What removing a hand-typed port takes away: the port, its `HasPort` edge and the `Terminates`
+ * edge of any cable plugged into it, in that order. Shared by `removeSketchPort` and the face
+ * editor's model update (`plate.ts`), which removes ports inside a larger batch. */
+export function sketchPortRemoval(doc: Document, chassisId: string, portId: string): { node: string; edges: string[] } {
+  requireLiveItem(doc, chassisId, 'Chassis');
+  const hasPort = edgesOut(doc, chassisId, 'HasPort').find((e) => e.to === portId);
+  if (!hasPort) throw new UnknownReferenceError(portId, 'a port on this chassis');
+  return { node: portId, edges: [hasPort.id, ...edgesIn(doc, portId, 'Terminates').map((e) => e.id)] };
+}
+
 /**
  * ADR-0051 §1 — the reverse of `addSketchPort`: tombstones the port and its
  * `HasPort` edge, and the `Terminates` edge of a cable plugged into it, all
@@ -1577,23 +1587,15 @@ export function addSketchPortRange(doc: Document, chassisId: string, fields: Add
  * here — a real cycle): the cable survives, only its end goes.
  */
 export function removeSketchPort(doc: Document, chassisId: string, portId: string, opts?: Actor): Document {
-  requireLiveItem(doc, chassisId, 'Chassis');
-  const hasPort = edgesOut(doc, chassisId, 'HasPort').find((e) => e.to === portId);
-  if (!hasPort) throw new UnknownReferenceError(portId, 'a port on this chassis');
-
+  const { node, edges } = sketchPortRemoval(doc, chassisId, portId);
   const { actor, now } = resolve(opts);
-  const terminations = edgesIn(doc, portId, 'Terminates');
-  const gone = new Set([hasPort.id, ...terminations.map((e) => e.id)]);
+  const gone = new Set(edges);
   const working: Document = {
     ...doc,
-    nodes: doc.nodes.map((n) => (n.id === portId ? { ...n, absentSince: now } : n)),
+    nodes: doc.nodes.map((n) => (n.id === node ? { ...n, absentSince: now } : n)),
     edges: doc.edges.map((e) => (gone.has(e.id) ? { ...e, absentSince: now } : e)),
   };
-  const ops: Op[] = [
-    { type: 'tombstone', element: portId, at: now, by: actor },
-    { type: 'tombstone', element: hasPort.id, at: now, by: actor },
-    ...terminations.map((e): Op => ({ type: 'tombstone', element: e.id, at: now, by: actor })),
-  ];
+  const ops: Op[] = [node, ...edges].map((element): Op => ({ type: 'tombstone', element, at: now, by: actor }));
   const batch: Batch = { id: newUlid(now), label: 'remove sketch port', ops };
   return withBatch(working, batch);
 }

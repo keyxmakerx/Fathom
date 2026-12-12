@@ -231,6 +231,10 @@ impl Shard {
         let mut next = head.graph.clone();
         apply_change_in_place(&mut next, &doc, Actor::User(UserId(actor)))
             .map_err(|e| HeadError::Refused(e.to_string()))?;
+        // A drawn face's marks are bounded and plain on the graph the change leaves (ADR-0101 §3).
+        if let Some(why) = crate::drawn_models::bad_marks_in(&next) {
+            return Err(HeadError::Refused(why.to_string()));
+        }
         let starting = crate::plan_approval::plans_starting(&head.graph, &next);
         let mut cost = head.cost.saturating_add(change.len() * COST_FACTOR);
         // A checkpoint is only worth having if it reads back; one that does

@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.42";
+    pub const SCHEMA_VERSION: &str = "0.43";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -550,12 +550,23 @@ mod body {
         /// server, this is the server. Fathom never observes a lease or a pool; this is what the
         /// config SAYS, and a finding must never imply it watched a packet.
         DhcpServer,
+        /// One thing drawn on a box's face that is not a port (ADR-0101): an outline shape (a
+        /// rectangle, a rounded rectangle, a line or a polyline) for a box that is not a plate, a
+        /// mark (a status light, a fan grille, a label) or a bay (a PSU bay, a card slot or a drive
+        /// bay). Layout only, never identity: what the box IS stays in its ports, cards and
+        /// supplies. A bay is a place, not a part: a PSU bay is filled by FittedIn and a card or
+        /// drive bay by HasCard, each naming the slot by this mark's `text`, so a bay with nothing
+        /// seated stands empty.
+        ///
+        /// Millimetres from the face's top-left corner, as you face that face. Contained by
+        /// Chassis through HasMark. Origin::Hand only: nothing parses a drawing.
+        FaceMark,
     }
 
     impl NodeKind {
-        pub const COUNT: usize = 95;
+        pub const COUNT: usize = 96;
         /// Every kind, declaration order.
-        pub const ALL: [NodeKind; 95] = [
+        pub const ALL: [NodeKind; 96] = [
             NodeKind::Site,
             NodeKind::Device,
             NodeKind::Chassis,
@@ -651,6 +662,7 @@ mod body {
             NodeKind::IpamAsnRange,
             NodeKind::IpamAsn,
             NodeKind::DhcpServer,
+            NodeKind::FaceMark,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -752,6 +764,7 @@ mod body {
                 NodeKind::IpamAsnRange => "IpamAsnRange",
                 NodeKind::IpamAsn => "IpamAsn",
                 NodeKind::DhcpServer => "DhcpServer",
+                NodeKind::FaceMark => "FaceMark",
             }
         }
         pub fn from_name(name: &str) -> Option<NodeKind> {
@@ -851,6 +864,7 @@ mod body {
                 "IpamAsnRange" => Some(NodeKind::IpamAsnRange),
                 "IpamAsn" => Some(NodeKind::IpamAsn),
                 "DhcpServer" => Some(NodeKind::DhcpServer),
+                "FaceMark" => Some(NodeKind::FaceMark),
                 _ => None,
             }
         }
@@ -956,6 +970,7 @@ mod body {
                 NodeKind::IpamAsnRange => &[&["name"]],
                 NodeKind::IpamAsn => &[&["asn"]],
                 NodeKind::DhcpServer => &[],
+                NodeKind::FaceMark => &[],
             }
         }
         /// The kind's layer (62 §4.2).
@@ -1056,6 +1071,7 @@ mod body {
                 NodeKind::IpamAsnRange => Layer::Plan,
                 NodeKind::IpamAsn => Layer::Plan,
                 NodeKind::DhcpServer => Layer::Config,
+                NodeKind::FaceMark => Layer::Physical,
             }
         }
         /// Whether the kind participates in emit at all (62 §4.2); `false`
@@ -1157,6 +1173,7 @@ mod body {
                 NodeKind::IpamAsnRange => false,
                 NodeKind::IpamAsn => false,
                 NodeKind::DhcpServer => true,
+                NodeKind::FaceMark => false,
             }
         }
         /// The schema minor that first declared the kind (`since:`); `None`
@@ -1259,6 +1276,7 @@ mod body {
                 NodeKind::IpamAsnRange => Some(36),
                 NodeKind::IpamAsn => Some(36),
                 NodeKind::DhcpServer => Some(41),
+                NodeKind::FaceMark => Some(43),
             }
         }
         /// The kind's declared field keys, declaration order (62 §4.3). A key
@@ -1268,7 +1286,7 @@ mod body {
             match self {
                 NodeKind::Site => &[crate::bag::FieldKey(1), crate::bag::FieldKey(2), crate::bag::FieldKey(3), crate::bag::FieldKey(4), crate::bag::FieldKey(5)],
                 NodeKind::Device => &[crate::bag::FieldKey(6), crate::bag::FieldKey(7), crate::bag::FieldKey(8), crate::bag::FieldKey(9), crate::bag::FieldKey(10), crate::bag::FieldKey(11), crate::bag::FieldKey(12), crate::bag::FieldKey(13), crate::bag::FieldKey(14), crate::bag::FieldKey(15), crate::bag::FieldKey(16), crate::bag::FieldKey(17), crate::bag::FieldKey(411), crate::bag::FieldKey(542)],
-                NodeKind::Chassis => &[crate::bag::FieldKey(18), crate::bag::FieldKey(19), crate::bag::FieldKey(20), crate::bag::FieldKey(21)],
+                NodeKind::Chassis => &[crate::bag::FieldKey(18), crate::bag::FieldKey(19), crate::bag::FieldKey(20), crate::bag::FieldKey(21), crate::bag::FieldKey(790), crate::bag::FieldKey(791)],
                 NodeKind::RedundancyGroup => &[crate::bag::FieldKey(22), crate::bag::FieldKey(23), crate::bag::FieldKey(24), crate::bag::FieldKey(25), crate::bag::FieldKey(26)],
                 NodeKind::ExternalPeer => &[crate::bag::FieldKey(27), crate::bag::FieldKey(28), crate::bag::FieldKey(29), crate::bag::FieldKey(30), crate::bag::FieldKey(31), crate::bag::FieldKey(543), crate::bag::FieldKey(544)],
                 NodeKind::Interface => &[crate::bag::FieldKey(32), crate::bag::FieldKey(33), crate::bag::FieldKey(34), crate::bag::FieldKey(35), crate::bag::FieldKey(36), crate::bag::FieldKey(37), crate::bag::FieldKey(38), crate::bag::FieldKey(39), crate::bag::FieldKey(40)],
@@ -1361,6 +1379,7 @@ mod body {
                 NodeKind::IpamAsnRange => &[crate::bag::FieldKey(625), crate::bag::FieldKey(626), crate::bag::FieldKey(627), crate::bag::FieldKey(628), crate::bag::FieldKey(629), crate::bag::FieldKey(630)],
                 NodeKind::IpamAsn => &[crate::bag::FieldKey(631), crate::bag::FieldKey(632), crate::bag::FieldKey(633), crate::bag::FieldKey(634), crate::bag::FieldKey(635), crate::bag::FieldKey(636)],
                 NodeKind::DhcpServer => &[crate::bag::FieldKey(648)],
+                NodeKind::FaceMark => &[crate::bag::FieldKey(792), crate::bag::FieldKey(793), crate::bag::FieldKey(794), crate::bag::FieldKey(795), crate::bag::FieldKey(796), crate::bag::FieldKey(797), crate::bag::FieldKey(798), crate::bag::FieldKey(799)],
             }
         }
     }
@@ -1777,12 +1796,14 @@ mod body {
         /// The units whose clients this server answers (sign-off r145). The VLAN is reached on
         /// from the unit by L3Interface, so "which VLANs does a server answer" is two hops.
         ServesDhcpOn,
+        /// ADR-0101. The box a drawn mark is on. HasPort's shape for a face's other things.
+        HasMark,
     }
 
     impl EdgeKind {
-        pub const COUNT: usize = 134;
+        pub const COUNT: usize = 135;
         /// Every kind, declaration order.
-        pub const ALL: [EdgeKind; 134] = [
+        pub const ALL: [EdgeKind; 135] = [
             EdgeKind::HasDevice,
             EdgeKind::HasChassis,
             EdgeKind::HasRedundancyGroup,
@@ -1917,6 +1938,7 @@ mod body {
             EdgeKind::ForIssue,
             EdgeKind::HasDhcpServer,
             EdgeKind::ServesDhcpOn,
+            EdgeKind::HasMark,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -2057,6 +2079,7 @@ mod body {
                 EdgeKind::ForIssue => "ForIssue",
                 EdgeKind::HasDhcpServer => "HasDhcpServer",
                 EdgeKind::ServesDhcpOn => "ServesDhcpOn",
+                EdgeKind::HasMark => "HasMark",
             }
         }
         pub fn from_name(name: &str) -> Option<EdgeKind> {
@@ -2195,6 +2218,7 @@ mod body {
                 "ForIssue" => Some(EdgeKind::ForIssue),
                 "HasDhcpServer" => Some(EdgeKind::HasDhcpServer),
                 "ServesDhcpOn" => Some(EdgeKind::ServesDhcpOn),
+                "HasMark" => Some(EdgeKind::HasMark),
                 _ => None,
             }
         }
@@ -2335,6 +2359,7 @@ mod body {
                 EdgeKind::ForIssue => EdgeClass::Reference,
                 EdgeKind::HasDhcpServer => EdgeClass::Containment,
                 EdgeKind::ServesDhcpOn => EdgeClass::Reference,
+                EdgeKind::HasMark => EdgeClass::Containment,
             }
         }
     }
@@ -2513,7 +2538,7 @@ mod body {
                 EdgeKind::EntersAt => &[NodeKind::PathSegment],
                 EdgeKind::ExitsAt => &[NodeKind::PathSegment],
                 EdgeKind::MustTraverse => &[NodeKind::PathSegment],
-                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue, NodeKind::DhcpServer],
+                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue, NodeKind::DhcpServer, NodeKind::FaceMark],
                 EdgeKind::HasRack => &[NodeKind::Premises],
                 EdgeKind::MountedIn => &[NodeKind::Chassis, NodeKind::PassiveNode],
                 EdgeKind::HasDhcpRelay => &[NodeKind::Device],
@@ -2565,6 +2590,7 @@ mod body {
                 EdgeKind::ForIssue => &[NodeKind::StockItem],
                 EdgeKind::HasDhcpServer => &[NodeKind::Device],
                 EdgeKind::ServesDhcpOn => &[NodeKind::DhcpServer],
+                EdgeKind::HasMark => &[NodeKind::Chassis],
             }
         }
         /// The declared `to:` kind set, class names expanded (62 §6.2).
@@ -2704,6 +2730,7 @@ mod body {
                 EdgeKind::ForIssue => &[NodeKind::Issue],
                 EdgeKind::HasDhcpServer => &[NodeKind::DhcpServer],
                 EdgeKind::ServesDhcpOn => &[NodeKind::LogicalUnit],
+                EdgeKind::HasMark => &[NodeKind::FaceMark],
             }
         }
         /// The `out:` bound at L0 — edges leaving a `from` node (11 §7.1).
@@ -2843,6 +2870,7 @@ mod body {
                 EdgeKind::ForIssue => EdgeCardBound { min: 0, max: Some(1) },
                 EdgeKind::HasDhcpServer => EdgeCardBound { min: 0, max: None },
                 EdgeKind::ServesDhcpOn => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasMark => EdgeCardBound { min: 0, max: None },
             }
         }
         /// The `in:` bound at L0 — edges arriving at a `to` node (11 §7.1).
@@ -2982,6 +3010,7 @@ mod body {
                 EdgeKind::ForIssue => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasDhcpServer => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::ServesDhcpOn => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasMark => EdgeCardBound { min: 1, max: Some(1) },
             }
         }
         /// As `NodeKind::since_minor`.
@@ -3121,6 +3150,7 @@ mod body {
                 EdgeKind::ForIssue => Some(30),
                 EdgeKind::HasDhcpServer => Some(41),
                 EdgeKind::ServesDhcpOn => Some(41),
+                EdgeKind::HasMark => Some(43),
             }
         }
         /// `retired: true`: still read wherever history names it, but no new
@@ -3261,6 +3291,7 @@ mod body {
                 EdgeKind::ForIssue => false,
                 EdgeKind::HasDhcpServer => false,
                 EdgeKind::ServesDhcpOn => false,
+                EdgeKind::HasMark => false,
             }
         }
         /// `true` means `(a,b)` and `(b,a)` are the same edge: one stored
@@ -3401,6 +3432,7 @@ mod body {
                 EdgeKind::ForIssue => false,
                 EdgeKind::HasDhcpServer => false,
                 EdgeKind::ServesDhcpOn => false,
+                EdgeKind::HasMark => false,
             }
         }
         /// `from: [root]` — containment by the workspace root (11 §7.2).
@@ -3540,6 +3572,7 @@ mod body {
                 EdgeKind::ForIssue => false,
                 EdgeKind::HasDhcpServer => false,
                 EdgeKind::ServesDhcpOn => false,
+                EdgeKind::HasMark => false,
             }
         }
         /// The edge's declared field keys, declaration order (62 §6.2).
@@ -3679,6 +3712,7 @@ mod body {
                 EdgeKind::ForIssue => &[],
                 EdgeKind::HasDhcpServer => &[],
                 EdgeKind::ServesDhcpOn => &[],
+                EdgeKind::HasMark => &[],
             }
         }
     }
@@ -4840,6 +4874,7 @@ mod body {
         C14,
         Nema515r,
         Nema515p,
+        Usb,
         Other,
         /// The generated unknown arm (62 §7 rule 2) — carries the
         /// unrecognised token verbatim; what makes a new variant a minor
@@ -4849,7 +4884,7 @@ mod body {
 
     impl PhysicalPortConnector {
         /// Declared tokens, declaration order.
-        pub const DECLARED: [&'static str; 16] = [
+        pub const DECLARED: [&'static str; 17] = [
             "rj45",
             "sfp",
             "sfp_plus",
@@ -4865,6 +4900,7 @@ mod body {
             "c14",
             "nema515r",
             "nema515p",
+            "usb",
             "other",
         ];
         /// Neutral token → variant; anything undeclared lands in `Unknown`.
@@ -4885,6 +4921,7 @@ mod body {
                 "c14" => PhysicalPortConnector::C14,
                 "nema515r" => PhysicalPortConnector::Nema515r,
                 "nema515p" => PhysicalPortConnector::Nema515p,
+                "usb" => PhysicalPortConnector::Usb,
                 "other" => PhysicalPortConnector::Other,
                 other => PhysicalPortConnector::Unknown(other.to_owned()),
             }
@@ -4907,6 +4944,7 @@ mod body {
                 PhysicalPortConnector::C14 => "c14",
                 PhysicalPortConnector::Nema515r => "nema515r",
                 PhysicalPortConnector::Nema515p => "nema515p",
+                PhysicalPortConnector::Usb => "usb",
                 PhysicalPortConnector::Other => "other",
                 PhysicalPortConnector::Unknown(t) => t,
             }
@@ -6854,6 +6892,120 @@ mod body {
         }
     }
 
+    /// Inline enum on `FaceMark.face` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum FaceMarkFace {
+        Front,
+        Rear,
+        Left,
+        Right,
+        Top,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl FaceMarkFace {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 5] = [
+            "front",
+            "rear",
+            "left",
+            "right",
+            "top",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> FaceMarkFace {
+            match token {
+                "front" => FaceMarkFace::Front,
+                "rear" => FaceMarkFace::Rear,
+                "left" => FaceMarkFace::Left,
+                "right" => FaceMarkFace::Right,
+                "top" => FaceMarkFace::Top,
+                other => FaceMarkFace::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                FaceMarkFace::Front => "front",
+                FaceMarkFace::Rear => "rear",
+                FaceMarkFace::Left => "left",
+                FaceMarkFace::Right => "right",
+                FaceMarkFace::Top => "top",
+                FaceMarkFace::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `FaceMark.shape` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum FaceMarkShape {
+        Rect,
+        Rounded,
+        Line,
+        Polyline,
+        Light,
+        Fan,
+        Label,
+        PsuBay,
+        CardBay,
+        DriveBay,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl FaceMarkShape {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 10] = [
+            "rect",
+            "rounded",
+            "line",
+            "polyline",
+            "light",
+            "fan",
+            "label",
+            "psu_bay",
+            "card_bay",
+            "drive_bay",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> FaceMarkShape {
+            match token {
+                "rect" => FaceMarkShape::Rect,
+                "rounded" => FaceMarkShape::Rounded,
+                "line" => FaceMarkShape::Line,
+                "polyline" => FaceMarkShape::Polyline,
+                "light" => FaceMarkShape::Light,
+                "fan" => FaceMarkShape::Fan,
+                "label" => FaceMarkShape::Label,
+                "psu_bay" => FaceMarkShape::PsuBay,
+                "card_bay" => FaceMarkShape::CardBay,
+                "drive_bay" => FaceMarkShape::DriveBay,
+                other => FaceMarkShape::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                FaceMarkShape::Rect => "rect",
+                FaceMarkShape::Rounded => "rounded",
+                FaceMarkShape::Line => "line",
+                FaceMarkShape::Polyline => "polyline",
+                FaceMarkShape::Light => "light",
+                FaceMarkShape::Fan => "fan",
+                FaceMarkShape::Label => "label",
+                FaceMarkShape::PsuBay => "psu_bay",
+                FaceMarkShape::CardBay => "card_bay",
+                FaceMarkShape::DriveBay => "drive_bay",
+                FaceMarkShape::Unknown(t) => t,
+            }
+        }
+    }
+
     /// Inline enum on `TunnelEndpoint.side` (62 §7 rule 4; codegen-named).
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum TunnelEndpointSide {
@@ -7909,6 +8061,30 @@ mod body {
         }
     }
 
+    impl crate::canon::CanonicalValue for FaceMarkFace {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(FaceMarkFace::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for FaceMarkShape {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(FaceMarkShape::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
     impl crate::canon::CanonicalValue for TunnelEndpointSide {
         fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
             Ok(fathom_canon::Json::Str(self.token().to_owned()))
@@ -8100,16 +8276,20 @@ mod body {
         Model,
         Serial,
         Slots,
+        DrawnModel,
+        DrawnVersion,
     }
 
     impl ChassisField {
-        pub const COUNT: usize = 4;
+        pub const COUNT: usize = 6;
         /// Every field, declaration order.
-        pub const ALL: [ChassisField; 4] = [
+        pub const ALL: [ChassisField; 6] = [
             ChassisField::MemberIndex,
             ChassisField::Model,
             ChassisField::Serial,
             ChassisField::Slots,
+            ChassisField::DrawnModel,
+            ChassisField::DrawnVersion,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -8120,6 +8300,8 @@ mod body {
                 ChassisField::Model => "model",
                 ChassisField::Serial => "serial",
                 ChassisField::Slots => "slots",
+                ChassisField::DrawnModel => "drawn_model",
+                ChassisField::DrawnVersion => "drawn_version",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -8129,6 +8311,8 @@ mod body {
                 ChassisField::Model => crate::bag::FieldKey(19),
                 ChassisField::Serial => crate::bag::FieldKey(20),
                 ChassisField::Slots => crate::bag::FieldKey(21),
+                ChassisField::DrawnModel => crate::bag::FieldKey(790),
+                ChassisField::DrawnVersion => crate::bag::FieldKey(791),
             }
         }
     }
@@ -12453,6 +12637,62 @@ mod body {
         }
     }
 
+    /// Fields of kind `FaceMark`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum FaceMarkField {
+        Face,
+        Shape,
+        XMm,
+        YMm,
+        WMm,
+        HMm,
+        Points,
+        Text,
+    }
+
+    impl FaceMarkField {
+        pub const COUNT: usize = 8;
+        /// Every field, declaration order.
+        pub const ALL: [FaceMarkField; 8] = [
+            FaceMarkField::Face,
+            FaceMarkField::Shape,
+            FaceMarkField::XMm,
+            FaceMarkField::YMm,
+            FaceMarkField::WMm,
+            FaceMarkField::HMm,
+            FaceMarkField::Points,
+            FaceMarkField::Text,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                FaceMarkField::Face => "face",
+                FaceMarkField::Shape => "shape",
+                FaceMarkField::XMm => "x_mm",
+                FaceMarkField::YMm => "y_mm",
+                FaceMarkField::WMm => "w_mm",
+                FaceMarkField::HMm => "h_mm",
+                FaceMarkField::Points => "points",
+                FaceMarkField::Text => "text",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                FaceMarkField::Face => crate::bag::FieldKey(792),
+                FaceMarkField::Shape => crate::bag::FieldKey(793),
+                FaceMarkField::XMm => crate::bag::FieldKey(794),
+                FaceMarkField::YMm => crate::bag::FieldKey(795),
+                FaceMarkField::WMm => crate::bag::FieldKey(796),
+                FaceMarkField::HMm => crate::bag::FieldKey(797),
+                FaceMarkField::Points => crate::bag::FieldKey(798),
+                FaceMarkField::Text => crate::bag::FieldKey(799),
+            }
+        }
+    }
+
     /// Fields of edge `UsesProposal`, declaration order, keyed by the wire registry.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum UsesProposalField {
@@ -13016,7 +13256,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 583] = [
+    pub const FIELD_KEYS: [(&str, u32); 593] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -13600,18 +13840,29 @@ mod body {
         ("SystemSettings.telnet_enabled", 646),
         ("SystemSettings.http_enabled", 647),
         ("DhcpServer.group_name", 648),
+        ("Chassis.drawn_model", 790),
+        ("Chassis.drawn_version", 791),
+        ("FaceMark.face", 792),
+        ("FaceMark.shape", 793),
+        ("FaceMark.x_mm", 794),
+        ("FaceMark.y_mm", 795),
+        ("FaceMark.w_mm", 796),
+        ("FaceMark.h_mm", 797),
+        ("FaceMark.points", 798),
+        ("FaceMark.text", 799),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 82] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 100] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x0f,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

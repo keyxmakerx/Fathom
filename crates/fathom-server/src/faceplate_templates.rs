@@ -15,11 +15,10 @@ use std::collections::BTreeMap;
 use deadpool_postgres::Transaction;
 use fathom_canon::Json;
 
-use crate::crypto;
 use crate::designs::DesignError;
-use crate::field_defs::{is_unsafe_char, require_draw};
+use crate::field_defs::require_draw;
 use crate::grants::{self, Authority, AuthorityError};
-use crate::keys;
+use crate::org_sealed;
 
 const AAD_TEMPLATE: &[u8] = b"fathom/faceplate-template/v1";
 
@@ -150,22 +149,12 @@ impl FaceplateTemplate {
 
 /// A connector, service or face word: what the engine's own lists hold.
 fn is_word(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= MAX_TOKEN_CHARS
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    org_sealed::is_word(s, MAX_TOKEN_CHARS)
 }
 
 /// Control and invisible characters refused; runs of white space become one space.
 fn clean_text(raw: &str, max: usize, why: &'static str) -> Result<String, DesignError> {
-    if raw.chars().any(is_unsafe_char) {
-        return Err(bad(why));
-    }
-    let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.is_empty() || t.chars().count() > max {
-        return Err(bad(why));
-    }
-    Ok(t)
+    org_sealed::clean_line(raw, max).ok_or_else(|| bad(why))
 }
 
 pub fn clean_name(raw: &str) -> Result<String, DesignError> {
@@ -198,16 +187,14 @@ pub fn ports_from_json(items: Vec<Json>) -> Result<Vec<TemplatePort>, DesignErro
 }
 
 fn aad(tenant: &str, id: &str, created_by: &str, epoch: i32) -> Vec<u8> {
-    let mut a = Vec::new();
-    crypto::lp(&mut a, AAD_TEMPLATE);
-    crypto::lp(&mut a, tenant.as_bytes());
-    crypto::lp(&mut a, id.as_bytes());
-    crypto::lp(&mut a, created_by.as_bytes());
-    crypto::u32_le(&mut a, epoch as u32);
-    a
+    org_sealed::aad(
+        AAD_TEMPLATE,
+        &[tenant.as_bytes(), id.as_bytes(), created_by.as_bytes()],
+        epoch,
+    )
 }
 
-fn body_bytes(name: &str, role: Option<&str>, ports: &[TemplatePort]) -> Vec<u8> {
+fn body_json(name: &str, role: Option<&str>, ports: &[TemplatePort]) -> Json {
     let mut body = BTreeMap::new();
     body.insert("name".to_string(), Json::Str(name.to_string()));
     body.insert(
@@ -218,12 +205,12 @@ fn body_bytes(name: &str, role: Option<&str>, ports: &[TemplatePort]) -> Vec<u8>
         "ports".to_string(),
         Json::Arr(ports.iter().map(TemplatePort::to_json).collect()),
     );
-    Json::Obj(body).to_canonical_bytes()
+    Json::Obj(body)
 }
 
-fn open_body(plain: &[u8]) -> Result<(String, Option<String>, Vec<TemplatePort>), DesignError> {
+fn open_body(body: Json) -> Result<(String, Option<String>, Vec<TemplatePort>), DesignError> {
     let corrupt = || DesignError::Corrupt("faceplate template");
-    let Ok(Json::Obj(mut m)) = Json::parse_canonical(plain) else {
+    let Json::Obj(mut m) = body else {
         return Err(corrupt());
     };
     let name = match m.remove("name") {
@@ -260,29 +247,23 @@ pub async fn list(
             &[&tenant],
         )
         .await?;
-    let mut keys_by_epoch: BTreeMap<i32, crypto::Key32> = BTreeMap::new();
+    let mut opener = org_sealed::Opener::new(auth);
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: String = row.get(0);
         let created_by: String = row.get(1);
         let epoch: i32 = row.get(2);
-        if let std::collections::btree_map::Entry::Vacant(slot) = keys_by_epoch.entry(epoch) {
-            slot.insert(
-                keys::org_content_key_at_epoch(tx, auth.ctx, auth.tenant_key, epoch).await?,
-            );
-        }
-        let nonce: [u8; crypto::NONCE_LEN] = row
-            .get::<_, Vec<u8>>(4)
-            .try_into()
-            .map_err(|_| DesignError::Corrupt("faceplate template nonce"))?;
-        let plain = crypto::open(
-            &keys_by_epoch[&epoch],
-            &nonce,
-            &row.get::<_, Vec<u8>>(3),
-            &aad(&tenant, &id, &created_by, epoch),
-        )
-        .map_err(|_| DesignError::Refused)?;
-        let (name, role, ports) = open_body(&plain)?;
+        let body = opener
+            .open(
+                tx,
+                epoch,
+                &row.get::<_, Vec<u8>>(4),
+                &row.get::<_, Vec<u8>>(3),
+                &aad(&tenant, &id, &created_by, epoch),
+                "faceplate template",
+            )
+            .await?;
+        let (name, role, ports) = open_body(body)?;
         out.push(FaceplateTemplate {
             id,
             name,
@@ -297,12 +278,7 @@ pub async fn list(
 /// The organisation's template list is changed one transaction at a time. A row lock is not an
 /// option: `FOR UPDATE` needs an UPDATE grant, which the app role does not hold on this table.
 async fn lock_list(tx: &Transaction<'_>, tenant: &str) -> Result<(), DesignError> {
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtext($1))",
-        &[&format!("faceplate_templates:{tenant}")],
-    )
-    .await?;
-    Ok(())
+    org_sealed::lock_list(tx, "faceplate_templates", tenant).await
 }
 
 /// May the caller remove this template? The caller holds [`lock_list`]. Its maker while they still hold `draw`, or a Steward.
@@ -377,15 +353,13 @@ pub async fn create(
 
     let id = crate::ids::new_ulid().to_string();
     let actor = auth.ctx.actor().to_string();
-    let key = keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?;
-    let nonce = crypto::random_nonce()?;
-    let ciphertext = crypto::seal(
-        &key.key,
-        &nonce,
-        &body_bytes(&name, role.as_deref(), &ports),
-        &aad(&tenant, &id, &actor, key.epoch),
-    )?;
-    keys::count_write_under_org_content_key(tx, &tenant, key.epoch).await?;
+    let sealed = org_sealed::seal(
+        tx,
+        auth,
+        &body_json(&name, role.as_deref(), &ports),
+        |epoch| aad(&tenant, &id, &actor, epoch),
+    )
+    .await?;
     tx.execute(
         "INSERT INTO faceplate_templates \
          (organisation_id, id, created_by, key_epoch, ciphertext, nonce) \
@@ -394,9 +368,9 @@ pub async fn create(
             &tenant,
             &id,
             &actor,
-            &key.epoch,
-            &ciphertext,
-            &nonce.to_vec(),
+            &sealed.epoch,
+            &sealed.ciphertext,
+            &sealed.nonce,
         ],
     )
     .await?;
@@ -449,8 +423,8 @@ mod tests {
             m.insert("plate".to_string(), Json::Obj(at));
         }
         let ports = ports_from_json(vec![p, port("2")]).unwrap();
-        let bytes = body_bytes("Keystone 24", Some("patch-panel"), &ports);
-        let (name, role, back) = open_body(&bytes).unwrap();
+        let bytes = body_json("Keystone 24", Some("patch-panel"), &ports).to_canonical_bytes();
+        let (name, role, back) = open_body(Json::parse_canonical(&bytes).unwrap()).unwrap();
         assert_eq!(name, "Keystone 24");
         assert_eq!(role.as_deref(), Some("patch-panel"));
         assert_eq!(back, ports);

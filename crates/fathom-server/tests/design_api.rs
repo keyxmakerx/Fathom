@@ -509,7 +509,7 @@ fn a_plain_face_payload(seed: u128) -> Vec<u8> {
 /// of writing, whose minor component this is. Kept as its own named constant
 /// rather than a bare `14` at each call site so a future schema bump has one
 /// place to change.
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 42;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 43;
 
 fn save_body(schema_version: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = schema_version.to_le_bytes().to_vec();
@@ -6036,6 +6036,107 @@ mod live {
         assert_eq!(w.latest().await, 1);
     }
 
+    /// ADR-0101 §3: a drawn face's marks are bounded and plain however the design is written. A
+    /// change and a whole save each meet the one check: bidi-override text, 65 corners out past
+    /// 5000 mm, a place past 5000 mm, and 257 marks on one box are all refused, and nothing is kept.
+    #[tokio::test]
+    async fn a_face_mark_out_of_bounds_is_refused_by_a_change_and_by_a_whole_save() {
+        use fathom_ir::generated::ir_types::FaceMarkField;
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let drawer = a_member_with(
+            &w.pool,
+            &w.ring,
+            &w.estate,
+            "drawer",
+            Some(Capability::Draw),
+        )
+        .await;
+        let far = vec!["9999,9999"; 65].join(" ");
+        // (why, how many marks, the words, the corners, x_mm)
+        type Bad<'a> = (&'a str, usize, Option<&'a str>, Option<&'a str>, u32);
+        let bad: [Bad; 4] = [
+            ("text", 1, Some("PSU\u{202e}1"), None, 0),
+            ("points", 1, None, Some(far.as_str()), 0),
+            ("place", 1, None, None, 9999),
+            ("count", 257, None, None, 0),
+        ];
+        for (k, (why, marks, text, points, x_mm)) in bad.into_iter().enumerate() {
+            let n = 7_000 + 1_000 * k as u128;
+            let mut g = w.base.clone();
+            g.begin_batch(BatchId(u(6_200_000 + n)), "draw").unwrap();
+            let chassis = node(NodeKind::Chassis, n);
+            g.insert_node(NodeKind::Chassis, chassis.ulid, prov_of(n, drawer.account))
+                .unwrap();
+            for i in 0..marks as u128 {
+                let mark = node(NodeKind::FaceMark, n + 1 + i);
+                g.insert_node(
+                    NodeKind::FaceMark,
+                    mark.ulid,
+                    prov_of(10 * (n + 1 + i), drawer.account),
+                )
+                .unwrap();
+                g.insert_edge(
+                    EdgeKind::HasMark,
+                    u(20 * (n + 1 + i)),
+                    chassis,
+                    mark,
+                    prov_of(10 * (n + 1 + i) + 1, drawer.account),
+                )
+                .unwrap();
+                g.set_field(
+                    mark.into(),
+                    FaceMarkField::XMm.key(),
+                    x_mm,
+                    prov_of(10 * (n + 1 + i) + 2, drawer.account),
+                )
+                .unwrap();
+                if i == 0 {
+                    if let Some(t) = text {
+                        g.set_field(
+                            mark.into(),
+                            FaceMarkField::Text.key(),
+                            fathom_ir::scalar::Text(t.into()),
+                            prov_of(10 * (n + 1) + 3, drawer.account),
+                        )
+                        .unwrap();
+                    }
+                    if let Some(p) = points {
+                        g.set_field(
+                            mark.into(),
+                            FaceMarkField::Points.key(),
+                            fathom_ir::scalar::Text(p.into()),
+                            prov_of(10 * (n + 1) + 4, drawer.account),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            g.end_batch().unwrap();
+
+            let (status, answer) = w.post_change(&drawer, &body_with_values(&g), 1).await;
+            assert_eq!(
+                status,
+                "422",
+                "change, {why}: {}",
+                String::from_utf8_lossy(&answer)
+            );
+            let save = save_body(
+                CURRENT_SCHEMA_WIRE_VERSION,
+                &fathom_workspace::write_plain(&g).expect("writes"),
+            );
+            let (status, answer) =
+                call(w.addr, &drawer, "POST", &w.path("versions?base=1"), &save).await;
+            assert_eq!(
+                status,
+                "422",
+                "whole save, {why}: {}",
+                String::from_utf8_lossy(&answer)
+            );
+        }
+        assert_eq!(w.latest().await, 1, "nothing was stored");
+    }
+
     /// Timing only, not a claim: how the History panel's three reads scale with
     /// the number of saved changes. `cargo test -p fathom-server --test design_api
     /// -- --ignored history_load_timing --nocapture`.
@@ -10100,6 +10201,250 @@ async fn a_template_with_a_bad_port_is_refused_and_nothing_is_stored() {
     assert_eq!(status, "400");
     let (_, body) = call(addr, &estate.steward, "GET", &base, b"").await;
     assert!(list_of(&body).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// The organisation's drawn models (migration 0240, ADR-0101)
+// ---------------------------------------------------------------------------
+
+fn a_drawing(name: &str, labels: &[&str]) -> fathom_canon::Json {
+    let ports = labels
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            fathom_canon::Json::Obj(
+                [
+                    ("connector", jstr("rj45")),
+                    ("label", jstr(l)),
+                    ("x_mm", fathom_canon::Json::Int(40 + 16 * i as i64)),
+                    ("y_mm", fathom_canon::Json::Int(22)),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+            )
+        })
+        .collect();
+    let face = fathom_canon::Json::Obj(
+        [("ports".to_string(), fathom_canon::Json::Arr(ports))]
+            .into_iter()
+            .collect(),
+    );
+    fathom_canon::Json::Obj(
+        [
+            ("name", jstr(name)),
+            ("kind", jstr("rack")),
+            ("height_u", fathom_canon::Json::Int(1)),
+            (
+                "faces",
+                fathom_canon::Json::Obj([("front".to_string(), face)].into_iter().collect()),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect(),
+    )
+}
+
+fn model_body(drawing: fathom_canon::Json, model: Option<&str>, base: Option<i64>) -> Vec<u8> {
+    let mut fields = vec![("drawing", drawing)];
+    if let Some(m) = model {
+        fields.push(("model", jstr(m)));
+    }
+    if let Some(b) = base {
+        fields.push(("base", fathom_canon::Json::Int(b)));
+    }
+    canon(fields)
+}
+
+fn versions_of(body: &[u8]) -> Vec<Obj> {
+    let m = parsed(body);
+    match &m["versions"] {
+        fathom_canon::Json::Arr(items) => items
+            .iter()
+            .map(|j| match j {
+                fathom_canon::Json::Obj(o) => o.clone(),
+                other => panic!("not an object: {other:?}"),
+            })
+            .collect(),
+        other => panic!("versions: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_drawn_model_is_versioned_sealed_and_signed_by_another_root_steward() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let viewer = a_member_with(&pool, &ring, &estate, "viewer", Some(Capability::Read)).await;
+    let (scope, _design) = a_scope_and_design(&pool, &estate).await;
+    let folder_steward =
+        a_member_with_scope(&pool, &ring, &estate, "folder", scope, Capability::Steward).await;
+    let outsider = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let base = format!("/organisations/{}/drawn-models", estate.organisation);
+
+    // A drawer saves a new model: version 1, unvouched.
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &base,
+        &model_body(
+            a_drawing("DEC740-SECRETNAME", &["igc0", "igc1"]),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let made = parsed(&body);
+    let id = text_of(&made, "id");
+    assert_eq!(int_of(&made, "version"), 1);
+    assert_eq!(made["signedBy"], fathom_canon::Json::Null);
+
+    // A viewer reads it but cannot save; another organisation sees nothing.
+    let (status, body) = call(addr, &viewer, "GET", &base, b"").await;
+    assert_eq!(status, "200");
+    assert_eq!(versions_of(&body).len(), 1);
+    assert_eq!(parsed(&body)["steward"], fathom_canon::Json::Bool(false));
+    let (status, _) = call(
+        addr,
+        &viewer,
+        "POST",
+        &base,
+        &model_body(a_drawing("V", &["1"]), None, None),
+    )
+    .await;
+    assert_eq!(status, "403");
+    let theirs = format!("/organisations/{}/drawn-models", outsider.organisation);
+    let (_, body) = call(addr, &outsider.steward, "GET", &theirs, b"").await;
+    assert!(versions_of(&body).is_empty());
+
+    // The next version needs the version it was drawn from; a stale base is a conflict.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &base,
+        &model_body(
+            a_drawing("DEC740", &["igc0", "igc1", "usb"]),
+            Some(&id),
+            Some(1),
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    assert_eq!(int_of(&parsed(&body), "version"), 2);
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &base,
+        &model_body(a_drawing("DEC740", &["igc0"]), Some(&id), Some(1)),
+    )
+    .await;
+    assert_eq!(status, "409");
+    let ghost = fathom_server::ids::new_ulid().to_string();
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &base,
+        &model_body(a_drawing("DEC740", &["igc0"]), Some(&ghost), Some(1)),
+    )
+    .await;
+    assert_eq!(status, "404");
+
+    // Nothing of the name or the ports is in the clear.
+    let client = support::superuser_client_on_test_database().await;
+    for row in client
+        .query(
+            "SELECT m::text FROM drawn_models m WHERE model_id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+    {
+        let raw: String = row.get(0);
+        assert!(
+            !raw.contains("SECRETNAME") && !raw.contains("igc0"),
+            "{raw}"
+        );
+    }
+    drop(client);
+
+    // Signing: a folder Steward is refused, the person who drew a version may not sign it, and a
+    // Steward at the organisation's root who did not draw it may, once.
+    let sign = |v: i64| format!("{base}/{id}/versions/{v}/sign");
+    let (status, _) = call(addr, &folder_steward, "POST", &sign(1), b"").await;
+    assert_eq!(status, "403");
+    let (status, _) = call(addr, &drawer, "POST", &sign(1), b"").await;
+    assert_eq!(status, "403");
+    let (status, _) = call(addr, &estate.steward, "POST", &sign(2), b"").await;
+    assert_eq!(status, "400", "the Steward drew version 2");
+    let (status, _) = call(addr, &estate.steward, "POST", &sign(1), b"").await;
+    assert_eq!(status, "204");
+    let (status, _) = call(addr, &estate.steward, "POST", &sign(1), b"").await;
+    assert_eq!(status, "400", "signed once");
+    let (status, _) = call(addr, &estate.steward, "POST", &sign(9), b"").await;
+    assert_eq!(status, "404");
+
+    let (_, body) = call(addr, &estate.steward, "GET", &base, b"").await;
+    assert_eq!(parsed(&body)["steward"], fathom_canon::Json::Bool(true));
+    let all = versions_of(&body);
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        text_of(&all[0], "signedBy"),
+        estate.steward.account.to_string()
+    );
+    assert_eq!(all[1]["signedBy"], fathom_canon::Json::Null);
+
+    // Every version and signature is kept: not even a superuser rewrites or erases one.
+    let su = support::superuser_client_on_test_database().await;
+    let org = estate.organisation.to_string();
+    for sql in [
+        "UPDATE drawn_models SET nonce = nonce WHERE organisation_id = $1",
+        "DELETE FROM drawn_models WHERE organisation_id = $1",
+        "UPDATE drawn_model_signatures SET nonce = nonce WHERE organisation_id = $1",
+        "DELETE FROM drawn_model_signatures WHERE organisation_id = $1",
+    ] {
+        let err = su.execute(sql, &[&org]).await.expect_err(sql);
+        let message = err
+            .as_db_error()
+            .map(|e| e.message().to_string())
+            .unwrap_or_default();
+        assert!(message.contains("append-only"), "{sql}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn a_drawn_model_with_a_bad_label_or_shape_is_refused_and_nothing_is_stored() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let base = format!("/organisations/{}/drawn-models", estate.organisation);
+    for drawing in [
+        a_drawing("Bad", &["a\u{202E}b"]),
+        a_drawing("", &["1"]),
+        a_drawing("Bad", &[""]),
+    ] {
+        let (status, _) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &base,
+            &model_body(drawing, None, None),
+        )
+        .await;
+        assert_eq!(status, "400");
+    }
+    let (_, body) = call(addr, &estate.steward, "GET", &base, b"").await;
+    assert!(versions_of(&body).is_empty());
 }
 
 fn cable_view_body(hidden: &[&str]) -> Vec<u8> {

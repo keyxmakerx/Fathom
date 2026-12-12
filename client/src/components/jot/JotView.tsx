@@ -3,7 +3,6 @@
 // bar's path leads back out. Inside (virtual machines, zones) is one level further in.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 
-import { PORT_FACE_VALUES, faceWords } from '../../document/compat';
 import { snap } from '../../document/freeform';
 import type { ChassisView, ClosetView } from '../../document/view';
 import { PORT_GLYPHS } from '../ports';
@@ -12,7 +11,9 @@ import type { Selection } from '../drawing/contract';
 import { connectorName } from '../drawing/faceplate';
 import { decodePaletteDrag, PALETTE_DRAG_MIME } from '../drawing/dnd';
 import { SHEATH_VAR } from '../drawing/sheath';
-import { boundsOf, faceCaptions, jotPlates, portCentre, type JotPlate } from './jotLayout';
+import { boundsOf, cablePath, jotPlates, portCentre, type JotPlate } from './jotLayout';
+import { Plate, PORT_DRAG_MIME, type PortDrag } from './JotPlate';
+import { useLead, type Pt } from './useLead';
 import type { PortPlace, TemplatePort } from '../../document/plate';
 import type { PortBox } from '../drawing/faceplate';
 import { PlateTools } from './PlateTools';
@@ -24,7 +25,6 @@ import './jot.css';
 
 /** The port kinds the tray offers, dragged onto a plate or clicked. */
 const TRAY_CONNECTORS = ['rj45', 'sfp_plus', 'sfp28', 'qsfp28', 'lc'] as const;
-const PORT_DRAG_MIME = 'application/x-fathom-port-kind';
 
 export interface JotViewProps {
   view: ClosetView;
@@ -43,7 +43,8 @@ export interface JotViewProps {
   onBack: () => void;
   onAddBox: (role: string | null, x: number, y: number, fromBoxId?: string, model?: { vendor: string; model: string }) => void;
   onMoveBox: (id: string, x: number, y: number) => void;
-  onConnect: (fromPortId: string, toPortId: string) => void;
+  /** Records a cable; `false` when it was refused, and the lead springs back. */
+  onConnect: (fromPortId: string, toPortId: string) => boolean | void;
   onDisconnect: (cableId: string) => void;
   onRemoveBox: (id: string) => void;
   /** A hand-typed port of `connector` on a box with no catalogue model. */
@@ -64,27 +65,10 @@ export interface JotViewProps {
   templateOwner?: TemplateOwner;
   /** Adds a template's ports to an empty hand-typed box, one undo step. */
   onApplyTemplate?: (chassisId: string, ports: readonly TemplatePort[]) => void;
-}
-
-/** A port being dragged on its plate: where it would settle now, and the guides it lines up on. */
-interface PortDrag extends SnappedPort {
-  plateId: string;
-  portId: string;
-  /** Where the pointer has the port's centre now, kept on the plate; it snaps to `cx`/`cy` on drop. */
-  px: number;
-  py: number;
-}
-
-/** A port moves only on a hand-typed box, and only if it is not a catalogue port. */
-function movable(plate: JotPlate, portId: string): boolean {
-  if (plate.chassis.model !== '') return false;
-  const port = plate.chassis.ports.find((p) => p.id === portId);
-  return port !== undefined && port.rowKind === undefined;
-}
-
-interface Pt {
-  x: number;
-  y: number;
+  /** d62: the face editor for a hand-typed device, a mode of this view. Absent: no Draw faces. */
+  renderFaceEditor?: (device: ChassisView, done: () => void, paused: boolean) => ReactNode;
+  /** d62: the device's model has a newer drawing. */
+  renderModelBanner?: (device: ChassisView) => ReactNode;
 }
 
 const MAX_K = 5;
@@ -97,8 +81,9 @@ function focusInField(): boolean {
 
 export function JotView(props: JotViewProps): JSX.Element {
   const { view, deviceId, origin, canDraw, selected, litPortLabel, inside, onInsideChange, showConfig, onSelect, onBack, onAddBox, onMoveBox, onConnect, onDisconnect, onRemoveBox, onAddPort, onUndo, onRedo, fitRequest, paused, renderConfigDrawer, renderInsideStop } = props;
-  const { onPlacePorts, onResetPorts, templateOwner, onApplyTemplate } = props;
+  const { onPlacePorts, onResetPorts, templateOwner, onApplyTemplate, renderFaceEditor, renderModelBanner } = props;
   const [arranging, setArranging] = useState(false);
+  const [drawingFaces, setDrawingFaces] = useState(false);
   const [portDrag, setPortDrag] = useState<PortDrag | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -106,7 +91,6 @@ export function JotView(props: JotViewProps): JSX.Element {
   const [zoomBy, setZoomBy] = useState(1);
   const [moving, setMoving] = useState<{ id: string; at: Pt } | null>(null);
   const [hoverPort, setHoverPort] = useState<string | null>(null);
-  const [wire, setWire] = useState<{ from: string; a: Pt; to: Pt } | null>(null);
 
   useLayoutEffect(() => {
     const el = rootRef.current;
@@ -145,7 +129,7 @@ export function JotView(props: JotViewProps): JSX.Element {
   // Keys: Esc leaves, Delete removes the selected cable or box, Ctrl Z undoes (the canvas's own keys).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (paused || focusInField()) return;
+      if (paused || drawingFaces || focusInField()) return;
       if (e.key === 'Escape') {
         if (e.defaultPrevented) return; // Checks took this one
         if (inside) onInsideChange(false);
@@ -169,7 +153,7 @@ export function JotView(props: JotViewProps): JSX.Element {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [paused, inside, onInsideChange, onBack, onUndo, onRedo, onDisconnect, onRemoveBox, canDraw, selected, deviceId, shown]);
+  }, [paused, drawingFaces, inside, onInsideChange, onBack, onUndo, onRedo, onDisconnect, onRemoveBox, canDraw, selected, deviceId, shown]);
 
   const onWheel = (e: React.WheelEvent) => {
     if (!e.ctrlKey && !e.metaKey) return;
@@ -186,25 +170,15 @@ export function JotView(props: JotViewProps): JSX.Element {
   };
 
   // A cable: press a port, drag, release on another port.
+  const hand = useLead(canDraw, toStage, onConnect);
+  const wire = hand.lead;
   const startWire = (e: ReactPointerEvent, plate: JotPlate, portId: string) => {
-    e.stopPropagation();
-    if (!canDraw) return;
     const a = portCentre(plate, portId);
-    if (!a) return;
-    const target = e.currentTarget as HTMLElement;
-    target.setPointerCapture(e.pointerId);
-    setWire({ from: portId, a, to: a });
+    if (a) hand.start(e, portId, a);
+    else e.stopPropagation();
   };
-  const moveWire = (e: ReactPointerEvent) => {
-    if (wire) setWire({ ...wire, to: toStage(e.clientX, e.clientY) });
-  };
-  const endWire = (e: ReactPointerEvent) => {
-    if (!wire) return;
-    const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-jot-port]');
-    const to = hit?.dataset.jotPort;
-    setWire(null);
-    if (to && to !== wire.from) onConnect(wire.from, to);
-  };
+  const moveWire = hand.move;
+  const endWire = hand.end;
 
   // A box moves by its name.
   const startMove = (e: ReactPointerEvent, plate: JotPlate) => {
@@ -300,6 +274,15 @@ export function JotView(props: JotViewProps): JSX.Element {
 
   if (!device) return <div className="jot jot--gone">That device is no longer in the design.</div>;
   const insideBody = inside && renderInsideStop ? renderInsideStop(device) : null;
+  const canDrawFaces = canDraw && renderFaceEditor !== undefined && device.model === '';
+  if (drawingFaces && canDrawFaces) {
+    return (
+      <div className="jot" ref={rootRef} data-testid="jot">
+        {renderFaceEditor(device, () => setDrawingFaces(false), paused)}
+      </div>
+    );
+  }
+  const banner = !inside && renderModelBanner ? renderModelBanner(device) : null;
 
   return (
     <div className="jot" ref={rootRef} data-testid="jot" onWheel={onWheel} onPointerDown={() => onSelect({ kind: 'chassis', id: deviceId })}>
@@ -332,6 +315,11 @@ export function JotView(props: JotViewProps): JSX.Element {
             })}
           </div>
         )}
+        {!inside && canDrawFaces && (
+          <button type="button" className="btn" data-testid="draw-faces" title="Draw this box's faces at scale, and save the drawing as a model" onClick={() => setDrawingFaces(true)}>
+            Draw faces
+          </button>
+        )}
         {!inside && (
           <PlateTools
             device={device}
@@ -345,6 +333,8 @@ export function JotView(props: JotViewProps): JSX.Element {
           />
         )}
       </div>
+
+      {banner != null && <div className="jot__banner">{banner}</div>}
 
       {insideBody != null ? (
         <div className="jot__inside">
@@ -386,11 +376,7 @@ export function JotView(props: JotViewProps): JSX.Element {
 
             <svg className="jot__cables" width={stageW + 2000} height={stageH + 2000} style={{ left: -1000, top: -1000 }} viewBox={`-1000 -1000 ${stageW + 2000} ${stageH + 2000}`}>
               {cables.map(({ cable, a, b }) => {
-                const horizontal = Math.abs(b.x - a.x) > Math.abs(b.y - a.y);
-                const pull = 60;
-                const d = horizontal
-                  ? `M${a.x} ${a.y} C${a.x + Math.sign(b.x - a.x) * pull} ${a.y} ${b.x - Math.sign(b.x - a.x) * pull} ${b.y} ${b.x} ${b.y}`
-                  : `M${a.x} ${a.y} C${a.x} ${a.y + Math.sign(b.y - a.y || 1) * pull} ${b.x} ${b.y - Math.sign(b.y - a.y || 1) * pull} ${b.x} ${b.y}`;
+                const d = cablePath(a, b);
                 const on = selected?.kind === 'cable' && selected.id === cable.id;
                 return (
                   <g key={cable.id} className={on ? 'jot__cable jot__cable--on' : 'jot__cable'} data-testid="jot-cable">
@@ -410,100 +396,6 @@ export function JotView(props: JotViewProps): JSX.Element {
       )}
 
       {showConfig && renderConfigDrawer && <div className="jot__config">{renderConfigDrawer(device)}</div>}
-    </div>
-  );
-}
-
-function Plate(props: {
-  plate: JotPlate;
-  selected: boolean;
-  lit: string | null;
-  canDraw: boolean;
-  onStartMove: (e: ReactPointerEvent, p: JotPlate) => void;
-  onStartWire: (e: ReactPointerEvent, p: JotPlate, portId: string) => void;
-  onMoveWire: (e: ReactPointerEvent) => void;
-  onEndWire: (e: ReactPointerEvent) => void;
-  onAddPort: (chassisId: string, connector: string) => void;
-  onHoverPort: (text: string | null) => void;
-  arranging: boolean;
-  portDrag: PortDrag | null;
-  onStartPortDrag: (e: ReactPointerEvent, p: JotPlate, box: PortBox) => void;
-  onNudgePort: (e: React.KeyboardEvent, p: JotPlate, box: PortBox) => void;
-}): JSX.Element {
-  const { plate, selected, lit, canDraw, onStartMove, onStartWire, onMoveWire, onEndWire, onAddPort, onHoverPort, arranging, portDrag, onStartPortDrag, onNudgePort } = props;
-  const byId = new Map(plate.chassis.ports.map((p) => [p.id, p]));
-  const [over, setOver] = useState(false);
-  const arrangeHere = arranging && plate.chassis.model === '';
-  const takesPorts = canDraw && plate.chassis.model === '';
-  const isPortDrag = (e: React.DragEvent) => takesPorts && e.dataTransfer.types.includes(PORT_DRAG_MIME);
-  return (
-    <div
-      className={'jot-plate' + (plate.isDevice ? ' jot-plate--device' : '') + (selected ? ' jot-plate--selected' : '') + (over ? ' jot-plate--drop' : '') + (arrangeHere ? ' jot-plate--arranging' : '')}
-      style={{ left: plate.x, top: plate.y, width: plate.w, height: plate.h }}
-      data-testid={plate.isDevice ? 'jot-device' : 'jot-box'}
-      onDragOver={(e) => {
-        if (!isPortDrag(e)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        setOver(true);
-      }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        setOver(false);
-        if (!isPortDrag(e)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        onAddPort(plate.chassis.id, e.dataTransfer.getData(PORT_DRAG_MIME));
-      }}
-    >
-      <span className="jot-plate__name" onPointerDown={(e) => onStartMove(e, plate)}>
-        {plate.chassis.hostname || 'unnamed'}
-        {arrangeHere && plate.chassis.ports.length > 0 && (
-          <span className="jot-plate__caption">
-            {' · '}
-            {PORT_FACE_VALUES.filter((f) => plate.chassis.ports.some((p) => p.face === f)).map(faceWords).join(', ')} · drag a port to move it
-          </span>
-        )}
-      </span>
-      {portDrag?.guides.v.map((x) => <span key={`v${x}`} className="plate-guide plate-guide--v" style={{ left: x }} aria-hidden="true" />)}
-      {portDrag?.guides.h.map((y) => <span key={`h${y}`} className="plate-guide plate-guide--h" style={{ top: y }} aria-hidden="true" />)}
-      {portDrag &&
-        (() => {
-          const from = plate.layout.byId.get(portDrag.portId);
-          return from ? <span className="plate-ghost" style={{ left: from.x, top: from.y, width: from.w, height: from.h }} aria-hidden="true" /> : null;
-        })()}
-      {plate.layout.boxes.map((box) => {
-        const port = byId.get(box.id)!;
-        const Glyph = PORT_GLYPHS[box.kind];
-        const cabled = port.cable != null;
-        const moves = arrangeHere && movable(plate, box.id);
-        const dragging = portDrag?.portId === box.id;
-        const left = dragging ? portDrag.px - box.w / 2 : box.x;
-        const top = dragging ? portDrag.py - box.h / 2 : box.y;
-        return (
-          <button
-            key={box.id}
-            type="button"
-            data-jot-port={box.id}
-            title={moves ? `${port.label || 'Port'} · drag to move, or use the arrow keys` : `${port.label || 'Port'} · ${connectorName(port.connector)}${port.face !== 'front' ? ` · ${faceWords(port.face)}` : ''} · ${cabled ? 'cabled' : 'free'}`}
-            className={'jot-port' + (port.label === lit ? ' jot-port--lit' : '') + (moves ? ' jot-port--movable' : '') + (dragging ? ' jot-port--dragging' : '')}
-            style={{ left, top, width: box.w, height: box.h }}
-            onKeyDown={moves ? (e) => onNudgePort(e, plate, box) : undefined}
-            onPointerDown={(e) => (moves ? onStartPortDrag(e, plate, box) : arrangeHere ? e.stopPropagation() : onStartWire(e, plate, box.id))}
-            onPointerEnter={() => onHoverPort(`${plate.chassis.hostname || 'unnamed'} · ${port.label || 'Port'} · ${connectorName(port.connector)}${port.face !== 'front' ? ` · ${faceWords(port.face)}` : ''} · ${cabled ? 'cabled' : 'free'}`)}
-            onPointerLeave={() => onHoverPort(null)}
-            onPointerMove={onMoveWire}
-            onPointerUp={onEndWire}
-          >
-            <Glyph cabled={cabled} scale={plate.layout.scale} title={port.label} />
-          </button>
-        );
-      })}
-      {faceCaptions(plate).map((c) => (
-        <span key={c.face} className="jot-plate__face" style={{ left: c.x, width: c.w }}>
-          {faceWords(c.face)}
-        </span>
-      ))}
     </div>
   );
 }
