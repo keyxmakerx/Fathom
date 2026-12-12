@@ -1331,8 +1331,11 @@ failures, staleness and an out-of-date keys file reach the console banner.
 **Carried**
 - The dependency-vulnerability gate needs egress to the advisory database (`scripts/osv-gate.sh`); the
   v0.1 tag waits on that run.
-- The server's credential check is the detector only; SNMPv3 auth and priv values are a known residual
-  (W7). Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
+- The server's credential check is the detector only. Since 2026-12-12 it reads SNMPv3 `auth`/`priv`
+  values (W7), first-hop text keys, typed `pw`/`pass:` notes, user/password pairs, a few tools'
+  password flags, and text through hidden and fullwidth characters (`redact.rs`,
+  `looks_like_credential_bare`); look-alike letters from other scripts, and a password beside no
+  word that names it, are still not caught. Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
   secrets in plan text, batch comments, history under undeclared keys, canvas-editor paste), #145 the
   quoting and wrapped tails, and #104's own PR the RouterOS and pfSense secrets that reached the note
   box. How EdgeOS quotes a value holding a space or `'` is still not established from a source.

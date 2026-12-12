@@ -992,10 +992,11 @@ fn key_names_a_secret(lhs: &str) -> bool {
 /// A token and its pieces, as described above `key_names_a_secret`.
 /// `<` and `>` are separators too (#104 item 4): a base64 key inside an XML element,
 /// `<prv>LS0tLS1CRUdJTi…</prv>`, is one token whose angle brackets kept `base64ish` from
-/// ever seeing the value.
+/// ever seeing the value. `[` and `]` too (2026-12-12): a doc's link syntax,
+/// `[[x:7K3MQ9ZP2WRT8VXN4HJC6BDF5A]]`, hid a key from every shape the same way.
 fn pieces(text: &str) -> impl Iterator<Item = &str> + '_ {
     std::iter::once(text).chain(
-        text.split(['=', ':', ',', '<', '>'])
+        text.split(['=', ':', ',', '<', '>', '[', ']'])
             .filter(|p| !p.is_empty()),
     )
 }
@@ -1106,6 +1107,11 @@ fn sweep_key_names_a_secret(lhs: &str) -> bool {
 /// switch in rack 4"` must read clean, and the unit tests below pin that
 /// prose alongside real credential shapes a device would actually accept.
 pub fn looks_like_credential(text: &str) -> bool {
+    on_every_reading(text, hint)
+}
+
+/// [`looks_like_credential`] over one reading of the text (see [`on_every_reading`]).
+fn hint(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
@@ -1123,7 +1129,28 @@ pub fn looks_like_credential(text: &str) -> bool {
             }
         }
     }
-    adjacent_secret_word(text)
+    adjacent_secret_word(text) || secret_word_then_password(text)
+}
+
+/// A word that names a secret with a password right after it and no `:`/`=` between: `enable
+/// password Hunter2!`, `username admin secret Hunter2!`, `snmp-server community Pub1icRW RW`, `log in
+/// as admin with password Hunter2!`. Found 2026-12-12 checking device docs (PR #451): a doc's body
+/// is read by this prose check, and these read clean while [`looks_like_credential_bare`] caught
+/// them. The value must be [`strong_shaped`], so `password reset procedure` and `the key switch`
+/// still read clean; a plain-word password after the name (`enable secret cisco`) is left to the
+/// bare check, which reads any word there.
+fn secret_word_then_password(text: &str) -> bool {
+    let mut prev: Option<&str> = None;
+    for token in text.split_whitespace() {
+        if let Some(name) = prev.filter(|_| strong_shaped(token)) {
+            let typed = typed_secret_word(name).is_some_and(|t| !matches!(t, Typed::Pin));
+            if typed || dict::is_secret_word(name) || dict::is_secret_word(unwrapped(name)) {
+                return true;
+            }
+        }
+        prev = Some(token);
+    }
+    false
 }
 
 /// The `SECRET_WORD_LIST` adjacency rule, over a whole hand-typed value
@@ -1162,7 +1189,39 @@ fn adjacent_secret_word(text: &str) -> bool {
         let before = text[from..idx].trim_end();
         let word = before.rsplit(char::is_whitespace).next().unwrap_or("");
         let after = text[idx + ch.len_utf8()..].trim_start();
-        if !word.is_empty() && !after.is_empty() && key_names_a_secret(word) {
+        if word.is_empty() || after.is_empty() {
+            continue;
+        }
+        if key_names_a_secret(word) {
+            return true;
+        }
+        let Some(typed) = typed_secret_word(word) else {
+            continue;
+        };
+        // The value's first word, read no further than a password runs, so a long line with many
+        // `=` costs its length and not its square.
+        let mut end = after.len().min(256);
+        while !after.is_char_boundary(end) {
+            end -= 1;
+        }
+        let value = after[..end].split_whitespace().next().unwrap_or("");
+        // `Pin::At` and `credentials::seal` are paths in code, not a label and its value.
+        if text[..idx].ends_with(':') || after.starts_with(':') || value.contains("::") {
+            continue;
+        }
+        let pair = unwrapped(value)
+            .split_once(['/', ':'])
+            .is_some_and(|(user, pass)| !user.is_empty() && !pass.is_empty());
+        let hit = match typed {
+            Typed::Strong => true,
+            Typed::Pass => labelled_value(value),
+            Typed::Label => {
+                labelled_value(value)
+                    && (password_shaped(value) || pair || unwrapped(value).chars().count() >= 6)
+            }
+            Typed::Pin => pin_shaped(value),
+        };
+        if hit {
             return true;
         }
     }
@@ -1193,29 +1252,869 @@ fn raw_walk(texts: &[String], at: usize) -> bool {
 /// which the schema promises hold pasted device output, not hand-typed
 /// prose. Real devices overwhelmingly write `keyword <secret>` with a bare
 /// space and no delimiter -- `snmp-server community s3cr3tR0 RO`, `enable
-/// secret cisco123`, `crypto isakmp key Sh4redS3cret address 10.0.0.1` --
-/// none of which `looks_like_credential` alone can see, and its own unit
-/// tests below pin these forms as `true` here and `false` there.
+/// secret cisco123`, `crypto isakmp key Sh4redS3cret address 10.0.0.1`.
+/// `looks_like_credential` reads such a line only when the value is
+/// [`strong_shaped`] ([`secret_word_then_password`]); this reads any value.
 ///
-/// **Still a hint over unstructured text, not the bound-statement path.** A
-/// keyword `SECRET_WORD_LIST` does not carry whole or as a `-`/`.`/case
-/// component -- SNMPv3's `auth`/`priv`, matched only through the loaded
-/// per-platform `Dictionary` against a shaped statement -- is not caught
-/// here. That gap is recorded, not claimed closed.
+/// **Still a hint over unstructured text, not the bound-statement path.** Since
+/// 2026-12-12 (PR #441's attack round, then two rounds against this change) it
+/// also reads what a person types and what devices write with no secret word:
+/// the typed words in [`typed_secret_word`] (`pw Winter2026!`, `pass: calvin`,
+/// `PIN 4821`), a user name beside a password ([`login_pair`]), a password-shaped
+/// word with a secret word after it (`Winter2026! is the password`), and the
+/// statements [`Statement`] knows (HSRP, VRRP and GLBP text keys, SNMPv3
+/// `auth`/`priv`, an SNMP host's community, keepalived's `auth_pass`). Hidden
+/// characters are read every way they could be meant ([`on_every_reading`]).
+/// A keyword none of these carry is still not caught here, and nor are
+/// look-alike letters from other scripts (`pаssword` with a Cyrillic `а`): this
+/// closes named forms, not the class.
 pub fn looks_like_credential_bare(text: &str) -> bool {
-    if looks_like_credential(text) {
+    on_every_reading(text, bare)
+}
+
+/// [`looks_like_credential_bare`] over one reading of the text (see [`on_every_reading`]).
+/// Linear in the text's length: every rule reads facts [`Statement::new`] gathered once.
+fn bare(text: &str) -> bool {
+    if hint(text) {
         return true;
     }
     let tokens: Vec<&str> = text.split_whitespace().collect();
-    (1..tokens.len()).any(|at| {
-        tokens
-            .get(..at)
-            .into_iter()
-            .flatten()
-            .rev()
-            .take(2)
-            .any(|t| dict::is_secret_word(t))
+    let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
+    let words: Vec<&str> = lower.iter().map(String::as_str).collect();
+    let statement = Statement::new(&words, false);
+    let tool = Tool::of(&words);
+    // Every keyword rule asks the same question: is anything written after it? A keyword that
+    // ends the text names a credential and carries none.
+    let last = tokens.len().saturating_sub(1);
+    // A password with a word naming it within three words after it: `Winter2026! is the password`.
+    // Eight characters or more and starting with a letter, because prose names keys after an
+    // algorithm (`Ed25519 verifying key`) and code puts a name after an index (`by_key[0]`).
+    let mut shaped_at: Option<usize> = None;
+    let mut named_after = false;
+    for (at, token) in tokens.iter().enumerate() {
+        let next = tokens.get(at + 1).copied();
+        let wrapped_secret = dict::is_secret_word(unwrapped(token));
+        // A secret word inside punctuation (`(password`, `**Password**`, `password,`) counts when a
+        // password follows it, not before any word: `the key, and` is a sentence.
+        let secret = dict::is_secret_word(token)
+            || (wrapped_secret && next.is_some_and(|v| strong_shaped(v) || is_factory_password(v)));
+        let typed = typed_secret_word(token);
+        // `pw` and `pass` name it only as the last word (`Winter2026! (console pw)`); before that
+        // they are as likely a pseudowire or a test result (`… link test pass`).
+        let names = secret
+            || wrapped_secret
+            || matches!(typed, Some(Typed::Strong))
+            || (matches!(typed, Some(Typed::Pass)) && at == last);
+        named_after |= names && shaped_at.is_some_and(|s| at - s <= 3);
+        let w = unwrapped(token);
+        if strong_shaped(w)
+            && w.chars().count() >= 8
+            && w.chars().next().is_some_and(char::is_alphabetic)
+        {
+            shaped_at = Some(at);
+        }
+        if run_together(w) {
+            return true;
+        }
+        if at >= last {
+            continue;
+        }
+        let typed_hit = match typed {
+            Some(Typed::Strong) => true,
+            Some(Typed::Pass | Typed::Label) => next.is_some_and(pass_value),
+            Some(Typed::Pin) => next.is_some_and(pin_shaped),
+            None => false,
+        };
+        if secret
+            || typed_hit
+            || statement.names_a_secret(at)
+            || tool.flag_names_a_secret(token, next)
+        {
+            return true;
+        }
+    }
+    // `Winter2026! (console pw)`: the name comes last, so no rule above saw a word after it.
+    named_after || login_pair(&tokens, &words)
+}
+
+/// Command-line tools that take a password or community as a flag's value, as an order-type step or
+/// a note copies them: `sshpass -p PASS`, `racadm -u root -p PASS`, `ipmitool -U root -P PASS`
+/// (capital `-P`: lower-case `-p` is its port), `snmpwalk -v2c -c COMMUNITY`, `curl -u USER:PASS`.
+/// The forms came from this change's attack round; the tools' manual pages were not re-read, and
+/// reading a flag's value as a credential costs at most that word.
+#[derive(Default)]
+struct Tool {
+    sshpass: bool,
+    racadm: bool,
+    ipmitool: bool,
+    snmp: bool,
+    curl: bool,
+}
+
+impl Tool {
+    fn of(words: &[&str]) -> Self {
+        let mut tool = Self::default();
+        for w in words {
+            let name = w.rsplit('/').next().unwrap_or(w);
+            match name {
+                "sshpass" => tool.sshpass = true,
+                "racadm" => tool.racadm = true,
+                "ipmitool" => tool.ipmitool = true,
+                "curl" | "wget" => tool.curl = true,
+                n if n.starts_with("snmp") && !n.starts_with("snmp-") => tool.snmp = true,
+                _ => {}
+            }
+        }
+        tool
+    }
+
+    /// Whether `flag` (as written, case kept) is followed by a credential.
+    fn flag_names_a_secret(&self, flag: &str, value: Option<&str>) -> bool {
+        match flag {
+            "-p" => self.sshpass || self.racadm,
+            "-P" => self.ipmitool,
+            "-c" => self.snmp,
+            "-u" | "--user" => {
+                self.curl
+                    && value
+                        .and_then(|v| unwrapped(v).split_once(':'))
+                        .is_some_and(|(u, p)| !u.is_empty() && !p.is_empty())
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A secret's name run into its value with nothing between that a person sees: `passwordSummer2024!`,
+/// which a joiner or soft hyphen typed between them leaves behind ([`on_every_reading`] takes those
+/// out). The value must start a new word (a capital, a digit or a symbol) and be [`strong_shaped`].
+fn run_together(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    ["password", "passwd", "secret", "pass", "pwd", "pw"]
+        .iter()
+        .any(|name| {
+            lower.starts_with(name)
+                && word.get(name.len()..).is_some_and(|rest| {
+                    rest.chars().count() >= 8
+                        && rest.chars().next().is_some_and(|c| !c.is_lowercase())
+                        && strong_shaped(rest)
+                })
+        })
+}
+
+/// Characters that are invisible or change how text displays: controls, zero-width and
+/// bidi-override characters, blank-looking letters, private-use code points. Fathom refuses them in
+/// names it shows (`fathom_server::field_defs`), and the credential checks read text through them.
+/// U+2800 (braille blank), U+17B4–U+17B5 (Khmer inherent vowels), U+180B–U+180F (Mongolian
+/// variation selectors), U+1BCA0–U+1BCA3 (shorthand format controls), U+FFF0–U+FFF8 (unassigned
+/// specials), U+13430–U+1343F (Egyptian hieroglyph format controls) and U+1D159 (a musical null
+/// notehead) were added 2026-12-12: each draws nothing, or nothing a reader can tell apart, and is not
+/// whitespace, so one inside `password⠀Summer2024!` hid the value from the credential checks.
+pub fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{0600}'..='\u{0605}'
+            | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+            | '\u{2800}' | '\u{3164}' | '\u{E000}'..='\u{F8FF}' | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D159}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{10FFFF}')
+}
+
+/// An [`is_unsafe_char`] that is not whitespace. Tabs and line breaks already split words, so they
+/// are read as written.
+fn is_hidden(c: char) -> bool {
+    is_unsafe_char(c) && !c.is_whitespace()
+}
+
+/// The most hidden characters [`on_every_reading`] tries every combination of: 2^4 readings.
+const MAX_HIDDEN: usize = 4;
+
+/// `check` over every way the text could be meant. A hidden character ([`is_hidden`]) either joins
+/// what is on both sides of it or separates them, and a person cannot see which, so with up to
+/// [`MAX_HIDDEN`] of them every combination is read; with more, the text is read as a credential
+/// (a label does not need five invisible characters, and a false answer here only withholds or
+/// refuses it). A zero-width joiner right after a symbol is part of an emoji (`👨‍💻`) and is simply
+/// taken out, and so are the characters that only ever join or mark (see the loop below). Fullwidth forms (`ｐｗ：Ｗｉｎｔｅｒ`) are read as the
+/// ASCII they show.
+///
+/// Found in PR #441's attack round, then this change's own: a zero-width space joined `password`
+/// to its value in one token no rule matched, one inside a 32-digit hex key split it into halves
+/// too short for [`long_hex`], and two (`pass\u{200B}word\u{200B}Summer2024!`) defeated a reading
+/// that took them all out or made them all spaces.
+fn on_every_reading(text: &str, check: fn(&str) -> bool) -> bool {
+    let plain = !text
+        .chars()
+        .any(|c| is_hidden(c) || ('\u{FF01}'..='\u{FF5E}').contains(&c));
+    if plain {
+        return check(text);
+    }
+    let mut chars: Vec<char> = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        let emoji_part = c == '\u{200D}'
+            && chars
+                .last()
+                .is_some_and(|p: &char| !p.is_ascii() && !p.is_alphanumeric());
+        // Characters that only ever join or mark: a soft hyphen from a word processor, Persian's
+        // zero-width non-joiner (`طبقه‌ی`), direction marks, and variation selectors (`1️⃣`, `✔️`).
+        // Taken out, never read as a space and never counted, so ordinary text with many of them
+        // is not read as hiding something. A name run into its value that one leaves behind is
+        // [`run_together`]'s.
+        let typographic = matches!(
+            c,
+            '\u{00AD}' | '\u{061C}' | '\u{200C}' | '\u{200E}' | '\u{200F}' | '\u{FE00}'
+                ..='\u{FE0F}'
+        );
+        if emoji_part || typographic {
+            continue;
+        }
+        let c = if ('\u{FF01}'..='\u{FF5E}').contains(&c) {
+            char::from_u32(c as u32 - 0xFEE0).unwrap_or(c)
+        } else {
+            c
+        };
+        chars.push(c);
+    }
+    let hidden: Vec<usize> = (0..chars.len())
+        .filter(|&i| chars.get(i).is_some_and(|c| is_hidden(*c)))
+        .collect();
+    if hidden.len() > MAX_HIDDEN {
+        return true;
+    }
+    (0u32..(1 << hidden.len())).any(|as_space| {
+        let reading: String = chars
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| match hidden.iter().position(|h| *h == i) {
+                Some(n) if as_space & (1 << n) != 0 => Some(' '),
+                Some(_) => None,
+                None => Some(*c),
+            })
+            .collect();
+        check(&reading)
     })
+}
+
+/// How a word a person types for a password names one.
+#[derive(Clone, Copy)]
+enum Typed {
+    /// Means a password and nothing else: anything after it is read as one.
+    Strong,
+    /// `pass`, `pw`, `p/w`, `pwd`: each is also something else (`pass through panel 3`, `PASS
+    /// Cat6A` on a cable tester, a pseudowire `PW 100 to PE2`, the shell's `pwd`). A credential when
+    /// the next word is a [`pass_value`], or after a `:`/`=` when the value is [`labelled_value`].
+    /// (`mdp`, French for password, is left out: in a label it is a main distribution panel.)
+    Pass,
+    /// A plural or a heading word (`passwords`, `credentials`, `passcode`, `u/p`): as
+    /// [`Typed::Pass`], and after a `:`/`=` a user/password pair counts too (`creds: root/calvin`).
+    Label,
+    /// `pin`, `pins`, also a connector's pins (`pins: 1/2 TX`, `pins 1236`): only four to eight
+    /// digits after it that are not a pinout ([`pin_shaped`]).
+    Pin,
+}
+
+/// The word, without the punctuation a person types around it (`(pw:`, `PASS=`), as a [`Typed`].
+/// None of these is in [`SECRET_WORD_LIST`]: that list also drives the dictionary gate, where
+/// `pass` is a pf rule's action. Found in PR #441's attack round: `pw Winter2026!` and `pass:
+/// Winter2026!` read clean, and the list matches whole words, so plurals were not secret words.
+fn typed_secret_word(token: &str) -> Option<Typed> {
+    // `$PWD` and `${pw}` are a shell's variables, not a label.
+    if token
+        .trim_start_matches(['"', '\'', '(', '`'])
+        .starts_with('$')
+    {
+        return None;
+    }
+    let word = token
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '/')
+        .to_lowercase();
+    match word.as_str() {
+        // The same word in the languages a typed note is most likely to use besides English.
+        "pswd" | "psw" | "pword" | "passwort" | "kennwort" | "contraseña" | "contrasena"
+        | "senha" | "wachtwoord" | "psksecret" => Some(Typed::Strong),
+        // `pwd` is also the shell's print-working-directory (`cd /srv && pwd`).
+        "pass" | "pw" | "pws" | "p/w" | "pwd" | "pwds" => Some(Typed::Pass),
+        "passwords" | "passcode" | "passcodes" | "secrets" | "creds" | "credentials" | "u/p"
+        | "user/pass" | "user/pw" | "user/password" | "username/password" | "login/pass"
+        | "login/password" => Some(Typed::Label),
+        "pin" | "pins" => Some(Typed::Pin),
+        // `auth-pwd`, `admin_pwd`, `wifi.pwd`: a name ending in `pwd` is a password's name.
+        w if w.rsplit(['-', '_', '.']).next() == Some("pwd") => Some(Typed::Strong),
+        _ => None,
+    }
+}
+
+/// The word without the marks prose wraps around it (`**Make`, `(see`, `"fail",`). A password's
+/// own last character often is one (`Winter2026!`), so `!`, `?`, `#` and `$` stay.
+fn unwrapped(word: &str) -> &str {
+    word.trim_start_matches(['(', '[', '{', '"', '\'', '*', '`', '<'])
+        .trim_end_matches([')', ']', '}', '"', '\'', '*', '`', '>', ',', ';', ':', '.'])
+}
+
+/// A symbol that is not one words are joined with (`entry-driven`, `single_row`, `phase's`, `e.g.`,
+/// `and/or`).
+fn is_symbol(c: char) -> bool {
+    !c.is_alphanumeric()
+        && !c.is_whitespace()
+        && !matches!(c, '-' | '_' | '\'' | '\u{2019}' | '.' | '/')
+}
+
+/// A word that reads as a password rather than an English word: four or more characters, with a
+/// letter and a digit or a [`is_symbol`]. The test beside a word that names a login (`admin/…`,
+/// `creds: …`), so it may be short: HSRP's and VRRP's text strings run to eight characters (Cisco
+/// IOS First Hop Redundancy Protocols Command Reference, `standby authentication`, `vrrp
+/// authentication`, read 2026-12-12).
+fn password_shaped(word: &str) -> bool {
+    let w = unwrapped(word);
+    w.chars().count() >= 4
+        && w.chars().any(char::is_alphabetic)
+        && w.chars().any(|c| c.is_numeric() || is_symbol(c))
+}
+
+/// A word that reads as a password even beside a word that is often something else (`pass`,
+/// `pw`): six or more characters, starting with a letter or symbol, with a lower-case letter, a
+/// digit, and an upper-case letter or symbol. Six is Junos's default minimum, and a Junos password
+/// needs "at least one change of case or character class" ("Plain-Text Password Requirements",
+/// juniper.net, read 2026-12-12). Narrower than what devices take, on purpose: `PASS Cat6A` on a
+/// cable tester, `PW 100` for a pseudowire, `VLAN10`, `10GbE` and `0.42dB` all follow those words
+/// in real labels. A password outside this shape is still read after a word that always names
+/// one (`pwd`, `password`) or after a `:`/`=` (`pass: calvin`).
+fn strong_shaped(word: &str) -> bool {
+    let w = unwrapped(word);
+    w.chars().count() >= 6
+        && w.chars().next().is_some_and(|c| !c.is_numeric())
+        && w.chars().any(char::is_lowercase)
+        && w.chars().any(char::is_numeric)
+        && w.chars().any(|c| c.is_uppercase() || is_symbol(c))
+        && !names_a_place(w)
+}
+
+/// A port, VLAN, room or rack name: a word Fathom's labels are full of, shaped like a password by
+/// [`strong_shaped`]'s letter-and-digit test. Letters then a digit, where the letters are one of
+/// [`PLACE_PREFIXES`] (`Vlan100`, `Gi1`, `Rack12`, `Cat6a-UTP`) or a slash follows the digit
+/// (`Ethernet1/49`).
+fn names_a_place(word: &str) -> bool {
+    let w = word.to_lowercase();
+    let head: String = w.chars().take_while(|c| c.is_alphabetic()).collect();
+    let rest = w.get(head.len()..).unwrap_or("");
+    rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && (PLACE_PREFIXES.contains(&head.as_str()) || rest.contains('/'))
+}
+
+/// See [`names_a_place`].
+const PLACE_PREFIXES: [&str; 52] = [
+    "vlan",
+    "vl",
+    "gi",
+    "gig",
+    "gigabitethernet",
+    "te",
+    "tengigabitethernet",
+    "fa",
+    "fastethernet",
+    "eth",
+    "ethernet",
+    "et",
+    "xe",
+    "ge",
+    "po",
+    "port",
+    "ports",
+    "portchannel",
+    "lo",
+    "loopback",
+    "mgmt",
+    "tu",
+    "tunnel",
+    "irb",
+    "ae",
+    "hu",
+    "twe",
+    "fo",
+    "sfp",
+    "qsfp",
+    "room",
+    "rm",
+    "rack",
+    "idf",
+    "mdf",
+    "floor",
+    "fl",
+    "row",
+    "pe",
+    "ce",
+    "sw",
+    "cat",
+    "cab",
+    "panel",
+    "pp",
+    "slot",
+    "bay",
+    "psu",
+    "ups",
+    "pdu",
+    "ap",
+    "esxi",
+];
+
+/// What follows `pass`, `pw` or a heading word with no `:`/`=` before it, read as a password: a
+/// [`strong_shaped`] word, a factory password (`console pw cisco`), a word of letters with a digit or
+/// symbol that starts with a letter and has a lower-case one (`pw hunter22`), or eight or more
+/// capitals and digits (`iLO pw ABCD1234`, HPE's factory shape). Never a port or place name
+/// ([`names_a_place`]): `PW Vlan100 to PE2`, `trunk pass Vlan10`.
+fn pass_value(word: &str) -> bool {
+    let w = unwrapped(word);
+    if names_a_place(w) {
+        return false;
+    }
+    let lettered = w.chars().next().is_some_and(char::is_alphabetic)
+        && w.chars().any(char::is_lowercase)
+        && password_shaped(w);
+    let capitals = w.chars().count() >= 8
+        && w.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && w.chars().any(|c| c.is_ascii_digit())
+        && w.chars().any(|c| c.is_ascii_uppercase());
+    strong_shaped(w) || is_factory_password(w) || lettered || capitals
+}
+
+/// A SIM or door PIN: four to eight digits. Pinouts (`pin 4`, `pins 1/2`) carry one digit.
+fn pin_shaped(word: &str) -> bool {
+    let w = unwrapped(word);
+    let digits: Vec<u32> = w.chars().filter_map(|c| c.to_digit(10)).collect();
+    // `pins 1236`, `pins 4578`: RJ45 pin numbers, one to eight, each above the one before.
+    let pinout = digits.iter().all(|d| (1..=8).contains(d))
+        && digits.windows(2).all(|p| matches!(p, [a, b] if a < b));
+    (4..=8).contains(&w.chars().count()) && digits.len() == w.chars().count() && !pinout
+}
+
+/// The value after `pass:` or `pw=`: four or more characters, unless it reads as a test result
+/// (`Pass: 12`, `PASS: 100%`, `pass: 4/4`, `Pass: yes`). Digits alone count from six, which a
+/// Wi-Fi key or a PIN-style password reaches and a count rarely does.
+fn labelled_value(value: &str) -> bool {
+    let v = unwrapped(value);
+    let lower = v.to_lowercase();
+    let measure = v
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '%' | '/' | '.' | ',' | '-'));
+    let digits = v.chars().all(|c| c.is_ascii_digit());
+    // `PW: PE1-PE2`, `PASS: NEXT`: a value with no lower-case letter is a name or a result, unless
+    // it is all capitals and digits (`ABCD1234`).
+    let cased = v.chars().any(char::is_lowercase) || pass_value(v);
+    v.chars().count() >= 4
+        && !PROSE_VALUES.contains(&lower.as_str())
+        && (!measure || (digits && v.chars().count() >= 6))
+        && (cased || measure)
+}
+
+/// Words that follow a password's name in a sentence about it, not as its value: `Pass: yes`,
+/// `Credentials: stored in the vault`, `VRRP authentication not configured`.
+const PROSE_VALUES: [&str; 44] = [
+    "yes",
+    "no",
+    "none",
+    "true",
+    "false",
+    "n/a",
+    "ok",
+    "fail",
+    "failed",
+    "fails",
+    "failing",
+    "passed",
+    "permit",
+    "deny",
+    "pending",
+    "todo",
+    "tbd",
+    "tbc",
+    "same",
+    "see",
+    "stored",
+    "rotated",
+    "changed",
+    "unchanged",
+    "unknown",
+    "blank",
+    "empty",
+    "handed",
+    "reset",
+    "set",
+    "not",
+    "is",
+    "isn't",
+    "was",
+    "disabled",
+    "enabled",
+    "configured",
+    "removed",
+    "missing",
+    "off",
+    "on",
+    "mismatch",
+    "label",
+    "unreachable",
+];
+
+/// What a statement's words say about where its credentials are, gathered once so each word's
+/// question is answered without reading the line again (a line of a million words once cost the
+/// square of that). Shared with [`crate::blockcfg`], which reads the rest of such a line as the
+/// credential, so this rule and that reader cannot drift.
+///
+/// - `authentication simple|encrypt|text|plain KEY`, and `authentication-mode simple plain KEY`:
+///   OSPF, RIP and VRRP in FASTPATH-style CLIs, Cisco's `vrrp 1 authentication text KEY` (Cisco IOS
+///   First Hop Redundancy Protocols Command Reference, read 2026-12-12), and H3C's `vrrp vrid 1
+///   authentication-mode simple plain KEY`, a plaintext key of 1 to 8 characters (H3C High
+///   Availability Command Reference, `vrrp vrid authentication-mode`, read 2026-12-12).
+/// - `standby|vrrp|glbp|hsrp|nhrp N authentication KEY`: Cisco's first-hop protocols also take the text
+///   string with no `text` before it, `standby 1 authentication hsrpPW` (same Cisco reference;
+///   GLBP: Cisco IOS IP Application Services Command Reference, `glbp authentication`, both read
+///   2026-12-12). `auth` too, because IOS takes any unambiguous abbreviation and a note copies what
+///   was typed. Only within three words of the protocol and not before a word that says there is
+///   none (`VRRP authentication not configured`), because `authentication` alone starts many lines
+///   that carry no key (`aaa authentication login default local`, 802.1X's `authentication
+///   port-control auto`).
+/// - `users snmpv3 encryption … des|aes KEY`. Read by [`crate::blockcfg`] wherever `encryption`
+///   comes first ([`Statement::new`]'s `loose`); over typed text only on an `snmpv3` line, because
+///   `IPsec phase 1: encryption aes 256` is a cipher, not a key.
+/// - `snmp-server user NAME GROUP v3 auth sha KEY priv aes 128 KEY`, and the `snmpv3 user NAME auth
+///   sha KEY priv aes KEY` form of ProCurve-style CLIs: every word from `auth` or `priv` on. A device
+///   takes at least eight characters there (Cisco Community, "SNMP v3 and minimum password length",
+///   read 2026-12-12). Huawei-style `snmp-agent usm-user … authentication-mode sha KEY
+///   privacy-mode aes128 KEY` and net-snmp's `createUser NAME SHA KEY AES KEY` are read the same
+///   way; their vendor pages were not read (the forms came from this change's attack round), and
+///   reading them costs at most the algorithm name.
+/// - `snmp-server host ADDR [vrf NAME] [informs|traps] [version 1|2c] COMMUNITY`: the community
+///   string has no keyword before it (Cisco's own example, `snmp-server host myhost.cisco.com
+///   informs version 2c public`, Cisco IOS SNMP Support Command Reference, read 2026-12-12). Under
+///   `version 3` that word is a user name and is not read as a credential.
+/// - `rocommunity`, `rwcommunity` (net-snmp, and pfSense's names the repository's own
+///   `corpus/dict/pfsense/secrets.yaml` declares secret) and keepalived's `auth_pass` ("Keepalived
+///   configuration synopsis", `authentication { auth_type PASS|AH auth_pass string }`, read
+///   2026-12-12).
+/// - From this change's second attack round, vendor pages not read, at the cost of at most a word
+///   that was not a key: `ip nhrp authentication KEY`, net-snmp's `trap2sink HOST COMMUNITY` and
+///   `trapcommunity`, H3C's `params securityname COMMUNITY v2c`, CARP's `vhid 1 pass KEY`, and
+///   FortiOS's `set psksecret KEY`.
+///
+/// Every list is read once, in [`Statement::new`]: the second attack round found `vrrp … auth`
+/// repeated over a line cost the square of its length when each word looked back for its protocol.
+pub(crate) struct Statement {
+    /// For each word, the nearest word before it that names a protocol with a text key
+    /// (`standby`, `vrrp`, `glbp`, `hsrp`, `nhrp`).
+    keyed_protocol_before: Vec<Option<usize>>,
+    /// First `encryption`, when this statement's `des`/`aes` is followed by a key.
+    encryption: Option<usize>,
+    /// The first word that opens a Cisco- or ProCurve-style SNMPv3 user (`snmp-server user`,
+    /// `snmpv3`), and the first that opens a Huawei-style one (`snmp-agent usm-user`). Kept apart:
+    /// one must never switch the other's keywords off.
+    snmp_user: Option<usize>,
+    usm_user: Option<usize>,
+    /// `createUser` is the first word.
+    create_user: bool,
+    /// The word after which an SNMP host's community string sits.
+    community_after: Option<usize>,
+    /// The statement names `v1` or `v2c` (H3C's `params securityname COMMUNITY v2c`).
+    v1_or_v2c: bool,
+    /// `vhid` came before (OpenBSD CARP's `vhid 1 pass KEY`).
+    vhid: Option<usize>,
+    /// Each word, lower case, without a trailing `:` or `,`.
+    words: Vec<String>,
+}
+
+impl Statement {
+    /// `words` are lower case. `loose` keeps [`crate::blockcfg`]'s reading of `encryption … des|aes`
+    /// on any line.
+    pub(crate) fn new(words: &[&str], loose: bool) -> Self {
+        let words: Vec<String> = words
+            .iter()
+            .map(|w| w.trim_end_matches([':', ',']).to_owned())
+            .collect();
+        let at = |i: usize| words.get(i).map_or("", String::as_str);
+        let mut keyed_protocol_before = Vec::with_capacity(words.len());
+        let mut last = None;
+        for (i, w) in words.iter().enumerate() {
+            keyed_protocol_before.push(last);
+            if matches!(w.as_str(), "standby" | "vrrp" | "glbp" | "hsrp" | "nhrp") {
+                last = Some(i);
+            }
+        }
+        let snmpv3 = loose || words.iter().any(|w| w == "snmpv3");
+        let encryption = snmpv3
+            .then(|| words.iter().position(|w| w == "encryption"))
+            .flatten();
+        let snmp_user = (0..words.len()).find(|&i| {
+            (at(i).ends_with("snmp-server") && at(i + 1) == "user") || at(i) == "snmpv3"
+        });
+        let usm_user =
+            (0..words.len()).find(|&i| at(i).ends_with("snmp-agent") && at(i + 1) == "usm-user");
+        let community_after = (0..words.len())
+            .find(|&i| at(i).ends_with("snmp-server") && at(i + 1) == "host")
+            .and_then(|host| {
+                // The address, then the optional words before the community string.
+                let mut i = host + 2;
+                loop {
+                    match at(i + 1) {
+                        "vrf" => i += 2,
+                        "informs" | "traps" => i += 1,
+                        "version" => {
+                            return matches!(at(i + 2), "1" | "2c" | "v1" | "v2c" | "2")
+                                .then_some(i + 2);
+                        }
+                        _ => return Some(i),
+                    }
+                }
+            });
+        Self {
+            keyed_protocol_before,
+            encryption,
+            snmp_user,
+            usm_user,
+            create_user: at(0) == "createuser",
+            community_after,
+            v1_or_v2c: words.iter().any(|w| w == "v1" || w == "v2c"),
+            vhid: words.iter().position(|w| w == "vhid"),
+            words,
+        }
+    }
+
+    /// Whether the word at `at` is followed by a credential.
+    pub(crate) fn names_a_secret(&self, at: usize) -> bool {
+        let word = |i: usize| self.words.get(i).map_or("", String::as_str);
+        let w = word(at);
+        let prev = at.checked_sub(1).map_or("", word);
+        // The rules this reader shared with blockcfg before 2026-12-12: never narrowed, so that
+        // reader destroys no less than it did.
+        let shared = (matches!(w, "simple" | "encrypt" | "text" | "plain")
+            && prev.starts_with("authentication"))
+            || (matches!(w, "des" | "aes") && self.encryption.is_some_and(|e| e < at))
+            || (self.snmp_user.is_some_and(|o| o < at) && matches!(w, "auth" | "priv"))
+            || (self.usm_user.is_some_and(|o| o < at)
+                && matches!(w, "authentication-mode" | "privacy-mode"));
+        // The rest read a word a person may write in a sentence about the statement, so not
+        // before a word that says there is no key (`VRRP authentication not configured`).
+        let prose = PROSE_VALUES.contains(&word(at + 1)) || word(at + 1) == "-";
+        let keyed = (w == "authentication" || w == "auth" || w.starts_with("authentication-"))
+            && self
+                .keyed_protocol_before
+                .get(at)
+                .copied()
+                .flatten()
+                .is_some_and(|f| at - f <= 3);
+        let new = keyed
+            || (self.create_user && at >= 2)
+            || self.community_after == Some(at)
+            || (matches!(prev, "trapsink" | "trap2sink" | "informsink"))
+            || (w == "securityname" && self.v1_or_v2c)
+            || (w == "pass" && self.vhid.is_some_and(|v| v < at))
+            || matches!(
+                w,
+                "rocommunity"
+                    | "rwcommunity"
+                    | "rocommunity6"
+                    | "rwcommunity6"
+                    | "trapcommunity"
+                    | "auth_pass"
+                    | "auth-pass"
+                    | "psksecret"
+            );
+        shared || (new && !prose)
+    }
+}
+
+/// User names devices ship with, which a person writes beside the password: `root/calvin`, `admin
+/// / Winter2026!`. Dell iDRAC ships `root` with the legacy password `calvin` (Dell KB 000133536,
+/// read 2026-12-12); Lenovo XClarity Controller `USERID` / `PASSW0RD` (pubs.lenovo.com, "Logging in
+/// to the XClarity Controller", read 2026-12-12); Supermicro BMC `ADMIN` / `ADMIN` (Supermicro, "BMC
+/// Unique Password Guide", read 2026-12-12).
+const LOGIN_NAMES: [&str; 7] = [
+    "admin",
+    "administrator",
+    "root",
+    "userid",
+    "ubnt",
+    "netadmin",
+    "sysadmin",
+];
+
+/// User names that are also ordinary words (`Cisco/C9300 uplink`, `operator desk`): a pair counts
+/// only when the password is the name again, a known default, or password-shaped beside a
+/// [`LOGIN_CONTEXT`] word.
+const AMBIGUOUS_NAMES: [&str; 4] = ["cisco", "pi", "operator", "manager"];
+
+/// Factory and placeholder passwords that are plain words: Dell's `calvin` and Lenovo's `PASSW0RD`
+/// (sources at [`LOGIN_NAMES`]), HSRP's default text string `cisco` (Cisco IOS First Hop Redundancy
+/// Protocols Command Reference, read 2026-12-12), and the placeholders people leave.
+const DEFAULT_PASSWORDS: [&str; 11] = [
+    "calvin",
+    "passw0rd",
+    "cisco",
+    "password",
+    "changeme",
+    "raspberry",
+    "1234",
+    "12345",
+    "123456",
+    "12345678",
+    "public",
+];
+
+/// A factory password a person types after a password's name: Dell's `calvin`, HSRP's `cisco`.
+fn is_factory_password(word: &str) -> bool {
+    matches!(
+        unwrapped(word).to_lowercase().as_str(),
+        "calvin" | "cisco" | "passw0rd" | "changeme"
+    )
+}
+
+/// One of [`DEFAULT_PASSWORDS`], whatever its case and the punctuation around it.
+fn is_default_password(word: &str) -> bool {
+    DEFAULT_PASSWORDS.contains(&unwrapped(word).to_lowercase().as_str())
+}
+
+/// Words that say a pair near them is a login: `console: netops / Winter2026!`.
+const LOGIN_CONTEXT: [&str; 19] = [
+    "console",
+    "login",
+    "logon",
+    "ssh",
+    "telnet",
+    "web",
+    "gui",
+    "ui",
+    "https",
+    "idrac",
+    "ilo",
+    "ipmi",
+    "bmc",
+    "xcc",
+    "imm",
+    "cimc",
+    "user",
+    "creds",
+    "credentials",
+];
+
+/// A user name and a password beside it: `NAME/PASS`, `NAME / PASS`, `NAME:PASS`, `NAME, PASS`,
+/// `NAME - PASS`, `NAME\PASS`. Found in PR #441's attack round: `console: admin / Winter2026!`
+/// carries no secret word at all.
+///
+/// - A device's own user name ([`LOGIN_NAMES`]): the password is [`strong_shaped`], the name again
+///   (`ubnt/ubnt`), a known default (`root/calvin`), or password-shaped beside a login word. Also
+///   with no separator at all when the password is long or a factory one (`admin Winter2026!`).
+/// - A name that is also a word ([`AMBIGUOUS_NAMES`]): the name again, a known default, or
+///   password-shaped with a lower-case letter beside a [`LOGIN_CONTEXT`] word.
+/// - Any other name of letters: only `NAME/PASS` or `NAME\PASS`, with a [`strong_shaped`]
+///   password, beside a login word (`console: netops / Winter2026!`; `web UI on mgmt/vlan99` is not). Not a password
+///   shape alone (`model: NUC13ANHi5`, `names: [Management1]` and
+///   `explain:error:junos-srx/NO_PROPOSAL.p1` are shaped like `monitor/Winter2026!`, which is
+///   therefore not caught), not a `:` (`layout: single_row` beside `role: console`), and not the
+///   name again (`any/any/any`, `Intel, "Intel`, `body: body`).
+///
+/// Not a pair: `user@host:port` (`ssh admin@core-sw-1:22`), a path in code (`admin::verify`), and a
+/// name with digits in it (`core-sw-1/Te1`).
+fn login_pair(tokens: &[&str], words: &[&str]) -> bool {
+    enum Piece<'a> {
+        Word(&'a str, usize),
+        Sep(char),
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        // An address's path is not a login (`https://docs.example.org/user-handbook/0.1a`); one that
+        // carries a password is [`url_password`]'s.
+        if token.contains("://") {
+            continue;
+        }
+        // Nor is a path: a pair has one slash, and a name has no dot before it
+        // (`dell.com/support/manuals/en-us/poweredge-r740xd`, `Kit/Board/Mini-PC`).
+        let slashes = token.matches(['/', '\\']).count();
+        let dotted = token
+            .split(['/', '\\'])
+            .next()
+            .is_some_and(|head| slashes > 0 && head.contains('.'));
+        if slashes > 1 || dotted {
+            continue;
+        }
+        if matches!(*token, "-" | "–" | "—") {
+            pieces.push(Piece::Sep('-'));
+            continue;
+        }
+        let mut start = 0;
+        for (at, c) in token.char_indices() {
+            if matches!(c, '/' | '\\' | ':' | ',') {
+                if let Some(w) = token.get(start..at).filter(|w| !w.is_empty()) {
+                    pieces.push(Piece::Word(w, i));
+                }
+                pieces.push(Piece::Sep(c));
+                start = at + c.len_utf8();
+            }
+        }
+        if let Some(w) = token.get(start..).filter(|w| !w.is_empty()) {
+            pieces.push(Piece::Word(w, i));
+        }
+    }
+    let context_at: Vec<usize> = words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| LOGIN_CONTEXT.contains(&w.trim_matches(|c: char| !c.is_alphanumeric())))
+        .map(|(i, _)| i)
+        .collect();
+    pieces.windows(3).enumerate().any(|(n, three)| {
+        let [Piece::Word(a, ai), Piece::Sep(sep), Piece::Word(b, bi)] = three else {
+            return false;
+        };
+        // `admin::verify` is a path; a `:` right before the name is one too.
+        let doubled = |k: usize| matches!(pieces.get(k), Some(Piece::Sep(c)) if c == sep);
+        if *sep == ':' && (doubled(n + 3) || n.checked_sub(1).is_some_and(doubled)) {
+            return false;
+        }
+        // `NAME:PASS` is one word; across a space (`root: Blake3`) it is a field and its value,
+        // unless the value is a long password or a factory one (`admin: Winter2026!`, `root: calvin`).
+        let long = |p: &str| strong_shaped(p) && unwrapped(p).chars().count() >= 8;
+        if *sep == ':' && ai != bi && !(long(b) || is_default_password(b)) {
+            return false;
+        }
+        let a = a
+            .trim_start_matches(['(', '[', '"', '\'', '*', '`'])
+            .to_lowercase();
+        let (name, realm) = a.split_once('@').unwrap_or((a.as_str(), ""));
+        // `root@pam` is a Proxmox realm; `admin@10.0.0.5` is a host, and what follows its `:` a port.
+        if !realm.chars().all(char::is_alphabetic) {
+            return false;
+        }
+        let pass = unwrapped(b);
+        let pass_lower = pass.to_lowercase();
+        let same = pass_lower == name && name.chars().count() >= 3;
+        let default = is_default_password(pass);
+        let context = context_at.iter().any(|c| c != ai && c != bi);
+        let near = context && password_shaped(pass) && pass.chars().any(char::is_lowercase);
+        // Not `password_shaped` alone after a device's user name: `Admin/HR-2F`, `root / esxi-01`
+        // and `admin - fw-edge-1` name places and hosts, and vault entries are named like that.
+        if LOGIN_NAMES.contains(&name) {
+            strong_shaped(pass) || same || default || (near && !names_a_place(pass))
+        } else if AMBIGUOUS_NAMES.contains(&name) {
+            same || default || (near && !names_a_place(pass))
+        } else {
+            !name.is_empty()
+                && matches!(sep, '/' | '\\')
+                && name
+                    .chars()
+                    .all(|c| c.is_alphabetic() || matches!(c, '_' | '-'))
+                && context
+                && strong_shaped(pass)
+        }
+    }) || words
+        .windows(2)
+        .zip(tokens.iter().skip(1))
+        .any(|(pair, pass)| {
+            // `admin Winter2026!`, `iDRAC root calvin`: a device's user name, then its password with no
+            // mark between, which a spreadsheet's tab leaves when pasted.
+            let name = pair
+                .first()
+                .map_or("", |w| w.split('@').next().unwrap_or(""));
+            LOGIN_NAMES.contains(&name)
+                && ((strong_shaped(pass) && unwrapped(pass).chars().count() >= 8)
+                    || is_factory_password(pass))
+        })
 }
 
 /// `14` §9.7's sketch: the first two tokens are kept only if neither trips a
@@ -1600,8 +2499,10 @@ mod tests {
     #[test]
     fn looks_like_credential_bare_catches_real_device_lines_with_no_delimiter() {
         // Real-device, space-separated forms (CLAUDE.md rule 2): none of
-        // these carry a `:`/`=`, so `looks_like_credential` alone must miss
-        // them and `looks_like_credential_bare` must not.
+        // these carry a `:`/`=`, and `looks_like_credential_bare` must read
+        // every one. (Since 2026-12-12 the prose check reads those whose value
+        // is shaped like a password too; see
+        // `looks_like_credential_reads_a_password_after_its_name_in_prose`.)
         for line in [
             "snmp-server community s3cr3tR0 RO",
             "enable secret cisco123",
@@ -1612,7 +2513,6 @@ mod tests {
             "radius-server host 10.0.0.1 key R@d1usK3y99",
             "tacacs-server key tac_plus_key1",
         ] {
-            assert!(!looks_like_credential(line), "{line}");
             assert!(looks_like_credential_bare(line), "{line}");
         }
     }
@@ -1630,5 +2530,430 @@ mod tests {
         ));
         assert!(!looks_like_credential_bare("uplink to core-sw-2, port 24"));
         assert!(!looks_like_credential_bare(""));
+    }
+    #[test]
+    fn looks_like_credential_bare_catches_pr_441_attack_rounds_typed_passwords() {
+        // PR #441's attack round, verbatim: each read clean before 2026-12-12, and an AI key
+        // reads cable labels at layout.
+        for line in [
+            "pw Winter2026!",
+            "pass: Winter2026!",
+            "console: admin / Winter2026!",
+            "vrrp 1 authentication text vrrpPW",
+            "standby 1 authentication hsrpPW",
+            "snmp-server user monitor NETOPS v3 auth sha Auth1234 priv aes 128 Priv1234",
+        ] {
+            assert!(looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn looks_like_credential_bare_catches_what_real_devices_accept() {
+        // CLAUDE.md rule 2: values at the lengths and shapes a device takes, not long ones.
+        for line in [
+            // HSRP's default text string is `cisco`, up to eight characters; VRRP's text string
+            // too, with or without `text` (Cisco FHRP Command Reference, read 2026-12-12).
+            "standby 1 authentication cisco",
+            "standby authentication text cisco",
+            "vrrp 10 authentication Vr1",
+            "glbp 1 authentication text gl8pk3y",
+            // SNMPv3 takes eight characters at the least (Cisco Community, read 2026-12-12).
+            "snmp-server user ops OPS v3 auth sha256 abcdefgh",
+            "snmp-server user ops OPS v3 auth md5 abcdefgh priv des56 abcdefgh",
+            // The community string of a v1/v2c trap host has no keyword before it.
+            "snmp-server host 10.0.0.5 version 2c Publ1cTr4p",
+            "snmp-server host 10.0.0.5 informs version 2c public",
+            "snmp-server host 10.0.0.5 public",
+            "snmp-server host 10.0.0.5 vrf MGMT traps n0c-ro",
+            // Junos's default: six characters, one change of case or class (read 2026-12-12).
+            "pw: abcde1",
+            "PW: abcdef",
+            "pwd hunter2",
+            "p/w Spring24",
+            "pass Abc123",
+            "Pass=abcdef1",
+            "SIM pin: 4821",
+            "creds root / calvin",
+            "credentials: admin/admin",
+            // Device logins: Dell iDRAC root/calvin, Lenovo XCC USERID/PASSW0RD, Supermicro
+            // ADMIN/ADMIN (vendor pages read 2026-12-12), Proxmox's `root@pam`.
+            "iDRAC root/calvin",
+            "XCC USERID/PASSW0RD",
+            "BMC ADMIN / ADMIN",
+            "root@pam / Pr0xm0x!",
+            "admin:Winter2026!",
+            "web ui admin/admin",
+            "passwords: Spring2025",
+            "Passwort: Sommer2024",
+        ] {
+            assert!(looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn looks_like_credential_bare_reads_through_hidden_characters() {
+        // A zero-width space joined `password` to its value; another split a 32-digit key.
+        for line in [
+            "password\u{200B}Summer2024!",
+            "a1b2c3d4e5f6a1b2\u{200B}c3d4e5f6a1b2c3d4",
+            "pw\u{2060}Winter2026!",
+            "pass\u{FEFF}: Winter2026!",
+            "standby 1 authen\u{200D}tication hsrpPW",
+            "p\u{00AD}w Winter2026!",
+            "\u{202E}pw Winter2026!",
+        ] {
+            assert!(looks_like_credential_bare(line), "{line:?}");
+        }
+        // The prose hint reads them the same way.
+        assert!(looks_like_credential(
+            "a1b2c3d4e5f6a1b2\u{200B}c3d4e5f6a1b2c3d4"
+        ));
+        assert!(looks_like_credential("password\u{200B}: Summer2024!"));
+        // A hidden character in ordinary text does not make it a credential.
+        assert!(!looks_like_credential_bare("uplink\u{200B} to core-sw-2"));
+    }
+
+    #[test]
+    fn looks_like_credential_hint_reads_typed_words_only_with_a_delimiter() {
+        assert!(looks_like_credential("pw: Winter2026!"));
+        assert!(looks_like_credential("pass= hunter2"));
+        assert!(looks_like_credential("PIN: 4821"));
+        assert!(looks_like_credential("credentials: admin/admin"));
+        // Without the delimiter a typed note keeps reading clean, as ADR-0053 §5 wants.
+        assert!(!looks_like_credential("pw reset is in the wiki"));
+        assert!(!looks_like_credential("pass through to panel 3"));
+        assert!(!looks_like_credential("Pass: 12, Fail: 0"));
+        assert!(!looks_like_credential("pass: permit"));
+        assert!(!looks_like_credential("Pin: 1 (TX+)"));
+        assert!(!looks_like_credential("secrets: none"));
+        assert!(!looks_like_credential("pin: Pin::At { x, y }"));
+        assert!(!looks_like_credential("docker run -v \"$PWD\":/work:ro"));
+    }
+
+    #[test]
+    fn looks_like_credential_bare_leaves_labels_and_lines_that_carry_none() {
+        for line in [
+            "pass through to patch panel 3",
+            "pass-through panel B, port 12",
+            "pass 2 of 3",
+            "pin 1-2 crossed",
+            "RJ45 pin 4 TX+",
+            "admin/user VLANs",
+            "root/branch office link",
+            "cisco/meraki uplink",
+            "Gi1/0/24 to core-sw-2 Te1/1/1",
+            "aaa authentication login default group tacacs+ local",
+            "authentication port-control auto",
+            "authentication host-mode multi-auth",
+            "ip ospf authentication message-digest",
+            "standby 1 ip 10.0.0.1",
+            "vrrp 1 priority 110",
+            "snmp-server host 10.0.0.5 version 3 priv monitor",
+            "snmp-server user",
+            "console port on rear",
+            "console to oob-sw-1 port 3",
+            "login banner updated",
+            "admin VLAN 99",
+            "operator desk 4",
+            "bypass relay on panel 2",
+            "hop and therefore a derived-graph pass. Unresolved.",
+            "the vault keeps passwords for every member",
+            "credentials never kept",
+            "admin/Ops handover",
+            "passive optics in tray 2",
+            "",
+        ] {
+            assert!(!looks_like_credential_bare(line), "{line}");
+        }
+    }
+    #[test]
+    fn looks_like_credential_bare_reads_every_combination_of_hidden_characters() {
+        // The second attack round: two hidden characters, one joining and one separating, defeated
+        // a reading that took them all out or made them all spaces.
+        for line in [
+            "pass\u{200B}word\u{200B}Summer2024!",
+            "p\u{200B}w\u{200B}Winter2026!",
+            "standby 1 authen\u{200B}tication\u{200B}hsrpPW",
+            // Characters that draw nothing and are not whitespace.
+            "password\u{2800}Summer2024!",
+            "a1b2c3d4e5f6a1b2\u{2800}c3d4e5f6a1b2c3d4",
+            "password\u{180B}Summer2024!",
+            "password\u{17B5}Summer2024!",
+            "password\u{1BCA0}Summer2024!",
+            // Fullwidth forms read as the ASCII they show.
+            "\u{FF50}\u{FF57} Winter2026!",
+            "pw\u{FF1A}Winter2026!",
+            // More hidden characters than any label needs.
+            "u\u{200B}p\u{200B}l\u{200B}i\u{200B}n\u{200B}k",
+        ] {
+            assert!(looks_like_credential_bare(line), "{line:?}");
+        }
+        // An emoji's joiner and variation selector are part of it, not hidden text.
+        assert!(!looks_like_credential_bare(
+            "\u{1F468}\u{200D}\u{1F4BB} on call \u{2714}\u{FE0F} done \u{2764}\u{FE0F}"
+        ));
+    }
+
+    #[test]
+    fn looks_like_credential_bare_catches_the_second_rounds_near_neighbours() {
+        for line in [
+            // Factory passwords are plain words (Dell `calvin`, Cisco HSRP's `cisco`).
+            "pass: calvin",
+            "user: root pass: calvin",
+            "pass: cisco",
+            "user: admin pass: admin",
+            "wifi pass: 12345678",
+            "pass: Cisco-Lab",
+            // Any user name beside a login word, or with a password no word could be.
+            "console: netops / Winter2026!",
+            "creds: netops / Winter2026!",
+            "ssh netops/Winter2026!",
+            // Every separator a person types.
+            "admin/ Winter2026!",
+            "admin /Winter2026!",
+            "admin, Winter2026!",
+            "admin - Winter2026!",
+            "admin\\Winter2026!",
+            "admin/password",
+            "admin/1234",
+            "admin / 1234",
+            "root/calvin",
+            "admin/admin",
+            // Punctuation around a secret word, and the name after the password.
+            "(password Winter2026!)",
+            "password, Winter2026!",
+            "**Password** Winter2026!",
+            "enable password, cisco",
+            "Winter2026! (console pw)",
+            "Winter2026! is the password",
+            "HSRP authentication cisco",
+            "HSRP authentication: cisco",
+            "standby 1 auth cisco",
+            "PIN 4821",
+            "passwords Spring2025 Summer2025",
+            // Other vendors' lines. H3C: 1 to 8 plain characters (read 2026-12-12).
+            "vrrp vrid 1 authentication-mode simple plain vrrpPW",
+            "vrrp vrid 1 authentication-mode simple cipher vrrpPW",
+            "snmp-server host 10.0.0.5 version v2c public",
+            "snmp-server host 10.0.0.5 version 2 public",
+            "snmpv3 user monitor auth sha Auth1234 priv aes Priv1234",
+            "snmp-agent usm-user v3 monitor NETOPS simple authentication-mode sha Auth1234 privacy-mode aes128 Priv1234",
+            "createUser monitor SHA Auth1234 AES Priv1234",
+            "rocommunity public",
+            "auth_pass 1111",
+            "set auth-pwd Auth1234",
+        ] {
+            assert!(looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn looks_like_credential_bare_leaves_the_second_rounds_real_labels() {
+        for line in [
+            // Pseudowires and a French main distribution panel.
+            "PW 100 to PE2",
+            "MPLS PW to site B",
+            "2 PWs to PE1 over core",
+            "PW: 100 (xconnect to PE2)",
+            "MDP feed A, breaker 14",
+            "fed from MDP 2 breaker 14",
+            "P/W supply B",
+            // Cable testers and trunks.
+            "Fluke: PASS, Cat6A, 42m",
+            "PASS Cat6A 42m",
+            "Test result: Pass 0.42dB",
+            "pass 10GbE to panel B",
+            "pass VLAN10 through trunk",
+            "Pass: 12, Fail: 0",
+            "PASS: 100%",
+            "pass: 4/4",
+            // Pinouts.
+            "pins: 1/2 TX, 3/6 RX",
+            "Pins: 4/5 + 7/8 PoE",
+            "Pin: 1:1 straight-through",
+            // Ciphers and prose about authentication.
+            "IPsec phase 1: encryption aes 256, sha256, group 14",
+            "WPA2 encryption AES only",
+            "VRRP authentication not configured",
+            "HSRP standby group 1, no authentication configured",
+            "Standby RADIUS server for 802.1X authentication on floor 2",
+            // Pairs that are not logins.
+            "ssh root@10.0.0.5:2222",
+            "ssh admin@core-sw-1:22",
+            "Cisco/C9300 uplink",
+            "Cisco/ISR4451 to ISP",
+            "console: cisco/juniper rollover cables in drawer",
+            "SSH root/admin disabled per policy",
+            "admin/mgmt VLAN 99, web UI on .1",
+            "BMC admin / user roles",
+            "operator:someone@example.com",
+            "admin::verify",
+            "Operator::counts_towards_quorum",
+            "core-sw-1/Te1/1/1 to dist-2",
+        ] {
+            assert!(!looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn looks_like_credential_reads_a_password_after_its_name_in_prose() {
+        // PR #451's check of device docs: the prose form, which reads a doc's body, missed these.
+        for line in [
+            "enable password Hunter2!",
+            "username admin secret Hunter2!",
+            "snmp-server community Pub1icRW RW",
+            "log in as admin with password Hunter2!",
+            "password [[x:7K3MQ9ZP2WRT8VXN4HJC6BDF5A]]",
+            "pw Winter2026!",
+        ] {
+            assert!(looks_like_credential(line), "{line}");
+            assert!(looks_like_credential_bare(line), "{line}");
+        }
+        for line in [
+            "password reset procedure documented in the wiki",
+            "the key switch failed over",
+            "community strings live in the vault",
+            "PW 100 to PE2",
+        ] {
+            assert!(!looks_like_credential(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn looks_like_credential_bare_catches_the_third_rounds_forms() {
+        // The second attack round on this change: each read clean.
+        for line in [
+            "admin: Winter2026!",
+            "root: calvin",
+            "iDRAC root: calvin",
+            "admin Winter2026!",
+            "iDRAC root calvin",
+            "admin\tWinter2026!",
+            "login: admin Winter2026!",
+            "username/password: netops/Winter2026!",
+            "u/p: netops/Winter2026!",
+            "user/pass netops/Winter2026!",
+            "console pw cisco",
+            "enable pw cisco",
+            "iLO pw ABCD1234",
+            "pw cisco123",
+            "pw hunter22",
+            "pswd: Winter2026!",
+            "psw: Winter2026!",
+            "sshpass -p Winter2026! ssh admin@10.0.0.5",
+            "ipmitool -I lanplus -H 10.0.0.9 -U root -P calvin chassis status",
+            "racadm -r 10.0.0.9 -u root -p calvin getsysinfo",
+            "snmpwalk -v2c -c Pub1icRO 10.0.0.5",
+            "curl -u netops:Winter2026! https://10.0.0.5/api",
+            "ip nhrp authentication cisco",
+            "trap2sink 10.0.0.5 Pub1icRO",
+            "trapcommunity Pub1icRO",
+            "snmp-agent target-host trap address udp-domain 10.0.0.5 params securityname Pub1icRO v2c",
+            "ifconfig carp0 vhid 1 pass mekmitasdigoat 192.168.0.1",
+            "snmpv3 monitor auth Auth1234 priv Priv1234",
+            "set psksecret Winter2026!",
+            // Characters outside the first set that draw nothing.
+            "password\u{FFF0}Summer2024!",
+            "password\u{1D159}Summer2024!",
+            "password\u{13430}Summer2024!",
+            // A joiner or soft hyphen between a name and its value, taken out.
+            "password\u{00AD}Summer2024!",
+            "password\u{200C}Summer2024!",
+        ] {
+            assert!(looks_like_credential_bare(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn looks_like_credential_bare_leaves_the_third_rounds_real_labels() {
+        for line in [
+            "Admin - IDF2",
+            "Admin - Floor2",
+            "Admin, Rm204",
+            "Admin/HR-2F",
+            "Admin - VLAN99",
+            "STP root - core-sw-1",
+            "admin - fw-edge-1",
+            "root / esxi-01",
+            "Gi1/0/24 link test pass",
+            "Port Gi1/0/12 pass",
+            "Gi1/0/1-24 all pass",
+            "Cat6a-UTP pass",
+            "Core-sw-01 creds in vault",
+            "Gi1/0/24 needs no password.",
+            "PW Vlan100 to PE2",
+            "PW Gi0/0/1 to PE2",
+            "PW: PE1-PE2 vc 100",
+            "MDP Room101 breaker 14",
+            "MDP: Basement",
+            "trunk pass Vlan10",
+            "PASS: NEXT 4.2dB",
+            "Fluke PASS Cat6a-UTP 90m",
+            "uses pins 1236 only",
+            "PoE mode B pins 4578",
+            "pin: 1236",
+            "VRRP authentication TBD",
+            "VRRP authentication isn't configured",
+            "VRRP auth - none",
+            "standby PSU authentication label",
+            "web UI on mgmt/vlan99",
+            "SSH from mgmt/vlan99 only",
+            "iLO to oob/sw-01",
+            "IPMI shared LAN/eth0",
+            "console: row/rack12",
+            "user ports Gi/Te1-4",
+            "Credentials: stored in the vault",
+            "Credentials: handed over to site contact",
+            "Passwords: rotated 2026-11",
+            "pw: same as before",
+            "no password, VLAN10 only",
+            "replaced the key, sw-core-01 back up",
+            "door key, Rack12",
+            "run pwd to check dir",
+            "cd /srv && pwd && ls",
+            "passcode lock on rack",
+            "snmp-server host 10.0.0.5 unreachable",
+            "rocommunity removed from all hosts",
+            "auth_pass rotated",
+            "ssh -p 2222 admin@10.0.0.5",
+            "ipmitool -p 623 -H 10.0.0.9 sensor list",
+            // Ordinary writing with characters that only join or mark.
+            "\u{0633}\u{0648}\u{0626}\u{06CC}\u{0686} \u{0637}\u{0628}\u{0642}\u{0647}\u{200C}\u{06CC} \u{062F}\u{0648}\u{0645} \u{0645}\u{06CC}\u{200C}\u{0631}\u{0648}\u{062F} \u{06A9}\u{0627}\u{0628}\u{0644}\u{200C}\u{0647}\u{0627} \u{0628}\u{0631}\u{0686}\u{0633}\u{0628}\u{200C}\u{06AF}\u{0630}\u{0627}\u{0631}\u{06CC} \u{0634}\u{062F}\u{0647}\u{200C}\u{0627}\u{0646}\u{062F}",
+            "uplink\u{AD}port to core\u{AD}switch in the com\u{AD}mu\u{AD}ni\u{AD}ca\u{AD}tions room",
+            "1\u{FE0F}\u{20E3} rack 2\u{FE0F}\u{20E3} patch 3\u{FE0F}\u{20E3} test 4\u{FE0F}\u{20E3} label 5\u{FE0F}\u{20E3} done",
+            "\u{200E}Rack 4\u{200E} \u{200E}port 12\u{200E} \u{200E}done",
+            "key\u{AD}board tray, rack 4",
+        ] {
+            assert!(!looks_like_credential_bare(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_credential_checks_cost_the_length_of_a_long_line_not_its_square() {
+        // The second attack round: 160 KB took four seconds, and a 25 MiB line would have taken a
+        // day. Linear, these take about two seconds unoptimised; quadratic, minutes.
+        let started = std::time::Instant::now();
+        for text in [
+            "a=".repeat(50_000),
+            "a ".repeat(50_000),
+            format!("{}\u{200B}", "a ".repeat(50_000)),
+            "admin/x ".repeat(12_500),
+            "snmp-server host ".repeat(12_500),
+            "vrrp authentication ".repeat(12_500),
+            // The second round: each `auth` looked back over every `vrrp` before it.
+            "vrrp a a a auth ".repeat(12_500),
+            format!(
+                "\u{200B}\u{200B}\u{200B}\u{200B}{}",
+                "vrrp 1 auth not ".repeat(12_500)
+            ),
+        ] {
+            let _ = looks_like_credential_bare(&text);
+            let _ = looks_like_credential(&text);
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(15),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

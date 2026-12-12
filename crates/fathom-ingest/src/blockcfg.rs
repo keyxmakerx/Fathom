@@ -104,37 +104,6 @@ fn is_secret_word(word: &str) -> bool {
         || ["auth-", "priv-"].iter().any(|p| w.starts_with(p))
 }
 
-/// Whether `ws[at]` is followed by a credential because of the words before
-/// it: `authentication simple|encrypt KEY` (OSPF, RIP and VRRP in FASTPATH-
-/// style CLIs) and `encryption … des|aes KEY` (`users snmpv3 encryption`).
-/// Neither syntax is confirmed for UniFi (README-unifi-sw.md, "Open"); reading
-/// them as credentials costs at most a line that was not one.
-fn is_secret_in_context(ws: &[Word], at: usize) -> bool {
-    let Some(w) = ws.get(at).filter(|w| !w.quoted) else {
-        return false;
-    };
-    let w = w.text.to_ascii_lowercase();
-    let before = |want: &str| {
-        ws.iter()
-            .take(at)
-            .any(|p| p.text.eq_ignore_ascii_case(want))
-    };
-    let prev = at
-        .checked_sub(1)
-        .and_then(|p| ws.get(p))
-        .map(|p| p.text.to_ascii_lowercase());
-    let snmp_user = ws.windows(2).take(at).any(|p| {
-        matches!(p, [a, b] if a.text.to_ascii_lowercase().ends_with("snmp-server") && b.text.eq_ignore_ascii_case("user"))
-    });
-    (matches!(w.as_str(), "simple" | "encrypt" | "text") && prev.as_deref() == Some("authentication"))
-        || (matches!(w.as_str(), "des" | "aes") && before("encryption"))
-        // `snmp-server user NAME GROUP v3 auth sha … priv aes …`: the Cisco-
-        // style form. Arista's own page for it could not be read (2026-11-02),
-        // so every word from `auth` or `priv` on is taken as credential; the
-        // cost is the algorithm name.
-        || (snmp_user && matches!(w.as_str(), "auth" | "priv"))
-}
-
 /// A word run that starts a block. `exact` openers are the whole line
 /// (`vlan database`); the others take the rest of the line as their context.
 struct Opener {
@@ -608,11 +577,20 @@ fn secret_from(ws: &[Word]) -> Option<usize> {
     let host = ws.windows(2).position(|p| {
         matches!(p, [a, b] if a.text.to_ascii_lowercase().ends_with("snmp-server") && b.text.eq_ignore_ascii_case("host"))
     });
+    // Built once per line: asking the shared rule word by word must not read the line again.
+    let lower: Vec<String> = ws.iter().map(|w| w.text.to_ascii_lowercase()).collect();
+    let words: Vec<&str> = lower.iter().map(String::as_str).collect();
+    // The redaction gate's own rule, so this reader and the credential check over typed text
+    // cannot drift. Its `authentication simple|encrypt KEY` and `encryption … des|aes KEY` forms
+    // are not confirmed for UniFi (README-unifi-sw.md, "Open"), and Arista's own page for
+    // `snmp-server user` could not be read (2026-11-02); reading them as credentials costs at most
+    // a line that was not one. A quoted word is never a keyword here.
+    let statement = redact::Statement::new(&words, true);
     let keyword = (0..ws.len())
         .find(|&at| {
-            ws.get(at)
-                .is_some_and(|w| !w.quoted && is_secret_word(&w.text))
-                || is_secret_in_context(ws, at)
+            ws.get(at).is_some_and(|w| {
+                !w.quoted && (is_secret_word(&w.text) || statement.names_a_secret(at))
+            })
         })
         .map(|at| at + 1);
     match (host.map(|at| at + 3), keyword) {
