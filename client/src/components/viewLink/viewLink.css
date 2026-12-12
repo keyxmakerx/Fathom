@@ -1,0 +1,73 @@
+/* The view link page (#50): a thin bar saying what this is, and the canvas under it. */
+.view-link {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+  color: var(--ink);
+}
+
+.view-link__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s2) var(--s3);
+  border-bottom: 1px solid var(--rule-hair);
+}
+
+.view-link__brand {
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.view-link__about {
+  flex: 1;
+  min-width: 0;
+}
+
+.view-link__name {
+  margin: 0;
+  font-size: var(--t-body);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-link__line {
+  margin: 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.view-link__badge {
+  margin-left: auto;
+  padding: 2px var(--s2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-control);
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.view-link__canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.view-link__refused {
+  max-width: 34rem;
+  margin: 12vh auto 0;
+  padding: 0 var(--s3);
+  font-size: var(--t-body);
+}
+
+.view-link__muted {
+  color: var(--muted);
+  font-size: var(--t-small);
+}

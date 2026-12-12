@@ -11,8 +11,11 @@
 //! rename seals the same view under a new id, keeping its maker, and deletes the old row in the
 //! same transaction: the app role holds no UPDATE on the table.
 //!
-//! Organisation-wide only, for now: the table's `design_id` (a view shared with one design, d48)
-//! is never written here, and the list reads only rows without one.
+//! A view may instead be shared with one design (sign-off d48, migration `0200`): listed to whoever
+//! may read that design, made by whoever may draw on it, and changed by its maker (while they still
+//! draw on it) or a Steward. Its associated data binds the design id, so a row moved to another
+//! design or to the organisation's list does not open. The organisation's list reads only rows
+//! without a design.
 //!
 //! The server never reads the line: the browser's own query parser does, and names any term it
 //! cannot read (a field since removed, say). Here it is only held to a length and kept free of
@@ -23,13 +26,18 @@ use std::collections::BTreeMap;
 use deadpool_postgres::Transaction;
 use fathom_canon::Json;
 
+use crate::authority::Capability;
+use crate::corrections;
 use crate::crypto;
 use crate::designs::DesignError;
 use crate::field_defs::{is_unsafe_char, may_change_shared, require_draw};
 use crate::grants::{self, Authority};
 use crate::keys;
+use crate::repo::DesignId;
 
 const AAD_VIEW: &[u8] = b"fathom/shared-view/v1";
+/// A view shared with one design: a label of its own, so neither kind of row opens as the other.
+const AAD_DESIGN_VIEW: &[u8] = b"fathom/shared-view/design/v1";
 
 /// Per organisation, so a loop of saves cannot grow the list.
 pub const MAX_VIEWS: i64 = 500;
@@ -63,6 +71,8 @@ pub struct SharedView {
     pub id: String,
     pub body: ViewBody,
     pub created_by: String,
+    /// The design it is shared with; `None` for the organisation's list.
+    pub design: Option<String>,
     /// The caller may rename or remove it: its maker, or a Steward. A hint for the browser's
     /// menu only; every rename and removal is decided again.
     pub may_change: bool,
@@ -210,19 +220,40 @@ impl SharedView {
             Json::Arr(self.body.sorts.iter().map(SortKey::to_json).collect()),
         );
         m.insert("createdBy".to_string(), Json::Str(self.created_by.clone()));
+        if let Some(d) = &self.design {
+            m.insert("design".to_string(), Json::Str(d.clone()));
+        }
         m.insert("mayChange".to_string(), Json::Bool(self.may_change));
         Json::Obj(m)
     }
 }
 
-fn aad(tenant: &str, id: &str, created_by: &str, epoch: i32) -> Vec<u8> {
+fn aad(tenant: &str, id: &str, created_by: &str, epoch: i32, design: Option<&str>) -> Vec<u8> {
     let mut a = Vec::new();
-    crypto::lp(&mut a, AAD_VIEW);
+    crypto::lp(
+        &mut a,
+        if design.is_some() {
+            AAD_DESIGN_VIEW
+        } else {
+            AAD_VIEW
+        },
+    );
     crypto::lp(&mut a, tenant.as_bytes());
     crypto::lp(&mut a, id.as_bytes());
     crypto::lp(&mut a, created_by.as_bytes());
     crypto::u32_le(&mut a, epoch as u32);
+    if let Some(d) = design {
+        crypto::lp(&mut a, d.as_bytes());
+    }
     a
+}
+
+/// What a row holds once opened.
+struct Opened {
+    id: String,
+    created_by: String,
+    design: Option<String>,
+    body: ViewBody,
 }
 
 /// One row opened. The caller passes a key cache so a list asks for each epoch's key once.
@@ -231,11 +262,12 @@ async fn open_row(
     auth: &Authority<'_>,
     keys_by_epoch: &mut BTreeMap<i32, crypto::Key32>,
     row: &tokio_postgres::Row,
-) -> Result<(String, String, ViewBody), DesignError> {
+) -> Result<Opened, DesignError> {
     let tenant = auth.ctx.tenant().to_string();
     let id: String = row.get(0);
     let created_by: String = row.get(1);
     let epoch: i32 = row.get(2);
+    let design: Option<String> = row.get(5);
     if let std::collections::btree_map::Entry::Vacant(slot) = keys_by_epoch.entry(epoch) {
         slot.insert(keys::org_content_key_at_epoch(tx, auth.ctx, auth.tenant_key, epoch).await?);
     }
@@ -247,29 +279,59 @@ async fn open_row(
         &keys_by_epoch[&epoch],
         &nonce,
         &row.get::<_, Vec<u8>>(3),
-        &aad(&tenant, &id, &created_by, epoch),
+        &aad(&tenant, &id, &created_by, epoch, design.as_deref()),
     )
     .map_err(|_| DesignError::Refused)?;
-    Ok((id, created_by, ViewBody::from_bytes(&plain)?))
+    Ok(Opened {
+        id,
+        created_by,
+        design,
+        body: ViewBody::from_bytes(&plain)?,
+    })
 }
 
-const SELECT_ROW: &str = "SELECT id, created_by, key_epoch, ciphertext, nonce FROM shared_views";
+const SELECT_ROW: &str =
+    "SELECT id, created_by, key_epoch, ciphertext, nonce, design_id FROM shared_views";
 
-/// Every shared view in the organisation, oldest first. Any member may read; the caller has
-/// already opened a tenant context.
+/// The views shared with the organisation (`design` None), or with one design, oldest first. A
+/// design's list needs `read` on it; a design that is not there is refused as one the caller may
+/// not read.
 pub async fn list(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
+    design: Option<DesignId>,
 ) -> Result<Vec<SharedView>, DesignError> {
     let tenant = auth.ctx.tenant().to_string();
-    let rows = tx
-        .query(
-            &format!(
-                "{SELECT_ROW} WHERE organisation_id = $1 AND design_id IS NULL ORDER BY created_at, id"
-            ),
-            &[&tenant],
-        )
-        .await?;
+    let rows = match design {
+        None => {
+            tx.query(
+                &format!(
+                    "{SELECT_ROW} WHERE organisation_id = $1 AND design_id IS NULL ORDER BY created_at, id"
+                ),
+                &[&tenant],
+            )
+            .await?
+        }
+        Some(design) => {
+            corrections::authorise(tx, auth, design, Capability::Read).await?;
+            corrections::require_design(tx, auth, design).await?;
+            tx.query(
+                &format!(
+                    "{SELECT_ROW} WHERE organisation_id = $1 AND design_id = $2 ORDER BY created_at, id"
+                ),
+                &[&tenant, &design.to_string()],
+            )
+            .await?
+        }
+    };
+    open_list(tx, auth, &rows).await
+}
+
+async fn open_list(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    rows: &[tokio_postgres::Row],
+) -> Result<Vec<SharedView>, DesignError> {
     // `mayChange` is a hint: a maker who lost `draw` still sees it and is refused on acting.
     let steward = if rows.is_empty() {
         false
@@ -281,13 +343,14 @@ pub async fn list(
     let me = auth.ctx.actor().to_string();
     let mut keys_by_epoch = BTreeMap::new();
     let mut out = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let (id, created_by, body) = open_row(tx, auth, &mut keys_by_epoch, row).await?;
-        let may_change = steward || created_by == me;
+    for row in rows {
+        let o = open_row(tx, auth, &mut keys_by_epoch, row).await?;
+        let may_change = steward || o.created_by == me;
         out.push(SharedView {
-            id,
-            body,
-            created_by,
+            id: o.id,
+            body: o.body,
+            created_by: o.created_by,
+            design: o.design,
             may_change,
         });
     }
@@ -305,8 +368,9 @@ async fn lock_list(tx: &Transaction<'_>, tenant: &str) -> Result<(), DesignError
     Ok(())
 }
 
-/// The row, once the caller is known to be its maker (still drawing) or a Steward. Refused the
-/// same way whether it exists or not; a Steward is told "no such view".
+/// The row, once the caller is known to be its maker (still drawing, on its design when it has
+/// one) or a Steward. Refused the same way whether it exists or not; a Steward is told "no such
+/// view".
 async fn row_to_change(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -319,7 +383,13 @@ async fn row_to_change(
         )
         .await?;
     let maker = row.as_ref().map(|r| r.get::<_, String>(1));
-    if may_change_shared(tx, auth, maker.as_deref()).await? {
+    let design = row
+        .as_ref()
+        .and_then(|r| r.get::<_, Option<String>>(5))
+        .map(|d| d.parse::<DesignId>())
+        .transpose()
+        .map_err(|_| DesignError::Corrupt("shared view design id"))?;
+    if may_change_shared(tx, auth, maker.as_deref(), design).await? {
         row.ok_or(DesignError::NoSuchSharedView)
     } else {
         Err(DesignError::NoSuchSharedView)
@@ -331,6 +401,7 @@ async fn insert(
     auth: &Authority<'_>,
     created_by: &str,
     body: &ViewBody,
+    design: Option<&str>,
 ) -> Result<String, DesignError> {
     let tenant = auth.ctx.tenant().to_string();
     let id = crate::ids::new_ulid().to_string();
@@ -340,13 +411,13 @@ async fn insert(
         &key.key,
         &nonce,
         &body.to_bytes(),
-        &aad(&tenant, &id, created_by, key.epoch),
+        &aad(&tenant, &id, created_by, key.epoch, design),
     )?;
     keys::count_write_under_org_content_key(tx, &tenant, key.epoch).await?;
     tx.execute(
         "INSERT INTO shared_views \
-         (organisation_id, id, created_by, key_epoch, ciphertext, nonce) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+         (organisation_id, id, created_by, key_epoch, ciphertext, nonce, design_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
         &[
             &tenant,
             &id,
@@ -354,6 +425,7 @@ async fn insert(
             &key.epoch,
             &ciphertext,
             &nonce.to_vec(),
+            &design,
         ],
     )
     .await?;
@@ -367,6 +439,28 @@ pub async fn create(
     body: ViewBody,
 ) -> Result<SharedView, DesignError> {
     require_draw(tx, auth).await?;
+    create_row(tx, auth, body, None).await
+}
+
+/// Share a view with one design. Needs `draw` on that design.
+pub async fn create_for_design(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: DesignId,
+    body: ViewBody,
+) -> Result<SharedView, DesignError> {
+    corrections::authorise(tx, auth, design, Capability::Draw).await?;
+    corrections::require_design(tx, auth, design).await?;
+    create_row(tx, auth, body, Some(design.to_string())).await
+}
+
+/// The organisation's limit counts both kinds of row: a loop of design saves cannot grow it either.
+async fn create_row(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    body: ViewBody,
+    design: Option<String>,
+) -> Result<SharedView, DesignError> {
     let tenant = auth.ctx.tenant().to_string();
     lock_list(tx, &tenant).await?;
     let count: i64 = tx
@@ -382,11 +476,12 @@ pub async fn create(
         ));
     }
     let actor = auth.ctx.actor().to_string();
-    let id = insert(tx, auth, &actor, &body).await?;
+    let id = insert(tx, auth, &actor, &body, design.as_deref()).await?;
     Ok(SharedView {
         id,
         body,
         created_by: actor,
+        design,
         may_change: true,
     })
 }
@@ -403,18 +498,24 @@ pub async fn rename(
     let tenant = auth.ctx.tenant().to_string();
     lock_list(tx, &tenant).await?;
     let row = row_to_change(tx, auth, id).await?;
-    let (_, created_by, mut body) = open_row(tx, auth, &mut BTreeMap::new(), &row).await?;
+    let Opened {
+        created_by,
+        design,
+        mut body,
+        ..
+    } = open_row(tx, auth, &mut BTreeMap::new(), &row).await?;
     body.name = name;
     tx.execute(
         "DELETE FROM shared_views WHERE organisation_id = $1 AND id = $2",
         &[&tenant, &id],
     )
     .await?;
-    let new_id = insert(tx, auth, &created_by, &body).await?;
+    let new_id = insert(tx, auth, &created_by, &body, design.as_deref()).await?;
     Ok(SharedView {
         id: new_id,
         body,
         created_by,
+        design,
         may_change: true,
     })
 }

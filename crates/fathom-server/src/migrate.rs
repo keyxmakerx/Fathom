@@ -521,6 +521,11 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0090_session_organisations.sql"),
     },
     Migration {
+        version: 91,
+        name: "0091_view_links.sql",
+        sql: include_str!("../migrations/0091_view_links.sql"),
+    },
+    Migration {
         version: 100,
         name: "0100_passkeys.sql",
         sql: include_str!("../migrations/0100_passkeys.sql"),
@@ -540,6 +545,26 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // Decided cable corrections are cleared a year after their decision (#126).
+    Migration {
+        version: 145,
+        name: "0145_correction_sweep.sql",
+        sql: include_str!("../migrations/0145_correction_sweep.sql"),
+    },
+    // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
+    // d49). Numbered 0150: the director gave this build 0150 to 0159.
+    Migration {
+        version: 150,
+        name: "0150_log_shipping.sql",
+        sql: include_str!("../migrations/0150_log_shipping.sql"),
+    },
+    // Engines as signed data packs and the operator's trusted author keys (ADR-0044 Phase 5,
+    // card research-engines-pastes). Numbered from the range 0170 to 0179 this work was given.
+    Migration {
+        version: 170,
+        name: "0170_engines.sql",
+        sql: include_str!("../migrations/0170_engines.sql"),
+    },
     // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
     // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
     // 0189 were given to this work by the director thread.
@@ -548,12 +573,25 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0180_discovery_status.sql",
         sql: include_str!("../migrations/0180_discovery_status.sql"),
     },
-    // Cable corrections on the organisation's history, and a clear-out of old ones (#126).
-    // Above 0180, which redefines the same entry-type constraint.
+    // Every chain entry type in one list, applied after every migration that redefines it
+    // (combined PR 4): 0100 and 0180 each held 0075's list plus their own.
     Migration {
         version: 190,
-        name: "0190_correction_chain.sql",
-        sql: include_str!("../migrations/0190_correction_chain.sql"),
+        name: "0190_entry_types_union.sql",
+        sql: include_str!("../migrations/0190_entry_types_union.sql"),
+    },
+    // A view shared with one design (d48): an index for its list. 0200 to 0209 are this build's.
+    Migration {
+        version: 200,
+        name: "0200_design_shared_views.sql",
+        sql: include_str!("../migrations/0200_design_shared_views.sql"),
+    },
+    // Cable corrections: the entry types for a send and a dismissal (#126), as the union of
+    // every earlier list. Entry-type lists live in the 0300 block so they apply after 0190.
+    Migration {
+        version: 302,
+        name: "0302_correction_entry_types.sql",
+        sql: include_str!("../migrations/0302_correction_entry_types.sql"),
     },
 ];
 

@@ -41,7 +41,7 @@ mkdirSync(WORK, { recursive: true });
 
 const PORT = await freePort();
 const URL_ = `http://127.0.0.1:${PORT}`;
-const DB_NAME = 'fathom_test';
+const DB_NAME = process.env.FATHOM_DRIVE_DB ?? 'fathom_test';
 const MIGRATE_URL = migrateUrl(DB_NAME);
 const RUNTIME_URL = runtimeUrl(DB_NAME);
 const MASTER_KEY = join(WORK, 'master.key');
@@ -293,6 +293,18 @@ async function runProof(browser, ctxA, seed) {
   const listedText = JSON.stringify(listed.result ?? listed.error);
   check('K11. it lists the design', listed.result && !listed.result.isError && listedText.includes('folder'), listedText.slice(0, 300));
   mcp.kill();
+
+  // #50: the same key from a script (Steward › AI and API › A script of your own).
+  const got = sh('node', [HELPER, 'get', '/ai/v1/designs'], { env: helperEnv });
+  check('K11b. `get` reads the API from a script, as JSON', got.includes('folder') && JSON.parse(got) !== null, got.slice(0, 200));
+  const designId = JSON.parse(got)[0]?.id;
+  const idea = join(WORK, 'idea.json');
+  writeFileSync(idea, JSON.stringify({ title: 'Label the uplinks', steps: [{ action: 'label', text: 'Label both uplinks on core-sw1' }] }, null, 2));
+  const posted = sh('node', [HELPER, 'post', `/ai/v1/designs/${designId}/recommendations`, idea], { env: helperEnv });
+  check('K11c. `post` sends an idea a person accepts', /Label the uplinks|"id"/.test(posted), posted.slice(0, 200));
+  let refusedPath = false;
+  try { sh('node', [HELPER, 'get', '/organisations'], { env: helperEnv, stdio: 'pipe' }); } catch { refusedPath = true; }
+  check('K11d. the helper only calls paths under /ai/v1/', refusedPath);
 
   await A.locator('.ai-table__row', { hasText: 'Helper on the drive laptop' }).click();
   await A.getByRole('button', { name: 'Turn off', exact: true }).click();

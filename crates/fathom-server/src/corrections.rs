@@ -44,7 +44,7 @@ pub const MAX_OPEN_PER_DESIGN: i64 = 200;
 const MAX_OWN_LISTED: i64 = 200;
 /// A Draw list also carries this many recently decided ones, for the cable's history.
 const MAX_DECIDED_LISTED: i64 = 100;
-/// A decided correction is deleted this long after its decision (#126); migration `0190`'s policy
+/// A decided correction is deleted this long after its decision (#126); migration `0145`'s policy
 /// holds the same age. Its send and dismissal stay on the organisation's chain, an accept in the
 /// design's history.
 pub const KEEP_DECIDED_DAYS: i64 = 365;
@@ -645,7 +645,7 @@ pub async fn decide(
 }
 
 /// Deletes decided corrections older than [`KEEP_DECIDED_DAYS`], across every organisation. Only
-/// this transaction's `app.correction_sweep` opens `0190`'s delete policy. Answers how many went.
+/// this transaction's `app.correction_sweep` opens `0145`'s delete policy. Answers how many went.
 pub async fn sweep(pool: &deadpool_postgres::Pool) -> Result<u64, DesignError> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;

@@ -15,6 +15,7 @@ import { addNode, begin, finish } from '../../document/freeform';
 import { emptyDocument } from '../../document/model';
 import { addStep, createPlan, readPlan, setSeen, startPlan, type TextGate } from '../../document/plans';
 import { compareSeen, expectationOf } from './checkSeen';
+import { treeDictionaries } from '../../engine/treeDictionaries';
 
 const WASM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../public/engine/fathom_wasm.wasm');
 const SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
@@ -25,7 +26,7 @@ describe('a check paste passes the real gate, then is compared', () => {
   let gate: TextGate;
   beforeAll(async () => {
     if (!existsSync(WASM)) throw new Error(`${WASM} is missing; run bash scripts/build-wasm.sh first. This suite does not fall back to a stub.`);
-    const engine = await Engine.init(fileLoader(WASM));
+    const engine = await Engine.init(fileLoader(WASM), treeDictionaries());
     gate = (t) => engine.redactText(t).text;
   });
 

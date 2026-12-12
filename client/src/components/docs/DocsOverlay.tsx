@@ -1,17 +1,25 @@
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import {
+  DOC_KINDS,
   docAbout,
-  MAX_BODY,
+  docKindWord,
   MAX_FILES,
   MAX_LINKS,
   MAX_TITLE,
   safeUrl,
   type DocFileView,
+  type DocKind,
   type DocTarget,
   type DocView,
 } from '../../document/docs';
 import { DocsContext, type DocsApi, type DocsView } from './context';
 import { Markdown } from './markdown';
+import { DocBodyField } from './DocBodyField';
+import { DocHistory } from './DocHistory';
+import { RefChip, useRefs } from './refs';
+import { parseNodeId } from '../../document/model';
+import { printOnly } from '../../print/printOnly';
+import { WorkPlaceContext, useDesignWork } from '../work/WorkFields';
 import './docs.css';
 import { EmptyState } from '../ui/EmptyState';
 import { useModal } from '../shell/useModal';
@@ -30,6 +38,28 @@ function when(ms: number): string {
 
 function about(api: DocsApi, d: DocView): string {
   return docAbout(d, api.label);
+}
+
+function KindSelect({ value, onChange, disabled }: { value: DocKind; onChange: (k: DocKind) => void; disabled: boolean }) {
+  return (
+    <label className="docs-field docs-field--kind">
+      <span>Kind</span>
+      <select value={value} onChange={(e) => onChange(e.target.value as DocKind)} disabled={disabled}>
+        {DOC_KINDS.map((k) => (
+          <option key={k} value={k}>
+            {docKindWord(k)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** A device or rack a doc is about can carry its live facts. */
+function factsTarget(ownerId: string | null | undefined): { id: string; device: boolean } | undefined {
+  if (!ownerId) return undefined;
+  const kind = parseNodeId(ownerId).kind;
+  return kind === 'Device' || kind === 'Rack' ? { id: ownerId, device: kind === 'Device' } : undefined;
 }
 
 /** The docs list and one doc's page, over the design. Esc or Close goes back to the drawing. */
@@ -97,6 +127,7 @@ function DocsList({ api, onView }: { api: DocsApi; onView: (v: DocsView) => void
         <thead>
           <tr>
             <th>Doc</th>
+            <th>Kind</th>
             <th>About</th>
             <th>Edited</th>
           </tr>
@@ -112,6 +143,9 @@ function DocsList({ api, onView }: { api: DocsApi; onView: (v: DocsView) => void
                 >
                   {d.title}
                 </button>
+              </td>
+              <td>
+                <span className="doc-kind">{docKindWord(d.kind)}</span>
               </td>
               <td>{about(api, d)}</td>
               <td className="docs-table__when">{when(d.when)}</td>
@@ -162,6 +196,7 @@ function NewDoc({
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [aboutKind, setAboutKind] = useState<'thing' | 'model' | 'design'>(view.ownerId ? 'thing' : 'design');
+  const [kind, setKind] = useState<DocKind>('note');
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const paste = usePaste();
@@ -181,6 +216,7 @@ function NewDoc({
       title,
       body,
       pasted: paste.pasted || titlePaste.pasted,
+      kind,
     });
     setBusy(false);
     if ('refused' in r) setRefusal(r.refused);
@@ -237,18 +273,16 @@ function NewDoc({
           disabled={busy}
         />
       </label>
-      <label className="docs-field">
-        <span>Text (Markdown)</span>
-        <textarea
-          value={body}
-          rows={12}
-          maxLength={MAX_BODY}
-          onChange={(e) => setBody(e.target.value)}
-          onPaste={paste.onPaste}
-          onDrop={paste.onPaste}
-          disabled={busy}
-        />
-      </label>
+      <KindSelect value={kind} onChange={setKind} disabled={busy} />
+      <DocBodyField
+        api={api}
+        value={body}
+        onChange={setBody}
+        onPaste={paste.onPaste}
+        disabled={busy}
+        rows={12}
+        factsFor={aboutKind === 'thing' ? factsTarget(view.ownerId) : undefined}
+      />
       <p className="docs-note">{TYPED_SENTENCE}</p>
       {refusal != null ? <p className="docs-problem">{refusal}</p> : null}
       <div className="docs-actions">
@@ -287,9 +321,16 @@ function DocPage({
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [kind, setKind] = useState<DocKind>('note');
+  const [tab, setTab] = useState<'page' | 'history'>('page');
   const paste = usePaste();
-  useDirty(editing && (title !== (d?.title ?? '') || body !== (d?.body ?? '')));
+  useDirty(editing && (title !== (d?.title ?? '') || body !== (d?.body ?? '') || kind !== (d?.kind ?? 'note')));
   const titlePaste = usePaste();
+  const refs = useRefs(api);
+  const workPlace = useContext(WorkPlaceContext);
+  // Names for who saved each version come from the server, asked only while History is shown.
+  const { work } = useDesignWork(tab === 'history' ? workPlace : null, null);
+  const nameOf = (account: string) => work?.people[account] ?? (account === workPlace?.accountId ? 'You' : 'Someone');
   if (!d) {
     return (
       <div className="docs-overlay__body">
@@ -301,7 +342,9 @@ function DocPage({
   const start = () => {
     setTitle(d.title);
     setBody(d.body);
+    setKind(d.kind);
     setRefusal(null);
+    setTab('page');
     setEditing(true);
   };
   async function save() {
@@ -311,6 +354,7 @@ function DocPage({
       title,
       body,
       pasted: paste.pasted || titlePaste.pasted,
+      kind,
     });
     setBusy(false);
     if (r?.refused) {
@@ -328,8 +372,10 @@ function DocPage({
     else onClose();
   }
 
+  const mentions = api.mentions(id);
+  const showable = d.ownerId != null && !d.ownerGone && api.show != null;
   const meta = [
-    'Doc',
+    docKindWord(d.kind),
     d.model
       ? `on the model ${d.model}`
       : d.ownerId
@@ -341,7 +387,7 @@ function DocPage({
     .join(' · ');
 
   return (
-    <div className="docs-overlay__body">
+    <div className="docs-overlay__body docs-print" data-testid="doc-page">
       <div className="docs-page__head">
         {editing ? (
           <label className="docs-field docs-field--grow">
@@ -359,26 +405,47 @@ function DocPage({
           <h1 className="docs-title">{d.title}</h1>
         )}
         {api.canEdit && !editing ? (
-          <button type="button" onClick={start}>
+          <button type="button" className="no-print" onClick={start}>
             Edit
           </button>
         ) : null}
       </div>
       <p className="docs-meta">{meta}</p>
+      {!editing ? (
+        <div className="docs-page__tools no-print">
+          <div className="btn-group" role="tablist" aria-label="Doc">
+            <button type="button" role="tab" aria-selected={tab === 'page'} onClick={() => setTab('page')}>
+              Page
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'history'} onClick={() => setTab('history')} data-testid="doc-history-tab">
+              History {api.versions(id).versions.length}
+            </button>
+          </div>
+          <div className="btn-group">
+            <button type="button" onClick={() => printOnly('docs-printing')} data-testid="doc-print">
+              Print
+            </button>
+            {showable ? (
+              <button type="button" onClick={() => api.show!(d.ownerId!)}>
+                Show on canvas
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       {editing ? (
         <>
-          <label className="docs-field">
-            <span>Text (Markdown)</span>
-            <textarea
-              value={body}
-              rows={14}
-              maxLength={MAX_BODY}
-              onChange={(e) => setBody(e.target.value)}
-              onPaste={paste.onPaste}
-              onDrop={paste.onPaste}
-              disabled={busy}
-            />
-          </label>
+          <KindSelect value={kind} onChange={setKind} disabled={busy} />
+          <DocBodyField
+            api={api}
+            value={body}
+            onChange={setBody}
+            onPaste={paste.onPaste}
+            disabled={busy}
+            rows={14}
+            docId={id}
+            factsFor={factsTarget(d.ownerGone ? null : d.ownerId)}
+          />
           <p className="docs-note">{TYPED_SENTENCE}</p>
           {refusal != null ? <p className="docs-problem">{refusal}</p> : null}
           <div className="docs-actions">
@@ -399,14 +466,30 @@ function DocPage({
             )}
           </div>
         </>
+      ) : tab === 'history' ? (
+        <DocHistory api={api} id={id} nameOf={nameOf} />
       ) : (
         <>
-          <Markdown source={d.body} />
+          <Markdown source={d.body} refs={refs} />
           {d.how === 'typed' ? null : <p className="docs-note">Pasted text. Passwords were removed at the gate.</p>}
         </>
       )}
-      <LinksBlock api={api} d={d} />
-      <FilesBlock api={api} d={d} />
+      {mentions.length > 0 && tab === 'page' ? (
+        <section className="docs-mentions" aria-label="Mentioned in">
+          <h2>Mentioned in</h2>
+          <div className="docs-mentions__chips">
+            {mentions.map((m) => (
+              <RefChip key={m.id} api={api} id={m.id} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+      {tab === 'page' ? (
+        <div className="no-print">
+          <LinksBlock api={api} d={d} />
+          <FilesBlock api={api} d={d} />
+        </div>
+      ) : null}
     </div>
   );
 }

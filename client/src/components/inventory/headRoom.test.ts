@@ -18,6 +18,8 @@ const MEASURED: ReadonlyArray<readonly [string, number]> = [
   // #375's Docs and Maintenance heads, measured the same way on 2026-12-11.
   ['Doc', 25.23], ['About', 39.45], ['On', 17], ['Files', 32.8], ['Links', 33.91], ['Last changed', 89.63], ['Plan', 30.13],
   ['State', 35.75], ['Window', 49.89], ['Steps done', 74.47], ['Assigned to', 78.98], ['Clashes', 53.69],
+  // #59's Docs head, measured the same way on 2026-12-11 (Links measured 33.91 alongside it, as above).
+  ['Links to', 53.22],
 ];
 
 describe('headTextWidth', () => {

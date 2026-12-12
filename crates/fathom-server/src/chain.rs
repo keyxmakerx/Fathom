@@ -430,6 +430,16 @@ pub enum EntryType {
     FirmwareCeilingChanged,
     /// A Steward set their organisation's own firmware total (`0062`).
     FirmwareOrgSettingsChanged,
+    // ---- Engines (migration 0170, ADR-0044 Phase 5) --------------------------
+    /// An engine pack installed: `engine`, `version`, `kind` (`new`, `upgrade`, `downgrade`,
+    /// `reinstall`), `from` when it replaced one, the pack's `sha256`, the signer's `fingerprint`
+    /// (or none), and `by`: the operator, or `image` when the image installed it on start.
+    EngineInstalled,
+    /// An engine enabled, disabled or removed: `engine`, `version`, `state`, the operator.
+    EngineSet,
+    /// A key added to or removed from the trusted author list: `fingerprint`, `added` (true or
+    /// false), the operator or `image`. Never more of the key than its fingerprint.
+    EngineAuthorKeySet,
     // ---- Steward invitations (migration 0037) ------------------------------
     /// A steward invited someone. The entry names the invitation, the scope, the
     /// capability asked and who issued it; never the link and never an email.
@@ -647,10 +657,28 @@ pub enum EntryType {
     /// many `answered`, the `actor`. The one act where Fathom contacts addresses that are not yet
     /// devices, so each run is its own entry.
     DeviceReadSwept,
-    /// A cable correction sent from the floor (migration `0190`, #126): the `design`, `cable`,
+    /// A Steward of the whole organisation allowed view links or stopped them (migration
+    /// `0091`, #50): `allowed`, the new `generation`, the `actor`.
+    ViewLinksAllowed,
+    /// A view link made (migration `0091`): the `link` id, the `design`, its `version`, the
+    /// ticks (`addresses`, `notes`), `expires_at`, the `actor`. Never the token.
+    ViewLinkMade,
+    /// A view link opened by whoever held it (migration `0091`): the `link` id, the `design`,
+    /// the open's number. Filed by the system account, as nobody signed in.
+    ViewLinkOpened,
+    /// A view link ended early (migration `0091`): the `link` id, the `design`, the `actor`.
+    ViewLinkEnded,
+    /// A Steward turned log shipping on or off, or changed where it goes or what it carries
+    /// (sign-off d49, migration `0150`): `on`, `transport`, `host`, `port`, `path`, `level`, the
+    /// pinned certificate's `pin`, the vault login it uses (`credential`), and the `actor`.
+    LogShippingSet,
+    /// A Steward set whether only Draw and Steward read a folder's trail (sign-off d49, migration
+    /// `0150`): the `scope`, `draw_and_up`, and the `actor`.
+    TrailReadingSet,
+    /// A cable correction sent from the floor (migration `0302`, #126): the `design`, `cable`,
     /// `correction` id, its `kind` word and the `actor`. Never the text.
     CorrectionSent,
-    /// A cable correction dismissed (migration `0190`, #126): the `design`, `cable`, `correction`
+    /// A cable correction dismissed (migration `0302`, #126): the `design`, `cable`, `correction`
     /// id and the `actor`. An accepted one is an ordinary design edit, already in its history.
     CorrectionDismissed,
 }
@@ -721,6 +749,9 @@ impl EntryType {
             Self::FirmwareModelsChanged => "firmware_models_changed",
             Self::FirmwareRetired => "firmware_retired",
             Self::FirmwareServerSettingsChanged => "firmware_server_settings_changed",
+            Self::EngineInstalled => "engine_installed",
+            Self::EngineSet => "engine_set",
+            Self::EngineAuthorKeySet => "engine_author_key_set",
             Self::FirmwareCeilingChanged => "firmware_ceiling_changed",
             Self::FirmwareOrgSettingsChanged => "firmware_org_settings_changed",
             Self::InvitationIssued => "invitation_issued",
@@ -774,6 +805,12 @@ impl EntryType {
             Self::OrderEvent => "order_event",
             Self::DeviceReadSourceSet => "device_read_source_set",
             Self::DeviceReadSwept => "device_read_swept",
+            Self::ViewLinksAllowed => "view_links_allowed",
+            Self::ViewLinkMade => "view_link_made",
+            Self::ViewLinkOpened => "view_link_opened",
+            Self::ViewLinkEnded => "view_link_ended",
+            Self::LogShippingSet => "log_shipping_set",
+            Self::TrailReadingSet => "trail_reading_set",
             Self::CorrectionSent => "correction_sent",
             Self::CorrectionDismissed => "correction_dismissed",
         }
@@ -844,6 +881,9 @@ impl EntryType {
             "firmware_models_changed" => Some(Self::FirmwareModelsChanged),
             "firmware_retired" => Some(Self::FirmwareRetired),
             "firmware_server_settings_changed" => Some(Self::FirmwareServerSettingsChanged),
+            "engine_installed" => Some(Self::EngineInstalled),
+            "engine_set" => Some(Self::EngineSet),
+            "engine_author_key_set" => Some(Self::EngineAuthorKeySet),
             "firmware_ceiling_changed" => Some(Self::FirmwareCeilingChanged),
             "firmware_org_settings_changed" => Some(Self::FirmwareOrgSettingsChanged),
             "invitation_issued" => Some(Self::InvitationIssued),
@@ -897,6 +937,12 @@ impl EntryType {
             "order_event" => Some(Self::OrderEvent),
             "device_read_source_set" => Some(Self::DeviceReadSourceSet),
             "device_read_swept" => Some(Self::DeviceReadSwept),
+            "view_links_allowed" => Some(Self::ViewLinksAllowed),
+            "view_link_made" => Some(Self::ViewLinkMade),
+            "view_link_opened" => Some(Self::ViewLinkOpened),
+            "view_link_ended" => Some(Self::ViewLinkEnded),
+            "log_shipping_set" => Some(Self::LogShippingSet),
+            "trail_reading_set" => Some(Self::TrailReadingSet),
             "correction_sent" => Some(Self::CorrectionSent),
             "correction_dismissed" => Some(Self::CorrectionDismissed),
             _ => None,
@@ -971,6 +1017,10 @@ impl EntryType {
             Self::AiKeyDisabled => &[ChainKind::Site, ChainKind::Org],
             // `0062`.
             Self::FirmwareServerSettingsChanged => &[ChainKind::Site],
+            // `0170`.
+            Self::EngineInstalled | Self::EngineSet | Self::EngineAuthorKeySet => {
+                &[ChainKind::Site]
+            }
             Self::FirmwareCeilingChanged => &[ChainKind::Site, ChainKind::Org],
             Self::FirmwareOrgSettingsChanged => &[ChainKind::Org],
             Self::OrgGenesis
@@ -1027,6 +1077,12 @@ impl EntryType {
             | Self::OrderEvent
             | Self::DeviceReadSourceSet
             | Self::DeviceReadSwept
+            | Self::ViewLinksAllowed
+            | Self::ViewLinkMade
+            | Self::ViewLinkOpened
+            | Self::ViewLinkEnded
+            | Self::LogShippingSet
+            | Self::TrailReadingSet
             | Self::CorrectionSent
             | Self::CorrectionDismissed => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key

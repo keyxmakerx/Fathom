@@ -1,0 +1,23 @@
+id: stock.spare.behind-chosen-version
+rule_version: 1.0.0
+status: active
+severity: idea
+category: operability
+title: "This spare carries older firmware than its model's chosen version"
+why: >
+  The design records a chosen firmware version for this spare's model, and the version recorded on the spare is older. Fitted as it is, it would run behind the devices it joins until someone upgrades it, which is easier on the bench than in the rack.
+fix: >
+  Upgrade it on the bench and type the new version on the spare, or leave it and plan the upgrade with the swap. Inventory › Parts › On hand lists it.
+concept: check.firmware.chosen-version
+acceptable_when: >
+  The spare is kept back on purpose (a known-good older version to fall back to), or it is upgraded as part of every swap.
+reviewed_by: "pending: Key Maker"
+reviewed_on: 2026-12-11
+sources_note: >
+  The design's own record: the chosen version is what the people who keep this design decided, not a vendor claim. Versions order by each vendor's release numbering through version_older (crates/fathom-rules/src/version.rs), in the scheme recorded on the spare (StockItem.platform, filled when the version is written); a version with no scheme, or one it cannot read, is not flagged. Retired spares are not judged (INV-4, #377).
+applies_to:
+  kind: StockItem
+  with:
+    targets: { all: FirmwareTarget, card: many }
+condition: >
+  !enum_is(state, "retired") && has(model) && has(version) && has(platform) && targets.exists(t, t.model == model && version_older(platform, version, t.version))

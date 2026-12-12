@@ -1,22 +1,18 @@
--- 0190 -- cable corrections on the organisation's history, and a clear-out of old ones (#126).
+-- 0190 -- every chain entry type, in one list (combined PR 4).
 --
--- A. ENTRY TYPES. A correction sent from the floor and one dismissed are filed on the organisation
---   chain (`correction_sent`, `correction_dismissed`): ids, the kind word and the actor, never the
---   text. An accepted one is an ordinary design edit, already in the design's own history. The
---   list is 0180's plus these two; mirrored by `EntryType::kinds()` in `src/chain.rs`. Numbered
---   above 0180 because 0180 redefines the same constraint and a lower number would run first.
+-- `chain_entries_type_belongs_to_kind` is redefined whole by every migration that adds an entry
+-- type, so whichever runs LAST decides the list. Migrations fill gaps (`src/migrate.rs`), so on a
+-- new server the last of them is the highest number, and on a server that already ran an earlier
+-- combined PR it is whichever of the new ones is highest. 0100 and 0180 were each written from
+-- 0075's list plus their own; run after 0091 and 0170 on a new server, they would drop the view-link
+-- and engine types (and 0150, written the same way, the others). This file runs after all of them
+-- and holds the union of 0075, 0091, 0100, 0150, 0170 and 0180, mirrored by `EntryType::kinds()`
+-- in `src/chain.rs`. A migration that adds an
+-- entry type after this one starts from this list.
 --
--- B. CLEAR-OUT. A decided correction (accepted or dismissed) is deleted a year after it was
---   decided (`corrections::KEEP_DECIDED_DAYS`); an open one never is. The app role gains DELETE
---   for that alone: the policy holds the age and the state, and only a transaction that set
---   `app.correction_sweep` may use it (and see those rows), so no request path deletes one.
---
--- Nothing here reads an existing table, so invariant 11 does not arise; the NO FORCE / FORCE pair
--- around chain_entries is 0075's, kept as it was.
+-- Nothing here reads a table, so invariant 11 (forced row-level security in a migration's reads)
+-- does not arise; the NO FORCE / FORCE pair around chain_entries is 0075's, kept as it was.
 
--- ---------------------------------------------------------------------------
--- A. Entry types
--- ---------------------------------------------------------------------------
 ALTER TABLE chain_entries NO FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE chain_entries
@@ -64,8 +60,11 @@ ALTER TABLE chain_entries
                                 -- 0062.
                                 'firmware_server_settings_changed',
                                 'firmware_ceiling_changed',
-                                -- 0100, passkeys: combined PR 3 keeps the list the union.
-                                'passkey_added', 'passkey_removed'))
+                                -- 0100, passkeys.
+                                'passkey_added', 'passkey_removed',
+                                -- 0170, engines.
+                                'engine_installed', 'engine_set',
+                                'engine_author_key_set'))
      OR (chain_kind = 'org'
              AND entry_type IN ('org_genesis', 'rewrap',
                                 'account_key_enrolled', 'account_key_superseded',
@@ -121,26 +120,13 @@ ALTER TABLE chain_entries
                                 'device_read_dismissed',
                                 -- 0075.
                                 'order_type_saved', 'order_event',
-                                -- 0180.
-                                'device_read_source_set', 'device_read_swept',
-                                -- This file.
-                                'correction_sent', 'correction_dismissed'))
+                                -- 0091, view links.
+                                'view_links_allowed', 'view_link_made',
+                                'view_link_opened', 'view_link_ended',
+                                -- 0150, log shipping.
+                                'log_shipping_set', 'trail_reading_set',
+                                -- 0180, discovery.
+                                'device_read_source_set', 'device_read_swept'))
     );
 
 ALTER TABLE chain_entries FORCE ROW LEVEL SECURITY;
-
--- ---------------------------------------------------------------------------
--- B. The clear-out
--- ---------------------------------------------------------------------------
-GRANT DELETE ON cable_corrections TO fathom_app;
-
-CREATE POLICY cable_corrections_swept ON cable_corrections
-    FOR DELETE USING (current_setting('app.correction_sweep', true) = 'yes'
-                      AND state <> 'open'
-                      AND decided_at < now() - interval '365 days');
--- A DELETE with a WHERE clause also needs the rows visible to SELECT; the sweep sees only the
--- rows it may delete.
-CREATE POLICY cable_corrections_sweep_sees ON cable_corrections
-    FOR SELECT USING (current_setting('app.correction_sweep', true) = 'yes'
-                      AND state <> 'open'
-                      AND decided_at < now() - interval '365 days');

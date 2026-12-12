@@ -1037,6 +1037,12 @@ impl SoftwareKey {
         out
     }
 
+    /// The 32-byte private scalar, for the one place a fresh key is written: the engine
+    /// author's own key file (`engine_cli::keygen`). Nothing on the server stores a key this way.
+    pub fn scalar_bytes(&self) -> [u8; 32] {
+        self.0.to_bytes().into()
+    }
+
     /// This key's fingerprint, the name a grant knows it by.
     pub fn fingerprint(&self) -> [u8; 32] {
         key_fingerprint(&self.public_key())

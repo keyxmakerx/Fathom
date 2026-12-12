@@ -1,3 +1,4 @@
+import type { TrailShow } from './trailFilter';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useAiPreview } from '../ai/aiPreview';
@@ -107,6 +108,7 @@ import { routingMarks, tableLit, tableNames } from '../drawing/routingLens';
 import { linksMarks } from '../drawing/linksLens';
 import { RoutingContext, type RoutingApi } from '../drawing/RoutingTab';
 import { PowerLensContext } from '../drawing/powerFade';
+import { FilterChip, type FilterLit } from '../inventory/FilterOnCanvas';
 import { powerLensKeys } from '../../document/powerChain';
 import { TracePanel } from '../trace/TracePanel';
 import { useTraceElsewhere } from '../trace/traceElsewhere';
@@ -174,6 +176,7 @@ import { EMPTY_HINT, autoOpenEquipment } from './emptyHints';
 import { cameraStopAt } from '../drawing/geometry';
 import { cameraForStop } from './zoomAim';
 import { siteLinkTouching } from '../../document/siteLinks';
+import { useAddressLinkFindings } from '../checks/addressLinks';
 import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
 import { fetchOrderHolds } from '../../api/orders';
@@ -298,6 +301,8 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
    * the place component, never the session: nothing reloads, no queued
    * save is lost. */
   session: DesignSession;
+  /** Sign-off d49: the Trail's Show on canvas, drawn as tracked changes while no plan is open. */
+  trailShow?: TrailShow | null;
   /** The camera's continuous zoom, kept in agreement with the bar's
    * stepped `zoom`/`onZoomIn`/`onZoomOut` by the caller (`App.tsx`) — the
    * same single number, two ways to move it. */
@@ -319,6 +324,9 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   selectRequest?: { selection: Selection } | null;
   /** A saved issue to open on arrival ("Show on canvas" on an Inventory issue page); a fresh object per ask. */
   initialIssue?: { id: string } | null;
+  /** A relational filter shown on the canvas (d48): its results lit, the rest faded, a chip to clear it. */
+  filterLit?: FilterLit | null;
+  onClearFilterLit?: () => void;
   /** A firmware upgrade plan to make on arrival (a Firmware page asked); cleared by `onRequestsHandled` once made. */
   initialUpgrade?: { template: UpgradeTemplate } | null;
   /** A plan to open on arrival (a link on the Firmware pages). */
@@ -410,6 +418,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     onOpenAiIdeas,
     selectRequest,
     initialIssue,
+    filterLit,
+    onClearFilterLit,
     initialUpgrade,
     initialPlan,
     initialIdeaPlan,
@@ -428,6 +438,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     onDeviceOpened,
     loadFirstSave,
     engine,
+    trailShow = null,
     ...shellProps
   } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, applyDocChange, handleEdit, reloadDesign } = session;
@@ -565,7 +576,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
   const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
-  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
+  const addressFindings = useAddressLinkFindings(doc, canDraw ? applyDocChange : undefined, accountId ?? undefined);
+  const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings, ...addressFindings], [linkFindings, planChecks.findings, addressFindings]);
   const planAside = useMemo(
     () =>
       planChecks.ignored > 0
@@ -598,6 +610,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     // ADR-0084 decision 18: what open orders hold shows beside the plan's other work.
     loadHolds: loadOrderHolds,
     designId: session.designId,
+    trailShow,
   });
   // "It's down" (ADR-0061 troubleshooting): the draft stays in memory; Plan a fix opens the plan in the plans surface.
   const trouble = useTroubleController({
@@ -2282,7 +2295,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         : shelfPath;
 
   return (
-    <PowerLensContext.Provider value={powerKeys}>
+    <PowerLensContext.Provider value={powerKeys ?? filterLit?.keys ?? null}>
     <SelectThing.Provider value={selectThing}>
     <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
@@ -2296,6 +2309,10 @@ export function RacksPlace(props: RacksPlaceProps) {
       {historyView?.banner != null ? (
         <InSideSlot id="canvas-note">
           <SaveBanner {...historyView.banner} />
+        </InSideSlot>
+      ) : filterLit != null && onClearFilterLit != null ? (
+        <InSideSlot id="canvas-note">
+          <FilterChip lit={filterLit} onClear={onClearFilterLit} />
         </InSideSlot>
       ) : null}
       <CheckMarksContext.Provider value={layerOn(layers, 'checks')}>

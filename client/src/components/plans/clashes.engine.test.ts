@@ -17,6 +17,7 @@ import { edgesOut, emptyDocument, type Document } from '../../document/model';
 import { addStep, createPlan, markDone, startPlan, TYPED_AS_WRITTEN, type StepEdit } from '../../document/plans';
 import { clashNote, heldOn, offerNote, runningFrom, windowWords, withOrders, type PlanClashes } from './clashes';
 import type { OrderHold } from '../../api/orders';
+import { treeDictionaries } from '../../engine/treeDictionaries';
 
 const WASM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../public/engine/fathom_wasm.wasm');
 
@@ -30,7 +31,7 @@ const allow = () => null;
 let mirror: Mirror;
 beforeAll(async () => {
   if (!existsSync(WASM)) throw new Error(`${WASM} is missing; run bash scripts/build-wasm.sh first. This suite does not fall back to a stub.`);
-  mirror = new Mirror(await Engine.init(fileLoader(WASM)));
+  mirror = new Mirror(await Engine.init(fileLoader(WASM), treeDictionaries()));
 });
 
 const clashesOf = (doc: Document, planId: string): PlanClashes => {

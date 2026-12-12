@@ -8,9 +8,9 @@
 import { asString, edgesIn, edgesOut, fieldValue, findNode, parseNodeId, type Document, type GraphNode } from './model';
 
 /** A device's own power inlets: the plug side. */
-const INLETS = new Set(['c14', 'c20', 'nema515p']);
+export const INLETS: ReadonlySet<string> = new Set(['c14', 'c20', 'nema515p']);
 /** Someone's outlets: the receptacle side. */
-const OUTLETS = new Set(['c13', 'c19', 'nema515r']);
+export const OUTLETS: ReadonlySet<string> = new Set(['c13', 'c19', 'nema515r']);
 /** Deeper than any real rack: UPS, PDU, a second PDU, a strip. */
 const MAX_HOPS = 6;
 
@@ -25,12 +25,12 @@ function str(n: GraphNode | undefined, field: string): string | null {
   return n == null ? null : (asString(fieldValue(n.fields, field)) ?? null);
 }
 
-function connectorOf(doc: Document, portId: string): string {
+export function connectorOf(doc: Document, portId: string): string {
   return (str(live(doc, portId), 'PhysicalPort.connector') ?? '').trim().toLowerCase();
 }
 
 /** Every port a device carries: on its chassis, and in a power supply fitted in one. */
-function portsOf(doc: Document, deviceId: string): string[] {
+export function portsOf(doc: Document, deviceId: string): string[] {
   const out: string[] = [];
   for (const hc of liveEdges(edgesOut(doc, deviceId, 'HasChassis'))) {
     for (const hp of liveEdges(edgesOut(doc, hc.to, 'HasPort'))) out.push(hp.to);
@@ -52,7 +52,7 @@ export function deviceOfPort(doc: Document, portId: string): string | null {
 }
 
 /** The cable on a port and the port at its other end, if both are drawn. */
-function farEnd(doc: Document, portId: string): { cableId: string; farPortId: string } | null {
+export function farEnd(doc: Document, portId: string): { cableId: string; farPortId: string } | null {
   const near = liveEdges(edgesIn(doc, portId, 'Terminates'))[0];
   if (near == null || live(doc, near.from) == null) return null;
   const far = liveEdges(edgesOut(doc, near.from, 'Terminates')).find((e) => e.id !== near.id && isPort(e.to) && live(doc, e.to) != null);

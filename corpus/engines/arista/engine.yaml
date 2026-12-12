@@ -1,0 +1,9 @@
+# The Arista EOS engine as the image ships it (ADR-0044). The dictionaries are corpus/dict/<platform>/;
+# fathom-server engine bundle builds the pack from them. Bump version when they change.
+engine: arista
+name: Arista EOS
+vendor: arista
+version: 1
+platforms: [eos]
+author: Fathom
+licence: CC-BY-SA-4.0
