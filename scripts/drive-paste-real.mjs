@@ -11,13 +11,17 @@
 //   node scripts/drive-paste-real.mjs
 //
 // Needs: PostgreSQL on 127.0.0.1 with the `fathom_test` and `fathom_app` roles and a database of its own named by
-// FATHOM_DRIVE_DB (default fathom_paste_real; its schema is dropped), a built client (`cd client && npm run build`), the
-// server binary (`cargo build -p fathom-server --locked`) and Playwright's Chromium. The server is killed BY PORT.
+// FATHOM_DRIVE_DB (default fathom_paste_real; made through the superuser login when missing, its schema is dropped), a
+// built client (`cd client && npm run build`), the server binary (`cargo build -p fathom-server --locked`) and
+// Playwright's Chromium. The server listens on a port the kernel picks and is killed BY PORT. In CI's browser-drives
+// list; FATHOM_DRIVE_CPU_THROTTLE slows its tab (`drive-lib/cpuThrottle.mjs`).
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, fails } from './drive-lib/kit.mjs';
+import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
 import { STEWARD_ADDRESS, realStack } from './drive-lib/realServer.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -26,7 +30,7 @@ const SHOTS = (process.env.FATHOM_SHOTS ?? '/tmp/paste-real-shots') + '/';
 mkdirSync(SHOTS, { recursive: true });
 const ROOT = process.env.FATHOM_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-const stack = realStack({ port: 18230, database: process.env.FATHOM_DRIVE_DB ?? 'fathom_paste_real', name: 'paste-real' });
+const stack = realStack({ port: await freePort(), database: process.env.FATHOM_DRIVE_DB ?? 'fathom_paste_real', name: 'paste-real' });
 const VIEWPORT = { width: 1440, height: 900 };
 const settle = (page, ms = 600) => page.waitForTimeout(ms);
 
@@ -57,6 +61,7 @@ async function main() {
 
 async function runProof(ctx) {
   const A = await ctx.newPage();
+  await applyDriveCpuThrottle(A);
   const errors = [];
   A.on('pageerror', (e) => errors.push(String(e)));
   const shot = async (name) => {

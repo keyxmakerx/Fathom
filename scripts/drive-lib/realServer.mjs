@@ -3,13 +3,15 @@
 // in one place for the drives written after them. Needs a built client (`cd client && npm run build`), the server binary
 // (`cargo build -p fathom-server --locked`), the test roles and Playwright's Chromium.
 //
-// `database` must be a database of this drive's own: its schema is dropped at the start and again at the end.
+// `database` must be a database of this drive's own: its schema is dropped at the start and again at the end. When it does
+// not exist (a fresh CI runner) it is made, owned by the test role, through the superuser login (`db.mjs`), and dropped at
+// the end; one that already existed is kept.
 
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { migrateUrl, runtimeUrl } from './db.mjs';
+import { migrateUrl, runtimeUrl, superuserUrl } from './db.mjs';
 import { check } from './kit.mjs';
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', ...opts });
@@ -38,6 +40,15 @@ export function realStack({ port, database, name }) {
   const stack = { URL_, ROOT, WORK, log: '' };
 
   const resetSchema = () => sh('psql', [MIGRATE_URL, '-qc', 'DROP SCHEMA IF EXISTS vault CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;']);
+  const asSuperuser = (sql) => sh('psql', ['-d', superuserUrl('postgres'), '-qAtc', sql]);
+  if (!/^[a-z0-9_]+$/.test(database)) throw new Error(`database must be a plain lowercase name, got ${JSON.stringify(database)}`);
+  let madeDatabase = false;
+  const ensureDatabase = () => {
+    if (asSuperuser(`SELECT 1 FROM pg_database WHERE datname = '${database}'`).trim() === '1') return;
+    console.log(`==> making the ${database} database`);
+    asSuperuser(`CREATE DATABASE ${database} OWNER fathom_test`);
+    madeDatabase = true;
+  };
 
   /** A non-extractable P-256 key in the client's own key store under `address`; its public half as hex. The page is a
    * blank stand-in on the server's own origin, so the key lands in the storage the real page will read. */
@@ -71,6 +82,7 @@ export function realStack({ port, database, name }) {
   /** Resets the schema, then seeds an organisation with the steward Ann (`seed_people.rs`, copied under the server's
    * tests for the run) whose key is `pubkey`. */
   stack.seedSteward = (pubkey) => {
+    ensureDatabase();
     console.log(`==> resetting the ${database} schema`);
     resetSchema();
     rmSync(MASTER_KEY, { force: true });
@@ -144,6 +156,9 @@ export function realStack({ port, database, name }) {
     try { sh('fuser', ['-k', `${port}/tcp`]); } catch { /* nothing was listening */ }
     rmSync(SEED_DST, { force: true });
     try { resetSchema(); } catch (e) { console.log('could not reset the schema: ' + e); }
+    if (madeDatabase) {
+      try { asSuperuser(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`); } catch (e) { console.log('could not drop the database: ' + e); }
+    }
   };
   return stack;
 }
