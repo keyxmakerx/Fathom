@@ -209,7 +209,7 @@ set security ike policy ike-two pre-shared-key ascii-text hunter22
     check('an Arista paste with no named secrets is refused in the ADR\'s words', /Arista EOS/.test(card) && /engine declares no secrets/.test(card) && /cannot be accepted until it does/.test(card), card.replace(/\s+/g, ' ').slice(0, 300));
     check('the refusal never shows the secret', !card.includes('Adm1nPass9'));
     check('nothing reaches the canvas', (await boxes(page).count()) === 0);
-    await shot(page, 'S8-05-paste-unproven');
+    await shot(page, 'S8-03b-paste-unproven');
     check('no uncaught page errors (unproven)', pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
   }
