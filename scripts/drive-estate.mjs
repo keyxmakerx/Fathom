@@ -87,7 +87,33 @@ async function openEstate(params = {}) {
       await page.waitForTimeout(250);
     }
   };
-  return { page, pane, centre, zoomNow, fit, zoomTo, pan, bringToCentre };
+  /** Set this page's camera to `v` (another page's `viewport()`): Ctrl+wheels sized to the zoom left to go, each
+   * scaled by what the last one did, then a pan by what is left over, until both are within half a pixel. */
+  const matchCamera = async (v) => {
+    let perDelta = 0.01; // log2 zoom per wheel unit, learnt as it goes
+    for (let i = 0; i < 30; i += 1) {
+      const now = await viewport();
+      const dz = Math.log2(v.zoom / now.zoom);
+      if (Math.abs(dz) > 1e-4) {
+        const delta = Math.max(-200, Math.min(200, -dz / perDelta));
+        await page.mouse.move(centre.x, centre.y);
+        await page.keyboard.down('Control');
+        await page.mouse.wheel(0, delta);
+        await page.keyboard.up('Control');
+        await page.waitForTimeout(150);
+        const did = Math.log2((await viewport()).zoom / now.zoom);
+        if (Math.abs(did) > 1e-5) perDelta = Math.max(1e-4, Math.abs(did / delta));
+        continue;
+      }
+      const dx = v.x - now.x;
+      const dy = v.y - now.y;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return now;
+      await pan({ x: centre.x - dx / 2, y: centre.y - dy / 2 }, { x: centre.x + dx / 2, y: centre.y + dy / 2 });
+      await page.waitForTimeout(250);
+    }
+    return viewport();
+  };
+  return { page, pane, centre, viewport, zoomNow, fit, zoomTo, pan, bringToCentre, matchCamera };
 }
 
 /** Where every rack is, in flow units, read off a page that draws everything: label to the middle of its top. */
@@ -236,7 +262,17 @@ try {
       }
       return { cables: [...cables], tags };
     }, everything);
-  await Promise.all([goTo(all, 'LON1-B18', 0.78), goTo(cam, 'LON1-B18', 0.78)]);
+  // The page that draws everything takes the other page's camera exactly, so both draw for one view: each page's
+  // stubs follow its own camera, and a camera a few pixels or per cent apart would compare two different pictures.
+  const sameCamera = async () => {
+    const v = await cam.viewport();
+    const got = await all.matchCamera(v);
+    await all.page.mouse.move(all.pane.x + all.pane.width - 4, all.pane.y + all.pane.height - 4);
+    return Math.abs(got.x - v.x) < 1 && Math.abs(got.y - v.y) < 1 && Math.abs(Math.log(got.zoom / v.zoom)) < 1e-3 ? null : { want: v, got };
+  };
+  await goTo(cam, 'LON1-B18', 0.78);
+  await all.fit();
+  await all.bringToCentre(racks['LON1-B18']);
   const step = { x: pane.width * 0.7, y: pane.height * 0.7 };
   const moves = [[1, 0], [1, 0], [1, 0], [0, 1], [-1, 0], [-1, 0], [-1, 0], [0, 1], [1, 0], [1, 0]];
   let stopsChecked = 0;
@@ -248,6 +284,8 @@ try {
         await c.page.mouse.move(c.pane.x + c.pane.width - 4, c.pane.y + c.pane.height - 4);
       }
     }
+    const apart = await sameCamera();
+    if (apart != null) console.log(`    stop ${n + 1}: the cameras stayed apart: ${JSON.stringify(apart)}`);
     await Promise.all([all.page.waitForTimeout(1500), cam.page.waitForTimeout(1500)]);
     const want = await seen(all.page, true);
     const have = await seen(cam.page, false);
