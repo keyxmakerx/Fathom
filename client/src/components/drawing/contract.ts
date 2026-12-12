@@ -56,6 +56,8 @@ import type { PortFace } from '../../document/compat';
 import type { ModelGuess } from '../../document/guessModel';
 import type { SwapPlan } from '../../document/swapModel';
 import type { CardPorts, Optic } from '../../document/cards';
+import type { DeviceHostnames, HostnameChange, HostnameRef } from '../../document/hostnames';
+import type { DeviceWifi, WifiChange } from '../../document/wifi';
 import type { ProxmoxReading } from '../reading/proxmoxReview';
 
 export type {
@@ -347,6 +349,28 @@ export interface ContainerView {
   ports: string[];
 }
 
+/** The Wi-Fi section's two members, grouped like `NotesActions`; `onWifi` is absent for a reader. */
+export interface WifiActions {
+  /** Read fresh off the held `Document`, `notesOf`'s own contract. */
+  wifiOf(id: string): DeviceWifi | null;
+  /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
+   * it. Absent where the person may only look. */
+  onWifi?(change: WifiChange): Promise<{ refused: string } | void>;
+  /** The IP plan's name for each VLAN ID, shown beside the number; absent or empty until the plan answers. */
+  vlanNames?: ReadonlyMap<number, string>;
+}
+
+/** The hostnames' members (MOD-11), grouped like `WifiActions`; `onHostname` is absent for a reader. */
+export interface HostnameActions {
+  /** Read fresh off the held `Document`, `notesOf`'s own contract. */
+  hostnamesOf(deviceId: string): DeviceHostnames | null;
+  /** What a proxy can be: every container and device in the design. Asked for only when a form opens. */
+  proxies(): { containers: HostnameRef[]; devices: HostnameRef[] };
+  /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
+   * it. Absent where the person may only look. */
+  onHostname?(change: HostnameChange): Promise<{ refused: string } | void>;
+}
+
 export interface EditorActions {
   /** Optional — ADR-0052 §5's view-only rendering: a caller that holds only
    * `read` capability (`RacksPlace.tsx`'s `canDraw`) omits this entirely
@@ -382,6 +406,10 @@ export interface EditorActions {
    * the caller's held `Document` like `notesOf`. Optional; the panel shows a Containers section only for a host that
    * has some. Read-only: containers are added by pasting `docker ps` output or a compose file. */
   containersOf?(deviceId: string): ContainerView[];
+  /** MOD-10 — the device panel's Wi-Fi section. Optional; absent renders no section. */
+  wifi?: WifiActions;
+  /** MOD-11 — the hostnames under each container and on a device's own panel. Optional; absent renders none. */
+  hostnames?: HostnameActions;
   /** Typed text is stored exactly as given; pasted text is the caller's own
    * job to run through the redaction gate FIRST (`engine.ts`'s
    * `redactText`, ADR-0053 §6) before this is ever called — this function

@@ -971,8 +971,36 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   on an AI idea's change when it is built, and by the browser through `OP_GUARD_CHECK` (40, face 48) and
   `document/guards.ts`. First three: a Wi-Fi ssid is 1 to 32 octets and not blank, a DNS server may not forward
   to itself, a hostname needs its domain. Only what a change writes is judged, so a design saved before a guard
-  existed still opens and saves. A whole-design save (`versions?base=`) is not guarded. No editor UI yet;
+  existed still opens and saves. A whole-design save (`versions?base=`, used by the floor plan and the live
+  fallback) is held to the same rows over what it writes that the head does not already hold (`guard_save`, in
+  `designs.rs`); the head is read only when the save holds a guarded kind. A new design created with a payload (an
+  import, a copy) is judged whole against an empty head. A tombstoned item is judged when its value is new, and
+  brought back (a change's revive, or a save that makes it live) it is judged as new; an edge whose ends change is
+  judged again. In the browser every command that writes a guarded kind goes
+  through `checkedDocument` (`document/guards.ts`); the Wi-Fi and hostname commands are the first two. A guarded
+  field whose new value does not decode (a hostname with an accent, a label of 64) is refused as
+  `value-not-valid`, with the scalar's reason in plain words, so no rule is copied into TypeScript; a whole save
+  cannot hold one, for the design is read through the same decode before `guard_save` runs.
   `docker.ts`'s and `networks.ts`'s rules are the next to move.
+- **Wi-Fi networks** (MOD-10, #414; schema 0.44). A network lives in the design on its Site (a design with none gets
+  one when the first network is added) and is linked from each access point that broadcasts it. A device's panel has
+  a Wi-Fi section (`WifiSection.tsx`; open for an access point, router or firewall or when it broadcasts one):
+  tick to broadcast, untick to stop, edit, add, remove from the design; each is one undo step
+  (`document/wifi.ts`, checked by the Rust guards through `document/guards.ts` before it is applied, wired by
+  `useWifiActions`). The IP plan's Wi-Fi tab (`WifiTab.tsx`, read-only) lists every readable design's networks
+  grouped by VLAN (number and the IP plan's name for it, as on the panel: sign-off r-mod10-wifi), from `wifi` rows of the estate index (`estate_wifi.rs`, migration 0125) through the existing
+  `estate/page` route with `kind: "wifi"`, so what a person sees is their readable designs. There is no passphrase
+  field and the note is not indexed. `scripts/drive-wifi.mjs`, on `scripts/drive-lib/realServer.mjs`.
+- **Public hostnames** (MOD-11, #415; schema 0.44). A hostname lives in the design on a Site (the device's, else the
+  first; one is made in the same batch when there is none), is answered by a container, a published port or a device
+  (`ServedBy`) and routed through a proxy container or device (`RoutedVia`, with TLS that ends there or passes
+  through). Under each container in the host's Containers section its names are listed (`photos.example.net · public
+  · via caddy, TLS ends there`), a proxy says `Routes 12 hostnames`, and an editor adds, edits and removes with one
+  small form; a device that answers or routes a name has a Hostnames fold (`HostnamesSection.tsx`), which appears
+  only then or when a person starts one. Each command is one undo step (`document/hostnames.ts`, Site and tombstone
+  helpers shared with Wi-Fi in `siteOwned.ts`; `useHostnameActions`). The name is kept lowercase, compared ignoring
+  case, and refused in Rust's words if it is one label or is not a name; it is never looked up. Docker labels are
+  still destroyed unread, and hostnames are not in the estate index or Ctrl K. `scripts/drive-hostnames.mjs`.
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps

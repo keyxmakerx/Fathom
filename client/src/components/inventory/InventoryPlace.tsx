@@ -124,6 +124,8 @@ import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
 import { useChecksController } from '../checks/useChecksController';
 import { useDesignEngine, useMirrorFor, type DesignEngine } from '../design/useDesignEngine';
+import { useHostnameActions } from '../design/useHostnameActions';
+import { useWifiActions } from '../design/useWifiActions';
 import { elementRow } from './elementRow';
 import { SelectThing, SelectThingHint } from '../shell/ThingName';
 import type { SideTab } from '../shell/sideSlot';
@@ -331,7 +333,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   // person opens it (it would cover the list); a name in it opens that item's page.
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
-  const { mirrorNow } = useMirrorFor(designEngine, doc);
+  const { mirrorNow, withMirror } = useMirrorFor(designEngine, doc);
+  const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror, organisationId });
+  const hostnames = useHostnameActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const linkFindings = useSiteLinkFindings(doc, organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, organisationId, session.designId);
   const extraFindings = useMemo(() => [...linkFindings, ...planChecks.findings], [linkFindings, planChecks.findings]);
@@ -710,6 +714,8 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       const t = linkTarget(s);
       if (t) push({ kind: t.kind, q: '', sorts: [], view: '', open: t.open, tab: '' });
     },
+    wifi,
+    hostnames,
     notesOf: notesActions.notesOf,
     onAddNote: canDraw ? notesActions.onAddNote : undefined,
     onRemoveNote: canDraw ? notesActions.onRemoveNote : undefined,

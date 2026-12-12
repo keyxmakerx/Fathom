@@ -48,13 +48,15 @@ import {
   vrfsInUse,
   type TreeRow,
 } from './ipPlanModel';
+import { WifiTab } from './WifiTab';
 
-export type PlanTab = 'addresses' | 'vlans' | 'asns' | 'vrfs';
+export type PlanTab = 'addresses' | 'vlans' | 'asns' | 'vrfs' | 'wifi';
 const TABS: readonly [PlanTab, string][] = [
   ['addresses', 'Addresses'],
   ['vlans', 'VLANs'],
   ['asns', 'AS numbers'],
   ['vrfs', 'VRFs and route targets'],
+  ['wifi', 'Wi-Fi'],
 ];
 
 export interface PlanFolder {
@@ -262,6 +264,7 @@ export function IpPlanPage({ organisationId, folders, names, you }: IpPlanPagePr
   const org = organisationId;
   return (
     <IpPlanView
+      wifiTab={<WifiTab organisationId={org} />}
       plan={load.value}
       folders={folders}
       names={names}
@@ -322,6 +325,8 @@ export interface IpPlanViewProps {
   initialTab?: PlanTab;
   initialSelected?: string | null;
   initialForm?: { kind: PlanKind; id: string | null } | null;
+  /** The Wi-Fi tab's body (`WifiTab`); absent, the page has no Wi-Fi tab. */
+  wifiTab?: ReactNode;
 }
 
 type Side = { mode: 'none' } | { mode: 'import' } | { mode: 'record'; id: string } | { mode: 'form'; kind: PlanKind; id: string | null; preset?: Draft };
@@ -632,7 +637,7 @@ export function IpPlanView(props: IpPlanViewProps) {
     </>
   );
 
-  const body = tab === 'addresses' ? addressesTab : tab === 'vlans' ? vlansTab : tab === 'asns' ? asnsTab : vrfsTab;
+  const body = tab === 'wifi' ? props.wifiTab : tab === 'addresses' ? addressesTab : tab === 'vlans' ? vlansTab : tab === 'asns' ? asnsTab : vrfsTab;
 
   let aside: ReactNode = null;
   if (side.mode === 'import' && props.onReadFiles && props.onApplyImport) {
@@ -705,7 +710,7 @@ export function IpPlanView(props: IpPlanViewProps) {
         design already uses.
       </p>
       <div className="org-tabs" role="tablist">
-        {TABS.map(([id, label]) => (
+        {TABS.filter(([id]) => id !== 'wifi' || props.wifiTab != null).map(([id, label]) => (
           <button key={id} type="button" role="tab" className="org-tab" aria-selected={tab === id} onClick={() => setTab(id)} data-testid={`ip-plan-tab-${id}`}>
             {label}
           </button>

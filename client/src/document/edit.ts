@@ -111,7 +111,7 @@ function identifierOrRefuse(field: string, value: string): FieldEntry['value'] {
  * module's private helper. ADR-0053 §2 — `existing`, when given, is archived
  * into `doc.history` first (`model.ts`'s `archiveField`), the same
  * `archive_replaced` mirror `commands.ts`'s own `setField` makes. */
-function setFieldEntry(
+export function setFieldEntry(
   working: Document,
   now: number,
   actor: string,

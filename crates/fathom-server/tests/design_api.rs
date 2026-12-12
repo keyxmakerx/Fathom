@@ -6144,7 +6144,7 @@ mod live {
         let by = w.estate.steward.account;
         let long = "w".repeat(40);
 
-        // Saved whole, as a build without the guard stored it.
+        // Stored whole below the routes, as a build without the guard stored it.
         let mut old = w.base.clone();
         old.begin_batch(BatchId(u(7_100_000)), "old wifi").unwrap();
         let net = old
@@ -6158,19 +6158,18 @@ mod live {
         )
         .unwrap();
         old.end_batch().unwrap();
-        let save = save_body(
-            CURRENT_SCHEMA_WIRE_VERSION,
+        let stored = designs::write_version(
+            &w.pool,
+            &w.ring,
+            w.estate.organisation,
+            by,
+            w.design,
             &fathom_workspace::write_plain(&old).expect("writes"),
-        );
-        let (status, answer) = call(
-            w.addr,
-            &w.estate.steward,
-            "POST",
-            &w.path("versions?base=1"),
-            &save,
+            CURRENT_SCHEMA_WIRE_VERSION as i32,
         )
-        .await;
-        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        .await
+        .expect("version 2");
+        assert_eq!(stored, 2);
 
         // An unrelated change to that very node: its note.
         let mut local = old.clone();
@@ -6207,6 +6206,129 @@ mod live {
             .await;
         assert_eq!(status, "422", "{}", String::from_utf8_lossy(&answer));
         assert_eq!(w.latest().await, 3);
+    }
+
+    /// A whole save (`POST …/versions`, which the floor plan and the live fallback use) is held
+    /// to the guards on what it writes that the head does not hold: a new 40-octet ssid is
+    /// refused; the same old 40-octet ssid saved again, with another field edited, is not.
+    #[tokio::test]
+    async fn a_whole_save_is_held_to_the_guards_on_new_values_only() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let by = w.estate.steward.account;
+        let long = "w".repeat(40);
+        let with_ssid = |base: &Graph, n: u128, ssid: &str| {
+            let mut g = base.clone();
+            g.begin_batch(BatchId(u(7_200_000 + n)), "wifi").unwrap();
+            let net = g
+                .insert_node(NodeKind::WifiNetwork, u(950 + n), prov_of(9500 + 2 * n, by))
+                .unwrap();
+            g.set_field(
+                net.into(),
+                WifiNetworkField::Ssid.key(),
+                scalar::Text(ssid.into()),
+                prov_of(9501 + 2 * n, by),
+            )
+            .unwrap();
+            g.end_batch().unwrap();
+            (g, net)
+        };
+        let save = |g: &Graph| {
+            save_body(
+                CURRENT_SCHEMA_WIRE_VERSION,
+                &fathom_workspace::write_plain(g).expect("writes"),
+            )
+        };
+
+        // New, over the head: refused, in the guard's words, and nothing stored.
+        let (bad, _) = with_ssid(&w.base, 1, &long);
+        let (status, answer) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &w.path("versions?base=1"),
+            &save(&bad),
+        )
+        .await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, "422", "{answer}");
+        assert!(answer.contains("at most 32 octets"), "{answer}");
+        assert_eq!(w.latest().await, 1);
+
+        // Thirty-two octets: kept.
+        let (good, _) = with_ssid(&w.base, 2, &"w".repeat(32));
+        let (status, answer) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &w.path("versions?base=1"),
+            &save(&good),
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+
+        // An old design holding a 40-octet ssid, stored below the routes as an old build did.
+        let (old, net) = with_ssid(&good, 3, &long);
+        let stored = designs::write_version(
+            &w.pool,
+            &w.ring,
+            w.estate.organisation,
+            by,
+            w.design,
+            &fathom_workspace::write_plain(&old).expect("writes"),
+            CURRENT_SCHEMA_WIRE_VERSION as i32,
+        )
+        .await
+        .expect("version 3");
+        assert_eq!(stored, 3);
+
+        // Saved whole again with its note edited: the old value is not this save's.
+        let mut noted = old.clone();
+        noted.begin_batch(BatchId(u(7_200_010)), "note").unwrap();
+        noted
+            .set_field(
+                net.into(),
+                WifiNetworkField::Note.key(),
+                scalar::Text("guest side".into()),
+                prov_of(9600, by),
+            )
+            .unwrap();
+        noted.end_batch().unwrap();
+        let (status, answer) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &w.path("versions?base=3"),
+            &save(&noted),
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 4);
+
+        // Renamed to another long name: a new value, refused.
+        let mut renamed = noted.clone();
+        renamed
+            .begin_batch(BatchId(u(7_200_011)), "rename")
+            .unwrap();
+        renamed
+            .set_field(
+                net.into(),
+                WifiNetworkField::Ssid.key(),
+                scalar::Text("v".repeat(33)),
+                prov_of(9601, by),
+            )
+            .unwrap();
+        renamed.end_batch().unwrap();
+        let (status, answer) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &w.path("versions?base=4"),
+            &save(&renamed),
+        )
+        .await;
+        assert_eq!(status, "422", "{}", String::from_utf8_lossy(&answer));
+        assert_eq!(w.latest().await, 4);
     }
 
     /// Timing only, not a claim: how the History panel's three reads scale with
@@ -9273,6 +9395,159 @@ fn a_payload_with_a_named_device(seed: u128, hostname: &str, serial: &str) -> (V
     )
 }
 
+/// A design with one access point that broadcasts one Wi-Fi network on VLAN 30 (MOD-10).
+fn a_payload_with_a_wifi_network(seed: u128, ssid: &str) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::{DeviceField, WifiNetworkField, WifiNetworkSecurity};
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 10)), "wifi fixture")
+        .expect("open batch");
+    let ap = g
+        .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov.clone())
+        .expect("device");
+    g.set_field(
+        ap.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier("ap-hall".into()),
+        prov.clone(),
+    )
+    .expect("hostname");
+    let net = g
+        .insert_node(NodeKind::WifiNetwork, Ulid(seed * 10 + 4), prov.clone())
+        .expect("network");
+    g.set_field(
+        net.into(),
+        WifiNetworkField::Ssid.key(),
+        scalar::Text(ssid.into()),
+        prov.clone(),
+    )
+    .expect("ssid");
+    g.set_field(
+        net.into(),
+        WifiNetworkField::VlanId.key(),
+        scalar::VlanId(30),
+        prov.clone(),
+    )
+    .expect("vlan");
+    g.set_field(
+        net.into(),
+        WifiNetworkField::Security.key(),
+        WifiNetworkSecurity::from_token("wpa3_personal"),
+        prov.clone(),
+    )
+    .expect("security");
+    g.insert_edge(EdgeKind::Broadcasts, Ulid(seed * 10 + 5), ap, net, prov)
+        .expect("broadcasts");
+    g.end_batch().expect("close batch");
+    fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
+}
+
+/// **A Wi-Fi network saved in a design is listed by the estate page for someone who may read
+/// that design, with its VLAN, security and access points, and not for someone who may not
+/// (MOD-10).** Visibility is the caller's readable designs, as for every other row; the SSID is
+/// not stored in the clear.
+#[tokio::test]
+async fn a_wifi_network_is_listed_for_a_reader_and_not_for_someone_without_read() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let reader = a_member_with(&pool, &ring, &estate, "reader", Some(Capability::Read)).await;
+    let outsider = a_member_with(&pool, &ring, &estate, "outsider", None).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    // An SSID is at most 32 octets (the guard on a whole save): a one-letter prefix keeps it under.
+    let ssid = unique("W");
+    let versions_path = format!(
+        "/organisations/{}/designs/{}/versions?base=0",
+        estate.organisation, design
+    );
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &versions_path,
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &a_payload_with_a_wifi_network(43, &ssid),
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    let page = format!("/organisations/{}/estate/page", estate.organisation);
+    let wifi = canon(vec![("kind", jstr("wifi"))]);
+    // The rebuild runs after the save goes quiet; poll for it.
+    let mut seen = String::new();
+    for _ in 0..40 {
+        let (status, body) = call(addr, &reader, "POST", &page, &wifi).await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        seen = String::from_utf8_lossy(&body).into_owned();
+        if seen.contains(&ssid) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(seen.contains(&ssid), "a reader sees the network: {seen}");
+    assert!(seen.contains("\"kind\":\"wifi\""), "{seen}");
+    assert!(seen.contains("\"vlan\":\"30\""), "{seen}");
+    assert!(seen.contains("\"security\":\"wpa3_personal\""), "{seen}");
+    assert!(seen.contains("\"aps\":1"), "{seen}");
+    assert!(seen.contains("ap-hall"), "{seen}");
+    assert!(seen.contains(&design.to_string()), "{seen}");
+
+    let (status, body) = call(addr, &outsider, "POST", &page, &wifi).await;
+    assert_eq!(status, "200");
+    assert!(
+        !String::from_utf8_lossy(&body).contains(&ssid),
+        "someone with no grant sees no network: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    let search = format!("/organisations/{}/estate/search", estate.organisation);
+    let (_, body) = call(
+        addr,
+        &reader,
+        "POST",
+        &search,
+        &canon(vec![("q", jstr(&ssid)), ("kind", jstr("wifi"))]),
+    )
+    .await;
+    assert!(
+        String::from_utf8_lossy(&body).contains(&ssid),
+        "found by SSID"
+    );
+    let (_, body) = call(
+        addr,
+        &outsider,
+        "POST",
+        &search,
+        &canon(vec![("q", jstr(&ssid))]),
+    )
+    .await;
+    assert!(!String::from_utf8_lossy(&body).contains(&ssid));
+
+    let su = support::superuser_client_on_test_database().await;
+    let leaked: i64 = su
+        .query_one(
+            "SELECT count(*) FROM estate_rows WHERE position($1::bytea IN sealed) > 0",
+            &[&ssid.as_bytes()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(leaked, 0, "the SSID is not stored in the clear");
+}
+
 /// **A device saved in one design is found by name and by serial from the estate search,
 /// and not by someone who cannot read that design.** The index stores neither in the clear.
 #[tokio::test]
@@ -10435,6 +10710,7 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         addresses: Vec::new(),
         ports: Vec::new(),
         work: None,
+        wifi: None,
     };
     let version_two = vec![
         row("e1", "device", "core-sw-01", "PE3714AF0001"),
@@ -10524,4 +10800,48 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         "version 2's rows replaced"
     );
     tx.rollback().await.expect("rollback");
+}
+
+/// **A new design is held to the guards: all it holds is new (an import, or a copy built in
+/// the browser).** A 40-octet SSID is refused and no design is made; 32 octets is kept.
+#[tokio::test]
+async fn a_new_design_with_a_refused_value_is_not_created() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let scope = repo::create_scope(
+        &pool,
+        estate.organisation,
+        estate.steward.account,
+        None,
+        ScopeKind::Network,
+        &unique("net"),
+    )
+    .await
+    .expect("scope");
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = format!(
+        "/organisations/{}/scopes/{}/designs",
+        estate.organisation, scope.id
+    );
+    let long = save_body(
+        CURRENT_SCHEMA_WIRE_VERSION,
+        &a_payload_with_a_wifi_network(44, &"w".repeat(40)),
+    );
+    let (status, resp) = call(addr, &drawer, "POST", &path, &long).await;
+    let resp = String::from_utf8_lossy(&resp).into_owned();
+    assert_eq!(status, "422", "{resp}");
+    assert!(resp.contains("at most 32 octets"), "{resp}");
+    // The guard runs before the row is inserted, in the same transaction: nothing is made.
+
+    let fits = save_body(
+        CURRENT_SCHEMA_WIRE_VERSION,
+        &a_payload_with_a_wifi_network(45, &"w".repeat(32)),
+    );
+    let (status, resp) = call(addr, &drawer, "POST", &path, &fits).await;
+    let resp = String::from_utf8_lossy(&resp).into_owned();
+    assert_eq!(status, "200", "{resp}");
+    assert!(resp.contains("\"latest_version\":1"), "{resp}");
 }

@@ -153,3 +153,34 @@ export async function takeNext(
   const r = jsonObject(await signedFetch('POST', `${base(organisation)}/next`, body(payload)), 'ip plan next');
   return { record: parseRecord(r.record), again: r.again === true };
 }
+
+/** The plan's names for each VLAN ID (kind `vlan`), for showing beside a number wherever a design states one (MOD-10,
+ * sign-off r-mod10-wifi, pick B). An ID planned in two groups under two names has both, joined by " / ". */
+export function planVlanNames(records: readonly PlanRecord[]): ReadonlyMap<number, string> {
+  const names = new Map<number, string[]>();
+  for (const r of records) {
+    if (r.kind !== 'vlan') continue;
+    const vid = Number(r.fields.vid);
+    const name = typeof r.fields.name === 'string' ? r.fields.name.trim() : '';
+    if (!Number.isInteger(vid) || name === '') continue;
+    const list = names.get(vid) ?? [];
+    if (!list.includes(name)) list.push(name);
+    names.set(vid, list);
+  }
+  return new Map([...names].map(([vid, list]) => [vid, [...list].sort((a, b) => a.localeCompare(b)).join(' / ')]));
+}
+
+/** "VLAN 30 · Home" when the plan names it, else "VLAN 30". */
+export function vlanWithName(vid: number, names?: ReadonlyMap<number, string>): string {
+  const name = names?.get(vid);
+  return name == null ? `VLAN ${vid}` : `VLAN ${vid} · ${name}`;
+}
+
+/** The organisation's VLAN names, read once; empty until the plan answers, and when it cannot be read. */
+export async function fetchPlanVlanNames(organisation: string): Promise<ReadonlyMap<number, string>> {
+  try {
+    return planVlanNames((await fetchPlan(organisation)).records);
+  } catch {
+    return new Map();
+  }
+}

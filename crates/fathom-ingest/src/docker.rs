@@ -397,6 +397,25 @@ impl Acc {
 }
 
 /// Pasted text a message may repeat: short, and not credential-shaped.
+/// A port as written, echoed only when it is made of what a port spec is made of (digits, `.`,
+/// `:`, `-`, `[`, `]`, and a `/tcp`, `/udp` or `/sctp` at the end); else "a port". A skipped
+/// note never quotes other pasted text: only names that are kept, through [`echo`].
+fn echo_port(s: &str) -> String {
+    let body = ["/tcp", "/udp", "/sctp"]
+        .iter()
+        .find_map(|p| s.strip_suffix(p))
+        .unwrap_or(s);
+    let shaped = !body.is_empty()
+        && body
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ':' | '-' | '[' | ']'));
+    if shaped {
+        echo(s)
+    } else {
+        "a port".to_owned()
+    }
+}
+
 fn echo(s: &str) -> String {
     if !echo_safe(s) {
         return "(a value)".to_owned();
@@ -558,7 +577,7 @@ fn read_ps_record(rec: &Yv, acc: &mut Acc) {
                 }
             }
             PsPort::Exposed(n) => acc.exposed_only += n,
-            PsPort::Skip(why) => acc.skip(format!("{label}: port {}", echo(entry)), why),
+            PsPort::Skip(why) => acc.skip(format!("{label}: port {}", echo_port(entry)), why),
         }
     }
     for n in &out.networks {
@@ -777,11 +796,10 @@ fn read_compose(root: &Yv, acc: &mut Acc) {
     let mut default_unattached = 0u32;
     let mut unnamed = 0u32;
     for (svc, def) in services {
+        // Not a map: often a service's `environment:` dedented to service level, so the key is
+        // a variable's name (`PGPASSWORD`), and a name never leaves (module doc). Not echoed.
         let Yv::Map(fields) = def else {
-            acc.skip(
-                format!("service {}", echo(svc)),
-                "it is not a map of settings",
-            );
+            acc.skip("a service", "it is not a map of settings");
             continue;
         };
         let mut c = DockerContainer {
@@ -831,9 +849,9 @@ fn read_compose(root: &Yv, acc: &mut Acc) {
                 }
                 other => {
                     let w = v.weight();
-                    if let Yv::Alias(a) = v {
+                    if let Yv::Alias(_) = v {
                         acc.skip(
-                            format!("{label}: {} = *{}", echo(other), echo(a)),
+                            format!("{label}: a setting given as an alias"),
                             "aliases are not followed, so it is not read",
                         );
                     }
@@ -876,9 +894,9 @@ fn read_compose(root: &Yv, acc: &mut Acc) {
                         }
                         m.iter().map(|(k, _)| k.as_str()).collect()
                     }
-                    Some(Yv::Alias(a)) => {
+                    Some(Yv::Alias(_)) => {
                         acc.skip(
-                            format!("{label}: networks = *{}", echo(a)),
+                            format!("{label}: networks given as an alias"),
                             "aliases are not followed, so its networks are not read",
                         );
                         Vec::new()
@@ -905,7 +923,7 @@ fn read_compose(root: &Yv, acc: &mut Acc) {
                     let name = match keys.get(key) {
                         Some(NetName::Named(n)) => n.clone(),
                         Some(NetName::Unusable(why)) => {
-                            acc.skip(format!("{label}: network {}", echo(key)), why.clone());
+                            acc.skip(format!("{label}: a network"), why.clone());
                             continue;
                         }
                         None if key == "default" => match &implicit_default {
@@ -1071,7 +1089,7 @@ fn read_ipam(
                     );
                 } else if text.contains(':') {
                     acc.skip(
-                        format!("{label}: IPv6 {k} {}", echo(text)),
+                        format!("{label}: an IPv6 {k}"),
                         "IPv6 is not recorded yet (IPv4 first, ADR-0058 decision 8)",
                     );
                 } else {
@@ -1084,7 +1102,7 @@ fn read_ipam(
                     };
                     if !ok {
                         acc.skip(
-                            format!("{label}: {k} {}", echo(text)),
+                            format!("{label}: a {k}"),
                             "it is not an IPv4 address in the form Docker takes",
                         );
                     } else if is_subnet {
@@ -1102,9 +1120,9 @@ fn read_ipam(
 fn read_compose_ports(v: &Yv, c: &mut DockerContainer, label: &str, acc: &mut Acc) {
     let items = match v {
         Yv::Seq(items) => items.as_slice(),
-        Yv::Alias(a) => {
+        Yv::Alias(_) => {
             acc.skip(
-                format!("{label}: ports = *{}", echo(a)),
+                format!("{label}: ports given as an alias"),
                 "aliases are not followed, so its ports are not read",
             );
             return;
@@ -1119,14 +1137,11 @@ fn read_compose_ports(v: &Yv, c: &mut DockerContainer, label: &str, acc: &mut Ac
         let result = match item {
             Yv::Str(s) => short_port(s),
             Yv::Map(_) => long_port(item, acc),
-            Yv::Alias(a) => Err(PortProblem::Skip(format!(
-                "alias *{} is not followed",
-                echo(a)
-            ))),
+            Yv::Alias(_) => Err(PortProblem::Skip("an alias is not followed".to_owned())),
             _ => Err(PortProblem::Skip("not a port".to_owned())),
         };
         let shown = match item {
-            Yv::Str(s) => echo(s),
+            Yv::Str(s) => echo_port(s),
             _ => "a long-form port".to_owned(),
         };
         match result {
@@ -2621,6 +2636,43 @@ volumes:
         );
         assert!(r.containers.iter().all(|c| !c.name.contains(' ')));
         assert!(r.networks.iter().all(|n| !n.name.contains(' ')));
+    }
+
+    #[test]
+    fn an_environment_dedented_to_service_level_names_no_variable() {
+        // `environment:` lost its indent, so its variables read as services with a scalar value.
+        let r = read("services:\n  db:\n    image: postgres\n    environment:\n  PGPASSWORD: hunter22\n  POSTGRES_USER: app\n");
+        let all = format!("{r:?}");
+        assert!(
+            !all.contains("PGPASSWORD")
+                && !all.contains("POSTGRES_USER")
+                && !all.contains("hunter22"),
+            "{all}"
+        );
+        assert!(r
+            .skipped
+            .iter()
+            .any(|s| s.why.contains("not a map of settings")));
+        assert_eq!(container(&r, "db").name, "db");
+    }
+
+    #[test]
+    fn a_skipped_note_quotes_no_pasted_text_but_a_kept_name() {
+        // `environment:` dedented one level: its variables read as the service's own settings,
+        // one of them an alias. Nor does a port, a subnet or an alias name come back.
+        let r = read("x-db: &dbpass hunter22\nservices:\n  db:\n    image: postgres\n    environment:\n    PGPASSWORD: *dbpass\n    ports: [\"k3yk3y\", *dbpass]\n    networks: *dbpass\nnetworks:\n  n:\n    ipam:\n      config:\n        - subnet: tok7q\n          gateway: \"fd00::1\"\n");
+        let all = format!("{r:?}");
+        for secret in [
+            "PGPASSWORD",
+            "dbpass",
+            "hunter22",
+            "k3yk3y",
+            "tok7q",
+            "fd00",
+        ] {
+            assert!(!all.contains(secret), "{secret} in {all}");
+        }
+        assert!(all.contains("service db"), "{all}");
     }
 
     #[test]
