@@ -30,6 +30,7 @@ DRIVES=(
   first-design      # a saved design, two browsers editing it live
   add-equipment     # opening the sample and the equipment list against the real server
   two-custodies     # one person with two custodies: account and operator sign-ins
+  node-identity     # a select or a drag redraws only the devices it changed (#72)
 )
 [ "$#" -gt 0 ] && DRIVES=("$@")
 
