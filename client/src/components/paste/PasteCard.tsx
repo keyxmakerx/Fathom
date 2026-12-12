@@ -14,7 +14,7 @@ export type PasteState =
   | { kind: 'ask' }
   | { kind: 'reading' }
   | { kind: 'which'; candidates: PastePlatform[] }
-  | { kind: 'card'; preview: PastePreview; base: unknown }
+  | { kind: 'card'; preview: PastePreview; base: unknown; /** The version it was read with, when there is something to say (`readingLine`). */ reading?: string | null }
   | { kind: 'refused'; message: string }
   /** MOD-8: Docker output, read; `DockerCard` draws this one, not `PasteCard`. */
   | { kind: 'docker'; read: DockerRead };
@@ -152,6 +152,12 @@ export function PasteCard({ state, onText, onPlatform, onChoose, onCancel }: Pas
               ? 'The gate found no credentials to destroy.'
               : `The gate destroyed ${total} ${total === 1 ? 'value' : 'values'} before anything was stored: ${preview.destroyed.map(destroyedText).join(', ')}.`}
           </p>
+
+          {state.kind === 'card' && state.reading != null && (
+            <p className="paste-card__note" data-testid="paste-reading">
+              {state.reading}
+            </p>
+          )}
 
           <fieldset className="paste-card__choice">
             {preview.match !== null && (

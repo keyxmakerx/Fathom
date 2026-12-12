@@ -498,6 +498,10 @@ fn made_only_by(graph: &Graph, batch: &Batch, actor: Actor) -> bool {
 enum Read {
     /// Line by line; `true` counts bare adjacency (`looks_like_credential_bare`).
     Lines(bool),
+    /// A `Capture`: line by line with bare adjacency, reading the ingest gate's own markers as the
+    /// secrets they replaced ([`capture_credential_line`]). Only a capture has been through the
+    /// gate, so only a capture's markers are filled values; anywhere else a marker is text.
+    Capture,
     /// `PlanStep.targets`: ids per line, nothing typed.
     Targets,
     /// `PlanStep.edit`: tab-separated; only a `field` edit's fourth part is a typed value.
@@ -535,7 +539,7 @@ fn gated_fields() -> Vec<(NodeKind, fathom_ir::bag::FieldKey, &'static str, Read
             NodeKind::Capture,
             CaptureField::Text.key(),
             "Capture",
-            Read::Lines(true),
+            Read::Capture,
         ),
         (NodeKind::Note, NoteField::Text.key(), "Note", prose),
         (NodeKind::Doc, DocField::Title.key(), "Doc", Read::Doc),
@@ -698,7 +702,7 @@ fn credential_in_edge_text(
         .find(|(k, f, _, _)| *k == kind && *f == key)
         .and_then(|(_, _, label, read)| match read {
             Read::Lines(bare) => credential_line(text, bare).map(|l| (label, l)),
-            Read::Targets | Read::Edit | Read::Account | Read::Doc => None,
+            Read::Capture | Read::Targets | Read::Edit | Read::Account | Read::Doc => None,
         })
 }
 
@@ -800,9 +804,21 @@ pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
         .map(|(idx, _)| idx + 1)
 }
 
+/// [`credential_line`] for a `Capture`, the one field the ingest gate has been through. Its
+/// markers are read as the secrets they replaced (`looks_like_credential_after_gate`, shared with
+/// the device reader): a capture is stored after the gate redacted it, so `enable secret
+/// <REDACTED:password>` is what arrives, and reading the marker as text refused every redacted
+/// paste. A word typed beside a marker is still read as the value.
+pub fn capture_credential_line(text: &str) -> Option<usize> {
+    text.lines()
+        .position(fathom_ingest::redact::looks_like_credential_after_gate)
+        .map(|idx| idx + 1)
+}
+
 fn read_line(graph: &Graph, text: &str, read: Read) -> Option<usize> {
     match read {
         Read::Lines(bare) => credential_line(text, bare),
+        Read::Capture => capture_credential_line(text),
         Read::Doc => crate::doc_text::doc_credential_line(graph, text),
         Read::Targets => parts_credential_line(graph, text, '\n', None),
         Read::Account => {

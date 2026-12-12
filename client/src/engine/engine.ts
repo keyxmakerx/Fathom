@@ -3,7 +3,7 @@
 // itself never runs here — it runs inside `fathom-wasm` (CLAUDE.md rule 4)
 // — this file only speaks the wire protocol to it.
 import { concatBytes, fromHex, lp } from '../crypto/bytes';
-import { fetchServedDictionaries } from '../api/engines';
+import { fetchDesignEngines, fetchServedDictionaries, type DesignEngines } from '../api/engines';
 import { cableGestureFrame, fieldGestureFrame, packDict, pasteFrame, type CableEnd, type PastePlatform, type PlatformDictionary } from './frames';
 import { decodeReply, type FaceRow } from './protocol';
 import { ERRORS, FACES, OPCODES, errorName } from './protocol.constants';
@@ -13,10 +13,12 @@ import { type ByteLoader, type EngineWasm, fetchLoader, loadWasm } from './wasm'
  *
  * - `'server'` (the app): the enabled engines' dictionaries, `GET /engines/dictionaries`
  *   (ADR-0044 Phase 5). What the gate redacts depends on what the operator installed.
+ * - `{ design }` (an open design): the version of each engine that design reads with
+ *   (ADR-0044 Rule 4), `GET /organisations/{o}/designs/{d}/engines`.
  * - `'none'`: no dictionary at all, for a caller that never pastes (the vault's key
  *   derivation). A paste is refused by the module itself (`no statement dictionary is loaded`).
  * - a list: these dictionaries, for tests (`./treeDictionaries`). */
-export type DictionarySource = 'server' | 'none' | readonly PlatformDictionary[];
+export type DictionarySource = 'server' | 'none' | { design: { organisationId: string; designId: string } } | readonly PlatformDictionary[];
 
 const DEFAULT_MODULE_URL = '/engine/fathom_wasm.wasm';
 
@@ -925,10 +927,14 @@ function readChecksReply(rows: FaceRow[]): ChecksResult {
 
 async function dictionariesFrom(
   source: DictionarySource,
-): Promise<{ dictionaries: readonly PlatformDictionary[]; problem: string | null }> {
+): Promise<{ dictionaries: readonly PlatformDictionary[]; problem: string | null; design?: DesignEngines }> {
   if (source === 'none') return { dictionaries: [], problem: null };
-  if (source !== 'server') return { dictionaries: source, problem: null };
+  if (Array.isArray(source)) return { dictionaries: source, problem: null };
   try {
+    if (typeof source === 'object' && 'design' in source) {
+      const design = await fetchDesignEngines(source.design.organisationId, source.design.designId);
+      return { dictionaries: design.dictionaries, problem: null, design };
+    }
     return { dictionaries: (await fetchServedDictionaries()).dictionaries, problem: null };
   } catch (e) {
     return {
@@ -961,8 +967,20 @@ export class Engine {
     return this.trap != null;
   }
 
-  /** The dictionaries this engine booted with: each platform and the engine it came from. */
-  dictionaries: readonly { platform: string; engine?: string }[] = [];
+  /** The dictionaries this engine booted with: each platform, the engine and version it came from, and whether it
+   * is the image's own (the floor). */
+  dictionaries: readonly { platform: string; engine?: string; version?: number; floor?: boolean }[] = [];
+
+  /** For a design's engine: each engine's version for that design, its pin and the upgrade offer. */
+  designEngines: DesignEngines | null = null;
+
+  /** Told the platform of every paste the module read, after it read it: a design pins the version it read with. */
+  onRead: ((platform: string) => void) | null = null;
+
+  private told(result: PasteResult): PasteResult {
+    if (result.summary.platform !== '') this.onRead?.(result.summary.platform);
+    return result;
+  }
 
   /** Why the server's dictionaries did not load, when they did not. The engine still boots, so
    * a design still draws; a paste is refused by the module, and the paste sheet shows this. */
@@ -989,7 +1007,8 @@ export class Engine {
         throw new Error(`OP_DICT for ${dict.platform} returned an unexpected non-empty, non-error reply`);
       }
     }
-    engine.dictionaries = served.dictionaries.map((d) => ({ platform: d.platform, engine: d.engine }));
+    engine.dictionaries = served.dictionaries.map((d) => ({ platform: d.platform, engine: d.engine, version: d.version, floor: d.floor }));
+    engine.designEngines = served.design ?? null;
     return engine;
   }
 
@@ -1061,7 +1080,7 @@ export class Engine {
     const nonce = crypto.getRandomValues(new Uint8Array(16));
     const frame = pasteFrame(text, confirm, now, nonce, platform);
     const rows = this.callFaces(OPCODES.OP_PASTE, frame);
-    return readPasteReply(rows);
+    return this.told(readPasteReply(rows));
   }
 
   /** `OP_INV_ROWS`: one inventory kind's rows, undecoded — callers that only
@@ -1160,7 +1179,7 @@ export class Engine {
     frame.set(idBytes, prefix.length + idLen.length);
     frame.set(textBytes, prefix.length + idLen.length + idBytes.length);
     const rows = this.callFaces(OPCODES.OP_PASTE_INTO, frame);
-    return readPasteReply(rows);
+    return this.told(readPasteReply(rows));
   }
 
   /** `OP_REDACT_TEXT` (ADR-0053 §6): the gate alone, for a pasted note — the

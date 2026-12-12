@@ -1631,6 +1631,47 @@ async fn the_runtime_role_cannot_file_an_unknown_type_or_a_type_on_the_wrong_cha
     tx.rollback().await.expect("rollback");
 }
 
+/// Every migration from zero on a database of its own, and then a `design_engine_pinned` entry on
+/// an organisation chain. Migrations fill gaps, so on a new server the type list a later number
+/// writes is the one that stands: 0172 once carried this type and 0190's union, running after it,
+/// dropped it. 0300 carries 0190's list plus this type (ADR-0044 Rule 4, pinned per design).
+#[tokio::test]
+async fn a_fresh_server_files_design_engine_pinned_on_an_organisation_chain() {
+    let pool = support::isolated_deployment("engine_pin_types").await;
+    let ring = keyring(72);
+    let (account, org) = an_org_chain(&pool, &ring, 1).await;
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    repo::open_tenant_context(&tx, org, account)
+        .await
+        .expect("tenant context");
+    let inserted = tx
+        .execute(
+            CLONE_ENTRY_SQL,
+            &[&org.to_string(), &"design_engine_pinned"],
+        )
+        .await
+        .expect("`design_engine_pinned` belongs on an organisation chain");
+    assert_eq!(inserted, 1);
+    tx.rollback().await.expect("rollback");
+    // And the types 0190 gathered are all still there: one from each migration it unioned.
+    for entry_type in [
+        "order_event",
+        "view_link_made",
+        "log_shipping_set",
+        "device_read_swept",
+    ] {
+        let tx = client.transaction().await.expect("begin");
+        repo::open_tenant_context(&tx, org, account)
+            .await
+            .expect("tenant context");
+        tx.execute(CLONE_ENTRY_SQL, &[&org.to_string(), &entry_type])
+            .await
+            .unwrap_or_else(|e| panic!("{entry_type} was dropped: {e}"));
+        tx.rollback().await.expect("rollback");
+    }
+}
+
 #[tokio::test]
 async fn the_constraint_pairs_rewrap_with_both_chains_it_is_filed_on() {
     // A re-wrap is deployment-wide, so it is recorded twice: the tenant-level

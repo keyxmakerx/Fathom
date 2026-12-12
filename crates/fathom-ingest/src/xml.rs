@@ -1010,6 +1010,24 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
                 span,
                 text: readable(frame::slice(&capture, span)),
             });
+        } else {
+            // A comment beside an element on the same line (`<if>em0</if> <!-- old root pw Cm4z
+            // -->`) is swept on its own, so the statement keeps its own reading. Found by an attack
+            // round on 2026-12-12: it was never read.
+            for c in doc.iter().flat_map(|d| d.comments.iter()) {
+                if line_of(c.start) == idx {
+                    noise.push(UnshapedLine {
+                        line: line.ordinal,
+                        span: *c,
+                        tokens: word_tokens(&capture, *c),
+                    });
+                    decoded.push(DecodedSweep {
+                        line: line.ordinal,
+                        span: *c,
+                        text: readable(frame::slice(&capture, *c)),
+                    });
+                }
+            }
         }
     }
 

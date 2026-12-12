@@ -1291,3 +1291,20 @@ fn a_secret_in_a_vpn_is_found() {
     g.end_batch().unwrap();
     assert_eq!(fathom_workspace::find_credential(&g), None);
 }
+
+/// Only a `Capture` has been through the ingest gate, so only a capture reads the gate's markers as
+/// filled values (2026-12-12). A typed field, read bare or as prose, reads a marker as text: a
+/// marker there is something a person typed.
+#[test]
+fn only_a_capture_reads_a_marker_as_a_filled_value() {
+    let gated = "enable secret <REDACTED:password>";
+    assert_eq!(fathom_workspace::capture_credential_line(gated), None);
+    assert_eq!(fathom_workspace::credential_line(gated, true), Some(1));
+    // A value typed beside the marker is refused in a capture too.
+    assert_eq!(
+        fathom_workspace::capture_credential_line(
+            "hostname r1\nenable secret <REDACTED:password> 12345678"
+        ),
+        Some(2)
+    );
+}

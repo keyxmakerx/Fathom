@@ -57,6 +57,7 @@ import { deviceChassis, jotPlates, jotSpot, originOf } from '../jot/jotLayout';
 import { PasteCard, type PasteState } from '../paste/PasteCard';
 import { DockerCard } from '../paste/DockerCard';
 import { appliedNotice, containerViews, looksLikeDocker } from '../paste/dockerPaste';
+import { readingLine } from '../engines/ReadingEnginesSheet';
 import { SuggestCard } from '../suggest/SuggestCard';
 import { FolderCard } from '../paste/FolderCard';
 import { applyFolder, dragHasFiles, filesFromDrop, planFolder, type FolderFile, type FolderRow } from '../paste/configFolder';
@@ -578,7 +579,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
   const { mirrorRef, engineRef, mirrorLoadedDocRef, discardTrapped, ensureMirror, loadInto, loadCostMs } = designEngine;
-  const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
+  const { withMirror, mirrorNow, readFresh } = useMirrorFor(designEngine, doc);
   const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror, organisationId: session.organisationId });
   const hostnames = useHostnameActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const dns = useDnsActions({ doc, canDraw, accountId, applyDocChange, withMirror });
@@ -729,21 +730,21 @@ export function RacksPlace(props: RacksPlaceProps) {
     (deviceId: string, text: string, platform?: PastePlatform) => {
       setPasteRefusal(null);
       setDrawerAsk(null);
-      withMirror()
-        .then((mirror) => {
+      // Read with what the server serves this design now (`readFresh`); kept only once that is settled.
+      readFresh((mirror) => mirror.pasteInto(deviceId, text, platform ?? (doc ? devicePlatform(doc, deviceId) : null) ?? undefined, accountId ?? undefined).doc)
+        .then((nextDoc) => {
           // Door three, ADR-0052 §4: "the human answer ADR-0010 asks for" —
           // `pasteInto`'s own reply already carries `PasteResult`, but the
           // drawer's own gutter (built/kept/destroyed) is derived from the
           // saved document's own provenance on reopen (`document/capture.ts`'s
           // `captureOf`, ADR-0052 §3) rather than kept from this reply, so
           // only the `Document` it returns is used here.
-          const { doc: nextDoc } = mirror.pasteInto(deviceId, text, platform ?? (doc ? devicePlatform(doc, deviceId) : null) ?? undefined, accountId ?? undefined);
-          // `nextDoc` names the signed-in account on what the paste wrote
-          // (`mirror.ts`'s `pasteInto`); the module still holds it as
-          // `LOCAL`'s, so it is not the document the module holds, and the
-          // next call to reach for the mirror (a hover, a second paste, the
-          // inside stop) loads this one in first.
-          mirrorLoadedDocRef.current = null;
+          // The module holds exactly this document only when the paste was left as `LOCAL`'s: its own
+          // `OP_EXPORT_PLAIN` is what `nextDoc` was read back from (`mirror.ts`'s `pasteInto`), so the next
+          // call to reach for the mirror need not pay `writePlain`/`loadPlain` again. Once `nextDoc` names
+          // the signed-in account on what the paste wrote, the module's copy still says `LOCAL`, so the next
+          // call loads this one in first.
+          mirrorLoadedDocRef.current = accountId == null ? nextDoc : null;
           applyDocChange(nextDoc);
           const pasted = captureOf(nextDoc, deviceId);
           if (pasted != null) setPastedNote(pastedNotice(countsOfCapture(pasted)));
@@ -760,7 +761,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           else setPasteRefusal(refusalSentence(error));
         });
     },
-    [withMirror, applyDocChange, doc, mirrorLoadedDocRef, accountId],
+    [readFresh, applyDocChange, doc, mirrorLoadedDocRef, accountId],
   );
 
   // ADR-0052 §5 — "when a chassis is selected
@@ -1391,14 +1392,16 @@ export function RacksPlace(props: RacksPlaceProps) {
         return;
       }
       setPasteState({ kind: 'reading' });
-      withMirror()
-        .then((mirror) => {
-          const at = openSpot();
-          const preview = previewPaste(mirror, doc, text, at, actorOpts(accountId), platform);
-          // The module now holds the scratch design the preview was read from.
-          mirrorLoadedDocRef.current = null;
-          setPasteState({ kind: 'card', preview, base: doc });
-        })
+      readFresh((mirror) => {
+        const at = openSpot();
+        // Said from what the design read with before this paste; the pin it sets lands after.
+        const engine = engineRef.current;
+        const preview = previewPaste(mirror, doc, text, at, actorOpts(accountId), platform);
+        // The module now holds the scratch design the preview was read from.
+        mirrorLoadedDocRef.current = null;
+        return { preview, reading: engine == null ? null : readingLine(engine.dictionaries, engine.designEngines, preview.platform) };
+      })
+        .then(({ preview, reading }) => setPasteState({ kind: 'card', preview, base: doc, reading }))
         .catch((error: unknown) => {
           mirrorLoadedDocRef.current = null;
           const candidates = platformChoices(error);
@@ -1410,7 +1413,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           setPasteState({ kind: 'refused', message: tidySentence(refusalFor(error)?.refused ?? refusalSentence(error)) });
         });
     },
-    [doc, canDraw, withMirror, openSpot, accountId, selectedChassis, mirrorLoadedDocRef],
+    [doc, canDraw, readFresh, openSpot, accountId, selectedChassis, mirrorLoadedDocRef, engineRef],
   );
   const dockerActor = useMemo(() => actorOpts(accountId), [accountId]);
   // MOD-8: Docker output (`docker ps --format json` lines or a compose file) is read before any config platform is
@@ -1436,27 +1439,29 @@ export function RacksPlace(props: RacksPlaceProps) {
       const only = files.length === 1 ? files[0]! : null;
       if (only !== null && only.tooLarge !== true && worthReading(only.text)) return startPaste(only.text);
       setPasteState(null);
-      withMirror()
-        .then((mirror) => {
-          const rows = planFolder(mirror, doc, files);
-          mirrorLoadedDocRef.current = null;
-          setFolder({ files, rows, base: doc });
-        })
+      readFresh((mirror) => {
+        const rows = planFolder(mirror, doc, files);
+        mirrorLoadedDocRef.current = null;
+        return rows;
+      })
+        .then((rows) => setFolder({ files, rows, base: doc }))
         .catch((error: unknown) => {
           mirrorLoadedDocRef.current = null;
           setPasteState({ kind: 'refused', message: tidySentence(refusalFor(error)?.refused ?? refusalSentence(error)) });
         });
     },
-    [doc, canDraw, withMirror, startPaste, mirrorLoadedDocRef],
+    [doc, canDraw, readFresh, startPaste, mirrorLoadedDocRef],
   );
   const handleFolderAdd = useCallback(
     (rows: FolderRow[]) => {
       if (folder == null || doc == null) return;
       if (folder.base !== doc) return setFolder({ ...folder, refusal: 'The design changed while this was open. Drop the folder again.' });
-      withMirror()
-        .then((mirror) => {
-          const next = applyFolder(mirror, doc, folder.files, rows, openSpots, actorOpts(accountId));
-          mirrorLoadedDocRef.current = null;
+      readFresh((mirror) => {
+        const next = applyFolder(mirror, doc, folder.files, rows, openSpots, actorOpts(accountId));
+        mirrorLoadedDocRef.current = null;
+        return next;
+      })
+        .then((next) => {
           if (next !== doc) applyDocChange(next);
           setFolder(null);
         })
@@ -1465,7 +1470,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           setFolder({ ...folder, refusal: tidySentence(refusalFor(error)?.refused ?? refusalSentence(error)) });
         });
     },
-    [folder, doc, withMirror, openSpots, accountId, applyDocChange, mirrorLoadedDocRef],
+    [folder, doc, readFresh, openSpots, accountId, applyDocChange, mirrorLoadedDocRef],
   );
   useEffect(() => {
     if (!canDraw || doc == null) return;

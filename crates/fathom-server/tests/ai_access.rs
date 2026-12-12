@@ -366,6 +366,7 @@ async fn app_with(
         ai_connector: connector,
         termix: None,
         device_reader: None,
+        engines: None,
         log_ship: Default::default(),
     };
     fathom_server::api::router(api_state)

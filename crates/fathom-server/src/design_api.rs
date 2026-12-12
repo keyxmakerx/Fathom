@@ -144,6 +144,9 @@ pub struct DesignApiState {
     /// ADR-0082: the device reader, when the operator set `FATHOM_DEVICE_READ=on`; `None`
     /// means no organisation can turn reading on and nothing is sent to a reader.
     pub device_reader: Option<Arc<dyn crate::device_read::Transport>>,
+    /// ADR-0044: the installed engines' checks and the image's engines, for the version each
+    /// design reads with (`engine_pins.rs`). `None` answers those routes 503.
+    pub engines: Option<Arc<crate::engines::EngineContext>>,
     /// Sign-off d49: the operator's log servers and the bounds on what waits for them.
     pub log_ship: Arc<crate::log_ship::LogShipConfig>,
 }
@@ -408,6 +411,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(device_read_routes::routes())
         .merge(discovery_routes::routes())
         .merge(orders_routes::routes())
+        .merge(engine_pin_routes::routes())
         .merge(shared_view_routes::routes())
         .merge(unsorted_routes::routes())
         .merge(view_link_routes::routes())
@@ -461,7 +465,9 @@ macro_rules! in_org {
 mod ai_routes;
 mod body;
 mod device_read_routes;
+// The engine version each design reads with (ADR-0044 Rule 4).
 mod discovery_routes;
+mod engine_pin_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;
 

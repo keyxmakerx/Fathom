@@ -566,6 +566,18 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0170_engines.sql",
         sql: include_str!("../migrations/0170_engines.sql"),
     },
+    // Every version of an engine kept, and the version each design reads with (ADR-0044 Rule 4,
+    // second half).
+    Migration {
+        version: 171,
+        name: "0171_engine_versions.sql",
+        sql: include_str!("../migrations/0171_engine_versions.sql"),
+    },
+    Migration {
+        version: 172,
+        name: "0172_design_engine_pins.sql",
+        sql: include_str!("../migrations/0172_design_engine_pins.sql"),
+    },
     // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
     // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
     // 0189 were given to this work by the director thread.
@@ -586,6 +598,13 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 200,
         name: "0200_design_shared_views.sql",
         sql: include_str!("../migrations/0200_design_shared_views.sql"),
+    },
+    // 0190's chain entry types plus `design_engine_pinned` (0172's pins), run after 0190 so the
+    // union does not drop it on a new server.
+    Migration {
+        version: 300,
+        name: "0300_entry_types_pins.sql",
+        sql: include_str!("../migrations/0300_entry_types_pins.sql"),
     },
 ];
 
