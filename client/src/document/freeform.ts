@@ -216,11 +216,12 @@ export function createFreeBox(doc: Document, opts: CreateFreeBoxOptions): Create
   return { doc: foldFrom(working, doc.batches.length), chassisId: chassis.id, deviceId: device.id };
 }
 
-/** Folds the batches added after `from` into one undo step. */
-export function foldFrom(doc: Document, from: number): Document {
+/** Folds the batches added after `from` into one undo step, called `label` when one is given (else the first's). */
+export function foldFrom(doc: Document, from: number, label?: string): Document {
   const added = doc.batches.slice(from);
-  if (added.length < 2) return doc;
-  const merged = { ...added[0]!, ops: added.flatMap((x) => x.ops) };
+  if (added.length === 0) return doc;
+  if (added.length < 2 && label === undefined) return doc;
+  const merged = { ...added[0]!, ops: added.flatMap((x) => x.ops), ...(label !== undefined ? { label } : {}) };
   return { ...doc, batches: [...doc.batches.slice(0, from), merged] };
 }
 

@@ -85,7 +85,7 @@ export function ViewRow({ view: v, active, count, onOpen, actions }: ViewRowProp
       >
         <span>
           {v.name}
-          <span className="inventory-place__who">{WHO_WORD[v.who]}</span>
+          <span className="inventory-place__who">{v.design ? 'This design' : WHO_WORD[v.who]}</span>
         </span>
         <span className="inventory-place__count">{count}</span>
       </button>

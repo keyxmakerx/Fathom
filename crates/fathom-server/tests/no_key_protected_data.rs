@@ -418,6 +418,21 @@ const TABLES: &[TableClaim] = &[
               the action word, the chain entry's sequence, the key epoch.",
     },
     TableClaim {
+        name: "engines",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "engine packs as an operator installed them (migration 0170, ADR-0044 Phase 5): \
+              each pack is the dictionary the browser's redaction gate loads, licensed for anyone \
+              to read, plus its id, version, state, digest, signer fingerprint and row seal. No \
+              design, no credential, no key.",
+    },
+    TableClaim {
+        name: "engine_author_keys",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "the operator's list of trusted engine author keys (migration 0170): public keys, \
+              their fingerprints, the name the operator gave each, who added it and the row \
+              seal. A public key is public.",
+    },
+    TableClaim {
         name: "member_termix",
         protection: Protection::NoKeyProtectedMaterial,
         why: "Termix switched off for one person (0056): ids, one boolean, who set it and when. \
@@ -777,6 +792,35 @@ const TABLES: &[TableClaim] = &[
         protection: Protection::NoKeyProtectedMaterial,
         why: "per organisation: whether work titles go in notices, the last day due-tomorrow \
               mails were checked, and which Steward last changed the switch.",
+    },
+    TableClaim {
+        name: "organisation_log_shipping",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "Sign-off d49: where an organisation's trail is shipped (a host the operator listed, a \
+              port and a path), how, how much each entry carries, the pinned certificate's SHA-256 \
+              and subject, the id of the vault login an HTTPS token comes from, who set it, and \
+              the sender's last result. The token is never kept here: it is opened from the vault \
+              under vault.key for each batch.",
+    },
+    TableClaim {
+        name: "log_ship_spool",
+        protection: Protection::KeyProtected {
+            columns: &["body_ct"],
+            under: "a subkey of the site chain key (`fathom/log-ship/v1`). The AAD names the \
+                  organisation and the part.",
+        },
+        why:
+            "Sign-off d49: trail entries waiting to be shipped. Who, when, which design, the kind \
+              of change and (as the Steward chose) the thing's name and values are all sealed in \
+              `body_ct`; in the clear only the organisation id and when it was queued.",
+    },
+    TableClaim {
+        name: "scope_trail_reading",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "Sign-off d49: a folder's rule that only Draw and Steward read its trail. Two ids, one \
+              boolean, who set it and when.",
     },
     TableClaim {
         name: "operator_requests",
@@ -1213,6 +1257,23 @@ const TABLES: &[TableClaim] = &[
         why: "per organisation and person, the latest time a Steward signed them out there, \
               as a whole second: ids and a number. Sessions issued before it are refused in \
               that organisation.",
+    },
+    TableClaim {
+        name: "view_link_settings",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "per organisation, whether view links are allowed, a generation number, and who \
+              changed it when (#50, 0091): a flag, a number, an id and a time.",
+    },
+    TableClaim {
+        name: "view_links",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "a view link's snapshot of a design (#50, 0091): one sealed blob holding the \
+              narrowed design, its name and the catalogue models it uses. The plaintext \
+              columns are ids, the SHA-256 of the link's token (never the token), times, the \
+              two ticks and open counts.",
     },
 ];
 

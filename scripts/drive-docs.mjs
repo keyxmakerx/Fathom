@@ -130,12 +130,13 @@ try {
   await page.waitForSelector('.drawing', { timeout: 15_000 });
   await page.waitForFunction(() => document.querySelectorAll('.react-flow__node-chassis').length === 2, null, { timeout: 15_000 });
 
-  // 1 - a device's panel has a Docs line with "+ Add a doc".
+  // 1 - a device's panel has a Docs tab with "+ Add a doc".
   // A click selects; the panel is the right dock's Details tab now (as drive-config-drawer.mjs opens it).
   await page.locator('.react-flow__node-chassis', { hasText: 'core-01' }).click();
   if (!(await page.locator('.drawing-editor__panel').isVisible())) await page.getByTestId('dock-details').click();
   await page.waitForSelector('.drawing-editor__panel', { timeout: 10_000 });
-  await page.getByRole('tab', { name: 'Notes' }).click();
+  // Docs is its own tab since #59 (Details, Ports, Logins, Notes, Docs, History).
+  await page.getByRole('tab', { name: /^Docs/ }).click();
   check('core-01 has a Docs line and "+ Add a doc"', (await page.locator('[data-testid="docs-section"]').count()) === 1 && (await page.getByText('+ Add a doc').count()) === 1);
 
   // 2 - a doc on the model, typed, with Markdown and a hostile line.

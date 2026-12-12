@@ -1,0 +1,9 @@
+# Author keys a NEW install lists as trusted (card research-engines-pastes, A, approved
+# 2026-12-11). An engine signed by one of these shows its name on Admin › Engines; anything else
+# shows "unvouched" with its signer's fingerprint. The operator can remove any of them, and an
+# existing install never re-adds one.
+#
+# Fathom's own key goes here once it exists: `fathom-server engine keygen` makes it on the
+# owner's machine, the private half never enters this repository, and `engine sign-tree` writes
+# each engine's `signature` file. Until then the image's engines install unsigned.
+authors: []

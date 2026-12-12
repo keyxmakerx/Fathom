@@ -165,3 +165,14 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.44
 
 0.44 is a spare that holds docs (VER-5, ADR-0094 decision 10, Verify plan approved 2026-11-30): StockItem joins the Docable class, so a DocOn edge may point at a spare. Turning an Unsorted entry into a spare keeps the photo of its box on the spare's own "Photo" doc, as a device's photo is kept. Nothing removed, retyped or reordered; no field key. 62 §16.2: widening a reference edge's target class is minor. Whole change = MINOR. The reader still opens 0.10 to 0.43. (Built at 0.43 and renumbered to 0.44 in combined PR 3, after load balancers took 0.43.)
+
+## 0.45
+
+0.45 is shipments on spares (INV-3, #376; ADR-0096, proposed 2026-12-11): one enum variant, `in_transit`, on StockItem.state, declared after `on_order`; and two optional Text fields, StockItem.carrier and StockItem.tracking (field keys 770 and 771, from the range given to this work so two threads' keys do not collide). `due` keeps meaning the expected date. Both fields are typed only: Fathom never looks a tracking number up, and the AI reading never lists it. Nothing removed, retyped or reordered on the wire. 62 §16.2: a new variant on a closed enum and a new optional field are each minor. Whole change = MINOR. The reader still opens 0.10 to 0.44. (Built at 0.43 and renumbered to 0.45 in combined PR 4, after load balancers and VER-5 took 0.43 and 0.44.)
+
+0.45 also carries the firmware a spare runs (INV-4, #377): StockItem.version, an optional OsVersion, and StockItem.platform, the PlatformId it is read in (field keys 772 and 773, same range), so a spare behind its model's FirmwareTarget is flagged before it is fitted (`stock.spare.behind-chosen-version`). Optional fields: minor. INV-3 and INV-4 landed together in combined PR 4, so they share 0.45.
+
+## 0.46
+
+0.46 is a doc's kind (device docs and runbooks, #59, sign-off d59, approved 2026-12-11): one optional field, Doc.kind, an enum of device_page, runbook, incident, overview and note (field key 780, from the block 780-789 set aside for this build). Absent reads as a note, so every doc written before 0.43 opens as it was. The body's `[[<node id>]]` links and `[[facts <node id>]]` blocks are text inside the existing Doc.body, not fields. Nothing removed, retyped or reordered. 62 §16.2: a new optional field is minor. Whole change = MINOR. The reader still opens 0.10 to 0.45. (Built at 0.43 and renumbered to 0.46 in combined PR 4, after load balancers, VER-5 and INV-3/INV-4 took 0.43 to 0.45.)
+
