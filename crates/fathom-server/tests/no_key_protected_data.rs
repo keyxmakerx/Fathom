@@ -686,17 +686,13 @@ const TABLES: &[TableClaim] = &[
     },
     TableClaim {
         name: "organisation_log_shipping",
-        protection: Protection::KeyProtected {
-            columns: &["token_ct"],
-            under: "a subkey of the site chain key (`fathom/log-ship/v1`), derived from the chain \
-                  master behind ADR-0043's provider interface and never in PostgreSQL. The AAD \
-                  names the organisation and the part.",
-        },
+        protection: Protection::NoKeyProtectedMaterial,
         why:
             "Sign-off d49: where an organisation's trail is shipped (a host the operator listed, a \
               port and a path), how, how much each entry carries, the pinned certificate's SHA-256 \
               and subject, the id of the vault login an HTTPS token comes from, who set it, and \
-              the sender's last result. The token itself is only in `token_ct`.",
+              the sender's last result. The token is never kept here: it is opened from the vault \
+              under vault.key for each batch.",
     },
     TableClaim {
         name: "log_ship_spool",
