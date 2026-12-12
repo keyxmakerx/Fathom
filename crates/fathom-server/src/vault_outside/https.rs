@@ -225,102 +225,32 @@ impl Net for Https {
     }
 }
 
-/// One HTTP/1.1 answer: status, headers, then a body framed by chunks, a length, or the close.
+/// One HTTP/1.1 answer, read by [`fathom_http1`], in the vault's words. A redirect is refused.
 pub fn parse_answer(raw: &[u8]) -> Result<HttpAnswer, NetError> {
+    use fathom_http1::Refusal;
     let say = |s: &str| NetError(s.to_string());
-    let end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| say("the vault's answer was cut short"))?;
-    let head =
-        std::str::from_utf8(&raw[..end]).map_err(|_| say("the vault's answer was not HTTP"))?;
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let mut parts = status_line.splitn(3, ' ');
-    let (Some(version), Some(code)) = (parts.next(), parts.next()) else {
-        return Err(say("the vault's answer was not HTTP"));
+    let answer = match fathom_http1::parse(raw, MAX_ANSWER_BYTES, true) {
+        Ok(Some((a, _))) => a,
+        Ok(None) | Err(Refusal::CutShort) => return Err(say("the vault's answer was cut short")),
+        Err(Refusal::NotHttp) => return Err(say("the vault's answer was not HTTP")),
+        Err(Refusal::Encoding) => {
+            return Err(say(
+                "the vault's answer used an encoding Fathom does not read",
+            ))
+        }
+        Err(Refusal::TooLarge) => {
+            return Err(say("the vault's answer was larger than Fathom reads"))
+        }
     };
-    if !version.starts_with("HTTP/1.") {
-        return Err(say("the vault's answer was not HTTP/1.1"));
-    }
-    let status: u16 = code
-        .parse()
-        .ok()
-        .filter(|c| (100..600).contains(c))
-        .ok_or_else(|| say("the vault's answer was not HTTP"))?;
-    if (300..400).contains(&status) {
+    if (300..400).contains(&answer.status) {
         return Err(say(
             "the vault's address redirects; give Fathom the address it redirects to",
         ));
     }
-    let mut length: Option<usize> = None;
-    let mut chunked = false;
-    for line in lines {
-        let Some((k, v)) = line.split_once(':') else {
-            return Err(say("the vault's answer was not HTTP"));
-        };
-        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        if k == "content-length" {
-            let n: usize = v
-                .parse()
-                .map_err(|_| say("the vault's answer was not HTTP"))?;
-            if length.is_some_and(|l| l != n) {
-                return Err(say("the vault's answer was not HTTP"));
-            }
-            length = Some(n);
-        } else if k == "transfer-encoding" {
-            if !v.eq_ignore_ascii_case("chunked") {
-                return Err(say(
-                    "the vault's answer used an encoding Fathom does not read",
-                ));
-            }
-            chunked = true;
-        }
-    }
-    let rest = &raw[end + 4..];
-    let body = if chunked {
-        let mut body = Vec::new();
-        let mut at = 0;
-        loop {
-            let nl = rest[at..]
-                .windows(2)
-                .position(|w| w == b"\r\n")
-                .ok_or_else(|| say("the vault's answer was cut short"))?;
-            let size_text = std::str::from_utf8(&rest[at..at + nl])
-                .map_err(|_| say("the vault's answer was not HTTP"))?;
-            let size_text = size_text.split(';').next().unwrap_or("").trim();
-            let size = usize::from_str_radix(size_text, 16)
-                .map_err(|_| say("the vault's answer was not HTTP"))?;
-            at += nl + 2;
-            if size == 0 {
-                break;
-            }
-            if size > MAX_ANSWER_BYTES || at + size + 2 > rest.len() {
-                return Err(say("the vault's answer was cut short"));
-            }
-            body.extend_from_slice(&rest[at..at + size]);
-            if body.len() > MAX_ANSWER_BYTES {
-                return Err(say("the vault's answer was larger than Fathom reads"));
-            }
-            at += size;
-            if &rest[at..at + 2] != b"\r\n" {
-                return Err(say("the vault's answer was not HTTP"));
-            }
-            at += 2;
-        }
-        body
-    } else if let Some(n) = length {
-        if rest.len() < n {
-            return Err(say("the vault's answer was cut short"));
-        }
-        rest[..n].to_vec()
-    } else {
-        rest.to_vec()
-    };
-    if body.len() > MAX_ANSWER_BYTES {
-        return Err(say("the vault's answer was larger than Fathom reads"));
-    }
-    Ok(HttpAnswer { status, body })
+    Ok(HttpAnswer {
+        status: answer.status,
+        body: answer.body,
+    })
 }
 
 #[cfg(test)]

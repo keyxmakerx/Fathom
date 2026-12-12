@@ -36,7 +36,7 @@ use crate::chain::EntryType;
 use crate::chains;
 use crate::crypto::{self, Key32, NONCE_LEN};
 use crate::device_read::{Range, Settings, Transport, PROTOCOL};
-use crate::grants::{self, Authority, AuthorityError, StewardCheck};
+use crate::grants::{self, Authority, AuthorityError};
 use crate::keys::DataKey;
 use crate::repo::{DesignId, ScopeId};
 use crate::vault::{entry_metadata, VaultError};
@@ -49,11 +49,12 @@ pub const DEVICE_PURPOSES: [&str; 4] = ["system", "inventory", "interfaces", "ll
 pub const MACARP_PURPOSES: [&str; 4] = ["interfaces", "lldp", "mac", "arp"];
 
 /// How a device is read. Each has its own confirmed identity at an address: an SNMPv3 agent's
-/// engine id, an SSH server's host key.
+/// engine id, an SSH server's host key, a Proxmox node's TLS certificate (ADR-0103).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
     Snmp,
     Ssh,
+    Proxmox,
 }
 
 impl Protocol {
@@ -61,6 +62,7 @@ impl Protocol {
         match self {
             Protocol::Snmp => "snmp",
             Protocol::Ssh => "ssh",
+            Protocol::Proxmox => "proxmox",
         }
     }
 
@@ -68,17 +70,25 @@ impl Protocol {
         match text {
             "snmp" => Some(Protocol::Snmp),
             "ssh" => Some(Protocol::Ssh),
+            "proxmox" => Some(Protocol::Proxmox),
             _ => None,
         }
     }
 
-    /// The protocol a reading's kind is read with: `config` over SSH, the rest over SNMP.
+    /// The protocol a reading's kind is read with: `config` over SSH, `proxmox` over the
+    /// Proxmox API, the rest over SNMP.
     pub fn of_kind(kind: &str) -> Self {
-        if kind == "config" {
-            Protocol::Ssh
-        } else {
-            Protocol::Snmp
+        match kind {
+            "config" => Protocol::Ssh,
+            "proxmox" => Protocol::Proxmox,
+            _ => Protocol::Snmp,
         }
+    }
+
+    /// Whether a secret goes to whatever holds the confirmed identity: an SSH password or a
+    /// Proxmox token is handed to the far end, an SNMPv3 key never is.
+    pub fn hands_over_the_secret(self) -> bool {
+        matches!(self, Protocol::Ssh | Protocol::Proxmox)
     }
 }
 
@@ -170,6 +180,7 @@ impl ReadingKeys {
         let what = match protocol {
             Protocol::Snmp => ip,
             Protocol::Ssh => format!("ssh|{ip}"),
+            Protocol::Proxmox => format!("proxmox|{ip}"),
         };
         crypto::mac(self.address.expose(), what.as_bytes()).to_vec()
     }
@@ -394,7 +405,8 @@ pub struct Identity {
     pub protocol: Protocol,
     pub state: String,
     pub address: String,
-    /// The engine id (lower-case hex) or the host key's fingerprint (`SHA256:` and base64).
+    /// The engine id (lower-case hex), the host key's fingerprint (`SHA256:` and base64), or a
+    /// certificate's SHA-256 (colon hex, as Proxmox shows it).
     pub value: String,
     /// An SSH host key's algorithm, such as `ssh-ed25519`.
     pub key_type: Option<String>,
@@ -427,6 +439,7 @@ impl Identity {
                 fields.push(("hostKey", s(&self.value)));
                 fields.push(("keyType", self.key_type.as_deref().map_or(Json::Null, s)));
             }
+            Protocol::Proxmox => fields.push(("certificate", s(&self.value))),
         }
         obj(fields)
     }
@@ -476,10 +489,7 @@ fn identity_from_row(
         protocol,
         state: row.get("state"),
         address: get("address")?,
-        value: get(match protocol {
-            Protocol::Snmp => "engineId",
-            Protocol::Ssh => "hostKey",
-        })?,
+        value: get(identity_key(protocol))?,
         key_type: opt("keyType"),
         previous: opt("previous"),
         design: get("design")?,
@@ -488,6 +498,15 @@ fn identity_from_row(
         approved_by: row.get("approved_by"),
         by_steward: matches!(m.get("bySteward"), Some(Json::Bool(true))),
     })
+}
+
+/// The field an identity's value travels under, in the store and on the wire.
+pub fn identity_key(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Snmp => "engineId",
+        Protocol::Ssh => "hostKey",
+        Protocol::Proxmox => "certificate",
+    }
 }
 
 const IDENTITY_COLUMNS: &str = "address_mac, protocol, state, key_epoch, sealed, nonce, \
@@ -627,15 +646,44 @@ pub fn key_type_ok(t: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'@' | b'.'))
 }
 
+/// A certificate fingerprint as the reader writes it, and as Proxmox shows one under a node's
+/// Certificates: 32 upper-case hex pairs joined by colons.
+pub fn certificate_ok(fp: &str) -> bool {
+    fp.len() == 95
+        && fp.bytes().enumerate().all(|(i, b)| {
+            if i % 3 == 2 {
+                b == b':'
+            } else {
+                b.is_ascii_digit() || (b'A'..=b'F').contains(&b)
+            }
+        })
+}
+
 /// Whether `typed` is the last 8 characters of `value`, ignoring spaces. An engine id is hex,
-/// so its case is ignored; a host key fingerprint is base64, where case is part of the value.
+/// so its case is ignored; a host key fingerprint is base64, where case is part of the value. A
+/// certificate is confirmed by its last 16 hex digits, colons and case ignored: the pin never
+/// checks who signed the certificate, so an attacker who can make certificates at will could
+/// grind 8 hex digits (32 bits) in minutes (attack round, card d57); 16 is 64 bits.
 pub fn last_eight_match(protocol: Protocol, value: &str, typed: &str) -> bool {
     let typed: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
-    let typed = match protocol {
-        Protocol::Snmp => typed.to_ascii_lowercase(),
-        Protocol::Ssh => typed,
+    let (typed, value) = match protocol {
+        Protocol::Snmp => (typed.to_ascii_lowercase(), value.to_string()),
+        Protocol::Ssh => (typed, value.to_string()),
+        Protocol::Proxmox => (
+            typed.replace(':', "").to_ascii_uppercase(),
+            value.replace(':', ""),
+        ),
     };
-    typed.chars().count() == 8 && value.len() >= 8 && value.ends_with(&typed)
+    let want = confirm_length(protocol);
+    typed.chars().count() == want && value.len() >= want && value.ends_with(&typed)
+}
+
+/// How many characters a person types to confirm an identity: 8, or a certificate's 16 hex digits.
+pub fn confirm_length(protocol: Protocol) -> usize {
+    match protocol {
+        Protocol::Proxmox => 16,
+        Protocol::Snmp | Protocol::Ssh => 8,
+    }
 }
 
 /// Someone with Draw confirms what answers at one device by typing the last 8 characters of it.
@@ -668,6 +716,9 @@ pub async fn approve_typed(
             Protocol::Ssh => {
                 "those are not the last 8 characters of the host key the device gave; capitals count"
             }
+            Protocol::Proxmox => {
+                "those are not the last 16 hex digits of the certificate the node gave"
+            }
         }));
     }
     identity.state = "approved".to_string();
@@ -699,14 +750,11 @@ pub async fn approve_typed(
     Ok(identity)
 }
 
-/// Whether the signed-in person is a Steward now.
-pub async fn is_steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<bool, VaultError> {
-    let verified = grants::verify_authority_state(tx, auth).await?;
-    let mut check = StewardCheck::new();
-    Ok(!grants::steward_anchors(tx, auth, &verified, &mut check)
-        .await?
-        .is_empty())
-}
+/// Whether the signed-in person is a Steward of the organisation: the one check
+/// (`grants::is_steward`, `steward` at the organisation's root), because what it guards here
+/// (every agent and host key waiting, the batch approval, a range's login over SSH) is
+/// organisation-wide. A Steward of one folder is not one of these (code structure review, H1).
+pub use crate::vault::is_steward;
 
 async fn require_steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<(), VaultError> {
     if !is_steward(tx, auth).await? {
@@ -719,19 +767,20 @@ async fn require_steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<(
 
 /// What a person who is not a Steward is told when a range's login would go to a host key no
 /// Steward confirmed.
-pub const RANGE_LOGIN_NEEDS_A_STEWARD: &str = "this device would be read with the login set for its whole range, so a Steward confirms its SSH host key first: a Steward reads it once, or confirms it under Device reading";
+pub const RANGE_LOGIN_NEEDS_A_STEWARD: &str = "this device would be read with the login set for its whole range, so a Steward confirms its SSH host key or certificate first: a Steward reads it once, or confirms it under Device reading";
 
 /// Whether this read must wait for a Steward. Over SSH the password itself is handed to
-/// whatever holds the host key (RFC 4252 §8), and a range's login is one the person reading
-/// need not hold. So it goes only to a host key a Steward confirmed; otherwise anyone who can
-/// draw could put a machine of their own at an address in the range, confirm its key
-/// themselves and be sent the password.
+/// whatever holds the host key (RFC 4252 §8), and over the Proxmox API the token rides in a
+/// header to whatever holds the certificate; a range's login is one the person reading need not
+/// hold. So it goes only to a key or certificate a Steward confirmed; otherwise anyone who can
+/// draw could put a machine of their own at an address in the range, confirm it themselves and
+/// be sent the secret.
 pub fn range_login_waits_for_a_steward(
     protocol: Protocol,
     by_range: bool,
     identity: Option<&Identity>,
 ) -> bool {
-    protocol == Protocol::Ssh && by_range && !identity.is_some_and(|i| i.by_steward)
+    protocol.hands_over_the_secret() && by_range && !identity.is_some_and(|i| i.by_steward)
 }
 
 /// The Steward's list: every agent and host key waiting for someone, newest first.
@@ -1075,6 +1124,37 @@ pub fn ssh_job(target: &Target, platform: &str, host_key: Option<&str>) -> Json 
     ])
 }
 
+/// The Proxmox job the reader takes (`proxmox_read`, ADR-0103). It names no path: the reader
+/// holds the only list of calls. Without a confirmed certificate the reader learns it, sends no
+/// token and reads nothing.
+pub fn proxmox_job(target: &Target, certificate: Option<&str>) -> Json {
+    obj(vec![
+        ("version", Json::Int(1)),
+        ("device", s(&target.element)),
+        ("address", s(&canonical_ip(target.address))),
+        ("port", Json::Int(target.range.proxmox_port as i64)),
+        ("ranges", Json::Arr(vec![s(&target.range.cidr())])),
+        ("certificate", certificate.map_or(Json::Null, s)),
+    ])
+}
+
+/// The Proxmox request, with the token in its own envelope: the vault login's user is the token
+/// id (`fathom@pve!reader`), its password the token's secret. The caller drops it once sent.
+pub fn proxmox_request(job: Json, login: Option<&UsedLogin>) -> Json {
+    let mut m = BTreeMap::from([
+        ("op".to_string(), s("proxmox_read")),
+        ("protocol".to_string(), Json::Int(PROTOCOL)),
+        ("job".to_string(), job),
+    ]);
+    if let Some(l) = login {
+        m.insert(
+            "login".to_string(),
+            obj(vec![("token", s(&l.user)), ("secret", s(&l.password))]),
+        );
+    }
+    Json::Obj(m)
+}
+
 /// Whether a login's secret is an OpenSSH private key rather than a password: the vault keeps a
 /// key login as a login whose password is the key file's text (`PROTOCOL.key` in OpenSSH's
 /// source: the armour `-----BEGIN OPENSSH PRIVATE KEY-----`). The reader takes an unencrypted
@@ -1171,6 +1251,30 @@ pub fn gate(v: &mut Json) -> usize {
         }
         Json::Arr(items) => items.iter_mut().map(gate).sum(),
         Json::Obj(m) => m.values_mut().map(gate).sum(),
+        _ => 0,
+    }
+}
+
+/// What a text holding a hidden character reads as instead (ADR-0103 §3.5).
+pub const HIDDEN: &str = "[withheld: it held hidden characters]";
+
+/// The server's own check over a Proxmox reading: every text holding a control, invisible or
+/// bidi character ([`crate::field_defs::is_unsafe_char`], the same rule a field write obeys) is
+/// replaced by [`HIDDEN`], so a name never displays as something it is not and a zero-width
+/// character can't split a secret past the detector. The reader trims names too, but this is the
+/// gate. Answers how many texts it replaced.
+pub fn refuse_hidden(v: &mut Json) -> usize {
+    match v {
+        Json::Str(text) => {
+            if text.chars().any(crate::field_defs::is_unsafe_char) {
+                *text = HIDDEN.to_string();
+                1
+            } else {
+                0
+            }
+        }
+        Json::Arr(items) => items.iter_mut().map(refuse_hidden).sum(),
+        Json::Obj(m) => m.values_mut().map(refuse_hidden).sum(),
         _ => 0,
     }
 }
@@ -1283,9 +1387,12 @@ pub fn kept(answer: &Json, kind: &str) -> Json {
         "outcome",
         "engineId",
         "hostKey",
+        "certificate",
         "platform",
         "incomplete",
         "failed",
+        "drops",
+        "unread",
         "durationMs",
         "reader",
     ] {
@@ -1307,11 +1414,18 @@ pub fn kept(answer: &Json, kind: &str) -> Json {
             }
         }
     }
-    let withheld = if kind == "config" {
-        gate_config(&mut reading)
+    // Hidden characters first: a zero-width space inside a secret would hide it from the gate.
+    let hidden = if kind == "proxmox" {
+        refuse_hidden(&mut reading)
     } else {
-        gate(&mut reading)
+        0
     };
+    let withheld = hidden
+        + if kind == "config" {
+            gate_config(&mut reading)
+        } else {
+            gate(&mut reading)
+        };
     out.insert("withheld".into(), Json::Int(withheld as i64));
     out.insert("digest".into(), s(&digest(&reading)));
     out.insert("reading".into(), reading);
@@ -1438,8 +1552,8 @@ pub fn table_changes(newer: &Json, older: &Json) -> Json {
 
 /// Everything the Readings tab shows for one device: the latest reading in full, the earlier
 /// ones as a line each, the latest MAC and ARP tables with what changed since the one before,
-/// the latest configuration read over SSH in full and the earlier ones as a line each, and what
-/// was dismissed.
+/// the latest configuration read over SSH in full and the earlier ones as a line each, the latest
+/// Proxmox reading in full and the earlier ones as a line each, and what was dismissed.
 pub async fn panel(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -1463,12 +1577,14 @@ pub async fn panel(
     let mut device: Vec<Json> = Vec::new();
     let mut macarp: Vec<Json> = Vec::new();
     let mut config: Vec<Json> = Vec::new();
+    let mut proxmox: Vec<Json> = Vec::new();
     for r in rows.iter() {
         let id: String = r.get(0);
         let kind: String = r.get(1);
         let latest_of_kind = match kind.as_str() {
             "device" => device.is_empty(),
             "config" => config.is_empty(),
+            "proxmox" => proxmox.is_empty(),
             _ => macarp.len() < 2,
         };
         let mut line = BTreeMap::from([
@@ -1496,6 +1612,7 @@ pub async fn panel(
         match kind.as_str() {
             "device" => device.push(Json::Obj(line)),
             "config" => config.push(Json::Obj(line)),
+            "proxmox" => proxmox.push(Json::Obj(line)),
             _ => macarp.push(Json::Obj(line)),
         }
     }
@@ -1533,6 +1650,7 @@ pub async fn panel(
         ("macArp", Json::Arr(macarp.into_iter().take(1).collect())),
         ("macArpChanges", changes),
         ("configs", Json::Arr(config)),
+        ("proxmox", Json::Arr(proxmox)),
         ("dismissed", Json::Arr(dismissed)),
     ]))
 }

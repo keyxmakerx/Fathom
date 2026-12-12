@@ -718,3 +718,15 @@ fields:
   DnsZone.name: 694
   DnsZone.note: 695
   Forwards.domain: 696
+  # 0.45: guests on a hypervisor (ADR-0103, sign-off d57). Keys 710 to 719, the range the
+  # director assigned (ledger, 11 Dec 2026).
+  Interface.vlan_aware: 710
+  Guest.name: 711
+  Guest.vmid: 712
+  Guest.guest_type: 713
+  Guest.state: 714
+  Guest.template: 715
+  GuestNic.name: 716
+  GuestNic.mac: 717
+  GuestNic.vlan_tag: 718
+  GuestNic.address: 719

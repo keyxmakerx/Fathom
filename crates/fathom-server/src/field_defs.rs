@@ -512,3 +512,73 @@ pub async fn archive(
     def.version += 1;
     Ok(def)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_unsafe_char;
+
+    /// The client strips what the server would refuse before it sends imported text
+    /// (`client/src/import/text.ts`, `UNSAFE`). The two lists are written in two languages, so
+    /// this holds them to one another over every code point: the client's set is this one minus
+    /// the newline that notes keep.
+    #[test]
+    fn the_client_strips_exactly_what_the_server_refuses() {
+        let source = include_str!("../../../client/src/import/text.ts");
+        let start = source
+            .find("const UNSAFE = /[")
+            .expect("the client's UNSAFE class")
+            + 17;
+        let end = start + source[start..].find("]/gu").expect("the class's end");
+        let class = &source[start..end];
+
+        // Parse `\uXXXX`, `\u{X..}` and `a-b` ranges: all the class uses.
+        let mut points = Vec::new();
+        let mut rest = class;
+        while !rest.is_empty() {
+            let body = rest
+                .strip_prefix("\\u")
+                .expect("only \\u escapes in the class");
+            let (hex, after) = match body.strip_prefix('{') {
+                Some(braced) => {
+                    let close = braced.find('}').expect("a closing brace");
+                    (&braced[..close], &braced[close + 1..])
+                }
+                None => (&body[..4], &body[4..]),
+            };
+            points.push(u32::from_str_radix(hex, 16).expect("hex"));
+            rest = after;
+            if let Some(after_dash) = rest.strip_prefix('-') {
+                points.push(u32::MAX); // a range marker
+                rest = after_dash;
+            }
+        }
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let mut i = 0;
+        while i < points.len() {
+            if points.get(i + 1) == Some(&u32::MAX) {
+                ranges.push((points[i], points[i + 2]));
+                i += 3;
+            } else {
+                ranges.push((points[i], points[i]));
+                i += 1;
+            }
+        }
+        let in_client = |c: u32| ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi);
+
+        for c in (0..=0x10FFFFu32).filter_map(char::from_u32) {
+            let server = is_unsafe_char(c) && c != '\n';
+            assert_eq!(
+                in_client(c as u32),
+                server,
+                "U+{:04X}: the client {} it and the server {} it",
+                c as u32,
+                if in_client(c as u32) {
+                    "strips"
+                } else {
+                    "keeps"
+                },
+                if server { "refuses" } else { "takes" },
+            );
+        }
+    }
+}

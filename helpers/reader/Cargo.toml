@@ -37,6 +37,13 @@ tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net"
 # The redaction gate (ADR-0082 §4.2): Fathom's own crate, by path, with no external dependency
 # (crates/fathom-ingest/Cargo.toml), so it adds nothing to this lockfile's closure.
 fathom-ingest = { path = "../../crates/fathom-ingest" }
+# Proxmox over its API (ADR-0103, sign-off d57): TLS with the node's certificate pinned. The same
+# rustls the server already ships (deps/decisions/rustls.md, approved 2026-10-26), on the ring
+# this lock already holds for russh; no webpki-roots (nothing is trusted by a CA here, only by the
+# pin a person confirmed), no aws-lc-rs, no logging.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# One HTTP/1.1 answer from bytes, shared with the server's outside-vault client; no dependencies.
+fathom-http1 = { path = "../../crates/fathom-http1" }
 
 [profile.release]
 panic = "abort"

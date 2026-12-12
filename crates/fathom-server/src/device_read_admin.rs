@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -23,7 +23,7 @@ use crate::api::{Refusal, Signed};
 use crate::client_address::ClientAddress;
 use crate::device_read::{ping, Transport};
 use crate::operators::OperatorError;
-use crate::sessions::{PrincipalKind, SessionError, SessionStore};
+use crate::sessions::{PrincipalKind, SessionStore};
 
 #[derive(Clone)]
 pub struct DeviceReadAdminState {
@@ -33,14 +33,12 @@ pub struct DeviceReadAdminState {
     pub reader: Option<Arc<dyn Transport>>,
 }
 
-impl axum::extract::FromRequest<DeviceReadAdminState> for Signed {
-    type Rejection = Refusal;
-
-    async fn from_request(
-        request: Request,
-        state: &DeviceReadAdminState,
-    ) -> Result<Self, Self::Rejection> {
-        Signed::from_request_for(request, &state.sessions, &state.client_address).await
+impl crate::signed::SignedRoutes for DeviceReadAdminState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &ClientAddress {
+        &self.client_address
     }
 }
 
@@ -62,29 +60,8 @@ async fn status(
     State(state): State<DeviceReadAdminState>,
     signed: Signed,
 ) -> Result<Response, Refusal> {
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let verified: Result<_, Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(session)
-    }
-    .await;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    if verified?.kind() != PrincipalKind::Operator {
+    let verified = signed.verify_alone(&state).await?;
+    if verified.kind() != PrincipalKind::Operator {
         return Err(AdminRefusal(OperatorError::NotAnOperator).into());
     }
     let reader = match &state.reader {

@@ -114,6 +114,7 @@ pub mod rls;
 pub mod roles;
 pub mod secret;
 pub mod sessions;
+pub mod signed;
 pub mod system_account;
 pub mod teaching;
 pub mod teams;

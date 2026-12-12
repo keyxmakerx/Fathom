@@ -46,13 +46,13 @@
 
 use std::sync::Arc;
 
-use axum::extract::{FromRequest, Path, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 
-use crate::api::{self, Refusal, Signed, MAX_SIGNED_BODY};
+use crate::api::{Refusal, Signed, MAX_SIGNED_BODY};
 use crate::crypto;
 use crate::keys;
 use crate::operators::{Invitation, OperatorError, OperatorStore};
@@ -70,11 +70,12 @@ pub struct AdminState {
     pub client_address: crate::client_address::ClientAddress,
 }
 
-impl FromRequest<AdminState> for Signed {
-    type Rejection = Refusal;
-
-    async fn from_request(request: Request, state: &AdminState) -> Result<Self, Self::Rejection> {
-        api::Signed::from_request_for(request, &state.sessions, &state.client_address).await
+impl crate::signed::SignedRoutes for AdminState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &crate::client_address::ClientAddress {
+        &self.client_address
     }
 }
 
@@ -1125,7 +1126,7 @@ async fn redeem_account(
     let address = text(&fields[1], "address")?;
     state
         .sessions
-        .check_source_budget(PrincipalKind::Steward, &source)
+        .check_source_budget(PrincipalKind::Account, &source)
         .await?;
     let key = state
         .operators
@@ -1192,36 +1193,9 @@ async fn verify(
     state: &AdminState,
     signed: &Signed,
 ) -> Result<crate::sessions::VerifiedSession, Refusal> {
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let result: Result<crate::sessions::VerifiedSession, Refusal> = async {
-        let session = state.sessions.verify_pending(&tx, &signed.pending).await?;
-        // ADR-0057 decision 7: must run in the same transaction as the
-        // verification it follows — the row just advanced is locked until
-        // this transaction resolves, so a separate connection's `DELETE`
-        // would wait on that lock forever.
-        state
-            .sessions
-            .check_session_address(&tx, session.id(), &signed.address)
-            .await?;
-        Ok(session)
-    }
-    .await;
-    // Committed whatever the act above decided: an advanced counter, an idle
-    // death or an address-mismatch ending are all rolled back by a caller
-    // that only commits on success.
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let session = result?;
+    // In a transaction of its own, committed whatever it decides: an advanced counter,
+    // an idle death or an address-mismatch ending must stand (`Signed::verify_alone`).
+    let session = signed.verify_alone(state).await?;
     // ADR-0055 stream (c): decision 11's confirmation is *"an operator
     // sign-in on the new host"*, so it has to be attributed to the operator
     // who actually reached the console. This is the one place that knows who

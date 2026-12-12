@@ -519,6 +519,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0125_estate_wifi_rows.sql",
         sql: include_str!("../migrations/0125_estate_wifi_rows.sql"),
     },
+    // Proxmox over its API: certificates beside host keys, and a `proxmox` reading (ADR-0103).
+    // Numbered from 0220: the director gave this build 0220 to 0229.
+    Migration {
+        version: 220,
+        name: "0220_device_read_proxmox.sql",
+        sql: include_str!("../migrations/0220_device_read_proxmox.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

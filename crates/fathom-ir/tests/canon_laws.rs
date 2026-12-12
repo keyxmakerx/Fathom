@@ -239,7 +239,9 @@ fn schema_version_is_the_trees() {
     // 0.42 -> 0.44: Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10 to
     // MOD-12): four kinds, nine edges, seventeen field keys (680-696); MINOR. (0.43 is
     // another branch's; the combiner renumbers.)
-    assert_eq!(SCHEMA_VERSION, "0.44");
+    // 0.44 -> 0.45: guests on a hypervisor (ADR-0103). Two kinds, four edges, `bridge` on
+    // `Interface.form` and `Interface.vlan_aware`; field keys 710-719; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.45");
 }
 
 #[test]
@@ -797,7 +799,8 @@ fn dispatch_names_every_registry_key() {
     // 580 -> 582: telnet and plain HTTP management (646, 647, schema 0.41).
     // 582 -> 583: DhcpServer.group_name (648, schema 0.41).
     // 583 -> 600: Wi-Fi networks, hostnames, DNS servers and zones (680-696, schema 0.44).
-    assert_eq!(FIELD_KEYS.len(), 600, "the registry grew or shrank");
+    // 600 -> 610: guests on a hypervisor (710-719, schema 0.45).
+    assert_eq!(FIELD_KEYS.len(), 610, "the registry grew or shrank");
     // `()` is no slot type, so every key must reach an arm and refuse on the
     // type — which proves the arm exists. A missing arm would answer
     // `UnknownKey` instead.

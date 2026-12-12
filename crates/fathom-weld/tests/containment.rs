@@ -175,7 +175,10 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // `DnsHost` (Device, DnsServer) and (Container, DnsServer), +5; the four kinds join
     // `Placeable`, +4 (their pins). `Broadcasts`, `ServedBy`, `RoutedVia`, `Serves` and
     // `Forwards` are REFERENCE.
-    assert_eq!(resolved, 178, "the containment pair set moved");
+    // 178 -> 183 (guests on a hypervisor, schema 0.45): `HasGuest` (Device, Guest) and
+    // `HasGuestNic` (Guest, GuestNic), +2; `Guest` and `GuestNic` join `Placeable`, +2 (their
+    // pins); `Guest` joins `Notable`, +1 (`HasNote`). `VNicOn` and `BridgePort` are REFERENCE.
+    assert_eq!(resolved, 183, "the containment pair set moved");
 
     // The 43 containment kinds are all still containment kinds, and every
     // kind but `LearnedRoute` and `Site` is somebody's containment child.
@@ -221,7 +224,9 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // 77 (DHCP servers, schema 0.41): `HasDhcpServer` (Device -> DhcpServer).
     // 81 (Wi-Fi, hostnames and DNS, schema 0.44): `HasWifiNetwork`, `HasHostname`,
     // `HasDnsServer` (DnsHost -> DnsServer), `HasDnsZone`.
-    assert_eq!(containment, 81);
+    // 83 (guests on a hypervisor, schema 0.45): `HasGuest` (Device -> Guest), `HasGuestNic`
+    // (Guest -> GuestNic). `VNicOn` and `BridgePort` are REFERENCE.
+    assert_eq!(containment, 83);
     let orphans: Vec<&str> = NodeKind::ALL
         .into_iter()
         .filter(|child| {

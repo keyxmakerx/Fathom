@@ -56,9 +56,11 @@ reason = "C7, as in the workspace's deny.toml. The owner chose ring for SSH (r87
 [[bans.deny]]
 name = "ring"
 # The owner's exception for this reader (r87-reader-packages, question 2 A): ring under russh, for
-# SSH reads only. `wrappers` makes it mechanical: a second parent fails the build.
-wrappers = ["russh"]
-reason = "C7. ring carries C and assembly. Allowed in the reader under russh only, for SSH (r87-reader-packages, question 2 A; deps/decisions/russh.md)."
+# SSH reads only. `wrappers` makes it mechanical: a second parent fails the build. ADR-0103 adds
+# rustls and rustls-webpki, for TLS to a Proxmox node (sign-off d57, packages tick, waiting on
+# Key Maker; deps/decisions/rustls.md).
+wrappers = ["russh", "rustls", "rustls-webpki"]
+reason = "C7. ring carries C and assembly. Allowed in the reader under russh, for SSH (r87-reader-packages, question 2 A; deps/decisions/russh.md), and under rustls for Proxmox over its API (d57; deps/decisions/rustls.md)."
 
 [sources]
 unknown-registry = "deny"

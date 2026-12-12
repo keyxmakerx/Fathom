@@ -41,7 +41,7 @@ use fathom_canon::Json;
 
 use crate::chain::EntryType;
 use crate::chains;
-use crate::grants::{self, Authority, AuthorityError, StewardCheck};
+use crate::grants::{self, Authority, AuthorityError};
 use crate::invitations::InviteError;
 
 /// `FATHOM_DEVICE_READER`'s default: the socket the compose `reader` profile shares.
@@ -49,6 +49,9 @@ pub const DEFAULT_READER_SOCKET: &str = "/run/fathom-reader/reader.sock";
 
 /// The most ranges one organisation may list.
 pub const MAX_RANGES: usize = 64;
+
+/// The port Proxmox VE's API listens on (pveproxy), unless a range says otherwise.
+pub const PROXMOX_PORT: u16 = 8006;
 
 /// The version of the job and answer shapes sent to a reader.
 pub const PROTOCOL: i64 = 1;
@@ -179,6 +182,8 @@ pub struct Range {
     pub prefix: u8,
     pub snmp_port: u16,
     pub ssh_port: u16,
+    /// A Proxmox node's API port (ADR-0103): 8006 unless the Steward says otherwise.
+    pub proxmox_port: u16,
     /// The vault login a Steward set for reading inside this range (r90, logins by range): its
     /// entry id, never the login itself. A device in the range is read with it without each
     /// device being marked on the login. `None` leaves each device to its own logins.
@@ -229,6 +234,7 @@ impl Range {
             prefix,
             snmp_port: snmp_port.unwrap_or(161),
             ssh_port: ssh_port.unwrap_or(22),
+            proxmox_port: PROXMOX_PORT,
             login: None,
         };
         if range.snmp_port == 0 || range.ssh_port == 0 {
@@ -274,7 +280,8 @@ impl Range {
         format!("{}/{}", self.network, self.prefix)
     }
 
-    /// `login` is written only when set, so a list saved before it existed keeps its bytes.
+    /// `login` and a Proxmox port other than 8006 are written only when set, so a list saved
+    /// before they existed keeps its bytes.
     pub fn to_json(&self) -> Json {
         let mut m = BTreeMap::from([
             ("cidr".to_string(), Json::Str(self.cidr())),
@@ -284,18 +291,27 @@ impl Range {
         if let Some(l) = &self.login {
             m.insert("login".to_string(), Json::Str(l.clone()));
         }
+        if self.proxmox_port != PROXMOX_PORT {
+            m.insert(
+                "proxmoxPort".to_string(),
+                Json::Int(self.proxmox_port as i64),
+            );
+        }
         Json::Obj(m)
     }
 
-    /// `{cidr, snmpPort?, sshPort?, login?}`; unknown fields are refused.
+    /// `{cidr, snmpPort?, sshPort?, proxmoxPort?, login?}`; unknown fields are refused.
     pub fn from_json(j: &Json) -> Result<Self, &'static str> {
         let Json::Obj(m) = j else {
-            return Err("each range is {cidr, snmpPort, sshPort, login}");
+            return Err("each range is {cidr, snmpPort, sshPort, proxmoxPort, login}");
         };
-        if m.keys()
-            .any(|k| !matches!(k.as_str(), "cidr" | "snmpPort" | "sshPort" | "login"))
-        {
-            return Err("each range is {cidr, snmpPort, sshPort, login}");
+        if m.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "cidr" | "snmpPort" | "sshPort" | "proxmoxPort" | "login"
+            )
+        }) {
+            return Err("each range is {cidr, snmpPort, sshPort, proxmoxPort, login}");
         }
         let Some(Json::Str(cidr)) = m.get("cidr") else {
             return Err("each range has a cidr, such as 10.20.0.0/24");
@@ -321,6 +337,7 @@ impl Range {
             Some(_) => return Err("a range's login is a vault login's id"),
         };
         let mut range = Self::parse(cidr, port("snmpPort")?, port("sshPort")?)?;
+        range.proxmox_port = port("proxmoxPort")?.unwrap_or(PROXMOX_PORT);
         range.login = login;
         Ok(range)
     }
@@ -450,12 +467,8 @@ pub async fn set(
     let organisation = auth.ctx.tenant().to_string();
     let actor = auth.ctx.actor().to_string();
     // A Steward, asked before any row is read.
-    let verified = grants::verify_authority_state(tx, auth).await?;
-    let mut check = StewardCheck::new();
-    if grants::steward_anchors(tx, auth, &verified, &mut check)
-        .await?
-        .is_empty()
-    {
+    // The organisation's Steward: what this sets is organisation-wide (`grants::is_steward`).
+    if !grants::is_steward(tx, auth).await? {
         return Err(InviteError::Authority(AuthorityError::NotAuthorised));
     }
     if on && !server_allows {

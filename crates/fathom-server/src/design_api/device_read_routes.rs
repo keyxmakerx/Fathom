@@ -6,7 +6,8 @@
 //!   confirm?, platform?}`, kind `device` or `macarp` (SNMPv3) or `config` (SSH, the platform's
 //!   fixed commands; `platform` only when the design names none, and only one the reader has a
 //!   list for). Answers one of:
-//!   `{"outcome": "confirm", protocol, engineId | hostKey and keyType, state, previous}` — what
+//!   Kind `proxmox` reads a Proxmox node and its cluster over the API (ADR-0103).
+//!   `{"outcome": "confirm", protocol, engineId | hostKey and keyType | certificate, state, previous}` — what
 //!   answers at the device's address is not confirmed yet, and nothing but "who are you" was sent
 //!   to it; the person types the last 8 characters of the engine id or host key and sends them
 //!   back as `confirm`.
@@ -147,6 +148,10 @@ fn identity_in(protocol: Protocol, a: &BTreeMap<String, Json>) -> Option<(String
             )),
             _ => None,
         },
+        Protocol::Proxmox => match a.get("certificate") {
+            Some(Json::Str(fp)) if reading::certificate_ok(fp) => Some((fp.clone(), None)),
+            _ => None,
+        },
     }
 }
 
@@ -167,7 +172,7 @@ async fn read_handler(
     let purposes: &[&str] = match kind.as_str() {
         "device" => &reading::DEVICE_PURPOSES,
         "macarp" => &reading::MACARP_PURPOSES,
-        "config" => &[],
+        "config" | "proxmox" => &[],
         _ => return Err(malformed("kind")),
     };
     let protocol = Protocol::of_kind(&kind);
@@ -213,7 +218,7 @@ async fn read_handler(
         // A range's login goes over SSH only to a host key a Steward confirmed.
         let by_range = login.is_some() && target.range.login == login;
         let steward =
-            protocol == Protocol::Ssh && by_range && reading::is_steward(&tx, &auth).await?;
+            protocol.hands_over_the_secret() && by_range && reading::is_steward(&tx, &auth).await?;
         if let Some(typed) = &confirm {
             if reading::range_login_waits_for_a_steward(protocol, by_range, None) && !steward {
                 return Err(VaultError::NotAllowed(reading::RANGE_LOGIN_NEEDS_A_STEWARD).into());
@@ -275,11 +280,15 @@ async fn read_handler(
                     reading::ssh_job(&target, ssh_platform(&target)?, None),
                     None,
                 ),
+                Protocol::Proxmox => {
+                    reading::proxmox_request(reading::proxmox_job(&target, None), None)
+                }
             };
             let answer = reading::ask(transport.as_ref(), request).await?;
             let expected = match protocol {
                 Protocol::Snmp => "engine",
                 Protocol::Ssh => "host_key",
+                Protocol::Proxmox => "certificate",
             };
             let (value, key_type) = match &answer {
                 Json::Obj(a) if matches!(a.get("outcome"), Some(Json::Str(o)) if o == expected) => {
@@ -324,6 +333,10 @@ async fn read_handler(
                     reading::ssh_job(&target, ssh_platform(&target)?, Some(&identity)),
                     Some(&used),
                 ),
+                Protocol::Proxmox => reading::proxmox_request(
+                    reading::proxmox_job(&target, Some(&identity)),
+                    Some(&used),
+                ),
             };
             drop(used);
             let answer = reading::ask(transport.as_ref(), request).await?;
@@ -353,6 +366,7 @@ async fn read_handler(
             let changed_code = match protocol {
                 Protocol::Snmp => "engine_changed",
                 Protocol::Ssh => "host_key_changed",
+                Protocol::Proxmox => "certificate_changed",
             };
             let changed = match a.get("failure") {
                 Some(Json::Obj(f)) if matches!(f.get("code"), Some(Json::Str(c)) if c == changed_code) => {
@@ -459,6 +473,9 @@ fn identity_fields(e: &reading::Identity) -> Json {
                 "keyType".to_string(),
                 e.key_type.as_deref().map_or(Json::Null, s),
             );
+        }
+        Protocol::Proxmox => {
+            m.insert("certificate".to_string(), s(&e.value));
         }
     }
     Json::Obj(m)

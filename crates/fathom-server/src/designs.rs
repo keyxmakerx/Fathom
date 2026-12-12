@@ -598,14 +598,6 @@ fn name_aad(tenant: &str, design: &str, key_epoch: i32) -> Vec<u8> {
     aad
 }
 
-/// Control, line/paragraph separator and invisible or bidi-override characters,
-/// which could make a name display as something else.
-fn is_unsafe_name_char(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
-}
-
 /// Set a design's name; an empty (trimmed) name clears it back to untitled.
 /// Needs `draw` on the design's scope, the same as saving a version. The name
 /// is sealed under the organisation content key and never stored in the clear.
@@ -617,7 +609,8 @@ pub async fn rename_design_in_tx(
     name: &str,
 ) -> Result<(), DesignError> {
     let name = name.trim();
-    if name.chars().count() > MAX_NAME_CHARS || name.chars().any(is_unsafe_name_char) {
+    if name.chars().count() > MAX_NAME_CHARS || name.chars().any(crate::field_defs::is_unsafe_char)
+    {
         return Err(DesignError::InvalidName);
     }
     // Authorise before saying whether the design exists, so a missing design

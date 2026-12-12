@@ -58,6 +58,7 @@ import type { SwapPlan } from '../../document/swapModel';
 import type { CardPorts, Optic } from '../../document/cards';
 import type { DeviceHostnames, HostnameChange, HostnameRef } from '../../document/hostnames';
 import type { DeviceWifi, WifiChange } from '../../document/wifi';
+import type { ProxmoxReading } from '../reading/proxmoxReview';
 
 export type {
   CableEnd,
@@ -309,6 +310,9 @@ export type EditorChange =
   /** A cable between two free ports (`document/cables.ts`'s `connectPorts`), as device reading's
    * "Add cable" makes one from an LLDP neighbour (ADR-0082). */
   | { kind: 'cable-connect'; fromPortId: string; toPortId: string }
+  /** The ticked rows of a Proxmox reading's review (ADR-0103 §4), worked out again against the
+   * design and written as one undo step. `deviceId` is the node that was read. */
+  | { kind: 'proxmox-accept'; deviceId: string; reading: ProxmoxReading; keys: readonly string[]; incomplete: readonly string[] }
   /** Several changes as one undo step: device reading's "Accept all" (sign-off r100). Refused whole
    * when any one is refused. */
   | { kind: 'all'; changes: readonly EditorChange[] };

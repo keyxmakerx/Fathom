@@ -60,6 +60,10 @@ export interface People {
   termixOff: boolean;
   /** A steward turned Fetch from Termix on here (ADR-0080 decision 9). Absent reads as off. */
   termixFetch?: boolean;
+  /** The caller is the organisation's Steward, not only a Steward of some folder: the server lets
+   * only them use the organisation-wide switches (Termix, type it yourself, device reading).
+   * Absent reads as no, so an older server hides them rather than offering a refusal. */
+  organisationSteward?: boolean;
 }
 
 const CAPS = ['read', 'draw', 'firmware', 'steward'] as const;
@@ -71,6 +75,7 @@ export function parsePeople(bytes: Uint8Array): People {
     termix: r.termix === true,
     termixOff: r.termix_off === true,
     termixFetch: r.termix_fetch === true,
+    organisationSteward: r.organisation_steward === true,
     people: arrayOf(r, 'people', 'people').map((entry, i): Person => {
       const what = `person ${i}`;
       const p = asRec(entry, what);

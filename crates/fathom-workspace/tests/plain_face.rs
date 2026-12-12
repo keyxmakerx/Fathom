@@ -60,7 +60,7 @@ use std::collections::BTreeSet;
 const PINNED: &str = concat!(
     "fathom-plain 1\n",
     "THIS FILE IS PLAINTEXT. EVERY PROTECTION THE WORKSPACE HAS ENDS HERE.\n",
-    "schema 0.44\n",
+    "schema 0.45\n",
     "\n",
     r#"{"batches":[{"id":"00000000000000000000000002","label":"seed","ops":[{"add_node":{"node":"device:00000000000000000000000001","prov":"00000000000000000000000003"}}]}],"edges":[],"history":[],"nodes":[{"existence":"00000000000000000000000003","fields":{},"id":"device:00000000000000000000000001"}],"provenance":[{"asserted_at":0,"asserted_by":{"user":"00000000000000000000000004"},"confidence":"asserted","id":"00000000000000000000000003","origin":"hand"}]}"#,
     "\n",
@@ -1227,7 +1227,30 @@ fn a_0_43_header_opens_but_cannot_hold_wifi_hostnames_or_dns() {
             read_plain(old.as_bytes()).is_err(),
             "a 0.43 header cannot hold {kind:?}"
         );
-        read_plain(text.as_bytes()).expect("and a 0.44 header holds it");
+        read_plain(text.as_bytes()).expect("and a later header holds it");
+    }
+}
+
+/// Guests on a hypervisor (0.45) add kinds: a 0.44 design opens, and no header before 0.45 may
+/// hold a guest.
+#[test]
+fn a_0_44_header_opens_but_cannot_hold_guests() {
+    use fathom_ir::generated::ir_types::SCHEMA_VERSION;
+    let older = PINNED.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.44", 1);
+    assert_ne!(older, PINNED, "the substitution must have landed");
+    read_plain(older.as_bytes()).expect("a 0.44 payload opens");
+    for kind in [NodeKind::Guest, NodeKind::GuestNic] {
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(ulid(0)), "build").expect("open");
+        g.insert_node(kind, ulid(1), prov(1)).expect("node");
+        g.end_batch().expect("close");
+        let text = String::from_utf8(write_plain(&g).expect("writes")).expect("UTF-8");
+        let old = text.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.44", 1);
+        assert!(
+            read_plain(old.as_bytes()).is_err(),
+            "a 0.44 header cannot hold {kind:?}"
+        );
+        read_plain(text.as_bytes()).expect("and a 0.45 header holds it");
     }
 }
 
@@ -1341,6 +1364,7 @@ fn since_keys_match_the_old_hand_written_tables() {
         (39, &[N::NatPool]),
         (41, &[N::DhcpServer]),
         (44, &[N::WifiNetwork, N::Hostname, N::DnsServer, N::DnsZone]),
+        (45, &[N::Guest, N::GuestNic]),
     ];
     let edges: &[(u32, &[E])] = &[
         (
@@ -1392,6 +1416,7 @@ fn since_keys_match_the_old_hand_written_tables() {
                 E::Forwards,
             ],
         ),
+        (45, &[E::HasGuest, E::HasGuestNic, E::VNicOn, E::BridgePort]),
     ];
     for k in N::ALL.iter().filter(|k| k.layer() != Layer::Plan) {
         let want = nodes.iter().find(|(_, ks)| ks.contains(k)).map(|(m, _)| *m);

@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.44";
+    pub const SCHEMA_VERSION: &str = "0.45";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -577,12 +577,23 @@ mod body {
         /// the Site through HasDnsZone; a Serves edge from each DnsServer that answers it. The
         /// records inside a zone are not modelled.
         DnsZone,
+        /// A virtual machine or container a hypervisor runs (ADR-0103): Proxmox's QEMU VM or LXC
+        /// container, owned by the node that runs it now. Not a Device: a guest moves between the
+        /// nodes of a cluster and is numbered by the cluster, so it has a lifecycle and an
+        /// identity a box in a rack does not (ADR-0037's three-limb test, answered in ADR-0103).
+        /// Name, number, kind and state only. No description, cloud-init or start-up fields: a
+        /// guest's config keeps passwords and keys there, and a credential is protected by never
+        /// arriving (CLAUDE.md rule 4).
+        Guest,
+        /// One virtual NIC of a guest (ADR-0103): Proxmox's net0, net1. Its bridge is a VNicOn
+        /// edge to the host's Interface, its VLAN the tag the hypervisor puts on its frames.
+        GuestNic,
     }
 
     impl NodeKind {
-        pub const COUNT: usize = 99;
+        pub const COUNT: usize = 101;
         /// Every kind, declaration order.
-        pub const ALL: [NodeKind; 99] = [
+        pub const ALL: [NodeKind; 101] = [
             NodeKind::Site,
             NodeKind::Device,
             NodeKind::Chassis,
@@ -682,6 +693,8 @@ mod body {
             NodeKind::Hostname,
             NodeKind::DnsServer,
             NodeKind::DnsZone,
+            NodeKind::Guest,
+            NodeKind::GuestNic,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -787,6 +800,8 @@ mod body {
                 NodeKind::Hostname => "Hostname",
                 NodeKind::DnsServer => "DnsServer",
                 NodeKind::DnsZone => "DnsZone",
+                NodeKind::Guest => "Guest",
+                NodeKind::GuestNic => "GuestNic",
             }
         }
         pub fn from_name(name: &str) -> Option<NodeKind> {
@@ -890,6 +905,8 @@ mod body {
                 "Hostname" => Some(NodeKind::Hostname),
                 "DnsServer" => Some(NodeKind::DnsServer),
                 "DnsZone" => Some(NodeKind::DnsZone),
+                "Guest" => Some(NodeKind::Guest),
+                "GuestNic" => Some(NodeKind::GuestNic),
                 _ => None,
             }
         }
@@ -999,6 +1016,8 @@ mod body {
                 NodeKind::Hostname => &[&["owner(Site)", "name"]],
                 NodeKind::DnsServer => &[&["owner(DnsHost)", "software"]],
                 NodeKind::DnsZone => &[&["owner(Site)", "name"]],
+                NodeKind::Guest => &[&["owner(Device)", "vmid"]],
+                NodeKind::GuestNic => &[&["owner(Guest)", "name"]],
             }
         }
         /// The kind's layer (62 §4.2).
@@ -1103,6 +1122,8 @@ mod body {
                 NodeKind::Hostname => Layer::Config,
                 NodeKind::DnsServer => Layer::Config,
                 NodeKind::DnsZone => Layer::Config,
+                NodeKind::Guest => Layer::Config,
+                NodeKind::GuestNic => Layer::Config,
             }
         }
         /// Whether the kind participates in emit at all (62 §4.2); `false`
@@ -1208,6 +1229,8 @@ mod body {
                 NodeKind::Hostname => false,
                 NodeKind::DnsServer => false,
                 NodeKind::DnsZone => false,
+                NodeKind::Guest => false,
+                NodeKind::GuestNic => false,
             }
         }
         /// The schema minor that first declared the kind (`since:`); `None`
@@ -1314,6 +1337,8 @@ mod body {
                 NodeKind::Hostname => Some(44),
                 NodeKind::DnsServer => Some(44),
                 NodeKind::DnsZone => Some(44),
+                NodeKind::Guest => Some(45),
+                NodeKind::GuestNic => Some(45),
             }
         }
         /// The kind's declared field keys, declaration order (62 §4.3). A key
@@ -1326,7 +1351,7 @@ mod body {
                 NodeKind::Chassis => &[crate::bag::FieldKey(18), crate::bag::FieldKey(19), crate::bag::FieldKey(20), crate::bag::FieldKey(21)],
                 NodeKind::RedundancyGroup => &[crate::bag::FieldKey(22), crate::bag::FieldKey(23), crate::bag::FieldKey(24), crate::bag::FieldKey(25), crate::bag::FieldKey(26)],
                 NodeKind::ExternalPeer => &[crate::bag::FieldKey(27), crate::bag::FieldKey(28), crate::bag::FieldKey(29), crate::bag::FieldKey(30), crate::bag::FieldKey(31), crate::bag::FieldKey(543), crate::bag::FieldKey(544)],
-                NodeKind::Interface => &[crate::bag::FieldKey(32), crate::bag::FieldKey(33), crate::bag::FieldKey(34), crate::bag::FieldKey(35), crate::bag::FieldKey(36), crate::bag::FieldKey(37), crate::bag::FieldKey(38), crate::bag::FieldKey(39), crate::bag::FieldKey(40)],
+                NodeKind::Interface => &[crate::bag::FieldKey(32), crate::bag::FieldKey(33), crate::bag::FieldKey(34), crate::bag::FieldKey(35), crate::bag::FieldKey(36), crate::bag::FieldKey(37), crate::bag::FieldKey(38), crate::bag::FieldKey(39), crate::bag::FieldKey(40), crate::bag::FieldKey(710)],
                 NodeKind::AggregateInterface => &[crate::bag::FieldKey(41), crate::bag::FieldKey(42), crate::bag::FieldKey(43), crate::bag::FieldKey(44), crate::bag::FieldKey(45), crate::bag::FieldKey(46), crate::bag::FieldKey(47), crate::bag::FieldKey(48)],
                 NodeKind::RethInterface => &[crate::bag::FieldKey(49), crate::bag::FieldKey(50), crate::bag::FieldKey(51), crate::bag::FieldKey(52), crate::bag::FieldKey(53), crate::bag::FieldKey(54)],
                 NodeKind::TunnelInterface => &[crate::bag::FieldKey(55), crate::bag::FieldKey(56), crate::bag::FieldKey(57), crate::bag::FieldKey(58)],
@@ -1420,6 +1445,8 @@ mod body {
                 NodeKind::Hostname => &[crate::bag::FieldKey(686), crate::bag::FieldKey(687), crate::bag::FieldKey(688)],
                 NodeKind::DnsServer => &[crate::bag::FieldKey(690), crate::bag::FieldKey(691), crate::bag::FieldKey(692), crate::bag::FieldKey(693)],
                 NodeKind::DnsZone => &[crate::bag::FieldKey(694), crate::bag::FieldKey(695)],
+                NodeKind::Guest => &[crate::bag::FieldKey(711), crate::bag::FieldKey(712), crate::bag::FieldKey(713), crate::bag::FieldKey(714), crate::bag::FieldKey(715)],
+                NodeKind::GuestNic => &[crate::bag::FieldKey(716), crate::bag::FieldKey(717), crate::bag::FieldKey(718), crate::bag::FieldKey(719)],
             }
         }
     }
@@ -1860,12 +1887,22 @@ mod body {
         /// This server sends queries it cannot answer to that one (MOD-12): "Unbound forwards to Ruby"
         /// is one edge. A forwarder outside the design is the `forwarders` field of the server.
         Forwards,
+        /// The node that runs the guest now. A guest that moves is re-owned, HasContainer's shape.
+        HasGuest,
+        /// ADR-0103.
+        HasGuestNic,
+        /// ADR-0103. The host interface a guest NIC plugs into, normally a bridge (vmbr0). A
+        /// virtual link: drawn on the Inside stop, never a cable, so it has no sheath.
+        VNicOn,
+        /// ADR-0103. A host interface enslaved to a bridge (Linux bridge-ports): bond0 or a NIC to
+        /// vmbr0. The bridge is an Interface of form `bridge`.
+        BridgePort,
     }
 
     impl EdgeKind {
-        pub const COUNT: usize = 143;
+        pub const COUNT: usize = 147;
         /// Every kind, declaration order.
-        pub const ALL: [EdgeKind; 143] = [
+        pub const ALL: [EdgeKind; 147] = [
             EdgeKind::HasDevice,
             EdgeKind::HasChassis,
             EdgeKind::HasRedundancyGroup,
@@ -2009,6 +2046,10 @@ mod body {
             EdgeKind::HasDnsZone,
             EdgeKind::Serves,
             EdgeKind::Forwards,
+            EdgeKind::HasGuest,
+            EdgeKind::HasGuestNic,
+            EdgeKind::VNicOn,
+            EdgeKind::BridgePort,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -2158,6 +2199,10 @@ mod body {
                 EdgeKind::HasDnsZone => "HasDnsZone",
                 EdgeKind::Serves => "Serves",
                 EdgeKind::Forwards => "Forwards",
+                EdgeKind::HasGuest => "HasGuest",
+                EdgeKind::HasGuestNic => "HasGuestNic",
+                EdgeKind::VNicOn => "VNicOn",
+                EdgeKind::BridgePort => "BridgePort",
             }
         }
         pub fn from_name(name: &str) -> Option<EdgeKind> {
@@ -2305,6 +2350,10 @@ mod body {
                 "HasDnsZone" => Some(EdgeKind::HasDnsZone),
                 "Serves" => Some(EdgeKind::Serves),
                 "Forwards" => Some(EdgeKind::Forwards),
+                "HasGuest" => Some(EdgeKind::HasGuest),
+                "HasGuestNic" => Some(EdgeKind::HasGuestNic),
+                "VNicOn" => Some(EdgeKind::VNicOn),
+                "BridgePort" => Some(EdgeKind::BridgePort),
                 _ => None,
             }
         }
@@ -2454,6 +2503,10 @@ mod body {
                 EdgeKind::HasDnsZone => EdgeClass::Containment,
                 EdgeKind::Serves => EdgeClass::Reference,
                 EdgeKind::Forwards => EdgeClass::Reference,
+                EdgeKind::HasGuest => EdgeClass::Containment,
+                EdgeKind::HasGuestNic => EdgeClass::Containment,
+                EdgeKind::VNicOn => EdgeClass::Reference,
+                EdgeKind::BridgePort => EdgeClass::Reference,
             }
         }
     }
@@ -2632,7 +2685,7 @@ mod body {
                 EdgeKind::EntersAt => &[NodeKind::PathSegment],
                 EdgeKind::ExitsAt => &[NodeKind::PathSegment],
                 EdgeKind::MustTraverse => &[NodeKind::PathSegment],
-                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue, NodeKind::DhcpServer, NodeKind::WifiNetwork, NodeKind::Hostname, NodeKind::DnsServer, NodeKind::DnsZone],
+                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue, NodeKind::DhcpServer, NodeKind::WifiNetwork, NodeKind::Hostname, NodeKind::DnsServer, NodeKind::DnsZone, NodeKind::Guest, NodeKind::GuestNic],
                 EdgeKind::HasRack => &[NodeKind::Premises],
                 EdgeKind::MountedIn => &[NodeKind::Chassis, NodeKind::PassiveNode],
                 EdgeKind::HasDhcpRelay => &[NodeKind::Device],
@@ -2643,14 +2696,14 @@ mod body {
                 EdgeKind::HasSurface => &[NodeKind::Premises],
                 EdgeKind::FixedTo => &[NodeKind::Chassis, NodeKind::PassiveNode],
                 EdgeKind::HasCapture => &[NodeKind::Device],
-                EdgeKind::HasNote => &[NodeKind::Device, NodeKind::PhysicalPort, NodeKind::Rack, NodeKind::Cable, NodeKind::Vlan, NodeKind::ContainerNetwork, NodeKind::MaintenancePlan, NodeKind::Issue, NodeKind::StockItem],
+                EdgeKind::HasNote => &[NodeKind::Device, NodeKind::PhysicalPort, NodeKind::Rack, NodeKind::Cable, NodeKind::Vlan, NodeKind::ContainerNetwork, NodeKind::MaintenancePlan, NodeKind::Issue, NodeKind::StockItem, NodeKind::Guest],
                 EdgeKind::HasContainerNetwork => &[NodeKind::Device],
                 EdgeKind::HasContainer => &[NodeKind::Device],
                 EdgeKind::HasPublishedPort => &[NodeKind::Container],
                 EdgeKind::AttachedTo => &[NodeKind::Container],
                 EdgeKind::ParentUnit => &[NodeKind::ContainerNetwork],
                 EdgeKind::HasTag => &[],
-                EdgeKind::TaggedWith => &[NodeKind::Device, NodeKind::PassiveNode, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::Rack, NodeKind::Premises, NodeKind::Vlan, NodeKind::ContainerNetwork, NodeKind::Container],
+                EdgeKind::TaggedWith => &[NodeKind::Device, NodeKind::PassiveNode, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::Rack, NodeKind::Premises, NodeKind::Vlan, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::Guest],
                 EdgeKind::HasLabel => &[],
                 EdgeKind::HasLine => &[],
                 EdgeKind::LineEnd => &[NodeKind::Line],
@@ -2693,6 +2746,10 @@ mod body {
                 EdgeKind::HasDnsZone => &[NodeKind::Site],
                 EdgeKind::Serves => &[NodeKind::DnsServer],
                 EdgeKind::Forwards => &[NodeKind::DnsServer],
+                EdgeKind::HasGuest => &[NodeKind::Device],
+                EdgeKind::HasGuestNic => &[NodeKind::Guest],
+                EdgeKind::VNicOn => &[NodeKind::GuestNic],
+                EdgeKind::BridgePort => &[NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface],
             }
         }
         /// The declared `to:` kind set, class names expanded (62 §6.2).
@@ -2841,6 +2898,10 @@ mod body {
                 EdgeKind::HasDnsZone => &[NodeKind::DnsZone],
                 EdgeKind::Serves => &[NodeKind::DnsZone],
                 EdgeKind::Forwards => &[NodeKind::DnsServer],
+                EdgeKind::HasGuest => &[NodeKind::Guest],
+                EdgeKind::HasGuestNic => &[NodeKind::GuestNic],
+                EdgeKind::VNicOn => &[NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface],
+                EdgeKind::BridgePort => &[NodeKind::Interface],
             }
         }
         /// The `out:` bound at L0 — edges leaving a `from` node (11 §7.1).
@@ -2989,6 +3050,10 @@ mod body {
                 EdgeKind::HasDnsZone => EdgeCardBound { min: 0, max: None },
                 EdgeKind::Serves => EdgeCardBound { min: 0, max: None },
                 EdgeKind::Forwards => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasGuest => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasGuestNic => EdgeCardBound { min: 0, max: None },
+                EdgeKind::VNicOn => EdgeCardBound { min: 0, max: Some(1) },
+                EdgeKind::BridgePort => EdgeCardBound { min: 0, max: Some(1) },
             }
         }
         /// The `in:` bound at L0 — edges arriving at a `to` node (11 §7.1).
@@ -3137,6 +3202,10 @@ mod body {
                 EdgeKind::HasDnsZone => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::Serves => EdgeCardBound { min: 0, max: None },
                 EdgeKind::Forwards => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasGuest => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::HasGuestNic => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::VNicOn => EdgeCardBound { min: 0, max: None },
+                EdgeKind::BridgePort => EdgeCardBound { min: 0, max: None },
             }
         }
         /// As `NodeKind::since_minor`.
@@ -3285,6 +3354,10 @@ mod body {
                 EdgeKind::HasDnsZone => Some(44),
                 EdgeKind::Serves => Some(44),
                 EdgeKind::Forwards => Some(44),
+                EdgeKind::HasGuest => Some(45),
+                EdgeKind::HasGuestNic => Some(45),
+                EdgeKind::VNicOn => Some(45),
+                EdgeKind::BridgePort => Some(45),
             }
         }
         /// `retired: true`: still read wherever history names it, but no new
@@ -3434,6 +3507,10 @@ mod body {
                 EdgeKind::HasDnsZone => false,
                 EdgeKind::Serves => false,
                 EdgeKind::Forwards => false,
+                EdgeKind::HasGuest => false,
+                EdgeKind::HasGuestNic => false,
+                EdgeKind::VNicOn => false,
+                EdgeKind::BridgePort => false,
             }
         }
         /// `true` means `(a,b)` and `(b,a)` are the same edge: one stored
@@ -3583,6 +3660,10 @@ mod body {
                 EdgeKind::HasDnsZone => false,
                 EdgeKind::Serves => false,
                 EdgeKind::Forwards => false,
+                EdgeKind::HasGuest => false,
+                EdgeKind::HasGuestNic => false,
+                EdgeKind::VNicOn => false,
+                EdgeKind::BridgePort => false,
             }
         }
         /// `from: [root]` — containment by the workspace root (11 §7.2).
@@ -3731,6 +3812,10 @@ mod body {
                 EdgeKind::HasDnsZone => false,
                 EdgeKind::Serves => false,
                 EdgeKind::Forwards => false,
+                EdgeKind::HasGuest => false,
+                EdgeKind::HasGuestNic => false,
+                EdgeKind::VNicOn => false,
+                EdgeKind::BridgePort => false,
             }
         }
         /// The edge's declared field keys, declaration order (62 §6.2).
@@ -3879,6 +3964,10 @@ mod body {
                 EdgeKind::HasDnsZone => &[],
                 EdgeKind::Serves => &[],
                 EdgeKind::Forwards => &[crate::bag::FieldKey(696)],
+                EdgeKind::HasGuest => &[],
+                EdgeKind::HasGuestNic => &[],
+                EdgeKind::VNicOn => &[],
+                EdgeKind::BridgePort => &[],
             }
         }
     }
@@ -4429,6 +4518,7 @@ mod body {
         Loopback,
         Management,
         Irb,
+        Bridge,
         /// The generated unknown arm (62 §7 rule 2) — carries the
         /// unrecognised token verbatim; what makes a new variant a minor
         /// bump an old client survives (62 §16.2).
@@ -4437,12 +4527,13 @@ mod body {
 
     impl InterfaceForm {
         /// Declared tokens, declaration order.
-        pub const DECLARED: [&'static str; 5] = [
+        pub const DECLARED: [&'static str; 6] = [
             "ethernet",
             "serial",
             "loopback",
             "management",
             "irb",
+            "bridge",
         ];
         /// Neutral token → variant; anything undeclared lands in `Unknown`.
         pub fn from_token(token: &str) -> InterfaceForm {
@@ -4452,6 +4543,7 @@ mod body {
                 "loopback" => InterfaceForm::Loopback,
                 "management" => InterfaceForm::Management,
                 "irb" => InterfaceForm::Irb,
+                "bridge" => InterfaceForm::Bridge,
                 other => InterfaceForm::Unknown(other.to_owned()),
             }
         }
@@ -4463,6 +4555,7 @@ mod body {
                 InterfaceForm::Loopback => "loopback",
                 InterfaceForm::Management => "management",
                 InterfaceForm::Irb => "irb",
+                InterfaceForm::Bridge => "bridge",
                 InterfaceForm::Unknown(t) => t,
             }
         }
@@ -7254,6 +7347,84 @@ mod body {
         }
     }
 
+    /// Inline enum on `Guest.guest_type` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum GuestGuestType {
+        Vm,
+        Container,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl GuestGuestType {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 2] = [
+            "vm",
+            "container",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> GuestGuestType {
+            match token {
+                "vm" => GuestGuestType::Vm,
+                "container" => GuestGuestType::Container,
+                other => GuestGuestType::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                GuestGuestType::Vm => "vm",
+                GuestGuestType::Container => "container",
+                GuestGuestType::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `Guest.state` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum GuestState {
+        Running,
+        Stopped,
+        Paused,
+        Other,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl GuestState {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 4] = [
+            "running",
+            "stopped",
+            "paused",
+            "other",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> GuestState {
+            match token {
+                "running" => GuestState::Running,
+                "stopped" => GuestState::Stopped,
+                "paused" => GuestState::Paused,
+                "other" => GuestState::Other,
+                other => GuestState::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                GuestState::Running => "running",
+                GuestState::Stopped => "stopped",
+                GuestState::Paused => "paused",
+                GuestState::Other => "other",
+                GuestState::Unknown(t) => t,
+            }
+        }
+    }
+
     /// Inline enum on `TunnelEndpoint.side` (62 §7 rule 4; codegen-named).
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum TunnelEndpointSide {
@@ -8392,6 +8563,30 @@ mod body {
         }
     }
 
+    impl crate::canon::CanonicalValue for GuestGuestType {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(GuestGuestType::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for GuestState {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(GuestState::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
     impl crate::canon::CanonicalValue for TunnelEndpointSide {
         fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
             Ok(fathom_canon::Json::Str(self.token().to_owned()))
@@ -8736,12 +8931,13 @@ mod body {
         Duplex,
         FlowControl,
         VlanTagging,
+        VlanAware,
     }
 
     impl InterfaceField {
-        pub const COUNT: usize = 9;
+        pub const COUNT: usize = 10;
         /// Every field, declaration order.
-        pub const ALL: [InterfaceField; 9] = [
+        pub const ALL: [InterfaceField; 10] = [
             InterfaceField::Name,
             InterfaceField::Form,
             InterfaceField::Description,
@@ -8751,6 +8947,7 @@ mod body {
             InterfaceField::Duplex,
             InterfaceField::FlowControl,
             InterfaceField::VlanTagging,
+            InterfaceField::VlanAware,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -8766,6 +8963,7 @@ mod body {
                 InterfaceField::Duplex => "duplex",
                 InterfaceField::FlowControl => "flow_control",
                 InterfaceField::VlanTagging => "vlan_tagging",
+                InterfaceField::VlanAware => "vlan_aware",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -8780,6 +8978,7 @@ mod body {
                 InterfaceField::Duplex => crate::bag::FieldKey(38),
                 InterfaceField::FlowControl => crate::bag::FieldKey(39),
                 InterfaceField::VlanTagging => crate::bag::FieldKey(40),
+                InterfaceField::VlanAware => crate::bag::FieldKey(710),
             }
         }
     }
@@ -13104,6 +13303,90 @@ mod body {
         }
     }
 
+    /// Fields of kind `Guest`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum GuestField {
+        Name,
+        Vmid,
+        GuestType,
+        State,
+        Template,
+    }
+
+    impl GuestField {
+        pub const COUNT: usize = 5;
+        /// Every field, declaration order.
+        pub const ALL: [GuestField; 5] = [
+            GuestField::Name,
+            GuestField::Vmid,
+            GuestField::GuestType,
+            GuestField::State,
+            GuestField::Template,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                GuestField::Name => "name",
+                GuestField::Vmid => "vmid",
+                GuestField::GuestType => "guest_type",
+                GuestField::State => "state",
+                GuestField::Template => "template",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                GuestField::Name => crate::bag::FieldKey(711),
+                GuestField::Vmid => crate::bag::FieldKey(712),
+                GuestField::GuestType => crate::bag::FieldKey(713),
+                GuestField::State => crate::bag::FieldKey(714),
+                GuestField::Template => crate::bag::FieldKey(715),
+            }
+        }
+    }
+
+    /// Fields of kind `GuestNic`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum GuestNicField {
+        Name,
+        Mac,
+        VlanTag,
+        Address,
+    }
+
+    impl GuestNicField {
+        pub const COUNT: usize = 4;
+        /// Every field, declaration order.
+        pub const ALL: [GuestNicField; 4] = [
+            GuestNicField::Name,
+            GuestNicField::Mac,
+            GuestNicField::VlanTag,
+            GuestNicField::Address,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                GuestNicField::Name => "name",
+                GuestNicField::Mac => "mac",
+                GuestNicField::VlanTag => "vlan_tag",
+                GuestNicField::Address => "address",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                GuestNicField::Name => crate::bag::FieldKey(716),
+                GuestNicField::Mac => crate::bag::FieldKey(717),
+                GuestNicField::VlanTag => crate::bag::FieldKey(718),
+                GuestNicField::Address => crate::bag::FieldKey(719),
+            }
+        }
+    }
+
     /// Fields of edge `UsesProposal`, declaration order, keyed by the wire registry.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum UsesProposalField {
@@ -13723,7 +14006,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 600] = [
+    pub const FIELD_KEYS: [(&str, u32); 610] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -14324,18 +14607,28 @@ mod body {
         ("DnsZone.name", 694),
         ("DnsZone.note", 695),
         ("Forwards.domain", 696),
+        ("Interface.vlan_aware", 710),
+        ("Guest.name", 711),
+        ("Guest.vmid", 712),
+        ("Guest.guest_type", 713),
+        ("Guest.state", 714),
+        ("Guest.template", 715),
+        ("GuestNic.name", 716),
+        ("GuestNic.mac", 717),
+        ("GuestNic.vlan_tag", 718),
+        ("GuestNic.address", 719),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 88] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 90] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01, 0x00, 0x00, 0x00, 0x00, 0x41, 0x4c, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x41, 0x4c, 0x00, 0x80, 0x13,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —
