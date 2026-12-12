@@ -28,9 +28,10 @@ fn pastes() -> Vec<(&'static str, Reader, String, &'static [&'static str])> {
             "junos-srx",
             fathom_ingest::ingest,
             "set system root-authentication encrypted-password \"$6$rounds=5000$saltEX01$odJFCrnl2edlBDdz1C5Jau2RJtBRnlWmTSHf6pWkLUyifDLkDmWJ6UuVTAIjvFu7WICPhDeOZIiBOB/Y6sHrFH\"\n\
-             set snmp community R3adOnlyCommunity2026 authorization read-only\n"
+             set snmp community R3adOnlyCommunity2026 authorization read-only\n\
+             set security ike policy IKE-POL pre-shared-key ascii-text \"$9$Hk5FCtu0IcSeKMwYgaJUH.PQ\"\n"
                 .to_owned(),
-            &["odJFCrnl2edlBDdz1C5", "R3adOnlyCommunity2026"],
+            &["odJFCrnl2edlBDdz1C5", "R3adOnlyCommunity2026", "Hk5FCtu0IcSeK"],
         ),
         (
             "edgeos",
@@ -70,9 +71,14 @@ fn pastes() -> Vec<(&'static str, Reader, String, &'static [&'static str])> {
         (
             "routeros",
             fathom_ingest::routeros::ingest_routeros,
-            "/snmp community\nset [ find default=yes ] name=R3adOnlyHome\n/user\nadd name=admin password=Correct-Horse-Admin-26\n"
+            "/snmp community\nset [ find default=yes ] name=R3adOnlyHome\n\
+             add name=v3 authentication-password=AuthPass1 encryption-password=PrivPass1 security=private\n\
+             /user\nadd name=admin password=Correct-Horse-Admin-26 group=full\n\
+             /ppp secret\nadd name=vpn password=Vpn4Pass7x service=l2tp\n\
+             /interface pppoe-client\nadd name=pppoe-out1 password=Isp4Pass9 user=me@isp interface=ether1\n\
+             /interface wireless security-profiles\nadd name=home mode=dynamic-keys wpa2-pre-shared-key=HomeWifi2026x\n"
                 .to_owned(),
-            &["R3adOnlyHome", "Correct-Horse-Admin-26"],
+            &["R3adOnlyHome", "Correct-Horse-Admin-26", "AuthPass1", "PrivPass1", "Vpn4Pass7x", "Isp4Pass9", "HomeWifi2026x"],
         ),
         (
             "pfsense",
@@ -140,6 +146,32 @@ fn a_password_typed_beside_a_marker_is_still_refused() {
         "enable secret <redacted:password>",
         "enable secret <REDACTED:password >",
         "<preSharedKey uuid=\"<REDACTED:Hunter2>\">",
+        // The second attack round (2026-12-12): a device word, a second marker or a positional
+        // marker between the name and a typed value.
+        "enable secret <REDACTED:password> RO Pp4q",
+        "enable secret <REDACTED:password> <REDACTED:password> Pp4q",
+        "enable secret <REDACTED:password> timeout Hunter2x",
+        "enable secret <REDACTED:password> su cisco123",
+        "enable secret <REDACTED:password> view Pp4q",
+        "username <REDACTED:unknown> privilege 15 secret 0 Hunter2x!",
+        "tacacs-server host <REDACTED:unknown> port 49 timeout 5 key 0 TacK3y",
+        // A typed value before a marker, glued to an `=`.
+        "enable secret Pp4q= <REDACTED:password>",
+        "add name=v3 authentication-password=AuthPass1 encryption-password=<REDACTED:password>",
+        "<user password=\"Pp4q\" uuid=\"<REDACTED:unknown>\">",
+        "iDRAC root/calvin <REDACTED:unknown>",
+        "add name=admin password=<REDACTED:password> Pp4q",
+        "<Key><REDACTED:psk></Key> Pp4q",
+        // Text glued to a marker is text.
+        "enable secret <REDACTED:password>!@#$%",
+        "enable secret <REDACTED:password>x<REDACTED:password>",
+        "enable secret <REDACTED:password> 0 Pp4q",
+        "ntp authentication-key 1 md5 <REDACTED:password> Pp4q",
+        "neighbor 192.0.2.1 password <REDACTED:password> Pp4q",
+        "snmp-server community <REDACTED:snmp-community> RO 10 Pp4q",
+        "<password><REDACTED:password></password> Pp4q",
+        "key: <REDACTED:password> Pp4q",
+        "wifi: <REDACTED:psk> Gw4k",
     ] {
         assert!(looks_like_credential_after_gate(line), "{line}");
     }
@@ -157,6 +189,30 @@ fn the_three_forms_and_an_attribute_read_clean() {
         "snmp-server user u g v3 auth sha <REDACTED:password> priv aes 128 <REDACTED:password>",
         "snmp-server host 192.0.2.1 version 2c <REDACTED:snmp-community> udp-port 162",
         "tacacs-server host 192.0.2.6 key 7 <REDACTED:tacacs-key>",
+        "snmp-server community <REDACTED:snmp-community> view V1 RO 10",
+        "snmp-server community <REDACTED:snmp-community> RO SNMP-ACL",
+        "username <REDACTED:unknown> privilege 15 secret 5 <REDACTED:password>",
+        "radius-server host 192.0.2.7 auth-port 1812 acct-port 1813 key 7 <REDACTED:password>",
+        "set security ike policy IKE-POL pre-shared-key ascii-text \"<REDACTED:psk>\"",
+        "pre-shared-key ascii-text \"<REDACTED:psk>\"; ## SECRET-DATA",
+        "add name=admin password=<REDACTED:password> group=full",
+        "add name=vpn password=<REDACTED:password> service=l2tp",
+        "add name=pppoe-out1 password=<REDACTED:password> user=me@isp interface=ether1",
+        "add name=peer secret=<REDACTED:password> preshared-key=<REDACTED:psk>",
+        "add name=home wpa2-pre-shared-key=<REDACTED:psk>",
+        "<rocommunity><REDACTED:snmp-community></rocommunity>",
+        "<Key><REDACTED:psk></Key>",
+        // Words a device writes between a secret's name and its value, or after it.
+        "ntp authentication-key 1 md5 <REDACTED:password> 7",
+        "ip ospf message-digest-key 1 md5 7 <REDACTED:password>",
+        "standby 1 authentication md5 key-string 7 <REDACTED:password>",
+        "wpa-psk ascii 8 <REDACTED:psk>",
+        "set snmp community <REDACTED:snmp-community> authorization read-only",
+        "set protocols ospf area 0 interface ge-0/0/0 authentication md5 1 key \"<REDACTED:password>\"",
+        "crypto isakmp key <REDACTED:psk> address ipv6 2001:db8::1/128",
+        " pre-shared-key local <REDACTED:psk>",
+        "<user name=\"admin\" password=\"<REDACTED:password>\"/>",
+        "\"password\": \"<REDACTED:password>\",",
     ] {
         assert!(!looks_like_credential_after_gate(line), "{line}");
     }

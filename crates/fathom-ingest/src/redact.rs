@@ -291,88 +291,274 @@ const MARKER_LABELS: [RedactLabel; 6] = [
 ];
 
 /// [`looks_like_credential_bare`] over a line the gate has already been through (a stored
-/// capture, a device reading), reading the gate's own markers as the secrets they replaced. Each
-/// exact marker ([`without_markers`]) fills the value its keyword names, so `enable secret
-/// <REDACTED:password>`, `snmp-server community <REDACTED:snmp-community> RO`, `crypto isakmp key
-/// <REDACTED:psk> address 192.0.2.1` and `snmp-server user u g v3 auth sha <REDACTED:password> priv
-/// aes 128 <REDACTED:password>` read clean: the keyword and the words between it and the marker
-/// (an algorithm, a type digit) are left out of the reading.
+/// capture, a device reading), reading the gate's own markers as the secrets they replaced.
 ///
-/// A word typed after a marker is still read as that keyword's value (`enable secret
-/// <REDACTED:password> Pp4q` is `secret Pp4q`), unless it is a word the device writes there itself
-/// ([`AFTER_A_VALUE`]: `RO`, `address`, `udp-port`) or names the next secret (`priv`). A marker in a
-/// slot no keyword names (`snmp-server host 192.0.2.1 version 2c <REDACTED:snmp-community>
-/// udp-port 162`) ends the reading of that line when what follows is such a word. A look-alike
-/// marker is text. Linear in the line's length.
+/// An exact marker ([`without_markers`]) is a filled value. When a word names it (`secret`,
+/// `key 7`, `auth sha`, `password=`, `<Key>`) and what follows is what a device writes after a
+/// value ([`AFTER_A_VALUE`], a number, an address, another marker) up to the line's end, the next
+/// secret's name or the next `name=value`, the name and the marker leave the reading: `enable
+/// secret <REDACTED:password>`, `snmp-server community <REDACTED:snmp-community> RO`, `crypto
+/// isakmp key <REDACTED:psk> address 192.0.2.1`, `add name=admin password=<REDACTED:password>
+/// group=full` read clean. When anything else follows, that word is read as the named value:
+/// `enable secret <REDACTED:password> RO Pp4q` reads `enable secret Pp4q`. A marker no word names
+/// (`username <REDACTED:unknown> privilege 15`) leaves the reading with the device's words after
+/// it, and the rest of the line is read as it is.
+///
+/// A look-alike marker (`<REDACTED:Hunter2>`, `<redacted:password>`) is text, and so is a marker
+/// with text glued to it (`<REDACTED:password>Pp4q` reads `Pp4q`). Linear in the line's length:
+/// one pass from the right finds where each value's slot ends, one pass from the left reads.
 pub fn looks_like_credential_after_gate(line: &str) -> bool {
-    let mut out: Vec<String> = Vec::new();
-    // Words left out for the last marker, put back if a typed value follows it.
-    let mut held: Vec<String> = Vec::new();
-    let mut after_marker = false;
-    let mut positional = false;
-    for token in line.split_whitespace() {
-        let stripped = without_markers(token);
-        // An attribute's value (`uuid="<REDACTED:unknown>">`): the name stays as a word before
-        // the marker, and the marker is the value.
-        let before = token.find("<REDACTED:").map_or("", |at| &token[..at]);
-        let after = stripped.get(before.len()..).unwrap_or("");
-        if stripped.len() != token.len() && !after.chars().any(char::is_alphanumeric) {
-            if before.chars().any(char::is_alphanumeric) {
-                out.push(before.to_owned());
+    let words: Vec<AfterGate<'_>> = line.split_whitespace().map(after_gate_word).collect();
+    let n = words.len();
+    // `stop[i]`: the first word at or after `i` that a device does not write after a value.
+    let mut stop = vec![n; n + 1];
+    for i in (0..n).rev() {
+        stop[i] = match after_a_value(&words, i) {
+            0 => i,
+            k => stop[(i + k).min(n)],
+        };
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let name = match &words[i] {
+            AfterGate::Text(t, _) => {
+                out.push(t);
+                i += 1;
+                continue;
             }
-            // The marker is the value: take back the words that named it.
-            held.clear();
-            let mut popped: Vec<String> = Vec::new();
-            while out.last().is_some_and(|w| between_name_and_value(w)) {
-                popped.extend(out.pop());
+            AfterGate::Filled { name } => *name,
+        };
+        // The words that name this value: in the marker's own word, or before it.
+        let (named, chain) = if name.chars().any(char::is_alphanumeric) {
+            (names_a_value(name), 0)
+        } else {
+            // Back over at most six words a device writes before a value, to the first that
+            // names it: `key 7`, `auth sha`, `authentication md5 key-string 7`,
+            // `message-digest-key 1 md5 7`.
+            let mut chain = 0;
+            for (back, w) in out.iter().rev().take(6).enumerate() {
+                if names_a_value(unwrapped(w)) {
+                    chain = back + 1;
+                } else if !between_name_and_value(w) {
+                    break;
+                }
             }
-            if out.last().is_some_and(|w| {
-                names_a_value(w) || looks_like_credential_bare(&format!("{w} Zq9xQ7wv"))
-            }) {
-                popped.extend(out.pop());
-                popped.reverse();
-                held = popped;
-                positional = false;
-            } else {
-                popped.reverse();
-                out.extend(popped);
-                positional = true;
-            }
-            after_marker = true;
+            (chain > 0, chain)
+        };
+        if !named {
+            // A value in a slot no word names (`uuid="<REDACTED:unknown>"`, `version 2c
+            // <REDACTED:snmp-community> udp-port 162`) leaves with its name and what the device
+            // wrote after it, so the next word is not read as the value.
+            i = stop[i + 1];
             continue;
         }
-        if after_marker {
-            after_marker = false;
-            let lower = unwrapped(&stripped).to_lowercase();
-            let device_word = AFTER_A_VALUE.contains(&lower.as_str()) || names_a_value(&lower);
-            if positional && device_word {
-                break;
+        let next = stop[i + 1];
+        if next == n || ends_a_value(&words[next]) {
+            out.truncate(
+                out.len()
+                    - if name.chars().any(char::is_alphanumeric) {
+                        0
+                    } else {
+                        chain
+                    },
+            );
+            i += 1;
+        } else {
+            // A word typed beside the marker is read as the value its name names.
+            if name.chars().any(char::is_alphanumeric) {
+                out.push(name);
             }
-            if !device_word {
-                out.append(&mut held);
-            }
-            held.clear();
+            i = next;
         }
-        out.push(stripped.into_owned());
     }
     looks_like_credential_bare(&out.join(" "))
 }
 
+/// One word of a line the gate has been through.
+enum AfterGate<'a> {
+    /// A word that is an exact marker and what a device writes around a value: a quote, a
+    /// closing tag, a `;`. `name` is the value's name when the word carries it (`password=`,
+    /// `uuid="`, `<Key>`), or empty. A `name=value` pair the gate redacted both sides of
+    /// (`<REDACTED:unknown>=<REDACTED:unknown>`) is one too, with no name.
+    Filled { name: &'a str },
+    /// Any other word, with exact markers taken out to nothing. `true` when it is a `name=value`
+    /// pair whose name the gate redacted (RouterOS `<REDACTED:unknown>=private`).
+    Text(std::borrow::Cow<'a, str>, bool),
+}
+
+fn after_gate_word(word: &str) -> AfterGate<'_> {
+    let Some(first) = first_marker(word) else {
+        return AfterGate::Text(std::borrow::Cow::Borrowed(word), false);
+    };
+    let stripped = without_markers(word);
+    let prefix = &word[..first];
+    // The text before the first marker is kept as it is, so what follows it is the rest.
+    let tail = stripped.get(first..).unwrap_or("").to_owned();
+    let name = if prefix.is_empty() || matches!(prefix, "\"" | "'" | "(" | "[") {
+        Some("")
+    } else if let Some(tag) = prefix
+        .strip_prefix('<')
+        .and_then(|p| p.strip_suffix('>'))
+        .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || "-_:".contains(c)))
+    {
+        Some(tag)
+    } else {
+        let bare = prefix
+            .strip_suffix("=\"")
+            .or_else(|| prefix.strip_suffix("='"))
+            .or_else(|| prefix.strip_suffix(":\""))
+            .or_else(|| prefix.strip_suffix('='))
+            .or_else(|| prefix.strip_suffix(':'));
+        bare.filter(|b| {
+            b.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && b.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
+        })
+    };
+    // After the marker, only what closes a value: a quote, `>`, `;`, or the element's own end tag.
+    let closes = |t: &str| t.chars().all(|c| "\"'>/),;]".contains(c));
+    let tail_ok = closes(&tail)
+        || name.is_some_and(|n| {
+            prefix.starts_with('<')
+                && tail
+                    .strip_prefix("</")
+                    .and_then(|t| t.strip_prefix(n))
+                    .is_some_and(closes)
+        });
+    match name {
+        Some(name) if tail_ok => AfterGate::Filled { name },
+        _ => {
+            let pair = prefix.is_empty() && tail.starts_with('=');
+            if pair && closes(&tail[1..]) {
+                return AfterGate::Filled { name: "" };
+            }
+            AfterGate::Text(stripped, pair)
+        }
+    }
+}
+
+/// Where the first exact marker in `text` starts, if there is one.
+fn first_marker(text: &str) -> Option<usize> {
+    const OPEN: &str = "<REDACTED:";
+    let mut from = 0;
+    while let Some(at) = text[from..].find(OPEN) {
+        let after = &text[from + at + OPEN.len()..];
+        if MARKER_LABELS.iter().any(|l| {
+            after
+                .strip_prefix(l.token())
+                .is_some_and(|t| t.starts_with('>'))
+        }) {
+            return Some(from + at);
+        }
+        from += at + OPEN.len();
+    }
+    None
+}
+
+/// How many words from `at` a device writes after a value: a marker, a number or address, a word
+/// of [`AFTER_A_VALUE`] (with its argument, for the words that take one), punctuation. Zero for
+/// any other word.
+fn after_a_value(words: &[AfterGate<'_>], at: usize) -> usize {
+    let text = match &words[at] {
+        AfterGate::Filled { .. } => return 1,
+        AfterGate::Text(t, _) => t,
+    };
+    if ends_a_value(&words[at]) {
+        return 0;
+    }
+    let w = unwrapped(text);
+    let lower = w.to_lowercase();
+    if !w.chars().any(char::is_alphanumeric) || is_number_or_address(&lower) {
+        return 1;
+    }
+    if !AFTER_A_VALUE.contains(&lower.as_str()) {
+        return 0;
+    }
+    // A view, ACL, VRF or host name after its word, unless it is shaped like a typed password.
+    let argument = matches!(
+        lower.as_str(),
+        "ro" | "rw"
+            | "read-only"
+            | "read-write"
+            | "view"
+            | "hostname"
+            | "vrf"
+            | "version"
+            | "authorization"
+    ) && words.get(at + 1).is_some_and(|next| match next {
+        AfterGate::Text(t, _) => !ends_a_value(next) && !shaped_like_a_typed_password(unwrapped(t)),
+        AfterGate::Filled { .. } => false,
+    });
+    if argument {
+        2
+    } else {
+        1
+    }
+}
+
+/// A word after a value's slot that starts something else: the next secret's name, a
+/// `name=value` pair or tag of its own, a comment.
+fn ends_a_value(word: &AfterGate<'_>) -> bool {
+    let AfterGate::Text(t, pair) = word else {
+        return false;
+    };
+    if *pair {
+        return true;
+    }
+    let t: &str = t;
+    if matches!(t, "#" | "##" | "!" | "//") || t.starts_with('<') {
+        return true;
+    }
+    if let Some((key, _)) = t.split_once('=') {
+        let key = key.trim_start_matches(['[', '(']);
+        if key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && key
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_.:".contains(c))
+            && !shaped_like_a_typed_password(key)
+        {
+            return true;
+        }
+    }
+    names_a_value(unwrapped(t))
+}
+
+/// A number or an address: `10`, `162`, `192.0.2.1`, `2001:db8::1`, `192.0.2.0/24`.
+fn is_number_or_address(lower: &str) -> bool {
+    lower.chars().any(|c| c.is_ascii_digit())
+        && lower
+            .chars()
+            .all(|c| c.is_ascii_digit() || ".:/".contains(c))
+        || (lower.contains(':')
+            && lower
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || ".:/".contains(c)))
+}
+
+/// A word shaped like something a person typed as a password: [`strong_shaped`], or a short one
+/// with a digit, a capital or symbol, and a letter after the digit or a symbol (`Pp4q`, `Cm4!`).
+fn shaped_like_a_typed_password(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    let chars: Vec<char> = word.chars().collect();
+    let letter_after_digit = chars
+        .windows(2)
+        .any(|p| matches!(p, [d, l] if d.is_ascii_digit() && l.is_alphabetic()));
+    strong_shaped(word)
+        || (word.chars().any(|c| c.is_ascii_digit())
+            && word.chars().any(|c| c.is_uppercase() || is_symbol(c))
+            && (letter_after_digit || word.chars().any(is_symbol))
+            && !NOT_A_PASSWORD.contains(&lower.as_str())
+            && !names_an_algorithm(&lower))
+}
+
 /// Words a device writes between a secret's name and the secret: an algorithm, a key type.
-fn between_name_and_value(word: &str) -> bool {
+fn between_name_and_value(word: &&str) -> bool {
     let w = word.to_lowercase();
-    // An XML attribute's name before its value: `uuid="`.
-    w.ends_with('=')
-        || w.ends_with("=\"")
-        || w.ends_with("='")
+    // A key type or key id: `7`, `1`, `128`.
+    (w.len() <= 3 && w.chars().all(|c| c.is_ascii_digit()))
         || matches!(
             w.as_str(),
-            "0" | "5"
-                | "6"
-                | "7"
-                | "8"
-                | "9"
-                | "sha"
+            "sha"
                 | "md5"
                 | "des"
                 | "aes"
@@ -386,6 +572,12 @@ fn between_name_and_value(word: &str) -> bool {
                 | "cipher"
                 | "encrypted"
                 | "hashed"
+                | "ascii-text"
+                | "hexadecimal"
+                | "ascii"
+                | "hex"
+                | "local"
+                | "remote"
         )
         || names_an_algorithm(&w)
 }
@@ -413,12 +605,18 @@ fn names_a_value(word: &str) -> bool {
                 | "psksecret"
                 | "key-string"
                 | "pre-shared-key"
+                | "message-digest-key"
+                | "authentication-key"
+                | "wpa-psk"
         )
 }
 
 /// Words a device writes after a secret's value: an SNMP community's access and view, an ISAKMP
 /// key's peer, a server's port. Read after a marker, they are the device's, not a typed password.
-const AFTER_A_VALUE: [&str; 24] = [
+const AFTER_A_VALUE: [&str; 27] = [
+    "authorization",
+    "clients",
+    "ipv6",
     "ro",
     "rw",
     "su",
@@ -3606,6 +3804,18 @@ mod tests {
             ] {
                 let _ = looks_like_credential_bare(&text);
                 let _ = looks_like_credential(&text);
+            }
+            // The check over a gated line: markers in a row, device words after one, names
+            // before one, glued markers, pairs.
+            for text in [
+                "<REDACTED:password> ".repeat(2 * n),
+                format!("secret {}", "<REDACTED:password> RO view v ".repeat(n)),
+                "authentication md5 key-string 7 <REDACTED:password> ".repeat(n),
+                "<REDACTED:password><REDACTED:psk>x".repeat(n),
+                "password=<REDACTED:password> group=full ".repeat(n),
+                format!("enable secret {}Pp4q", "<REDACTED:password> 10 ".repeat(n)),
+            ] {
+                let _ = looks_like_credential_after_gate(&text);
             }
             started.elapsed()
         }

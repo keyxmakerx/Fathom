@@ -1538,7 +1538,11 @@ failures, staleness and an out-of-date keys file reach the console banner.
   pfSense and OPNsense free-text values and lines with no statement (XML comments) with the bare
   check. Look-alike letters from other scripts, a password beside no word that names it, a password of
   digits or letters alone after `pw` (`pw 4821`), and a two-letter port name with a letter on the end
-  read as a password when it ends a note (`pass Te1a`) are known limits. Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
+  read as a password when it ends a note (`pass Te1a`) are known limits. The server's re-check of a
+  stored capture and the device reader read the gate's own exact markers as filled values
+  (`looks_like_credential_after_gate`), so a redacted paste is no longer refused; a word typed beside
+  a marker is still read as the value, except after a comment mark, as an `RO`/`view` name in lower
+  case, or as a `name=value` pair. Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
   secrets in plan text, batch comments, history under undeclared keys, canvas-editor paste), #145 the
   quoting and wrapped tails, and #104's own PR the RouterOS and pfSense secrets that reached the note
   box. How EdgeOS quotes a value holding a space or `'` is still not established from a source.
