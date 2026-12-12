@@ -1180,6 +1180,18 @@ async fn a_past_version_opens_by_number_and_needs_read() {
             "version {v} stays listed: {text}"
         );
     }
+    // #140: each saved version names its last batch, so History reads a save off the open design.
+    let tail = |seed: u128| format!("\"batch_tail\":\"{}\"", Ulid(seed * 10).encode());
+    assert_eq!(
+        text.matches(&tail(2)).count(),
+        2,
+        "versions 1 and 3 end with the first payload's batch: {text}"
+    );
+    assert_eq!(
+        text.matches(&tail(3)).count(),
+        1,
+        "version 2 ends with its own: {text}"
+    );
     let (_, body) = call(addr, &estate.steward, "GET", &v1, b"").await;
     assert_eq!(body, first);
 
@@ -3308,6 +3320,7 @@ async fn creating_a_design_past_the_spool_bound_leaves_no_row() {
         scope.id,
         &empty_document_payload(),
         CURRENT_SCHEMA_WIRE_VERSION as i32,
+        None,
         &beyond,
     )
     .await
@@ -4543,6 +4556,7 @@ async fn a_grant_revoked_between_the_check_and_the_act_stops_the_write() {
         None,
         &a_plain_face_payload(20),
         CURRENT_SCHEMA_WIRE_VERSION as i32,
+        None,
         0,
         &audit::SpoolBounds::from_env(),
     )

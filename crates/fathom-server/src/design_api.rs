@@ -1626,7 +1626,7 @@ async fn create_design_handler(
     let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
 
-    let (schema_version, payload) = validate_payload(&signed.body)?;
+    let (schema_version, payload, batch_tail) = validate_payload(&signed.body)?;
 
     let mut client = state
         .sessions
@@ -1654,6 +1654,7 @@ async fn create_design_handler(
             scope_id,
             payload,
             schema_version as i32,
+            batch_tail.as_deref(),
             &audit::SpoolBounds::from_env(),
         )
         .await?;
@@ -3397,7 +3398,7 @@ async fn save_design_handler(
     let tenant = parse_organisation(&organisation)?;
     let design_id = parse_design(&design)?;
 
-    let (schema_version, payload) = validate_payload(&signed.body)?;
+    let (schema_version, payload, batch_tail) = validate_payload(&signed.body)?;
 
     // ADR-0054 #1: required, a signed query parameter.
     let base: i64 = signed
@@ -3437,6 +3438,7 @@ async fn save_design_handler(
         scope,
         payload,
         schema_version as i32,
+        batch_tail.as_deref(),
         base,
         &audit::SpoolBounds::from_env(),
     )
@@ -3489,7 +3491,9 @@ async fn save_design_handler(
 /// (ADR-0053 §5). Both are hints over unstructured text, not the dictionary-driven
 /// path, so a keyword missing from the static list (SNMPv3's `auth`/`priv`) is not
 /// caught: a residual gap, not claimed closed.
-fn validate_payload(body: &[u8]) -> Result<(u32, &[u8]), RouteError> {
+/// Also answers the id of the payload's last batch, which the version row keeps so History can
+/// tell what a save changed without downloading it (#140, migration 0146).
+fn validate_payload(body: &[u8]) -> Result<(u32, &[u8], Option<String>), RouteError> {
     let (schema_version, payload) =
         read_u32_le(body).ok_or(SessionError::Malformed("design payload body"))?;
 
@@ -3518,7 +3522,8 @@ fn validate_payload(body: &[u8]) -> Result<(u32, &[u8]), RouteError> {
     }
     crate::doc_rules::check_graph(&graph).map_err(DesignError::ChangeRefused)?;
 
-    Ok((schema_version, payload))
+    let batch_tail = graph.log().last().map(|b| b.id.0.encode());
+    Ok((schema_version, payload, batch_tail))
 }
 
 fn read_u32_le(bytes: &[u8]) -> Option<(u32, &[u8])> {
@@ -3909,7 +3914,8 @@ async fn history_handler(
         .query(
             "SELECT e.seq, e.entry_type, e.chain_key_epoch, e.design_version, \
                     coalesce(c.created_by, p.created_by), \
-                    extract(epoch FROM e.created_at)::bigint, k.label \
+                    extract(epoch FROM e.created_at)::bigint, k.label, \
+                    coalesce(c.batch_id, p.batch_tail) \
              FROM chain_entries e \
              LEFT JOIN design_change c \
                ON c.design_id = e.design_id AND c.organisation_id = e.organisation_id \
@@ -3944,6 +3950,9 @@ async fn history_handler(
         let at_unix: i64 = row.get(5);
         // ADR-0077 decision 5: the connection an AI made this change through, by its label.
         let via_ai: Option<String> = row.get(6);
+        // #140: the last batch this version carries (a change's own batch), so History reads what
+        // a save changed off the open design instead of downloading two versions.
+        let batch_tail: Option<String> = row.get(7);
         let entry_type = chain::StoredEntryType::from_column(&entry_type_text);
 
         let mut map = BTreeMap::new();
@@ -3967,6 +3976,9 @@ async fn history_handler(
         map.insert("actor".to_string(), actor.map_or(Json::Null, Json::Str));
         if let Some(label) = via_ai {
             map.insert("via_ai".to_string(), Json::Str(label));
+        }
+        if let Some(tail) = batch_tail {
+            map.insert("batch_tail".to_string(), Json::Str(tail));
         }
         out.push(Json::Obj(map));
     }

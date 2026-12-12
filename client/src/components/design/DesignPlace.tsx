@@ -220,7 +220,7 @@ export function DesignPlace(props: DesignPlaceProps) {
 
   // History beside the canvas: a picked save is shown read-only with what it changed outlined.
   const [historyOpen, setHistoryOpen] = useState(false);
-  const history = useHistory(organisationId, designId, historyOpen, session.doc?.batches.length ?? 0);
+  const history = useHistory(organisationId, designId, historyOpen, session.doc?.batches.length ?? 0, session.doc ?? null);
   const aiIdeas = useAiIdeas(organisationId, designId);
   const [aiIdeasOpen, setAiIdeasOpen] = useState(false);
   const ideasSheetRef = useGhostRef<HTMLDivElement>();

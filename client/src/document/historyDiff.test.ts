@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createRack, createSketchDevice, removeChassis } from './commands';
 import { setDeviceField } from './edit';
-import { describeRestore, describeSave, outlineIds, outlineSelectors } from './historyDiff';
+import { batchesBetween, describeBatches, describeRestore, describeSave, outlineIds, outlineSelectors } from './historyDiff';
 import { emptyDocument, formatNodeId, type Document } from './model';
 import { newUlid } from './ulid';
 
@@ -119,5 +119,38 @@ describe('outline', () => {
     const { doc } = base();
     void removeChassis;
     expect(outlineIds(doc, ['a'])).toEqual(['a']);
+  });
+});
+
+describe('describeBatches: a save read off the open design\'s log, no download (#140)', () => {
+  const tail = (d: Document) => d.batches[d.batches.length - 1]!.id;
+
+  it('says what describeSave says, for each save in turn, from the newest design alone', () => {
+    const { doc, premisesId } = base();
+    const v1 = createSketchDevice(doc, { hostname: 'nas-01', actor: ACTOR, now: NOW });
+    const deviceId = v1.nodes.find((n) => n.id.startsWith('device:'))!.id;
+    const v2 = setDeviceField(v1, deviceId, 'hostname', 'nas-02', { actor: ACTOR, now: NOW + 1 });
+    let v3 = v2;
+    for (const label of ['R1', 'R2']) v3 = createRack(v3, premisesId, { label, heightU: 42, unitNumbering: 'ascending', actor: ACTOR, now: NOW + 2 });
+    const chassisId = v3.nodes.find((n) => n.id.startsWith('chassis:'))!.id;
+    const v4 = removeChassis(v3, chassisId, { actor: ACTOR, now: NOW + 3 });
+    const now = setDeviceField(v4, v4.nodes.find((n) => n.id.startsWith('device:'))!.id, 'role', 'switch', { actor: ACTOR, now: NOW + 4 });
+
+    const saves: Array<[Document | null, Document]> = [[null, v1], [v1, v2], [v2, v3], [v3, v4]];
+    for (const [before, after] of saves) {
+      const batches = batchesBetween(now, before ? tail(before) : null, tail(after))!;
+      expect(batches).not.toBeNull();
+      expect(describeBatches(now, batches).summary).toBe(describeSave(before, after).summary);
+      expect(new Set(describeBatches(now, batches).changed)).toEqual(new Set(describeSave(before, after).changed));
+    }
+  });
+
+  it('cannot say when the log does not hold a tail, or holds them out of order', () => {
+    const { doc } = base();
+    const v1 = createSketchDevice(doc, { hostname: 'a', actor: ACTOR, now: NOW });
+    const v2 = createSketchDevice(v1, { hostname: 'b', actor: ACTOR, now: NOW + 1 });
+    expect(batchesBetween(v2, tail(v2), tail(v1))).toBeNull();
+    expect(batchesBetween(v2, 'NOT-A-BATCH', tail(v2))).toBeNull();
+    expect(batchesBetween(v1, tail(v1), tail(v2))).toBeNull();
   });
 });

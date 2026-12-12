@@ -551,6 +551,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0145_correction_sweep.sql",
         sql: include_str!("../migrations/0145_correction_sweep.sql"),
     },
+    // Each saved version names the last batch it carries, so History reads a save's changes
+    // without downloading it (#140).
+    Migration {
+        version: 146,
+        name: "0146_payload_batch_tail.sql",
+        sql: include_str!("../migrations/0146_payload_batch_tail.sql"),
+    },
     // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
     // d49). Numbered 0150: the director gave this build 0150 to 0159.
     Migration {
