@@ -426,18 +426,66 @@ const DEVICE_WORDS: [&str; 39] = [
     "encrypted",
 ];
 
-fn device_word(word: &str) -> bool {
-    let w = word
-        .trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | ','))
-        .to_lowercase();
-    DEVICE_WORDS.contains(&w.as_str())
-        || !w.chars().any(char::is_alphanumeric)
-        || (!w.is_empty()
-            && w.chars()
-                .all(|c| c.is_ascii_digit() || c == '.' || c == '/'))
+fn clean(word: &str) -> String {
+    word.trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | ','))
+        .to_lowercase()
+}
+
+/// A number or an address: `12345678`, `192.0.2.1`, `2001:db8::1/128`.
+fn numeric(w: &str) -> bool {
+    (!w.is_empty()
+        && w.chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == '/'))
         || (w.contains(':')
             && w.chars()
                 .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '/'))
+}
+
+/// Whether `words[i]` is a word a device writes beside a value, where `at` is the marker's place.
+/// A number or address counts only where the statement takes one there, as the reader's grammar
+/// does: a key type (one digit) or a key id (after `authentication-key`, `message-digest-key`) or
+/// an AES size before the value; after it, an ACL after `RO`/`RW`/`access`, a port, a timeout, a
+/// level, an address after `address`/`mask`/`clients`/`targets`/`ipv6` or after another address,
+/// and the NTP key type right after an `md5` value. `enable secret <M> 12345678` is not exempt.
+fn device_at(words: &[&str], i: usize, at: usize) -> bool {
+    let w = clean(words[i]);
+    if !numeric(&w) {
+        return DEVICE_WORDS.contains(&w.as_str()) || !w.chars().any(char::is_alphanumeric);
+    }
+    let prev = i
+        .checked_sub(1)
+        .map(|p| clean(words[p]))
+        .unwrap_or_default();
+    if i < at {
+        let digits = w.chars().all(|c| c.is_ascii_digit());
+        return (digits && w.len() == 1)
+            || (digits
+                && w.len() <= 5
+                && matches!(prev.as_str(), "authentication-key" | "message-digest-key"))
+            || (matches!(w.as_str(), "128" | "192" | "256") && prev == "aes");
+    }
+    if i == at && prev == "md5" && w.len() <= 2 && w.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    i > at
+        && (matches!(
+            prev.as_str(),
+            "ro" | "rw"
+                | "access"
+                | "port"
+                | "udp-port"
+                | "auth-port"
+                | "acct-port"
+                | "timeout"
+                | "retransmit"
+                | "level"
+                | "privilege"
+                | "address"
+                | "mask"
+                | "clients"
+                | "targets"
+                | "ipv6"
+        ) || (numeric(&prev) && prev.contains('.')))
 }
 
 /// Whether a marker put at `at` fills a value's own slot rather than sitting beside a secret: the
@@ -446,20 +494,21 @@ fn device_word(word: &str) -> bool {
 /// `snmp-server community <REDACTED:snmp-community> RO` is that line with its value, not a line
 /// that hides one.
 fn takes_the_value_slot(words: &[&str], at: usize) -> bool {
-    let named = words[..at].iter().rev().take(6).try_fold(false, |_, w| {
-        let bare = w
+    let mut named = false;
+    for i in (at.saturating_sub(6)..at).rev() {
+        let bare = words[i]
             .trim_end_matches([':', '='])
             .trim_matches(['"', '\''])
             .to_lowercase();
         if fathom_ingest::redact::names_a_secret(&bare) {
-            Err(true)
-        } else if device_word(w) {
-            Ok(false)
-        } else {
-            Err(false)
+            named = true;
+            break;
         }
-    });
-    matches!(named, Err(true)) && words[at..].iter().all(|w| device_word(w))
+        if !device_at(words, i, at) {
+            break;
+        }
+    }
+    named && (at..words.len()).all(|i| device_at(words, i, at))
 }
 
 /// THE RULE (the director's re-check, 2026-12-12): putting a marker into a line the bare check
@@ -532,4 +581,22 @@ fn a_marker_put_into_a_refused_line_never_makes_it_pass() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// The rule test's exemption takes a number only where the statement puts one, so digit secrets
+/// stay in what it checks.
+#[test]
+fn the_rule_test_does_not_exempt_a_digit_secret() {
+    let slot = |line: &str, at: usize| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        takes_the_value_slot(&words, at)
+    };
+    assert!(!slot("enable secret 12345678", 2));
+    assert!(!slot("psk 87654321", 1));
+    assert!(!slot("pre-shared-key 0 12345678", 1));
+    assert!(!slot("pre-shared-key deadbeef:cafe1234", 1));
+    assert!(slot("snmp-server community RO 10", 2));
+    assert!(slot("crypto isakmp key address 192.0.2.1 255.255.255.0", 3));
+    assert!(slot("ntp authentication-key 1 md5 7", 4));
+    assert!(slot("tacacs-server host 192.0.2.6 key 7", 5));
 }
