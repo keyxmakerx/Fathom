@@ -10794,3 +10794,47 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
     );
     tx.rollback().await.expect("rollback");
 }
+
+/// **A new design is held to the guards: all it holds is new (an import, or a copy built in
+/// the browser).** A 40-octet SSID is refused and no design is made; 32 octets is kept.
+#[tokio::test]
+async fn a_new_design_with_a_refused_value_is_not_created() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let scope = repo::create_scope(
+        &pool,
+        estate.organisation,
+        estate.steward.account,
+        None,
+        ScopeKind::Network,
+        &unique("net"),
+    )
+    .await
+    .expect("scope");
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = format!(
+        "/organisations/{}/scopes/{}/designs",
+        estate.organisation, scope.id
+    );
+    let long = save_body(
+        CURRENT_SCHEMA_WIRE_VERSION,
+        &a_payload_with_a_wifi_network(44, &"w".repeat(40)),
+    );
+    let (status, resp) = call(addr, &drawer, "POST", &path, &long).await;
+    let resp = String::from_utf8_lossy(&resp).into_owned();
+    assert_eq!(status, "422", "{resp}");
+    assert!(resp.contains("at most 32 octets"), "{resp}");
+    // The guard runs before the row is inserted, in the same transaction: nothing is made.
+
+    let fits = save_body(
+        CURRENT_SCHEMA_WIRE_VERSION,
+        &a_payload_with_a_wifi_network(45, &"w".repeat(32)),
+    );
+    let (status, resp) = call(addr, &drawer, "POST", &path, &fits).await;
+    let resp = String::from_utf8_lossy(&resp).into_owned();
+    assert_eq!(status, "200", "{resp}");
+    assert!(resp.contains("\"latest_version\":1"), "{resp}");
+}

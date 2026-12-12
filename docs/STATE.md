@@ -973,8 +973,10 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   to itself, a hostname needs its domain. Only what a change writes is judged, so a design saved before a guard
   existed still opens and saves. A whole-design save (`versions?base=`, used by the floor plan and the live
   fallback) is held to the same rows over what it writes that the head does not already hold (`guard_save`, in
-  `designs.rs`); the head is read only when the save holds a guarded kind. A new design created with a payload is
-  not guarded, so a copy of an old design still saves. In the browser every command that writes a guarded kind goes
+  `designs.rs`); the head is read only when the save holds a guarded kind. A new design created with a payload (an
+  import, a copy) is judged whole against an empty head. A tombstoned item is judged when its value is new, and
+  brought back (a change's revive, or a save that makes it live) it is judged as new; an edge whose ends change is
+  judged again. In the browser every command that writes a guarded kind goes
   through `checkedDocument` (`document/guards.ts`); the Wi-Fi and hostname commands are the first two. A guarded
   field whose new value does not decode (a hostname with an accent, a label of 64) is refused as
   `value-not-valid`, with the scalar's reason in plain words, so no rule is copied into TypeScript; a whole save
@@ -986,7 +988,7 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   tick to broadcast, untick to stop, edit, add, remove from the design; each is one undo step
   (`document/wifi.ts`, checked by the Rust guards through `document/guards.ts` before it is applied, wired by
   `useWifiActions`). The IP plan's Wi-Fi tab (`WifiTab.tsx`, read-only) lists every readable design's networks
-  grouped by VLAN, from `wifi` rows of the estate index (`estate_wifi.rs`, migration 0125) through the existing
+  grouped by VLAN (number and the IP plan's name for it, as on the panel: sign-off r-mod10-wifi), from `wifi` rows of the estate index (`estate_wifi.rs`, migration 0125) through the existing
   `estate/page` route with `kind: "wifi"`, so what a person sees is their readable designs. There is no passphrase
   field and the note is not indexed. `scripts/drive-wifi.mjs`, on `scripts/drive-lib/realServer.mjs`.
 - **Public hostnames** (MOD-11, #415; schema 0.44). A hostname lives in the design on a Site (the device's, else the

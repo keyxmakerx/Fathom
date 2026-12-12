@@ -209,10 +209,57 @@ pub fn guard_change(before: &Graph, change: &Change) -> Vec<Refusal> {
                     refusals.extend((row.guard)(&write));
                 }
             }
+            // A revive brings back what the design held while absent: held to the rows as if
+            // it were new, since a tombstoned item was never this design's live value.
+            Op::Revive { element, .. } => match element {
+                ElementId::Node(id) => {
+                    if let Some(node) = before.node(*id) {
+                        refusals.extend(node_refusals(node));
+                    }
+                }
+                ElementId::Edge(id) => {
+                    if let Some(edge) = before.edge(*id) {
+                        refusals.extend(edge_refusals(before, edge));
+                    }
+                }
+            },
             _ => {}
         }
     }
     refusals
+}
+
+/// Every field row's refusals of `node`'s current values.
+fn node_refusals(node: &fathom_graph::Node) -> Vec<Refusal> {
+    let mut refusals = Vec::new();
+    for row in FIELD_GUARDS.iter().filter(|r| r.kind == node.id.kind) {
+        if let Some(value) = fathom_ir::bag::FieldBag::field(node, row.key) {
+            refusals.extend(field_refusal(row, node.id, value));
+        }
+    }
+    refusals
+}
+
+fn field_refusal(row: &FieldGuard, node: NodeId, value: &dyn Any) -> Option<Refusal> {
+    (row.guard)(&FieldWrite {
+        element: ElementId::Node(node),
+        field: row.name,
+        value,
+    })
+}
+
+/// Every edge row's refusals of `edge` as it stands.
+fn edge_refusals(before: &Graph, edge: &fathom_graph::Edge) -> Vec<Refusal> {
+    let add = EdgeAdd {
+        edge: edge.id,
+        from: edge.from,
+        to: edge.to,
+    };
+    EDGE_GUARDS
+        .iter()
+        .filter(|r| r.kind == edge.id.kind)
+        .filter_map(|r| (r.guard)(before, &add))
+        .collect()
 }
 
 /// Does `after` hold anything a guard looks at? When not, a save need not read the version it
@@ -227,42 +274,46 @@ pub fn guards_apply_to(after: &Graph) -> bool {
 }
 
 /// Every refusal a whole saved design `after` earns against `before`, the version it replaces
-/// (an empty graph for a first version). Each row runs on a live node or edge of its kind whose
-/// guarded value is new or differs from the one `before` holds; a value `before` already holds
-/// is never looked at, so an old design saved again with no edit to that value passes.
+/// (an empty graph for a first version or a new design). A node's guarded value is judged when
+/// it is new or differs from the one `before` holds, live or tombstoned; every guarded value of a
+/// node that is live in `after` but was absent or missing in `before` (a revive) is judged. An
+/// edge is judged when it is new, comes back from absent, or its ends differ from `before`'s.
+/// A value `before` already holds live is never looked at, so an old design saved again with
+/// no edit to that value passes.
 pub fn guard_save(before: &Graph, after: &Graph) -> Vec<Refusal> {
     let mut refusals = Vec::new();
     for row in FIELD_GUARDS {
         for node in after.nodes_of_kind(row.kind) {
-            if node.absent_since.is_some() {
-                continue;
-            }
             let Some(value) = fathom_ir::bag::FieldBag::field(node, row.key) else {
                 continue;
             };
-            let was = before
-                .node(node.id)
-                .and_then(|n| fathom_ir::bag::FieldBag::field(n, row.key));
-            if let Some(was) = was {
-                // Same canonical value: stored before, not this save's to answer for.
-                if let (Ok(a), Ok(b)) = (slot_to_canon(row.key, value), slot_to_canon(row.key, was))
-                {
-                    if a == b {
-                        continue;
+            let prior = before.node(node.id);
+            let revived =
+                node.absent_since.is_none() && prior.is_none_or(|n| n.absent_since.is_some());
+            let was = prior.and_then(|n| fathom_ir::bag::FieldBag::field(n, row.key));
+            if !revived {
+                if let Some(was) = was {
+                    // Same canonical value: stored before, not this save's to answer for.
+                    if let (Ok(a), Ok(b)) =
+                        (slot_to_canon(row.key, value), slot_to_canon(row.key, was))
+                    {
+                        if a == b {
+                            continue;
+                        }
                     }
                 }
             }
-            let write = FieldWrite {
-                element: ElementId::Node(node.id),
-                field: row.name,
-                value,
-            };
-            refusals.extend((row.guard)(&write));
+            refusals.extend(field_refusal(row, node.id, value));
         }
     }
     for row in EDGE_GUARDS {
         for edge in after.edges_of_kind(row.kind) {
-            if edge.absent_since.is_some() || before.edge(edge.id).is_some() {
+            let unchanged = before.edge(edge.id).is_some_and(|e| {
+                e.from == edge.from
+                    && e.to == edge.to
+                    && (e.absent_since.is_none() || edge.absent_since.is_some())
+            });
+            if unchanged {
                 continue;
             }
             let add = EdgeAdd {

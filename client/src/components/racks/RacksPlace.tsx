@@ -565,7 +565,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   const designEngine = engine ?? ownEngine;
   const { mirrorRef, engineRef, mirrorLoadedDocRef, discardTrapped, ensureMirror, loadInto, loadCostMs } = designEngine;
   const { withMirror, mirrorNow } = useMirrorFor(designEngine, doc);
-  const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror });
+  const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror, organisationId: session.organisationId });
   const hostnames = useHostnameActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);

@@ -334,7 +334,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
   const { mirrorNow, withMirror } = useMirrorFor(designEngine, doc);
-  const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror });
+  const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror, organisationId });
   const hostnames = useHostnameActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const linkFindings = useSiteLinkFindings(doc, organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, organisationId, session.designId);

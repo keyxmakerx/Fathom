@@ -548,6 +548,9 @@ pub async fn create_design_with_first_version_in_tx(
     let answer = grants::authorise_account(tx, auth, Some(scope), Capability::Draw)
         .await
         .map_err(DesignError::Authority)?;
+    // A new design (an import, a copy built in the browser) has no head: everything it holds is
+    // new, and is held to the guards as a change would be.
+    refuse_guarded(None, payload)?;
 
     let ctx = auth.ctx;
     let tenant_text = ctx.tenant().to_string();
@@ -948,16 +951,23 @@ async fn refuse_guarded_values_in_version(
         Err(DesignError::NoSuchVersion) => None,
         Err(e) => return Err(e),
     };
-    let refusals = {
-        let after =
-            fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
-        let before = match &current {
-            Some(bytes) => fathom_workspace::read_plain(bytes)
-                .map_err(|_| DesignError::Corrupt("design head"))?,
-            None => fathom_graph::Graph::new(),
-        };
-        fathom_workspace::guard_save(&before, &after)
+    refuse_guarded(current.as_deref(), payload)
+}
+
+/// The guards over `payload` against `head` (`None`: a design with no version yet, so all of
+/// it is new). Not `async`: the graphs are not `Send`, and are built and dropped here.
+fn refuse_guarded(head: Option<&[u8]>, payload: &[u8]) -> Result<(), DesignError> {
+    let after = fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
+    if !fathom_workspace::guards_apply_to(&after) {
+        return Ok(());
+    }
+    let before = match head {
+        Some(bytes) => {
+            fathom_workspace::read_plain(bytes).map_err(|_| DesignError::Corrupt("design head"))?
+        }
+        None => fathom_graph::Graph::new(),
     };
+    let refusals = fathom_workspace::guard_save(&before, &after);
     if refusals.is_empty() {
         Ok(())
     } else {

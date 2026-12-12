@@ -352,6 +352,8 @@ export interface WifiActions {
   /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
    * it. Absent where the person may only look. */
   onWifi?(change: WifiChange): Promise<{ refused: string } | void>;
+  /** The IP plan's name for each VLAN ID, shown beside the number; absent or empty until the plan answers. */
+  vlanNames?: ReadonlyMap<number, string>;
 }
 
 /** The hostnames' members (MOD-11), grouped like `WifiActions`; `onHostname` is absent for a reader. */

@@ -18,6 +18,7 @@ import {
 } from '../../document/wifi';
 import type { EditorActions } from './contract';
 import { Fold } from './Fold';
+import { vlanWithName } from '../../api/ipPlan';
 import './wifi.css';
 
 export const WIFI_VAULT_WORDS = 'The passphrase is never stored here. Keep it in the vault.';
@@ -26,9 +27,9 @@ export const WIFI_VAULT_WORDS = 'The passphrase is never stored here. Keep it in
 const WIFI_ROLES = new Set(['access_point', 'router', 'firewall']);
 
 /** One network in a line: VLAN, bands, security. */
-export function wifiMeta(n: Pick<WifiView, 'vlan' | 'bands' | 'security' | 'hidden'>): string {
+export function wifiMeta(n: Pick<WifiView, 'vlan' | 'bands' | 'security' | 'hidden'>, vlanNames?: ReadonlyMap<number, string>): string {
   return [
-    n.vlan != null ? `VLAN ${n.vlan}` : '',
+    n.vlan != null ? vlanWithName(n.vlan, vlanNames) : '',
     bandsWords(n.bands),
     n.security != null ? WIFI_SECURITY_WORDS[n.security] : '',
     n.hidden ? 'hidden' : '',
@@ -204,7 +205,7 @@ export function WifiSection({ deviceId, actions }: { deviceId: string; actions: 
           />
           <span className="wifi-section__ssid">{n.ssid || 'unnamed'}</span>
         </label>
-        <span className="wifi-section__meta">{wifiMeta(n)}</span>
+        <span className="wifi-section__meta">{wifiMeta(n, actions.wifi?.vlanNames)}</span>
         {onWifi != null ? (
           <button type="button" className="btn-quiet btn-small" onClick={() => setMode({ kind: 'edit', id: n.id })} aria-label={`Edit ${n.ssid}`}>
             Edit

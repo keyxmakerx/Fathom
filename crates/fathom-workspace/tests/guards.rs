@@ -43,11 +43,11 @@ fn change_of(g: &Graph, values: Vec<Json>) -> Change {
     let mut provenance: Vec<ProvenanceRecord> = batch
         .ops
         .iter()
-        .map(|op| match op {
+        .filter_map(|op| match op {
             Op::AddNode { prov, .. } | Op::AddEdge { prov, .. } | Op::SetField { prov, .. } => {
-                g.provenance(*prov).expect("recorded").clone()
+                Some(g.provenance(*prov).expect("recorded").clone())
             }
-            other => panic!("not used here: {other:?}"),
+            Op::Tombstone { .. } | Op::Revive { .. } => None,
         })
         .collect();
     provenance.sort_by_key(|r| r.id);
@@ -420,4 +420,94 @@ fn a_whole_save_is_held_to_the_guards_on_what_is_new_or_different_only() {
     dns.end_batch().unwrap();
     assert_eq!(codes(&guard_save(&Graph::new(), &dns)), ["forwards-itself"]);
     assert!(guard_save(&dns, &dns.clone()).is_empty());
+}
+
+/// A tombstoned item is no way round a guard: saving one with a refused value is refused, and
+/// bringing one back (by a change's revive or by a whole save) is judged as if new.
+#[test]
+fn a_tombstone_then_revive_is_no_way_round_a_guard() {
+    let long = "w".repeat(40);
+    // Stored by an old build, then removed.
+    let (mut old, net) = with_network(&long);
+    old.begin_batch(BatchId(ulid(12)), "remove").unwrap();
+    old.tombstone(net.into(), Timestamp(AT + 1), by()).unwrap();
+    old.end_batch().unwrap();
+    // Unchanged and still absent, it passes a save.
+    assert!(guard_save(&old, &old.clone()).is_empty());
+    // A new tombstoned network with a refused name is refused by a save.
+    let (fresh, _) = with_network(&long);
+    let mut absent_new = fresh.clone();
+    absent_new.begin_batch(BatchId(ulid(13)), "remove").unwrap();
+    absent_new
+        .tombstone(net.into(), Timestamp(AT + 1), by())
+        .unwrap();
+    absent_new.end_batch().unwrap();
+    assert_eq!(
+        codes(&guard_save(&Graph::new(), &absent_new)),
+        ["ssid-too-long"]
+    );
+
+    // Revived by a change: refused.
+    let mut back = old.clone();
+    back.begin_batch(BatchId(ulid(14)), "undo remove").unwrap();
+    back.revive(net.into(), Timestamp(AT + 2), by()).unwrap();
+    back.end_batch().unwrap();
+    assert_eq!(
+        codes(&guard_change(&old, &change_of(&back, vec![]))),
+        ["ssid-too-long"]
+    );
+    // Revived by a whole save: refused.
+    assert_eq!(codes(&guard_save(&old, &back)), ["ssid-too-long"]);
+
+    // A self-forward edge, tombstoned, then revived: refused both ways.
+    let mut dns = Graph::new();
+    dns.begin_batch(BatchId(ulid(15)), "dns").unwrap();
+    let a = dns
+        .insert_node(NodeKind::DnsServer, ulid(50), prov(30))
+        .unwrap();
+    let e = dns
+        .insert_edge(EdgeKind::Forwards, ulid(51), a, a, prov(31))
+        .unwrap();
+    dns.tombstone(e.into(), Timestamp(AT + 1), by()).unwrap();
+    dns.end_batch().unwrap();
+    let mut revived = dns.clone();
+    revived.begin_batch(BatchId(ulid(16)), "undo").unwrap();
+    revived.revive(e.into(), Timestamp(AT + 2), by()).unwrap();
+    revived.end_batch().unwrap();
+    assert_eq!(
+        codes(&guard_change(&dns, &change_of(&revived, vec![]))),
+        ["forwards-itself"]
+    );
+    assert_eq!(codes(&guard_save(&dns, &revived)), ["forwards-itself"]);
+}
+
+/// An edge kept under its id but given new ends is judged as new.
+#[test]
+fn an_edge_whose_ends_change_is_judged_again() {
+    let mut before = Graph::new();
+    before.begin_batch(BatchId(ulid(17)), "dns").unwrap();
+    let a = before
+        .insert_node(NodeKind::DnsServer, ulid(60), prov(40))
+        .unwrap();
+    let b = before
+        .insert_node(NodeKind::DnsServer, ulid(61), prov(41))
+        .unwrap();
+    before
+        .insert_edge(EdgeKind::Forwards, ulid(62), a, b, prov(42))
+        .unwrap();
+    before.end_batch().unwrap();
+    // The same edge id from a to a, as a hostile payload could write it.
+    let mut after = Graph::new();
+    after.begin_batch(BatchId(ulid(17)), "dns").unwrap();
+    for (n, p) in [(60, 40), (61, 41)] {
+        after
+            .insert_node(NodeKind::DnsServer, ulid(n), prov(p))
+            .unwrap();
+    }
+    after
+        .insert_edge(EdgeKind::Forwards, ulid(62), a, a, prov(42))
+        .unwrap();
+    after.end_batch().unwrap();
+    assert!(guard_save(&before, &before.clone()).is_empty());
+    assert_eq!(codes(&guard_save(&before, &after)), ["forwards-itself"]);
 }
