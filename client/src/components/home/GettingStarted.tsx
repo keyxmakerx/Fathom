@@ -11,11 +11,14 @@ export interface SampleCardProps {
   disabled: boolean;
   error: string | null;
   onOpen: () => void;
+  /** Where the sample opens when it is not the Practice space (someone who cannot have one yet): that organisation's
+   * name, said on the card. Null for the Practice space. */
+  opensIn?: string | null;
   /** The practice lab (card nu-why A): the same network with mistakes planted for Checks to find. */
   practice?: { summary: string; onOpen: () => void };
 }
 
-export function SampleCard({ summary, busy, disabled, error, onOpen, practice }: SampleCardProps) {
+export function SampleCard({ summary, busy, disabled, error, onOpen, opensIn = null, practice }: SampleCardProps) {
   return (
     <section className="home-sample" aria-labelledby="home-sample-title">
       <div className="home-sample__text">
@@ -23,7 +26,12 @@ export function SampleCard({ summary, busy, disabled, error, onOpen, practice }:
         <h2 id="home-sample-title" className="home-sample__title">
           Open the sample home lab
         </h2>
-        <p className="home-sample__body">{summary} Poke anything; your own designs aren't touched.</p>
+        <p className="home-sample__body">
+          {summary}{' '}
+          {opensIn == null
+            ? 'It opens in your Practice space, where only you see it, and the same copy opens next time.'
+            : `It opens in ${opensIn}, beside your designs, where others in it can see it. The same copy opens next time.`}
+        </p>
         <button type="button" className="btn home-sample__open" onClick={onOpen} disabled={busy || disabled}>
           {busy ? 'Opening…' : 'Open sample'}
         </button>

@@ -145,6 +145,7 @@ import { TroublePanel } from '../troubleshoot/TroublePanel';
 import { TroubleContext } from '../troubleshoot/troubleStore';
 import { useTroubleController } from '../troubleshoot/useTroubleController';
 import type { PathPart, ShellProps } from '../shell/types';
+import { withStartAgain } from '../shell/path';
 import { Shell } from '../Shell';
 import { addFreeBoxDoc, addSurfaceDeviceDoc, duplicateFreeDoc } from './freeActions';
 import { addFreeBoxFromTemplateDoc } from './freeActions';
@@ -365,7 +366,7 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   onSelectedChange?: (id: string | null) => void;
   /** A device was opened (double-click): Home's Recent row remembers it. */
   onDeviceOpened?: (chassisId: string, name: string) => void;
-  /** The design as it was first saved: Reset sample puts the sample back to it (r30-small). */
+  /** The design as it was first saved: Start again puts the sample back to it (r30-small, ui-r1-sample A). */
   loadFirstSave?: () => Promise<Document>;
 }
 
@@ -1108,7 +1109,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   const isSample = sampleOfDesign(accountId, designId) != null;
   const questions = useMemo(() => (fromSample != null && doc != null ? readyQuestions(doc, [fromSample]) : []), [fromSample, doc]);
   const planted = fromSample?.mistakes?.length ?? 0;
-  // Reset sample (r30-small): one new save that puts back what the first save held; History keeps the rest.
+  // Start again (r30-small, moved to the design's menu by ui-r1-sample A): one new save that puts back what the first
+  // save held; History keeps the rest.
   const docNowRef = useRef(doc);
   docNowRef.current = doc;
   const resetSample = async () => {
@@ -1116,7 +1118,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     const first = await loadFirstSave();
     const current = docNowRef.current;
     if (current == null) return;
-    applyDocChange(restoreTo(current, first, 'Reset the sample', { actor: accountId, now: Date.now() }));
+    applyDocChange(restoreTo(current, first, 'Started the sample again', { actor: accountId, now: Date.now() }));
   };
 
   // Resolves the current selection to a rack id, however it was reached;
@@ -2339,7 +2341,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   return (
     <PowerLensContext.Provider value={powerKeys}>
     <SelectThing.Provider value={selectThing}>
-    <Shell {...shellProps} path={jotPath} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip onReset={canDraw && loadFirstSave != null ? resetSample : undefined} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
+    <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
           <MissingLinksChip found={missingLinks} onGo={handleGoToMissingLink} />
         ) : undefined

@@ -19,9 +19,12 @@ import { KeySaveActions, KeySaveConfirm } from '../ui/KeySave';
  * afterwards. "Practice lab" is the other sample only, the one with mistakes planted (ADR-0069 decision 6). */
 export const FIRST_SAMPLE_WORDS = { title: 'Open the sample home lab', open: 'Open sample' } as const;
 
+/** The practice space's organisation id; null when it could not be made yet (the error says why); 'refused' when the
+ * server says this person does not run it, so cannot have one (ADR-0069). */
+export type PracticeMade = string | null | 'refused';
+
 export interface PracticeOffer {
-  /** Makes the practice space and answers its organisation id, or null when it could not (the error says why). */
-  onMake: () => Promise<string | null>;
+  onMake: () => Promise<PracticeMade>;
   busy: boolean;
   error: string | null;
   /** Admin's verification-code prompt, when making the space is waiting on it. */

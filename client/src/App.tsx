@@ -3,10 +3,10 @@ import type { FormEvent } from 'react';
 
 import { beginSignIn, completeSignIn, isSecondFactorNeeded, signOut, type SignInChallenge } from './api/auth';
 import { identityOfSlot, PRINCIPAL_KIND_OPERATOR } from './api/constants';
-import { appCodeEnrolmentRequired } from './api/credentials';
+import { appCodeEnrolmentRequired, fetchOwnName } from './api/credentials';
 import { ApiRefusal } from './api/errors';
 import { makePracticeSpace } from './components/home/practiceSpace';
-import { FIRST_SAMPLE_WORDS } from './components/home/PracticeWelcome';
+import { FIRST_SAMPLE_WORDS, type PracticeMade } from './components/home/PracticeWelcome';
 import { describeOwnNetworkFailure, makeOwnNetwork, OwnNetworkFailure, type OwnNetworkProgress, type PreparedOwnNetwork } from './components/home/ownNetwork';
 import {
   beginOperatorBootstrap,
@@ -53,8 +53,7 @@ import { PopoverRow, usePopoverClose } from './components/shell/Popover';
 import type { PathPart } from './components/shell/types';
 import { SignIn } from './components/SignIn';
 import { generateKeyPair, listKeySlots } from './crypto/keys';
-import { initialsFromAddress } from './initials';
-import { selfMark } from './selfMark';
+import { ownInitials, useOwnInitials } from './ownName';
 import { installExpiryTimers } from './state/expiryTimers';
 import { takeSignedOutNotice } from './state/signedOutNotice';
 import {
@@ -185,6 +184,10 @@ function AdminCodePromptForm({
 
 export default function App() {
   const session = useSyncExternalStore(subscribe, getSession);
+  // UI review r1, H7: the bar's letters come from the account's own name (the server's rule, `initials.ts`), asked
+  // of the server once per address and remembered, so Home, Admin and the canvas show one mark.
+  const ownAddress = (getSessionOn(ACCOUNT_PLANE) ?? (session?.kind === 'operator' ? null : session))?.address ?? '';
+  useOwnInitials(ownAddress, ownAddress !== '' ? fetchOwnName : undefined);
 
   // ADR-0057 decision 4: restores the account session before first render,
   // so the sign-in door never flashes. Decision 6 excludes Site, which
@@ -416,7 +419,8 @@ export default function App() {
   const [operatorCodePending, setOperatorCodePending] = useState<OperatorSignInPending | null>(null);
   const [operatorCode, setOperatorCode] = useState('');
 
-  async function enterConsole(close: () => void) {
+  /** Answers 'refused' when the server says this account holds no operator custody (or the host has no console). */
+  async function enterConsole(close: () => void): Promise<'refused' | undefined> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return;
     // Already picked up in this browser: this is a change of plane, not a
@@ -485,10 +489,11 @@ export default function App() {
       // custody, and 404 is a host the console does not answer on. Neither
       // is worth a second press. The refusal shows on Home, behind this
       // popover, so this press closes it like any other.
+      close();
       if (error instanceof ApiRefusal && (error.status === 403 || error.status === 404)) {
         setCustodyRefused(true);
+        return 'refused';
       }
-      close();
     } finally {
       setEnteringConsole(false);
     }
@@ -566,7 +571,7 @@ export default function App() {
       if (!getSessionOn(OPERATOR_PLANE)) {
         await enterConsole(() => {});
         if (!getSessionOn(OPERATOR_PLANE)) {
-          setOwnError('Admin needs your verification code first. Type it above, then press Start drawing again.');
+          setOwnError('Admin needs your verification code first. Type it above, then press Continue again.');
           return false;
         }
       }
@@ -597,7 +602,7 @@ export default function App() {
   const [practiceBusy, setPracticeBusy] = useState(false);
   const [practiceError, setPracticeError] = useState<string | null>(null);
   const [practiceJustMade, setPracticeJustMade] = useState<string | null>(null);
-  async function makePractice(): Promise<string | null> {
+  async function makePractice(): Promise<PracticeMade> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return null;
     setCodeAskedBy('practice');
@@ -605,7 +610,9 @@ export default function App() {
     setPracticeError(null);
     try {
       if (!getSessionOn(OPERATOR_PLANE)) {
-        await enterConsole(() => {});
+        // Only someone who runs the server can make one (ADR-0069). The server is the one to say so: Home offers the
+        // space wherever Admin is offered, and the client cannot tell who runs the server until it asks.
+        if ((await enterConsole(() => {})) === 'refused') return 'refused';
         if (!getSessionOn(OPERATOR_PLANE)) {
           setPracticeError(`Admin needs your verification code first. Type it above, then press ${FIRST_SAMPLE_WORDS.open} again.`);
           return null;
@@ -969,7 +976,7 @@ export default function App() {
   const account =
     session.kind === 'operator' && accountSession === null
       ? { initials: 'OP', address: session.address }
-      : { initials: selfMark((accountSession ?? session).address) ?? initialsFromAddress((accountSession ?? session).address), address: (accountSession ?? session).address };
+      : { initials: ownInitials((accountSession ?? session).address), address: (accountSession ?? session).address };
   const backToHome = (tab: HomeTab = 'designs') => {
     setHomeTab(tab);
     setView({ kind: 'home' });
