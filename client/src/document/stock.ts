@@ -13,6 +13,7 @@
 // are custom fields on the item (r38: "A custom fields"), not fields here. All pure, one undoable
 // batch per call, `Origin::Hand`.
 
+import { batchLabel } from './batchLabel';
 import { encodeOptic, opticOf, removeCard, setCardField, setOptic, chassisOfCard, slotPath, type Optic } from './cards';
 import { addEdge, addNode, begin, createFreeBox, finish, foldFrom, setNodeField, tombstone, type Build } from './freeform';
 import { hasUnsafe, oneLine } from '../import/text';
@@ -954,7 +955,7 @@ export function stockForIssue(doc: Document, issueId: string): StockItemView[] {
 function relabel(doc: Document, from: number, label: string): Document {
   if (doc.batches.length <= from) return doc;
   const last = doc.batches.length - 1;
-  return { ...doc, batches: [...doc.batches.slice(0, last), { ...doc.batches[last]!, label }] };
+  return { ...doc, batches: [...doc.batches.slice(0, last), { ...doc.batches[last]!, label: batchLabel(label) }] };
 }
 
 // ---------------------------------------------------------------------------

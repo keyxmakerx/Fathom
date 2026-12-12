@@ -2,6 +2,7 @@
 // would have made by hand, folded into ONE undoable batch whose history line says whose
 // correction it was. Pure; the server is told afterwards (or first: see InventoryPlace).
 
+import { batchLabel } from '../../document/batchLabel';
 import type { CorrectionView } from '../../api/corrections';
 import { setCableField } from '../../document/cables';
 import { foldFrom } from '../../document/freeform';
@@ -16,7 +17,7 @@ export function dayOf(ms: number): string {
 }
 
 /** The history line an acceptance leaves. */
-export const acceptedLabel = (c: Pick<CorrectionView, 'senderName'>): string => `accepted ${c.senderName}'s correction`;
+export const acceptedLabel = (c: Pick<CorrectionView, 'senderName'>): string => batchLabel(`accepted ${c.senderName}'s correction`);
 export const dismissedLabel = (c: Pick<CorrectionView, 'senderName'>): string => `dismissed ${c.senderName}'s correction`;
 
 /** Whether the correction's target is a live Cable in the design. */

@@ -13,6 +13,7 @@
 
 import { FIELD_KEYS, NODE_KINDS, EDGE_KINDS, type NodeKind, type EdgeKind } from '../../../schema/generated/ir_types';
 import type { CanonValue } from './canon';
+import { batchLabel } from './batchLabel';
 import { canonicalUlid, newUlid } from './ulid';
 
 // ---------------------------------------------------------------------------
@@ -273,7 +274,7 @@ export function withProvenance(doc: Document, record: ProvenanceRecord): Documen
 }
 
 export function withBatch(doc: Document, batch: Batch): Document {
-  return { ...doc, batches: [...doc.batches, batch] };
+  return { ...doc, batches: [...doc.batches, { ...batch, label: batchLabel(batch.label) }] };
 }
 
 // ---------------------------------------------------------------------------
