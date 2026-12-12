@@ -66,7 +66,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
-import { base32Decode, totpCode } from './drive-lib/kit.mjs';
+import { base32Decode, totpCode, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 // The setup password the server is started with (ADR-0057); typed on the Welcome screen.
 const SETUP_PASSWORD = 'amber-kestrel-harbour-0057';
@@ -77,7 +78,7 @@ const ROOT = process.env.FATHOM_ROOT ?? fileURLToPath(new URL('..', import.meta.
 // built beside the client it is driving.
 const TARGET_DIR = process.env.CARGO_TARGET_DIR ?? join(ROOT, 'target');
 const SERVER_BIN = process.env.FATHOM_SERVER_BIN ?? join(TARGET_DIR, 'debug', 'fathom-server');
-const PORT = 18103;
+const PORT = await freePort();
 const OLD_HOST = `127.0.0.1:${PORT}`;
 const NEW_HOST = `localhost:${PORT}`;
 const OLD_URL = `http://${OLD_HOST}`;
@@ -115,17 +116,6 @@ function sh(cmd, args, options = {}) {
 
 const psql = (sql, o = {}) =>
   sh('psql', ['-d', superuserUrl('postgres'), '-qc', sql], o);
-
-async function waitForHttp(url, attempts = 200) {
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      return await fetch(url);
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error(`${url} never answered`);
-}
 
 let serverProc = null;
 function stopServer() {

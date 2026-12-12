@@ -56,6 +56,8 @@ export const OPCODES = {
   OP_VAULT_KDF: 37,
   /** Sign-off r105: other open work on a plan's devices (mode 0), or plans under way on a device (mode 1). */
   OP_WORK_CLASHES: 38,
+  /** VER-R (#400): read a striped barcode from one camera frame, where the browser has no reader. */
+  OP_BARCODE: 41,
 } as const;
 
 /** `protocol.rs`'s face role bytes — one `KIND_FACE_ROW` (5) record kind,
@@ -93,6 +95,8 @@ export const FACES = {
   FACE_TR_HEAD: 35,
   FACE_TR_HOP: 36,
   FACE_TR_POL: 37,
+  /** ADR-0093: one pool member's walk (or its reply) after a trace that ended on a virtual address. */
+  FACE_TR_MEMBER: 43,
   /** `OP_VAULT_KDF`'s one row: the derived key as hex. */
   FACE_VAULT_KEY: 38,
   FACE_INV_KEY: 29,
@@ -113,6 +117,8 @@ export const FACES = {
   FACE_CLASH_WHO: 41,
   /** `OP_WORK_CLASHES` on a device: a plan under way there and its finished steps. */
   FACE_RUNNING: 42,
+  /** `OP_BARCODE`'s one row: the format (`code_128`, `code_39`, `ean_13`, `upc_a`) and the text read. */
+  FACE_BARCODE: 49,
 } as const;
 
 /** `protocol.rs`'s `ERR_*` codes carried on a `KIND_ERROR` (0) reply. */

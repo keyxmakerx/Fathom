@@ -33,6 +33,15 @@ export async function sessionChallenge(
 }
 
 /**
+ * `webauthn::signin_challenge` (ADR-0100): the challenge a passkey signs at sign-in,
+ * `H(LP("fathom/webauthn/signin/v1") || LP(session_challenge))`, so the assertion is spent with
+ * the sign-in's own nonce and session key.
+ */
+export async function passkeySignInChallenge(sessionChallengeBytes: Uint8Array): Promise<Uint8Array> {
+  return sha256(concatBytes(lp(utf8('fathom/webauthn/signin/v1')), lp(sessionChallengeBytes)));
+}
+
+/**
  * `sessions::request_bytes`:
  * `LP("fathom/session/req/v1") || LP(session_id) || LP(method) || LP(path)
  *   || LP(H(body)) || LP(nonce) || u64_le(unix_ms) || u64_le(request_counter)`.

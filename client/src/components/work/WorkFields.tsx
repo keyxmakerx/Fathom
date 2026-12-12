@@ -24,8 +24,9 @@ export interface WorkPlace {
 export const WorkPlaceContext = createContext<WorkPlace | null>(null);
 
 /** A design's numbers and who may be assigned there, asked once per open and again while the item
- * has no number yet (the server gives one a few seconds after the save that made it). */
-function useDesignWork(place: WorkPlace | null, id: string): { work: DesignWork | null; error: string | null } {
+ * has no number yet (the server gives one a few seconds after the save that made it). With no item (`id`
+ * null: Inventory's Maintenance list wants only the names) it is asked once. Null `place` asks nothing. */
+export function useDesignWork(place: WorkPlace | null, id: string | null): { work: DesignWork | null; error: string | null } {
   const [got, setGot] = useState<DesignWork | null>(null);
   const [error, setError] = useState<string | null>(null);
   const organisationId = place?.organisationId;
@@ -42,7 +43,7 @@ function useDesignWork(place: WorkPlace | null, id: string): { work: DesignWork 
           setGot(w);
           setError(null);
           tries += 1;
-          if (w.numbers[id] == null && tries < 4) timer = window.setTimeout(ask, 6000);
+          if (id != null && w.numbers[id] == null && tries < 4) timer = window.setTimeout(ask, 6000);
         })
         .catch((e: unknown) => {
           if (!cancelled) setError(`Could not get the Fathom number and the people who can be assigned: ${messageOf(e)}`);

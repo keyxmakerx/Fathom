@@ -34,6 +34,7 @@ use crate::designs::DesignError;
 use crate::grants::{Authority, AuthorityError};
 use crate::oauth::PROTOCOL_VERSIONS;
 use crate::repo::DesignId;
+use crate::wire::obj;
 
 /// JSON-RPC error codes (JSON-RPC 2.0 section 5.1).
 const PARSE_ERROR: i64 = -32700;
@@ -231,15 +232,6 @@ pub enum Answer {
     Reply(Json),
     /// A message that is not one, `400` with a JSON-RPC error.
     Bad(Json),
-}
-
-fn obj(fields: Vec<(&str, Json)>) -> Json {
-    Json::Obj(
-        fields
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
 }
 
 fn result(id: Json, value: Json) -> Json {

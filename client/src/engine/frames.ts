@@ -7,6 +7,7 @@
 // compiled in, read with `import.meta.glob(..., { query: '?raw' })` as
 // `client/src/document/vectors.test.ts` reads fixtures. Tests that want the
 // tree's dictionaries without a server use `./treeDictionaries`.
+import { concatBytes, u32LE } from '../crypto/bytes';
 import { DICT_ROLE_FIELD_KEYS, DICT_ROLE_SOURCE } from './protocol.constants';
 
 /** One platform's dictionary as the server serves it: its `.yaml` files by name. */
@@ -44,22 +45,7 @@ function fieldKeysText(): string {
   return entries[0];
 }
 
-function u32le(n: number): Uint8Array {
-  const out = new Uint8Array(4);
-  new DataView(out.buffer).setUint32(0, n, true);
-  return out;
-}
 
-function concatBytes(chunks: Uint8Array[]): Uint8Array {
-  const total = chunks.reduce((sum, c) => sum + c.length, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return out;
-}
 
 /** `dictframe::pack_dict`'s frame, byte for byte: `file_count` (u32), then
  * per file `role` (u8), `name_len`+name, `source_len`+source. One `Dictionary`
@@ -83,17 +69,17 @@ export function packDict(dict: PlatformDictionary): Uint8Array {
   }));
   files.push({ role: DICT_ROLE_FIELD_KEYS, name: FIELD_KEYS_NAME, source: fieldKeysText() });
 
-  const parts: Uint8Array[] = [u32le(files.length)];
+  const parts: Uint8Array[] = [u32LE(files.length)];
   for (const f of files) {
     const nameBytes = encoder.encode(f.name);
     const sourceBytes = encoder.encode(f.source);
     parts.push(new Uint8Array([f.role]));
-    parts.push(u32le(nameBytes.length));
+    parts.push(u32LE(nameBytes.length));
     parts.push(nameBytes);
-    parts.push(u32le(sourceBytes.length));
+    parts.push(u32LE(sourceBytes.length));
     parts.push(sourceBytes);
   }
-  return concatBytes(parts);
+  return concatBytes(...parts);
 }
 
 /** The platforms a paste can name, in the order `protocol.rs`'s `PASTE_PLATFORMS`
@@ -136,7 +122,7 @@ export function pasteFrame(
   new DataView(at.buffer).setBigUint64(0, BigInt(now), true);
   const confirmByte = new Uint8Array([(confirm ? 1 : 0) | (platform ? (PASTE_PLATFORMS.indexOf(platform) + 1) << 1 : 0)]);
   const textBytes = new TextEncoder().encode(text);
-  return concatBytes([at, nonce, confirmByte, textBytes]);
+  return concatBytes(at, nonce, confirmByte, textBytes);
 }
 
 /** One cable end as `OP_CABLE` and `OP_CHECK_GESTURE` spell it: an existing port by display id, a port to
@@ -146,18 +132,18 @@ export type CableEnd = { port: string } | { mint: { box: string; label: string }
 function lenPrefixed(text: string, what: string): Uint8Array {
   const bytes = new TextEncoder().encode(text);
   if (bytes.length > 255) throw new Error(`${what} is ${bytes.length} bytes; the frame takes at most 255`);
-  return concatBytes([new Uint8Array([bytes.length]), bytes]);
+  return concatBytes(new Uint8Array([bytes.length]), bytes);
 }
 
 function endSpec(end: CableEnd): Uint8Array {
   if (end === 'unknown') return new Uint8Array([2]);
-  if ('port' in end) return concatBytes([new Uint8Array([0]), lenPrefixed(end.port, 'a port id')]);
-  return concatBytes([new Uint8Array([1]), lenPrefixed(end.mint.box, 'a box id'), lenPrefixed(end.mint.label, 'a port label')]);
+  if ('port' in end) return concatBytes(new Uint8Array([0]), lenPrefixed(end.port, 'a port id'));
+  return concatBytes(new Uint8Array([1]), lenPrefixed(end.mint.box, 'a box id'), lenPrefixed(end.mint.label, 'a port label'));
 }
 
 /** `OP_CHECK_GESTURE`, kind 0: a proposed cable. `media` is a `Cable.media` token, empty when unset. */
 export function cableGestureFrame(near: CableEnd, far: CableEnd, media: string): Uint8Array {
-  return concatBytes([new Uint8Array([0]), endSpec(near), endSpec(far), lenPrefixed(media, 'a media token')]);
+  return concatBytes(new Uint8Array([0]), endSpec(near), endSpec(far), lenPrefixed(media, 'a media token'));
 }
 
 /** `OP_CHECK_GESTURE`, kind 1: a proposed field edit. */
@@ -165,5 +151,5 @@ export function fieldGestureFrame(key: number, displayId: string, value: string)
   const id = new TextEncoder().encode(displayId);
   const idLen = new Uint8Array(2);
   new DataView(idLen.buffer).setUint16(0, id.length, true);
-  return concatBytes([new Uint8Array([1]), u32le(key), idLen, id, new TextEncoder().encode(value)]);
+  return concatBytes(new Uint8Array([1]), u32LE(key), idLen, id, new TextEncoder().encode(value));
 }

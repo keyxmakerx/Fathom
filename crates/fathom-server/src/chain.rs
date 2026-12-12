@@ -361,6 +361,10 @@ pub enum EntryType {
     ResetSpent,
     /// One backup code was spent, in place of the app code.
     BackupCodeUsed,
+    /// A passkey was added beside the app code (ADR-0100, `0100`).
+    PasskeyAdded,
+    /// A passkey was retired by its owner, or by `recover-operator` (ADR-0100).
+    PasskeyRemoved,
 
     // ---- Organisation chain (§7.2) ---------------------------------------
     /// The first entry on an organisation's chain.
@@ -644,10 +648,37 @@ pub enum EntryType {
     /// One thing done on one order (migration `0075`, ADR-0084): the `order` id, the `seq`, the
     /// `action` word, the `actor`. Never an answer, a reason or any other text.
     OrderEvent,
-    /// The engine version a design reads with, set or moved (migration `0172`, ADR-0044 Rule
+    /// The engine version a design reads with, set or moved (migrations `0172` and `0300`, ADR-0044 Rule
     /// 4): the `design`, the `engine`, the `version`, the one it was `from` (null at a first
     /// reading), `why` (`read`, `followed` or `chosen`) and the `actor`.
     DesignEnginePinned,
+    /// A Steward added or removed a monitoring system Fathom reads (migration `0180`, ADR-0089
+    /// §9.3): the `source` id, the `system`, `action` (`added` or `removed`), the `actor`. Never
+    /// its address or login.
+    DeviceReadSourceSet,
+    /// A Steward's first-contact sweep across part of a listed range (migration `0180`; sign-off
+    /// research-discovery-status, #56 A): the `cidr`, how many addresses were `asked` and how
+    /// many `answered`, the `actor`. The one act where Fathom contacts addresses that are not yet
+    /// devices, so each run is its own entry.
+    DeviceReadSwept,
+    /// A Steward of the whole organisation allowed view links or stopped them (migration
+    /// `0091`, #50): `allowed`, the new `generation`, the `actor`.
+    ViewLinksAllowed,
+    /// A view link made (migration `0091`): the `link` id, the `design`, its `version`, the
+    /// ticks (`addresses`, `notes`), `expires_at`, the `actor`. Never the token.
+    ViewLinkMade,
+    /// A view link opened by whoever held it (migration `0091`): the `link` id, the `design`,
+    /// the open's number. Filed by the system account, as nobody signed in.
+    ViewLinkOpened,
+    /// A view link ended early (migration `0091`): the `link` id, the `design`, the `actor`.
+    ViewLinkEnded,
+    /// A Steward turned log shipping on or off, or changed where it goes or what it carries
+    /// (sign-off d49, migration `0150`): `on`, `transport`, `host`, `port`, `path`, `level`, the
+    /// pinned certificate's `pin`, the vault login it uses (`credential`), and the `actor`.
+    LogShippingSet,
+    /// A Steward set whether only Draw and Steward read a folder's trail (sign-off d49, migration
+    /// `0150`): the `scope`, `draw_and_up`, and the `actor`.
+    TrailReadingSet,
 }
 
 impl EntryType {
@@ -692,6 +723,8 @@ impl EntryType {
             Self::ResetRequested => "reset_requested",
             Self::ResetSpent => "reset_spent",
             Self::BackupCodeUsed => "backup_code_used",
+            Self::PasskeyAdded => "passkey_added",
+            Self::PasskeyRemoved => "passkey_removed",
             // ADR-0055 stream (b).
             Self::OperatorRecoveredFromHost => "operator_recovered_from_host",
             Self::OperatorKeyEnrolled => "operator_key_enrolled",
@@ -769,6 +802,14 @@ impl EntryType {
             Self::OrderTypeSaved => "order_type_saved",
             Self::OrderEvent => "order_event",
             Self::DesignEnginePinned => "design_engine_pinned",
+            Self::DeviceReadSourceSet => "device_read_source_set",
+            Self::DeviceReadSwept => "device_read_swept",
+            Self::ViewLinksAllowed => "view_links_allowed",
+            Self::ViewLinkMade => "view_link_made",
+            Self::ViewLinkOpened => "view_link_opened",
+            Self::ViewLinkEnded => "view_link_ended",
+            Self::LogShippingSet => "log_shipping_set",
+            Self::TrailReadingSet => "trail_reading_set",
         }
     }
 
@@ -813,6 +854,8 @@ impl EntryType {
             "reset_requested" => Some(Self::ResetRequested),
             "reset_spent" => Some(Self::ResetSpent),
             "backup_code_used" => Some(Self::BackupCodeUsed),
+            "passkey_added" => Some(Self::PasskeyAdded),
+            "passkey_removed" => Some(Self::PasskeyRemoved),
             // ADR-0055 stream (b).
             "operator_recovered_from_host" => Some(Self::OperatorRecoveredFromHost),
             "operator_key_enrolled" => Some(Self::OperatorKeyEnrolled),
@@ -890,6 +933,14 @@ impl EntryType {
             "order_type_saved" => Some(Self::OrderTypeSaved),
             "order_event" => Some(Self::OrderEvent),
             "design_engine_pinned" => Some(Self::DesignEnginePinned),
+            "device_read_source_set" => Some(Self::DeviceReadSourceSet),
+            "device_read_swept" => Some(Self::DeviceReadSwept),
+            "view_links_allowed" => Some(Self::ViewLinksAllowed),
+            "view_link_made" => Some(Self::ViewLinkMade),
+            "view_link_opened" => Some(Self::ViewLinkOpened),
+            "view_link_ended" => Some(Self::ViewLinkEnded),
+            "log_shipping_set" => Some(Self::LogShippingSet),
+            "trail_reading_set" => Some(Self::TrailReadingSet),
             _ => None,
         }
     }
@@ -938,7 +989,10 @@ impl EntryType {
             | Self::TotpEnrolled
             | Self::ResetRequested
             | Self::ResetSpent
-            | Self::BackupCodeUsed => &[ChainKind::Site],
+            | Self::BackupCodeUsed
+            // ADR-0100 (`0100`).
+            | Self::PasskeyAdded
+            | Self::PasskeyRemoved => &[ChainKind::Site],
             // ADR-0055 stream (b).
             | Self::OperatorRecoveredFromHost
             | Self::OperatorKeyEnrolled
@@ -1017,7 +1071,15 @@ impl EntryType {
             | Self::DeviceReadDismissed
             | Self::OrderTypeSaved
             | Self::OrderEvent
-            | Self::DesignEnginePinned => &[ChainKind::Org],
+            | Self::DesignEnginePinned
+            | Self::DeviceReadSourceSet
+            | Self::DeviceReadSwept
+            | Self::ViewLinksAllowed
+            | Self::ViewLinkMade
+            | Self::ViewLinkOpened
+            | Self::ViewLinkEnded
+            | Self::LogShippingSet
+            | Self::TrailReadingSet => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation
@@ -1032,14 +1094,6 @@ impl EntryType {
     /// Whether this type may appear on that chain kind.
     pub fn may_be_filed_on(self, kind: ChainKind) -> bool {
         self.kinds().contains(&kind)
-    }
-
-    /// Whether an entry of this type binds a stored payload version.
-    ///
-    /// False for every site and organisation type: they record an act. See
-    /// [`absent_content_binding`].
-    pub fn binds_a_payload(self) -> bool {
-        self.kinds() == [ChainKind::Design]
     }
 }
 

@@ -20,6 +20,7 @@ import { addJob, addStage, moveJob, moveStage, type Edit } from './boardEdit';
 import { OrderBoard, type BoardEdit } from './OrderBoard';
 import { KIND_WORDS, fileNameOf, matchTeams, setIdOf, setsUsed, whenWords } from './orderModel';
 import { BLANK, STARTERS, STARTER_SETS } from './starters';
+import { downloadBytes } from '../../print/download';
 import './orders.css';
 
 /** How long typing pauses before the file is checked again. */
@@ -300,12 +301,7 @@ function TypeEditor({
     : null;
 
   const download = () => {
-    const url = URL.createObjectURL(new Blob([source], { type: 'text/yaml' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileNameOf(source);
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadBytes(fileNameOf(source), source, 'text/yaml');
   };
 
   const status =

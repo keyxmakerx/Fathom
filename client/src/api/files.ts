@@ -3,6 +3,7 @@
 // download is checked against the SHA-256 the design's graph holds before it is handed on.
 
 import { signedFetchWithHeaders } from './signedFetch';
+import { downloadBytes } from '../print/download';
 
 export type StoredFile = { fileId: string; media: 'text' | 'pdf' | 'image'; sha256: string };
 
@@ -40,15 +41,7 @@ export async function fetchFile(
 
 /** Hands the bytes to the browser as a download; never opened inside Fathom. */
 export function saveAsDownload(name: string, bytes: Uint8Array): void {
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/octet-stream' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  downloadBytes(name, bytes, 'application/octet-stream');
 }
 
 /** Erases the stored bytes for good (Draw holders). Asking twice is not an error. */

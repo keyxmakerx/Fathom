@@ -1,5 +1,8 @@
 import { createContext } from 'react';
-import type { DocFileView, DocHow, DocTarget, DocView } from '../../document/docs';
+import type { DocFileView, DocHow, DocKind, DocTarget, DocView } from '../../document/docs';
+import type { FactBlockView, LoginsOf } from '../../document/docFacts';
+import type { DocVersion } from '../../document/docHistory';
+import type { FactSet, LinkTarget } from '../../document/docRefs';
 
 export type Refused = { refused: string };
 
@@ -13,8 +16,26 @@ export interface DocsApi {
   all(): DocView[];
   label(id: string): string;
   /** `pasted`: the text had a paste in it, so it goes through the gate first. */
-  create(target: DocTarget, input: { title: string; body: string; pasted: boolean }): Promise<{ id: string } | Refused>;
-  update(id: string, patch: { title?: string; body?: string; pasted?: boolean }): Promise<Refused | void>;
+  create(target: DocTarget, input: { title: string; body: string; pasted: boolean; kind?: DocKind }): Promise<{ id: string } | Refused>;
+  update(id: string, patch: { title?: string; body?: string; pasted?: boolean; kind?: DocKind }): Promise<Refused | void>;
+  /** #59: what a `[[id]]` link reads as now. */
+  refLabel(id: string): string;
+  /** #59: a live fact block, drawn from the design now. */
+  facts(id: string, set: FactSet, logins: LoginsOf): FactBlockView;
+  /** #59: docs that link to this thing ("Mentioned in"). */
+  mentions(id: string): DocView[];
+  /** #59: what the `[[` picker offers for the words typed after it. */
+  targets(query: string, except?: string): LinkTarget[];
+  /** #59: the device's own page, or null. */
+  devicePage(deviceId: string): DocView | null;
+  /** #59: Fathom writes the device's first draft. */
+  startDevicePage(deviceId: string): { id: string } | Refused;
+  /** #59: every kept version of a doc, oldest first, and how many fell out of the design's history. */
+  versions(id: string): { versions: DocVersion[]; truncated: number };
+  /** #59: writes an old version's words as a new version. */
+  restore(id: string, n: number): Refused | void;
+  /** Selects the thing on the canvas; false when it has nowhere to be shown. */
+  show?(id: string): boolean;
   remove(id: string): Refused | void;
   addLink(id: string, input: { title: string; url: string; pasted: boolean }): Promise<Refused | void>;
   removeLink(linkId: string): Refused | void;

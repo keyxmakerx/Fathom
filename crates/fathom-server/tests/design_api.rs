@@ -115,59 +115,58 @@ async fn an_account(pool: &Pool, name: &str) -> Person {
 }
 
 async fn bootstrap(pool: &Pool, ring: &KeyRing) -> Estate {
-    bootstrap_with_stewards(pool, ring, 1).await.0
+    bootstrap_stewards(pool, ring, 1).await.0
 }
 
-/// [`bootstrap`] with `stewards` genesis Stewards, all at the root: the first is the estate's,
-/// the rest come back beside it. Two make §3.5's quorum reachable at once, where one alone
-/// appoints a second Steward only after the sole-steward delay.
-async fn bootstrap_with_stewards(
-    pool: &Pool,
-    ring: &KeyRing,
-    stewards: usize,
-) -> (Estate, Vec<Person>) {
+/// An organisation whose genesis names `n` Stewards of the whole organisation: the estate (the
+/// first of them) and the others, each enrolled.
+async fn bootstrap_stewards(pool: &Pool, ring: &KeyRing, n: usize) -> (Estate, Vec<Person>) {
     let root = SoftwareKey::random().expect("a root keypair");
     let salt = [0x5au8; 16];
     let organisation_id = authority::derive_organisation_id(&root.public_key(), &salt);
     let root_fpr = authority::key_fingerprint(&root.public_key());
 
-    let now = now_unix();
-    let mut people = Vec::new();
-    let mut requests = Vec::new();
-    for _ in 0..stewards.max(1) {
-        let steward = an_account(pool, "steward").await;
-        let subject_key_fpr = authority::key_fingerprint(&steward.key.public_key());
-        let facts = GrantFacts {
-            organisation: &organisation_id,
-            root_pubkey_fpr: &root_fpr,
-            scope: "",
-            subject: &steward.account.to_string(),
-            subject_key_fpr: &subject_key_fpr,
-            capability: Capability::Steward,
-            granter: None,
-            granter_key_fpr: &root_fpr,
-            effective_from_unix: now,
-            expires_at_unix: now + 365 * 24 * 3600,
-            sole_steward_appointment: false,
-            auth_epoch: 1,
-        };
-        requests.push(GenesisGrant {
-            subject: steward.account,
-            subject_key_fpr,
-            capability: Capability::Steward,
-            effective_from_unix: now,
-            expires_at_unix: now + 365 * 24 * 3600,
-            signature: root.sign(&authority::grant_bytes(&facts)),
-        });
-        people.push(steward);
+    let mut stewards = Vec::new();
+    for _ in 0..n {
+        stewards.push(an_account(pool, "steward").await);
     }
+    let now = now_unix();
+    let requests: Vec<GenesisGrant> = stewards
+        .iter()
+        .map(|steward| {
+            let subject_key_fpr = authority::key_fingerprint(&steward.key.public_key());
+            let facts = GrantFacts {
+                organisation: &organisation_id,
+                root_pubkey_fpr: &root_fpr,
+                scope: "",
+                subject: &steward.account.to_string(),
+                subject_key_fpr: &subject_key_fpr,
+                capability: Capability::Steward,
+                granter: None,
+                granter_key_fpr: &root_fpr,
+                effective_from_unix: now,
+                expires_at_unix: now + 365 * 24 * 3600,
+                sole_steward_appointment: false,
+                auth_epoch: 1,
+            };
+            GenesisGrant {
+                subject: steward.account,
+                subject_key_fpr,
+                capability: Capability::Steward,
+                effective_from_unix: now,
+                expires_at_unix: now + 365 * 24 * 3600,
+                signature: root.sign(&authority::grant_bytes(&facts)),
+            }
+        })
+        .collect();
+    let steward = stewards.remove(0);
 
     let mut client = pool.get().await.expect("connection");
     let tx = client.transaction().await.expect("begin");
     let genesis = grants::bootstrap_organisation(
         &tx,
         ring,
-        people[0].account,
+        steward.account,
         &unique("Org"),
         &root.public_key(),
         &salt,
@@ -177,27 +176,26 @@ async fn bootstrap_with_stewards(
     .expect("genesis");
     tx.commit().await.expect("commit");
 
-    for (i, steward) in people.iter().enumerate() {
-        if i > 0 {
-            repo::add_member(
-                pool,
-                genesis.organisation,
-                people[0].account,
-                steward.account,
-                repo::Role::Member,
-            )
-            .await
-            .expect("membership");
-        }
-        enrol(pool, ring, genesis.organisation, steward).await;
+    enrol(pool, ring, genesis.organisation, &steward).await;
+    for other in &stewards {
+        repo::add_member(
+            pool,
+            genesis.organisation,
+            steward.account,
+            other.account,
+            repo::Role::Member,
+        )
+        .await
+        .expect("membership");
+        enrol(pool, ring, genesis.organisation, other).await;
     }
-    let steward = people.remove(0);
+
     (
         Estate {
             organisation: genesis.organisation,
             steward,
         },
-        people,
+        stewards,
     )
 }
 
@@ -335,7 +333,7 @@ async fn a_member_with_scope(
 }
 
 /// A Steward of `scope` alone, usable at once: proposed by the estate's Steward and seconded
-/// by `second`, a second root Steward (see [`bootstrap_with_stewards`]), so §3.5's quorum is met.
+/// by `second`, a second root Steward (see [`bootstrap_stewards`]), so §3.5's quorum is met.
 async fn a_seconded_scope_steward(
     pool: &Pool,
     ring: &KeyRing,
@@ -534,13 +532,32 @@ async fn app(
     ring: Arc<KeyRing>,
     catalogue: Vec<fathom_corpus::catalogue::Model>,
 ) -> axum::Router {
-    app_with_engines(pool, ring, catalogue, None).await
+    app_with_reader(pool, ring, catalogue, None).await
+}
+
+async fn app_with_reader(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    catalogue: Vec<fathom_corpus::catalogue::Model>,
+    device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
+) -> axum::Router {
+    app_with_all(pool, ring, catalogue, device_reader, None).await
 }
 
 async fn app_with_engines(
     pool: &Pool,
     ring: Arc<KeyRing>,
     catalogue: Vec<fathom_corpus::catalogue::Model>,
+    engines: Option<Arc<fathom_server::engines::EngineContext>>,
+) -> axum::Router {
+    app_with_all(pool, ring, catalogue, None, engines).await
+}
+
+async fn app_with_all(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    catalogue: Vec<fathom_corpus::catalogue::Model>,
+    device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
     engines: Option<Arc<fathom_server::engines::EngineContext>>,
 ) -> axum::Router {
     let sessions = Arc::new(store(pool, Arc::clone(&ring)).await);
@@ -573,15 +590,19 @@ async fn app_with_engines(
         explainers: Arc::new(
             design_api::load_explainers(&repo_root()).expect("load the real corpus explainers"),
         ),
-        client_address: fathom_server::client_address::ClientAddress::peer(),
+        // The sign-in routes' test header, so a test that is ABOUT a per-address budget
+        // (`one_address_guessing_view_link_tokens_…`) names its own address; a request without
+        // it is the peer, as before.
+        client_address: ClientAddress::header(TEST_SOURCE_HEADER),
         live,
         invitation_limits: fathom_server::invitations::Limits::STANDARD,
         ai_connector: None,
         termix: Some(
             fathom_server::termix::Termix::parse("https://termix.example.lan").expect("an origin"),
         ),
-        device_reader: None,
+        device_reader,
         engines,
+        log_ship: Default::default(),
     };
     fathom_server::api::router(api_state).merge(design_api::router(design_state))
 }
@@ -626,7 +647,7 @@ fn a_plain_face_payload(seed: u128) -> Vec<u8> {
 /// of writing, whose minor component this is. Kept as its own named constant
 /// rather than a bare `14` at each call site so a future schema bump has one
 /// place to change.
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 42;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 46;
 
 fn save_body(schema_version: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = schema_version.to_le_bytes().to_vec();
@@ -4536,9 +4557,15 @@ async fn grant_bytes_for(tx: &deadpool_postgres::Transaction<'_>, grant_id: &str
 }
 
 async fn revoke(pool: &Pool, ring: &KeyRing, estate: &Estate, grant_id: &str) {
+    revoke_as(pool, ring, estate, &estate.steward, grant_id).await;
+}
+
+/// [`revoke`], signed by `by`: a steward revoking their own steward grant takes effect at once
+/// (another's waits a day, §3.5 as amended).
+async fn revoke_as(pool: &Pool, ring: &KeyRing, estate: &Estate, by: &Person, grant_id: &str) {
     let mut client = pool.get().await.expect("connection");
     let tx = client.transaction().await.expect("begin");
-    let ctx = repo::open_tenant_context(&tx, estate.organisation, estate.steward.account)
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, by.account)
         .await
         .expect("ctx");
     let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
@@ -4551,7 +4578,7 @@ async fn revoke(pool: &Pool, ring: &KeyRing, estate: &Estate, grant_id: &str) {
     };
     let at = now_unix();
     let grant_bytes = grant_bytes_for(&tx, grant_id).await;
-    let signature = estate.steward.key.sign(&authority::revoke_bytes(
+    let signature = by.key.sign(&authority::revoke_bytes(
         &estate.organisation.to_string(),
         grant_id,
         &grant_bytes,
@@ -4708,6 +4735,13 @@ async fn a_drawer_names_a_design_and_a_reader_cannot_and_the_name_is_never_store
     )
     .await;
     assert_eq!(status, "400");
+    // What the design name's own, older list let through until it took the one list every
+    // other name uses (code structure review, M4): a Hangul filler that draws as a blank, a
+    // variation selector and a tag character.
+    for sneaky in ["a\u{3164}b", "a\u{FE0F}b", "a\u{E0041}b"] {
+        let (status, _) = call(addr, &estate.steward, "POST", &name_path, sneaky.as_bytes()).await;
+        assert_eq!(status, "400", "{sneaky:?}");
+    }
     let (status, _) = call(addr, &estate.steward, "POST", &name_path, b"  ").await;
     assert_eq!(status, "200");
     let (_, body) = call(addr, &estate.steward, "GET", &list, b"").await;
@@ -5972,6 +6006,132 @@ mod live {
         let body = undo_rack(&mut local, newest.account, 2, total);
         let (status, answer) = w.post_change(newest, &body, total as i64 + 1).await;
         assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+    }
+
+    /// Sign-off d49: a Steward puts back a colleague's change as a new change naming whose it
+    /// reverses; a drawer cannot, and the design still replays and verifies afterwards.
+    #[tokio::test]
+    async fn a_steward_puts_back_a_colleagues_change_and_a_drawer_cannot() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let alice =
+            a_member_with(&w.pool, &w.ring, &w.estate, "alice", Some(Capability::Draw)).await;
+        let bob = a_member_with(&w.pool, &w.ring, &w.estate, "bob", Some(Capability::Draw)).await;
+        let mut local = w.base.clone();
+        let body = add_one_of_many(&mut local, alice.account, 1);
+        let (status, answer) = w.post_change(&alice, &body, 1).await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+
+        // Bob holds Draw but is no Steward: putting back Alice's change is refused by name.
+        let body = undo_rack(&mut local.clone(), bob.account, 1, 1);
+        let (status, answer) = w.post_change(&bob, &body, 2).await;
+        assert_ne!(status, "200");
+        assert!(
+            String::from_utf8_lossy(&answer).contains("another person made"),
+            "{}",
+            String::from_utf8_lossy(&answer)
+        );
+
+        // The Steward can, and the change names the batch it reverses.
+        let steward = &w.estate.steward;
+        let body = undo_rack(&mut local, steward.account, 2, 1);
+        let (status, answer) = w.post_change(steward, &body, 2).await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        let (status, face) = call(w.addr, steward, "GET", &w.root(), b"").await;
+        assert_eq!(status, "200");
+        let open = fathom_workspace::read_plain(&face).expect("reads");
+        assert_eq!(
+            open.log().last().and_then(|b| b.reverses),
+            Some(BatchId(u(30_000_001)))
+        );
+        assert_eq!(
+            open.nodes_of_kind(NodeKind::Rack)
+                .filter(|r| r.absent_since.is_none())
+                .count(),
+            local
+                .nodes_of_kind(NodeKind::Rack)
+                .filter(|r| r.absent_since.is_none())
+                .count(),
+            "the rack is gone again"
+        );
+        let (status, report) = call(w.addr, steward, "GET", &w.path("verify?deep=true"), b"").await;
+        assert_eq!(status, "200");
+        let report = String::from_utf8_lossy(&report);
+        assert!(report.contains("\"outcome\":\"verified\""), "{report}");
+    }
+
+    /// Sign-off d49: a folder's Steward hides the trail from view-only readers; a drawer still
+    /// sees it, and only a Steward may set the rule.
+    #[tokio::test]
+    async fn a_folder_can_hide_the_trail_from_view_only_readers() {
+        let _site = support::lock_the_site_chain().await;
+        let w = world().await;
+        let viewer = a_member_with(
+            &w.pool,
+            &w.ring,
+            &w.estate,
+            "viewer",
+            Some(Capability::Read),
+        )
+        .await;
+        let drawer = a_member_with(
+            &w.pool,
+            &w.ring,
+            &w.estate,
+            "drawer",
+            Some(Capability::Draw),
+        )
+        .await;
+        let rule = format!(
+            "/organisations/{}/scopes/{}/trail-reading",
+            w.estate.organisation, w.scope
+        );
+        let hidden = |headers: &str| {
+            headers
+                .to_ascii_lowercase()
+                .contains("fathom-trail: hidden")
+        };
+
+        let (_, headers, _) = call_full(w.addr, &viewer, "GET", &w.root(), b"").await;
+        assert!(!hidden(&headers), "shown by default");
+
+        let (status, _) = call(w.addr, &drawer, "POST", &rule, b"{\"drawAndUp\":true}\n").await;
+        assert_eq!(status, "403");
+        let (status, body) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &rule,
+            b"{\"drawAndUp\":true}\n",
+        )
+        .await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        assert!(String::from_utf8_lossy(&body).contains("\"changed\":true"));
+
+        let (status, headers, _) = call_full(w.addr, &viewer, "GET", &w.root(), b"").await;
+        assert_eq!(status, "200");
+        assert!(hidden(&headers), "{headers}");
+        let (_, headers, _) = call_full(w.addr, &drawer, "GET", &w.root(), b"").await;
+        assert!(!hidden(&headers));
+
+        let (status, body) = call(w.addr, &w.estate.steward, "GET", &rule, b"").await;
+        assert_eq!(status, "200");
+        assert!(String::from_utf8_lossy(&body).contains("\"drawAndUp\":true"));
+        let all = format!("/organisations/{}/trail-reading", w.estate.organisation);
+        let (status, body) = call(w.addr, &viewer, "GET", &all, b"").await;
+        assert_eq!(status, "200");
+        assert!(String::from_utf8_lossy(&body).contains(&w.scope.to_string()));
+        let (status, _) = call(
+            w.addr,
+            &w.estate.steward,
+            "POST",
+            &rule,
+            b"{\"drawAndUp\":false}\n",
+        )
+        .await;
+        assert_eq!(status, "200");
+        let (_, headers, _) = call_full(w.addr, &viewer, "GET", &w.root(), b"").await;
+        assert!(!hidden(&headers));
     }
 
     /// Open a stream on a session the test keeps hold of.
@@ -10219,6 +10379,302 @@ async fn a_template_with_a_bad_port_is_refused_and_nothing_is_stored() {
     assert!(list_of(&body).is_empty());
 }
 
+fn shared_view_body(name: &str, line: &str) -> Vec<u8> {
+    let sort = canon_obj(vec![("dir", jstr("desc")), ("key", jstr("due"))]);
+    canon(vec![
+        ("kind", jstr("parts")),
+        ("name", jstr(name)),
+        ("q", jstr(line)),
+        ("sorts", fathom_canon::Json::Arr(vec![sort])),
+    ])
+}
+
+fn canon_obj(fields: Vec<(&str, fathom_canon::Json)>) -> fathom_canon::Json {
+    fathom_canon::Json::Obj(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
+}
+
+fn flag_of(m: &Obj, key: &str) -> bool {
+    match &m[key] {
+        fathom_canon::Json::Bool(b) => *b,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_shared_view_reaches_the_organisation_only_and_only_its_maker_or_a_steward_changes_it() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let maker = a_member_with(&pool, &ring, &estate, "maker", Some(Capability::Draw)).await;
+    let other = a_member_with(&pool, &ring, &estate, "other", Some(Capability::Draw)).await;
+    let viewer = a_member_with(&pool, &ring, &estate, "viewer", Some(Capability::Read)).await;
+    let outsider = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let base = format!("/organisations/{}/shared-views", estate.organisation);
+
+    let (status, body) = call(
+        addr,
+        &maker,
+        "POST",
+        &base,
+        &shared_view_body("Overdue repairs", "state:in_repair rack:LON1-SECRETRACK"),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let made = parsed(&body);
+    let id = text_of(&made, "id");
+    assert_eq!(text_of(&made, "createdBy"), maker.account.to_string());
+    assert_eq!(text_of(&made, "kind"), "parts");
+
+    // A second person in the organisation sees it, a reader included, and again on a fresh
+    // read (a reload); another organisation does not.
+    for _ in 0..2 {
+        let (status, body) = call(addr, &viewer, "GET", &base, b"").await;
+        assert_eq!(status, "200");
+        let all = list_of(&body);
+        assert_eq!(all.len(), 1);
+        assert_eq!(text_of(&all[0], "name"), "Overdue repairs");
+        assert_eq!(
+            text_of(&all[0], "q"),
+            "state:in_repair rack:LON1-SECRETRACK"
+        );
+        assert!(!flag_of(&all[0], "mayChange"));
+    }
+    let (_, body) = call(addr, &maker, "GET", &base, b"").await;
+    assert!(flag_of(&list_of(&body)[0], "mayChange"));
+    let (_, body) = call(addr, &estate.steward, "GET", &base, b"").await;
+    assert!(flag_of(&list_of(&body)[0], "mayChange"));
+    let theirs = format!("/organisations/{}/shared-views", outsider.organisation);
+    let (_, body) = call(addr, &outsider.steward, "GET", &theirs, b"").await;
+    assert!(list_of(&body).is_empty());
+
+    // A reader cannot share one.
+    let (status, _) = call(addr, &viewer, "POST", &base, &shared_view_body("V", "")).await;
+    assert_eq!(status, "403");
+
+    // Nothing of the name or the line is in the clear.
+    let client = support::superuser_client_on_test_database().await;
+    let row = client
+        .query_one("SELECT v::text FROM shared_views v WHERE id = $1", &[&id])
+        .await
+        .unwrap();
+    let raw: String = row.get(0);
+    assert!(
+        !raw.contains("Overdue") && !raw.contains("SECRETRACK") && !raw.contains("in_repair"),
+        "{raw}"
+    );
+    drop(client);
+
+    // Another drawer may neither rename nor remove it, and is refused as for an invented id.
+    let real = format!("{base}/{id}");
+    let ghost = format!("{base}/{}", fathom_server::ids::new_ulid());
+    let refused_real = call(addr, &other, "DELETE", &real, b"").await;
+    let refused_ghost = call(addr, &other, "DELETE", &ghost, b"").await;
+    assert_eq!(refused_real.0, "403");
+    assert_eq!(refused_real, refused_ghost);
+    let rename_body = canon(vec![("name", jstr("Repairs late"))]);
+    let (status, _) = call(
+        addr,
+        &other,
+        "POST",
+        &format!("{real}/rename"),
+        &rename_body,
+    )
+    .await;
+    assert_eq!(status, "403");
+
+    // A Steward renames it: a new id, the same maker, the same line.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{real}/rename"),
+        &rename_body,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let renamed = parsed(&body);
+    let newer = text_of(&renamed, "id");
+    assert_ne!(newer, id);
+    assert_eq!(text_of(&renamed, "createdBy"), maker.account.to_string());
+    let (_, body) = call(addr, &maker, "GET", &base, b"").await;
+    let all = list_of(&body);
+    assert_eq!(all.len(), 1);
+    assert_eq!(text_of(&all[0], "name"), "Repairs late");
+    assert_eq!(
+        text_of(&all[0], "q"),
+        "state:in_repair rack:LON1-SECRETRACK"
+    );
+    assert!(flag_of(&all[0], "mayChange"));
+
+    // Its maker removes it; a missing one is 404 to a Steward.
+    let (status, _) = call(addr, &maker, "DELETE", &format!("{base}/{newer}"), b"").await;
+    assert_eq!(status, "204");
+    let (status, _) = call(addr, &estate.steward, "DELETE", &ghost, b"").await;
+    assert_eq!(status, "404");
+    let (_, body) = call(addr, &viewer, "GET", &base, b"").await;
+    assert!(list_of(&body).is_empty());
+}
+
+#[tokio::test]
+async fn a_shared_view_with_a_bad_line_or_kind_is_refused_and_nothing_is_stored() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let base = format!("/organisations/{}/shared-views", estate.organisation);
+    for (name, line) in [("", "x"), ("V", "a\u{202E}b")] {
+        let (status, _) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &base,
+            &shared_view_body(name, line),
+        )
+        .await;
+        assert_eq!(status, "400");
+    }
+    let bad_kind = canon(vec![("kind", jstr("Parts!")), ("name", jstr("V"))]);
+    let (status, _) = call(addr, &estate.steward, "POST", &base, &bad_kind).await;
+    assert_eq!(status, "400");
+    let (_, body) = call(addr, &estate.steward, "GET", &base, b"").await;
+    assert!(list_of(&body).is_empty());
+}
+
+#[tokio::test]
+async fn a_view_shared_with_a_design_reaches_its_readers_only_and_is_bound_to_it() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (other_scope, other_design) = a_scope_and_design(&pool, &estate).await;
+    let drawer =
+        a_member_with_scope(&pool, &ring, &estate, "drawer", scope, Capability::Draw).await;
+    let reader =
+        a_member_with_scope(&pool, &ring, &estate, "reader", scope, Capability::Read).await;
+    let elsewhere = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "elsewhere",
+        other_scope,
+        Capability::Draw,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let org_list = format!("/organisations/{}/shared-views", estate.organisation);
+    let here = format!(
+        "/organisations/{}/designs/{design}/shared-views",
+        estate.organisation
+    );
+    let there = format!(
+        "/organisations/{}/designs/{other_design}/shared-views",
+        estate.organisation
+    );
+
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &here,
+        &shared_view_body("Switches on cam path", "path-to:10.0.20.15 role:switch"),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let made = parsed(&body);
+    let id = text_of(&made, "id");
+    assert_eq!(text_of(&made, "design"), design.to_string());
+
+    // A reader of the design sees it; the organisation's list and the other design's do not.
+    let (status, body) = call(addr, &reader, "GET", &here, b"").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let all = list_of(&body);
+    assert_eq!(all.len(), 1);
+    assert_eq!(text_of(&all[0], "q"), "path-to:10.0.20.15 role:switch");
+    assert!(!flag_of(&all[0], "mayChange"));
+    let (_, body) = call(addr, &estate.steward, "GET", &org_list, b"").await;
+    assert!(list_of(&body).is_empty());
+    let (_, body) = call(addr, &estate.steward, "GET", &there, b"").await;
+    assert!(list_of(&body).is_empty());
+
+    // A reader cannot share with the design; a drawer elsewhere can neither share nor read, and is
+    // refused as for a design that does not exist.
+    let (status, _) = call(addr, &reader, "POST", &here, &shared_view_body("V", "")).await;
+    assert_eq!(status, "403");
+    let (status, _) = call(addr, &elsewhere, "POST", &here, &shared_view_body("V", "")).await;
+    assert_eq!(status, "403");
+    let fake = format!(
+        "/organisations/{}/designs/{}/shared-views",
+        estate.organisation,
+        a_design_id_nothing_was_ever_created_under()
+    );
+    let real_refused = call(addr, &elsewhere, "GET", &here, b"").await;
+    let fake_refused = call(addr, &elsewhere, "GET", &fake, b"").await;
+    assert_eq!(real_refused.0, "403");
+    assert_eq!(real_refused, fake_refused);
+    let (status, _) = call(addr, &elsewhere, "DELETE", &format!("{org_list}/{id}"), b"").await;
+    assert_eq!(status, "403");
+
+    // The row is bound to its design: moved to the organisation's list or to another design, it
+    // does not open.
+    let client = support::superuser_client_on_test_database().await;
+    for moved in [None, Some(other_design.to_string())] {
+        client
+            .execute(
+                "UPDATE shared_views SET design_id = $2 WHERE id = $1",
+                &[&id, &moved],
+            )
+            .await
+            .unwrap();
+        let path = if moved.is_some() { &there } else { &org_list };
+        let (status, _) = call(addr, &estate.steward, "GET", path, b"").await;
+        assert_ne!(status, "200", "a moved view opened under {moved:?}");
+    }
+    client
+        .execute(
+            "UPDATE shared_views SET design_id = $2 WHERE id = $1",
+            &[&id, &design.to_string()],
+        )
+        .await
+        .unwrap();
+    drop(client);
+
+    // Its maker renames it and it stays with the design; a Steward removes it.
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{org_list}/{id}/rename"),
+        &canon(vec![("name", jstr("Cam path switches"))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let renamed = parsed(&body);
+    assert_eq!(text_of(&renamed, "design"), design.to_string());
+    let newer = text_of(&renamed, "id");
+    let (_, body) = call(addr, &reader, "GET", &here, b"").await;
+    assert_eq!(text_of(&list_of(&body)[0], "name"), "Cam path switches");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "DELETE",
+        &format!("{org_list}/{newer}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "204");
+    let (_, body) = call(addr, &reader, "GET", &here, b"").await;
+    assert!(list_of(&body).is_empty());
+}
+
 fn cable_view_body(hidden: &[&str]) -> Vec<u8> {
     let view = fathom_canon::Json::parse_canonical(
         format!(
@@ -10471,6 +10927,2098 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
 }
 
 // ---------------------------------------------------------------------------
+// #50: removing access given to the whole organisation, and making an existing member a Steward
+// ---------------------------------------------------------------------------
+
+/// The hex `bytes` of a proposal or revoke-bytes answer, decoded.
+fn d50_bytes(answer: &[u8]) -> Vec<u8> {
+    let text = json_field(answer, "bytes");
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// GET the revoke bytes at `path` as `by`, sign them, POST them back. Answers the POST.
+async fn d50_revoke(addr: SocketAddr, by: &Person, path: &str) -> (String, Vec<u8>) {
+    let (status, prep) = call(addr, by, "GET", path, b"").await;
+    if status != "200" {
+        return (status, prep);
+    }
+    let mut body = Vec::new();
+    lp(&mut body, json_field(&prep, "at").as_bytes());
+    lp(&mut body, hex(by.key.sign(&d50_bytes(&prep))).as_bytes());
+    call(addr, by, "POST", path, &body).await
+}
+
+#[tokio::test]
+async fn a_root_steward_removes_access_given_to_the_whole_organisation() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    designs::write_version(
+        &pool,
+        &ring,
+        estate.organisation,
+        estate.steward.account,
+        design,
+        b"on file",
+        1,
+    )
+    .await
+    .expect("seed");
+    let (reader, grant) =
+        a_member_with_revocable_grant(&pool, &ring, &estate, "d50-root-reader", Capability::Read)
+            .await;
+    let scoped_steward = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "d50-scoped",
+        scope,
+        Capability::Steward,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let open = format!("/organisations/{}/designs/{}", estate.organisation, design);
+    let root_path = format!(
+        "/organisations/{}/grants/{grant}/revoke",
+        estate.organisation
+    );
+
+    let (status, _) = call(addr, &reader, "GET", &open, b"").await;
+    assert_eq!(status, "200", "the organisation-wide Read works first");
+
+    // A folder's Steward does not steward the organisation, and the folder route does not
+    // reach a grant made above the folder.
+    let (status, _) = call(addr, &scoped_steward, "GET", &root_path, b"").await;
+    assert_eq!(
+        status, "403",
+        "a folder Steward cannot remove organisation-wide access"
+    );
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &share_path(&estate, scope, &format!("grants/{grant}/revoke")),
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status, "403",
+        "the folder route does not reach a root grant"
+    );
+    // Nor the reader themselves.
+    let (status, _) = call(addr, &reader, "GET", &root_path, b"").await;
+    assert_eq!(status, "403");
+
+    let (status, answer) = d50_revoke(addr, &estate.steward, &root_path).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+    let (status, _) = call(addr, &reader, "GET", &open, b"").await;
+    assert_eq!(status, "403", "removed: the next request is refused");
+
+    // Once revoked, it cannot be revoked again.
+    let (status, _) = call(addr, &estate.steward, "GET", &root_path, b"").await;
+    assert_eq!(status, "403");
+}
+
+#[tokio::test]
+async fn a_steward_cannot_remove_their_own_access_or_a_genesis_grant() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let genesis: String = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT id FROM scope_grants WHERE organisation_id = $1 AND is_genesis",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &format!(
+            "/organisations/{}/grants/{genesis}/revoke",
+            estate.organisation
+        ),
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status, "403",
+        "a genesis grant, the caller's own, is not removable here"
+    );
+}
+
+/// The body of `POST .../stewards/propose`.
+fn d50_steward_propose(by: &Person, person: &Person, scope: Option<ScopeId>) -> Vec<u8> {
+    let mut body = Vec::new();
+    lp(&mut body, hex(by.key.fingerprint()).as_bytes());
+    lp(&mut body, person.account.to_string().as_bytes());
+    lp(
+        &mut body,
+        scope.map(|s| s.to_string()).unwrap_or_default().as_bytes(),
+    );
+    body
+}
+
+/// The body of `POST .../stewards/sign` for a proposal, with the expiry and sole flag
+/// overridable so a test can forge them.
+fn d50_steward_sign(
+    proposal: &[u8],
+    signer: &Person,
+    scope: Option<ScopeId>,
+    expires: Option<i64>,
+    sole: Option<&str>,
+) -> Vec<u8> {
+    let signature = signer.key.sign(&d50_bytes(proposal));
+    let mut body = Vec::new();
+    lp(&mut body, json_field(proposal, "subject").as_bytes());
+    lp(
+        &mut body,
+        scope.map(|s| s.to_string()).unwrap_or_default().as_bytes(),
+    );
+    for key in [
+        "effective_from_unix",
+        "auth_epoch",
+        "granter_key_fpr",
+        "subject_key_fpr",
+        "root_pubkey_fpr",
+    ] {
+        lp(&mut body, json_field(proposal, key).as_bytes());
+    }
+    let expires_at = expires
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| json_field(proposal, "expires_at_unix"));
+    lp(&mut body, expires_at.as_bytes());
+    let sole_flag = sole.map(str::to_string).unwrap_or_else(|| {
+        if json_field(proposal, "sole_steward_appointment") == "true" {
+            "1".into()
+        } else {
+            "0".into()
+        }
+    });
+    lp(&mut body, sole_flag.as_bytes());
+    lp(&mut body, hex(signature).as_bytes());
+    body
+}
+
+#[tokio::test]
+async fn a_sole_steward_makes_an_existing_member_a_steward_and_it_waits_a_day() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let member = a_member_with(&pool, &ring, &estate, "d50-to-steward", None).await;
+    let bystander = a_member_with(&pool, &ring, &estate, "d50-bystander", None).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let propose = format!("/organisations/{}/stewards/propose", estate.organisation);
+    let sign = format!("/organisations/{}/stewards/sign", estate.organisation);
+
+    // A plain member cannot propose anyone, themselves included.
+    let (status, _) = call(
+        addr,
+        &bystander,
+        "POST",
+        &propose,
+        &d50_steward_propose(&bystander, &member, None),
+    )
+    .await;
+    assert_eq!(status, "403");
+    // The caller cannot appoint themselves.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &estate.steward, None),
+    )
+    .await;
+    assert_ne!(status, "200", "a Steward cannot propose themselves");
+
+    let (status, proposal) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &member, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&proposal));
+    assert_eq!(json_field(&proposal, "capability"), "steward");
+    assert_eq!(
+        json_field(&proposal, "sole_steward_appointment"),
+        "true",
+        "the genesis Steward is alone, so this is the sole-steward path"
+    );
+    let expires: i64 = json_field(&proposal, "expires_at_unix").parse().unwrap();
+    assert!(expires > now_unix() + 364 * 24 * 3600 && expires <= now_unix() + 365 * 24 * 3600);
+    let effective: i64 = json_field(&proposal, "effective_from_unix")
+        .parse()
+        .unwrap();
+    assert!(
+        effective >= now_unix() + 23 * 3600,
+        "a sole appointment waits a day (§3.5)"
+    );
+
+    // Forged expiry past a year, and a forged sole flag, are refused and write nothing.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(
+            &proposal,
+            &estate.steward,
+            None,
+            Some(now_unix() + 400 * 24 * 3600),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, "400", "an expiry past a year is refused");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(&proposal, &estate.steward, None, None, Some("0")),
+    )
+    .await;
+    assert_ne!(
+        status, "200",
+        "a sole flag the state does not say is refused"
+    );
+
+    // Signed by someone else's key: refused.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(&proposal, &member, None, None, None),
+    )
+    .await;
+    assert_ne!(status, "200", "a signature by another key is refused");
+
+    let (status, signed) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(&proposal, &estate.steward, None, None, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&signed));
+    assert_eq!(json_field(&signed, "needs_second"), "false");
+    let grant = json_field(&signed, "grant");
+    let row = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT capability, scope_id IS NULL, sole_steward_appointment, subject_id \
+               FROM scope_grants WHERE id = $1",
+            &[&grant],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "steward");
+    assert!(row.get::<_, bool>(1), "a Steward of the whole organisation");
+    assert!(row.get::<_, bool>(2));
+    assert_eq!(row.get::<_, String>(3), member.account.to_string());
+
+    // Not yet: the day has not passed, so the new Steward cannot list the organisation's
+    // browsers' folder access either. Their own Steward check refuses today.
+    let (status, _) = call(
+        addr,
+        &member,
+        "POST",
+        &propose,
+        &d50_steward_propose(&member, &bystander, None),
+    )
+    .await;
+    assert_eq!(
+        status, "403",
+        "a sole appointment is not in force for a day"
+    );
+}
+
+#[tokio::test]
+async fn a_steward_appointment_on_a_folder_needs_a_steward_there_and_a_member() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, _design) = a_scope_and_design(&pool, &estate).await;
+    let drawer =
+        a_member_with_scope(&pool, &ring, &estate, "d50-drawer", scope, Capability::Draw).await;
+    let member = a_member_with(&pool, &ring, &estate, "d50-folder-member", None).await;
+    let outsider = bootstrap(&pool, &ring).await.steward;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let propose = format!("/organisations/{}/stewards/propose", estate.organisation);
+
+    // Draw on the folder is not Steward there.
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &propose,
+        &d50_steward_propose(&drawer, &member, Some(scope)),
+    )
+    .await;
+    assert_eq!(status, "403");
+    // Someone from another organisation is not a member here.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &outsider, Some(scope)),
+    )
+    .await;
+    assert_ne!(
+        status, "200",
+        "only a member of this organisation can be made a Steward"
+    );
+
+    let (status, proposal) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &member, Some(scope)),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&proposal));
+    // The scope is in the signed bytes: the same signature sent for the whole organisation
+    // is refused.
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{}/stewards/sign", estate.organisation),
+        &d50_steward_sign(&proposal, &estate.steward, None, None, None),
+    )
+    .await;
+    assert_ne!(
+        status, "200",
+        "a folder appointment cannot be replayed at the root"
+    );
+    let (status, signed) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{}/stewards/sign", estate.organisation),
+        &d50_steward_sign(&proposal, &estate.steward, Some(scope), None, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&signed));
+}
+
+/// With a second Steward of the whole organisation, an appointment is not the sole path: it
+/// starts now, needs that Steward's second, and gives nothing until then. An expiry of a day
+/// or less is refused like one past a year.
+#[tokio::test]
+async fn with_two_stewards_an_appointment_waits_for_the_second_and_gives_nothing_before() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (estate, others) = bootstrap_stewards(&pool, &ring, 2).await;
+    let member = a_member_with(&pool, &ring, &estate, "d50-seconded", None).await;
+    let third = a_member_with(&pool, &ring, &estate, "d50-third", None).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let propose = format!("/organisations/{}/stewards/propose", estate.organisation);
+    let sign = format!("/organisations/{}/stewards/sign", estate.organisation);
+    assert_eq!(others.len(), 1);
+
+    let (status, proposal) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &propose,
+        &d50_steward_propose(&estate.steward, &member, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&proposal));
+    assert_eq!(json_field(&proposal, "sole_steward_appointment"), "false");
+    let effective: i64 = json_field(&proposal, "effective_from_unix")
+        .parse()
+        .unwrap();
+    assert!(
+        (effective - now_unix()).abs() <= 60,
+        "it starts now, not in a day"
+    );
+
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(
+            &proposal,
+            &estate.steward,
+            None,
+            Some(now_unix() + 3600),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, "400", "an expiry within a day is refused");
+
+    let (status, signed) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &sign,
+        &d50_steward_sign(&proposal, &estate.steward, None, None, None),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&signed));
+    assert_eq!(json_field(&signed, "needs_second"), "true");
+
+    // Unseconded, the member is no Steward: they may not appoint anyone.
+    let (status, _) = call(
+        addr,
+        &member,
+        "POST",
+        &propose,
+        &d50_steward_propose(&member, &third, None),
+    )
+    .await;
+    assert_eq!(status, "403", "an unseconded appointment gives nothing");
+}
+
+// ---------------------------------------------------------------------------
+// Receive and Unsorted (ADR-0094 decision 10; migration 0120; VER-5)
+// ---------------------------------------------------------------------------
+
+/// A JPEG-shaped photo as a phone camera writes one: Exif with a GPS position before the picture.
+/// The server knows a picture by its segments only, so the scan data is just the tag.
+fn a_jpeg(tag: &str) -> Vec<u8> {
+    let exif = b"Exif\0\0MM\0*GPSLatitude 51.5007N";
+    let mut b = vec![0xff, 0xd8, 0xff, 0xe1];
+    b.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+    b.extend_from_slice(exif);
+    b.extend_from_slice(&a_clean_jpeg(tag)[2..]);
+    b
+}
+
+/// What the server keeps of [`a_jpeg`]: the picture, no metadata.
+fn a_clean_jpeg(tag: &str) -> Vec<u8> {
+    let mut b = vec![0xff, 0xd8, 0xff, 0xdb, 0, 3, 0, 0xff, 0xda, 0, 3, 1];
+    b.extend_from_slice(tag.as_bytes());
+    b.extend_from_slice(&[0xff, 0xd9]);
+    b
+}
+
+fn unsorted_path(estate: &Estate, design: impl std::fmt::Display) -> String {
+    format!(
+        "/organisations/{}/designs/{}/unsorted",
+        estate.organisation, design
+    )
+}
+
+fn receive_body(read: &str, note: Option<&str>, place: Option<&str>) -> Vec<u8> {
+    let mut fields = vec![("read", jstr(read))];
+    if let Some(n) = note {
+        fields.push(("note", jstr(n)));
+    }
+    if let Some(p) = place {
+        fields.push(("place", jstr(p)));
+    }
+    canon(fields)
+}
+
+/// `{entries: [{id, ifVersion, became?}]}`.
+fn entries_body(items: &[(&str, i64, Option<&str>)]) -> Vec<u8> {
+    let list = items
+        .iter()
+        .map(|(id, v, became)| {
+            let mut m = std::collections::BTreeMap::new();
+            m.insert("id".to_string(), jstr(id));
+            m.insert("ifVersion".to_string(), fathom_canon::Json::Int(*v));
+            if let Some(b) = became {
+                m.insert("became".to_string(), jstr(b));
+            }
+            fathom_canon::Json::Obj(m)
+        })
+        .collect();
+    canon(vec![("entries", fathom_canon::Json::Arr(list))])
+}
+
+async fn receive(addr: SocketAddr, who: &Person, path: &str, read: &str) -> Obj {
+    expect_ok(
+        call(
+            addr,
+            who,
+            "POST",
+            path,
+            &receive_body(read, None, Some(A_RACK)),
+        )
+        .await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn unsorted_refuses_a_caller_without_read_the_same_for_a_real_design_and_an_invented_one() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ungranted = a_member_as(&pool, &ring, &estate, "ungranted", repo::Role::Member).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    let real = unsorted_path(&estate, design);
+    let fake = unsorted_path(&estate, a_design_id_nothing_was_ever_created_under());
+    let id = fathom_server::ids::new_ulid().to_string();
+    let calls: Vec<(&str, String, Vec<u8>)> = vec![
+        (
+            "POST",
+            String::new(),
+            receive_body("FOC2145X0AB", None, None),
+        ),
+        ("GET", String::new(), Vec::new()),
+        ("POST", format!("/{id}/photos"), a_jpeg("x")),
+        ("GET", format!("/{id}/photos/1"), Vec::new()),
+        (
+            "POST",
+            "/sort".to_string(),
+            entries_body(&[(&id, 1, Some(&a_node(1)))]),
+        ),
+        (
+            "POST",
+            "/discard".to_string(),
+            entries_body(&[(&id, 1, None)]),
+        ),
+    ];
+    for (method, tail, body) in calls {
+        let (rs, rb) = call(addr, &ungranted, method, &format!("{real}{tail}"), &body).await;
+        let (fs, fb) = call(addr, &ungranted, method, &format!("{fake}{tail}"), &body).await;
+        assert_eq!(
+            rs,
+            "403",
+            "{method} {tail}: {}",
+            String::from_utf8_lossy(&rb)
+        );
+        assert_eq!(
+            (rs, rb),
+            (fs, fb),
+            "{method} {tail}: real and invented read the same"
+        );
+    }
+    let client = support::superuser_client_on_test_database().await;
+    let n: i64 = client
+        .query_one(
+            "SELECT count(*) FROM unsorted_entries WHERE organisation_id = $1",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(n, 0, "the refused add stored nothing");
+}
+
+/// The plan's "done when": three boxes received on a phone become one device to place and two
+/// spares at a desk, in one call, with their serials and photos.
+#[tokio::test]
+async fn unsorted_three_boxes_received_become_one_device_and_two_spares() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let bob = a_member_with(&pool, &ring, &estate, "bob", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+
+    // Ann receives three boxes on her phone; the first with a note.
+    let first = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &path,
+            &receive_body("FOC2145X0AB", Some(" dented\n box "), Some(A_RACK)),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(text_of(&first, "read"), "FOC2145X0AB");
+    assert_eq!(text_of(&first, "note"), "dented box");
+    assert_eq!(text_of(&first, "place"), A_RACK);
+    assert_eq!(text_of(&first, "state"), "waiting");
+    assert_eq!(text_of(&first, "addedByName"), "ann");
+    assert_eq!(int_of(&first, "photos"), 0);
+    let e1 = text_of(&first, "id");
+    let e2 = text_of(&receive(addr, &ann, &path, "FOC2145X0AC").await, "id");
+    let e3 = text_of(&receive(addr, &ann, &path, "FOC2145X0AD").await, "id");
+
+    // A box with no label is kept by its photo alone.
+    let bare = expect_ok(call(addr, &ann, "POST", &path, &canon(vec![])).await).await;
+    assert_eq!(text_of(&bare, "read"), "");
+
+    // A note typed after the scan, by the one who added it only.
+    let noted = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{e2}/note"),
+            &canon(vec![("note", jstr("two in one box"))]),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(text_of(&noted, "note"), "two in one box");
+    assert_eq!(
+        text_of(&noted, "read"),
+        "FOC2145X0AC",
+        "what was read stays"
+    );
+    let (status, _) = call(
+        addr,
+        &bob,
+        "POST",
+        &format!("{path}/{e2}/note"),
+        &canon(vec![("note", jstr("x"))]),
+    )
+    .await;
+    assert_eq!(status, "404");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{e2}/note"),
+        &canon(vec![("note", jstr("enable secret cisco123"))]),
+    )
+    .await;
+    assert_eq!(status, "422", "a note is checked as a count's is");
+
+    // Photos: two at most, pictures only, and only by the one who added the entry.
+    for (n, e) in [(1, &e1), (2, &e2), (3, &e3)] {
+        let r = expect_ok(
+            call(
+                addr,
+                &ann,
+                "POST",
+                &format!("{path}/{e}/photos"),
+                &a_jpeg(&format!("box{n}")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(int_of(&r, "photos"), 1);
+    }
+    expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{e1}/photos"),
+            &a_jpeg("label"),
+        )
+        .await,
+    )
+    .await;
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{e1}/photos"),
+        &a_jpeg("3rd"),
+    )
+    .await;
+    assert_eq!(status, "429", "a third photo");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{e2}/photos"),
+        b"not a picture",
+    )
+    .await;
+    assert_eq!(status, "400", "not a picture");
+    let (status, _) = call(
+        addr,
+        &bob,
+        "POST",
+        &format!("{path}/{e2}/photos"),
+        &a_jpeg("b"),
+    )
+    .await;
+    assert_eq!(status, "404", "someone else's entry is not there");
+
+    // Each reader sees only their own; a drawer sees all four, and the photos.
+    let (_, body) = call(addr, &ann, "GET", &path, b"").await;
+    assert_eq!(list_of(&body).len(), 4);
+    let (_, body) = call(addr, &bob, "GET", &path, b"").await;
+    assert_eq!(list_of(&body).len(), 0);
+    let (status, _) = call(addr, &bob, "GET", &format!("{path}/{e1}/photos/1"), b"").await;
+    assert_eq!(status, "404");
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    let all = list_of(&body);
+    assert_eq!(all.len(), 4);
+    let versions: std::collections::BTreeMap<String, i64> = all
+        .iter()
+        .map(|e| (text_of(e, "id"), int_of(e, "version")))
+        .collect();
+    let (status, photo) = call(addr, &drawer, "GET", &format!("{path}/{e1}/photos/2"), b"").await;
+    assert_eq!(status, "200");
+    assert_eq!(photo, a_clean_jpeg("label"), "kept without its Exif");
+    let (status, photo) = call(addr, &ann, "GET", &format!("{path}/{e1}/photos/1"), b"").await;
+    assert_eq!(status, "200", "the one who added it reads it back");
+    assert_eq!(photo, a_clean_jpeg("box1"));
+
+    // A reader sorts nothing.
+    let sorting = [
+        (
+            e1.as_str(),
+            versions[&e1],
+            Some(format!("device:{}", fathom_server::ids::new_ulid())),
+        ),
+        (
+            e2.as_str(),
+            versions[&e2],
+            Some(format!("stock-item:{}", fathom_server::ids::new_ulid())),
+        ),
+        (
+            e3.as_str(),
+            versions[&e3],
+            Some(format!("stock-item:{}", fathom_server::ids::new_ulid())),
+        ),
+    ];
+    let sort_body = entries_body(
+        &sorting
+            .iter()
+            .map(|(id, v, b)| (*id, *v, b.as_deref()))
+            .collect::<Vec<_>>(),
+    );
+    let (status, _) = call(addr, &ann, "POST", &format!("{path}/sort"), &sort_body).await;
+    assert_eq!(status, "403");
+
+    // All or none: one stale version refuses the lot.
+    let stale = entries_body(&[
+        (&e1, versions[&e1], Some(&a_node(1))),
+        (&e2, 1, Some(&a_node(2))),
+    ]);
+    let (status, _) = call(addr, &drawer, "POST", &format!("{path}/sort"), &stale).await;
+    assert_eq!(status, "409");
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    assert!(list_of(&body)
+        .iter()
+        .all(|e| text_of(e, "state") == "waiting"));
+
+    // The drawer sorts the three in one call.
+    let (status, body) = call(addr, &drawer, "POST", &format!("{path}/sort"), &sort_body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let done = list_of(&body);
+    assert_eq!(done.len(), 3);
+    for (e, (_, _, became)) in done.iter().zip(sorting.iter()) {
+        assert_eq!(text_of(e, "state"), "sorted");
+        assert_eq!(&text_of(e, "became"), became.as_ref().unwrap());
+        assert_eq!(text_of(e, "decidedBy"), drawer.account.to_string());
+        assert_eq!(int_of(e, "photos"), 0, "the photos were emptied");
+    }
+    assert_eq!(
+        text_of(&done[0], "read"),
+        "FOC2145X0AB",
+        "the record keeps what was read"
+    );
+    let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{e1}/photos/1"), b"").await;
+    assert_eq!(status, "404", "an emptied photo is not there");
+    let (status, _) = call(addr, &drawer, "POST", &format!("{path}/sort"), &sort_body).await;
+    assert_eq!(status, "409", "sorted once");
+
+    let client = support::superuser_client_on_test_database().await;
+    let left: i64 = client
+        .query_one(
+            "SELECT COALESCE(sum(bytes), 0)::bigint FROM unsorted_photos WHERE entry_id = ANY($1)",
+            &[&vec![e1.clone(), e2.clone(), e3.clone()]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(left, 0);
+
+    // Discarding re-seals what was read as empty.
+    let bare_id = text_of(&bare, "id");
+    let bare_v = int_of(&bare, "version");
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/discard"),
+        &entries_body(&[(&bare_id, bare_v, None)]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (_, body) = call(addr, &ann, "GET", &path, b"").await;
+    let mine = list_of(&body);
+    let b = mine.iter().find(|e| text_of(e, "id") == bare_id).unwrap();
+    assert_eq!(text_of(b, "state"), "discarded");
+}
+
+#[tokio::test]
+async fn unsorted_discarding_empties_what_was_read_and_the_photos() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+
+    let e = receive(addr, &ann, &path, "QWV-9931-DISCARD-ME").await;
+    let id = text_of(&e, "id");
+    let e = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{id}/photos"),
+            &a_jpeg("p"),
+        )
+        .await,
+    )
+    .await;
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/discard"),
+        &entries_body(&[(&id, int_of(&e, "version"), None)]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    let all = list_of(&body);
+    let d = all.iter().find(|x| text_of(x, "id") == id).unwrap();
+    assert_eq!(text_of(d, "state"), "discarded");
+    assert_eq!(text_of(d, "read"), "");
+    assert_eq!(int_of(d, "photos"), 0);
+    let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{id}/photos/1"), b"").await;
+    assert_eq!(status, "404");
+    let client = support::superuser_client_on_test_database().await;
+    let bytes: i32 = client
+        .query_one(
+            "SELECT bytes FROM unsorted_photos WHERE entry_id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(bytes, 0);
+}
+
+#[tokio::test]
+async fn unsorted_a_photo_is_refused_once_decided_under_another_design_and_over_the_limit() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (_other_scope, other) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let other_path = unsorted_path(&estate, other);
+    let photo = |id: &str, on: &str| format!("{on}/{id}/photos");
+
+    // Under another design's path an entry is not there, though Ann may use that design.
+    let e = receive(addr, &ann, &path, "LATE-PHOTO-0001").await;
+    let id = text_of(&e, "id");
+    let (status, _) = call(addr, &ann, "GET", &other_path, b"").await;
+    assert_eq!(status, "200", "Ann can read the other design");
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &other_path), &a_jpeg("x")).await;
+    assert_eq!(status, "404", "an entry under another design's path");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "GET",
+        &format!("{other_path}/{id}/photos/1"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "404");
+
+    // Over the limit, and pictures the phone never sends.
+    let mut big = a_jpeg("big");
+    big.splice(
+        big.len() - 2..big.len() - 2,
+        std::iter::repeat_n(7u8, 1_000_001),
+    );
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &path), &big).await;
+    assert_eq!(status, "400", "a photo over 1 MB");
+    let png = [
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+        b"tEXtGPS",
+    ]
+    .concat();
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &path), &png).await;
+    assert_eq!(
+        status, "400",
+        "a PNG: only a JPEG, which the server can clean"
+    );
+    let mut cut = a_jpeg("cut");
+    cut.truncate(cut.len() - 2);
+    let (status, _) = call(addr, &ann, "POST", &photo(&id, &path), &cut).await;
+    assert_eq!(status, "400", "a JPEG with no end");
+
+    // Once sorted or discarded, an entry takes no more photos.
+    let d = receive(addr, &ann, &path, "LATE-PHOTO-0002").await;
+    let did = text_of(&d, "id");
+    let became = format!("stock-item:{}", fathom_server::ids::new_ulid());
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/sort"),
+        &entries_body(&[(&id, int_of(&e, "version"), Some(&became))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &format!("{path}/discard"),
+        &entries_body(&[(&did, int_of(&d, "version"), None)]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    for gone in [&id, &did] {
+        let (status, _) = call(addr, &ann, "POST", &photo(gone, &path), &a_jpeg("late")).await;
+        assert_eq!(status, "409", "a photo after the entry was decided");
+    }
+    let client = support::superuser_client_on_test_database().await;
+    let photos: i64 = client
+        .query_one(
+            "SELECT count(*) FROM unsorted_photos WHERE entry_id = ANY($1)",
+            &[&vec![id.clone(), did.clone()]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(photos, 0, "nothing was stored by any refused photo");
+}
+#[tokio::test]
+async fn unsorted_an_entry_keeps_the_order_it_came_in_against_sealed() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let order = format!("stock-item:{}", fathom_server::ids::new_ulid());
+
+    let with = |o: &str| canon(vec![("read", jstr("ORD-BOX-0001")), ("order", jstr(o))]);
+    let e = expect_ok(call(addr, &ann, "POST", &path, &with(&order)).await).await;
+    assert_eq!(text_of(&e, "order"), order);
+    for bad in [
+        "chassis:01JABCDEFGHJKMNPQRSTVWXYZ9",
+        "stock-item:nope",
+        "EX2300 x3",
+    ] {
+        let (status, _) = call(addr, &ann, "POST", &path, &with(bad)).await;
+        assert_eq!(status, "400", "{bad} is not an order");
+    }
+    // Changing the note keeps the order; an entry with none says null.
+    let id = text_of(&e, "id");
+    let noted = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{id}/note"),
+            &canon(vec![("note", jstr("two boxes taped"))]),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(text_of(&noted, "order"), order);
+    let plain = receive(addr, &ann, &path, "NO-ORDER-0002").await;
+    assert!(matches!(plain.get("order"), Some(fathom_canon::Json::Null)));
+    // The order is inside the sealed body, not beside it.
+    let client = support::superuser_client_on_test_database().await;
+    let clear: i64 = client
+        .query_one(
+            "SELECT count(*) FROM unsorted_entries \
+             WHERE position(convert_to($1, 'UTF8') in ciphertext) > 0",
+            &[&order],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(clear, 0);
+}
+
+#[tokio::test]
+async fn unsorted_an_entry_and_a_photo_are_sealed_at_rest_and_bound_to_their_rows() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+
+    let read = "ZQX-5512-UNIQUE-BOX";
+    let a = expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &path,
+            &receive_body(read, Some("Hartwell crate"), None),
+        )
+        .await,
+    )
+    .await;
+    let b = receive(addr, &ann, &path, "ZQX-5513-OTHER-BOX").await;
+    let (a, b) = (text_of(&a, "id"), text_of(&b, "id"));
+    let picture = a_jpeg("PICTURE-OF-A-LABEL-FOC2145X0AB");
+    expect_ok(call(addr, &ann, "POST", &format!("{path}/{a}/photos"), &picture).await).await;
+    expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{b}/photos"),
+            &a_jpeg("other"),
+        )
+        .await,
+    )
+    .await;
+
+    let client = support::superuser_client_on_test_database().await;
+    let row = client
+        .query_one(
+            "SELECT t::text, ciphertext, nonce FROM unsorted_entries t WHERE id = $1",
+            &[&a],
+        )
+        .await
+        .unwrap();
+    let (rendered, ciphertext, nonce): (String, Vec<u8>, Vec<u8>) =
+        (row.get(0), row.get(1), row.get(2));
+    for needle in [read, "UNIQUE", "Hartwell"] {
+        assert!(!rendered.contains(needle), "{needle} in {rendered}");
+        assert!(
+            !ciphertext
+                .windows(needle.len())
+                .any(|w| w == needle.as_bytes()),
+            "{needle} in the ciphertext"
+        );
+    }
+    let photo = client
+        .query_one(
+            "SELECT ciphertext, nonce FROM unsorted_photos WHERE entry_id = $1 AND slot = 1",
+            &[&a],
+        )
+        .await
+        .unwrap();
+    let (photo_ct, photo_nonce): (Vec<u8>, Vec<u8>) = (photo.get(0), photo.get(1));
+    let needle = b"PICTURE-OF-A-LABEL";
+    assert!(!photo_ct.windows(needle.len()).any(|w| w == needle));
+
+    // Moved onto another entry, either sealed body fails to open.
+    client
+        .execute(
+            "UPDATE unsorted_entries SET ciphertext = $1, nonce = $2 WHERE id = $3",
+            &[&ciphertext, &nonce, &b],
+        )
+        .await
+        .unwrap();
+    let (status, _) = call(addr, &drawer, "GET", &path, b"").await;
+    assert_eq!(status, "500");
+    client
+        .execute(
+            "UPDATE unsorted_photos SET ciphertext = $1, nonce = $2 WHERE entry_id = $3",
+            &[&photo_ct, &photo_nonce, &b],
+        )
+        .await
+        .unwrap();
+    let (status, _) = call(addr, &drawer, "GET", &format!("{path}/{b}/photos/1"), b"").await;
+    assert_eq!(status, "500", "a photo is bound to its entry");
+    // The entry's place is bound into its body.
+    client
+        .execute(
+            "UPDATE unsorted_entries SET place = 'rack:01JABCDEFGHJKMNPQRSTVWXYZ9' WHERE id = $1",
+            &[&a],
+        )
+        .await
+        .unwrap();
+    let (status, photo) = call(addr, &drawer, "GET", &format!("{path}/{a}/photos/1"), b"").await;
+    assert_eq!(status, "200", "the photo itself still opens");
+    assert_eq!(photo, a_clean_jpeg("PICTURE-OF-A-LABEL-FOC2145X0AB"));
+}
+
+#[tokio::test]
+async fn unsorted_the_app_role_cannot_delete_or_rewrite_and_the_database_binds_who() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let bob = a_member_with(&pool, &ring, &estate, "bob", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let id = text_of(&receive(addr, &ann, &path, "FOC2145X0AB").await, "id");
+    expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{id}/photos"),
+            &a_jpeg("p"),
+        )
+        .await,
+    )
+    .await;
+    let org = estate.organisation.to_string();
+    let (a, b) = (ann.account.to_string(), bob.account.to_string());
+
+    for sql in [
+        "DELETE FROM unsorted_entries WHERE id = $1",
+        "DELETE FROM unsorted_photos WHERE entry_id = $1",
+        "UPDATE unsorted_entries SET place = NULL WHERE id = $1",
+        "UPDATE unsorted_entries SET added_by = added_by WHERE id = $1",
+        "UPDATE unsorted_photos SET added_by = added_by WHERE entry_id = $1",
+    ] {
+        let r = run_as_app(&pool, &org, &a, &[(sql, &[&id])]).await;
+        assert!(r.is_err(), "{sql} must be refused");
+    }
+    // Deciding in someone else's name is refused by the database itself.
+    let r = run_as_app(
+        &pool,
+        &org,
+        &a,
+        &[(
+            "UPDATE unsorted_entries SET state = 'discarded', decided_by = $2, decided_at = now() \
+             WHERE id = $1",
+            &[&id, &b],
+        )],
+    )
+    .await;
+    assert!(r.is_err(), "decided_by must be the session's account");
+    // Adding in someone else's name is refused too.
+    let other = fathom_server::ids::new_ulid().to_string();
+    let r = run_as_app(
+        &pool,
+        &org,
+        &a,
+        &[(
+            "INSERT INTO unsorted_entries (organisation_id, id, design_id, added_by, ciphertext, \
+             nonce, key_epoch) VALUES ($1, $2, $3, $4, '\\x00', '\\x000000000000000000000000', 1)",
+            &[&org, &other, &design.to_string(), &b],
+        )],
+    )
+    .await;
+    assert!(r.is_err(), "added_by must be the session's account");
+}
+
+#[tokio::test]
+async fn unsorted_entries_do_not_cross_organisations_and_are_capped() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let id = text_of(&receive(addr, &ann, &path, "FOC2145X0AB").await, "id");
+    let other = bootstrap(&pool, &ring).await;
+
+    let count_as = |org: String| {
+        let pool = pool.clone();
+        let account = ann.account.to_string();
+        async move {
+            let mut conn = pool.get().await.unwrap();
+            let tx = conn.transaction().await.unwrap();
+            tx.execute(
+                "SELECT set_config('app.tenant_id', $1, true), \
+                        set_config('app.account_id', $2, true)",
+                &[&org, &account],
+            )
+            .await
+            .unwrap();
+            let n: i64 = tx
+                .query_one("SELECT count(*) FROM unsorted_entries", &[])
+                .await
+                .unwrap()
+                .get(0);
+            let p: i64 = tx
+                .query_one("SELECT count(*) FROM unsorted_photos", &[])
+                .await
+                .unwrap()
+                .get(0);
+            (n, p)
+        }
+    };
+    expect_ok(
+        call(
+            addr,
+            &ann,
+            "POST",
+            &format!("{path}/{id}/photos"),
+            &a_jpeg("p"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(count_as(estate.organisation.to_string()).await, (1, 1));
+    assert_eq!(count_as(other.organisation.to_string()).await, (0, 0));
+
+    // The design's ceiling: fill it as the superuser, then one more is refused.
+    let client = support::superuser_client_on_test_database().await;
+    client
+        .execute(
+            "INSERT INTO unsorted_entries (organisation_id, id, design_id, added_by, ciphertext, \
+             nonce, key_epoch) \
+             SELECT $1, substr(md5(g::text), 1, 26), $2, $3, '\\x00', \
+                    '\\x000000000000000000000000', 1 \
+             FROM generate_series(1, 499) g",
+            &[
+                &estate.organisation.to_string(),
+                &design.to_string(),
+                &estate.steward.account.to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    let (status, body) = call(addr, &ann, "POST", &path, &receive_body("X1", None, None)).await;
+    assert_eq!(status, "429", "{}", String::from_utf8_lossy(&body));
+}
+
+#[tokio::test]
+async fn accepting_a_count_moves_not_in_fathom_to_unsorted_and_empties_the_scan() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let counts = counts_path(&estate, design);
+    let path = unsorted_path(&estate, design);
+
+    let id = start_count(addr, &ann, &counts, None).await;
+    scan_found(addr, &ann, &counts, &id, "FOC2145X0AB", 1).await;
+    for read in ["00:1A:2B:3C:4D:5E", "SN-NOT-IN-FATHOM"] {
+        expect_ok(
+            call(
+                addr,
+                &ann,
+                "POST",
+                &format!("{counts}/{id}/scans"),
+                &scan_body(read, "unknown", None),
+            )
+            .await,
+        )
+        .await;
+    }
+    expect_ok(count_verb(addr, &ann, &counts, &id, "finish", 1).await).await;
+    expect_ok(count_verb(addr, &drawer, &counts, &id, "accept", 2).await).await;
+
+    let (_, body) = call(addr, &drawer, "GET", &path, b"").await;
+    let all = list_of(&body);
+    assert_eq!(all.len(), 2);
+    let reads: Vec<String> = all.iter().map(|e| text_of(e, "read")).collect();
+    assert_eq!(reads, ["00:1A:2B:3C:4D:5E", "SN-NOT-IN-FATHOM"]);
+    for e in &all {
+        assert_eq!(text_of(e, "countId"), id);
+        assert_eq!(text_of(e, "place"), A_RACK, "where the count was");
+        assert_eq!(text_of(e, "scannedByName"), "ann");
+        assert_eq!(text_of(e, "addedBy"), drawer.account.to_string());
+    }
+    // The count keeps the found scan's text and holds Not in Fathom's only in Unsorted.
+    let one = expect_ok(call(addr, &drawer, "GET", &format!("{counts}/{id}"), b"").await).await;
+    let scans = match &one["scans"] {
+        fathom_canon::Json::Arr(items) => items.clone(),
+        other => panic!("scans: {other:?}"),
+    };
+    let reads: Vec<String> = scans
+        .iter()
+        .map(|s| match s {
+            fathom_canon::Json::Obj(m) => text_of(m, "read"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(reads, ["FOC2145X0AB", "", ""]);
+}
+
+// ---------------------------------------------------------------------------
+// Discovery: sources and the sweep (sign-off research-discovery-status, #56)
+// ---------------------------------------------------------------------------
+
+/// A reader that answers ping, and a sweep with one agent it was asked about and one it was not.
+struct Sweeping;
+
+impl fathom_server::device_read::Transport for Sweeping {
+    fn call(&self, request: fathom_canon::Json) -> fathom_server::device_read::ReaderFuture<'_> {
+        Box::pin(async move {
+            let op = match &request {
+                fathom_canon::Json::Obj(m) => match m.get("op") {
+                    Some(fathom_canon::Json::Str(o)) => o.clone(),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            let body: &[u8] = match op.as_str() {
+                "ping" => b"{\"ok\":true,\"protocol\":1}",
+                "snmp_discover" => b"{\"asked\":254,\"found\":[{\"address\":\"10.20.5.7\",\"engineId\":\"80000009030000aabbcc\"},{\"address\":\"10.99.0.1\",\"engineId\":\"80000009030000ddeeff\"}],\"ok\":true,\"outcome\":\"swept\",\"protocol\":1}",
+                _ => return Err("this stand-in answers ping and a sweep only".to_string()),
+            };
+            let mut b = body.to_vec();
+            b.push(b'\n');
+            Ok(fathom_canon::Json::parse_canonical(&b).expect("canonical JSON"))
+        })
+    }
+}
+
+/// A POST with its body as canonical JSON on one line, as a browser signs it.
+async fn post(addr: SocketAddr, person: &Person, path: &str, body: &[u8]) -> (String, Vec<u8>) {
+    let mut b = body.to_vec();
+    if !b.ends_with(b"\n") {
+        b.push(b'\n');
+    }
+    call(addr, person, "POST", path, &b).await
+}
+
+#[tokio::test]
+async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside_listed_ranges() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    // A Steward of the design's own folder: not the organisation's Steward, so refused every
+    // organisation-wide part of discovery (the director's review of 2026-12-11).
+    let folder_steward = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "folder-steward",
+        scope,
+        Capability::Steward,
+    )
+    .await;
+    let addr = serve(
+        app_with_reader(
+            &pool,
+            Arc::clone(&ring),
+            Vec::new(),
+            Some(Arc::new(Sweeping)),
+        )
+        .await,
+    )
+    .await;
+    let org = estate.organisation;
+    let steward = &estate.steward;
+
+    // Reading on, one /16.
+    let (status, body) = post(
+        addr,
+        steward,
+        &format!("/organisations/{org}/device-read"),
+        br#"{"on":true,"ranges":[{"cidr":"10.20.0.0/16"}]}"#,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    // A source: only a Steward adds one, only inside a listed range.
+    let sources = format!("/organisations/{org}/device-read/sources");
+    let login = fathom_server::ids::new_ulid().to_string();
+    let inside = format!(r#"{{"address":"10.20.1.5","login":"{login}","name":"Zabbix"}}"#);
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &sources, inside.as_bytes()).await;
+        assert_eq!(status, "403");
+    }
+    let outside = format!(r#"{{"address":"192.168.9.5","login":"{login}","name":"Zabbix"}}"#);
+    let (status, body) = post(addr, steward, &sources, outside.as_bytes()).await;
+    assert_ne!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("outside every management range"));
+    let (status, body) = post(addr, steward, &sources, inside.as_bytes()).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let added = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        added.contains("\"path\":\"/zabbix/api_jsonrpc.php\""),
+        "{added}"
+    );
+    let (status, body) = call(addr, steward, "GET", &sources, b"").await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("10.20.1.5"));
+    for who in [&drawer, &folder_steward] {
+        let (status, body) = call(addr, who, "GET", &sources, b"").await;
+        assert_eq!(status, "403");
+        assert!(!String::from_utf8_lossy(&body).contains("10.20.1.5"));
+    }
+    assert_eq!(org_entries_of(org, "device_read_source_set").await, 1);
+
+    // The design's Found list: the organisation's Steward picks the source and hides a find;
+    // what the list is worked out from comes back. Nobody else touches it, not even a Steward
+    // of the design's own folder, and a refusal does not say whether the source exists.
+    let source_id = added
+        .split("\"id\":\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("the new source's id")
+        .to_string();
+    let found = format!("/organisations/{org}/designs/{design}/found");
+    let choices = format!("{found}/choices");
+    let pick = format!(r#"{{"groups":["Branch 12"],"source":"{source_id}"}}"#);
+    let hide = br#"{"decision":"hidden","key":"ip:10.20.5.9"}"#;
+    for who in [&drawer, &folder_steward] {
+        for body in [pick.as_bytes(), hide, br#"{"source":"nope"}"#] {
+            let (status, answer) = post(addr, who, &choices, body).await;
+            assert_eq!(status, "403", "{}", String::from_utf8_lossy(body));
+            assert!(!String::from_utf8_lossy(&answer).contains("no such source"));
+        }
+        let (status, _) = call(addr, who, "GET", &found, b"").await;
+        assert_eq!(status, "403");
+        let (status, _) = post(addr, who, &format!("{found}/read"), b"{}").await;
+        assert_eq!(status, "403");
+    }
+    let (status, body) = post(addr, steward, &choices, pick.as_bytes()).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (status, _) = post(addr, steward, &choices, hide).await;
+    assert_eq!(status, "200");
+    let (status, _) = post(
+        addr,
+        steward,
+        &choices,
+        br#"{"decision":"gone","key":"ip:10.20.5.9"}"#,
+    )
+    .await;
+    assert_eq!(status, "400");
+    let (status, body) = call(addr, steward, "GET", &found, b"").await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body).to_string();
+    assert!(text.contains("\"ip:10.20.5.9\":\"hidden\""), "{text}");
+    assert!(text.contains("\"groups\":[\"Branch 12\"]"), "{text}");
+    // The design's choices are sealed: the hidden address is not in the row in the clear.
+    let raw: Vec<u8> = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT sealed FROM device_read_found WHERE organisation_id = $1 AND design_id = $2",
+            &[&org.to_string(), &design.to_string()],
+        )
+        .await
+        .expect("the design's choices")
+        .get(0);
+    assert!(!raw.windows(9).any(|w| w == b"10.20.5.9"));
+
+    // A sweep: only a Steward, only inside a listed range, at most a /24.
+    let sweep = format!("/organisations/{org}/device-read/sweep");
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &sweep, br#"{"cidr":"10.20.5.0/24"}"#).await;
+        assert_eq!(status, "403");
+    }
+    for bad in [r#"{"cidr":"10.21.0.0/24"}"#, r#"{"cidr":"10.20.0.0/22"}"#] {
+        let (status, _) = post(addr, steward, &sweep, bad.as_bytes()).await;
+        assert_ne!(status, "200", "{bad}");
+    }
+    assert_eq!(org_entries_of(org, "device_read_swept").await, 0);
+    let (status, body) = post(addr, steward, &sweep, br#"{"cidr":"10.20.5.0/24"}"#).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    // The agent at an address the sweep did not ask is dropped.
+    assert_eq!(body, b"{\"answered\":1,\"asked\":254,\"fresh\":1}\n");
+    assert_eq!(org_entries_of(org, "device_read_swept").await, 1);
+    // It waits in the Steward's list, and shows on the design's Found list.
+    let (_, body) = call(
+        addr,
+        steward,
+        "GET",
+        &format!("/organisations/{org}/device-read/engines"),
+        b"",
+    )
+    .await;
+    let text = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        text.contains("10.20.5.7") && !text.contains("10.99.0.1"),
+        "{text}"
+    );
+    let (_, body) = call(addr, steward, "GET", &found, b"").await;
+    assert!(String::from_utf8_lossy(&body).contains("80000009030000aabbcc"));
+    let (status, body) = call(addr, &folder_steward, "GET", &found, b"").await;
+    assert_eq!(status, "403");
+    assert!(!String::from_utf8_lossy(&body).contains("80000009030000aabbcc"));
+    // The same sweep again finds nothing new.
+    let (_, body) = post(addr, steward, &sweep, br#"{"cidr":"10.20.5.0/24"}"#).await;
+    assert_eq!(body, b"{\"answered\":1,\"asked\":254,\"fresh\":0}\n");
+
+    // Removing the source keeps its row and files once more.
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("{sources}/{source_id}/remove"),
+        b"{}",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (_, body) = call(addr, steward, "GET", &sources, b"").await;
+    assert_eq!(body, b"{\"sources\":[]}\n");
+    assert_eq!(org_entries_of(org, "device_read_source_set").await, 2);
+}
+
+// ---------------------------------------------------------------------------
+// View links (#50, migration 0091)
+// ---------------------------------------------------------------------------
+
+/// A design with a hostname (layout), a domain name (addresses), a note (notes) and a cable
+/// label that reads as a credential, as a real device takes one.
+fn d50_view_payload(seed: u128, hostname: &str) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::{CableField, DeviceField};
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(1_765_000_000_000),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 10)), "view link fixture")
+        .expect("open batch");
+    let device = g
+        .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov.clone())
+        .expect("device");
+    g.set_field(
+        device.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier(hostname.into()),
+        prov.clone(),
+    )
+    .expect("hostname");
+    g.set_field(
+        device.into(),
+        DeviceField::DomainName.key(),
+        scalar::Fqdn("lab.example.org".into()),
+        prov.clone(),
+    )
+    .expect("domain");
+    let note = g
+        .insert_node(NodeKind::Note, Ulid(seed * 10 + 4), prov.clone())
+        .expect("note");
+    g.set_field(
+        note.into(),
+        NoteField::Text.key(),
+        scalar::Text("Behind the blanking plate in B3".into()),
+        prov.clone(),
+    )
+    .expect("note text");
+    let cable = g
+        .insert_node(NodeKind::Cable, Ulid(seed * 10 + 5), prov.clone())
+        .expect("cable");
+    g.set_field(
+        cable.into(),
+        CableField::Label.key(),
+        scalar::Text("snmp-server community s3cr3tR0 RO".into()),
+        prov,
+    )
+    .expect("label");
+    g.end_batch().expect("close batch");
+    fathom_workspace::write_plain(&g).expect("writes")
+}
+
+fn d50_open_body(token: &str) -> Vec<u8> {
+    canon(vec![("token", jstr(token))])
+}
+
+async fn d50_open(addr: SocketAddr, token: &str) -> (String, Vec<u8>) {
+    post_bytes(addr, "/view-links/open", &d50_open_body(token), &[]).await
+}
+
+async fn d50_opened_entries(organisation: OrganisationId) -> i64 {
+    support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE organisation_id = $1 \
+             AND entry_type = 'view_link_opened'",
+            &[&organisation.to_string()],
+        )
+        .await
+        .expect("count")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_until_it_is_ended()
+{
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (estate, others) = bootstrap_stewards(&pool, &ring, 2).await;
+    let second = &others[0];
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer =
+        a_member_with_scope(&pool, &ring, &estate, "drawer", scope, Capability::Draw).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let org = estate.organisation;
+
+    let versions = format!("/organisations/{org}/designs/{design}/versions?base=0");
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &versions,
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &d50_view_payload(501, "core-sw1"),
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    let links = format!("/organisations/{org}/designs/{design}/view-links");
+    let settings = format!("/organisations/{org}/view-links/settings");
+    let make = |days: i64, addresses: bool, notes: bool| {
+        canon(vec![
+            ("addresses", fathom_canon::Json::Bool(addresses)),
+            ("days", fathom_canon::Json::Int(days)),
+            ("notes", fathom_canon::Json::Bool(notes)),
+        ])
+    };
+
+    // Off until a Steward of the whole organisation allows them.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &links,
+        &make(7, false, false),
+    )
+    .await;
+    assert_eq!(status, "403", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("view links are off"));
+    let allow = |on: bool| canon(vec![("allowed", fathom_canon::Json::Bool(on))]);
+    let (status, _) = call(addr, &drawer, "POST", &settings, &allow(true)).await;
+    assert_eq!(status, "403", "a drawer cannot allow view links");
+    let (status, body) = call(addr, &estate.steward, "POST", &settings, &allow(true)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (status, body) = call(addr, &drawer, "GET", &settings, b"").await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("\"allowed\":true"));
+
+    // Only a Steward of the design's folder makes one, for 1 to 30 days.
+    let (status, _) = call(addr, &drawer, "POST", &links, &make(7, false, false)).await;
+    assert_eq!(status, "403", "a drawer cannot make a view link");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &links,
+        &make(31, false, false),
+    )
+    .await;
+    assert_eq!(status, "400", "31 days is past the ceiling");
+
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &links,
+        &make(7, false, false),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let made = parsed(&body);
+    let layout_token = text_of(&made, "token");
+    assert!(layout_token.starts_with("vl_") && layout_token.len() == 67);
+    assert_eq!(text_of(&made, "path"), format!("/view#{layout_token}"));
+    let fathom_canon::Json::Obj(layout_link) = made["link"].clone() else {
+        panic!("link")
+    };
+    let layout_id = text_of(&layout_link, "id");
+    assert_eq!(
+        int_of(&layout_link, "expiresAt") - int_of(&layout_link, "madeAt"),
+        7 * 86_400
+    );
+    // The token is stored only as its hash.
+    let stored: Vec<u8> = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT token_hash FROM view_links WHERE id = $1",
+            &[&layout_id],
+        )
+        .await
+        .expect("row")
+        .get(0);
+    assert_eq!(stored.len(), 32);
+    assert!(!hex(&stored).contains(&layout_token[3..]));
+    // The snapshot is sealed: the hostname is nowhere in the row, as text or as hex.
+    let row_text: String = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT t::text FROM view_links t WHERE id = $1",
+            &[&layout_id],
+        )
+        .await
+        .expect("row")
+        .get(0);
+    assert!(!row_text.contains("core-sw1") && !row_text.contains(&hex("core-sw1")));
+
+    // Opened with no account: layout only, and nothing that names who made what.
+    let (status, body) = d50_open(addr, &layout_token).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(text.contains("core-sw1"), "{text}");
+    for kept in [
+        "lab.example.org",
+        "blanking plate",
+        "s3cr3tR0",
+        &estate.steward.account.to_string(),
+        &drawer.account.to_string(),
+        &Ulid(5013).to_string(),
+    ] {
+        assert!(!text.contains(kept), "{kept} must not leave: {text}");
+    }
+    let opened = parsed(&body);
+    assert_eq!(
+        int_of(&opened, "withheld"),
+        0,
+        "a cable's label is not in a layout-only link at all"
+    );
+    let fathom_canon::Json::Str(plain) = &opened["design"] else {
+        panic!("design")
+    };
+    fathom_workspace::read_plain(plain.as_bytes()).expect("the snapshot is a design");
+
+    // A later save does not reach a link already made.
+    let versions = format!("/organisations/{org}/designs/{design}/versions?base=1");
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &versions,
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &d50_view_payload(502, "core-sw2"),
+        ),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, body) = d50_open(addr, &layout_token).await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("core-sw1") && !text.contains("core-sw2"),
+        "{text}"
+    );
+
+    // Ticks open addresses and notes, never the credential.
+    let (status, body) = call(addr, second, "POST", &links, &make(30, true, true)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let full_token = text_of(&parsed(&body), "token");
+    let (status, body) = d50_open(addr, &full_token).await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body);
+    for shown in ["core-sw2", "lab.example.org", "blanking plate"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    assert!(!text.contains("s3cr3tR0"), "{text}");
+    assert_eq!(
+        int_of(&parsed(&body), "withheld"),
+        1,
+        "ticked, the credential-looking label is withheld and counted"
+    );
+
+    // The list: both links, the opens counted, every open on the sealed history.
+    let (status, body) = call(addr, &estate.steward, "GET", &links, b"").await;
+    assert_eq!(status, "200");
+    let listed = parsed(&body);
+    let fathom_canon::Json::Arr(rows) = &listed["links"] else {
+        panic!("links")
+    };
+    assert_eq!(rows.len(), 2);
+    let text = String::from_utf8_lossy(&body);
+    assert!(!text.contains(&layout_token) && !text.contains(&full_token));
+    assert_eq!(d50_opened_entries(org).await, 3);
+    let (status, _) = call(addr, &drawer, "GET", &links, b"").await;
+    assert_eq!(status, "403", "a drawer does not see the links");
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "GET",
+        &format!("/organisations/{org}/view-links"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "403");
+
+    // Ended: gone, and an end is only a Steward's or the maker's.
+    let end = format!("/organisations/{org}/view-links/{layout_id}/end");
+    let (status, _) = call(addr, &drawer, "POST", &end, b"").await;
+    assert_eq!(status, "403");
+    let (status, _) = call(addr, &estate.steward, "POST", &end, b"").await;
+    assert_eq!(status, "200");
+    let (status, body) = d50_open(addr, &layout_token).await;
+    assert_eq!(status, "410", "{}", String::from_utf8_lossy(&body));
+
+    // Disabling its maker ends a link, and enabling them again brings it back no more.
+    let sessions = store(&pool, Arc::clone(&ring)).await;
+    sessions
+        .set_account_disabled(&second.account.to_string(), true)
+        .await
+        .expect("disable");
+    let (status, _) = d50_open(addr, &full_token).await;
+    assert_eq!(status, "410", "a disabled maker's link stops");
+    sessions
+        .set_account_disabled(&second.account.to_string(), false)
+        .await
+        .expect("enable");
+    let (status, _) = d50_open(addr, &full_token).await;
+    assert_eq!(status, "410", "enabling the maker again revives none");
+    let ended_by: Option<String> = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT ended_by FROM view_links WHERE made_by = $1 AND notes",
+            &[&second.account.to_string()],
+        )
+        .await
+        .expect("row")
+        .get(0);
+    assert_eq!(ended_by, Some(second.account.to_string()));
+
+    // A maker who is no longer a Steward of the design's folder: their link stops at once.
+    // (Here they give up their own steward grant, which takes effect now.)
+    let (status, body) = call(addr, second, "POST", &links, &make(7, false, false)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let seconds_token = text_of(&parsed(&body), "token");
+    let (status, _) = d50_open(addr, &seconds_token).await;
+    assert_eq!(status, "200");
+    let grant: String = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT id FROM scope_grants WHERE subject_id = $1 AND capability = 'steward'",
+            &[&second.account.to_string()],
+        )
+        .await
+        .expect("second's grant")
+        .get(0);
+    revoke_as(&pool, &ring, &estate, second, &grant).await;
+    let (status, body) = d50_open(addr, &seconds_token).await;
+    assert_eq!(status, "410", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("can no longer share this design"));
+
+    // Off stops every link; on again revives none.
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &links,
+        &make(7, false, false),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let last_token = text_of(&parsed(&body), "token");
+    let (status, _) = d50_open(addr, &last_token).await;
+    assert_eq!(status, "200");
+    let (status, _) = call(addr, &estate.steward, "POST", &settings, &allow(false)).await;
+    assert_eq!(status, "200");
+    let (status, _) = d50_open(addr, &last_token).await;
+    assert_eq!(status, "410");
+    let (status, _) = call(addr, &estate.steward, "POST", &settings, &allow(true)).await;
+    assert_eq!(status, "200");
+    let (status, _) = d50_open(addr, &last_token).await;
+    assert_eq!(status, "410", "turning links on again revives none");
+    // And the switch's generation only climbs, whoever writes it.
+    let lowered = support::superuser_client_on_test_database()
+        .await
+        .execute(
+            "UPDATE view_link_settings SET generation = 1 WHERE organisation_id = $1",
+            &[&org.to_string()],
+        )
+        .await;
+    assert!(lowered.is_err(), "a generation never falls");
+
+    // Anything not a live token's shape reads as no link at all.
+    for bad in [
+        format!("vl_{}", "0".repeat(64)),
+        "vl_".to_string(),
+        "inv_00".to_string(),
+    ] {
+        let (status, _) = d50_open(addr, &bad).await;
+        assert_eq!(status, "404", "{bad}");
+    }
+    let (status, _) = post_bytes(addr, "/view-links/open", b"{}", &[]).await;
+    assert_eq!(status, "404");
+    assert_eq!(
+        d50_opened_entries(org).await,
+        5,
+        "only real opens are filed"
+    );
+}
+
+/// A link opens at most `OPENS_PER_HOUR` times an hour, so a stranger cannot grow the sealed
+/// history at their own pace; the refusal says when to come back.
+#[tokio::test]
+async fn a_view_link_takes_sixty_opens_an_hour_and_then_says_when_to_come_back() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let org = estate.organisation;
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/designs/{design}/versions?base=0"),
+        &save_body(
+            CURRENT_SCHEMA_WIRE_VERSION,
+            &d50_view_payload(503, "edge-1"),
+        ),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/view-links/settings"),
+        &canon(vec![("allowed", fathom_canon::Json::Bool(true))]),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/designs/{design}/view-links"),
+        &canon(vec![("days", fathom_canon::Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let token = text_of(&parsed(&body), "token");
+    for n in 0..fathom_server::view_links::OPENS_PER_HOUR {
+        let (status, _) = d50_open(addr, &token).await;
+        assert_eq!(status, "200", "open {n}");
+    }
+    let (status, head, _) = raw_request_full(
+        addr,
+        "POST",
+        "/view-links/open",
+        &[],
+        &d50_open_body(&token),
+    )
+    .await;
+    assert_eq!(status, "429");
+    assert!(head.to_ascii_lowercase().contains("retry-after:"), "{head}");
+}
+
+/// One address may open at most `VIEW_LINK_OPENS_MAX_PER_SOURCE` view links a window, whatever
+/// tokens it tries; a token not shaped like one is refused before the database and costs
+/// nothing.
+#[tokio::test]
+async fn one_address_guessing_view_link_tokens_runs_out_of_budget() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let source = unique("guesser");
+    let open = |token: String| {
+        let headers = [(TEST_SOURCE_HEADER, source.clone())];
+        async move {
+            raw_request_full(
+                addr,
+                "POST",
+                "/view-links/open",
+                &headers,
+                &d50_open_body(&token),
+            )
+            .await
+        }
+    };
+    for n in 0..2_000 {
+        let (status, _, _) = open(format!("vl_{n}")).await;
+        assert_eq!(status, "404", "a malformed token, {n}");
+    }
+    for n in 0..fathom_server::sessions::VIEW_LINK_OPENS_MAX_PER_SOURCE {
+        let (status, _, _) = open(format!("vl_{:064x}", n + 1)).await;
+        assert_eq!(status, "404", "guess {n}");
+    }
+    let (status, head, _) = open(format!("vl_{}", "f".repeat(64))).await;
+    assert_eq!(status, "429");
+    assert!(head.to_ascii_lowercase().contains("retry-after:"), "{head}");
+}
+
+/// Sign-off d49, director's check finding 2: every way a design is written reaches the
+/// organisation's log server, because the spool is filled where every design chain entry is
+/// written, not route by route. A whole-version save and a rename, neither of which goes through
+/// the change path, are both queued.
+#[tokio::test]
+async fn a_whole_version_save_and_a_rename_are_both_queued_for_the_log_server() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "INSERT INTO organisation_log_shipping (organisation_id, shipping_on, transport, host, \
+             port, path, level, pin_sha256, set_by) \
+         VALUES ($1, true, 'syslog_tls', 'logs.example.org', 6514, '', 'names', $2, $3)",
+        &[
+            &estate.organisation.to_string(),
+            &vec![7u8; 32],
+            &estate.steward.account.to_string(),
+        ],
+    )
+    .await
+    .expect("shipping on");
+    let spooled = || async {
+        su.query_one(
+            "SELECT count(*) FROM log_ship_spool WHERE organisation_id = $1",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("spool")
+        .get::<_, i64>(0)
+    };
+    let before = spooled().await;
+
+    let save = format!(
+        "/organisations/{}/designs/{}/versions?base=0",
+        estate.organisation, design
+    );
+    let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &a_plain_face_payload(1));
+    let (status, said) = call(addr, &estate.steward, "POST", &save, &body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
+    assert_eq!(
+        spooled().await,
+        before + 1,
+        "the whole-version save is queued"
+    );
+
+    let rename = format!(
+        "/organisations/{}/designs/{}/name",
+        estate.organisation, design
+    );
+    let (status, said) = call(addr, &estate.steward, "POST", &rename, b"Core, 4th floor").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
+    assert_eq!(spooled().await, before + 2, "and so is the rename");
+}
+
+// ---------------------------------------------------------------------------
 // The engine version each design reads with (ADR-0044 Rule 4, migration 0172)
 // ---------------------------------------------------------------------------
 
@@ -10525,7 +13073,7 @@ async fn a_design_keeps_the_engine_version_its_first_paste_read_with() {
             .await
             .expect("the image's engines are installed");
     }
-    let (estate, seconds) = bootstrap_with_stewards(&pool, &ring, 2).await;
+    let (estate, seconds) = bootstrap_stewards(&pool, &ring, 2).await;
     let (scope, design) = a_scope_and_design(&pool, &estate).await;
     let folder_steward =
         a_seconded_scope_steward(&pool, &ring, &estate, &seconds[0], "fay", scope).await;

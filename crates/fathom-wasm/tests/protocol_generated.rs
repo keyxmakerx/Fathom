@@ -166,6 +166,10 @@ fn opcodes() -> Vec<Entry> {
             name: "OP_WORK_CLASHES",
             code: m::OP_WORK_CLASHES,
         },
+        Entry {
+            name: "OP_BARCODE",
+            code: m::OP_BARCODE,
+        },
     ]
 }
 
@@ -578,6 +582,20 @@ fn faces() -> Vec<FaceEntry> {
             ],
         },
         FaceEntry {
+            name: "FACE_TR_MEMBER",
+            code: p::FACE_TR_MEMBER as u32,
+            columns: &[
+                "member",
+                "label",
+                "part",
+                "stopped",
+                "note",
+                "hop_count",
+                "",
+                "",
+            ],
+        },
+        FaceEntry {
             name: "FACE_VAULT_KEY",
             code: p::FACE_VAULT_KEY as u32,
             columns: &["key_hex", "", "", "", "", "", "", ""],
@@ -682,6 +700,11 @@ fn faces() -> Vec<FaceEntry> {
             name: "FACE_RUNNING",
             code: p::FACE_RUNNING as u32,
             columns: &["plan", "steps", "", "", "", "", "", ""],
+        },
+        FaceEntry {
+            name: "FACE_BARCODE",
+            code: p::FACE_BARCODE as u32,
+            columns: &["format", "text", "", "", "", "", "", ""],
         },
     ]
 }

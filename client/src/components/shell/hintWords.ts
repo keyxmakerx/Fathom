@@ -100,4 +100,5 @@ export const DOCK_HINT: Record<string, string> = {
   History: 'Every saved change to this design: who made it and when. Any version can be brought back.',
   Checks: 'Mistakes Fathom found in this design, each with why it matters and how to fix it.',
   Docs: 'Notes, links and files kept with this design.',
+  Found: 'What the reads already taken saw that this design does not have yet. Add, hide or ignore each.',
 };

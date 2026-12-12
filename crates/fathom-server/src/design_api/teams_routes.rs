@@ -31,13 +31,15 @@ use axum::routing::{get, post};
 use axum::Router;
 use fathom_canon::Json;
 
-use super::{begin_org, json_response, object_body, str_field, DesignApiState, RouteError, Signed};
+use super::body::{fpr, malformed, need_str, opt_str};
+use super::{begin_org, json_response, object_body, DesignApiState, RouteError, Signed};
 use crate::authority::Capability;
 use crate::crypto::{hex, unhex};
 use crate::grants::Authority;
 use crate::roles::{self, Power, RoleProposal, RoleRequest};
 use crate::sessions::SessionError;
 use crate::teams::{self, NewTeam, TeamActProposal, TeamActRequest};
+use crate::wire::str_or_null;
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -66,36 +68,6 @@ pub(super) fn routes() -> Router<DesignApiState> {
             "/organisations/{organisation}/teams/{team}/history",
             get(history_handler),
         )
-}
-
-fn malformed(what: &'static str) -> RouteError {
-    SessionError::Malformed(what).into()
-}
-
-fn opt_json(v: &Option<String>) -> Json {
-    match v {
-        Some(s) => Json::Str(s.clone()),
-        None => Json::Null,
-    }
-}
-
-/// A field that is a string or absent (`null` counts as absent).
-fn opt_str(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Option<String>, RouteError> {
-    match m.remove(key) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Str(s)) => Ok(Some(s)),
-        Some(_) => Err(malformed("request body")),
-    }
-}
-
-fn need_str(m: &mut BTreeMap<String, Json>, key: &str) -> Result<String, RouteError> {
-    str_field(m, key)?.ok_or_else(|| malformed("request body"))
-}
-
-fn fpr(text: &str) -> Result<[u8; 32], RouteError> {
-    unhex(text)
-        .and_then(|b| <[u8; 32]>::try_from(b).ok())
-        .ok_or_else(|| malformed("key fingerprint"))
 }
 
 /// `read`, `draw` or `firmware` (r95); anything else, `steward` included, is malformed (T4).
@@ -157,13 +129,13 @@ fn proposal_json(p: &TeamActProposal) -> Json {
     m.insert("act_id".to_string(), Json::Str(p.act_id.clone()));
     m.insert("team".to_string(), Json::Str(p.team.clone()));
     m.insert("act".to_string(), Json::Str(p.act.clone()));
-    m.insert("subject".to_string(), opt_json(&p.subject));
+    m.insert("subject".to_string(), str_or_null(p.subject.as_deref()));
     m.insert(
         "subject_key_fpr".to_string(),
         Json::Str(hex(&p.subject_key_fpr)),
     );
-    m.insert("role".to_string(), opt_json(&p.role));
-    m.insert("scope".to_string(), opt_json(&p.scope));
+    m.insert("role".to_string(), str_or_null(p.role.as_deref()));
+    m.insert("scope".to_string(), str_or_null(p.scope.as_deref()));
     m.insert(
         "capability".to_string(),
         match p.capability {
@@ -171,7 +143,7 @@ fn proposal_json(p: &TeamActProposal) -> Json {
             None => Json::Null,
         },
     );
-    m.insert("undoes".to_string(), opt_json(&p.undoes));
+    m.insert("undoes".to_string(), str_or_null(p.undoes.as_deref()));
     m.insert("signer".to_string(), Json::Str(p.signer.clone()));
     m.insert(
         "signer_key_fpr".to_string(),
@@ -263,7 +235,7 @@ async fn list_handler(
                         .map(|g| {
                             let mut m = BTreeMap::new();
                             m.insert("act".to_string(), Json::Str(g.act_id.clone()));
-                            m.insert("scope".to_string(), opt_json(&g.scope));
+                            m.insert("scope".to_string(), str_or_null(g.scope.as_deref()));
                             m.insert(
                                 "capability".to_string(),
                                 Json::Str(g.capability.as_str().to_string()),
@@ -631,9 +603,9 @@ async fn history_handler(
             let mut m = BTreeMap::new();
             m.insert("id".to_string(), Json::Str(a.id.clone()));
             m.insert("act".to_string(), Json::Str(a.act.clone()));
-            m.insert("subject".to_string(), opt_json(&a.subject_id));
-            m.insert("role".to_string(), opt_json(&a.role));
-            m.insert("scope".to_string(), opt_json(&a.scope_id));
+            m.insert("subject".to_string(), str_or_null(a.subject_id.as_deref()));
+            m.insert("role".to_string(), str_or_null(a.role.as_deref()));
+            m.insert("scope".to_string(), str_or_null(a.scope_id.as_deref()));
             m.insert(
                 "capability".to_string(),
                 match a.capability {
@@ -641,7 +613,7 @@ async fn history_handler(
                     None => Json::Null,
                 },
             );
-            m.insert("undoes".to_string(), opt_json(&a.undoes));
+            m.insert("undoes".to_string(), str_or_null(a.undoes.as_deref()));
             m.insert("by".to_string(), Json::Str(a.signed_by.clone()));
             m.insert("as".to_string(), Json::Str(a.signer_authority.clone()));
             m.insert("at".to_string(), Json::Int(a.at_unix));

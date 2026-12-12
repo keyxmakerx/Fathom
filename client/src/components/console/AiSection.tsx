@@ -13,6 +13,7 @@ import { AccessBadge, accessOf, workInEffect } from '../ai/Access';
 import { WorkTable } from '../ai/WorkTable';
 import { describeConsoleError } from './describeConsoleError';
 import { SkeletonRows } from '../ui/Skeleton';
+import { ago } from '../../time';
 
 /** A connection's access in one word, every layer applied (card r54-ai-layers). Without the organisation's
  * rules the server's ceiling and the key's own are all there is, so the word is the most it could be. */
@@ -29,14 +30,6 @@ function KeyAccess({ k, ceiling }: { k: ServerAiKey; ceiling: WorkLevels }) {
 }
 
 const APP: Record<string, string> = { helper: 'Fathom AI helper', claude: 'Claude', 'claude-code': 'Claude Code', other: 'Other app' };
-
-function ago(unix: number | null): string {
-  if (unix === null) return 'never';
-  const s = Math.max(0, Date.now() / 1000 - unix);
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
-  if (s < 86400 * 2) return `${Math.round(s / 3600)} hours ago`;
-  return `${Math.round(s / 86400)} days ago`;
-}
 
 export function AiSection({ organisations }: { organisations: OrganisationRow[] }) {
   const [ai, setAi] = useState<ServerAi | null>(null);

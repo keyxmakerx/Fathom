@@ -367,6 +367,7 @@ async fn app_with(
         termix: None,
         device_reader: None,
         engines: None,
+        log_ship: Default::default(),
     };
     fathom_server::api::router(api_state)
         .merge(design_api::router(design_state))
@@ -421,7 +422,7 @@ fn a_payload(seed: u128) -> Vec<u8> {
     fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
 }
 
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 42;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 46;
 
 fn save_body(payload: &[u8]) -> Vec<u8> {
     let mut out = CURRENT_SCHEMA_WIRE_VERSION.to_le_bytes().to_vec();
@@ -4443,4 +4444,77 @@ async fn a_host_ai_sends_a_protocol_by_name_and_a_version_with_its_os_name() {
     assert_eq!(status, "200", "{}", text(&body));
     let after = String::from_utf8_lossy(&read(7).await.to_canonical_bytes()).into_owned();
     assert!(after.contains("\"os_version\":\"26.04\""), "{after}");
+}
+
+/// #50, ASVS 5.0.0 7.4.2 (OWASP ASVS v5.0.0, 0x16-V7-Session-Management.md, read 2026-12-11:
+/// "terminates all active sessions when a user account is disabled or deleted"). An AI app's
+/// connection is a session an app holds: disabling its owner stops every one at once, ends the
+/// OAuth tokens for good, and refuses the owner's access keys until the account is enabled again.
+#[tokio::test]
+async fn disabling_the_owner_stops_every_ai_connection_and_ends_its_tokens_for_good() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let owner = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "disabled-owner",
+        None,
+        Capability::Read,
+    )
+    .await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 71).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let (status, body) =
+        set_policy_with_apps(addr, &steward, o, &[&owner_id], &["claude"], 0).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let (_, access, refresh) =
+        connect(addr, &owner_session, o, CLAUDE, CLAUDE_BACK, FROM_CLAUDE).await;
+    let key = make_key(addr, &owner_session, o, &[], &["layout"], false)
+        .await
+        .expect("a named maker makes a key");
+    let (status, _) = mcp(addr, &access, FROM_CLAUDE, rpc(1, "ping", vec![])).await;
+    assert_eq!(status, "200");
+    let (status, _) = ai_call(addr, &key, "GET", "/ai/v1/whoami", b"").await;
+    assert_eq!(status, "200");
+
+    let sessions = store(&pool, Arc::clone(&ring)).await;
+    sessions
+        .set_account_disabled(&owner_id, true)
+        .await
+        .expect("disable");
+    let (status, _) = mcp(addr, &access, FROM_CLAUDE, rpc(2, "ping", vec![])).await;
+    assert_eq!(status, "401", "the app's connection stops");
+    let (status, _) = ai_call(addr, &key, "GET", "/ai/v1/whoami", b"").await;
+    assert_ne!(
+        status, "200",
+        "the owner's access key is refused while disabled"
+    );
+
+    sessions
+        .set_account_disabled(&owner_id, false)
+        .await
+        .expect("enable again");
+    let (status, _) = mcp(addr, &access, FROM_CLAUDE, rpc(3, "ping", vec![])).await;
+    assert_eq!(status, "401", "an ended token stays ended");
+    let (status, body) = token(
+        addr,
+        FROM_CLAUDE,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh),
+            ("client_id", CLAUDE),
+        ],
+    )
+    .await;
+    assert_eq!(status, "400", "and so does its refresh: {}", text(&body));
+    let (status, _) = ai_call(addr, &key, "GET", "/ai/v1/whoami", b"").await;
+    assert_eq!(status, "200", "the key works again, as a passkey would");
 }

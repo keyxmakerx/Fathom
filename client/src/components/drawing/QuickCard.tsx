@@ -20,6 +20,7 @@ import { SHOW_DETAILS_EVENT } from '../shell/useRightTab';
 import type { ClosetView } from './contract';
 import { OWN_PRESS_EVENT, type OwnPress, type PressedThing } from './ownPress';
 import { thingOf } from './PortPeek';
+import { StatusLine } from '../found/StatusLine';
 import { OPENS_HINT, quickCard, quickPortCard, type QuickCardFacts } from './quickCard';
 import { cardAnchor, placeCard, type Placed, type Row } from './quickCardPlace';
 import type { PeekTarget } from './thingPeek';
@@ -269,6 +270,7 @@ export function QuickCard({ view, doc = null }: { view: ClosetView; doc?: Docume
             )}
           </div>
         )}
+        {pinned.target.kind === 'device' && <StatusLine chassisId={pinned.target.id} />}
         <dl className="port-peek__rows">
           {facts.rows.map((row) => (
             <div key={row.key} className="port-peek__row">

@@ -42,7 +42,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -60,6 +60,7 @@ use crate::engine_pack::{self, Checked, InstallKind, PackRefused, SchemaFacts, T
 use crate::grants::{self, AuthorityError};
 use crate::keys::KeyRing;
 use crate::sessions::{SessionError, SessionStore};
+use crate::signed::SignedRoutes;
 
 /// Who installed an engine the image brought.
 pub const BY_IMAGE: &str = "image";
@@ -1717,11 +1718,12 @@ pub struct EnginesState {
     pub ctx: Arc<EngineContext>,
 }
 
-impl axum::extract::FromRequest<EnginesState> for Signed {
-    type Rejection = Refusal;
-
-    async fn from_request(request: Request, state: &EnginesState) -> Result<Self, Self::Rejection> {
-        Signed::from_request_for(request, &state.sessions, &state.client_address).await
+impl SignedRoutes for EnginesState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &ClientAddress {
+        &self.client_address
     }
 }
 
@@ -1746,7 +1748,11 @@ async fn dictionaries(
         .transaction()
         .await
         .map_err(|e| Refusal::from(SessionError::Db(e)))?;
-    let verified: Result<(), Refusal> = signed.verify_with(&state.sessions, &tx).await.map(|_| ());
+    let verified: Result<(), Refusal> = signed
+        .verify(&state, &tx)
+        .await
+        .map(|_| ())
+        .map_err(Refusal::from);
     let answer = match verified {
         Ok(()) => Some(served(&tx, &state.ring, &state.ctx, None).await),
         Err(_) => None,
@@ -1782,14 +1788,12 @@ pub struct EnginesAdminState {
     pub ctx: Arc<EngineContext>,
 }
 
-impl axum::extract::FromRequest<EnginesAdminState> for Signed {
-    type Rejection = Refusal;
-
-    async fn from_request(
-        request: Request,
-        state: &EnginesAdminState,
-    ) -> Result<Self, Self::Rejection> {
-        Signed::from_request_for(request, &state.sessions, &state.client_address).await
+impl SignedRoutes for EnginesAdminState {
+    fn sessions(&self) -> &SessionStore {
+        &self.sessions
+    }
+    fn client_address(&self) -> &ClientAddress {
+        &self.client_address
     }
 }
 
@@ -1851,7 +1855,7 @@ fn json_ok(page: &Json) -> Response {
 
 async fn admin_overview(State(state): State<EnginesAdminState>, signed: Signed) -> Response {
     let run = async {
-        let session = crate::admin::verify_session(&state.sessions, &signed).await?;
+        let session = crate::admin::verify_session(&state, &signed).await?;
         state.operators.record_read(&session, "engines").await?;
         let mut client = state.operators.pool().get().await?;
         let (tx, _) = custody(&state, &mut client, &session).await?;
@@ -1882,7 +1886,7 @@ where
         Box<dyn std::future::Future<Output = Result<T, EngineError>> + Send + 't>,
     >,
 {
-    let session = crate::admin::verify_session(&state.sessions, signed).await?;
+    let session = crate::admin::verify_session(state, signed).await?;
     let mut client = state.operators.pool().get().await?;
     let (tx, acting) = custody(state, &mut client, &session).await?;
     let out = f(
@@ -1897,11 +1901,11 @@ where
 }
 
 fn field_text(field: &[u8], what: &'static str) -> Result<String, EngineError> {
-    Ok(crate::admin::text(field, what)?)
+    Ok(crate::wire::field_text(field, what)?)
 }
 
 async fn admin_install(State(state): State<EnginesAdminState>, signed: Signed) -> Response {
-    let fields = match crate::admin::read_fields(&signed.body, 3) {
+    let fields = match crate::wire::read_fields(&signed.body, 3) {
         Ok(f) => f,
         Err(r) => return r.into_response(),
     };
@@ -1941,7 +1945,7 @@ async fn admin_set_state(
     signed: Signed,
 ) -> Response {
     let parsed = (|| {
-        let fields = crate::admin::read_fields(&signed.body, 2)?;
+        let fields = crate::wire::read_fields(&signed.body, 2)?;
         let next = EngineState::parse(&field_text(&fields[0], "state")?).ok_or(
             EngineError::Session(Refusal::from(SessionError::Malformed("state"))),
         )?;
@@ -2000,7 +2004,7 @@ async fn admin_export(
 
 async fn admin_trust_key(State(state): State<EnginesAdminState>, signed: Signed) -> Response {
     let parsed = (|| {
-        let fields = crate::admin::read_fields(&signed.body, 2)?;
+        let fields = crate::wire::read_fields(&signed.body, 2)?;
         Ok::<_, EngineError>((
             field_text(&fields[0], "name")?,
             field_text(&fields[1], "public key")?,

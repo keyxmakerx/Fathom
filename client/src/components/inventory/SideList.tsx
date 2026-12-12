@@ -3,6 +3,7 @@
 
 import type { Kind } from './kinds';
 import { KIND_GROUPS } from './kinds';
+import { ViewRow, type ViewActions } from './ViewRow';
 import { viewsFor, type SavedView } from './views';
 
 export interface SideListProps {
@@ -15,7 +16,8 @@ export interface SideListProps {
   onList: boolean;
   onKind: (kind: Kind) => void;
   onView: (view: SavedView) => void;
-  onRemoveView: (view: SavedView) => void;
+  /** A view's ⋯ menu: share (mine), rename and remove. */
+  viewActions: ViewActions;
   /** Corrections from the floor waiting for someone with Draw; absent for a reader. */
   waiting?: { count: number; onOpen: () => void };
 }
@@ -23,7 +25,7 @@ export interface SideListProps {
 const fmt = (n: number | null | undefined): string => (n == null ? '…' : n.toLocaleString('en-GB'));
 
 export function SideList(props: SideListProps) {
-  const { kind, viewId, counts, views, viewCounts, onList, onKind, onView, onRemoveView, waiting } = props;
+  const { kind, viewId, counts, views, viewCounts, onList, onKind, onView, viewActions, waiting } = props;
   return (
     <>
       <nav className="inventory-place__rail" aria-label="Inventory kinds and saved views">
@@ -45,25 +47,7 @@ export function SideList(props: SideListProps) {
                   {mine.length > 0 ? (
                     <ul className="inventory-place__views">
                       {mine.map((v) => (
-                        <li key={v.id} className="inventory-place__view-row">
-                          <button
-                            type="button"
-                            className={onList && viewId === v.id ? 'inventory-place__view inventory-place__view--active' : 'inventory-place__view'}
-                            aria-current={onList && viewId === v.id ? 'true' : undefined}
-                            onClick={() => onView(v)}
-                          >
-                            <span>
-                              {v.name}
-                              <span className="inventory-place__who">{v.who}</span>
-                            </span>
-                            <span className="inventory-place__count">{fmt(viewCounts.get(v.id))}</span>
-                          </button>
-                          {v.who === 'Mine' ? (
-                            <button type="button" className="inventory-place__view-x" aria-label={`Remove the view ${v.name}`} onClick={() => onRemoveView(v)}>
-                              ×
-                            </button>
-                          ) : null}
-                        </li>
+                        <ViewRow key={v.id} view={v} active={onList && viewId === v.id} count={fmt(viewCounts.get(v.id))} onOpen={() => onView(v)} actions={viewActions} />
                       ))}
                     </ul>
                   ) : null}

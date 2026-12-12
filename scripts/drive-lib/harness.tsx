@@ -1,4 +1,4 @@
-// Test harness for the drawing drives, copied into client/src/ as drive.tsx
+// Test harness for the drawing drives, copied into client/src/ under this run's name (`run.mjs`)
 // only while a drive runs. Mounts the real App signed in, with fetch answered
 // here; the redaction gate is the real wasm, never reimplemented.
 import { StrictMode } from 'react';
@@ -26,11 +26,15 @@ import {
   seedHostsScene,
   seedFolderScene,
   seedLookScene,
+  seedWorkScene,
+  seedShipmentsScene,
+  seedDocsScene,
   seedCableGroupsScene,
   seedCableGroupsSpeedScene,
   seedShowScene,
   seedRoutingScene,
   seedPowerScene,
+  seedLbScene,
   seedLinksScene,
   seedStripScene,
   seedRoutingVrfScene,
@@ -44,6 +48,7 @@ import {
   seedEmptyDesign,
   seedFreestanding,
   seedFirmwareScene,
+  seedSpareFirmwareScene,
   COST_CENTRE,
   seedInventoryScene,
   seedIpamScene,
@@ -64,6 +69,7 @@ import {
   seedUnplacedDevice,
   seedVerifyScene,
 } from './drive-seed';
+import { buildSample, sample } from './components/home/sampleNetwork';
 
 const ORG_ID = 'org-drive';
 const SCOPE_ID = 'scope-drive';
@@ -208,9 +214,13 @@ async function main() {
   else if (scene === 'hosts') doc = seedHostsScene(ME);
   else if (scene === 'folder') doc = seedFolderScene(ME);
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
+  else if (scene === 'work') doc = seedWorkScene(catalogue, ME, COLLEAGUE);
+  else if (scene === 'shipments') doc = seedShipmentsScene(catalogue, ME);
+  else if (scene === 'docs') doc = seedDocsScene(catalogue, ME, COLLEAGUE);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
+  else if (scene === 'lb') doc = seedLbScene(catalogue, ME);
   else if (scene === 'links') doc = seedLinksScene(catalogue, ME);
   else if (scene === 'strip') doc = seedStripScene(catalogue, ME);
   else if (scene === 'routing-vrf') doc = seedRoutingVrfScene(catalogue, ME);
@@ -222,9 +232,12 @@ async function main() {
   else if (scene === 'note' || scene === 'typed') doc = seedSingleDevice(catalogue, ME);
   else if (scene === 'freestanding') doc = seedFreestanding(catalogue, ME);
   else if (scene === 'firmware') doc = seedFirmwareScene(catalogue, ME);
+  else if (scene === 'spare-firmware') doc = seedSpareFirmwareScene(catalogue, ME);
   else if (scene === 'networks' || scene === 'networks-010') doc = seedNetworksScene(catalogue, ME);
   else if (scene === 'tags') doc = seedTagsScene(catalogue, ME);
   else if (scene === 'inventory') doc = seedInventoryScene(catalogue, ME);
+  // The full-screen relational filter (d48): the home lab sample, with its VLANs, addresses and two switches.
+  else if (scene === 'relate') doc = buildSample(sample('home-lab'), new Map()).doc;
   else if (scene === 'ipam') doc = seedIpamScene(catalogue, ME);
   else if (scene === 'docker') doc = seedDockerScene(catalogue, ME);
   else if (scene === 'unplaced') doc = seedUnplacedDevice(ME);
@@ -246,6 +259,10 @@ async function main() {
   else doc = seedEmptyDesign();
 
   const faceplateTemplates: Array<{ id: string; name: string; role: string | null; ports: unknown[]; createdBy: string }> = [];
+  // Shared Inventory views (INV-1, migration 0105): one a colleague shared, which this person may open but not change.
+  type MockView = { id: string; name: string; kind: string; q: string; sorts: Array<{ key: string; dir: string }>; createdBy: string; design?: string };
+  const sharedViews: MockView[] = [{ id: '01JVIEW0000000000000000001', name: 'Servers', kind: 'devices', q: 'role:server', sorts: [], createdBy: COLLEAGUE }];
+  const viewJson = (v: MockView) => ({ ...v, mayChange: v.createdBy === ME });
   // Every saved version of DESIGN_ID, for the History panel: `log[v - 1]`.
   const nowUnix = Math.floor(Date.now() / 1000);
   const log: { bytes: Uint8Array; atUnix: number; actor: string }[] = [];
@@ -385,7 +402,8 @@ async function main() {
     // The work fields (a plan's Fathom number, who can be assigned, its team) ask for these; empty answers keep their
     // "Could not get ..." alerts off the page, so a drive that counts alerts counts only its own.
     if (method === 'POST' && p.startsWith(`${org}/designs/`) && p.endsWith('/work')) {
-      return json({ numbers: {}, people: {} });
+      // INV-2's scene names the colleague its fw-01 upgrade is assigned to.
+      return json({ numbers: {}, people: scene === 'docs' ? { [COLLEAGUE]: 'Sam Rivera', [ME]: 'Key Maker' } : scene === 'work' ? { [COLLEAGUE]: 'Sam Rivera' } : {} });
     }
     // Faceplate templates ("Your models") live on the server, one list for the organisation (migration 0076).
     if (p === `${org}/faceplate-templates` && method === 'GET') return json(faceplateTemplates);
@@ -400,6 +418,32 @@ async function main() {
       const id = decodeURIComponent(p.slice(`${org}/faceplate-templates/`.length));
       for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === id) faceplateTemplates.splice(i, 1);
       return new Response(null, { status: 204 });
+    }
+    // A view shared with one design (d48): listed only on that design, as the server's 0200 rows are.
+    const designViews = p.match(new RegExp(`^${org}/designs/([^/]+)/shared-views$`));
+    if (p === `${org}/shared-views` && method === 'GET') return json(sharedViews.filter((v) => !v.design).map(viewJson));
+    if (designViews && method === 'GET') return json(sharedViews.filter((v) => v.design === decodeURIComponent(designViews[1]!)).map(viewJson));
+    if ((p === `${org}/shared-views` || designViews) && method === 'POST') {
+      const sent = JSON.parse(new TextDecoder().decode(requestBody)) as Omit<MockView, 'id' | 'createdBy'>;
+      const made: MockView = { id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name, kind: sent.kind, q: sent.q ?? '', sorts: sent.sorts ?? [], createdBy: ME, ...(designViews ? { design: decodeURIComponent(designViews[1]!) } : {}) };
+      sharedViews.push(made);
+      return json(viewJson(made));
+    }
+    if (p.startsWith(`${org}/shared-views/`)) {
+      const [id, act] = p.slice(`${org}/shared-views/`.length).split('/').map(decodeURIComponent);
+      const at = sharedViews.findIndex((v) => v.id === id);
+      if (at < 0) return new Response('no such shared view\n', { status: 404 });
+      if (sharedViews[at]!.createdBy !== ME) return new Response('not authorised\n', { status: 403 });
+      if (method === 'DELETE') {
+        sharedViews.splice(at, 1);
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'POST' && act === 'rename') {
+        const sent = JSON.parse(new TextDecoder().decode(requestBody)) as { name: string };
+        const next = { ...sharedViews[at]!, id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name };
+        sharedViews.splice(at, 1, next);
+        return json(viewJson(next));
+      }
     }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });

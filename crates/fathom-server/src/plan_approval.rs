@@ -253,25 +253,18 @@ fn rule_seal(row_key: &Key32, r: &PlanRule) -> [u8; 32] {
     )
 }
 
-/// The head's digest entries for plan rules: every row, recomputed.
-pub(crate) fn digest_entries(rules: &[PlanRule], row_key: &Key32) -> Vec<(String, [u8; 32])> {
-    rules
-        .iter()
-        .map(|r| (format!("plan_rules/{}", r.id), rule_seal(row_key, r)))
-        .collect()
-}
-
-/// Every rule's stored seal recomputes.
-pub(crate) fn verify_stored_seals(
-    rules: &[PlanRule],
-    row_key: &Key32,
-) -> Result<(), AuthorityError> {
-    for r in rules {
-        if r.row_seal != rule_seal(row_key, r) {
-            return Err(AuthorityError::Unverifiable("plan rule row seal"));
-        }
+impl crate::sealed_list::SealedRow for PlanRule {
+    const TABLE: &'static str = "plan_rules";
+    const WHAT: &'static str = "plan rule row seal";
+    fn id(&self) -> &str {
+        &self.id
     }
-    Ok(())
+    fn stored_seal(&self) -> &[u8] {
+        &self.row_seal
+    }
+    fn seal(&self, row_key: &Key32) -> [u8; 32] {
+        rule_seal(row_key, self)
+    }
 }
 
 fn rule_bytes(organisation: &str, root_fpr: &[u8; 32], r: &PlanRule) -> Vec<u8> {
@@ -288,15 +281,6 @@ fn rule_bytes(organisation: &str, root_fpr: &[u8; 32], r: &PlanRule) -> Vec<u8> 
     })
 }
 
-fn is_a_disqualification(error: &AuthorityError) -> bool {
-    matches!(
-        error,
-        AuthorityError::Unverifiable(_)
-            | AuthorityError::Signature(_)
-            | AuthorityError::NoSigningKey
-    )
-}
-
 /// The signature under the named key, which must be the signer's.
 async fn signed_by(
     tx: &Transaction<'_>,
@@ -309,7 +293,7 @@ async fn signed_by(
 ) -> Result<bool, AuthorityError> {
     let key = match grants::key_by_fingerprint(tx, ring, fpr, at_unix).await {
         Ok(key) => key,
-        Err(e) if is_a_disqualification(&e) => return Ok(false),
+        Err(e) if crate::sealed_list::is_a_disqualification(&e) => return Ok(false),
         Err(e) => return Err(e),
     };
     Ok(key.account_id == account

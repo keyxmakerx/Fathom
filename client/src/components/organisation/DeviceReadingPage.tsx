@@ -23,6 +23,7 @@ import { forgetReadSettings } from '../reading/store';
 import { inRange } from '../reading/ranges';
 import { useVault } from '../vault/useVault';
 import { dateTimeLabel } from './model';
+import { Sources, Sweep } from './DiscoverySections';
 import '../reading/reading.css';
 import { PageHeader } from '../ui/PageHeader';
 
@@ -391,6 +392,7 @@ export function DeviceReadingPage({ organisationId }: { organisationId: string }
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [round, setRound] = useState(0);
+  const [swept, setSwept] = useState(0);
 
   const reload = useCallback(() => {
     fetchDeviceReading(organisationId).then(
@@ -439,7 +441,13 @@ export function DeviceReadingPage({ organisationId }: { organisationId: string }
         );
       }}
     />
-    {load.value.on ? <Engines organisationId={organisationId} ranges={load.value.ranges} /> : null}
+    {load.value.on ? <Engines key={swept} organisationId={organisationId} ranges={load.value.ranges} /> : null}
+    {load.value.on && load.value.ranges.length > 0 ? (
+      <>
+        <Sweep organisationId={organisationId} ranges={load.value.ranges} onSwept={() => setSwept((n) => n + 1)} />
+        <Sources organisationId={organisationId} ranges={load.value.ranges} />
+      </>
+    ) : null}
     </>
   );
 }

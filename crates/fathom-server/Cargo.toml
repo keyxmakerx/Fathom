@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The server: the thing that thinks, while the browser looks (49 §5). WO-11's skeleton — it starts, it answers a health check, and it stores nothing."
+description = "The server: holds every organisation's designs encrypted in PostgreSQL, signs people in, checks every request's authority, and serves the HTTP API and live editing."
 
 [[bin]]
 name = "fathom-server"
@@ -163,6 +163,7 @@ fathom-ingest = { path = "../fathom-ingest" }
 # `fathom-orders` names only `fathom-schema`, already a dependency of this crate, so
 # gate-zero's closure count is unchanged by this line.
 fathom-orders = { path = "../fathom-orders" }
+fathom-http1 = { path = "../fathom-http1" }
 
 # ---------------------------------------------------------------------------
 # PHASE 2's KEY HIERARCHY. Every version below is `docs/PHASE-2-STORAGE-DESIGN.md`
@@ -331,8 +332,10 @@ md-5 = { version = "0.11.0", default-features = false }
 # C7 bans. The owner allowed it on 2026-10-26 (card r34-vault-ring, A): "ring is
 # allowed only underneath rustls, and only for the server's outbound HTTPS to
 # outside vaults." `deny.toml` keeps `ring` banned for every other parent
-# (`wrappers`), and only `src/vault_outside/https.rs` names rustls; the second use, SMTP to
-# the operator's relay (card r85-email, 2026-11-02), reaches it through `lettre` below. The pure-Rust
+# (`wrappers`), and only `src/vault_outside/https.rs` and `src/outbound_tls.rs` name rustls; the
+# second use, SMTP to the operator's relay (card r85-email, 2026-11-02), reaches it through
+# `lettre` below; the third, shipping the trail to an operator-listed log server (card d49,
+# 2026-12-11), is `outbound_tls.rs`. The pure-Rust
 # provider was not taken: its README says "DO NOT USE THIS IN PRODUCTION"
 # (github.com/rustcrypto/rustls-rustcrypto, read 2026-10-26). Records:
 # deps/decisions/{rustls,tokio-rustls,webpki-roots,ring}.md.

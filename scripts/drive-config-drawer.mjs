@@ -38,6 +38,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -50,15 +51,16 @@ const CHROME = process.env.PW_CHROMIUM
   || '/opt/pw-browsers/chromium';
 const CLIENT = ROOT + '/client';
 const DRIVE_LIB = ROOT + '/scripts/drive-lib';
-const PORT = 5199;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 
-const PREVIEW_HTML = CLIENT + '/drive.html';
-const PREVIEW_TSX = CLIENT + '/src/drive.tsx';
-const PREVIEW_SEED = CLIENT + '/src/drive-seed.ts';
-const PREVIEW_CATALOGUE = CLIENT + '/public/drive-catalogue.json';
+const HARNESS = harnessFiles(CLIENT);
+const PREVIEW_HTML = HARNESS.html;
+const PREVIEW_TSX = HARNESS.tsx;
+const PREVIEW_SEED = HARNESS.seed;
+const PREVIEW_CATALOGUE = HARNESS.catalogue;
 
 // ---------------------------------------------------------------------------
 // The two canaried pastes. `PASTE_ONE` is `crates/fathom-wasm/tests/paste.rs`'s
@@ -180,13 +182,13 @@ writeFileSync(
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/drive.tsx"></script>
+    <script type="module" src="${HARNESS.script}"></script>
   </body>
 </html>
 `,
 );
 mkdirSync(CLIENT + '/public', { recursive: true });
-copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
+copyHarness(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX, HARNESS);
 copyFileSync(DRIVE_LIB + '/seed.ts', PREVIEW_SEED);
 copyFileSync(DRIVE_LIB + '/catalogue.json', PREVIEW_CATALOGUE);
 check('drive.html written', existsSync(PREVIEW_HTML));
@@ -195,8 +197,7 @@ check('drive-seed.ts copied from drive-lib/seed.ts', existsSync(PREVIEW_SEED));
 check('drive-catalogue.json copied from drive-lib/catalogue.json', existsSync(PREVIEW_CATALOGUE));
 
 // ---------------------------------------------------------------------------
-// Step 2: the client dev server, port 5199, this run's own — never the
-// shared 5173 default, so it never collides with anyone else's `npm run dev`.
+// Step 2: the client dev server, on this run's own port (`drive-lib/run.mjs`).
 // ---------------------------------------------------------------------------
 let viteProc = null;
 let browser = null;
@@ -211,7 +212,7 @@ try {
   viteProc.stdout.on('data', (d) => { viteLog += d.toString(); });
   viteProc.stderr.on('data', (d) => { viteLog += d.toString(); });
 
-  const up = await waitForServer(`${BASE}/drive.html`, 30_000);
+  const up = await waitForServer(`${BASE}/${HARNESS.page}`, 30_000);
   check('client dev server answers /drive.html', up, up ? '' : viteLog.slice(-2000));
   if (!up) throw new Error('dev server did not come up');
 
@@ -228,7 +229,7 @@ try {
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
 
-  await page.goto(`${BASE}/drive.html`);
+  await page.goto(`${BASE}/${HARNESS.page}`);
   // "Exactly one place to go" (ADR-0046 §3) lands the browser directly on
   // Racks — no Home click, no sign-in door, since the harness installs the
   // session and the one organisation/design pair directly.
@@ -456,7 +457,7 @@ try {
   // well as a populated one would.
   // -------------------------------------------------------------------------
   const roPage = await context.newPage();
-  await roPage.goto(`${BASE}/drive.html?capability=read`);
+  await roPage.goto(`${BASE}/${HARNESS.page}?capability=read`);
   await roPage.waitForTimeout(1500);
   const roReqs = await roPage.evaluate(() => window.__requests__);
   const roSaves = roReqs.filter((r) => r.method === 'POST' && r.url.includes('/versions'));

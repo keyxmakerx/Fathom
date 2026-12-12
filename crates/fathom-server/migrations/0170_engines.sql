@@ -90,6 +90,10 @@ REVOKE UPDATE ON engine_author_keys FROM fathom_app;
 -- ---------------------------------------------------------------------------
 -- ENTRY TYPES
 -- ---------------------------------------------------------------------------
+-- Combined PR 4: this list is the union of every list in the tree (0075, 0091, 0100, 0150, 0170, 0180),
+-- not 0075's plus this file's. A server that already ran combined PR 3 applies this file after
+-- 0100 and 0180, so a narrower list would refuse the passkey and discovery entries it holds
+-- (the CHECK is validated against every row) and drop their types. 0190 restates it last.
 ALTER TABLE chain_entries NO FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE chain_entries
@@ -137,7 +141,9 @@ ALTER TABLE chain_entries
                                 -- 0062.
                                 'firmware_server_settings_changed',
                                 'firmware_ceiling_changed',
-                                -- This file.
+                                -- 0100, passkeys.
+                                'passkey_added', 'passkey_removed',
+                                -- 0170, engines.
                                 'engine_installed', 'engine_set',
                                 'engine_author_key_set'))
      OR (chain_kind = 'org'
@@ -194,7 +200,14 @@ ALTER TABLE chain_entries
                                 'device_read_done', 'device_read_engine_approved',
                                 'device_read_dismissed',
                                 -- 0075.
-                                'order_type_saved', 'order_event'))
+                                'order_type_saved', 'order_event',
+                                -- 0091, view links.
+                                'view_links_allowed', 'view_link_made',
+                                'view_link_opened', 'view_link_ended',
+                                -- 0150, log shipping.
+                                'log_shipping_set', 'trail_reading_set',
+                                -- 0180, discovery.
+                                'device_read_source_set', 'device_read_swept'))
     );
 
 ALTER TABLE chain_entries FORCE ROW LEVEL SECURITY;

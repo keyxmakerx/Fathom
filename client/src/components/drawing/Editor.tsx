@@ -9,6 +9,7 @@ import '../../styles/drawing.css';
 import '../config/config.css';
 import { DEVICE_ROLES } from '../../document/edit';
 import { PowerSection } from './PowerSection';
+import { VirtualAddressesSection } from './VirtualAddressesSection';
 import { PORT_CONNECTOR_VALUES, PORT_FACE_VALUES, PORT_SERVICE_VALUES, faceWords, type PortFace } from '../../document/compat';
 import { expandPortPattern, previewLabels } from '../../document/portPattern';
 // `OWNERSHIP_VALUES` (`Cable.ownership`'s own enum) — the same "mirrored
@@ -27,11 +28,12 @@ import { SHEATH_VAR, needsHairlineOutline, sheathsFor } from './sheath';
 import type { FixtureView, Placement, RackView } from '../../document/view';
 import { FIELD_TYPES, FIELD_TYPE_LABEL, type FieldType } from '../../document/fields';
 import { TagChips } from '../TagChips';
-import { DocsSection } from '../docs/DocsSection';
+import { DocsSection, DocsTabLabel } from '../docs/DocsSection';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { FirmwareChip, FirmwareSection } from '../firmware/FirmwareSection';
 import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, ReadingsTabLabel, useReadingShown } from '../reading/Reading';
 import { HistoryList, useHistoryShown } from './HistoryList';
+import { StatusLine } from '../found/StatusLine';
 import { AboutSection } from '../learn/AboutSection';
 import { TermixActions } from '../termix/TermixActions';
 import { ConnectLines } from '../termix/ConnectLines';
@@ -2492,6 +2494,7 @@ function panelFor(
             {chassisSketch ? <span className="dev-tag">No catalogue model</span> : null}
           </div>
           <ReadLine deviceId={chassis.deviceId} />
+          <StatusLine chassisId={chassis.id} />
           <ReadDialogHost deviceId={chassis.deviceId} />
         </div>
         <PanelFaceplate chassis={chassis} view={view} />
@@ -2553,6 +2556,7 @@ function panelFor(
                     sections={{
                       connections: <ConnectionsSection chassis={chassis} view={view} actions={actions} />,
                       power: <PowerSection id={chassis.deviceId} />,
+                      virtual: <VirtualAddressesSection deviceId={chassis.deviceId} role={chassis.role} />,
                       management: (
                         <Fold title="Management" summary={chassis.managementAddress || 'no address'} testId="management-fold">
                           <div className="drawing-editor__field">
@@ -2690,13 +2694,18 @@ function panelFor(
                       `chassis.deviceId`, not `chassis.id`. */}
                   <NotesSection ownerId={chassis.deviceId} actions={actions} />
                   <TagsSection ownerId={chassis.deviceId} actions={actions} />
-                  <DocsSection ownerId={chassis.deviceId} model={chassis.model} />
 
                 </>
               ),
             },
             {
-              // UI review r1 (ui-r1-editor-lens): History here too, so the panel and Inventory's page have the same five.
+              // #59: the device's own page and every doc on it or naming it.
+              id: 'docs',
+              label: <DocsTabLabel ownerId={chassis.deviceId} model={chassis.model} />,
+              body: <DocsSection ownerId={chassis.deviceId} model={chassis.model} />,
+            },
+            {
+              // UI review r1 (ui-r1-editor-lens): History here too, so the panel and Inventory's page have the same tabs.
               id: 'history',
               label: 'History',
               needs: 'history',

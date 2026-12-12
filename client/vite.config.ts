@@ -75,6 +75,8 @@ export default defineConfig({
       // Card r135: "About this Fathom" asks `GET /about` and `GET /health`, both at the root. Exact matches, so a page such as `/about-x.html` stays the dev server's own.
       '^/about$': { target: apiTarget, changeOrigin: true },
       '^/health$': { target: apiTarget, changeOrigin: true },
+      // #50: a view link's open (`POST /view-links/open`, unsigned) is at the root, not under `/organisations`.
+      '/view-links': { target: apiTarget, changeOrigin: true },
     },
   },
 })

@@ -688,6 +688,43 @@ async fn stage_labelled(
 /// Staging is a `steward` act. A `draw` caller is refused — and the refusal
 /// for an organisation that does not exist is the same bytes, so the route
 /// cannot be walked to find out which organisations are real.
+/// A signed firmware route reads at this surface's own 64 KiB cap, never the 1 MiB every other
+/// signed route allows: the signature cannot be checked until the body is read, so the cap is what
+/// an unauthenticated caller can make the server hold. (It was lost once, when the extractor was
+/// made one shared module; code structure review, H2.)
+#[tokio::test]
+async fn a_signed_firmware_body_over_its_own_cap_is_refused_before_anything_else() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let scope = a_scope(&pool, &estate).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let path = format!(
+        "/organisations/{}/scopes/{scope}/firmware",
+        estate.organisation
+    );
+    let over = vec![b'x'; fathom_server::firmware::MAX_SIGNED_BODY + 1];
+    let (status, body) = call(addr, &estate.steward, "POST", &path, &over).await;
+    assert_eq!(status, "400", "a body one byte over the firmware cap");
+    // Refused by the extractor's cap, not read and refused by the firmware parser: under the
+    // general 1 MiB cap the same bytes would reach the parser and say "is not the shape".
+    assert_eq!(
+        body,
+        b"malformed request\n",
+        "refused at the cap: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let under = vec![b'x'; fathom_server::firmware::MAX_SIGNED_BODY];
+    let (status, body) = call(addr, &estate.steward, "POST", &path, &under).await;
+    assert_eq!(status, "400");
+    assert_ne!(
+        body, b"malformed request\n",
+        "a body at the cap reaches the parser"
+    );
+}
+
 #[tokio::test]
 async fn a_draw_caller_is_refused_staging_and_cannot_tell_a_real_organisation_from_an_invented_one()
 {
