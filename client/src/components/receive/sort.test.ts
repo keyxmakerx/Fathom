@@ -26,6 +26,7 @@ const entry = (id: string, read: string, photos: number): EntryView => ({
   photos,
   read,
   note: '',
+  order: null,
 });
 
 function rig(opts: { apply?: { refused: string }; sort?: Refused; photo?: Refused } = {}) {

@@ -22,8 +22,16 @@ describe('openDesign', () => {
       headers: new Headers({ 'fathom-design-version': '7', 'fathom-payload-schema-version': '2' }),
     });
     const opened = await openDesign('org-1', 'design-1');
-    expect(opened).toEqual({ bytes: new Uint8Array([1, 2, 3]), version: 7, schemaVersion: 2 });
+    expect(opened).toEqual({ bytes: new Uint8Array([1, 2, 3]), version: 7, schemaVersion: 2, trailHidden: false });
     expect(mockedFetch).toHaveBeenCalledWith('GET', '/organisations/org-1/designs/design-1');
+  });
+
+  it('reads that a folder hides the trail (sign-off d49)', async () => {
+    mockedFetch.mockResolvedValueOnce({
+      bytes: new Uint8Array(),
+      headers: new Headers({ 'fathom-design-version': '7', 'fathom-payload-schema-version': '2', 'fathom-trail': 'hidden' }),
+    });
+    expect((await openDesign('org-1', 'design-1')).trailHidden).toBe(true);
   });
 
   it('appends a version query parameter when one is given', async () => {

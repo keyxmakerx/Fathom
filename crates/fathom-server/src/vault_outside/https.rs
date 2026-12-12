@@ -4,8 +4,9 @@
 //! **C7's one exception lives here.** rustls's `ring` provider carries C and assembly; the owner
 //! allowed it on 2026-10-26 (sign-off card r34-vault-ring, A) only underneath `rustls` and only
 //! for this. `deny.toml` keeps `ring` banned for every other parent, and nothing outside this
-//! module names `rustls` or `tokio_rustls`. The second use, SMTP to the operator's relay
-//! (approved 2026-11-02), reaches rustls through `lettre` in `mail/smtp.rs`.
+//! module and `outbound_tls.rs` names `rustls` or `tokio_rustls`. The second use, SMTP to the
+//! operator's relay (approved 2026-11-02), reaches rustls through `lettre` in `mail/smtp.rs`; the
+//! third, an organisation's own log server (sign-off d49, 11 Dec 2026), is `outbound_tls.rs`.
 //!
 //! What it does, so a reviewer need not read rustls to know:
 //! - **Certificates are checked** against Mozilla's roots (`webpki-roots`), plus the operator's
@@ -173,17 +174,7 @@ impl Https {
             tracing::info!(error = %e, "outside vault TLS failed");
             say("the vault's certificate was not one Fathom trusts, or TLS failed; a vault with a private CA needs FATHOM_OUTSIDE_VAULT_CA")
         })?;
-        let headers: Vec<(&str, &str)> =
-            req.headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let path = format!("{}{}", req.url.prefix, req.path);
-        let mut out = fathom_http1::request(
-            req.method,
-            &req.url.host_header(),
-            &path,
-            &headers,
-            &req.body,
-        )
-        .map_err(|_| say("a header carried a line break"))?;
+        let mut out = request_bytes(&req)?;
         tls.write_all(&out)
             .await
             .map_err(|_| say("the vault closed the connection"))?;
@@ -207,6 +198,27 @@ impl Https {
         }
         parse_answer(&raw)
     }
+}
+
+/// One HTTP/1.1 request as bytes, framed by the shared `fathom_http1::request`: one request per
+/// connection, no redirects. Shared by the log shipper (`log_ship::worker`), which sends over
+/// [`crate::outbound_tls`]. A path with a space is refused here as well as one with a line break.
+pub fn request_bytes(req: &HttpRequest) -> Result<Vec<u8>, NetError> {
+    let path = format!("{}{}", req.url.prefix, req.path);
+    if path.contains(' ') {
+        return Err(NetError(
+            "a path carried a space or a line break".to_string(),
+        ));
+    }
+    let headers: Vec<(&str, &str)> = req.headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    fathom_http1::request(
+        req.method,
+        &req.url.host_header(),
+        &path,
+        &headers,
+        &req.body,
+    )
+    .map_err(|_| NetError("a path or a header carried a line break".to_string()))
 }
 
 impl Net for Https {

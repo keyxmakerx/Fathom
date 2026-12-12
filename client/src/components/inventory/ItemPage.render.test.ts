@@ -1,5 +1,5 @@
 // UI review r1 (ui-r1-editor-lens): Inventory's page for a device is the canvas panel at full width, with the
-// same five tabs in the same order; the name comes first and "Plugged into" heads the Ports tab.
+// same six tabs in the same order (Docs joined with #59); the name comes first and "Plugged into" heads the Ports tab.
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -43,8 +43,8 @@ function render(tab: string) {
 const tabWords = (html: string) => [...html.matchAll(/role="tab"[^>]*>([A-Za-z]+)/g)].map((m) => m[1]);
 
 describe("Inventory's device page is the canvas panel (ui-r1-editor-lens)", () => {
-  it('has the same five tabs as the canvas panel, in the same order', () => {
-    expect(tabWords(render(''))).toEqual(['Details', 'Ports', 'Logins', 'Notes', 'History']);
+  it('has the same six tabs as the canvas panel, in the same order', () => {
+    expect(tabWords(render(''))).toEqual(['Details', 'Ports', 'Logins', 'Notes', 'Docs', 'History']);
   });
 
   it('opens on Details from an empty address tab, and on the tab the address names', () => {

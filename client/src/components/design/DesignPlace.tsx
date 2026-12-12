@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
+import type { FilterLit } from '../inventory/FilterOnCanvas';
 import type { DesignCapability } from '../../api/designs';
 import { addNote, notesOf as notesOfDoc, removeNote, type NoteHow } from '../../document/notes';
 import { fieldForOwner, fieldsOf as fieldsOfDoc, setFieldValue, type FieldType } from '../../document/fields';
@@ -16,7 +17,8 @@ import { listTags, renameTag, tagObject, tagsOf as tagsOfDoc, untagObject } from
 import { pressAgainSentence, skippedSentence } from '../../document/liveDoc';
 import { whoWord } from '../collab/changesSince';
 import { notOffered, refusedSentence } from './undoWords';
-import { UndoConflictError, redo as redoBatch, redoSkipping, stepsWithout, undo as undoBatch, undoSkipping, undoSteps } from '../../document/undo';
+import { UndoConflictError, putBack, redo as redoBatch, redoSkipping, stepsWithout, undo as undoBatch, undoSkipping, undoSteps } from '../../document/undo';
+import type { TrailShow } from '../racks/trailFilter';
 import { describeRestore, outlineSelectors } from '../../document/historyDiff';
 import { restoreTo } from '../../document/restore';
 import { viewOf } from '../../document/view';
@@ -170,6 +172,8 @@ export function DesignPlace(props: DesignPlaceProps) {
   // Selecting a thing from outside the drawing (stepping through what changed) without opening it.
   const [selectRequest, setSelectRequest] = useState<{ selection: Selection } | null>(null);
   const [issueRequest, setIssueRequest] = useState<{ id: string } | null>(null);
+  // A relational filter Inventory sent to the canvas (d48); kept until its chip's ✕ clears it.
+  const [filterLit, setFilterLit] = useState<FilterLit | null>(null);
   // Firmware asks that the canvas must carry out (it holds the plans): a fresh object per ask.
   const [upgradeRequest, setUpgradeRequest] = useState<{ template: UpgradeTemplate } | null>(null);
   const [planRequest, setPlanRequest] = useState<{ id: string } | null>(null);
@@ -485,6 +489,26 @@ export function DesignPlace(props: DesignPlaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, accountId, session, steps, putAside, sayOfPress, refusalSeen, personName]);
 
+  // Sign-off d49: a Steward puts back a colleague's change, as a new change naming whose it reverses. Refused by name
+  // where later work depends on it, as Undo is; the server lets only a Steward of the folder save it.
+  const mayPutBack = capability === 'steward' && session.canDraw;
+  const handlePutBack = useCallback(
+    (batchId: string) => {
+      if (!mayPutBack || doc == null || accountId == null) return;
+      try {
+        session.applyDocChange(putBack(doc, batchId, { actor: accountId, now: Date.now() }));
+        setUndoRefusal(null);
+      } catch (error) {
+        const said = error instanceof UndoConflictError ? refusedSentence(doc, error.conflict, 'put back', personName) : error instanceof Error ? error.message : 'That put back did not complete.';
+        setUndoRefusal(said);
+        refusalSeen(said);
+      }
+    },
+    [mayPutBack, doc, accountId, session, personName, refusalSeen],
+  );
+  // Sign-off d49: what the Trail's Show on canvas hands the drawing.
+  const [trailShowing, setTrailShowing] = useState<TrailShow | null>(null);
+
   // ------------------------------------------------------------------
   // ADR-0053 §4 — "a comment on a pending change is a batch field." Held
   // here, above the change itself: typed before the edit that will carry
@@ -617,16 +641,6 @@ export function DesignPlace(props: DesignPlaceProps) {
   );
 
   // Docs on things, models and the design (ADR-0061 round 7): the panels read them through context.
-  const docs = useDocsApi({
-    organisationId,
-    designId,
-    doc: session.doc,
-    canDraw: session.canDraw,
-    accountId,
-    applyDocChange: session.applyDocChange,
-    ensureEngine,
-  });
-
   const tagsOfCallback = useCallback((ownerId: string) => (session.doc ? tagsOfDoc(session.doc, ownerId) : []), [session.doc]);
   const allTagsCallback = useCallback(() => (session.doc ? listTags(session.doc) : []), [session.doc]);
 
@@ -720,6 +734,27 @@ export function DesignPlace(props: DesignPlaceProps) {
     },
     [onPlaceChange],
   );
+
+  // #59: a link's chip and Show on canvas select the thing where it is drawn.
+  const showThing = useCallback(
+    (id: string): boolean => {
+      const selection = session.doc != null ? canvasSelectionOf(session.doc, id) : null;
+      if (selection == null) return false;
+      showOnRack(selection);
+      return true;
+    },
+    [session.doc, showOnRack],
+  );
+  const docs = useDocsApi({
+    organisationId,
+    designId,
+    doc: session.doc,
+    canDraw: session.canDraw,
+    accountId,
+    applyDocChange: session.applyDocChange,
+    ensureEngine,
+    show: showThing,
+  });
 
   const showIssue = useCallback(
     (id: string) => {
@@ -973,6 +1008,10 @@ export function DesignPlace(props: DesignPlaceProps) {
         undoRefusal={undoRefusal}
         pendingComment={pendingComment}
         onPendingCommentChange={setPendingComment}
+        mayPutBack={mayPutBack}
+        onPutBack={handlePutBack}
+        hidden={session.trailHidden}
+        onShowOnCanvas={setTrailShowing}
       />
     ) : null;
 
@@ -1312,6 +1351,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         historyView={historyView}
         onPlaceChange={switchPlace}
         session={racksSession}
+        trailShow={trailShowing}
         onZoomChange={onZoomChange}
         initialFocus={focus}
         initialDeviceAction={deviceActionRequest}
@@ -1319,6 +1359,8 @@ export function DesignPlace(props: DesignPlaceProps) {
         onOpenAiIdeas={phone ? undefined : () => setAiIdeasOpen(true)}
         selectRequest={selectRequest}
         initialIssue={issueRequest}
+        filterLit={filterLit}
+        onClearFilterLit={() => setFilterLit(null)}
         initialUpgrade={upgradeRequest}
         initialPlan={planRequest}
         initialIdeaPlan={ideaPlanRequest}
@@ -1353,6 +1395,10 @@ export function DesignPlace(props: DesignPlaceProps) {
         onShowOnRack={showOnRack}
         onShowIssue={showIssue}
         onOpenPlan={requestPlan}
+        onShowFilter={(lit: FilterLit) => {
+          setFilterLit(lit);
+          onPlaceChange('racks');
+        }}
         onSelectedChange={setSelectedId}
         onPrintableChange={setInventoryPrintable}
         notesActions={notesActions}
@@ -1528,7 +1574,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         suppressed={pickedSave != null || !session.canDraw}
       />
       {sharing && (
-        <SharePanel organisationId={organisationId} scopeId={scopeId} title={designLabel} onClose={() => setSharing(false)} />
+        <SharePanel organisationId={organisationId} scopeId={scopeId} designId={designId} title={designLabel} onClose={() => setSharing(false)} />
       )}
     </AiPreviewContext.Provider>
     </PasteGateBoundary>

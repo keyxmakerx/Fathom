@@ -1,7 +1,8 @@
 // Saved views: a kind, a filter line and a sort, kept under the kind in the side list.
 //   Pinned  - ours, built in: questions that need no setting up.
 //   Mine    - saved by this person, kept in this browser (localStorage).
-//   Shared  - saved for everyone in the organisation, kept on the server (INV-1, migration 0105).
+//   Shared  - saved for everyone in the organisation (INV-1, migration 0105), or for everyone who can read
+//             this design (d48), kept on the server.
 
 import type { ServerView } from '../../api/sharedViews';
 import type { SortKey } from './listState';
@@ -19,6 +20,8 @@ export interface SavedView {
   /** Shared only: the server's id, and whether this person may rename or remove it. */
   serverId?: string;
   mayChange?: boolean;
+  /** Shared with this design only, not the whole organisation. */
+  design?: string;
 }
 
 const pinned = (kind: string, id: string, name: string, q: string, sorts: SortKey[] = []): SavedView => ({ id: `pin:${id}`, kind, name, q, sorts, who: 'Pinned' });
@@ -73,7 +76,7 @@ export function addMine(views: readonly SavedView[], kind: string, name: string,
 
 /** The server's list as views. Their ids carry a prefix so one can never be taken for a Mine or Pinned id in the address. */
 export function fromServer(list: readonly ServerView[]): SavedView[] {
-  return list.map((v) => ({ id: `shared:${v.id}`, kind: v.kind, name: v.name, q: v.q, sorts: [...v.sorts], who: 'Shared' as const, serverId: v.id, mayChange: v.mayChange }));
+  return list.map((v) => ({ id: `shared:${v.id}`, kind: v.kind, name: v.name, q: v.q, sorts: [...v.sorts], who: 'Shared' as const, serverId: v.id, mayChange: v.mayChange, ...(v.design ? { design: v.design } : {}) }));
 }
 
 /** A shared view renamed: the server gave it a new id, so it is replaced where it stood. */

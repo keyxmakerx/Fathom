@@ -18,6 +18,7 @@ import { setDeviceField } from '../document/edit';
 import { emptyDocument, type Document } from '../document/model';
 import { readPlain, writePlain } from '../document/plain';
 import { undo } from '../document/undo';
+import { treeDictionaries } from './treeDictionaries';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../public/engine/fathom_wasm.wasm');
@@ -264,8 +265,8 @@ let incremental: Engine;
 let oracle: Engine;
 
 beforeAll(async () => {
-  incremental = await Engine.init(fileLoader(WASM_PATH));
-  oracle = await Engine.init(fileLoader(WASM_PATH));
+  incremental = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
+  oracle = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
 describe('Mirror.sync against the real module', () => {

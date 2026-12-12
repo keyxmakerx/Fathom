@@ -272,7 +272,9 @@ const CORE_COLUMNS: Record<Kind, readonly Column[]> = {
   issues: [],
   docs: [
     core('title', 'Doc', 200),
+    core('kind', 'Kind', 110),
     core('about', 'About', 170),
+    core('linksto', 'Links to', 200),
     core('on', 'On', 90),
     core('files', 'Files', 70, { type: 'number' }),
     core('links', 'Links', 70, { type: 'number' }),
@@ -337,7 +339,7 @@ export function defaultColumnKeys(kind: Kind, lens: Lens): string[] {
   if (kind === 'prefixes') return ['prefix', 'vlan', 'site', 'used', 'gateway'];
   if (kind === 'vlans') return ['vlan', 'label', 'prefixes', 'site', 'devices', 'members'];
   if (kind === 'models') return ['model', 'platform', 'version', 'devices', 'behind', 'held'];
-  if (kind === 'docs') return ['title', 'about', 'files', 'changed'];
+  if (kind === 'docs') return ['title', 'kind', 'about', 'linksto', 'changed'];
   if (kind === 'maintenance') return ['title', 'state', 'window', 'steps', 'assigned', 'clashes'];
   return [];
 }

@@ -3,22 +3,20 @@
 // itself never runs here — it runs inside `fathom-wasm` (CLAUDE.md rule 4)
 // — this file only speaks the wire protocol to it.
 import { concatBytes, fromHex, lp } from '../crypto/bytes';
-import { cableGestureFrame, fieldGestureFrame, packDict, pasteFrame, type CableEnd, type PastePlatform } from './frames';
+import { fetchServedDictionaries } from '../api/engines';
+import { cableGestureFrame, fieldGestureFrame, packDict, pasteFrame, type CableEnd, type PastePlatform, type PlatformDictionary } from './frames';
 import { decodeReply, type FaceRow } from './protocol';
 import { ERRORS, FACES, OPCODES, errorName } from './protocol.constants';
 import { type ByteLoader, type EngineWasm, fetchLoader, loadWasm } from './wasm';
 
-/** The `corpus/dict/` directories this client boots a dictionary for. `shell.rs`
- * holds them all at once, keyed by platform, and picks one per paste (named in the
- * frame, else detected; see `ERR_PLATFORM_CHOICE`). */
-export const DICT_PLATFORMS = ['junos-srx', 'opnsense', 'junos-ex', 'edgeos', 'routeros', 'pfsense', 'linux-host', 'omada-sw', 'unifi-sw', 'eos'] as const;
-
-/** `corpus/dict/` directories this client deliberately does not boot a
- * dictionary for, and why — read by the coverage test below so an
- * intentional exclusion never looks like an oversight, and so the day
- * `shell.rs` grows a real multi-platform dictionary store, whoever fixes it
- * has this list telling them exactly what to move into `DICT_PLATFORMS`. */
-export const DICT_PLATFORMS_EXCLUDED: Readonly<Record<string, string>> = {};
+/** Where `Engine.init` gets the dictionaries it hands the redaction gate.
+ *
+ * - `'server'` (the app): the enabled engines' dictionaries, `GET /engines/dictionaries`
+ *   (ADR-0044 Phase 5). What the gate redacts depends on what the operator installed.
+ * - `'none'`: no dictionary at all, for a caller that never pastes (the vault's key
+ *   derivation). A paste is refused by the module itself (`no statement dictionary is loaded`).
+ * - a list: these dictionaries, for tests (`./treeDictionaries`). */
+export type DictionarySource = 'server' | 'none' | readonly PlatformDictionary[];
 
 const DEFAULT_MODULE_URL = '/engine/fathom_wasm.wasm';
 
@@ -812,6 +810,21 @@ function readChecksReply(rows: FaceRow[]): ChecksResult {
   };
 }
 
+async function dictionariesFrom(
+  source: DictionarySource,
+): Promise<{ dictionaries: readonly PlatformDictionary[]; problem: string | null }> {
+  if (source === 'none') return { dictionaries: [], problem: null };
+  if (source !== 'server') return { dictionaries: source, problem: null };
+  try {
+    return { dictionaries: (await fetchServedDictionaries()).dictionaries, problem: null };
+  } catch (e) {
+    return {
+      dictionaries: [],
+      problem: `The server's engines could not be loaded, so pasting is off: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+}
+
 export class Engine {
   private readonly wasm: EngineWasm;
   private trap: EngineTrap | null = null;
@@ -835,23 +848,35 @@ export class Engine {
     return this.trap != null;
   }
 
-  /** Load the module and hand it both dictionaries (ADR-0052 §1). Defaults
-   * to fetching the artefact `scripts/build-wasm.sh` stages; tests inject a
-   * `fileLoader` instead — one code path (`wasm.ts`'s `loadWasm`), two
-   * loaders. */
-  static async init(loadBytes: ByteLoader = fetchLoader(DEFAULT_MODULE_URL)): Promise<Engine> {
-    const wasm = await loadWasm(loadBytes);
+  /** The dictionaries this engine booted with: each platform and the engine it came from. */
+  dictionaries: readonly { platform: string; engine?: string }[] = [];
+
+  /** Why the server's dictionaries did not load, when they did not. The engine still boots, so
+   * a design still draws; a paste is refused by the module, and the paste sheet shows this. */
+  dictionaryProblem: string | null = null;
+
+  /** Load the module and hand it the dictionaries (ADR-0052 §1, ADR-0044 Phase 5). Defaults to
+   * fetching the artefact `scripts/build-wasm.sh` stages and the dictionaries the server serves;
+   * tests inject a `fileLoader` and the tree's dictionaries instead — one code path
+   * (`wasm.ts`'s `loadWasm`), two loaders. */
+  static async init(
+    loadBytes: ByteLoader = fetchLoader(DEFAULT_MODULE_URL),
+    source: DictionarySource = 'server',
+  ): Promise<Engine> {
+    const [wasm, served] = await Promise.all([loadWasm(loadBytes), dictionariesFrom(source)]);
     const engine = new Engine(wasm);
-    for (const platform of DICT_PLATFORMS) {
-      const reply = wasm.call(OPCODES.OP_DICT, packDict(platform));
+    engine.dictionaryProblem = served.problem;
+    for (const dict of served.dictionaries) {
+      const reply = wasm.call(OPCODES.OP_DICT, packDict(dict));
       if (reply.length !== 0) {
         const view = decodeReply(reply);
         if (view.kind === 'error') {
-          throw new EngineError(view.error.code, `booting the ${platform} dictionary: ${view.error.detail}`);
+          throw new EngineError(view.error.code, `booting the ${dict.platform} dictionary: ${view.error.detail}`);
         }
-        throw new Error(`OP_DICT for ${platform} returned an unexpected non-empty, non-error reply`);
+        throw new Error(`OP_DICT for ${dict.platform} returned an unexpected non-empty, non-error reply`);
       }
     }
+    engine.dictionaries = served.dictionaries.map((d) => ({ platform: d.platform, engine: d.engine }));
     return engine;
   }
 
@@ -873,6 +898,31 @@ export class Engine {
       return [];
     }
     return view.rows;
+  }
+
+  /** The module alone, without the dictionaries `init` hands it: enough for opcodes that need no
+   * estate and no grammar, such as `OP_BARCODE`, and quicker to start on a phone. */
+  static async forReading(loadBytes: ByteLoader = fetchLoader(DEFAULT_MODULE_URL)): Promise<Engine> {
+    return new Engine(await loadWasm(loadBytes));
+  }
+
+  /** `OP_BARCODE` (VER-R, #400): a striped barcode read from one RGBA frame, as a canvas's
+   * `getImageData` gives it, or null when nothing was read. A frame the module refuses (too large,
+   * the wrong length) throws. */
+  readBarcode(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray): { format: string; text: string } | null {
+    const head = new Uint8Array(9);
+    const view = new DataView(head.buffer);
+    view.setUint32(0, width, true);
+    view.setUint32(4, height, true);
+    head[8] = 1;
+    const frame = concatBytes(head, new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength));
+    const rows = this.callFaces(OPCODES.OP_BARCODE, frame);
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    if (rows.length !== 1 || row.role !== FACES.FACE_BARCODE) {
+      throw new Error('OP_BARCODE reply: not one FACE_BARCODE row');
+    }
+    return { format: row.strings[0], text: row.strings[1] };
   }
 
   /** `OP_VAULT_KDF` (ADR-0043 §6): the 32-byte key that seals a person's vault key, from their

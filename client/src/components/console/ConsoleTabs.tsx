@@ -1,7 +1,7 @@
 import './console.css';
 
 /** The console's sections, in the order they are offered. */
-export type ConsoleSection = 'accounts' | 'organisations' | 'operators' | 'ai' | 'firmware' | 'activity' | 'settings' | 'issued';
+export type ConsoleSection = 'accounts' | 'organisations' | 'operators' | 'ai' | 'firmware' | 'engines' | 'activity' | 'settings' | 'issued';
 
 const LABEL: Record<ConsoleSection, string> = {
   accounts: 'Accounts',
@@ -9,6 +9,7 @@ const LABEL: Record<ConsoleSection, string> = {
   operators: 'Server admins',
   ai: 'AI',
   firmware: 'Firmware',
+  engines: 'Engines',
   activity: 'Activity',
   settings: 'Settings',
   issued: 'Invitations',
@@ -19,7 +20,7 @@ const LABEL: Record<ConsoleSection, string> = {
  * then it would be an empty tab. A function so a runner with no DOM can check
  * the order. */
 export function consoleSections(anyMinted: boolean): ConsoleSection[] {
-  const base: ConsoleSection[] = ['accounts', 'organisations', 'operators', 'ai', 'firmware', 'activity', 'settings'];
+  const base: ConsoleSection[] = ['accounts', 'organisations', 'operators', 'ai', 'firmware', 'engines', 'activity', 'settings'];
   return anyMinted ? [...base, 'issued'] : base;
 }
 
@@ -30,7 +31,7 @@ export interface ConsoleTabsProps {
 }
 
 /**
- * Accounts · Organisations · Operators · AI · Firmware · Activity · Settings (· Issued). One section at
+ * Accounts · Organisations · Operators · AI · Firmware · Engines · Activity · Settings (· Issued). One section at
  * a time instead of one long page, because the owner got lost in it on
  * 2026-10-12 ("it's easy to navigate. i got lost when i tried to accept her
  * invite"). The look is Home's tab row (`home/home.css`), restated under the

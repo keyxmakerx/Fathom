@@ -1,0 +1,9 @@
+# The Ubiquiti engine as the image ships it (ADR-0044). The dictionaries are corpus/dict/<platform>/;
+# fathom-server engine bundle builds the pack from them. Bump version when they change.
+engine: ubiquiti
+name: Ubiquiti
+vendor: ubiquiti
+version: 1
+platforms: [edgeos, unifi-sw]
+author: Fathom
+licence: CC-BY-SA-4.0

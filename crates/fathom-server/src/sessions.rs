@@ -292,6 +292,11 @@ pub const SWEEP_BATCH: i64 = 256;
 /// its own variable when a deployment needs one.
 pub const SETUP_STATE_MAX_PER_SOURCE: i32 = 600;
 
+/// How many view links one source may open in a [`SignInLimits::window`] (#50). A link opens
+/// at most 60 times an hour on its own (`view_links::OPENS_PER_HOUR`); this bounds a source
+/// trying many tokens, or many links, the setup-state way.
+pub const VIEW_LINK_OPENS_MAX_PER_SOURCE: i32 = 600;
+
 /// §13 item 7's shape, which the design does not specify. See
 /// `migrations/0013_sessions.sql` §D for the argument and
 /// `migrations/0014_session_hardening.sql` §0 for the correction to it; this
@@ -1753,20 +1758,41 @@ impl SessionStore {
     /// wants; a page reload is not, and an unauthenticated caller choosing how
     /// fast the sealed audit grows is the amplifier `0014` §B is written against.
     pub async fn check_setup_state_budget(&self, source: &str) -> Result<(), SessionError> {
+        self.check_page_budget("setup-state", SETUP_STATE_MAX_PER_SOURCE, source)
+            .await
+    }
+
+    /// `POST /view-links/open`'s per-source budget (#50): a page load by someone with no
+    /// account, so a bucket of its own for the reason [`Self::check_setup_state_budget`] gives,
+    /// at [`VIEW_LINK_OPENS_MAX_PER_SOURCE`]. Counted before the token is looked up, so a source
+    /// guessing tokens spends its budget whatever it guesses.
+    pub async fn check_view_link_budget(&self, source: &str) -> Result<(), SessionError> {
+        self.check_page_budget("view-link", VIEW_LINK_OPENS_MAX_PER_SOURCE, source)
+            .await
+    }
+
+    /// One page-load bucket: `bucket:` + the source under the `source` kind, in the sign-in
+    /// window and table, with no sealed entry.
+    async fn check_page_budget(
+        &self,
+        bucket: &str,
+        max: i32,
+        source: &str,
+    ) -> Result<(), SessionError> {
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         enter_session_custody(&tx).await?;
-        let key = format!("setup-state:{source}");
+        let key = format!("{bucket}:{source}");
         let count = self.count_attempt(&tx, "source", &key).await?.unwrap_or(0);
         leave_session_custody(&tx).await?;
         tx.commit().await?;
 
-        if count > SETUP_STATE_MAX_PER_SOURCE {
+        if count > max {
             // The line names the bucket, not the person: a source address is what
             // an operator needs to see a flood by.
             tracing::info!(
                 bucket = %key,
-                "a source has spent its setup-state budget for this window"
+                "a source has spent a page-load budget for this window"
             );
             return Err(SessionError::RateLimited {
                 retry_after_seconds: seconds_left_in_window(self.limits.window),
@@ -4706,7 +4732,7 @@ async fn query_sessions_in_organisation(
 /// an operator bound to the account is the operator plane's, disabled there.
 ///
 /// `by` is whoever disabled it, carried into each `account_signed_out` entry. The account's AI
-/// app connections end too: a token is a session an app holds.
+/// app connections end too: a token is a session an app holds; so do the view links it made.
 pub async fn end_every_session_of_disabled_account(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -4727,6 +4753,8 @@ pub async fn end_every_session_of_disabled_account(
     .await?;
     // And its AI app connections, by the same act (`ai::end_connections_of_disabled_account`).
     crate::ai::end_connections_of_disabled_account(tx, account).await?;
+    // And the view links it made (`view_links::end_links_of_disabled_account`).
+    crate::view_links::end_links_of_disabled_account(tx, account).await?;
     Ok(())
 }
 

@@ -1268,6 +1268,15 @@ async fn verify(
     state: &AdminState,
     signed: &Signed,
 ) -> Result<crate::sessions::VerifiedSession, Refusal> {
+    verify_session(state, signed).await
+}
+
+/// [`verify`] for a console route that carries its own state (`engines::admin_router`): the
+/// session, its address, and the placement layer's note of who reached the console.
+pub(crate) async fn verify_session<S: crate::signed::SignedRoutes + ?Sized>(
+    state: &S,
+    signed: &Signed,
+) -> Result<crate::sessions::VerifiedSession, Refusal> {
     // In a transaction of its own, committed whatever it decides: an advanced counter,
     // an idle death or an address-mismatch ending must stand (`Signed::verify_alone`).
     let session = signed.verify_alone(state).await?;
@@ -1293,13 +1302,6 @@ fn source_of(
     state.client_address.of(headers, extensions)
 }
 
-/// Read exactly `n` length-prefixed fields, and refuse anything else.
-///
-/// **Exactly**, not "at least" — `api.rs`'s rule, restated because it is the
-/// structural half of §4.5's claim: a body with a field this server does not
-/// read is a body whose sender believes something about this protocol that is
-/// not true, and a password quietly ignored is a password somebody thinks was
-/// accepted.
 fn invitation_response(invitation: &Invitation) -> Response {
     let mut out = Vec::with_capacity(128);
     crypto::lp(&mut out, invitation.subject.as_bytes());
