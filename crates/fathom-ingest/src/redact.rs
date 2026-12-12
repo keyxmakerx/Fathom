@@ -376,17 +376,33 @@ fn without_markers(text: &str) -> std::borrow::Cow<'_, str> {
 ///   name=admin password=<REDACTED:password> group=full` read clean. Anything else after it is read
 ///   as the named value: `enable secret <REDACTED:password> 12345678` reads `enable secret
 ///   12345678`, `… RO P@ssword` reads `… community P@ssword`.
-/// - **An unnamed value** (`username <REDACTED:unknown> privilege 15`, `snmp-server host
-///   <REDACTED:unknown> version 2c Pub1ic`) is a filled slot: it reads as `none`, a word the bare
-///   check never takes for a secret, so every word after it is read where it stands, as in the
-///   same line without the marker.
+/// - **An unnamed value** (`username <REDACTED:unknown> privilege 15`) is read twice, as `none`
+///   (a filled slot, so every later word stays where it stands) and as absent (with what its
+///   statement's device writes after it), and the line is refused if either reading is: a marker
+///   put where no secret was never hides one (`snmp-server host 192.0.2.1 <REDACTED:unknown>
+///   Pub1ic`, `snmp-server <REDACTED> user u1 grp1 v3 auth sha AuthPass1 …`).
 /// - **An attribute's value** under a name that names no secret (`uuid="<REDACTED:unknown>"`), or
 ///   a pair the gate redacted both sides of, leaves the reading.
 ///
-/// Text glued to a marker is text (`<REDACTED:password>Pp4q` reads `Pp4q`). Linear in the line's
-/// length: each value looks ahead at most [`AFTER_A_VALUE_WORDS`] words.
+/// Text glued to a marker is text (`<REDACTED:password>Pp4q` reads `Pp4q`). The rule this keeps,
+/// tested over every refused line in the corpus and this crate (`tests/after_gate.rs`): putting a
+/// marker into a line the bare check refuses never makes it pass, unless the marker fills the
+/// value's own slot. Linear in the line's length: two readings, and each value looks ahead at most
+/// [`AFTER_A_VALUE_WORDS`] words.
 pub fn looks_like_credential_after_gate(line: &str) -> bool {
     let words: Vec<AfterGate<'_>> = line.split_whitespace().map(after_gate_word).collect();
+    let form = Form::of(&words);
+    looks_like_credential_bare(&after_gate_reading(&words, &form, true))
+        || looks_like_credential_bare(&after_gate_reading(&words, &form, false))
+}
+
+/// One reading of a gated line for [`looks_like_credential_after_gate`]. `filled`: an unnamed
+/// marker reads as `none`, a filled slot; otherwise it reads as absent, with what its device wrote
+/// after it. Both are read, so a marker put where no secret was never hides one: the first keeps
+/// `snmp-server host 192.0.2.1 version 2c <REDACTED:unknown> udp-port 162` from reading `udp-port`
+/// as the community, the second keeps `snmp-server host 192.0.2.1 <REDACTED:unknown> Pub1ic` and
+/// `snmp-server <REDACTED> user … auth sha AuthPass1` from hiding the community and the keys.
+fn after_gate_reading(words: &[AfterGate<'_>], form: &Form, filled: bool) -> String {
     let mut out: Vec<&str> = Vec::with_capacity(words.len());
     let mut i = 0;
     while let Some(word) = words.get(i) {
@@ -413,16 +429,28 @@ pub fn looks_like_credential_after_gate(line: &str) -> bool {
                 // names it: `key 7`, `auth sha`, `authentication md5 key-string 7`,
                 // `message-digest-key 1 md5 7`.
                 let mut chain = 0;
-                for (back, w) in out.iter().rev().take(6).enumerate() {
-                    if names_a_value(unwrapped(w)) {
+                for back in 0..out.len().min(6) {
+                    let at = out.len() - 1 - back;
+                    let w = out.get(at).copied().unwrap_or("");
+                    let before = at.checked_sub(1).and_then(|b| out.get(b)).copied();
+                    if names_the_value(w) {
                         chain = back + 1;
-                    } else if !between_name_and_value(w) {
+                    } else if !between_name_and_value(w, before) {
                         break;
                     }
                 }
                 if chain == 0 {
-                    out.push("none");
                     i += 1;
+                    if filled {
+                        out.push("none");
+                    } else if words
+                        .get(i)
+                        .is_some_and(|w| matches!(w, AfterGate::Text(t, _) if t.chars().any(char::is_alphanumeric)))
+                    {
+                        // Absent, with what its statement's device writes after it, but not the
+                        // punctuation a person writes there (`admin <REDACTED> / 1234`).
+                        i = after_value(words, i, &[], form, false).0;
+                    }
                     continue;
                 }
                 (None, chain)
@@ -434,19 +462,65 @@ pub fn looks_like_credential_after_gate(line: &str) -> bool {
             .take(chain)
             .map(|w| unwrapped(w).to_lowercase())
             .collect();
-        match typed_after_value(&words, i + 1, &names) {
-            None => {
+        match after_value(words, i + 1, &names, form, own.is_some()) {
+            (_, false) => {
                 out.truncate(out.len().saturating_sub(chain));
                 i += 1;
             }
-            Some(typed) => {
+            (typed, true) => {
                 // A word typed beside the marker is read as the value its name names.
                 out.extend(own);
                 i = typed;
             }
         }
     }
-    looks_like_credential_bare(&out.join(" "))
+    out.join(" ")
+}
+
+/// Which statement a gated line is, for the words [`after_a_value`] passes over: each is passed
+/// over only after the statements whose syntax puts it there.
+#[derive(Default)]
+struct Form {
+    /// `snmp-server community`, Junos `set snmp community`.
+    community: bool,
+    /// `snmp-server user`, `snmpv3 user`.
+    snmp_user: bool,
+    /// `snmp-server host`.
+    snmp_host: bool,
+    /// `crypto isakmp key`.
+    isakmp: bool,
+    /// `tacacs-server host`, `radius-server host`.
+    aaa_host: bool,
+    /// `ntp authentication-key`.
+    ntp_key: bool,
+    /// Junos `set snmp trap-group NAME targets ADDR`.
+    trap_group: bool,
+}
+
+impl Form {
+    fn of(words: &[AfterGate<'_>]) -> Self {
+        let lower: Vec<String> = words
+            .iter()
+            .map(|w| match w {
+                AfterGate::Text(t, _) => unwrapped(t).to_lowercase(),
+                AfterGate::Filled(_) => String::new(),
+            })
+            .collect();
+        let mut form = Form::default();
+        for pair in lower.windows(2) {
+            match (pair[0].as_str(), pair[1].as_str()) {
+                ("snmp-server" | "snmp", "community") => form.community = true,
+                ("snmp-server" | "snmpv3", "user") => form.snmp_user = true,
+                ("snmp-server", "host") => form.snmp_host = true,
+                ("isakmp", "key") => form.isakmp = true,
+                ("tacacs-server" | "radius-server", "host") => form.aaa_host = true,
+                ("ntp", "authentication-key") => form.ntp_key = true,
+                ("snmp", "trap-group") => form.trap_group = true,
+                _ => {}
+            }
+        }
+        form
+    }
 }
 
 /// One word of a line the gate has been through.
@@ -521,55 +595,70 @@ fn after_gate_word(word: &str) -> AfterGate<'_> {
     }
 }
 
-/// How far [`typed_after_value`] looks past a value. The longest run a device writes there is
-/// four words (`address 192.0.2.1 255.255.255.0 no-xauth`, `view V1 RO 10`); past eight, the
-/// next word is read as the value.
+/// How far [`after_value`] looks past a value. The longest run a device writes there is four
+/// words (`address 192.0.2.1 255.255.255.0 no-xauth`, `view V RO 10`); past eight, the next word
+/// is read as the value.
 const AFTER_A_VALUE_WORDS: usize = 8;
 
-/// The first word from `at` that is typed beside a filled value, or `None` when only what the
-/// device writes after one follows ([`after_a_value`]) before the line ends or something else
-/// starts ([`ends_a_value`]). Another bare marker is passed over. `names` are the words that named
-/// the value, nearest first.
-fn typed_after_value(words: &[AfterGate<'_>], at: usize, names: &[String]) -> Option<usize> {
+/// Where the words a device writes after a filled value end, from `at`: the index, and whether
+/// the word there is typed beside the value (`true`) or the line ends or something else starts
+/// there ([`ends_a_value`], `false`). Another bare marker is passed over. `names` are the words
+/// that named the value, nearest first.
+fn after_value(
+    words: &[AfterGate<'_>],
+    at: usize,
+    names: &[String],
+    form: &Form,
+    own: bool,
+) -> (usize, bool) {
     let mut j = at;
     while j < at + AFTER_A_VALUE_WORDS {
-        let word = words.get(j)?;
-        if ends_a_value(word) {
-            return None;
+        let Some(word) = words.get(j) else {
+            return (j, false);
+        };
+        if ends_a_value(words, j, form, own) {
+            return (j, false);
         }
         let take = match word {
             AfterGate::Filled(Slot::Bare) => 1,
-            AfterGate::Filled(_) => return None,
-            AfterGate::Text(..) => after_a_value(words, j, j == at, names),
+            AfterGate::Filled(_) => return (j, false),
+            AfterGate::Text(..) => after_a_value(words, j, j == at, names, form),
         };
         if take == 0 {
-            return Some(j);
+            return (j, true);
         }
         j += take;
     }
-    Some(j)
+    (j, true)
 }
 
-/// How many words from `at` a device writes after a value, as each statement's own syntax puts
-/// them, or 0. Each word takes only the argument its statement gives it, and the argument is
-/// judged: a number only where a number goes, a name only when it is not shaped like a password.
+/// How many words from `at` a device writes after a value, as its statement's own syntax puts
+/// them ([`Form`]), or 0. Each word is passed over only after the statements that take it, with
+/// only the argument it takes there, and the argument is judged: a number only in its range, a
+/// name only when it has no digit ([`a_device_name`]), an address only when it is one.
 ///
 /// - `snmp-server community STRING [view NAME] {ro|rw} [ACL]`: "Cisco IOS in a Nutshell", 2nd ed.,
-///   `snmp-server community` (O'Reilly), read 2026-12-12. A standard IP access list is numbered
-///   1–99 or 1300–1999 (Cisco, "IP Access List Overview", IOS XE 15.2S configuration guide, read
-///   2026-12-12). Junos's `set snmp community NAME authorization read-only|read-write` and
-///   `clients PREFIX`.
+///   `snmp-server community` (O'Reilly), read 2026-12-12; `[ipv6 NACL]` in later releases. A
+///   standard IP access list is numbered 1–99 or 1300–1999 (Cisco, "IP Access List Overview", IOS
+///   XE 15.2S configuration guide, read 2026-12-12). Junos's `set snmp community NAME authorization
+///   read-only|read-write` and `clients PREFIX`.
+/// - `snmp-server user … priv aes 128 KEY access ACL`, `snmp-server host … COMMUNITY udp-port N`,
+///   and `tacacs-server`/`radius-server host … key KEY port|auth-port|acct-port N timeout N`.
 /// - `crypto isakmp key [0|6] KEY {address ADDR [MASK] | ipv6 ADDR/PREFIX | hostname FQDN}
 ///   [no-xauth]`: Cisco IOS Security Command Reference, Commands A to C, `crypto isakmp key`, read
 ///   2026-12-12 (the host name is the peer's fully qualified domain name).
 /// - `ntp authentication-key N md5 KEY [encryption-type]`: Cisco Community, "NTP encryption",
 ///   quoting the command's syntax, read 2026-12-12. Only after `authentication-key … md5`, and
 ///   only one or two digits (the types IOS writes are 0, 6 and 7).
-/// - `snmp-server host … COMMUNITY udp-port N`, `tacacs-server host … port N timeout N`,
-///   `username NAME privilege N`, `… level N`, `snmp-server … version 1|2c|3`, `informs`,
-///   `traps`, `encrypted`, `su`; `snmp-server community … ipv6 NACL` and `snmp-server user … priv
-///   aes 128 KEY access ACL`.
-fn after_a_value(words: &[AfterGate<'_>], at: usize, first: bool, names: &[String]) -> usize {
+/// - Junos `set snmp trap-group NAME targets ADDR` (the repository's documented branch fixture),
+///   where the gate redacts `targets` too: an address after the name.
+fn after_a_value(
+    words: &[AfterGate<'_>],
+    at: usize,
+    first: bool,
+    names: &[String],
+    form: &Form,
+) -> usize {
     let arg = |k: usize| match words.get(at + k) {
         Some(AfterGate::Text(t, false)) => Some(unwrapped(t)),
         _ => None,
@@ -588,31 +677,37 @@ fn after_a_value(words: &[AfterGate<'_>], at: usize, first: bool, names: &[Strin
                 && a.parse::<u64>().is_ok_and(|n| (lo..=hi).contains(&n))
         })
     };
+    let acl = |k: usize| {
+        number_in(k, 1, 99) || number_in(k, 1300, 1999) || arg(k).is_some_and(a_device_name)
+    };
+    let address = |a: &str| an_ipv4_address(a) || an_ipv6_address(a);
     let with = |ok: bool| if ok { 2 } else { 0 };
     match lower.as_str() {
-        "read-only" | "read-write" | "su" | "encrypted" | "informs" | "traps" | "no-xauth" => 1,
-        "ro" | "rw" | "access" => {
-            if number_in(1, 1, 99) || number_in(1, 1300, 1999) || arg(1).is_some_and(a_device_name)
-            {
+        "ro" | "rw" if form.community => {
+            if acl(1) {
                 2
             } else {
                 1
             }
         }
-        "view" => with(arg(1).is_some_and(a_device_name)),
-        "authorization" => with(
+        "read-only" | "read-write" if form.community => 1,
+        "view" if form.community => with(arg(1).is_some_and(a_device_name)),
+        "authorization" if form.community => with(
             arg(1).is_some_and(|a| matches!(a.to_lowercase().as_str(), "read-only" | "read-write")),
         ),
-        "version" => {
-            with(arg(1).is_some_and(|a| matches!(a.to_lowercase().as_str(), "1" | "2c" | "3")))
-        }
-        "hostname" => with(arg(1).is_some_and(a_domain_name)),
-        "port" | "udp-port" | "auth-port" | "acct-port" => with(number_in(1, 1, 65_535)),
-        "timeout" | "retransmit" => with(number_in(1, 1, 1_000)),
-        "level" | "privilege" => with(number_in(1, 0, 15)),
-        "mask" => with(arg(1).is_some_and(an_ipv4_address)),
-        "clients" => with(arg(1).is_some_and(|a| an_ipv4_address(a) || an_ipv6_address(a))),
-        "address" => {
+        "clients" if form.community => with(arg(1).is_some_and(address)),
+        "ipv6" if form.community => with(arg(1).is_some_and(a_device_name)),
+        "access" if form.snmp_user => with(acl(1)),
+        "emode" if form.snmp_user => with(arg(1).is_some_and(|a| {
+            matches!(
+                a.to_lowercase().as_str(),
+                "des" | "aes" | "3des" | "aes128" | "aes256"
+            )
+        })),
+        "udp-port" if form.snmp_host => with(number_in(1, 1, 65_535)),
+        "port" | "auth-port" | "acct-port" if form.aaa_host => with(number_in(1, 1, 65_535)),
+        "timeout" | "retransmit" if form.aaa_host => with(number_in(1, 1, 1_000)),
+        "address" if form.isakmp => {
             if arg(1).is_some_and(|a| a.eq_ignore_ascii_case("ipv6"))
                 && arg(2).is_some_and(an_ipv6_address)
             {
@@ -627,12 +722,17 @@ fn after_a_value(words: &[AfterGate<'_>], at: usize, first: bool, names: &[Strin
                 0
             }
         }
-        "ipv6" => with(arg(1).is_some_and(|a| an_ipv6_address(a) || a_device_name(a))),
-        _ if first
+        "ipv6" if form.isakmp => with(arg(1).is_some_and(an_ipv6_address)),
+        "mask" if form.isakmp => with(arg(1).is_some_and(an_ipv4_address)),
+        "hostname" if form.isakmp => with(arg(1).is_some_and(a_domain_name)),
+        "no-xauth" if form.isakmp => 1,
+        "targets" if form.trap_group => with(arg(1).is_some_and(address)),
+        _ if form.trap_group && address(w) => 1,
+        _ if form.ntp_key
+            && first
             && w.len() <= 2
             && w.chars().all(|c| c.is_ascii_digit())
-            && names.iter().any(|n| n == "md5")
-            && names.iter().any(|n| n == "authentication-key") =>
+            && names.iter().any(|n| n == "md5") =>
         {
             1
         }
@@ -640,16 +740,14 @@ fn after_a_value(words: &[AfterGate<'_>], at: usize, first: bool, names: &[Strin
     }
 }
 
-/// A view, access list or host name a device takes after its word, and not shaped like a
-/// password: letters, digits, `-` and `_`, and never lower case beside a digit (`hunter2`,
-/// `acl10`), a symbol (`P@ssword`) or [`shaped_like_a_typed_password`].
+/// A view or access list name a device takes after its word: letters, `-` and `_`, and no digit,
+/// so a password with a digit in it (`hunter2`, `PASSWORD2026`, `HUNTER22`, `12345678`) is never
+/// taken for one. One with no digit and no symbol (`RO Abcdefgh`) is: a known limit.
 fn a_device_name(word: &str) -> bool {
-    !word.is_empty()
+    word.chars().any(|c| c.is_ascii_alphabetic())
         && word
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        && (!word.chars().any(|c| c.is_ascii_digit()) || !word.chars().any(char::is_lowercase))
-        && !shaped_like_a_typed_password(word)
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, '-' | '_'))
 }
 
 /// A fully qualified domain name: two or more labels of letters, digits and `-`, the last all
@@ -691,31 +789,40 @@ fn an_ipv6_address(word: &str) -> bool {
         && len.is_none_or(|l| l.len() <= 3 && l.parse::<u8>().is_ok_and(|n| n <= 128))
 }
 
-/// A word after a value's slot that starts something else: the next secret's name, a
-/// `name=value` pair or tag of its own, a comment.
-fn ends_a_value(word: &AfterGate<'_>) -> bool {
-    let AfterGate::Text(t, pair) = word else {
+/// A word after a filled value that starts something its statement's device writes next, so the
+/// value's slot ends there: the next SNMPv3 key's name (`priv`, Omada's `epwd`) after `snmp-server
+/// user`, an element's end tag, Junos's `## SECRET-DATA`, and after a value named in its own word
+/// (`password=<REDACTED:password>`) the next `name=value` pair. Nothing else: a word that merely
+/// names a secret is read as the value, so a marker put before it hides nothing.
+fn ends_a_value(words: &[AfterGate<'_>], at: usize, form: &Form, own: bool) -> bool {
+    let Some(AfterGate::Text(t, pair)) = words.get(at) else {
         return false;
     };
+    let t: &str = t;
+    if t.starts_with("</")
+        || (t == "##"
+            && matches!(words.get(at + 1), Some(AfterGate::Text(n, _)) if n.eq_ignore_ascii_case("SECRET-DATA")))
+    {
+        return true;
+    }
+    let lower = unwrapped(t).to_lowercase();
+    if form.snmp_user && (matches!(lower.as_str(), "priv" | "epwd") || lower.starts_with("priv-")) {
+        return true;
+    }
+    if !own {
+        return false;
+    }
     if *pair {
         return true;
     }
-    let t: &str = t;
-    if matches!(t, "#" | "##" | "!" | "//") || t.starts_with('<') {
-        return true;
-    }
-    if let Some((key, _)) = t.split_once('=') {
+    t.split_once('=').is_some_and(|(key, _)| {
         let key = key.trim_start_matches(['[', '(']);
-        if key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
             && key
                 .chars()
                 .all(|c| c.is_alphanumeric() || "-_.:".contains(c))
             && !shaped_like_a_typed_password(key)
-        {
-            return true;
-        }
-    }
-    names_a_value(unwrapped(t))
+    })
 }
 
 /// A word shaped like something a person typed as a password: [`strong_shaped`], or a short one
@@ -734,11 +841,32 @@ fn shaped_like_a_typed_password(word: &str) -> bool {
             && !names_an_algorithm(&lower))
 }
 
-/// Words a device writes between a secret's name and the secret: a key type or id, an
-/// algorithm, an encoding.
-fn between_name_and_value(word: &&str) -> bool {
+/// A word that names the filled value after it in a chain: a plain word ([`names_a_value`]), with
+/// only a `:`, `=` or quotes around it. A placeholder (`<secret>`, `{BGP_KEY}`) or a word in prose
+/// punctuation (`(console pw)`) is a value or a sentence, not the name of one.
+fn names_the_value(word: &str) -> bool {
+    let t = word.trim_end_matches([':', '=']).trim_matches(['"', '\'']);
+    !t.is_empty()
+        && t.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        && names_a_value(t)
+}
+
+/// Words a device writes between a secret's name and the secret: a key type (one digit: `secret
+/// 5`, `key 7`), a key id after the words that take one (`authentication-key 1`,
+/// `message-digest-key 10`), an algorithm and its size (`sha`, `aes 128`), an encoding
+/// (`ascii-text`, `hexadecimal`). A longer number is read as the value, not passed over.
+fn between_name_and_value(word: &str, before: Option<&str>) -> bool {
     let w = word.to_lowercase();
-    (w.len() <= 3 && w.chars().all(|c| c.is_ascii_digit()))
+    let before = before
+        .map(|b| unwrapped(b).to_lowercase())
+        .unwrap_or_default();
+    let digits = !w.is_empty() && w.chars().all(|c| c.is_ascii_digit());
+    (digits && w.len() == 1)
+        || (digits
+            && w.len() <= 5
+            && matches!(before.as_str(), "authentication-key" | "message-digest-key"))
+        || (matches!(w.as_str(), "128" | "192" | "256") && before == "aes")
         || matches!(
             w.as_str(),
             "sha"
@@ -759,7 +887,9 @@ fn between_name_and_value(word: &&str) -> bool {
                 | "local"
                 | "remote"
         )
-        || names_an_algorithm(&w)
+        // A cipher, not a Diffie-Hellman group (`keys group14` names no key after it).
+        || (names_an_algorithm(&w)
+            && !["group", "dh", "ecp", "modp"].iter().any(|g| w.starts_with(g)))
 }
 
 /// A word whose value is a secret: a [`SECRET_WORD_LIST`] word, a typed one (`pw`, `wifi:`), an SNMPv3 key

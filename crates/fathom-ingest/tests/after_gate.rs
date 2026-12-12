@@ -192,6 +192,20 @@ fn a_password_typed_beside_a_marker_is_still_refused() {
         "snmp-server host <REDACTED:unknown> Pub1ic",
         // `<REDACTED>` is a marker of the same grammar: a value typed beside it is still read.
         "enable secret <REDACTED> Pp4q",
+        // The director's re-check (2026-12-12): an unnamed marker must not become the community
+        // or hide the keys after it, and an argument word only after the statements that take it,
+        // with no digit in a name.
+        "snmp-server host 192.0.2.1 <REDACTED:unknown> Pub1ic",
+        "snmp-server host 192.0.2.1 version 2c <REDACTED:unknown> Pub1ic",
+        "snmp-server host 192.0.2.1 traps version 2c <REDACTED:unknown> Pub1ic",
+        "snmp-server host 192.0.2.1 informs version 2c <REDACTED:unknown> Pub1ic",
+        "snmp-server <REDACTED> user u1 grp1 v3 auth sha AuthPass1 priv aes 128 PrivPass1",
+        "enable secret <REDACTED:password> RO 12345678",
+        "psk <REDACTED:psk> access 87654321",
+        "snmp-server community <REDACTED:snmp-community> RO PASSWORD2026",
+        "snmp-server community <REDACTED:snmp-community> view HUNTER22 RO",
+        "snmp-server community <REDACTED:snmp-community> RO 12345678",
+        "tacacs-server key <REDACTED:tacacs-key> port 49",
     ] {
         assert!(looks_like_credential_after_gate(line), "{line}");
     }
@@ -209,7 +223,7 @@ fn the_three_forms_and_an_attribute_read_clean() {
         "snmp-server user u g v3 auth sha <REDACTED:password> priv aes 128 <REDACTED:password>",
         "snmp-server host 192.0.2.1 version 2c <REDACTED:snmp-community> udp-port 162",
         "tacacs-server host 192.0.2.6 key 7 <REDACTED:tacacs-key>",
-        "snmp-server community <REDACTED:snmp-community> view V1 RO 10",
+        "snmp-server community <REDACTED:snmp-community> view RO-VIEW RO 10",
         "snmp-server community <REDACTED:snmp-community> RO SNMP-ACL",
         "username <REDACTED:unknown> privilege 15 secret 5 <REDACTED:password>",
         "radius-server host 192.0.2.7 auth-port 1812 acct-port 1813 key 7 <REDACTED:password>",
@@ -240,8 +254,10 @@ fn the_three_forms_and_an_attribute_read_clean() {
         "crypto isakmp key <REDACTED:psk> ipv6 2001:db8::1/128",
         "tacacs-server host 192.0.2.6 key <REDACTED:tacacs-key> timeout 5",
         "username <REDACTED:unknown> privilege 15 secret 9 <REDACTED:password>",
-        "snmp-server host <REDACTED:unknown> version 2c <REDACTED:snmp-community>",
         "enable secret <REDACTED>",
+        "set snmp trap-group <REDACTED:snmp-community> <REDACTED:unknown> 192.0.2.20",
+        "set snmp trap-group <REDACTED:snmp-community> targets 192.0.2.20",
+        "snmp-server user ops local grp smode v3 slev authPriv cmode SHA cpwd <REDACTED:password> emode DES epwd <REDACTED:password>",
         "set system root-authentication encrypted-password \"<REDACTED>\"",
     ] {
         assert!(!looks_like_credential_after_gate(line), "{line}");
@@ -257,4 +273,263 @@ fn an_unnamed_marker_leaves_the_words_after_it_where_they_stand() {
     assert!(looks_like_credential_after_gate(
         "snmp-server host <REDACTED:unknown> version 2c Pub1ic"
     ));
+}
+
+/// Every checked-in fixture through its reader (the gate), then the after-gate check: a capture the
+/// gate stored is never refused for what the gate left in it (2026-12-12, the director's re-check:
+/// the Junos branch fixture's `trap-group … targets` line was).
+#[test]
+fn every_fixture_reads_clean_after_the_gate() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).expect("the fixtures are checked in") {
+        let path = entry.expect("a fixture").path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_owned();
+        let (platform, read): (&str, Reader) = if name.starts_with("junos-srx") {
+            ("junos-srx", fathom_ingest::ingest)
+        } else if name.starts_with("opnsense") && name.ends_with(".csv") {
+            ("opnsense", fathom_ingest::csv::ingest_csv)
+        } else {
+            panic!("{name}: a fixture with no reader named here; add it");
+        };
+        let paste = std::fs::read(&path).expect("reads");
+        let out = read(&paste, &dict(platform)).expect("within the caps");
+        for line in out.capture.text().lines() {
+            assert!(
+                !looks_like_credential_after_gate(line),
+                "{name}: a gated line is refused: {line:?}"
+            );
+        }
+        seen += 1;
+    }
+    assert!(seen >= 3, "{seen}");
+}
+
+/// Every marker form the gate's grammar reads: each label's, and `<REDACTED>`.
+const MARKERS: [&str; 7] = [
+    "<REDACTED:psk>",
+    "<REDACTED:cert-key>",
+    "<REDACTED:snmp-community>",
+    "<REDACTED:tacacs-key>",
+    "<REDACTED:password>",
+    "<REDACTED:unknown>",
+    "<REDACTED>",
+];
+
+/// The string literals in a Rust source, one per line of text they hold.
+fn literals(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        // A comment, a char literal (`'"'`) or a lifetime holds no literal.
+        if c == '/' && chars.peek() == Some(&'/') {
+            for c in chars.by_ref() {
+                if c == '\n' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if c == '\'' {
+            let mut ahead = chars.clone();
+            match (ahead.next(), ahead.next()) {
+                (Some('\\'), _) => {
+                    for c in chars.by_ref() {
+                        if c == '\'' {
+                            break;
+                        }
+                    }
+                    // The escape's own quote, then the closing one.
+                    if chars.peek() == Some(&'\'') {
+                        chars.next();
+                    }
+                }
+                (Some(_), Some('\'')) => {
+                    chars.next();
+                    chars.next();
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if c != '"' {
+            continue;
+        }
+        let mut lit = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next() {
+                    Some('n') => lit.push('\n'),
+                    Some('t') => lit.push('\t'),
+                    Some('\n') => {
+                        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                            chars.next();
+                        }
+                    }
+                    Some(other) => lit.push(other),
+                    None => break,
+                },
+                '"' => break,
+                c => lit.push(c),
+            }
+        }
+        out.extend(lit.lines().map(str::to_owned));
+    }
+    out
+}
+
+/// Words a device writes around a value but never as one, for [`takes_the_value_slot`]. Held here,
+/// apart from the check's own grammar, so the test does not grade the check by itself.
+const DEVICE_WORDS: [&str; 39] = [
+    "ro",
+    "rw",
+    "read-only",
+    "read-write",
+    "view",
+    "priv",
+    "auth",
+    "access",
+    "address",
+    "ipv6",
+    "hostname",
+    "mask",
+    "no-xauth",
+    "port",
+    "udp-port",
+    "auth-port",
+    "acct-port",
+    "timeout",
+    "retransmit",
+    "authorization",
+    "clients",
+    "targets",
+    "md5",
+    "sha",
+    "aes",
+    "des",
+    "3des",
+    "emode",
+    "epwd",
+    "##",
+    "secret-data",
+    "simple",
+    "plain",
+    "text",
+    "ascii-text",
+    "hexadecimal",
+    "local",
+    "remote",
+    "encrypted",
+];
+
+fn device_word(word: &str) -> bool {
+    let w = word
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | ','))
+        .to_lowercase();
+    DEVICE_WORDS.contains(&w.as_str())
+        || !w.chars().any(char::is_alphanumeric)
+        || (!w.is_empty()
+            && w.chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == '/'))
+        || (w.contains(':')
+            && w.chars()
+                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '/'))
+}
+
+/// Whether a marker put at `at` fills a value's own slot rather than sitting beside a secret: the
+/// words before it name a secret (with only device words between), and only device words follow
+/// it. `snmp-server community RO` is refused because the bare check reads `RO` as the community;
+/// `snmp-server community <REDACTED:snmp-community> RO` is that line with its value, not a line
+/// that hides one.
+fn takes_the_value_slot(words: &[&str], at: usize) -> bool {
+    let named = words[..at].iter().rev().take(6).try_fold(false, |_, w| {
+        let bare = w
+            .trim_end_matches([':', '='])
+            .trim_matches(['"', '\''])
+            .to_lowercase();
+        if fathom_ingest::redact::names_a_secret(&bare) {
+            Err(true)
+        } else if device_word(w) {
+            Ok(false)
+        } else {
+            Err(false)
+        }
+    });
+    matches!(named, Err(true)) && words[at..].iter().all(|w| device_word(w))
+}
+
+/// THE RULE (the director's re-check, 2026-12-12): putting a marker into a line the bare check
+/// refuses never makes it pass. Only a marker that replaces the secret may, and an inserted one
+/// replaces nothing. Every refused line in the corpus and in this crate's source and tests, with
+/// each marker form inserted at every word.
+#[test]
+fn a_marker_put_into_a_refused_line_never_makes_it_pass() {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = crate_dir
+        .ancestors()
+        .nth(2)
+        .expect("repo root")
+        .to_path_buf();
+    let mut lines: Vec<String> = Vec::new();
+    for dir in [crate_dir.join("src"), crate_dir.join("tests")] {
+        for entry in std::fs::read_dir(dir).expect("reads") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                lines.extend(literals(&std::fs::read_to_string(&path).expect("reads")));
+            }
+        }
+    }
+    let mut stack = vec![root.join("corpus")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).expect("reads") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                lines.extend(text.lines().map(str::to_owned));
+            }
+        }
+    }
+    lines.sort();
+    lines.dedup();
+    let refused: Vec<&String> = lines
+        .iter()
+        // A line that already holds a marker is refused for reading it as text, which is what
+        // this check replaces; it is not a refused line to put one into.
+        .filter(|l| l.len() <= 400 && !l.contains("<REDACTED") && looks_like_credential_bare(l))
+        .collect();
+    assert!(refused.len() >= 500, "{}", refused.len());
+    let mut passed = Vec::new();
+    for line in &refused {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        for at in 0..=words.len() {
+            if takes_the_value_slot(&words, at) {
+                continue;
+            }
+            for m in MARKERS {
+                let mut with = words.clone();
+                with.insert(at, m);
+                let with = with.join(" ");
+                if !looks_like_credential_after_gate(&with) {
+                    passed.push(with);
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+        passed.is_empty(),
+        "{} lines passed once a marker was put in; the first 40:\n{}",
+        passed.len(),
+        passed
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }

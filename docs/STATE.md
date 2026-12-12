@@ -1541,12 +1541,18 @@ failures, staleness and an out-of-date keys file reach the console banner.
   read as a password when it ends a note (`pass Te1a`) are known limits. The server's re-check of a
   stored `Capture`, and the device reader, read the gate's markers (`<REDACTED:label>` for the gate's
   own labels, and `<REDACTED>`) as filled values (`looks_like_credential_after_gate`), so a redacted
-  paste is no longer refused; every other field reads a marker as text. After a marker only what that
-  statement's device writes there is passed over (an ACL number after `RO`, an address after
-  `address`, a port after `port`), and its argument is judged; anything else is read as the value.
-  Still not read as one: words after a comment mark (`## 12345678`), a `name=value` pair, a
-  letters-only ACL or view name after `RO`/`view` (`RO Abcdefgh`), and, as without a marker, a word no
-  name points at (`<REDACTED> Pp4q`). Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
+  paste is no longer refused; every other field reads a marker as text. After a named marker only
+  what that statement's device writes there is passed over (an ACL after `snmp-server community …
+  RO`, an address after `crypto isakmp key … address`, a port after `tacacs-server host … port`),
+  and its argument is judged; anything else is read as the value. An unnamed marker is read both as
+  a filled slot and as absent, and refused if either reading is. A test puts every marker form at
+  every word of every refused line in the corpus and the ingest crate, and requires each to stay
+  refused unless the marker fills the value's own slot; another runs every fixture through the gate
+  and the check. Accepted limits: a domain-shaped password after `hostname` (`p4ss.word.io`), an
+  address-shaped one after `address`, an NTP key's one- or two-digit type, a letters-only ACL or view
+  name after `RO`/`view` (`RO Abcdefgh`), and, as without a marker, a word no name points at
+  (`<REDACTED> Pp4q`). A view or ACL name with a digit in it (`view V1`), and an `snmp-server host`
+  whose address the gate redacted, are refused (the safe way). Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
   secrets in plan text, batch comments, history under undeclared keys, canvas-editor paste), #145 the
   quoting and wrapped tails, and #104's own PR the RouterOS and pfSense secrets that reached the note
   box. How EdgeOS quotes a value holding a space or `'` is still not established from a source.
