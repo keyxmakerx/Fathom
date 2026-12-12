@@ -487,7 +487,10 @@ async fn app(
         explainers: Arc::new(
             design_api::load_explainers(&repo_root()).expect("load the real corpus explainers"),
         ),
-        client_address: fathom_server::client_address::ClientAddress::peer(),
+        // The sign-in routes' test header, so a test that is ABOUT a per-address budget
+        // (`one_address_guessing_view_link_tokens_…`) names its own address; a request without
+        // it is the peer, as before.
+        client_address: ClientAddress::header(TEST_SOURCE_HEADER),
         live,
         invitation_limits: fathom_server::invitations::Limits::STANDARD,
         ai_connector: None,
@@ -10932,7 +10935,7 @@ async fn d50_open(addr: SocketAddr, token: &str) -> (String, Vec<u8>) {
 }
 
 async fn d50_opened_entries(organisation: OrganisationId) -> i64 {
-    support::superuser_client()
+    support::superuser_client_on_test_database()
         .await
         .query_one(
             "SELECT count(*) FROM chain_entries WHERE organisation_id = $1 \
@@ -11036,7 +11039,7 @@ async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_
         7 * 86_400
     );
     // The token is stored only as its hash.
-    let stored: Vec<u8> = support::superuser_client()
+    let stored: Vec<u8> = support::superuser_client_on_test_database()
         .await
         .query_one(
             "SELECT token_hash FROM view_links WHERE id = $1",
@@ -11048,7 +11051,7 @@ async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_
     assert_eq!(stored.len(), 32);
     assert!(!hex(&stored).contains(&layout_token[3..]));
     // The snapshot is sealed: the hostname is nowhere in the row, as text or as hex.
-    let row_text: String = support::superuser_client()
+    let row_text: String = support::superuser_client_on_test_database()
         .await
         .query_one(
             "SELECT t::text FROM view_links t WHERE id = $1",
@@ -11170,7 +11173,7 @@ async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_
         .expect("enable");
     let (status, _) = d50_open(addr, &full_token).await;
     assert_eq!(status, "410", "enabling the maker again revives none");
-    let ended_by: Option<String> = support::superuser_client()
+    let ended_by: Option<String> = support::superuser_client_on_test_database()
         .await
         .query_one(
             "SELECT ended_by FROM view_links WHERE made_by = $1 AND notes",
@@ -11188,7 +11191,7 @@ async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_
     let seconds_token = text_of(&parsed(&body), "token");
     let (status, _) = d50_open(addr, &seconds_token).await;
     assert_eq!(status, "200");
-    let grant: String = support::superuser_client()
+    let grant: String = support::superuser_client_on_test_database()
         .await
         .query_one(
             "SELECT id FROM scope_grants WHERE subject_id = $1 AND capability = 'steward'",
@@ -11224,7 +11227,7 @@ async fn a_view_link_shows_its_snapshot_at_its_ticks_to_someone_with_no_account_
     let (status, _) = d50_open(addr, &last_token).await;
     assert_eq!(status, "410", "turning links on again revives none");
     // And the switch's generation only climbs, whoever writes it.
-    let lowered = support::superuser_client()
+    let lowered = support::superuser_client_on_test_database()
         .await
         .execute(
             "UPDATE view_link_settings SET generation = 1 WHERE organisation_id = $1",
@@ -11304,6 +11307,41 @@ async fn a_view_link_takes_sixty_opens_an_hour_and_then_says_when_to_come_back()
         &d50_open_body(&token),
     )
     .await;
+    assert_eq!(status, "429");
+    assert!(head.to_ascii_lowercase().contains("retry-after:"), "{head}");
+}
+
+/// One address may open at most `VIEW_LINK_OPENS_MAX_PER_SOURCE` view links a window, whatever
+/// tokens it tries; a token not shaped like one is refused before the database and costs
+/// nothing.
+#[tokio::test]
+async fn one_address_guessing_view_link_tokens_runs_out_of_budget() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let source = unique("guesser");
+    let open = |token: String| {
+        let headers = [(TEST_SOURCE_HEADER, source.clone())];
+        async move {
+            raw_request_full(
+                addr,
+                "POST",
+                "/view-links/open",
+                &headers,
+                &d50_open_body(&token),
+            )
+            .await
+        }
+    };
+    for n in 0..2_000 {
+        let (status, _, _) = open(format!("vl_{n}")).await;
+        assert_eq!(status, "404", "a malformed token, {n}");
+    }
+    for n in 0..fathom_server::sessions::VIEW_LINK_OPENS_MAX_PER_SOURCE {
+        let (status, _, _) = open(format!("vl_{:064x}", n + 1)).await;
+        assert_eq!(status, "404", "guess {n}");
+    }
+    let (status, head, _) = open(format!("vl_{}", "f".repeat(64))).await;
     assert_eq!(status, "429");
     assert!(head.to_ascii_lowercase().contains("retry-after:"), "{head}");
 }

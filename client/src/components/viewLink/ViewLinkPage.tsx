@@ -2,7 +2,8 @@
 // sign-in. It opens the link once, draws the snapshot on the ordinary canvas with nothing to
 // edit, and says plainly what it is: a snapshot, from when, until when, and at which levels.
 // No third-party resource is fetched and the page asks for no referrer, so the link in the
-// address bar goes nowhere else (W3C TAG, "Good Practices for Capability URLs", 2014).
+// address bar goes nowhere else (W3C TAG, "Good Practices for Capability URLs", 2014). Once read,
+// the link's secret leaves the address bar and the browser's history.
 
 import { useEffect, useMemo, useState } from 'react';
 
@@ -40,8 +41,16 @@ export function isViewPath(pathname: string): boolean {
 export function ViewLinkPage({ location = window.location }: { location?: { pathname: string; hash: string } }) {
   const [token] = useState(() => viewTokenFromLocation(location));
   const [state, setState] = useState<State>(() =>
-    token == null ? { kind: 'refused', words: 'This address is not a whole view link. Ask whoever sent it for the link again.' } : { kind: 'opening' },
+    token == null
+      ? { kind: 'refused', words: 'This address is not a whole view link. Open the link you were sent again, or ask whoever sent it for it.' }
+      : { kind: 'opening' },
   );
+
+  useEffect(() => {
+    // Read once, then out of the address bar and the browser's history: the link is the key to
+    // the snapshot, and history is where a shared computer keeps it.
+    if (token != null && location === window.location) window.history.replaceState(null, '', location.pathname);
+  }, [token, location]);
   const [selected, setSelected] = useState<Selection | null>(null);
   const [zoom, setZoom] = useState(100);
 

@@ -138,7 +138,10 @@ export function ViewLinkSection({
               <input type="checkbox" checked={addresses} onChange={(e) => setAddresses(e.target.checked)} />
               <span>
                 <strong>Addresses</strong>
-                <span className="org-field__hint"> IP addresses, VLANs and interface descriptions.</span>
+                <span className="org-field__hint">
+                  {' '}
+                  IP addresses, VLANs and interface descriptions. Descriptions are typed text too, so read them first.
+                </span>
               </span>
             </label>
             <label className="org-radio">

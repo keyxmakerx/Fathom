@@ -1633,6 +1633,47 @@ mod tests {
         assert!(read.contains("C-0142"), "{read}");
     }
 
+    /// Every text field any tier lists goes through the same screening in a view link as in an
+    /// AI key's reading, so whatever the shared detector learns to recognise, a view link
+    /// leaves out too. Each listed field of each listed kind is given a line the detector
+    /// knows; none of them may reach the snapshot, at every tier at once.
+    #[test]
+    fn every_listed_field_of_a_view_link_is_screened_like_an_ai_reading() {
+        use fathom_graph::BatchId;
+        use fathom_ir::scalar;
+        const LINE: &str = "snmp-server community s3cr3tR0 RO";
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(700)), "every listed field")
+            .expect("open batch");
+        let mut set = 0usize;
+        for (n, row) in NODES.iter().enumerate() {
+            let Ok(node) = g.insert_node(row.kind, fathom_id::Ulid(701 + n as u128), prov(7))
+            else {
+                continue;
+            };
+            for (key, _) in row.fields {
+                if g.set_field(node.into(), *key, scalar::Text(LINE.into()), prov(7))
+                    .is_ok()
+                {
+                    set += 1;
+                }
+            }
+        }
+        g.end_batch().expect("close batch");
+        assert!(set >= 40, "only {set} text fields could be set");
+
+        let every: BTreeSet<Tier> = Tier::ALL.into_iter().collect();
+        let out = public_snapshot(&g, &every, 1).expect("a snapshot");
+        let text =
+            String::from_utf8(fathom_workspace::write_plain(&out.graph).expect("plain")).unwrap();
+        assert!(!text.contains("s3cr3tR0"), "{text}");
+        assert!(
+            out.withheld >= set - WRITTEN_TEXT.len(),
+            "{} of {set}",
+            out.withheld
+        );
+    }
+
     /// ADR-0076: a spare reaches an AI by sort, model and state, never by serial; its price
     /// (a custom-field value) only at the notes tier, and no other owner's custom field at all.
     #[test]

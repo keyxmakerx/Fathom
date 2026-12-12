@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use axum::body::Bytes;
 use axum::extract::{Path as PathExtractor, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, Extensions, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -260,8 +260,14 @@ async fn end_handler(
 }
 
 /// `POST /view-links/open`: no session, no signature. See `view_links::open`.
+///
+/// Cheapest first: the body's size and shape, then the token's own shape, all before the
+/// database; then the source's page-load budget (`SessionStore::check_view_link_budget`), so a
+/// source guessing tokens spends its budget; only then a transaction.
 async fn open_handler(
     State(state): State<DesignApiState>,
+    headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Result<Response, RouteError> {
     if body.len() > OPEN_BODY_MAX {
@@ -275,6 +281,22 @@ async fn open_handler(
         },
         _ => return Ok(view_link_response(ViewLinkError::NotFound)),
     };
+    if !view_links::is_token_shaped(&token) {
+        return Ok(view_link_response(ViewLinkError::NotFound));
+    }
+    let source = state.client_address.of(&headers, &extensions);
+    match state.sessions.check_view_link_budget(&source).await {
+        Ok(()) => {}
+        Err(SessionError::RateLimited {
+            retry_after_seconds,
+        }) => {
+            return Ok(view_link_response(ViewLinkError::Busy {
+                why: "Too many view links have been opened from here. Try again later.",
+                retry_after_seconds: Some(retry_after_seconds),
+            }))
+        }
+        Err(e) => return Err(e.into()),
+    }
     let mut client = state
         .sessions
         .pool()

@@ -228,6 +228,12 @@ fn new_token() -> Result<(String, [u8; 32]), ViewLinkError> {
 }
 
 /// The SHA-256 of a token's 32 bytes, or `None` for anything not shaped like one.
+/// Whether `token` has a link token's shape: `vl_` and 64 lowercase hex characters. Asked
+/// before anything touches the database.
+pub fn is_token_shaped(token: &str) -> bool {
+    token_hash(token).is_some()
+}
+
 fn token_hash(token: &str) -> Option<[u8; 32]> {
     let hex = token.strip_prefix(TOKEN_PREFIX)?;
     if hex.len() != 64

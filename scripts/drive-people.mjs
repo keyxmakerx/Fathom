@@ -647,6 +647,7 @@ async function runViewLinksProof(browser, ctxA, seed) {
   check('V5. the viewer draws the snapshot with no sign-in, and says what it is', /view-only snapshot/.test(line) && /Layout and addresses/.test(line), line);
   check('V6. the token never travels in a request line', !requests.some((u) => /vl_[0-9a-f]{64}/.test(u.split('#')[0])), requests.filter((u) => u.includes('vl_')).join(' '));
   check('V7. nothing on the page can edit', (await V.locator('.drawing input, [data-testid=palette]').count()) === 0);
+  check('V7b. once read, the link leaves the address bar and history', !/vl_/.test(V.url()) && !/vl_/.test(await V.evaluate(() => window.location.href)), V.url());
   await V.emulateMedia({ colorScheme: 'dark' });
   await V.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
   await V.waitForTimeout(500);
@@ -671,7 +672,10 @@ async function runViewLinksProof(browser, ctxA, seed) {
   check('V9. a Steward ends the link from Steward › View links', true);
   await V.emulateMedia({ colorScheme: 'light' });
   await V.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
-  await V.reload({ waitUntil: 'domcontentloaded' });
+  // The page no longer holds the link (V7b), so open it again as its holder would (a fresh
+  // load: from /view, the same address with a # added is only a jump within the page).
+  await V.goto('about:blank');
+  await V.goto(address, { waitUntil: 'domcontentloaded' });
   await V.getByTestId('view-link-refused').waitFor({ timeout: 15000 });
   await V.screenshot({ path: `${SHOTS}v8-viewer-ended.png` });
   check('V10. an ended link says so in words', /ended by the organisation/.test(await text(V.getByTestId('view-link-refused'))));
