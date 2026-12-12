@@ -457,6 +457,15 @@ async fn app(
     ring: Arc<KeyRing>,
     catalogue: Vec<fathom_corpus::catalogue::Model>,
 ) -> axum::Router {
+    app_with_reader(pool, ring, catalogue, None).await
+}
+
+async fn app_with_reader(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    catalogue: Vec<fathom_corpus::catalogue::Model>,
+    device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
+) -> axum::Router {
     let sessions = Arc::new(store(pool, Arc::clone(&ring)).await);
     let watch = Arc::new(EpochWatch::new());
 
@@ -494,7 +503,7 @@ async fn app(
         termix: Some(
             fathom_server::termix::Termix::parse("https://termix.example.lan").expect("an origin"),
         ),
-        device_reader: None,
+        device_reader,
     };
     fathom_server::api::router(api_state).merge(design_api::router(design_state))
 }
@@ -11844,4 +11853,219 @@ async fn accepting_a_count_moves_not_in_fathom_to_unsorted_and_empties_the_scan(
         })
         .collect();
     assert_eq!(reads, ["FOC2145X0AB", "", ""]);
+}
+
+// ---------------------------------------------------------------------------
+// Discovery: sources and the sweep (sign-off research-discovery-status, #56)
+// ---------------------------------------------------------------------------
+
+/// A reader that answers ping, and a sweep with one agent it was asked about and one it was not.
+struct Sweeping;
+
+impl fathom_server::device_read::Transport for Sweeping {
+    fn call(&self, request: fathom_canon::Json) -> fathom_server::device_read::ReaderFuture<'_> {
+        Box::pin(async move {
+            let op = match &request {
+                fathom_canon::Json::Obj(m) => match m.get("op") {
+                    Some(fathom_canon::Json::Str(o)) => o.clone(),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            let body: &[u8] = match op.as_str() {
+                "ping" => b"{\"ok\":true,\"protocol\":1}",
+                "snmp_discover" => b"{\"asked\":254,\"found\":[{\"address\":\"10.20.5.7\",\"engineId\":\"80000009030000aabbcc\"},{\"address\":\"10.99.0.1\",\"engineId\":\"80000009030000ddeeff\"}],\"ok\":true,\"outcome\":\"swept\",\"protocol\":1}",
+                _ => return Err("this stand-in answers ping and a sweep only".to_string()),
+            };
+            let mut b = body.to_vec();
+            b.push(b'\n');
+            Ok(fathom_canon::Json::parse_canonical(&b).expect("canonical JSON"))
+        })
+    }
+}
+
+/// A POST with its body as canonical JSON on one line, as a browser signs it.
+async fn post(addr: SocketAddr, person: &Person, path: &str, body: &[u8]) -> (String, Vec<u8>) {
+    let mut b = body.to_vec();
+    if !b.ends_with(b"\n") {
+        b.push(b'\n');
+    }
+    call(addr, person, "POST", path, &b).await
+}
+
+#[tokio::test]
+async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside_listed_ranges() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    // A Steward of the design's own folder: not the organisation's Steward, so refused every
+    // organisation-wide part of discovery (the director's review of 2026-12-11).
+    let folder_steward = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "folder-steward",
+        scope,
+        Capability::Steward,
+    )
+    .await;
+    let addr = serve(
+        app_with_reader(
+            &pool,
+            Arc::clone(&ring),
+            Vec::new(),
+            Some(Arc::new(Sweeping)),
+        )
+        .await,
+    )
+    .await;
+    let org = estate.organisation;
+    let steward = &estate.steward;
+
+    // Reading on, one /16.
+    let (status, body) = post(
+        addr,
+        steward,
+        &format!("/organisations/{org}/device-read"),
+        br#"{"on":true,"ranges":[{"cidr":"10.20.0.0/16"}]}"#,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    // A source: only a Steward adds one, only inside a listed range.
+    let sources = format!("/organisations/{org}/device-read/sources");
+    let login = fathom_server::ids::new_ulid().to_string();
+    let inside = format!(r#"{{"address":"10.20.1.5","login":"{login}","name":"Zabbix"}}"#);
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &sources, inside.as_bytes()).await;
+        assert_eq!(status, "403");
+    }
+    let outside = format!(r#"{{"address":"192.168.9.5","login":"{login}","name":"Zabbix"}}"#);
+    let (status, body) = post(addr, steward, &sources, outside.as_bytes()).await;
+    assert_ne!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("outside every management range"));
+    let (status, body) = post(addr, steward, &sources, inside.as_bytes()).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let added = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        added.contains("\"path\":\"/zabbix/api_jsonrpc.php\""),
+        "{added}"
+    );
+    let (status, body) = call(addr, steward, "GET", &sources, b"").await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("10.20.1.5"));
+    for who in [&drawer, &folder_steward] {
+        let (status, body) = call(addr, who, "GET", &sources, b"").await;
+        assert_eq!(status, "403");
+        assert!(!String::from_utf8_lossy(&body).contains("10.20.1.5"));
+    }
+    assert_eq!(org_entries_of(org, "device_read_source_set").await, 1);
+
+    // The design's Found list: the organisation's Steward picks the source and hides a find;
+    // what the list is worked out from comes back. Nobody else touches it, not even a Steward
+    // of the design's own folder, and a refusal does not say whether the source exists.
+    let source_id = added
+        .split("\"id\":\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("the new source's id")
+        .to_string();
+    let found = format!("/organisations/{org}/designs/{design}/found");
+    let choices = format!("{found}/choices");
+    let pick = format!(r#"{{"groups":["Branch 12"],"source":"{source_id}"}}"#);
+    let hide = br#"{"decision":"hidden","key":"ip:10.20.5.9"}"#;
+    for who in [&drawer, &folder_steward] {
+        for body in [pick.as_bytes(), hide, br#"{"source":"nope"}"#] {
+            let (status, answer) = post(addr, who, &choices, body).await;
+            assert_eq!(status, "403", "{}", String::from_utf8_lossy(body));
+            assert!(!String::from_utf8_lossy(&answer).contains("no such source"));
+        }
+        let (status, _) = call(addr, who, "GET", &found, b"").await;
+        assert_eq!(status, "403");
+        let (status, _) = post(addr, who, &format!("{found}/read"), b"{}").await;
+        assert_eq!(status, "403");
+    }
+    let (status, body) = post(addr, steward, &choices, pick.as_bytes()).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (status, _) = post(addr, steward, &choices, hide).await;
+    assert_eq!(status, "200");
+    let (status, _) = post(
+        addr,
+        steward,
+        &choices,
+        br#"{"decision":"gone","key":"ip:10.20.5.9"}"#,
+    )
+    .await;
+    assert_eq!(status, "400");
+    let (status, body) = call(addr, steward, "GET", &found, b"").await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body).to_string();
+    assert!(text.contains("\"ip:10.20.5.9\":\"hidden\""), "{text}");
+    assert!(text.contains("\"groups\":[\"Branch 12\"]"), "{text}");
+    // The design's choices are sealed: the hidden address is not in the row in the clear.
+    let raw: Vec<u8> = support::superuser_client_on_test_database()
+        .await
+        .query_one(
+            "SELECT sealed FROM device_read_found WHERE organisation_id = $1 AND design_id = $2",
+            &[&org.to_string(), &design.to_string()],
+        )
+        .await
+        .expect("the design's choices")
+        .get(0);
+    assert!(!raw.windows(9).any(|w| w == b"10.20.5.9"));
+
+    // A sweep: only a Steward, only inside a listed range, at most a /24.
+    let sweep = format!("/organisations/{org}/device-read/sweep");
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &sweep, br#"{"cidr":"10.20.5.0/24"}"#).await;
+        assert_eq!(status, "403");
+    }
+    for bad in [r#"{"cidr":"10.21.0.0/24"}"#, r#"{"cidr":"10.20.0.0/22"}"#] {
+        let (status, _) = post(addr, steward, &sweep, bad.as_bytes()).await;
+        assert_ne!(status, "200", "{bad}");
+    }
+    assert_eq!(org_entries_of(org, "device_read_swept").await, 0);
+    let (status, body) = post(addr, steward, &sweep, br#"{"cidr":"10.20.5.0/24"}"#).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    // The agent at an address the sweep did not ask is dropped.
+    assert_eq!(body, b"{\"answered\":1,\"asked\":254,\"fresh\":1}\n");
+    assert_eq!(org_entries_of(org, "device_read_swept").await, 1);
+    // It waits in the Steward's list, and shows on the design's Found list.
+    let (_, body) = call(
+        addr,
+        steward,
+        "GET",
+        &format!("/organisations/{org}/device-read/engines"),
+        b"",
+    )
+    .await;
+    let text = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        text.contains("10.20.5.7") && !text.contains("10.99.0.1"),
+        "{text}"
+    );
+    let (_, body) = call(addr, steward, "GET", &found, b"").await;
+    assert!(String::from_utf8_lossy(&body).contains("80000009030000aabbcc"));
+    let (status, body) = call(addr, &folder_steward, "GET", &found, b"").await;
+    assert_eq!(status, "403");
+    assert!(!String::from_utf8_lossy(&body).contains("80000009030000aabbcc"));
+    // The same sweep again finds nothing new.
+    let (_, body) = post(addr, steward, &sweep, br#"{"cidr":"10.20.5.0/24"}"#).await;
+    assert_eq!(body, b"{\"answered\":1,\"asked\":254,\"fresh\":0}\n");
+
+    // Removing the source keeps its row and files once more.
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("{sources}/{source_id}/remove"),
+        b"{}",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (_, body) = call(addr, steward, "GET", &sources, b"").await;
+    assert_eq!(body, b"{\"sources\":[]}\n");
+    assert_eq!(org_entries_of(org, "device_read_source_set").await, 2);
 }

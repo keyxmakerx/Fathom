@@ -33,6 +33,7 @@ import { DevicePhoto } from '../docs/DevicePhoto';
 import { FirmwareChip, FirmwareSection } from '../firmware/FirmwareSection';
 import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, ReadingsTabLabel, useReadingShown } from '../reading/Reading';
 import { HistoryList, useHistoryShown } from './HistoryList';
+import { StatusLine } from '../found/StatusLine';
 import { AboutSection } from '../learn/AboutSection';
 import { TermixActions } from '../termix/TermixActions';
 import { ConnectLines } from '../termix/ConnectLines';
@@ -2493,6 +2494,7 @@ function panelFor(
             {chassisSketch ? <span className="dev-tag">No catalogue model</span> : null}
           </div>
           <ReadLine deviceId={chassis.deviceId} />
+          <StatusLine chassisId={chassis.id} />
           <ReadDialogHost deviceId={chassis.deviceId} />
         </div>
         <PanelFaceplate chassis={chassis} view={view} />

@@ -7,6 +7,7 @@ members = [
     "crates/fathom-emit",
     "crates/fathom-find",
     "crates/fathom-graph",
+    "crates/fathom-http1",
     "crates/fathom-id",
     "crates/fathom-ingest",
     "crates/fathom-inventory",

@@ -969,6 +969,16 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
     // Signed-in browsers (#50): every organisation sessions route asks `grants::is_steward`,
     // which is `holds(None, Steward)` (`api::require_organisation_steward`), the same question
     // `device_reading::is_steward` answers just above; `tests/sessions.rs` drives the route.
+    // Discovery (sources, the sweep and every design's Found list) asks the same question.
+    let found = fathom_server::discovery::found(&tx, &auth, &keys, "any-design").await;
+    assert!(not_allowed(&found), "the Found list: {:?}", found.err());
+    let sources = fathom_server::discovery::steward(
+        &tx,
+        &auth,
+        fathom_server::discovery::SOURCES_NEED_A_STEWARD,
+    )
+    .await;
+    assert!(not_allowed(&sources), "sources and the sweep");
 
     let fetch = termix::set_fetch(&tx, &auth, true).await;
     assert!(

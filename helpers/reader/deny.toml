@@ -34,6 +34,11 @@ allow = [
     "CC0-1.0",
 ]
 confidence-threshold = 0.93
+# webpki-roots carries Mozilla's root certificates under CDLA-Permissive-2.0, allowed by name for
+# this crate only, as in the workspace's deny.toml (sign-off card r34-vault-crates24, 2026-10-26).
+exceptions = [
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
 unused-allowed-license = "allow"
 
 [bans]
@@ -57,8 +62,8 @@ reason = "C7, as in the workspace's deny.toml. The owner chose ring for SSH (r87
 name = "ring"
 # The owner's exception for this reader (r87-reader-packages, question 2 A): ring under russh, for
 # SSH reads only. `wrappers` makes it mechanical: a second parent fails the build.
-wrappers = ["russh"]
-reason = "C7. ring carries C and assembly. Allowed in the reader under russh only, for SSH (r87-reader-packages, question 2 A; deps/decisions/russh.md)."
+wrappers = ["russh", "rustls", "rustls-webpki"]
+reason = "C7. ring carries C and assembly. Allowed in the reader under russh, for SSH (r87-reader-packages, question 2 A; deps/decisions/russh.md), and under rustls for HTTPS to a monitoring system's API (ADR-0089 §9.3; sign-off research-discovery-status, reader packages; deps/decisions/rustls.md)."
 
 [sources]
 unknown-registry = "deny"

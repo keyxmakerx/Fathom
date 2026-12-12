@@ -371,6 +371,26 @@ const TABLES: &[TableClaim] = &[
               the login only by its vault entry id and version. No password, key or reading.",
     },
     TableClaim {
+        name: "device_read_sources",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "a monitoring source a Steward listed (migration 0180, sign-off \
+              research-discovery-status): its system, name, address, port, API path, the name on \
+              its certificate, a CA certificate when a private authority signed it (public, and \
+              refused if it holds a private key), the id of the vault login holding its token, \
+              who added or removed it and when. The token itself stays in the vault.",
+    },
+    TableClaim {
+        name: "device_read_found",
+        protection: Protection::KeyProtected {
+            columns: &["sealed"],
+            under: "the device reading key, derived from the tenant key by HKDF under its own \
+                    label `fathom/device-reading/v1` (migration 0073)",
+        },
+        why: "one design's Found choices (migration 0180): the source it reads, its host groups \
+              and the finds hidden or ignored, by address, MAC or name, sealed. Beside it in the \
+              clear: the organisation and design ids, who changed it and when, the key epoch.",
+    },
+    TableClaim {
         name: "order_types",
         protection: Protection::KeyProtected {
             columns: &["ciphertext"],

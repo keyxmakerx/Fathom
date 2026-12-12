@@ -912,6 +912,45 @@ pub async fn use_login_to_read(
     }
 }
 
+/// Opens the API token a monitoring system is read with (ADR-0089 §9.3): an `api` login ticked
+/// read-only, for someone who can draw on the design the read is for. Filed as `vault_read` with
+/// purpose `read` and element `source:<id>`, like a device's login. Answers the token as the
+/// login's password.
+pub async fn use_token_for_source(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    fk: &FathomKey,
+    credential: &str,
+    design: &str,
+    source: &str,
+) -> Result<UsedLogin, VaultError> {
+    let (login, _) = open_for(
+        tx,
+        auth,
+        fk,
+        credential,
+        design,
+        &format!("source:{source}"),
+        "read",
+        true,
+        &|meta: &Meta| {
+            if !meta.read_only {
+                return Err(VaultError::NotAllowed(
+                    "Fathom reads a monitoring system only with a login ticked as a read-only account",
+                ));
+            }
+            if meta.kind != "api" {
+                return Err(VaultError::NotAllowed(
+                    "a monitoring system is read with an API login (its token as the password), ticked read-only",
+                ));
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    Ok(login)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn open_for(
     tx: &Transaction<'_>,

@@ -403,6 +403,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(plan_approval_routes::routes())
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
+        .merge(discovery_routes::routes())
         .merge(orders_routes::routes())
         .merge(shared_view_routes::routes())
         .merge(unsorted_routes::routes())
@@ -456,6 +457,7 @@ macro_rules! in_org {
 mod ai_routes;
 mod body;
 mod device_read_routes;
+mod discovery_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;
 

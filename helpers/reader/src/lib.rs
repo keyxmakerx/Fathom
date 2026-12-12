@@ -1,7 +1,8 @@
 //! **Fathom's device reader** (ADR-0082 §4.3). The only part of Fathom that may open a connection
 //! to a network device, and only to read: SNMPv3 GetRequest, GetNextRequest and GetBulkRequest, and
 //! SSH `exec` of an exact command from a fixed per-platform list. Nothing here can write to a
-//! device. It answers `ping`, `snmp_read` and `ssh_read`.
+//! device. It answers `ping`, `snmp_read`, `ssh_read`, `snmp_discover` (first contact across a
+//! listed range, no login) and `source_read` (a monitoring system's API, read calls only).
 //!
 //! # The protocol
 //!
@@ -24,6 +25,7 @@ pub mod commands;
 pub mod gate;
 pub mod purposes;
 pub mod snmp;
+pub mod source;
 pub mod ssh;
 pub mod usm;
 
@@ -96,6 +98,14 @@ fn run(m: &Map<String, Value>) -> Result<Value, Refused> {
         "ssh_read" => {
             only(m, &["op", "protocol", "job", "login"])?;
             ssh_read(m)
+        }
+        "snmp_discover" => {
+            only(m, &["op", "protocol", "job"])?;
+            snmp_discover(m)
+        }
+        "source_read" => {
+            only(m, &["op", "protocol", "job", "login"])?;
+            source_read(m)
         }
         _ => Err(refused("unknown step")),
     }
@@ -298,6 +308,149 @@ fn target(job: &Map<String, Value>) -> Result<(std::net::IpAddr, u16), Refused> 
         )));
     }
     Ok((ip, port))
+}
+
+/// `snmp_discover`. The job is `{version: 1, addresses, port, ranges}`: at most
+/// [`snmp::SWEEP_MAX`] addresses, each inside a listed range and none in a never-read block. Each is
+/// sent the discovery message once, paced, and no login is sent anywhere. Answers `{outcome:
+/// "swept", asked, found: [{address, engineId}]}`.
+fn snmp_discover(m: &Map<String, Value>) -> Result<Value, Refused> {
+    use std::net::IpAddr;
+    use std::time::Instant;
+    let job = m
+        .get("job")
+        .and_then(Value::as_object)
+        .ok_or_else(|| refused("the request has no job"))?;
+    only(job, &["version", "addresses", "port", "ranges"])?;
+    if job.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(refused("this reader reads job version 1 only"));
+    }
+    let list = job
+        .get("addresses")
+        .and_then(Value::as_array)
+        .ok_or_else(|| refused("the job has no addresses"))?;
+    if list.is_empty() || list.len() > snmp::SWEEP_MAX {
+        return Err(refused("a sweep asks between 1 and 256 addresses"));
+    }
+    let mut addresses: Vec<IpAddr> = Vec::with_capacity(list.len());
+    let mut port = 0;
+    for a in list {
+        let mut one = job.clone();
+        one.insert("address".into(), a.clone());
+        let (ip, p) = target(&one)?;
+        port = p;
+        addresses.push(ip);
+    }
+    let started = Instant::now();
+    let found = snmp::discover_many(&addresses, port, started + READ_BUDGET)
+        .map_err(|e| refused(e.message))?;
+    let found: Vec<Value> = found
+        .into_iter()
+        .map(|(ip, id)| json!({"address": ip.to_string(), "engineId": hex(&id)}))
+        .collect();
+    Ok(json!({
+        "outcome": "swept",
+        "asked": addresses.len(),
+        "found": found,
+        "durationMs": started.elapsed().as_millis() as u64,
+    }))
+}
+
+/// `source_read`. The job is `{version: 1, system, purpose, source, address, port, path,
+/// tlsName, ca, ranges, groups}` and the login `{token}`, used for this job only. The calls are
+/// fixed per system and purpose ([`source`]); the job never names a method or a field.
+fn source_read(m: &Map<String, Value>) -> Result<Value, Refused> {
+    use std::time::Instant;
+    let job = m
+        .get("job")
+        .and_then(Value::as_object)
+        .ok_or_else(|| refused("the request has no job"))?;
+    only(
+        job,
+        &[
+            "version", "system", "purpose", "source", "address", "port", "path", "tlsName", "ca",
+            "ranges", "groups",
+        ],
+    )?;
+    if job.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(refused("this reader reads job version 1 only"));
+    }
+    let system = field(job, "system")?;
+    if !source::SYSTEMS.contains(&system) {
+        return Err(refused("the reader has no fixed calls for that system"));
+    }
+    let purpose = field(job, "purpose")?;
+    if !source::PURPOSES.contains(&purpose) {
+        return Err(refused(format!("unknown purpose {purpose}")));
+    }
+    let id = field(job, "source")?.to_string();
+    let (address, port) = target(job)?;
+    let path = field(job, "path")?;
+    if !source::path_ok(path) {
+        return Err(refused("the job's path is not one ending /api_jsonrpc.php"));
+    }
+    let tls_name = match job.get("tlsName") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(n)) if fathom_http1::host_name_ok(n) => Some(n.clone()),
+        Some(_) => return Err(refused("the job's tlsName is not a host name")),
+    };
+    let ca = match job.get("ca") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(p)) if p.len() <= 64 * 1024 => Some(p.clone()),
+        Some(_) => return Err(refused("the job's ca is not PEM text")),
+    };
+    let groups: Vec<String> = match job.get("groups") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) if a.len() <= source::MAX_GROUPS => a
+            .iter()
+            .map(|g| g.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| refused("the job's groups are not names"))?,
+        Some(_) => return Err(refused("the job names too many groups")),
+    };
+    let token = m
+        .get("login")
+        .and_then(Value::as_object)
+        .ok_or_else(|| refused("the request has no login"))?;
+    only(token, &["token"])?;
+    let token = field(token, "token")?.to_string();
+
+    let place = source::Place {
+        address,
+        port,
+        path: path.to_string(),
+        tls_name,
+        ca,
+    };
+    let started = Instant::now();
+    let base = |outcome: &str| {
+        json!({"source": id, "system": system, "purpose": purpose, "address": address.to_string(),
+               "port": port, "outcome": outcome})
+    };
+    let mut token = token;
+    let out = source::read(&place, &token, purpose, &groups, started + READ_BUDGET);
+    // The token lived for this job only.
+    let mut bytes = std::mem::take(&mut token).into_bytes();
+    bytes.iter_mut().for_each(|b| *b = 0);
+    match out {
+        Ok(r) => {
+            let reading = json!({"hosts": r.hosts, "version": r.version});
+            let mut v = base("read");
+            v["digest"] = json!(digest(&reading));
+            v["reading"] = reading;
+            v["missingGroups"] = json!(r.missing_groups);
+            v["incomplete"] = json!(r.cut);
+            v["withheld"] = json!(r.withheld);
+            v["durationMs"] = json!(started.elapsed().as_millis() as u64);
+            Ok(v)
+        }
+        Err(f) => {
+            let mut v = base("failed");
+            v["failure"] = json!({"code": f.code, "message": f.message});
+            v["durationMs"] = json!(started.elapsed().as_millis() as u64);
+            Ok(v)
+        }
+    }
 }
 
 /// `ssh_read`. The job is `{version: 1, device, address, port, ranges, platform, hostKey}` and
@@ -503,6 +656,57 @@ mod tests {
         }
         let a: Value = serde_json::from_slice(&answer(b"not json")).unwrap();
         assert_eq!(a["ok"], false);
+    }
+
+    #[test]
+    fn a_sweep_and_a_source_read_stay_inside_the_listed_ranges() {
+        let a = ask(json!({"op": "snmp_discover", "protocol": 1, "job": {
+            "version": 1, "addresses": ["10.0.0.1", "10.0.1.1"], "port": 161, "ranges": ["10.0.0.0/24"]}}));
+        assert_eq!(a["ok"], false);
+        assert_eq!(
+            a["error"],
+            "10.0.1.1 is not inside a range listed for reading"
+        );
+        let a = ask(json!({"op": "snmp_discover", "protocol": 1, "job": {
+            "version": 1, "addresses": ["127.0.0.1"], "port": 161, "ranges": ["127.0.0.0/8"]}}));
+        assert_eq!(a["ok"], false);
+        let many: Vec<String> = (0..257)
+            .map(|i| format!("10.0.{}.{}", i / 256, i % 256))
+            .collect();
+        let a = ask(json!({"op": "snmp_discover", "protocol": 1, "job": {
+            "version": 1, "addresses": many, "port": 161, "ranges": ["10.0.0.0/16"]}}));
+        assert_eq!(a["error"], "a sweep asks between 1 and 256 addresses");
+
+        let job = |system: &str, address: &str, path: &str| {
+            json!({"op": "source_read", "protocol": 1,
+            "job": {"version": 1, "system": system, "purpose": "hosts", "source": "s1", "address": address,
+                    "port": 443, "path": path, "ranges": ["10.9.0.0/24"]},
+            "login": {"token": "t"}})
+        };
+        for (req, why) in [
+            (
+                job("splunk", "10.9.0.5", "/api_jsonrpc.php"),
+                "the reader has no fixed calls for that system",
+            ),
+            (
+                job("zabbix", "10.8.0.5", "/api_jsonrpc.php"),
+                "10.8.0.5 is not inside a range listed for reading",
+            ),
+            (
+                job("zabbix", "10.9.0.5", "/zabbix/index.php"),
+                "the job's path is not one ending /api_jsonrpc.php",
+            ),
+        ] {
+            let a = ask(req);
+            assert_eq!(a["ok"], false);
+            assert_eq!(a["error"], why);
+        }
+        let mut method = job("zabbix", "10.9.0.5", "/api_jsonrpc.php");
+        method["job"]["method"] = json!("host.delete");
+        assert_eq!(
+            ask(method)["error"],
+            "the request has an unknown field method"
+        );
     }
 
     #[test]

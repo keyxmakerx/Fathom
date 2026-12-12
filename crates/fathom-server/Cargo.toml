@@ -163,6 +163,7 @@ fathom-ingest = { path = "../fathom-ingest" }
 # `fathom-orders` names only `fathom-schema`, already a dependency of this crate, so
 # gate-zero's closure count is unchanged by this line.
 fathom-orders = { path = "../fathom-orders" }
+fathom-http1 = { path = "../fathom-http1" }
 
 # ---------------------------------------------------------------------------
 # PHASE 2's KEY HIERARCHY. Every version below is `docs/PHASE-2-STORAGE-DESIGN.md`

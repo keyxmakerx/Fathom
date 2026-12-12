@@ -638,6 +638,15 @@ pub enum EntryType {
     /// One thing done on one order (migration `0075`, ADR-0084): the `order` id, the `seq`, the
     /// `action` word, the `actor`. Never an answer, a reason or any other text.
     OrderEvent,
+    /// A Steward added or removed a monitoring system Fathom reads (migration `0180`, ADR-0089
+    /// §9.3): the `source` id, the `system`, `action` (`added` or `removed`), the `actor`. Never
+    /// its address or login.
+    DeviceReadSourceSet,
+    /// A Steward's first-contact sweep across part of a listed range (migration `0180`; sign-off
+    /// research-discovery-status, #56 A): the `cidr`, how many addresses were `asked` and how
+    /// many `answered`, the `actor`. The one act where Fathom contacts addresses that are not yet
+    /// devices, so each run is its own entry.
+    DeviceReadSwept,
 }
 
 impl EntryType {
@@ -757,6 +766,8 @@ impl EntryType {
             Self::DeviceReadDismissed => "device_read_dismissed",
             Self::OrderTypeSaved => "order_type_saved",
             Self::OrderEvent => "order_event",
+            Self::DeviceReadSourceSet => "device_read_source_set",
+            Self::DeviceReadSwept => "device_read_swept",
         }
     }
 
@@ -876,6 +887,8 @@ impl EntryType {
             "device_read_dismissed" => Some(Self::DeviceReadDismissed),
             "order_type_saved" => Some(Self::OrderTypeSaved),
             "order_event" => Some(Self::OrderEvent),
+            "device_read_source_set" => Some(Self::DeviceReadSourceSet),
+            "device_read_swept" => Some(Self::DeviceReadSwept),
             _ => None,
         }
     }
@@ -1001,7 +1014,9 @@ impl EntryType {
             | Self::DeviceReadEngineApproved
             | Self::DeviceReadDismissed
             | Self::OrderTypeSaved
-            | Self::OrderEvent => &[ChainKind::Org],
+            | Self::OrderEvent
+            | Self::DeviceReadSourceSet
+            | Self::DeviceReadSwept => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation
