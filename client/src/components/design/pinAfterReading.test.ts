@@ -5,7 +5,8 @@ vi.mock('../../api/engines', () => ({ pinEngine: (...args: unknown[]) => pinEngi
 
 import type { DesignEngine } from '../../api/engines';
 import type { Engine } from '../../engine/engine';
-import { pinAfterReading } from './useDesignEngine';
+import type { Mirror } from '../../engine/mirror';
+import { onReadFor, pinAfterReading, readFreshWith } from './useDesignEngine';
 
 // ADR-0044 Rule 4: the first paste a design reads with an engine pins the version it read with, once.
 
@@ -47,5 +48,56 @@ describe('pinAfterReading', () => {
     pinAfterReading(fakeEngine(null), where, 'eos');
     pinAfterReading(fakeEngine(null), where, 'pfsense');
     expect(pinEngine).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** A tab booted with version `v` of Juniper for a design pinned to it. */
+function tabOn(v: number, pinned: number | null): Engine {
+  const facts = { engine: 'juniper', version: v, newest: v, pinned, held: false, moved: null } as DesignEngine;
+  return {
+    dictionaries: [{ platform: 'junos-srx', engine: 'juniper', version: v }],
+    designEngines: { stamp: `v${v}`, engines: [facts], dictionaries: [], steward: false },
+  } as unknown as Engine;
+}
+
+describe('a tab that holds an old version when a newer one is installed', () => {
+  it('reads again with what is served when its pin comes back stale, before anything is kept', async () => {
+    // Version 3 was installed while this tab held version 1; the stamp call failed, so the read went ahead.
+    let booted = tabOn(1, null);
+    booted.onRead = onReadFor(booted, where);
+    const reboot = vi.fn(() => {
+      booted = tabOn(3, 1);
+      booted.onRead = onReadFor(booted, where);
+    });
+    pinEngine.mockImplementation((_o: string, _d: string, _e: string, version: number) =>
+      version === 1 ? Promise.reject(Object.assign(new Error('this design reads with version 3 now'), { status: 409 })) : Promise.resolve({ why: 'followed' }),
+    );
+    const readWith: number[] = [];
+    const out = await readFreshWith(
+      { ensureFresh: async () => {}, mirror: async () => ({}) as Mirror, engine: () => booted, reboot },
+      () => {
+        const v = booted.dictionaries[0].version!;
+        readWith.push(v);
+        booted.onRead?.('junos-srx');
+        return `read with ${v}`;
+      },
+    );
+    expect(reboot).toHaveBeenCalledTimes(1);
+    expect(readWith).toEqual([1, 3]);
+    expect(out).toBe('read with 3');
+    expect(pinEngine).toHaveBeenLastCalledWith('org', 'design', 'juniper', 3, 'read');
+  });
+
+  it('boots again before reading when the stamp says the served dictionaries changed', async () => {
+    let booted = tabOn(1, 1);
+    const reboot = vi.fn(() => {
+      booted = tabOn(3, 1);
+    });
+    const ensureFresh = async () => {
+      if (booted.designEngines?.stamp !== 'v3') reboot();
+    };
+    const out = await readFreshWith({ ensureFresh, mirror: async () => ({}) as Mirror, engine: () => booted, reboot }, () => booted.dictionaries[0].version);
+    expect(out).toBe(3);
+    expect(reboot).toHaveBeenCalledTimes(1);
   });
 });

@@ -152,6 +152,11 @@ the newest.
   It is served only while it destroys every secret any version of its engine has named and every
   secret the image ships, the same check serving holds every dictionary to. Otherwise the design is
   served the newest version, the paste card says so, and that paste moves the pin.
+- **An open tab keeps up.** Each page of what a design is served carries a stamp (SHA-256 over the
+  dictionaries' canonical bytes). Before each paste the tab asks for the stamp alone
+  (`GET …/designs/{d}/engines/stamp`) and loads the dictionaries again when it differs. If the server
+  still refuses the version a paste read with (409: a newer one raised the floor in between), the tab
+  loads what is served and reads the paste again before anything is kept.
 - **Kept bytes are checked.** A kept version is served only when its SHA-256 is the one the sealed
   `engines` row names for that version, it passes every check again, it reads the same platforms as
   the version in use, and it is older than it (an operator who goes back to an older version takes

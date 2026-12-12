@@ -130,6 +130,8 @@ export interface DesignEngine extends ServedEngine {
 }
 
 export interface DesignEngines {
+  /** The digest of what the gate loads for this design; a tab checks it before each paste. */
+  stamp: string;
   engines: DesignEngine[];
   dictionaries: PlatformDictionary[];
   /** Whether the caller may choose the version (a Steward). */
@@ -151,6 +153,7 @@ export function parseDesignEngines(bytes: Uint8Array): DesignEngines {
   const raw = arrayOf(page, "engines", what).map((v) => asRec(v, what));
   return {
     dictionaries: served.dictionaries,
+    stamp: typeof page.stamp === "string" ? page.stamp : "",
     steward: page.steward === true,
     engines: served.engines.map((e, i) => {
       const r = raw[i];
@@ -171,6 +174,11 @@ export function parseDesignEngines(bytes: Uint8Array): DesignEngines {
 
 export async function fetchDesignEngines(organisationId: string, designId: string): Promise<DesignEngines> {
   return parseDesignEngines(await signedFetch("GET", designEnginesPath(organisationId, designId)));
+}
+
+/** The digest of what the gate would load for this design now (`GET …/engines/stamp`). */
+export async function fetchDesignStamp(organisationId: string, designId: string): Promise<string> {
+  return str(jsonObject(await signedFetch("GET", `${designEnginesPath(organisationId, designId)}/stamp`), "engine stamp"), "stamp", "engine stamp");
 }
 
 /** What a pin call did: `why` is null when the design already read with that version. */

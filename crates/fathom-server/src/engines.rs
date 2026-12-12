@@ -1535,13 +1535,27 @@ pub async fn served(
         dictionaries.push((d.platform.clone(), dictionary_json(&d, &engine, true)));
     }
     dictionaries.sort_by(|a, b| a.0.cmp(&b.0));
+    let dictionaries: Vec<Json> = dictionaries.into_iter().map(|(_, j)| j).collect();
     let mut out = BTreeMap::new();
+    out.insert("stamp".into(), Json::Str(stamp_of(&dictionaries)));
     out.insert("engines".into(), Json::Arr(engines));
-    out.insert(
-        "dictionaries".into(),
-        Json::Arr(dictionaries.into_iter().map(|(_, j)| j).collect()),
-    );
+    out.insert("dictionaries".into(), Json::Arr(dictionaries));
     Ok(Json::Obj(out))
+}
+
+/// What the browser's gate would load, in one digest: the dictionaries exactly as served (platform,
+/// engine, version, floor, every file). A tab compares it with the one it booted with before each
+/// paste, and boots again when they differ, so it never reads with dictionaries the server no longer
+/// serves (a newer version that destroys more, an engine turned off, a Steward's choice elsewhere).
+fn stamp_of(dictionaries: &[Json]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for d in dictionaries {
+        let bytes = d.to_canonical_bytes();
+        h.update((bytes.len() as u64).to_be_bytes());
+        h.update(&bytes);
+    }
+    crypto::hex(&h.finalize())
 }
 
 /// Admin › Engines: every engine (removed and unverifiable ones included, said so), the

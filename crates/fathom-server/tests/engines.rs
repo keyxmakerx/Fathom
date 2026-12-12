@@ -879,6 +879,17 @@ async fn a_design_reads_with_its_version_until_a_newer_one_destroys_more() {
         assert_eq!(field(srx, "version"), &Json::Int(1));
     }
 
+    let stamp_held = {
+        let mut client = pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let pins = BTreeMap::from([("juniper".to_owned(), 1)]);
+        let page = engines::served(&tx, &ring, &ctx, Some(&pins))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        field(&page, "stamp").clone()
+    };
+
     // A kept copy that is not the bytes the sealed row names is never served.
     let su = support::superuser_on_isolated("engines_pins").await;
     su.execute(
@@ -916,6 +927,25 @@ async fn a_design_reads_with_its_version_until_a_newer_one_destroys_more() {
     )
     .await
     .expect("version 3 installs"));
+    // A tab that booted with version 1 sees the stamp change, so it boots again before its next paste.
+    {
+        let mut client = pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let pins = BTreeMap::from([("juniper".to_owned(), 1)]);
+        let page = engines::served(&tx, &ring, &ctx, Some(&pins))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_ne!(field(&page, "stamp"), &stamp_held);
+        let Json::Arr(dicts) = field(&page, "dictionaries") else {
+            panic!()
+        };
+        let srx = dicts
+            .iter()
+            .find(|d| field(d, "platform") == &Json::Str("junos-srx".into()))
+            .unwrap();
+        assert_eq!(field(srx, "version"), &Json::Int(3));
+    }
     for pinned in [1, 2] {
         let (v, hold) = resolved(&pool, &ring, &ctx, Some(pinned)).await;
         assert!(

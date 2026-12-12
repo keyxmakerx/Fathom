@@ -3,6 +3,8 @@
 //! - `GET /organisations/{organisation}/designs/{design}/engines`: what the design's browser gate
 //!   loads (as `GET /engines/dictionaries`, with each engine's pin, the newest version and what
 //!   it would change) and whether the caller is a Steward. Needs `read`.
+//! - `GET …/engines/stamp`: only the digest of what the gate would load, which a tab checks before
+//!   each paste and boots again when it differs. Needs `read`.
 //! - `POST /organisations/{organisation}/designs/{design}/engines/pin`, body `{"engine": text,
 //!   "version": n, "why": "read" | "choose"}`. `read`, after a paste (needs `draw`): pins the
 //!   version the paste read with, if the design had none or its pin is no longer served.
@@ -30,6 +32,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/designs/{design}/engines",
             get(page_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/engines/stamp",
+            get(stamp_handler),
         )
         .route(
             "/organisations/{organisation}/designs/{design}/engines/pin",
@@ -77,6 +83,35 @@ async fn page_handler(
         watch: &state.watch,
     };
     let outcome = engine_pins::page(&tx, &auth, &ctx, design_id).await;
+    if outcome.is_ok() {
+        tx.commit().await.map_err(SessionError::Db)?;
+    }
+    answer(outcome)
+}
+
+async fn stamp_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design_id = parse_design(&design)?;
+    let Some(ctx) = state.engines.clone() else {
+        return Ok(no_engines());
+    };
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, actx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &actx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let outcome = engine_pins::stamp(&tx, &auth, &ctx, design_id).await;
     if outcome.is_ok() {
         tx.commit().await.map_err(SessionError::Db)?;
     }

@@ -115,58 +115,90 @@ async fn an_account(pool: &Pool, name: &str) -> Person {
 }
 
 async fn bootstrap(pool: &Pool, ring: &KeyRing) -> Estate {
+    bootstrap_with_stewards(pool, ring, 1).await.0
+}
+
+/// [`bootstrap`] with `stewards` genesis Stewards, all at the root: the first is the estate's,
+/// the rest come back beside it. Two make §3.5's quorum reachable at once, where one alone
+/// appoints a second Steward only after the sole-steward delay.
+async fn bootstrap_with_stewards(
+    pool: &Pool,
+    ring: &KeyRing,
+    stewards: usize,
+) -> (Estate, Vec<Person>) {
     let root = SoftwareKey::random().expect("a root keypair");
     let salt = [0x5au8; 16];
     let organisation_id = authority::derive_organisation_id(&root.public_key(), &salt);
     let root_fpr = authority::key_fingerprint(&root.public_key());
 
-    let steward = an_account(pool, "steward").await;
     let now = now_unix();
-    let subject_key_fpr = authority::key_fingerprint(&steward.key.public_key());
-    let facts = GrantFacts {
-        organisation: &organisation_id,
-        root_pubkey_fpr: &root_fpr,
-        scope: "",
-        subject: &steward.account.to_string(),
-        subject_key_fpr: &subject_key_fpr,
-        capability: Capability::Steward,
-        granter: None,
-        granter_key_fpr: &root_fpr,
-        effective_from_unix: now,
-        expires_at_unix: now + 365 * 24 * 3600,
-        sole_steward_appointment: false,
-        auth_epoch: 1,
-    };
-    let request = GenesisGrant {
-        subject: steward.account,
-        subject_key_fpr,
-        capability: Capability::Steward,
-        effective_from_unix: now,
-        expires_at_unix: now + 365 * 24 * 3600,
-        signature: root.sign(&authority::grant_bytes(&facts)),
-    };
+    let mut people = Vec::new();
+    let mut requests = Vec::new();
+    for _ in 0..stewards.max(1) {
+        let steward = an_account(pool, "steward").await;
+        let subject_key_fpr = authority::key_fingerprint(&steward.key.public_key());
+        let facts = GrantFacts {
+            organisation: &organisation_id,
+            root_pubkey_fpr: &root_fpr,
+            scope: "",
+            subject: &steward.account.to_string(),
+            subject_key_fpr: &subject_key_fpr,
+            capability: Capability::Steward,
+            granter: None,
+            granter_key_fpr: &root_fpr,
+            effective_from_unix: now,
+            expires_at_unix: now + 365 * 24 * 3600,
+            sole_steward_appointment: false,
+            auth_epoch: 1,
+        };
+        requests.push(GenesisGrant {
+            subject: steward.account,
+            subject_key_fpr,
+            capability: Capability::Steward,
+            effective_from_unix: now,
+            expires_at_unix: now + 365 * 24 * 3600,
+            signature: root.sign(&authority::grant_bytes(&facts)),
+        });
+        people.push(steward);
+    }
 
     let mut client = pool.get().await.expect("connection");
     let tx = client.transaction().await.expect("begin");
     let genesis = grants::bootstrap_organisation(
         &tx,
         ring,
-        steward.account,
+        people[0].account,
         &unique("Org"),
         &root.public_key(),
         &salt,
-        &[request],
+        &requests,
     )
     .await
     .expect("genesis");
     tx.commit().await.expect("commit");
 
-    enrol(pool, ring, genesis.organisation, &steward).await;
-
-    Estate {
-        organisation: genesis.organisation,
-        steward,
+    for (i, steward) in people.iter().enumerate() {
+        if i > 0 {
+            repo::add_member(
+                pool,
+                genesis.organisation,
+                people[0].account,
+                steward.account,
+                repo::Role::Member,
+            )
+            .await
+            .expect("membership");
+        }
+        enrol(pool, ring, genesis.organisation, steward).await;
     }
+    let steward = people.remove(0);
+    (
+        Estate {
+            organisation: genesis.organisation,
+            steward,
+        },
+        people,
+    )
 }
 
 async fn enrol(pool: &Pool, ring: &KeyRing, organisation: OrganisationId, person: &Person) {
@@ -298,6 +330,81 @@ async fn a_member_with_scope(
     grants::sign_grant(&tx, &auth, &proposal, &signature)
         .await
         .expect("signed");
+    tx.commit().await.expect("commit");
+    person
+}
+
+/// A Steward of `scope` alone, usable at once: proposed by the estate's Steward and seconded
+/// by `second`, a second root Steward (see [`bootstrap_with_stewards`]), so §3.5's quorum is met.
+async fn a_seconded_scope_steward(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    second: &Person,
+    name: &str,
+    scope: ScopeId,
+) -> Person {
+    let person = an_account(pool, name).await;
+    repo::add_member(
+        pool,
+        estate.organisation,
+        estate.steward.account,
+        person.account,
+        repo::Role::Member,
+    )
+    .await
+    .expect("membership");
+    enrol(pool, ring, estate.organisation, &person).await;
+
+    let watch = EpochWatch::new();
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, estate.steward.account)
+        .await
+        .expect("tenant context");
+    let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let proposal = grants::propose_grant(
+        &tx,
+        &auth,
+        &GrantRequest {
+            scope: Some(scope),
+            subject: person.account,
+            capability: Capability::Steward,
+            expires_at_unix: now_unix() + 30 * 24 * 3600,
+        },
+    )
+    .await
+    .expect("proposed");
+    let signature = estate.steward.key.sign(&proposal.bytes);
+    let grant_id = grants::sign_grant(&tx, &auth, &proposal, &signature)
+        .await
+        .expect("signed");
+    tx.commit().await.expect("commit");
+
+    let tx = client.transaction().await.expect("begin");
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, second.account)
+        .await
+        .expect("tenant context");
+    let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let seconding = second.key.sign(&authority::second_bytes(
+        &proposal.bytes,
+        &proposal.granter_key_fpr,
+    ));
+    grants::second_grant(&tx, &auth, &grant_id, &seconding)
+        .await
+        .expect("seconded");
     tx.commit().await.expect("commit");
     person
 }
@@ -10418,8 +10525,10 @@ async fn a_design_keeps_the_engine_version_its_first_paste_read_with() {
             .await
             .expect("the image's engines are installed");
     }
-    let estate = bootstrap(&pool, &ring).await;
-    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (estate, seconds) = bootstrap_with_stewards(&pool, &ring, 2).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let folder_steward =
+        a_seconded_scope_steward(&pool, &ring, &estate, &seconds[0], "fay", scope).await;
     let drawer = a_member_with(&pool, &ring, &estate, "dee", Some(Capability::Draw)).await;
     let reader = a_member_with(&pool, &ring, &estate, "rae", Some(Capability::Read)).await;
     let other = bootstrap(&pool, &ring).await;
@@ -10476,6 +10585,17 @@ async fn a_design_keeps_the_engine_version_its_first_paste_read_with() {
     .await;
     assert_eq!(status, "403");
     assert!(String::from_utf8_lossy(&body).contains("only a Steward"));
+    // A Steward of the folder alone is not a Steward of the organisation.
+    let (status, body) = call(
+        addr,
+        &folder_steward,
+        "POST",
+        &pin,
+        &pin_body("juniper", v, "choose"),
+    )
+    .await;
+    assert_eq!(status, "403", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("only a Steward"));
     let (status, body) = call(
         addr,
         &estate.steward,
@@ -10496,7 +10616,14 @@ async fn a_design_keeps_the_engine_version_its_first_paste_read_with() {
     assert_eq!(status, "200");
     assert_eq!(parsed(&body)["why"], fathom_canon::Json::Null);
     let (_, body) = call(addr, &estate.steward, "GET", &path, b"").await;
-    assert_eq!(parsed(&body)["steward"], fathom_canon::Json::Bool(true));
+    let page = parsed(&body);
+    assert_eq!(page["steward"], fathom_canon::Json::Bool(true));
+    // The cheap check a tab makes before each paste names the same stamp.
+    let (status, body) = call(addr, &drawer, "GET", &format!("{path}/stamp"), b"").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let stamp = text_of(&page, "stamp");
+    assert!(!stamp.is_empty());
+    assert_eq!(text_of(&parsed(&body), "stamp"), stamp);
 
     // Another organisation reaches none of it.
     for (method, body) in [
@@ -10518,6 +10645,8 @@ async fn a_design_keeps_the_engine_version_its_first_paste_read_with() {
         let (status, _) = call(addr, &other.steward, method, &theirs, &body).await;
         assert_ne!(status, "200", "{method} {theirs}");
     }
+    let (status, _) = call(addr, &other.steward, "GET", &format!("{path}/stamp"), b"").await;
+    assert_ne!(status, "200", "stamp of another organisation's design");
     let mut conn = pool.get().await.unwrap();
     let tx = conn.transaction().await.unwrap();
     tx.execute(

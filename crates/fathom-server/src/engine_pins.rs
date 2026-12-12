@@ -201,6 +201,27 @@ pub async fn page(
     Ok(page)
 }
 
+/// `GET …/designs/{d}/engines/stamp`: only [`page`]'s `stamp`, which a tab checks before each paste.
+/// Needs `read`.
+pub async fn stamp(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    ctx: &EngineContext,
+    design: DesignId,
+) -> Result<Json, PinError> {
+    require_design(tx, auth, design).await?;
+    authorise(tx, auth, design, Capability::Read).await?;
+    let pins = pin_rows(tx, auth, design).await?;
+    let page = engines::served(tx, auth.ring, ctx, Some(&versions_of(&pins))).await?;
+    let mut m = BTreeMap::new();
+    if let Json::Obj(p) = page {
+        if let Some(s) = p.get("stamp") {
+            m.insert("stamp".to_owned(), s.clone());
+        }
+    }
+    Ok(Json::Obj(m))
+}
+
 /// What a pin call did.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Pinned {
