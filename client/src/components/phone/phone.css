@@ -1,5 +1,5 @@
 /* The field view (ADR-0075): a phone, or any window narrower than 760px. The same pages as on a
-   computer, with what belongs on a desk folded away and three tabs in reach of a thumb. Flat look:
+   computer, with what belongs on a desk folded away and four tabs in reach of a thumb (ADR-0088 §8). Flat look:
    ink and hairline, no radius, no shadow (UI-SPEC "Look"). */
 
 .phone-tabs {
@@ -39,12 +39,21 @@
     height: calc(100dvh - 52px - env(safe-area-inset-bottom, 0px));
   }
 
-  /* Desk-only parts of the drawing: the tool row, the side panels' strip and their panels. The
-     canvas still pans and zooms; on a phone it is to look at (the session is read-only there). */
-  :root:has(.phone-tabs) .shell-canvas-bar__group,
+  /* Desk-only parts of the drawing: the tool row's tools, the side panels' strip and their panels. The
+     canvas still pans and zooms; on a phone it is to look at (the session is read-only there). Of the tool
+     row only Rack | Diagram and the Diagram's By cable | By network stay (RacksPlace.tsx). */
+  :root:has(.phone-tabs) .shell-canvas-bar__group > :not([data-slot='canvas-tools']),
+  :root:has(.phone-tabs) .shell-canvas-bar__group .canvas-tools,
+  :root:has(.phone-tabs) .shell-canvas-bar__group:not(:has(.shell-bar__lenses)),
   :root:has(.phone-tabs) .canvas-minimap,
   :root:has(.phone-tabs) .dock-strip,
   :root:has(.phone-tabs) .dock-right {
+    display: none;
+  }
+  /* By network on a phone: the band titles are pinned to the screen's edge instead of the gutter, and the key
+     line would sit under the zoom pill. */
+  :root:has(.phone-tabs) .drawing-net__title,
+  :root:has(.phone-tabs) .drawing-net__key {
     display: none;
   }
   /* The bar keeps the brand and where you are; the views are the tabs at the bottom. */
@@ -121,6 +130,11 @@
   :root:has(.phone-tabs) .inv-table__check {
     display: none;
   }
+  /* With the tick boxes gone the name stays at the left edge. Held 34px in (the tick column's width), the
+     sticky name lay over the next column and Model read "EL" (sign-off ui-r1-narrow). */
+  :root:has(.phone-tabs) .inv-table__stick {
+    left: 0;
+  }
 }
 
 /* ---- Scan ---------------------------------------------------------------------------------- */
@@ -138,6 +152,19 @@
   overflow-y: auto;
   /* A whole page laid over the one behind: it fades in, and that one has not moved. */
   animation: fathom-fade-in var(--m-pop) var(--m-ease);
+}
+/* At a desk (Verify here, a label scanned with a webcam) the sheet is a centred dialog over a wash, not the phone's
+   whole page stretched across a wide screen (sign-off ui-r1-rules, "desktop Verify becomes a dialog"). */
+@media (min-width: 760px) {
+  .phone-scan {
+    inset: 50% auto auto 50%;
+    translate: -50% -50%;
+    width: min(480px, calc(100vw - 48px));
+    max-height: min(720px, calc(100vh - 96px));
+    padding: var(--s3) var(--s4) var(--s4);
+    border: var(--rule-hair) solid var(--control-line);
+    box-shadow: var(--shadow-pop), 0 0 0 100vmax color-mix(in srgb, var(--page) 40%, transparent);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .phone-scan {

@@ -7,6 +7,7 @@ import { canStewardFor } from '../home/capabilities';
 import { EmptyState } from '../ui/EmptyState';
 import { EstateImport } from './EstateImport';
 import { PLACE_ROLES, placeFormLabel, placeFormsFor, placeRoleLabel, takesRole } from './place';
+import { PageHeader } from '../ui/PageHeader';
 
 /** The interface's names for the server's scope kinds (the owner, 2026-09-23). */
 const LEVEL: Record<string, string> = { network: 'Site', building: 'Building', rack: 'Closet' };
@@ -24,7 +25,7 @@ export interface FoldersPanelProps {
   scopeForm: ReactNode;
   /** ADR-0074: a steward sets what kind of place a folder is and its role. Absent, the
    * words are shown but cannot be changed here. */
-  onSetPlace?: (scopeId: string, place: Place) => Promise<void>;
+  onSetPlace?: (scopeId: string, place: Place, servedBy?: string | null) => Promise<void>;
   /** ADR-0074 §8: import sites, buildings and racks from a NetBox export. Absent, no button. */
   estate?: {
     organisationId: string;
@@ -95,17 +96,21 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
   const [importing, setImporting] = useState(false);
   return (
     <section className="home__section">
-      <div className="home__section-head">
-        <div className="home__label">Folders</div>
-        <button type="button" className="home__btn btn-small" onClick={() => onCreateScope(null, organisationName, 'site')}>
-          New site
-        </button>
-        {estate && !importing && (
-          <button type="button" className="home__btn btn-small" onClick={() => setImporting(true)}>
-            Import from NetBox
-          </button>
-        )}
-      </div>
+      <PageHeader
+        title="Folders"
+        actions={
+          <>
+            <button type="button" className="btn btn-main" onClick={() => onCreateScope(null, organisationName, 'site')}>
+              New site
+            </button>
+            {estate && !importing && (
+              <button type="button" className="btn" onClick={() => setImporting(true)}>
+                Import from NetBox
+              </button>
+            )}
+          </>
+        }
+      />
       <p className="home__muted">
         Sites, Buildings and Closets sort designs, and say who may read, draw or look after them. None is needed to start one.
         Zoomed out, Fathom draws them as a map of your sites, with hubs in a double border.
@@ -172,7 +177,7 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
                   <span className={`home-folders__role${scope.placeRole === 'hub' ? ' home-folders__role--hub' : ''}`}>{role}</span>
                 )}
                 {steward && onSetPlace && editing !== scope.scopeId && (
-                  <button type="button" className="home__btn btn-small home-folders__place-btn" onClick={() => setEditing(scope.scopeId)}>
+                  <button type="button" className="btn btn-small home-folders__place-btn" onClick={() => setEditing(scope.scopeId)}>
                     {takesRole(scope.kind) ? 'Kind and role' : 'Kind of room'}
                   </button>
                 )}
@@ -180,7 +185,7 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
                 {steward && child && (
                   <button
                     type="button"
-                    className="home__btn btn-small"
+                    className="btn btn-small"
                     onClick={() => onCreateScope(scope.scopeId, scope.displayName, child)}
                   >
                     New {child}
@@ -189,9 +194,10 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
                 {editing === scope.scopeId && onSetPlace && (
                   <PlaceEditor
                     scope={scope}
+                    hubs={scopes.value.filter((s) => s.placeRole === 'hub' && s.scopeId !== scope.scopeId && takesRole(s.kind))}
                     onCancel={() => setEditing(null)}
-                    onSave={async (place) => {
-                      await onSetPlace(scope.scopeId, place);
+                    onSave={async (place, servedBy) => {
+                      await onSetPlace(scope.scopeId, place, servedBy);
                       setEditing(null);
                     }}
                   />
@@ -260,12 +266,16 @@ export function PlaceFields({ kind, place, onChange, idPrefix }: PlaceFieldsProp
 
 interface PlaceEditorProps {
   scope: Scope;
-  onSave: (place: Place) => Promise<void>;
+  /** The hubs a customer site may fold behind on the overview (ADR-0095 decision 10). */
+  hubs: readonly Scope[];
+  /** `servedBy` is sent only for a customer site: `undefined` leaves it alone. */
+  onSave: (place: Place, servedBy?: string | null) => Promise<void>;
   onCancel: () => void;
 }
 
-function PlaceEditor({ scope, onSave, onCancel }: PlaceEditorProps) {
+function PlaceEditor({ scope, hubs, onSave, onCancel }: PlaceEditorProps) {
   const [place, setPlace] = useState<Place>({ form: scope.placeForm ?? null, role: scope.placeRole ?? null });
+  const [servedBy, setServedBy] = useState<string>(scope.servedBy ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -275,16 +285,29 @@ function PlaceEditor({ scope, onSave, onCancel }: PlaceEditorProps) {
         e.preventDefault();
         setBusy(true);
         setError(null);
-        onSave(place)
+        onSave(place, place.role === 'customer' ? (servedBy === '' ? null : servedBy) : undefined)
           .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
           .finally(() => setBusy(false));
       }}
     >
       <PlaceFields kind={scope.kind} place={place} onChange={setPlace} idPrefix={`place-${scope.scopeId}`} />
-      <button type="submit" className="home__btn btn-small" disabled={busy}>
+      {place.role === 'customer' && takesRole(scope.kind) && (
+        <label className="home-folders__served-by">
+          Served by
+          <select id={`place-${scope.scopeId}-served-by`} value={servedBy} onChange={(e) => setServedBy(e.target.value)} data-testid="place-served-by">
+            <option value="">The hub it has most links to</option>
+            {hubs.map((h) => (
+              <option key={h.scopeId} value={h.scopeId}>
+                {h.displayName}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <button type="submit" className="btn btn-small" disabled={busy}>
         {busy ? 'Saving…' : 'Save'}
       </button>
-      <button type="button" className="home__btn btn-small" onClick={onCancel} disabled={busy}>
+      <button type="button" className="btn btn-small" onClick={onCancel} disabled={busy}>
         Cancel
       </button>
       {takesRole(scope.kind) && <p className="home__muted home-folders__place-note">Fathom never decides a hub for you: it is what you set here.</p>}

@@ -102,6 +102,7 @@ export type NodeKind =
   | "IpamAsnRange"
   | "IpamAsn"
   | "DhcpServer"
+  | "ArrangementPin"
   | "WifiNetwork"
   | "Hostname"
   | "DnsServer"
@@ -202,6 +203,7 @@ export const NODE_KINDS: readonly NodeKind[] = [
   "IpamAsnRange",
   "IpamAsn",
   "DhcpServer",
+  "ArrangementPin",
   "WifiNetwork",
   "Hostname",
   "DnsServer",
@@ -344,6 +346,7 @@ export type EdgeKind =
   | "ForIssue"
   | "HasDhcpServer"
   | "ServesDhcpOn"
+  | "HasArrangementPin"
   | "HasWifiNetwork"
   | "Broadcasts"
   | "HasHostname"
@@ -488,6 +491,7 @@ export const EDGE_KINDS: readonly EdgeKind[] = [
   "ForIssue",
   "HasDhcpServer",
   "ServesDhcpOn",
+  "HasArrangementPin",
   "HasWifiNetwork",
   "Broadcasts",
   "HasHostname",
@@ -566,6 +570,7 @@ export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   IpamAsnRange: 36,
   IpamAsn: 36,
   DhcpServer: 41,
+  ArrangementPin: 43,
   WifiNetwork: 44,
   Hostname: 44,
   DnsServer: 44,
@@ -614,6 +619,7 @@ export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
   ForIssue: 30,
   HasDhcpServer: 41,
   ServesDhcpOn: 41,
+  HasArrangementPin: 43,
   HasWifiNetwork: 44,
   Broadcasts: 44,
   HasHostname: 44,
@@ -742,7 +748,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   SystemSettings: ["time_zone", "root_authentication_set", "name_servers", "telnet_enabled", "http_enabled"],
   NtpServer: ["address", "prefer", "key_id"],
   SyslogTarget: ["host", "facility", "severity", "structured_data"],
-  PhysicalPort: ["label", "position", "connector", "service", "face", "plate_x", "plate_y", "mac", "console_baud", "speed_max", "transceiver", "notes", "occupied"],
+  PhysicalPort: ["label", "position", "connector", "service", "face", "plate_x", "plate_y", "mac", "console_baud", "connection_point", "circuit", "carrier", "speed_max", "transceiver", "notes", "occupied"],
   Cable: ["label", "assembly", "media", "length_m", "installed_on", "ownership", "provider_circuit", "notes", "last_confirmed", "sheath", "needs_finishing"],
   PassiveNode: ["label", "form", "split_ratio", "model", "serial", "slots"],
   Premises: ["label", "street", "clli", "form", "region", "coordinates", "notes"],
@@ -798,6 +804,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   IpamAsnRange: ["name", "first", "last", "rir", "folder", "note"],
   IpamAsn: ["asn", "range", "meant_for", "allocation_key", "folder", "note"],
   DhcpServer: ["group_name"],
+  ArrangementPin: ["arrangement", "x", "y"],
   WifiNetwork: ["ssid", "bands", "vlan_id", "security", "hidden", "note"],
   Hostname: ["name", "public", "note"],
   DnsServer: ["software", "role", "forwarders", "note"],
@@ -1389,6 +1396,12 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "SystemSettings.telnet_enabled": 646,
   "SystemSettings.http_enabled": 647,
   "DhcpServer.group_name": 648,
+  "PhysicalPort.connection_point": 660,
+  "PhysicalPort.circuit": 661,
+  "PhysicalPort.carrier": 662,
+  "ArrangementPin.arrangement": 663,
+  "ArrangementPin.x": 664,
+  "ArrangementPin.y": 665,
   "WifiNetwork.ssid": 680,
   "WifiNetwork.bands": 681,
   "WifiNetwork.vlan_id": 682,

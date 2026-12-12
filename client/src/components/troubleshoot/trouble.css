@@ -95,12 +95,7 @@
   right: calc(min(264px, 60%) + min(320px, 92%) + 3 * var(--s2));
 }
 
-.trouble-btn[aria-pressed='true'] {
-  background: var(--control-on);
-  box-shadow: var(--control-on-mark);
-}
-
-.trouble-btn[aria-disabled='true'] {
+.trouble-panel button[aria-disabled='true'] {
   opacity: 0.55;
 }
 

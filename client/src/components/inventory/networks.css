@@ -420,3 +420,28 @@
   font-size: var(--t-small);
   color: var(--muted);
 }
+
+/* The same page in the narrow panel (ADR-0095 decision 5, a band selected in By network): each member's facts
+   wrap under its name instead of running off the panel's edge. */
+.network-page {
+  padding: var(--s3) var(--s4);
+}
+.network-page .networks-grid__open {
+  border-bottom: 0;
+  background: none;
+}
+.network-page .networks-grid__member {
+  grid-template-columns: 14px 1fr;
+  row-gap: 2px;
+  padding-bottom: var(--s1);
+}
+.network-page .networks-grid__member > :nth-child(n + 3) {
+  grid-column: 2;
+}
+.network-page .networks-grid__member > :nth-child(n + 3):empty {
+  display: none;
+}
+.network-page .networks-grid__open-actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}

@@ -455,7 +455,8 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         // upstream is the mechanism, and this arm is what stops a future caller
         // that forgets it from drawing pins as boxes at every layer, which is
         // what `UNTABLED` would have done.
-        NodeKind::LayoutPin => Projection {
+        // `ArrangementPin` is its sibling for an arrangement of the Diagram view (ADR-0095).
+        NodeKind::LayoutPin | NodeKind::ArrangementPin => Projection {
             layers: LayerMask(0),
             tabled: true,
             treatment: "not drawn — a position, not an element (ADR-0035)",

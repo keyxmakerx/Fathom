@@ -53,11 +53,21 @@ Hypervisor and Firewall boards. ADR-0060 decision 10 governs how a device is ope
 never single lines, labelled with carrier and circuit IDs; a link to another organisation goes through
 a portal, as a cable between closets does. The tree in the path's pop-over is how you move and how
 permission is held. A saved list is a saved filter across everything. A map image may sit behind the
-estate, placed by hand, never required.
+estate, placed by hand, never required. **Built (ADR-0095, card d44):** a steward's placement is kept on the
+folder, anyone else's lasts the visit; customer sites fold behind the hub that serves them as a counted stack;
+a hollow diamond marks each connection point where a bundle meets a site; **Connection points** lists them
+across the organisation. The map image is not built.
+
+**The Diagram's two arrangements (ADR-0095, card d42).** By cable (boxes and their cables) and By network
+(boxes hung from a band per network, one ink line per interface, a dot where it joins). The switch sits in
+the tool row; it is not a view, and the view bar keeps its views. On a phone the Canvas tab offers Rack |
+Diagram and this switch, and the band titles are pinned to the screen's left edge (Key Maker, 2026-12-12).
 
 **Lenses.** Cables · Links · Routing · Power · Owner, one at a time. A lens changes marks and colours
 on the same boxes; it never moves or hides one. In Inventory it picks the columns. Routing is a lens,
-not a second picture.
+not a second picture. **UI review r1 (2026-12-11):** every view shows all five, in this order, at the left of
+its tool row; one that changes nothing there is greyed and says why on hover (Power and Owner on the canvas,
+Links in Inventory and the Sheet). On a phone the five fold into one picker named for the lit lens.
 
 **Optics.** A cage takes an optic before it takes a cable. Drag cage to cage; on release say what is
 between them (a DAC, or two optics and a fibre pair), defaulting to the last answer. Compatibility
@@ -302,7 +312,9 @@ ADR-0046 is the decision; this is the list.
 
 **One editor.** The inspector on the drawing and the inventory page are one component, one filling a
 page and the other sitting in the side panel. That is what makes *edited from either* true; inventory
-must never grow a second detail pane.
+must never grow a second detail pane. **UI review r1 (2026-12-11):** a device has the same five tabs in both,
+Details · Ports · Logins · Notes · History, with counts where they apply; the name comes first and "Plugged
+into" heads the Ports tab.
 
 **Settled by the screens set, confirmed by ADR-0091 for every view:** Undo and Redo are two chips in the masthead, words
 only (Ctrl Z, Ctrl Shift Z). On Home and the admin surfaces neither place is marked and the zoom
@@ -446,7 +458,7 @@ the same few spots. ADR-0088 has the reasons; this is the list.
 
 | Place | What goes there |
 |---|---|
-| The bar | **Work**, after the four views (#282). Nothing else new. |
+| The bar | **Work**, after the four views (#282). Nothing else new. UI review r1 (2026-12-11): in a design Work is the design's fifth view, listing that design's work with "Every site" for the rest; on Home it opens Home's Work tab. |
 | Home's tabs | Designs · **Work** · **Teams** · **Addresses** · Passwords · Steward · Admin, each only for someone who holds it |
 | Steward, grouped | People (People, **Teams**, Waiting for you) · Estate (Folders, Firmware, **Device reading**) · Work (**Order types**, **Mail**) · Passwords and AI (Passwords, AI, AI rules) |
 | Admin | a **Mail** tab; AI gains Waiting for approval, allowed apps and account domains; Settings shows device reading on or off |
@@ -469,8 +481,14 @@ person shows **Through teams**: each team they are in and what it gives, and any
 
 - Under 760px wide. The same pages, with the tool row, minimap, side-panel strip, view tabs, Inventory's
   import/paste/columns/add and tick boxes folded away. Tabs along the bottom, 52px plus the safe area:
-  **Scan · Find · Canvas**, and **Ideas N** while an AI idea waits. A design opens on Find.
-- Canvas on a phone is to look at: "View only", Undo off.
+  **Scan · Find · Canvas · Work** (Work goes where the bar's Work goes), and **Ideas N** while an AI
+  idea waits. A design opens on Find. One tab bar: Find is always the Inventory face on a phone, its
+  kinds in the picker at the top, even with the Sheet chosen at a desk. Find's list shows the name and
+  Where (or the next column); the rest is on the row's page.
+- Canvas on a phone is to look at: "View only", Undo off. It fits the whole drawing when it opens, on
+  a phone and at any width up to 1024px (sign-off ui-r1-narrow).
+- **Home narrower than 1200px**: Getting started, You and Help sit under the page, on the Designs tab
+  only. **Narrower than 1000px**: the organisations are one picker above the page.
 - **Scan** is a full-screen sheet: camera with a frame where the browser can read codes, otherwise the
   reason in one line; always "Or type the label or serial" and **Go**. Home on a phone starts with
   **Scan a label**. Ideas open as the same kind of sheet.

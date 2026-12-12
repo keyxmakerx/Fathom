@@ -1032,7 +1032,9 @@ pub(crate) async fn set_scope_place_in_tx(
         }
     }
     tx.execute(
-        "UPDATE scopes SET place_form = $1, place_role = $2 \
+        // A folder that stops being a customer stops naming the hub that served it (0210).
+        "UPDATE scopes SET place_form = $1, place_role = $2, \
+                served_by = CASE WHEN $2 = 'customer' THEN served_by END \
          WHERE id = $3 AND organisation_id = $4",
         &[&form, &role, &scope.to_string(), &tenant.to_string()],
     )

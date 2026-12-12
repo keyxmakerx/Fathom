@@ -390,6 +390,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(ai_routes::routes())
         .merge(vault_routes::routes())
         .merge(estate_routes::routes())
+        .merge(overview_routes::routes())
         .merge(teams_routes::routes())
         .merge(plan_approval_routes::routes())
         .merge(ipam_routes::routes())
@@ -402,6 +403,8 @@ mod ai_routes;
 mod device_read_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;
+// The estate overview's folder facts (ADR-0095): a folder's spot and the hub serving a customer.
+mod overview_routes;
 
 // The IP plan store (ADR-0083): records beside the designs, and next free under a lock.
 mod ipam_routes;
@@ -1314,7 +1317,8 @@ async fn list_scopes_handler(
 
     let rows = tx
         .query(
-            "SELECT id, parent_scope_id, kind, display_name, path, depth, place_form, place_role \
+            "SELECT id, parent_scope_id, kind, display_name, path, depth, place_form, place_role, \
+                    map_x, map_y, served_by \
              FROM scopes \
              WHERE organisation_id = $1 \
              ORDER BY path",
@@ -1324,6 +1328,7 @@ async fn list_scopes_handler(
         .map_err(SessionError::Db)?;
 
     let mut out = Vec::new();
+    let mut readable = std::collections::HashSet::new();
     for row in rows {
         let id_text: String = row.get(0);
         let parent_text: Option<String> = row.get(1);
@@ -1333,6 +1338,7 @@ async fn list_scopes_handler(
         let depth: i16 = row.get(5);
         let place_form: Option<String> = row.get(6);
         let place_role: Option<String> = row.get(7);
+        let spot = overview_routes::Spot::from_columns(row.get(8), row.get(9), row.get(10));
 
         let scope: ScopeId = id_text
             .parse()
@@ -1354,7 +1360,7 @@ async fn list_scopes_handler(
             Err(other) => return Err(SessionError::Authority(other).into()),
         };
 
-        out.push(scope_json(
+        let json = scope_json(
             &repo::Scope {
                 id: scope,
                 organisation_id: tenant,
@@ -1370,8 +1376,26 @@ async fn list_scopes_handler(
                 place_role,
             },
             capability,
-        ));
+        );
+        readable.insert(scope.to_string());
+        out.push((json, spot));
     }
+    // A Customer folder's hub is named only to someone who may read the hub: to anyone else the list
+    // has no such folder, so naming it would say it exists.
+    let out = out
+        .into_iter()
+        .map(|(mut json, mut spot)| {
+            if spot
+                .served_by
+                .as_ref()
+                .is_some_and(|hub| !readable.contains(hub))
+            {
+                spot.served_by = None;
+            }
+            spot.add_to(&mut json);
+            json
+        })
+        .collect();
 
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(Json::Arr(out)))
@@ -1520,38 +1544,23 @@ async fn set_scope_place_handler(
 
     let row = tx
         .query_opt(
-            "SELECT parent_scope_id, kind, display_name, path, depth \
-             FROM scopes WHERE id = $1 AND organisation_id = $2",
+            "SELECT kind FROM scopes WHERE id = $1 AND organisation_id = $2",
             &[&scope_id.to_string(), &ctx.tenant().to_string()],
         )
         .await
         .map_err(SessionError::Db)?
         .ok_or(DesignError::NoSuchScope)?;
-    let parent_text: Option<String> = row.get(0);
-    let kind_text: String = row.get(1);
+    let kind_text: String = row.get(0);
     let kind = repo::ScopeKind::parse(&kind_text).ok_or(SessionError::Corrupt("scope kind"))?;
     check_place_fits(kind, form.as_deref(), role.as_deref())?;
 
     repo::set_scope_place_in_tx(&tx, tenant, scope_id, form.as_deref(), role.as_deref())
         .await
         .map_err(SessionError::from)?;
+    let json =
+        overview_routes::scope_answer(&tx, &auth, tenant, scope_id, answer.capability).await?;
     tx.commit().await.map_err(SessionError::Db)?;
-
-    let scope = repo::Scope {
-        id: scope_id,
-        organisation_id: tenant,
-        parent_scope_id: parent_text
-            .map(|p| p.parse())
-            .transpose()
-            .map_err(|_| SessionError::Corrupt("parent scope id"))?,
-        kind,
-        display_name: row.get(2),
-        path: row.get(3),
-        depth: row.get(4),
-        place_form: form,
-        place_role: role,
-    };
-    Ok(json_response(scope_json(&scope, answer.capability)))
+    Ok(json_response(json))
 }
 
 /// Reads the place kind and role (ADR-0074) as two length-prefixed fields, each empty

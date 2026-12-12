@@ -37,6 +37,7 @@ import { IpPlanPage } from './IpPlanPage';
 import { OrderTypesPage } from '../orders/OrderTypesPage';
 import { TeamsPage, ThroughTeams } from '../teams/TeamsPage';
 import './organisation.css';
+import { PageHeader } from '../ui/PageHeader';
 
 type Page =
   | { kind: 'people' }
@@ -62,7 +63,7 @@ export interface OrganisationTabProps {
   onCreateScope: (parentId: string | null, parentLabel: string, child: string) => void;
   scopeForm: ReactNode;
   /** ADR-0074: a steward sets a folder's kind of place and role. */
-  onSetPlace?: (scopeId: string, place: Place) => Promise<void>;
+  onSetPlace?: (scopeId: string, place: Place, servedBy?: string | null) => Promise<void>;
   /** ADR-0074 §8: what the NetBox import needs; absent, the Folders page has no import. */
   estate?: FoldersPanelProps['estate'];
   /** Someone a Steward named to connect AI apps, who is not an admin here: the tab is AI
@@ -166,7 +167,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
     if (people.status === 'error') {
       return (
         <section className="org-page">
-          <div className="org-page__title">People</div>
+          <PageHeader title="People" />
           <p className="home__error" role="alert" data-testid="people-refused">
             {people.message}
           </p>
@@ -305,7 +306,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
       if (waiting.status === 'error') {
         return (
           <section className="org-page">
-            <div className="org-page__title">Waiting for you</div>
+            <PageHeader title="Waiting for you" />
             <p className="home__error" role="alert" data-testid="waiting-refused">
               {waiting.message}
             </p>

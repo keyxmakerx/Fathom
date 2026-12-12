@@ -244,8 +244,9 @@ async function runDrive(tab) {
     /^([A-Z2-7]{4}-){13}[A-Z2-7]{4}$/.test(keyText),
     `${keyText.split('-').length} groups`,
   );
-  const go = card.getByRole('button', { name: 'Start drawing' });
-  check('4. Start drawing waits until the key is saved', await go.isDisabled());
+  // Sign-off ui-r1-rules: the one key-saving step ends in Continue.
+  const go = card.getByRole('button', { name: 'Continue' });
+  check('4. Continue waits until the key is saved', await go.isDisabled());
   await tab.screenshot({ path: `${SHOTS}own-network-2-key.png` });
   await card.locator('[role="checkbox"]').click();
   await go.click();
@@ -261,7 +262,7 @@ async function runDrive(tab) {
     await codeField.fill(await freshCode(secret, spent));
     await codeField.press('Enter');
     await tab.waitForTimeout(1500);
-    await tab.locator('[data-testid="own-network"]').getByRole('button', { name: 'Start drawing' }).click();
+    await tab.locator('[data-testid="own-network"]').getByRole('button', { name: 'Continue' }).click();
   }
 
   // -------------------------------------------------------------------

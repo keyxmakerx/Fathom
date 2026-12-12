@@ -386,7 +386,7 @@ export function IpPlanView(props: IpPlanViewProps) {
         )}
         <div className="org-actions">
           {(['aggregate', 'prefix', 'range', 'address', 'reservation'] as const).map((k) => (
-            <button key={k} type="button" className="org-btn btn-small" onClick={() => add(k, k === 'aggregate' || shownVrf === '' ? {} : { vrf: shownVrf })}>
+            <button key={k} type="button" className="btn btn-small" onClick={() => add(k, k === 'aggregate' || shownVrf === '' ? {} : { vrf: shownVrf })}>
               Add {KIND_WORDS[k].toLowerCase()}
             </button>
           ))}
@@ -441,10 +441,10 @@ export function IpPlanView(props: IpPlanViewProps) {
     <>
       <div className="ipplan__bar">
         <div className="org-actions">
-          <button type="button" className="org-btn btn-small" onClick={() => add('vlan_group')}>
+          <button type="button" className="btn btn-small" onClick={() => add('vlan_group')}>
             Add VLAN group
           </button>
-          <button type="button" className="org-btn btn-small" onClick={() => add('vlan')} disabled={groups.length === 0}>
+          <button type="button" className="btn btn-small" onClick={() => add('vlan')} disabled={groups.length === 0}>
             Add VLAN
           </button>
         </div>
@@ -528,10 +528,10 @@ export function IpPlanView(props: IpPlanViewProps) {
     <>
       <div className="ipplan__bar">
         <div className="org-actions">
-          <button type="button" className="org-btn btn-small" onClick={() => add('asn_range')}>
+          <button type="button" className="btn btn-small" onClick={() => add('asn_range')}>
             Add ASN range
           </button>
-          <button type="button" className="org-btn btn-small" onClick={() => add('asn')}>
+          <button type="button" className="btn btn-small" onClick={() => add('asn')}>
             Add ASN
           </button>
         </div>
@@ -568,10 +568,10 @@ export function IpPlanView(props: IpPlanViewProps) {
     <>
       <div className="ipplan__bar">
         <div className="org-actions">
-          <button type="button" className="org-btn btn-small" onClick={() => add('vrf')}>
+          <button type="button" className="btn btn-small" onClick={() => add('vrf')}>
             Add VRF
           </button>
-          <button type="button" className="org-btn btn-small" onClick={() => add('route_target')}>
+          <button type="button" className="btn btn-small" onClick={() => add('route_target')}>
             Add route target
           </button>
         </div>
@@ -698,7 +698,7 @@ export function IpPlanView(props: IpPlanViewProps) {
         <div className="org-page__title">IP plan</div>
         <div className="ipplan__head-actions">
           {props.onReadFiles && (
-            <button type="button" className="org-btn btn-small" aria-pressed={side.mode === 'import'} onClick={() => setSide({ mode: 'import' })} data-testid="ip-plan-import">
+            <button type="button" className="btn btn-small" aria-pressed={side.mode === 'import'} onClick={() => setSide({ mode: 'import' })} data-testid="ip-plan-import">
               Read NetBox files
             </button>
           )}
@@ -750,7 +750,7 @@ function NetboxDownload({ records, onDownload }: { records: readonly PlanRecord[
   const gaps = netboxGaps(records);
   return (
     <details className="ipplan__netbox" data-testid="ip-plan-netbox">
-      <summary className="org-btn btn-small">Download for NetBox</summary>
+      <summary className="btn btn-small">Download for NetBox</summary>
       <div className="ipplan__netbox-pop">
         {files.length === 0 ? (
           <p className="org-sub">Nothing to download yet.</p>
@@ -915,7 +915,7 @@ function NetboxImport({
             </label>
           )}
           <div className="org-actions">
-            <button type="button" className="org-btn btn-main btn-small" disabled={willAdd === 0 || busy !== null} onClick={add} data-testid="ip-plan-import-add">
+            <button type="button" className="btn btn-main btn-small" disabled={willAdd === 0 || busy !== null} onClick={add} data-testid="ip-plan-import-add">
               {willAdd > 0 ? `Add ${willAdd}` : 'Nothing to add'}
             </button>
           </div>
@@ -1029,16 +1029,16 @@ function RecordPanel({ record, row, records, today, names, you, folderName, noti
       </dl>
       {text(record.fields, 'note') && <p className="org-sub">{text(record.fields, 'note')}</p>}
       <div className="org-actions">
-        <button type="button" className="org-btn btn-small" onClick={onEdit} disabled={busy}>
+        <button type="button" className="btn btn-small" onClick={onEdit} disabled={busy}>
           Edit
         </button>
         {record.kind === 'prefix' && (
-          <button type="button" className="org-btn btn-small" onClick={() => onAddInside(addInsidePreset(record))} disabled={busy}>
+          <button type="button" className="btn btn-small" onClick={() => onAddInside(addInsidePreset(record))} disabled={busy}>
             Add an address in it
           </button>
         )}
         {!confirming && (
-          <button type="button" className="org-btn btn-small btn-danger" onClick={() => setConfirming(true)} disabled={busy} data-testid="ip-plan-delete">
+          <button type="button" className="btn btn-small btn-danger" onClick={() => setConfirming(true)} disabled={busy} data-testid="ip-plan-delete">
             {verb}
           </button>
         )}
@@ -1054,10 +1054,10 @@ function RecordPanel({ record, row, records, today, names, you, folderName, noti
                 : 'This cannot be undone, though the plan’s history keeps it.'}
           </p>
           <div className="org-actions">
-            <button type="button" className="org-btn btn-small btn-danger" onClick={() => void del()} disabled={busy} data-testid="ip-plan-delete-yes">
+            <button type="button" className="btn btn-small btn-danger" onClick={() => void del()} disabled={busy} data-testid="ip-plan-delete-yes">
               {verb}
             </button>
-            <button type="button" className="org-btn btn-small" onClick={() => setConfirming(false)} disabled={busy}>
+            <button type="button" className="btn btn-small" onClick={() => setConfirming(false)} disabled={busy}>
               Keep it
             </button>
           </div>
@@ -1215,7 +1215,7 @@ function NextFree({ record, today, onLook, onTake }: { record: PlanRecord; today
             </select>
           </label>
         )}
-        <button type="button" className="org-btn btn-small" onClick={look} disabled={busy} data-testid="ip-plan-look">
+        <button type="button" className="btn btn-small" onClick={look} disabled={busy} data-testid="ip-plan-look">
           Find {thing}
         </button>
       </div>
@@ -1260,7 +1260,7 @@ function NextFree({ record, today, onLook, onTake }: { record: PlanRecord; today
             </label>
           )}
           <div className="org-actions">
-            <button type="submit" className="org-btn btn-main btn-small" disabled={busy || !canTake} data-testid="ip-plan-take">
+            <button type="submit" className="btn btn-main btn-small" disabled={busy || !canTake} data-testid="ip-plan-take">
               {needsReason ? 'Reserve it' : 'Take it'}
             </button>
           </div>
@@ -1382,10 +1382,10 @@ function RecordForm({ kind, record, preset, records, folders, onCancel, onSave }
         </p>
       )}
       <div className="org-actions">
-        <button type="submit" className="org-btn btn-main btn-small" disabled={busy || missing.length > 0} data-testid="ip-plan-save">
+        <button type="submit" className="btn btn-main btn-small" disabled={busy || missing.length > 0} data-testid="ip-plan-save">
           {record ? 'Save' : 'Add'}
         </button>
-        <button type="button" className="org-btn btn-small" onClick={onCancel} disabled={busy}>
+        <button type="button" className="btn btn-small" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
       </div>

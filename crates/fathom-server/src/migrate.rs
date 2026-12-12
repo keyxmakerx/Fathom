@@ -519,6 +519,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0125_estate_wifi_rows.sql",
         sql: include_str!("../migrations/0125_estate_wifi_rows.sql"),
     },
+    // The estate overview: a folder's spot and serving hub, and connection points in the estate
+    // index (ADR-0095). Numbered 0210: the director gave this build 0210 to 0219.
+    Migration {
+        version: 210,
+        name: "0210_estate_overview.sql",
+        sql: include_str!("../migrations/0210_estate_overview.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

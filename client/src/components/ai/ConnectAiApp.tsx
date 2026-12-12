@@ -133,11 +133,11 @@ export function ConnectAiApp({ query, onLeave, go = (url) => window.location.ass
           <p className="ai-muted">Nothing was shared. Start again from the AI app.</p>
           <div className="ai-actions">
             {check.back && safeRedirect(check.back) && (
-              <button type="button" className="ai-btn" onClick={() => go(check.back as string)}>
+              <button type="button" className="btn" onClick={() => go(check.back as string)}>
                 Back to the app
               </button>
             )}
-            <button type="button" className="ai-btn" onClick={onLeave}>
+            <button type="button" className="btn" onClick={onLeave}>
               Go to Fathom
             </button>
           </div>
@@ -266,13 +266,13 @@ export function ConnectAiApp({ query, onLeave, go = (url) => window.location.ass
         <div className="ai-actions">
           <button
             type="button"
-            className="ai-btn btn-main"
+            className="btn btn-main"
             disabled={busy || ready === null || blocked !== null || cleanAccount(account) === null}
             onClick={() => void answer(true)}
           >
             Allow
           </button>
-          <button type="button" className="ai-btn" disabled={busy || orgId === null} onClick={() => void answer(false)}>
+          <button type="button" className="btn" disabled={busy || orgId === null} onClick={() => void answer(false)}>
             Don’t allow
           </button>
         </div>

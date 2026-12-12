@@ -170,12 +170,14 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // `Placeable`, +1 (its pin).
     // 167 -> 169 (DHCP servers, schema 0.41): `HasDhcpServer` (Device, DhcpServer), +1;
     // `DhcpServer` joins `Placeable`, +1 (its pin). `ServesDhcpOn` is REFERENCE.
-    // 169 -> 178 (Wi-Fi, hostnames and DNS, schema 0.44): `HasWifiNetwork` (Site, WifiNetwork),
+    // 169 -> 170 (the By network arrangement, schema 0.43, ADR-0095): `HasArrangementPin`
+    // (Chassis, ArrangementPin), +1. `ArrangementPin` is itself a pin, so it is not `Placeable`.
+    // 170 -> 179 (Wi-Fi, hostnames and DNS, schema 0.44): `HasWifiNetwork` (Site, WifiNetwork),
     // `HasHostname` (Site, Hostname), `HasDnsZone` (Site, DnsZone), and `HasDnsServer` over
     // `DnsHost` (Device, DnsServer) and (Container, DnsServer), +5; the four kinds join
     // `Placeable`, +4 (their pins). `Broadcasts`, `ServedBy`, `RoutedVia`, `Serves` and
     // `Forwards` are REFERENCE.
-    assert_eq!(resolved, 178, "the containment pair set moved");
+    assert_eq!(resolved, 179, "the containment pair set moved");
 
     // The 43 containment kinds are all still containment kinds, and every
     // kind but `LearnedRoute` and `Site` is somebody's containment child.
@@ -219,9 +221,10 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // Store, StockItem, StockLevel). `InStore`, `ReservedFor`, `ForIssue` are REFERENCE.
     // 76 (NAT pools, schema 0.39): `HasNatPool` (Device -> NatPool).
     // 77 (DHCP servers, schema 0.41): `HasDhcpServer` (Device -> DhcpServer).
-    // 81 (Wi-Fi, hostnames and DNS, schema 0.44): `HasWifiNetwork`, `HasHostname`,
+    // 78 (the By network arrangement, schema 0.43): `HasArrangementPin` (Chassis -> ArrangementPin).
+    // 82 (Wi-Fi, hostnames and DNS, schema 0.44): `HasWifiNetwork`, `HasHostname`,
     // `HasDnsServer` (DnsHost -> DnsServer), `HasDnsZone`.
-    assert_eq!(containment, 81);
+    assert_eq!(containment, 82);
     let orphans: Vec<&str> = NodeKind::ALL
         .into_iter()
         .filter(|child| {

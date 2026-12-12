@@ -183,32 +183,6 @@
   margin-right: var(--s2);
 }
 
-.building-plan__btn {
-  display: inline-flex;
-  align-items: center;
-  height: var(--control-h);
-  padding: 0 var(--s3);
-  border: var(--rule-hair) solid var(--control-line);
-  background: var(--control-bg);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--t-small);
-  cursor: pointer;
-}
-
-.building-plan__btn:hover:not(:disabled) {
-  background: var(--control-bg-hover);
-}
-
-.building-plan__btn:disabled {
-  color: var(--muted);
-  cursor: default;
-}
-
-.building-plan__btn--danger {
-  color: var(--danger);
-}
-
 .building-plan__hint {
   min-height: 1.4em;
   margin: var(--s2) 0;
@@ -298,4 +272,197 @@
 
 .building-plan__panel-name {
   font-weight: 700;
+}
+
+/* The Every site stop as the overview (ADR-0095, card d44): sites where they were put, bundles between them, a
+   diamond where each meets a site. */
+.estate-overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.estate-overview__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+.estate-overview__gap {
+  flex: 1 1 auto;
+}
+.estate-overview__note {
+  margin: 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.estate-overview__scroll {
+  overflow: auto;
+  border: var(--rule-hair) solid var(--hairline);
+  background-image: radial-gradient(var(--hairline) 1px, transparent 1px);
+  background-size: 16px 16px;
+  min-height: 360px;
+  flex: 1 1 auto;
+}
+.estate-overview__board {
+  position: relative;
+}
+.estate-overview__ink {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+.estate-overview__words {
+  font-family: var(--mono);
+  font-size: 11px;
+  fill: var(--ink);
+  paint-order: stroke;
+  stroke: var(--page);
+  stroke-width: 4px;
+}
+.estate-overview__spot {
+  position: absolute;
+  touch-action: none;
+}
+.estate-overview__spot > .places-box,
+.estate-overview__spot > .places-map__stack {
+  height: 100%;
+  min-height: 0;
+  cursor: grab;
+}
+.estate-overview__spot.is-dragging > .places-box {
+  cursor: grabbing;
+  box-shadow: 0 2px 0 var(--hairline);
+}
+.estate-overview__unfolded {
+  margin-top: var(--s2);
+}
+.estate-overview__key {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  margin: 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+/* The Connection points list and its detail (ADR-0095 decision 11). */
+.conn-points {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s4);
+  align-items: start;
+}
+.conn-points__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  align-items: flex-start;
+  min-width: 0;
+}
+.conn-points__list > .page-head {
+  align-self: stretch;
+}
+.conn-points__search {
+  min-width: 240px;
+}
+.conn-points__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-body);
+}
+.conn-points__table th {
+  text-align: left;
+  font-family: var(--mono);
+  font-size: var(--t-small);
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: var(--s1) var(--s2);
+  border-bottom: var(--rule-hair) solid var(--ink);
+}
+.conn-points__table td {
+  padding: var(--s1) var(--s2);
+  border-bottom: var(--rule-hair) solid var(--hairline);
+  vertical-align: middle;
+}
+.conn-points__table tr {
+  cursor: pointer;
+}
+.conn-points__table tr.is-on {
+  background: var(--surface-2);
+  box-shadow: inset var(--rule-accent) 0 0 var(--ink);
+}
+.conn-points__row-name {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.conn-points__mono {
+  font-family: var(--mono);
+}
+.conn-points__empty {
+  color: var(--muted);
+}
+.conn-points__detail {
+  width: 320px;
+  border-left: var(--rule-hair) solid var(--hairline);
+  padding-left: var(--s4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.conn-points__eyebrow {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--t-small);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.conn-points__title {
+  margin: 0;
+  font-size: var(--t-title);
+}
+.conn-points__facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--s1) var(--s3);
+  margin: 0;
+}
+.conn-points__facts dt {
+  color: var(--muted);
+}
+.conn-points__facts dd {
+  margin: 0;
+}
+.conn-points__actions {
+  display: flex;
+  gap: var(--s2);
+}
+.conn-points__note {
+  margin: 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+@media (max-width: 720px) {
+  .conn-points {
+    grid-template-columns: 1fr;
+  }
+  .conn-points__detail {
+    width: auto;
+    border-left: 0;
+    padding-left: 0;
+  }
+  .conn-points__table th:nth-child(4),
+  .conn-points__table td:nth-child(4) {
+    display: none;
+  }
 }

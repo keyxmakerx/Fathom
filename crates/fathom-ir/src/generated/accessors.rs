@@ -1226,6 +1226,21 @@ mod body {
         pub fn console_baud<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(553))
         }
+        /// `PhysicalPort.connection_point` — `enum { customer_handoff, carrier_circuit, cross_connect, splice, our_sites }`, card `0..1`, emit `—`.
+        /// 0.43 (ADR-0095 decision 8): where one network meets another at this port. Absent means unmarked; a port whose cable is a link to another design is a connection point all the same.
+        pub fn connection_point<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::PhysicalPortConnectionPoint, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(660))
+        }
+        /// `PhysicalPort.circuit` — `Text`, card `0..1`, emit `—`.
+        /// 0.43: the circuit's id at this connection point (NW-4471, CUST-0193), as the carrier or customer writes it. Text until Circuit exists (ADR-0068 point 7).
+        pub fn circuit<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(661))
+        }
+        /// `PhysicalPort.carrier` — `Text`, card `0..1`, emit `—`.
+        /// 0.43: who provides the circuit at this connection point (FibreCo).
+        pub fn carrier<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(662))
+        }
         /// `PhysicalPort.speed_max` — `Bandwidth`, card `0..1`, emit `—`.
         /// The cage's ceiling — a different fact from Interface.speed.
         pub fn speed_max<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Bandwidth, crate::bag::FieldError> {
@@ -2969,6 +2984,24 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(648))
         }
     }
+    /// Typed reads for `ArrangementPin` fields.
+    pub mod arrangement_pin {
+        /// `ArrangementPin.arrangement` — `enum { by_network }`, card `1`, emit `—`.
+        /// Which arrangement of the Diagram view this place is in.
+        pub fn arrangement<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::ArrangementPinArrangement, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(663))
+        }
+        /// `ArrangementPin.x` — `i32`, card `1`, emit `—`.
+        /// Absolute scene x in that arrangement, on the 4 px grid.
+        pub fn x<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&i32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(664))
+        }
+        /// `ArrangementPin.y` — `i32`, card `1`, emit `—`.
+        /// Absolute scene y in that arrangement, on the 4 px grid.
+        pub fn y<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&i32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(665))
+        }
+    }
     /// Typed reads for `WifiNetwork` fields.
     pub mod wifi_network {
         /// `WifiNetwork.ssid` — `Text`, card `1`, emit `—`.
@@ -3645,6 +3678,12 @@ mod body {
             646 => Some((core::any::TypeId::of::<bool>(), "bool")),
             647 => Some((core::any::TypeId::of::<bool>(), "bool")),
             648 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            660 => Some((core::any::TypeId::of::<crate::generated::ir_types::PhysicalPortConnectionPoint>(), "crate::generated::ir_types::PhysicalPortConnectionPoint")),
+            661 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            662 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            663 => Some((core::any::TypeId::of::<crate::generated::ir_types::ArrangementPinArrangement>(), "crate::generated::ir_types::ArrangementPinArrangement")),
+            664 => Some((core::any::TypeId::of::<i32>(), "i32")),
+            665 => Some((core::any::TypeId::of::<i32>(), "i32")),
             680 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             681 => Some((core::any::TypeId::of::<Vec<crate::generated::ir_types::WifiNetworkBands>>(), "Vec<crate::generated::ir_types::WifiNetworkBands>")),
             682 => Some((core::any::TypeId::of::<crate::scalar::VlanId>(), "crate::scalar::VlanId")),
@@ -4253,6 +4292,12 @@ mod body {
             646 => crate::canon::slot_to::<bool>(646, "bool", value),
             647 => crate::canon::slot_to::<bool>(647, "bool", value),
             648 => crate::canon::slot_to::<crate::scalar::Identifier>(648, "crate::scalar::Identifier", value),
+            660 => crate::canon::slot_to::<crate::generated::ir_types::PhysicalPortConnectionPoint>(660, "crate::generated::ir_types::PhysicalPortConnectionPoint", value),
+            661 => crate::canon::slot_to::<crate::scalar::Text>(661, "crate::scalar::Text", value),
+            662 => crate::canon::slot_to::<crate::scalar::Text>(662, "crate::scalar::Text", value),
+            663 => crate::canon::slot_to::<crate::generated::ir_types::ArrangementPinArrangement>(663, "crate::generated::ir_types::ArrangementPinArrangement", value),
+            664 => crate::canon::slot_to::<i32>(664, "i32", value),
+            665 => crate::canon::slot_to::<i32>(665, "i32", value),
             680 => crate::canon::slot_to::<crate::scalar::Text>(680, "crate::scalar::Text", value),
             681 => crate::canon::slot_to::<Vec<crate::generated::ir_types::WifiNetworkBands>>(681, "Vec<crate::generated::ir_types::WifiNetworkBands>", value),
             682 => crate::canon::slot_to::<crate::scalar::VlanId>(682, "crate::scalar::VlanId", value),
@@ -4859,6 +4904,12 @@ mod body {
             646 => crate::canon::slot_from::<bool>(j),
             647 => crate::canon::slot_from::<bool>(j),
             648 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            660 => crate::canon::slot_from::<crate::generated::ir_types::PhysicalPortConnectionPoint>(j),
+            661 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            662 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            663 => crate::canon::slot_from::<crate::generated::ir_types::ArrangementPinArrangement>(j),
+            664 => crate::canon::slot_from::<i32>(j),
+            665 => crate::canon::slot_from::<i32>(j),
             680 => crate::canon::slot_from::<crate::scalar::Text>(j),
             681 => crate::canon::slot_from::<Vec<crate::generated::ir_types::WifiNetworkBands>>(j),
             682 => crate::canon::slot_from::<crate::scalar::VlanId>(j),

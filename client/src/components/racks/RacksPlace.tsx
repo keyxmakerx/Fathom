@@ -90,13 +90,20 @@ import { CableGroupsPopover } from '../drawing/CableGroupsPopover';
 import { loadCableView, peekCableView, storeCableView } from '../drawing/cableViewStore';
 import { CAMERA_STOPS } from '../drawing/geometry';
 import { DiagramDrawing } from '../drawing/DiagramDrawing';
+import { NetworkDrawing } from '../drawing/NetworkDrawing';
+import { ArrangementSwitch } from '../drawing/ArrangementSwitch';
+import { arrangementSpots, placeInArrangement } from '../../document/arrangement';
+import { deriveNetworks } from '../../document/networks-derive';
+import { NetworkPage, deviceHostname } from '../inventory/NetworksPanel';
 import { layerWords } from '../drawing/layerLabels';
 import { useLearn } from '../learn/context';
 import { learnNotes } from '../learn/learnNotes';
 import { layerOn, loadLayers, saveLayers, type LayerId, type LayerSet } from '../drawing/layers';
-import { loadDiagramStyle, saveDiagramStyle, type DiagramStyle } from '../drawing/diagramStyle';
+import { loadDiagramArrangement, loadDiagramStyle, saveDiagramArrangement, saveDiagramStyle, type DiagramArrangement, type DiagramStyle } from '../drawing/diagramStyle';
 import { loadCableColour, loadCableStyle, saveCableColour, saveCableStyle, type CableColour, type CableStyle } from '../drawing/cableStyle';
-import { loadLook, saveLook, type Look } from '../drawing/look';
+import { LOOKS, LOOK_LABEL, loadLook, saveLook, type Look } from '../drawing/look';
+import { Segmented } from '../shell/Segmented';
+import { usePhone } from '../phone/usePhone';
 import { InsideStop } from '../inside/InsideStop';
 import { ChecksSurface } from '../checks/ChecksPanel';
 import { totalCount } from '../checks/checksModel';
@@ -142,6 +149,7 @@ import { TroublePanel } from '../troubleshoot/TroublePanel';
 import { TroubleContext } from '../troubleshoot/troubleStore';
 import { useTroubleController } from '../troubleshoot/useTroubleController';
 import type { PathPart, ShellProps } from '../shell/types';
+import { withStartAgain } from '../shell/path';
 import { Shell } from '../Shell';
 import { addFreeBoxDoc, addSurfaceDeviceDoc, duplicateFreeDoc } from './freeActions';
 import { addFreeBoxFromTemplateDoc } from './freeActions';
@@ -252,7 +260,7 @@ function AddSurfaceControl({ onAdd }: { onAdd: (label: string, form: string) => 
   if (!open) {
     return (
       <button type="button" className="canvas-add" onClick={() => setOpen(true)}>
-        + Wall, floor or desk
+        + Add a surface…
       </button>
     );
   }
@@ -269,20 +277,21 @@ function AddSurfaceControl({ onAdd }: { onAdd: (label: string, form: string) => 
   }
 
   return (
-    <div>
-      <input placeholder="label" value={label} onChange={(e) => setLabel(e.target.value)} />
-      <select value={form} onChange={(e) => setForm(e.target.value)}>
+    // Sign-off ui-r1-rules: a surface, of kind Wall, Floor, Desk or Ceiling; Cancel sits beside the form's own action.
+    <div className="canvas-add-form">
+      <input placeholder="Name" aria-label="Surface name" value={label} onChange={(e) => setLabel(e.target.value)} />
+      <select value={form} aria-label="Kind of surface" onChange={(e) => setForm(e.target.value)}>
         {SURFACE_FORMS.map((f) => (
           <option key={f} value={f}>
-            {f}
+            {f.charAt(0).toUpperCase() + f.slice(1)}
           </option>
         ))}
       </select>
-      <button type="button" onClick={commit}>
-        add
+      <button type="button" className="btn btn-main" onClick={commit}>
+        Add
       </button>
-      <button type="button" onClick={() => setOpen(false)}>
-        cancel
+      <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>
+        Cancel
       </button>
       {refusal != null ? <div className="racks-place__refusal">{refusal}</div> : null}
     </div>
@@ -361,7 +370,7 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   onSelectedChange?: (id: string | null) => void;
   /** A device was opened (double-click): Home's Recent row remembers it. */
   onDeviceOpened?: (chassisId: string, name: string) => void;
-  /** The design as it was first saved: Reset sample puts the sample back to it (r30-small). */
+  /** The design as it was first saved: Start again puts the sample back to it (r30-small, ui-r1-sample A). */
   loadFirstSave?: () => Promise<Document>;
 }
 
@@ -383,7 +392,7 @@ function tidySentence(text: string): string {
 const NO_TARGETS: ReadonlySet<string> = new Set();
 
 /** What floats over the drawing: a fit keeps the closet clear of all three. */
-const fitCovers = () => ({ tools: canvasToolRow(), zoom: zoomButtons(), card: sampleCard() });
+const fitCovers = () => ({ tools: canvasToolRow(), zoom: zoomButtons(), card: sampleCard(), hint: document.querySelector('.drawing-empty-hint') });
 
 /** Other words Ctrl K finds a device's actions by. */
 const PALETTE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
@@ -443,6 +452,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   }, [onSelectedChange, selectedId]);
   const resumeView = useResumeView({ accountId, designId, doc, hasFocus: initialFocus != null, selection, setSelection });
   // Rack or Diagram: this person's choice for this design, kept in this browser.
+  const phone = usePhone();
   const [look, setLookState] = useState<Look>(() => loadLook(accountId, session.designId));
   useEffect(() => setLookState(loadLook(accountId, session.designId)), [accountId, session.designId]);
   // Set by the first switch, so the Rack look refits on its return.
@@ -484,6 +494,26 @@ export function RacksPlace(props: RacksPlaceProps) {
       saveDiagramStyle(accountId, session.designId, next);
     },
     [accountId, session.designId],
+  );
+  // By cable or By network in the Diagram look (ADR-0095): this person's choice, kept in this browser. The band
+  // selected in By network opens its network's page in the panel.
+  const [arrangement, setArrangementState] = useState<DiagramArrangement>(() => loadDiagramArrangement(accountId, session.designId));
+  useEffect(() => setArrangementState(loadDiagramArrangement(accountId, session.designId)), [accountId, session.designId]);
+  const [bandKey, setBandKey] = useState<string | null>(null);
+  // Decision 5: a selected band opens its network's page in the panel, not a quick card (a VPN keeps its own card).
+  useEffect(() => {
+    if (bandKey != null && !bandKey.startsWith('vpn:')) window.dispatchEvent(new Event(SHOW_DETAILS_EVENT));
+  }, [bandKey]);
+  const onLensChange = shellProps.onLensChange;
+  const changeArrangement = useCallback(
+    (next: DiagramArrangement) => {
+      setArrangementState(next);
+      setBandKey(null);
+      saveDiagramArrangement(accountId, session.designId, next);
+      // Decision 6: Links is lit on arriving in By network; any other lens can be chosen after.
+      if (next === 'by_network') onLensChange?.('links');
+    },
+    [accountId, session.designId, onLensChange],
   );
   // The Show menu's ticked layers: this person's, this design's, this browser's.
   const [layers, setLayers] = useState<LayerSet>(() => loadLayers(accountId, session.designId));
@@ -867,6 +897,17 @@ export function RacksPlace(props: RacksPlaceProps) {
     [doc, displayView, layers, learnExplainers],
   );
   const vpns = useMemo(() => (doc != null && layerOn(layers, 'vpns') ? listOverlays(doc) : undefined), [doc, layers]);
+  const byNetwork = look === 'diagram' && arrangement === 'by_network';
+  const netDerived = useMemo(() => (doc != null && byNetwork ? deriveNetworks(doc) : null), [doc, byNetwork]);
+  const netOverlays = useMemo(() => (doc != null && byNetwork ? listOverlays(doc) : []), [doc, byNetwork]);
+  const netSpots = useMemo(() => (doc != null && byNetwork ? arrangementSpots(doc, 'by_network') : new Map<string, { x: number; y: number }>()), [doc, byNetwork]);
+  const netHostname = useCallback((deviceId: string) => (doc == null ? '' : deviceHostname(doc, deviceId)), [doc]);
+  const placeByNetwork = useCallback(
+    (moves: { id: string; x: number; y: number }[]) => {
+      if (doc != null) applyDocChange(placeInArrangement(doc, 'by_network', moves, actorOpts(accountId)));
+    },
+    [doc, applyDocChange, accountId],
+  );
 
   // The Cables list, each person's own per design. With an organisation it lives on the server
   // (sign-off r114, `cableViewStore.ts`); the first render draws the memory copy when there is one
@@ -1075,7 +1116,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   const isSample = sampleOfDesign(accountId, designId) != null;
   const questions = useMemo(() => (fromSample != null && doc != null ? readyQuestions(doc, [fromSample]) : []), [fromSample, doc]);
   const planted = fromSample?.mistakes?.length ?? 0;
-  // Reset sample (r30-small): one new save that puts back what the first save held; History keeps the rest.
+  // Start again (r30-small, moved to the design's menu by ui-r1-sample A): one new save that puts back what the first
+  // save held; History keeps the rest.
   const docNowRef = useRef(doc);
   docNowRef.current = doc;
   const resetSample = async () => {
@@ -1083,7 +1125,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     const first = await loadFirstSave();
     const current = docNowRef.current;
     if (current == null) return;
-    applyDocChange(restoreTo(current, first, 'Reset the sample', { actor: accountId, now: Date.now() }));
+    applyDocChange(restoreTo(current, first, 'Started the sample again', { actor: accountId, now: Date.now() }));
   };
 
   // Resolves the current selection to a rack id, however it was reached;
@@ -2050,7 +2092,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     const holder = selection != null ? holderOf(realView, selection.id) : null;
     out.push(rename, {
       id: 'delete',
-      label: selection?.kind === 'cable' ? 'Delete cable' : holder != null ? named(`Remove ${holder.noun}`, rackName) : 'Delete',
+      // Sign-off ui-r1-rules: taking a thing out is Remove everywhere, as the right-click menu says.
+      label: selection?.kind === 'cable' ? 'Remove cable' : holder != null ? named(`Remove ${holder.noun}`, rackName) : 'Remove',
       hint: shortcutText('delete'),
       keywords: ['remove'],
       disabled: selection?.kind === 'cable' ? undefined : holder != null ? (holder.onIt === '' ? undefined : `Empty it first: ${holder.onIt}`) : 'Select a device, cable or rack first',
@@ -2168,6 +2211,8 @@ export function RacksPlace(props: RacksPlaceProps) {
           Reload
         </button>
       </div>
+    ) : doc != null && selection == null && byNetwork && bandKey != null && netDerived != null && !bandKey.startsWith('vpn:') ? (
+      <NetworkPage doc={doc} derived={netDerived} view={displayView} bandKey={bandKey} applyDocChange={applyDocChange} canDraw={canDraw} onClose={() => setBandKey(null)} />
     ) : doc != null && selection == null && groupIds.length >= 2 ? (
       <MultiDevicePanel
         ids={groupIds}
@@ -2305,7 +2350,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   return (
     <PowerLensContext.Provider value={powerKeys}>
     <SelectThing.Provider value={selectThing}>
-    <Shell {...shellProps} path={jotPath} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip onReset={canDraw && loadFirstSave != null ? resetSample : undefined} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
+    <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
           <MissingLinksChip found={missingLinks} onGo={handleGoToMissingLink} />
         ) : undefined
@@ -2327,6 +2372,30 @@ export function RacksPlace(props: RacksPlaceProps) {
       <TraceContext.Provider value={trace.store}>
       {doc == null ? (
         <div className="racks-place__loading">{loadError ?? <SkeletonRacks label="Opening the design…" />}</div>
+      ) : byNetwork && netDerived != null ? (
+        <NetworkDrawing
+          doc={doc}
+          view={displayView}
+          derived={netDerived}
+          overlays={netOverlays}
+          spots={netSpots}
+          selected={selection}
+          onSelect={setSelection}
+          bandKey={bandKey}
+          onBand={(key) => {
+            setBandKey(key);
+            if (key != null) setSelection(null);
+          }}
+          onPlace={canDraw ? placeByNetwork : undefined}
+          hostnameOf={netHostname}
+          zoom={shellProps.zoom}
+          onZoomChange={onZoomChange}
+          fitRequest={fitRequest}
+          cameraHub={cameraHub}
+          minimap={canvasAids.prefs.minimap}
+          links={links}
+          routing={routing}
+        />
       ) : look === 'diagram' ? (
         <DiagramDrawing
           view={displayView}
@@ -2346,6 +2415,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           routing={routing}
           table={tableChoice}
           links={links}
+          sheaths={shellProps.lens === 'cables'}
         />
       ) : (
         <Drawing
@@ -2477,6 +2547,18 @@ export function RacksPlace(props: RacksPlaceProps) {
           templateOwner={templateOwner}
           onApplyTemplate={canDraw ? handleApplyTemplate : undefined}
         />
+      ) : null}
+      {doc != null && phone ? (
+        // On a phone the tool row is folded away; Rack or Diagram, and the Diagram's arrangement, stay (Key Maker,
+        // 12 Dec 2026: the diagram and By network are offered on a phone too).
+        <InSideSlot id="canvas-tools">
+          <Segmented label="Look" testId="phone-look" options={LOOKS} words={LOOK_LABEL} value={look} onChange={changeLook} />
+        </InSideSlot>
+      ) : null}
+      {doc != null && look === 'diagram' ? (
+        <InSideSlot id="canvas-tools">
+          <ArrangementSwitch value={arrangement} onChange={changeArrangement} />
+        </InSideSlot>
       ) : null}
       {doc != null ? (
         <InSideSlot id="jump-trail">

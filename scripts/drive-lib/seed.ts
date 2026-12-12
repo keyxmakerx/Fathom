@@ -21,7 +21,9 @@ import {
 import { setChassisField, setDeviceField, setPortMac } from './document/edit';
 import { addNote, type NoteHow } from './document/notes';
 import { edgesOut, emptyDocument, findNode, formatEdgeId, formatNodeId, identifier, parseNodeId, token, type Document, type NodeKind } from './document/model';
-import { addSubnet, addVlan } from './document/networks';
+import { addSubnet, addVlan, attachTargetForPort } from './document/networks';
+import { addOverlay } from './document/overlays';
+import { addContainer, addContainerNetwork, attachContainerToNetwork } from './document/docker';
 import { addRoute } from './document/routes';
 import { setFieldValue, type FieldDefView } from './document/fields';
 import { bulkEstate } from './components/inventory/bulkEstate';
@@ -1114,6 +1116,33 @@ export function seedLinksScene(catalogue: CatalogueModel[], me: string): Documen
     [nas[0]!, '1G'],
   ];
   for (const [port, speed] of speeds) working = setPortSpeed(working, port.id, speed, { actor: me });
+  return working;
+}
+
+/** The Diagram's By network arrangement (ADR-0095, card d42): the Links scene, plus a router on a stick (edge-fw's
+ * third port a gateway on VLANs 20 and 30 at once, so one line through two bands), a management subnet with no
+ * VLAN, a Docker host (srv-01) with one network and two containers, and a WireGuard mesh on edge-fw and nas-01. */
+export function seedByNetworkScene(catalogue: CatalogueModel[], me: string): Document {
+  let working = seedLinksScene(catalogue, me);
+  const ch = (host: string) => firstRack(working, catalogue).chassis.find((c) => c.hostname === host)!;
+  const rj = (host: string) =>
+    ch(host).ports.filter((p) => p.connector.toLowerCase() === 'rj45').sort((x, y) => naturalLabelCompare(x.label, y.label));
+  const fw = rj('edge-fw');
+  const srv = rj('srv-01');
+  const at = (port: { id: string; label: string }) => ({ target: { kind: 'port' as const, portId: port.id, interfaceName: port.label } });
+  working = addVlan(working, { vlanId: 40, name: 'Guests', attach: [{ ...at(fw[2]!), gateway: true }], subnet: '10.0.40.0/24', gatewayAddress: '10.0.40.1/24' }, { actor: me });
+  working = addVlan(working, { vlanId: 50, name: 'Cameras', attach: [{ target: attachTargetForPort(working, fw[2]!.id, fw[2]!.label), gateway: true }], subnet: '10.0.50.0/24', gatewayAddress: '10.0.50.1/24' }, { actor: me });
+  working = addSubnet(working, { prefix: '10.99.0.0/24', attach: [{ ...at(fw[3]!), address: '10.99.0.1/24' }, { ...at(srv[1]!), address: '10.99.0.20/24' }] }, { actor: me });
+  const srvDevice = ch('srv-01').deviceId;
+  working = addContainerNetwork(working, { hostDeviceId: srvDevice, name: 'app_net', driver: 'bridge', subnets: ['172.18.0.0/16'] }, { actor: me });
+  const net = working.nodes.find((n) => parseNodeId(n.id).kind === 'ContainerNetwork')!.id;
+  for (const [name, address] of [['gitea', '172.18.0.3/16'], ['postgres', '172.18.0.4/16']] as const) {
+    const had = new Set(working.nodes.map((n) => n.id));
+    working = addContainer(working, { hostDeviceId: srvDevice, name }, { actor: me });
+    const id = working.nodes.find((n) => !had.has(n.id) && parseNodeId(n.id).kind === 'Container')!.id;
+    working = attachContainerToNetwork(working, { networkId: net, container: { kind: 'existing', containerId: id }, address }, { actor: me });
+  }
+  working = addOverlay(working, { name: 'wg-sites', provider: 'wireguard', range: '10.200.0.0/24', members: [{ deviceId: ch('edge-fw').deviceId, address: '10.200.0.1' }, { deviceId: ch('nas-01').deviceId, address: '10.200.0.2' }] }, { actor: me }).doc;
   return working;
 }
 

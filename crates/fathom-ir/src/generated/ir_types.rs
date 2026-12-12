@@ -550,6 +550,13 @@ mod body {
         /// server, this is the server. Fathom never observes a lease or a pool; this is what the
         /// config SAYS, and a finding must never imply it watched a packet.
         DhcpServer,
+        /// Where a person put a box in one arrangement of the Diagram view (ADR-0095): By network
+        /// today. LayoutPin's sibling and held to the same rules (ADR-0035): an override, never the
+        /// source of position, never drawn, Origin::Hand. Kept apart from LayoutPin so placing a
+        /// box in an arrangement moves nothing on the Canvas. Contained by the chassis it places,
+        /// at most one per arrangement; only the editor enforces that, as HasLayoutPin's 0..1 cannot
+        /// say "one per value". Layer config for LayoutPin's reason.
+        ArrangementPin,
         /// A Wi-Fi network (an SSID) a site offers, as the access points are configured to
         /// broadcast it (MOD-10; ADR-0083 decision 2: the drawing holds what is configured). Owned
         /// by the Site through HasWifiNetwork; the access points that broadcast it are Broadcasts
@@ -580,9 +587,9 @@ mod body {
     }
 
     impl NodeKind {
-        pub const COUNT: usize = 99;
+        pub const COUNT: usize = 100;
         /// Every kind, declaration order.
-        pub const ALL: [NodeKind; 99] = [
+        pub const ALL: [NodeKind; 100] = [
             NodeKind::Site,
             NodeKind::Device,
             NodeKind::Chassis,
@@ -678,6 +685,7 @@ mod body {
             NodeKind::IpamAsnRange,
             NodeKind::IpamAsn,
             NodeKind::DhcpServer,
+            NodeKind::ArrangementPin,
             NodeKind::WifiNetwork,
             NodeKind::Hostname,
             NodeKind::DnsServer,
@@ -783,6 +791,7 @@ mod body {
                 NodeKind::IpamAsnRange => "IpamAsnRange",
                 NodeKind::IpamAsn => "IpamAsn",
                 NodeKind::DhcpServer => "DhcpServer",
+                NodeKind::ArrangementPin => "ArrangementPin",
                 NodeKind::WifiNetwork => "WifiNetwork",
                 NodeKind::Hostname => "Hostname",
                 NodeKind::DnsServer => "DnsServer",
@@ -886,6 +895,7 @@ mod body {
                 "IpamAsnRange" => Some(NodeKind::IpamAsnRange),
                 "IpamAsn" => Some(NodeKind::IpamAsn),
                 "DhcpServer" => Some(NodeKind::DhcpServer),
+                "ArrangementPin" => Some(NodeKind::ArrangementPin),
                 "WifiNetwork" => Some(NodeKind::WifiNetwork),
                 "Hostname" => Some(NodeKind::Hostname),
                 "DnsServer" => Some(NodeKind::DnsServer),
@@ -995,6 +1005,7 @@ mod body {
                 NodeKind::IpamAsnRange => &[&["name"]],
                 NodeKind::IpamAsn => &[&["asn"]],
                 NodeKind::DhcpServer => &[],
+                NodeKind::ArrangementPin => &[],
                 NodeKind::WifiNetwork => &[&["owner(Site)", "ssid"]],
                 NodeKind::Hostname => &[&["owner(Site)", "name"]],
                 NodeKind::DnsServer => &[&["owner(DnsHost)", "software"]],
@@ -1099,6 +1110,7 @@ mod body {
                 NodeKind::IpamAsnRange => Layer::Plan,
                 NodeKind::IpamAsn => Layer::Plan,
                 NodeKind::DhcpServer => Layer::Config,
+                NodeKind::ArrangementPin => Layer::Config,
                 NodeKind::WifiNetwork => Layer::Config,
                 NodeKind::Hostname => Layer::Config,
                 NodeKind::DnsServer => Layer::Config,
@@ -1204,6 +1216,7 @@ mod body {
                 NodeKind::IpamAsnRange => false,
                 NodeKind::IpamAsn => false,
                 NodeKind::DhcpServer => true,
+                NodeKind::ArrangementPin => false,
                 NodeKind::WifiNetwork => false,
                 NodeKind::Hostname => false,
                 NodeKind::DnsServer => false,
@@ -1310,6 +1323,7 @@ mod body {
                 NodeKind::IpamAsnRange => Some(36),
                 NodeKind::IpamAsn => Some(36),
                 NodeKind::DhcpServer => Some(41),
+                NodeKind::ArrangementPin => Some(43),
                 NodeKind::WifiNetwork => Some(44),
                 NodeKind::Hostname => Some(44),
                 NodeKind::DnsServer => Some(44),
@@ -1360,7 +1374,7 @@ mod body {
                 NodeKind::SystemSettings => &[crate::bag::FieldKey(198), crate::bag::FieldKey(199), crate::bag::FieldKey(200), crate::bag::FieldKey(646), crate::bag::FieldKey(647)],
                 NodeKind::NtpServer => &[crate::bag::FieldKey(201), crate::bag::FieldKey(202), crate::bag::FieldKey(203)],
                 NodeKind::SyslogTarget => &[crate::bag::FieldKey(204), crate::bag::FieldKey(205), crate::bag::FieldKey(206), crate::bag::FieldKey(207)],
-                NodeKind::PhysicalPort => &[crate::bag::FieldKey(208), crate::bag::FieldKey(209), crate::bag::FieldKey(210), crate::bag::FieldKey(211), crate::bag::FieldKey(325), crate::bag::FieldKey(412), crate::bag::FieldKey(413), crate::bag::FieldKey(462), crate::bag::FieldKey(553), crate::bag::FieldKey(212), crate::bag::FieldKey(213), crate::bag::FieldKey(214), crate::bag::FieldKey(215)],
+                NodeKind::PhysicalPort => &[crate::bag::FieldKey(208), crate::bag::FieldKey(209), crate::bag::FieldKey(210), crate::bag::FieldKey(211), crate::bag::FieldKey(325), crate::bag::FieldKey(412), crate::bag::FieldKey(413), crate::bag::FieldKey(462), crate::bag::FieldKey(553), crate::bag::FieldKey(660), crate::bag::FieldKey(661), crate::bag::FieldKey(662), crate::bag::FieldKey(212), crate::bag::FieldKey(213), crate::bag::FieldKey(214), crate::bag::FieldKey(215)],
                 NodeKind::Cable => &[crate::bag::FieldKey(216), crate::bag::FieldKey(217), crate::bag::FieldKey(218), crate::bag::FieldKey(219), crate::bag::FieldKey(220), crate::bag::FieldKey(221), crate::bag::FieldKey(222), crate::bag::FieldKey(223), crate::bag::FieldKey(224), crate::bag::FieldKey(312), crate::bag::FieldKey(478)],
                 NodeKind::PassiveNode => &[crate::bag::FieldKey(225), crate::bag::FieldKey(226), crate::bag::FieldKey(227), crate::bag::FieldKey(228), crate::bag::FieldKey(229), crate::bag::FieldKey(350)],
                 NodeKind::Premises => &[crate::bag::FieldKey(230), crate::bag::FieldKey(231), crate::bag::FieldKey(232), crate::bag::FieldKey(233), crate::bag::FieldKey(234), crate::bag::FieldKey(235), crate::bag::FieldKey(236)],
@@ -1416,6 +1430,7 @@ mod body {
                 NodeKind::IpamAsnRange => &[crate::bag::FieldKey(625), crate::bag::FieldKey(626), crate::bag::FieldKey(627), crate::bag::FieldKey(628), crate::bag::FieldKey(629), crate::bag::FieldKey(630)],
                 NodeKind::IpamAsn => &[crate::bag::FieldKey(631), crate::bag::FieldKey(632), crate::bag::FieldKey(633), crate::bag::FieldKey(634), crate::bag::FieldKey(635), crate::bag::FieldKey(636)],
                 NodeKind::DhcpServer => &[crate::bag::FieldKey(648)],
+                NodeKind::ArrangementPin => &[crate::bag::FieldKey(663), crate::bag::FieldKey(664), crate::bag::FieldKey(665)],
                 NodeKind::WifiNetwork => &[crate::bag::FieldKey(680), crate::bag::FieldKey(681), crate::bag::FieldKey(682), crate::bag::FieldKey(683), crate::bag::FieldKey(684), crate::bag::FieldKey(685)],
                 NodeKind::Hostname => &[crate::bag::FieldKey(686), crate::bag::FieldKey(687), crate::bag::FieldKey(688)],
                 NodeKind::DnsServer => &[crate::bag::FieldKey(690), crate::bag::FieldKey(691), crate::bag::FieldKey(692), crate::bag::FieldKey(693)],
@@ -1836,6 +1851,9 @@ mod body {
         /// The units whose clients this server answers (sign-off r145). The VLAN is reached on
         /// from the unit by L3Interface, so "which VLANs does a server answer" is two hops.
         ServesDhcpOn,
+        /// A chassis's place in an arrangement of the Diagram view, one per arrangement (the editor
+        /// enforces it). Containment for HasLayoutPin's reason: removing the chassis takes its pins.
+        HasArrangementPin,
         /// The site that offers the Wi-Fi network. HasDevice's shape.
         HasWifiNetwork,
         /// An access point (any Device) broadcasts the network (MOD-10). A REFERENCE EDGE because the
@@ -1863,9 +1881,9 @@ mod body {
     }
 
     impl EdgeKind {
-        pub const COUNT: usize = 143;
+        pub const COUNT: usize = 144;
         /// Every kind, declaration order.
-        pub const ALL: [EdgeKind; 143] = [
+        pub const ALL: [EdgeKind; 144] = [
             EdgeKind::HasDevice,
             EdgeKind::HasChassis,
             EdgeKind::HasRedundancyGroup,
@@ -2000,6 +2018,7 @@ mod body {
             EdgeKind::ForIssue,
             EdgeKind::HasDhcpServer,
             EdgeKind::ServesDhcpOn,
+            EdgeKind::HasArrangementPin,
             EdgeKind::HasWifiNetwork,
             EdgeKind::Broadcasts,
             EdgeKind::HasHostname,
@@ -2149,6 +2168,7 @@ mod body {
                 EdgeKind::ForIssue => "ForIssue",
                 EdgeKind::HasDhcpServer => "HasDhcpServer",
                 EdgeKind::ServesDhcpOn => "ServesDhcpOn",
+                EdgeKind::HasArrangementPin => "HasArrangementPin",
                 EdgeKind::HasWifiNetwork => "HasWifiNetwork",
                 EdgeKind::Broadcasts => "Broadcasts",
                 EdgeKind::HasHostname => "HasHostname",
@@ -2296,6 +2316,7 @@ mod body {
                 "ForIssue" => Some(EdgeKind::ForIssue),
                 "HasDhcpServer" => Some(EdgeKind::HasDhcpServer),
                 "ServesDhcpOn" => Some(EdgeKind::ServesDhcpOn),
+                "HasArrangementPin" => Some(EdgeKind::HasArrangementPin),
                 "HasWifiNetwork" => Some(EdgeKind::HasWifiNetwork),
                 "Broadcasts" => Some(EdgeKind::Broadcasts),
                 "HasHostname" => Some(EdgeKind::HasHostname),
@@ -2445,6 +2466,7 @@ mod body {
                 EdgeKind::ForIssue => EdgeClass::Reference,
                 EdgeKind::HasDhcpServer => EdgeClass::Containment,
                 EdgeKind::ServesDhcpOn => EdgeClass::Reference,
+                EdgeKind::HasArrangementPin => EdgeClass::Containment,
                 EdgeKind::HasWifiNetwork => EdgeClass::Containment,
                 EdgeKind::Broadcasts => EdgeClass::Reference,
                 EdgeKind::HasHostname => EdgeClass::Containment,
@@ -2684,6 +2706,7 @@ mod body {
                 EdgeKind::ForIssue => &[NodeKind::StockItem],
                 EdgeKind::HasDhcpServer => &[NodeKind::Device],
                 EdgeKind::ServesDhcpOn => &[NodeKind::DhcpServer],
+                EdgeKind::HasArrangementPin => &[NodeKind::Chassis],
                 EdgeKind::HasWifiNetwork => &[NodeKind::Site],
                 EdgeKind::Broadcasts => &[NodeKind::Device],
                 EdgeKind::HasHostname => &[NodeKind::Site],
@@ -2832,6 +2855,7 @@ mod body {
                 EdgeKind::ForIssue => &[NodeKind::Issue],
                 EdgeKind::HasDhcpServer => &[NodeKind::DhcpServer],
                 EdgeKind::ServesDhcpOn => &[NodeKind::LogicalUnit],
+                EdgeKind::HasArrangementPin => &[NodeKind::ArrangementPin],
                 EdgeKind::HasWifiNetwork => &[NodeKind::WifiNetwork],
                 EdgeKind::Broadcasts => &[NodeKind::WifiNetwork],
                 EdgeKind::HasHostname => &[NodeKind::Hostname],
@@ -2980,6 +3004,7 @@ mod body {
                 EdgeKind::ForIssue => EdgeCardBound { min: 0, max: Some(1) },
                 EdgeKind::HasDhcpServer => EdgeCardBound { min: 0, max: None },
                 EdgeKind::ServesDhcpOn => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasArrangementPin => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasWifiNetwork => EdgeCardBound { min: 0, max: None },
                 EdgeKind::Broadcasts => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasHostname => EdgeCardBound { min: 0, max: None },
@@ -3128,6 +3153,7 @@ mod body {
                 EdgeKind::ForIssue => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasDhcpServer => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::ServesDhcpOn => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasArrangementPin => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::HasWifiNetwork => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::Broadcasts => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasHostname => EdgeCardBound { min: 1, max: Some(1) },
@@ -3276,6 +3302,7 @@ mod body {
                 EdgeKind::ForIssue => Some(30),
                 EdgeKind::HasDhcpServer => Some(41),
                 EdgeKind::ServesDhcpOn => Some(41),
+                EdgeKind::HasArrangementPin => Some(43),
                 EdgeKind::HasWifiNetwork => Some(44),
                 EdgeKind::Broadcasts => Some(44),
                 EdgeKind::HasHostname => Some(44),
@@ -3425,6 +3452,7 @@ mod body {
                 EdgeKind::ForIssue => false,
                 EdgeKind::HasDhcpServer => false,
                 EdgeKind::ServesDhcpOn => false,
+                EdgeKind::HasArrangementPin => false,
                 EdgeKind::HasWifiNetwork => false,
                 EdgeKind::Broadcasts => false,
                 EdgeKind::HasHostname => false,
@@ -3574,6 +3602,7 @@ mod body {
                 EdgeKind::ForIssue => false,
                 EdgeKind::HasDhcpServer => false,
                 EdgeKind::ServesDhcpOn => false,
+                EdgeKind::HasArrangementPin => false,
                 EdgeKind::HasWifiNetwork => false,
                 EdgeKind::Broadcasts => false,
                 EdgeKind::HasHostname => false,
@@ -3722,6 +3751,7 @@ mod body {
                 EdgeKind::ForIssue => false,
                 EdgeKind::HasDhcpServer => false,
                 EdgeKind::ServesDhcpOn => false,
+                EdgeKind::HasArrangementPin => false,
                 EdgeKind::HasWifiNetwork => false,
                 EdgeKind::Broadcasts => false,
                 EdgeKind::HasHostname => false,
@@ -3870,6 +3900,7 @@ mod body {
                 EdgeKind::ForIssue => &[],
                 EdgeKind::HasDhcpServer => &[],
                 EdgeKind::ServesDhcpOn => &[],
+                EdgeKind::HasArrangementPin => &[],
                 EdgeKind::HasWifiNetwork => &[],
                 EdgeKind::Broadcasts => &[],
                 EdgeKind::HasHostname => &[],
@@ -5215,6 +5246,53 @@ mod body {
                 PhysicalPortFace::Right => "right",
                 PhysicalPortFace::Top => "top",
                 PhysicalPortFace::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `PhysicalPort.connection_point` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum PhysicalPortConnectionPoint {
+        CustomerHandoff,
+        CarrierCircuit,
+        CrossConnect,
+        Splice,
+        OurSites,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl PhysicalPortConnectionPoint {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 5] = [
+            "customer_handoff",
+            "carrier_circuit",
+            "cross_connect",
+            "splice",
+            "our_sites",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> PhysicalPortConnectionPoint {
+            match token {
+                "customer_handoff" => PhysicalPortConnectionPoint::CustomerHandoff,
+                "carrier_circuit" => PhysicalPortConnectionPoint::CarrierCircuit,
+                "cross_connect" => PhysicalPortConnectionPoint::CrossConnect,
+                "splice" => PhysicalPortConnectionPoint::Splice,
+                "our_sites" => PhysicalPortConnectionPoint::OurSites,
+                other => PhysicalPortConnectionPoint::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                PhysicalPortConnectionPoint::CustomerHandoff => "customer_handoff",
+                PhysicalPortConnectionPoint::CarrierCircuit => "carrier_circuit",
+                PhysicalPortConnectionPoint::CrossConnect => "cross_connect",
+                PhysicalPortConnectionPoint::Splice => "splice",
+                PhysicalPortConnectionPoint::OurSites => "our_sites",
+                PhysicalPortConnectionPoint::Unknown(t) => t,
             }
         }
     }
@@ -7054,6 +7132,37 @@ mod body {
         }
     }
 
+    /// Inline enum on `ArrangementPin.arrangement` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ArrangementPinArrangement {
+        ByNetwork,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl ArrangementPinArrangement {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 1] = [
+            "by_network",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> ArrangementPinArrangement {
+            match token {
+                "by_network" => ArrangementPinArrangement::ByNetwork,
+                other => ArrangementPinArrangement::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                ArrangementPinArrangement::ByNetwork => "by_network",
+                ArrangementPinArrangement::Unknown(t) => t,
+            }
+        }
+    }
+
     /// Inline enum on `WifiNetwork.bands` (62 §7 rule 4; codegen-named).
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum WifiNetworkBands {
@@ -7852,6 +7961,18 @@ mod body {
         }
     }
 
+    impl crate::canon::CanonicalValue for PhysicalPortConnectionPoint {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(PhysicalPortConnectionPoint::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
     impl crate::canon::CanonicalValue for CableMedia {
         fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
             Ok(fathom_canon::Json::Str(self.token().to_owned()))
@@ -8339,6 +8460,18 @@ mod body {
         fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
             match j {
                 fathom_canon::Json::Str(t) => Ok(IpamVlanStatus::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for ArrangementPinArrangement {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(ArrangementPinArrangement::from_token(t)),
                 _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
             }
         }
@@ -10292,6 +10425,9 @@ mod body {
         PlateY,
         Mac,
         ConsoleBaud,
+        ConnectionPoint,
+        Circuit,
+        Carrier,
         SpeedMax,
         Transceiver,
         Notes,
@@ -10299,9 +10435,9 @@ mod body {
     }
 
     impl PhysicalPortField {
-        pub const COUNT: usize = 13;
+        pub const COUNT: usize = 16;
         /// Every field, declaration order.
-        pub const ALL: [PhysicalPortField; 13] = [
+        pub const ALL: [PhysicalPortField; 16] = [
             PhysicalPortField::Label,
             PhysicalPortField::Position,
             PhysicalPortField::Connector,
@@ -10311,6 +10447,9 @@ mod body {
             PhysicalPortField::PlateY,
             PhysicalPortField::Mac,
             PhysicalPortField::ConsoleBaud,
+            PhysicalPortField::ConnectionPoint,
+            PhysicalPortField::Circuit,
+            PhysicalPortField::Carrier,
             PhysicalPortField::SpeedMax,
             PhysicalPortField::Transceiver,
             PhysicalPortField::Notes,
@@ -10330,6 +10469,9 @@ mod body {
                 PhysicalPortField::PlateY => "plate_y",
                 PhysicalPortField::Mac => "mac",
                 PhysicalPortField::ConsoleBaud => "console_baud",
+                PhysicalPortField::ConnectionPoint => "connection_point",
+                PhysicalPortField::Circuit => "circuit",
+                PhysicalPortField::Carrier => "carrier",
                 PhysicalPortField::SpeedMax => "speed_max",
                 PhysicalPortField::Transceiver => "transceiver",
                 PhysicalPortField::Notes => "notes",
@@ -10348,6 +10490,9 @@ mod body {
                 PhysicalPortField::PlateY => crate::bag::FieldKey(413),
                 PhysicalPortField::Mac => crate::bag::FieldKey(462),
                 PhysicalPortField::ConsoleBaud => crate::bag::FieldKey(553),
+                PhysicalPortField::ConnectionPoint => crate::bag::FieldKey(660),
+                PhysicalPortField::Circuit => crate::bag::FieldKey(661),
+                PhysicalPortField::Carrier => crate::bag::FieldKey(662),
                 PhysicalPortField::SpeedMax => crate::bag::FieldKey(212),
                 PhysicalPortField::Transceiver => crate::bag::FieldKey(213),
                 PhysicalPortField::Notes => crate::bag::FieldKey(214),
@@ -12948,6 +13093,42 @@ mod body {
         }
     }
 
+    /// Fields of kind `ArrangementPin`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ArrangementPinField {
+        Arrangement,
+        X,
+        Y,
+    }
+
+    impl ArrangementPinField {
+        pub const COUNT: usize = 3;
+        /// Every field, declaration order.
+        pub const ALL: [ArrangementPinField; 3] = [
+            ArrangementPinField::Arrangement,
+            ArrangementPinField::X,
+            ArrangementPinField::Y,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                ArrangementPinField::Arrangement => "arrangement",
+                ArrangementPinField::X => "x",
+                ArrangementPinField::Y => "y",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                ArrangementPinField::Arrangement => crate::bag::FieldKey(663),
+                ArrangementPinField::X => crate::bag::FieldKey(664),
+                ArrangementPinField::Y => crate::bag::FieldKey(665),
+            }
+        }
+    }
+
     /// Fields of kind `WifiNetwork`, declaration order, keyed by the wire registry.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum WifiNetworkField {
@@ -13723,7 +13904,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 600] = [
+    pub const FIELD_KEYS: [(&str, u32); 606] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -14307,6 +14488,12 @@ mod body {
         ("SystemSettings.telnet_enabled", 646),
         ("SystemSettings.http_enabled", 647),
         ("DhcpServer.group_name", 648),
+        ("PhysicalPort.connection_point", 660),
+        ("PhysicalPort.circuit", 661),
+        ("PhysicalPort.carrier", 662),
+        ("ArrangementPin.arrangement", 663),
+        ("ArrangementPin.x", 664),
+        ("ArrangementPin.y", 665),
         ("WifiNetwork.ssid", 680),
         ("WifiNetwork.bands", 681),
         ("WifiNetwork.vlan_id", 682),
@@ -14335,7 +14522,7 @@ mod body {
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01, 0x00, 0x00, 0x00, 0x00, 0x41, 0x4c, 0x00,
+        0x01, 0x00, 0x80, 0x03, 0x00, 0x41, 0x4c, 0x00,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

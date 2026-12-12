@@ -497,8 +497,18 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   folders the person may read as boxes over the canvas (which stays mounted): a building's closets, a
   site's buildings, every site, with counts, "You are here", a hub's double border, and more than eight
   branch or customer sites of one role folded into a counted stack. A box opens one level in; a closet
-  opens its latest design. Boxes are laid out in a grid for now, not placed by hand (ADR-0047), and
-  rooms come from the building's floor plan (below). **A steward of both folders moves a design** into another
+  opens its latest design. Rooms come from the building's floor plan (below). **Every site is the overview**
+  (ADR-0095 decisions 7 to 11, card d44, `components/places/overview.ts`, `EstateOverview.tsx`, migration 0210):
+  sites placed by hand (a steward's drag is kept on the folder, `POST …/scopes/{scope}/overview`; anyone else's
+  lasts until they leave), joined by bundles counted once per link between designs (ADR-0079) and labelled with
+  carrier and circuit, a diamond where each meets a site, routed round any box in the way. Customer sites fold
+  behind the hub that serves them (named by hand in Folders' Kind and role, else the hub with the most links);
+  many branches still fold. Filter: All, Our sites, Customers. **Connection points** opens the list
+  (`/estate/connections`, estate rows of kind `connection`): every port marked as one
+  (`PhysicalPort.connection_point`, `circuit`, `carrier`, schema 0.43, set in the port panel) or cabled to another
+  design, searchable by circuit, customer or port, each opening our side or theirs; a far end in a design the
+  person cannot read shows only its name. Proven by `scripts/drive-overview.mjs` and
+  `tests/design_api.rs` (the_connection_points_list_shows_only_what_each_person_may_read). **A steward of both folders moves a design** into another
   (Home's Move on a design row, `POST …/designs/{design}/folder`), filed on the organisation chain as
   `design_moved` (design, from, to, actor; migration 0051). **Import from NetBox** on Folders (ADR-0074 §8,
   `import/estate.ts`, `EstateImport.tsx`): a NetBox rack or device export passes the redaction gate, then
@@ -1161,7 +1171,10 @@ optional; black and white with colours as words; title block and page x of y. Po
 .xlsx. From Inventory the pack also prints the table as shown (its columns, filters and sort).
 
 **Phone field view and labels** (ADR-0075, card r39-phone). Under 760px wide: tabs Scan, Find (Inventory)
-and Canvas (read-only), plus Ideas while an AI idea waits; desk chrome folded away; a design opens on Find.
+Canvas (read-only) and Work (ADR-0088 §8), plus Ideas while an AI idea waits; desk chrome folded away; a
+design opens on Find. Sign-off ui-r1-narrow (2026-12-11): Find is never the Sheet on a phone (one tab bar)
+and shows Name and Where; Canvas fits whole on open up to 1024px; Home moves its side panel under the page
+below 1200px and turns the organisations into a picker below 1000px.
 A label's QR code is `/scan#<design>/<id>`; scanning it (phone Camera app, or Scan with `BarcodeDetector`
 or typing) opens the item's Inventory page after sign-in. Same-server links only; other text goes to Find.
 Add to Home Screen (manifest, no service worker). Inventory › tick rows › Print labels: devices, racks,
@@ -1239,6 +1252,16 @@ typed as `10G`, `2.5G`, `100M` or bits per second, stored as `Interface.speed` o
 it creates, named after the port, when a hand-drawn port has none. The Diagram look tags each set speed in
 small mono where the line meets the box, in every lens; a second line meeting the box at the same spot puts
 its tag on the other side.
+**By network** (ADR-0095 decisions 1 to 6, card d42, `components/drawing/networkLayout.ts`,
+`NetworkDrawing.tsx`): the Diagram's tool row has **By cable | By network**, kept in this browser. By network
+hangs the same boxes from a band per VLAN, subnet with no VLAN, VPN mesh, and (short, under its host) Docker
+network, one ink line per interface with a dot on each band it joins; a trunk is one line through several.
+Boxes are placed by hand there only (`ArrangementPin`, schema 0.43; undoable), a new one landing under the
+first band it is on. A band selected ticks, lights its members, fades the rest and opens its network's page in
+the panel, the body Inventory › Networks opens under its row. Every lens works; Links is lit on arriving.
+On a phone the Canvas tab keeps **Rack | Diagram** and the Diagram's switch at the top (the rest of the tool
+row folds away, `shell/Segmented.tsx`), and each band's title is pinned to the screen's left edge above its
+band. `scripts/drive-by-network.mjs` drives it, the line check and the phone included.
 A device whose role is switch shows its **port strip** in the Diagram look (r109 item 4;
 `components/drawing/portStrip.ts`): its data ports along the bottom of its box in faceplate order, two staggered
 rows past 16, a cabled one filled ink. Each of its lines leaves the box under its own port and drops below the

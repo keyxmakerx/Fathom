@@ -698,6 +698,13 @@ fields:
   SystemSettings.http_enabled: 647
   # 0.41: DHCP servers (sign-off r145)
   DhcpServer.group_name: 648
+  # 0.43: connection points and arrangement pins (ADR-0095)
+  PhysicalPort.connection_point: 660
+  PhysicalPort.circuit: 661
+  PhysicalPort.carrier: 662
+  ArrangementPin.arrangement: 663
+  ArrangementPin.x: 664
+  ArrangementPin.y: 665
   # 0.44: Wi-Fi networks (MOD-10)
   WifiNetwork.ssid: 680
   WifiNetwork.bands: 681

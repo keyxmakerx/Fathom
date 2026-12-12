@@ -1194,7 +1194,8 @@ fn a_0_41_header_opens() {
     read_plain(older.as_bytes()).expect("a 0.41 payload opens");
 }
 
-/// `ups` and `pdu` (0.42) are two enum variants, and 0.43 is another branch's: a 0.42 design opens.
+/// Connection points and arrangement pins (0.43) are additive: a 0.42 design opens as it is.
+/// `ups` and `pdu` (0.42) are two enum variants.
 #[test]
 fn a_0_42_header_opens() {
     use fathom_ir::generated::ir_types::SCHEMA_VERSION;
@@ -1340,6 +1341,7 @@ fn since_keys_match_the_old_hand_written_tables() {
         (30, &[N::Store, N::StockItem, N::StockLevel]),
         (39, &[N::NatPool]),
         (41, &[N::DhcpServer]),
+        (43, &[N::ArrangementPin]),
         (44, &[N::WifiNetwork, N::Hostname, N::DnsServer, N::DnsZone]),
     ];
     let edges: &[(u32, &[E])] = &[
@@ -1378,6 +1380,7 @@ fn since_keys_match_the_old_hand_written_tables() {
         ),
         (39, &[E::HasNatPool]),
         (41, &[E::HasDhcpServer, E::ServesDhcpOn]),
+        (43, &[E::HasArrangementPin]),
         (
             44,
             &[

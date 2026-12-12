@@ -21,6 +21,7 @@
 // reads. `parseScope` is split out of `parseScopes` so both read it.
 
 import { concatBytes, lp, utf8 } from '../crypto/bytes';
+import { body } from './fieldDefinitions';
 import { signedFetch } from './signedFetch';
 
 export interface Scope {
@@ -36,6 +37,11 @@ export interface Scope {
   placeForm?: string | null;
   /** ADR-0074 §2: hub, branch, customer or other, set by hand; never on a closet. */
   placeRole?: string | null;
+  /** ADR-0095 decision 7: where a steward put this site on the overview, in its own pixels; absent or `null` until
+   * someone does. */
+  mapAt?: readonly [number, number] | null;
+  /** ADR-0095 decision 10: the hub a customer site folds behind, set by hand; absent or `null` for none. */
+  servedBy?: string | null;
 }
 
 /** ADR-0074: a folder's place kind and role, `null` for none. */
@@ -85,7 +91,14 @@ export function parseScope(entry: unknown, label: string): Scope {
     capability: record.capability as string,
     ...(typeof record.place_form === 'string' ? { placeForm: record.place_form } : {}),
     ...(typeof record.place_role === 'string' ? { placeRole: record.place_role } : {}),
+    // A server from before ADR-0095 sends neither; that reads as none.
+    ...(isSpot(record.map_at) ? { mapAt: [record.map_at[0], record.map_at[1]] as const } : {}),
+    ...(typeof record.served_by === 'string' ? { servedBy: record.served_by } : {}),
   };
+}
+
+function isSpot(v: unknown): v is [number, number] {
+  return Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === 'number' && Number.isInteger(n));
 }
 
 /**
@@ -157,6 +170,26 @@ export async function setScopePlace(organisationId: string, scopeId: string, pla
   const path = `/organisations/${encodeURIComponent(organisationId)}/scopes/${encodeURIComponent(scopeId)}/place`;
   const response = await signedFetch('POST', path, placeBody(place));
   return parseOne(response, 'the place response');
+}
+
+/** What `setScopeOverview` changes: a key left out stays as it is; `null` clears it. */
+export interface OverviewFacts {
+  at?: readonly [number, number] | null;
+  servedBy?: string | null;
+}
+
+/**
+ * `POST /organisations/{organisation}/scopes/{scope}/overview` (ADR-0095 decisions 7 and 10): a steward of the folder
+ * keeps where it sits on the overview, and for a customer site the hub that serves it. Answers the folder in the
+ * list's shape.
+ */
+export async function setScopeOverview(organisationId: string, scopeId: string, facts: OverviewFacts): Promise<Scope> {
+  const path = `/organisations/${encodeURIComponent(organisationId)}/scopes/${encodeURIComponent(scopeId)}/overview`;
+  const req: Record<string, unknown> = {};
+  if (facts.at !== undefined) req.at = facts.at == null ? null : [Math.round(facts.at[0]), Math.round(facts.at[1])];
+  if (facts.servedBy !== undefined) req.servedBy = facts.servedBy;
+  const response = await signedFetch('POST', path, body(req));
+  return parseOne(response, 'the overview response');
 }
 
 function placeBody(place: Place): Uint8Array {

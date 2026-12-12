@@ -738,6 +738,63 @@
   display: none;
 }
 
+/* UI review r1 (ui-r1-editor-lens): five tabs (seven with Routing and Readings) on one line in a panel at its
+   316px default. Each tab keeps its word whole; a narrow panel spreads them across its width with less tracking,
+   and a tab that still does not fit is a sideways scroll away rather than wrapped onto a second line. */
+.drawing-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.drawing-tabs::-webkit-scrollbar {
+  display: none;
+}
+.drawing-tabs__tab {
+  flex: none;
+  white-space: nowrap;
+}
+.drawing-editor__panel--device {
+  container-type: inline-size;
+}
+@container (max-width: 340px) {
+  .drawing-tabs {
+    gap: var(--s1);
+    justify-content: space-between;
+  }
+  .drawing-tabs__tab {
+    letter-spacing: 0.04em;
+  }
+}
+
+/* A tab's count, as Inventory's lists show theirs (UI review r1, ui-r1-editor-lens). */
+.drawing-tabs__count {
+  font-family: var(--mono);
+  font-size: var(--t-micro);
+  letter-spacing: 0;
+}
+
+/* The History tab's lines: what changed, then who and when. */
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.history-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--s1) var(--s3);
+  padding: var(--s1) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.history-list li.history-list__none {
+  display: block;
+  color: var(--muted);
+}
+.history-list__who {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
 /* The panel's actions sit at its foot: the destructive one as red text on
    the left, the one main action filled on the right. */
 .drawing-editor__footer {
@@ -876,6 +933,17 @@
   display: flex;
   align-items: baseline;
   gap: var(--s2);
+}
+
+/* The one sentence a group says about all its rows, under its heading. */
+.drawing-palette__group-note {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--t-micro);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--muted);
 }
 
 .drawing-palette__vendor {
@@ -3088,4 +3156,138 @@
   margin: var(--s1) 0 0;
   font-size: var(--t-micro);
   color: var(--muted);
+}
+/* UI review r1 (polish): a quiet action beside the thing it changes sits at the left, its own width, not
+   stretched and centred across the panel. */
+.drawing-editor__panel .drawing-editor__side-action {
+  align-self: flex-start;
+  text-align: left;
+}
+/* The device panel's one "Stored as typed" line, at the foot of Details. */
+.drawing-editor__typed-foot {
+  margin-top: var(--s3);
+}
+/* Tags hold a label and one chip row, which the two-column rule above would catch: keep it a column with the
+   small capitals label every other group heading has. */
+.drawing-editor__panel--device .drawing-tabs__panel > .drawing-editor__field--tags:has(> .drawing-editor__field-label + :last-child) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.drawing-editor__panel--device .drawing-tabs__panel > .drawing-editor__field--tags:has(> .drawing-editor__field-label + :last-child) > .drawing-editor__field-label {
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+}
+/* A note's two buttons: each on one line; the quiet one goes under the main one when the panel is narrow. */
+.drawing-editor__note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+}
+.drawing-editor__note-actions > button {
+  white-space: nowrap;
+}
+
+/* The Diagram's By network arrangement (ADR-0095, card d42): bands, one ink line per interface, a dot where it
+   joins a band. The picture sits under the boxes; only a band answers a press. */
+.react-flow__node.drawing-net-ink {
+  pointer-events: none;
+  cursor: default;
+}
+.drawing-net {
+  display: block;
+  overflow: visible;
+}
+.drawing-net__band {
+  pointer-events: all;
+  cursor: pointer;
+  outline: none;
+}
+.drawing-net__band:focus-visible rect {
+  stroke: var(--ink);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+.drawing-net__title {
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  fill: var(--ink);
+}
+.drawing-net__detail {
+  font-family: var(--mono);
+  font-weight: 400;
+  fill: var(--muted);
+}
+.drawing-net__band--docker .drawing-net__title {
+  font-weight: 500;
+  font-size: 11px;
+}
+.drawing-net--faded {
+  opacity: var(--phantom);
+}
+/* On a phone each band's title is pinned to the screen's left edge, sitting just above its band
+   (NetworkDrawing.tsx, PinnedBandTitles). */
+.drawing-net__pinned {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 4;
+  pointer-events: none;
+}
+.drawing-net__pin {
+  position: absolute;
+  left: var(--s2);
+  translate: 0 calc(-100% - 3px);
+  padding: 0 4px;
+  border: 0;
+  background: color-mix(in srgb, var(--page) 88%, transparent);
+  color: var(--ink);
+  font: 600 11px/1.4 var(--sans);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.drawing-net__pin-detail {
+  font-family: var(--mono);
+  font-weight: 400;
+  color: var(--muted);
+}
+.drawing-net__pin--on {
+  box-shadow: inset 0 calc(-1 * var(--rule-mast)) 0 var(--ink);
+}
+.drawing-net-container {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 var(--s2);
+  border: 1px solid var(--ink);
+  background: var(--page);
+  color: var(--ink);
+  overflow: hidden;
+}
+.drawing-net-container__name {
+  font-family: var(--sans);
+  font-size: var(--t-small);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drawing-net-container__detail {
+  font-family: var(--mono);
+  font-size: var(--t-small);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drawing--by-network .react-flow__node-diagramBox.draggable .drawing-diagram-box {
+  cursor: grab;
 }

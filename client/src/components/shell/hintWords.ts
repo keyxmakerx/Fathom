@@ -13,7 +13,7 @@ export const VIEW_HINT: Record<MainView, string> = {
   inventory: 'Everything in this design as lists: devices, ports, cables, networks and addresses.',
   sheet: 'The same lists as one spreadsheet, a tab for each list.',
 };
-export const WORK_HINT = "Every site's work in one place: planned changes, things that are down, and orders.";
+export const WORK_HINT = "Planned changes, things that are down, and orders: this design's in a design, every site's on Home.";
 
 export const BAR_HINT = {
   home: 'Your designs, your work and your settings.',
@@ -55,6 +55,23 @@ export const LENS_HINT_INVENTORY: Record<Lens, string> = {
   routing: 'The lists show the address and routing columns.',
   power: 'The lists show the power columns.',
   owner: 'The lists show who looks after each thing.',
+};
+
+/** UI review r1 (ui-r1-editor-lens): every view shows the same five lenses; one that changes nothing there is
+ * greyed, and says why and where it does. */
+export const LENS_OFF_WHY: Record<'racks' | 'inventory', Partial<Record<Lens, string>>> = {
+  racks: {
+    owner: 'Nothing to draw on the canvas yet. Inventory and the Sheet show who looks after each thing.',
+  },
+  inventory: {
+    links: 'The lists have no link columns. Links colours the lines in the Diagram view.',
+  },
+};
+
+/** The same, short enough for a row of the phone's lens picker. */
+export const LENS_OFF_SHORT: Record<'racks' | 'inventory', Partial<Record<Lens, string>>> = {
+  racks: { owner: 'not drawn yet' },
+  inventory: { links: 'Diagram view only' },
 };
 
 export const TOOL_HINT = {

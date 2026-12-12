@@ -162,7 +162,7 @@ export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: 
           <input
             type="text"
             className="tag-chips__input"
-            placeholder="+ Add tag"
+            placeholder="+ Add a tag"
             aria-label="Add tag"
             role="combobox"
             aria-expanded={open && (filtered.length > 0 || showNewRow)}

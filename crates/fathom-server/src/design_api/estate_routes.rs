@@ -14,6 +14,11 @@
 //!   open that design, whether the port is still there, its device and name, and where that
 //!   port's own link points, so the near design can say a link is one-sided.
 //!
+//! - `POST /organisations/{organisation}/estate/connections`, body `{}`: every connection point
+//!   (ADR-0095 decision 11) in the designs the caller may read, each with its far port's device
+//!   and name when that design is one the caller may read too. A far end in any other design
+//!   carries only what the near design calls it.
+//!
 //! Search and page answer `{"hits": [...], "designs": n, "behind": n}`: `behind` counts the readable
 //! designs whose rows are older than the design, which this request has queued for a rebuild
 //! under the caller's own session. POST because the query is free text and a signed GET's
@@ -55,6 +60,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
             post(far_handler),
         )
         .route(
+            "/organisations/{organisation}/estate/connections",
+            post(connections_handler),
+        )
+        .route(
             "/organisations/{organisation}/work/page",
             post(work_handler),
         )
@@ -78,7 +87,7 @@ type FarPort = (String, String, Option<(String, String)>);
 /// estate does not start a thousand rebuilds at once. The next search queues the next ones.
 const QUEUE_PER_REQUEST: usize = 16;
 
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 9] = [
     "device",
     "card",
     "optic",
@@ -86,6 +95,7 @@ const KINDS: [&str; 8] = [
     "spare",
     "plan",
     "issue",
+    "connection",
     "wifi",
 ];
 
@@ -459,31 +469,7 @@ async fn far_handler(
     let devices = estate::devices_holding(&tx, &keys, &org, &asked)
         .await
         .map_err(|_| SessionError::Corrupt("estate index"))?;
-    // (design, port) -> (device name, port name, the port's own far end).
-    let mut ports: BTreeMap<(String, String), FarPort> = BTreeMap::new();
-    for hit in &devices {
-        let Json::Obj(row) = &hit.row else { continue };
-        let device = match row.get("name") {
-            Some(Json::Str(n)) => n.clone(),
-            _ => String::new(),
-        };
-        let Some(Json::Arr(list)) = row.get("ports") else {
-            continue;
-        };
-        for port in list {
-            let Json::Obj(p) = port else { continue };
-            let get = |k: &str| match p.get(k) {
-                Some(Json::Str(v)) => Some(v.clone()),
-                _ => None,
-            };
-            let Some(id) = get("id") else { continue };
-            let back = get("farDesign").zip(get("farElement"));
-            ports.insert(
-                (hit.design.clone(), id),
-                (device.clone(), get("name").unwrap_or_default(), back),
-            );
-        }
-    }
+    let ports = far_ports(&devices);
     let behind = catch_up(&state, &tx, tenant, &session, &readable).await?;
     tx.commit().await.map_err(SessionError::Db)?;
 
@@ -525,6 +511,117 @@ async fn far_handler(
     m.insert("ends".into(), Json::Arr(answers));
     m.insert("behind".into(), Json::Int(behind as i64));
     Ok(json_response(Json::Obj(m)))
+}
+
+/// (design, port) -> (device name, port name, the port's own far end), from opened device rows.
+fn far_ports(devices: &[estate::Hit]) -> BTreeMap<(String, String), FarPort> {
+    let mut ports = BTreeMap::new();
+    for hit in devices {
+        let Json::Obj(row) = &hit.row else { continue };
+        let device = match row.get("name") {
+            Some(Json::Str(n)) => n.clone(),
+            _ => String::new(),
+        };
+        let Some(Json::Arr(list)) = row.get("ports") else {
+            continue;
+        };
+        for port in list {
+            let Json::Obj(p) = port else { continue };
+            let get = |k: &str| match p.get(k) {
+                Some(Json::Str(v)) => Some(v.clone()),
+                _ => None,
+            };
+            let Some(id) = get("id") else { continue };
+            let back = get("farDesign").zip(get("farElement"));
+            ports.insert(
+                (hit.design.clone(), id),
+                (device.clone(), get("name").unwrap_or_default(), back),
+            );
+        }
+    }
+    ports
+}
+
+/// `POST /organisations/{organisation}/estate/connections`: every connection point the caller
+/// may read (ADR-0095 decision 11), from the estate index. Each row is the index's own, plus,
+/// when its far end is in a design the caller may also read, `farDevice`, `farPort` and
+/// `farDesignName`; a far end anywhere else keeps only the near design's `their`, so the answer
+/// never says more about a closed design than the open one already does. `more` says the
+/// answer stopped at [`estate::CONNECTIONS_MAX`].
+async fn connections_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    object_body(&signed.body, &[])?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key, session) =
+        begin_org_keep(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let readable = readable(&tx, &auth).await?;
+    let tenant = ctx.tenant();
+    let org = tenant.to_string();
+    let keys = IndexKeys::derive(&tenant_key, &org);
+    let hits = estate::connections(&tx, &keys, &org, &readable.ids)
+        .await
+        .map_err(|_| SessionError::Corrupt("estate index"))?;
+    let more = hits.len() as i64 >= estate::CONNECTIONS_MAX;
+    // Far ends in designs the caller may read, opened through the port terms.
+    let mut asked: Vec<(String, String)> = hits
+        .iter()
+        .filter_map(|h| far_of_hit(&h.row))
+        .filter(|(d, _)| readable.names.contains_key(d))
+        .collect();
+    asked.sort();
+    asked.dedup();
+    let devices = estate::devices_holding(&tx, &keys, &org, &asked)
+        .await
+        .map_err(|_| SessionError::Corrupt("estate index"))?;
+    let ports = far_ports(&devices);
+    let behind = catch_up(&state, &tx, tenant, &session, &readable).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+
+    let hits = hits
+        .into_iter()
+        .map(|mut hit| {
+            if let (Some((design, element)), Json::Obj(m)) = (far_of_hit(&hit.row), &mut hit.row) {
+                if readable.names.contains_key(&design) {
+                    let name = readable.names.get(&design).cloned().flatten();
+                    m.insert("farDesignName".into(), name.map_or(Json::Null, Json::Str));
+                    if let Some((device, port, _)) = ports.get(&(design, element)) {
+                        m.insert("farDevice".into(), Json::Str(device.clone()));
+                        m.insert("farPort".into(), Json::Str(port.clone()));
+                    }
+                }
+            }
+            hit
+        })
+        .collect();
+    let mut m = answer_fields(hits, &readable, behind);
+    m.insert("more".into(), Json::Bool(more));
+    Ok(json_response(Json::Obj(m)))
+}
+
+/// A connection row's far design and port, when it is a link to another design.
+fn far_of_hit(row: &Json) -> Option<(String, String)> {
+    let Json::Obj(m) = row else { return None };
+    let Some(Json::Obj(p)) = m.get("point") else {
+        return None;
+    };
+    match (p.get("farDesign"), p.get("farElement")) {
+        (Some(Json::Str(d)), Some(Json::Str(e))) => Some((d.clone(), e.clone())),
+        _ => None,
+    }
 }
 
 /// The display names of those of `accounts` who are members here. Someone who has left is

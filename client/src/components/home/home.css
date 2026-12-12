@@ -250,33 +250,100 @@
   gap: var(--s2);
 }
 
-/* Sign-off rua-ui-audit, "phone stack": on a phone the three columns stack, the organisations
-   above the designs and the side panel below, and the page scrolls as one, so the designs get the
-   width and Sign out and About stay in reach on a short window. 720px is the narrow layout's break. */
-@media (max-width: 720px) {
+/* Sign-off ui-r1-narrow (2026-12-11): below 1200 wide the side panel (Getting started, You, Help) moves
+   under the page instead of taking a third column, and shows only on the Designs tab; the page and the
+   panel scroll as one beside the organisations. At 1024 the page kept 470px beside a 300px panel. */
+@media (max-width: 1199px) {
   .home {
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: 224px minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
     overflow-y: auto;
   }
-  .home__rail,
-  .home__panel {
+  .home__rail {
+    grid-column: 1;
+    grid-row: 1 / span 2;
     width: auto;
-    flex-shrink: 0;
     overflow-y: visible;
+  }
+  .home__centre {
+    grid-column: 2;
+    grid-row: 1;
+    overflow: visible;
+  }
+  .home__panel {
+    grid-column: 2;
+    grid-row: 2;
+    width: auto;
     border-left: 0;
-    border-right: 0;
+    border-top: var(--rule-hair) solid var(--hairline);
+    padding: var(--s5) var(--s6);
+  }
+  .home:not([data-tab='designs']) .home__panel {
+    display: none;
+  }
+  /* At the page's width, Sign out and the Help links keep their own width rather than spanning it. */
+  .home__panel > button {
+    align-self: flex-start;
+  }
+}
+
+/* Below 1000 wide the organisations become one picker above the page (as on a phone), and everything
+   stacks: picker, page, then the panel, scrolling as one. "Phone stack" (sign-off rua-ui-audit) is the
+   same stack with tighter padding. */
+.home__org-picker {
+  display: none;
+}
+
+@media (max-width: 999px) {
+  .home {
+    display: flex;
+    flex-direction: column;
   }
   .home__rail {
+    flex-shrink: 0;
+    border-right: 0;
     border-bottom: var(--rule-hair) solid var(--hairline);
+    padding: var(--s3) var(--s6);
   }
-  .home__panel {
-    border-top: var(--rule-hair) solid var(--hairline);
+  .home__rail:has(.home__org-picker) .home__org-lists {
+    display: none;
+  }
+  .home__org-picker {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+  }
+  .home__org-picker-label {
+    flex: none;
+    font-size: var(--t-micro);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .home__org-picker select {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 360px;
+    min-height: 40px;
   }
   .home__centre {
     flex: none;
-    min-width: 0;
-    overflow: visible;
+  }
+  .home__panel {
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .home__rail {
+    padding: var(--s3) var(--s4);
+  }
+  .home__centre {
     padding: var(--s4);
+  }
+  .home__panel {
+    padding: var(--s3) var(--s4);
   }
 }
 
@@ -759,6 +826,13 @@
   gap: var(--s2);
   flex-basis: 100%;
   padding: var(--s1) 0;
+}
+
+/* ADR-0095 decision 10: the hub a customer site folds behind on the overview. */
+.home-folders__served-by {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
 }
 
 .home-folders__row {
