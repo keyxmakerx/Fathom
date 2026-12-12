@@ -1,4 +1,8 @@
-//! The finder's required chrome, asserted against the bytes the page reads.
+//! The corpus as `OP_INIT` takes it: the checked-in tree loads through the module, the handed-in
+//! concept graph is the one on disk, and the finder's required chrome. Moved here from the retired
+//! `fathom-artifact` crate (#86), which ran these against the old HTML page's copy of the frame.
+//!
+//! The finder's required chrome:
 //!
 //! Turning the finder on ships 98 command entries into a browser, and every one
 //! of them carries `reviewed_by: <named human>` — a placeholder, not a person.
@@ -28,7 +32,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fathom_corpus::{CorpusIndex, Section, SourceFile};
+use fathom_corpus::{CorpusIndex, Section, SourceFile, SECTION_DIRS};
 use fathom_wasm::protocol::{
     decode_reply, pack_corpus, review_line, FinderRowView, ReplyView, ROLE_BELOW, ROLE_SHOWN,
     ROLE_SUMMARY, ROW_UNVERIFIED,
@@ -40,12 +44,17 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The same frame the assembler splices — this test lives in the assembler's
-/// crate precisely so it can call the shipping path rather than a copy of it.
-/// A re-listed corpus here would let the tested frame and the shipped one
-/// drift, which is the one thing this file cannot afford to allow.
 fn frame(root: &Path) -> Vec<u8> {
-    fathom_artifact::corpus::frame(root).expect("the shipped corpus packs and loads")
+    let frame = pack_corpus(&corpus_sources(root).expect("the corpus lists"));
+    verify(&frame).expect("the checked-in corpus loads through OP_INIT");
+    frame
+}
+
+/// A corpus that does not parse fails here with the load error (`fathom-corpus`'s `concepts.rs`
+/// relies on it), rather than reaching a browser with an empty finder.
+#[test]
+fn the_checked_in_corpus_loads_through_op_init() {
+    assert!(!frame(&workspace_root()).is_empty());
 }
 
 fn booted() -> Shell {
@@ -403,5 +412,150 @@ fn the_risk_caption_is_the_entrys_own() {
 }
 
 fn sources() -> Vec<SourceFile> {
-    fathom_artifact::corpus::sources(&workspace_root()).expect("the corpus lists")
+    corpus_sources(&workspace_root()).expect("the corpus lists")
+}
+
+/// The seed corpus as bare-named sources, in `load_corpus`'s own order:
+/// commands, explainers, rules, concepts, each directory's `*.yaml` sorted by
+/// path.
+///
+/// The section list is `fathom_corpus::SECTION_DIRS` rather than a copy. It was
+/// a copy until `concepts/` was added, and a copy is exactly the shape of
+/// defect that ships a page missing one whole section while every test that
+/// reads the directory still passes.
+///
+/// Names are the bare file name. The shell prefixes each with its section
+/// directory (`shell::section_prefix`), so a load error in the browser reads
+/// `commands/junos-srx-ipsec.yaml:1234: …` — the same string the native path
+/// prints. Sending the full path instead would leak the build machine's
+/// directory layout into the shipped artifact for no gain.
+fn corpus_sources(workspace_root: &Path) -> Result<Vec<SourceFile>, String> {
+    let root = workspace_root.join("corpus");
+    let mut out = Vec::new();
+    for (section, dir) in SECTION_DIRS {
+        let path = root.join(dir);
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .map(|e| {
+                e.map(|e| e.path())
+                    .map_err(|e| format!("{}: {e}", path.display()))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        paths.retain(|p| p.extension().and_then(|e| e.to_str()) == Some("yaml"));
+        // Sorted, because a directory listing is not ordered and the frame's
+        // byte order must be a function of the tree alone (invariant 9). This
+        // mirrors `load::yaml_files`, which sorts for the same reason.
+        paths.sort();
+        for p in paths {
+            let name = p
+                .file_name()
+                .ok_or_else(|| format!("{}: no file name", p.display()))?
+                .to_string_lossy()
+                .into_owned();
+            let source =
+                std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            out.push(SourceFile {
+                section,
+                name,
+                source,
+            });
+        }
+    }
+    if out.is_empty() {
+        return Err(format!(
+            "{}: no corpus bundles found; the finder would have nothing in it",
+            root.display()
+        ));
+    }
+    Ok(out)
+}
+
+/// Run the frame through the module's own `OP_INIT`, on the host, and refuse a
+/// frame the module will not accept.
+///
+/// This is the gate that makes the splice honest. Without it the only thing
+/// asserting that the shipped corpus parses is a test over the *directory*, and
+/// the artifact ships the *frame* — one encode step apart, which is exactly
+/// where a length prefix or a section byte would go wrong silently.
+fn verify(frame: &[u8]) -> Result<(), String> {
+    let reply = Shell::new().handle(OP_INIT, frame);
+    if reply.is_empty() {
+        return Ok(());
+    }
+    match fathom_wasm::protocol::decode_reply(&reply) {
+        Ok(fathom_wasm::protocol::ReplyView::Error(e)) => Err(format!(
+            "the corpus does not load through OP_INIT: code {} · {}",
+            e.code, e.detail
+        )),
+        other => Err(format!(
+            "OP_INIT answered something other than success or a typed error: {other:?}"
+        )),
+    }
+}
+
+/// The handed-in path (`CorpusIndex::from_sources`, what `OP_INIT` builds from a frame) and the
+/// disk path (`CorpusIndex::load`) build the same concept table: ids, kinds, labels, relations,
+/// surfaces and the quantised icf.
+#[test]
+fn the_handed_in_concept_graph_builds_what_the_disk_builds() {
+    let root = workspace_root();
+    // The frame carries bare names; the shell prefixes each with its section
+    // directory when it parses one, so the same happens here.
+    let files: Vec<fathom_corpus::SourceFile> = corpus_sources(&root)
+        .expect("the corpus lists")
+        .into_iter()
+        .map(|f| {
+            let dir = fathom_corpus::SECTION_DIRS
+                .iter()
+                .find(|(s, _)| *s == f.section)
+                .map(|(_, d)| *d)
+                .expect("a listed section");
+            fathom_corpus::SourceFile {
+                section: f.section,
+                name: format!("{dir}/{}", f.name),
+                source: f.source,
+            }
+        })
+        .collect();
+
+    let from_page =
+        fathom_corpus::CorpusIndex::from_sources(&files).expect("the handed-in corpus loads");
+    let from_disk = fathom_corpus::CorpusIndex::load(&root.join("corpus"))
+        .expect("the checked-in corpus loads");
+
+    let dump = |idx: &fathom_corpus::CorpusIndex| -> String {
+        let mut s = String::new();
+        for c in &idx.concepts.concepts {
+            s.push_str(&format!(
+                "{} {:?} {} seed={} icf={} carriers={} narrower={:?} broader={:?} \
+                 related={:?} opposite={:?}\n",
+                c.id,
+                c.kind,
+                c.label,
+                c.seed,
+                c.icf_milli,
+                c.entry_count,
+                c.narrower,
+                c.broader,
+                c.related,
+                c.opposite
+            ));
+            for surf in &c.surfaces {
+                s.push_str(&format!("  {} {}\n", surf.text, surf.conf_milli));
+            }
+        }
+        s
+    };
+
+    let handed = dump(&from_page);
+    assert!(
+        handed.contains("concept:state.operational"),
+        "the seed graph reached the index: without it this test would pass on \
+         two equally empty concept tables"
+    );
+    assert_eq!(
+        handed,
+        dump(&from_disk),
+        "the handed-in concept graph and the one on disk differ"
+    );
 }

@@ -699,8 +699,8 @@ fn the_read_is_deterministic() {
 /// `include_str!`'d and started arriving over `OP_DICT` from the page, and this
 /// dictionary followed it rather than being the one exception. So the thing
 /// under test changed with it — not *"are the embedded bytes the disk's bytes"*,
-/// which the compiler used to guarantee and the artifact assembler now guards
-/// (`fathom-artifact`'s `tests/artifact.rs`), but *"does the route the browser
+/// which the compiler used to guarantee and the client's build now does
+/// (`client/src/engine/frames.ts`), but *"does the route the browser
 /// actually takes read the same"*. `dictionary_from_host` never opens the schema
 /// tree, so equal bytes are not by themselves equal behaviour.
 #[test]

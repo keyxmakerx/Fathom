@@ -1511,7 +1511,7 @@ failures, staleness and an out-of-date keys file reach the console banner.
 - Wire shapes have no cross-language vector yet.
 - Unbuilt: saved filters and grids for racks, cables and ports; unreachable-policy hatching; the
   assistant panel; a Proxmox dictionary. (Optics are built: ADR-0073.)
-- The old Rust-assembled HTML client is retired, on disk under `crates/fathom-artifact/`, not served.
+- The old Rust-assembled HTML client is gone: `crates/fathom-artifact` was deleted (#86); its corpus and finder tests live in `fathom-wasm`'s `tests/corpus_frame.rs`.
 
 ---
 

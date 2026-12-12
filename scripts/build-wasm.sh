@@ -10,8 +10,7 @@
 #
 # A digest travels beside the module (fathom_wasm.wasm.sha256, `sha256sum`'s
 # own output format) so a future artefact gate can assert the shipped bytes
-# match the source build, mirroring `crates/fathom-artifact`'s own base64
-# splice.
+# match the source build.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/fathom-artifact",
     "crates/fathom-canon",
     "crates/fathom-corpus",
     "crates/fathom-emit",

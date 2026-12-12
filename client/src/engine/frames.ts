@@ -24,11 +24,8 @@ const fieldKeysFiles = import.meta.glob('../../../schema/field-keys.yaml', {
   import: 'default',
 }) as Record<string, string>;
 
-/** `dictionary.rs`'s own `FIELD_KEYS_SOURCE` — the name the reference
- * encoder (`crates/fathom-artifact/src/dictionary.rs`) gives the registry in
- * the frame. The module keys on the role byte, never on this name, but the
- * reference encoder is the thing to match rather than invent a second
- * spelling of. */
+/** The registry's name in the frame, as `crates/fathom-wasm/tests/common` packs it. The module
+ * keys on the role byte, never on this name. */
 const FIELD_KEYS_NAME = 'schema/field-keys.yaml';
 
 function fieldKeysText(): string {

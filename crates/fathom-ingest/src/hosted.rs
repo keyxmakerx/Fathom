@@ -30,12 +30,9 @@
 //! # The drift this file cannot catch, and who does
 //!
 //! `include_str!` had one virtue: the bytes could not disagree with the repo,
-//! because the compiler read them from it. Handing them in loses that, and the
-//! replacement guard has to live where the handing-in happens — the artifact
-//! assembler. `crates/fathom-artifact/tests/artifact.rs` reads the directory,
-//! decodes the frame spliced into the built page, and fails if they differ by
-//! one file or by one byte. That is the same protection `fathom-ingest`'s old
-//! `tests/embedded.rs` gave, moved to the boundary that now carries the risk.
+//! because the compiler read them from it. The client now reads `corpus/dict/`
+//! itself when it is built (`client/src/engine/frames.ts`), so the bytes it hands
+//! in are the repository's by construction.
 
 use std::collections::BTreeMap;
 
