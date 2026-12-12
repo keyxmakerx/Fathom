@@ -181,6 +181,13 @@ select.fw-input {
   flex: 1 1 auto;
 }
 
+/* Why + Upload image is greyed (#245), beside it. */
+.fw-toolbar__why {
+  color: var(--muted);
+  font-size: var(--t-small);
+  max-width: 34ch;
+}
+
 .fw-tabs {
   display: inline-flex;
 }
@@ -899,6 +906,10 @@ select.fw-input {
   100% {
     left: 130%;
   }
+}
+
+.fw-shine:disabled::after {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

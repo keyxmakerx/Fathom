@@ -101,6 +101,7 @@ import { CanvasTools, type CanvasTool } from './CanvasTools';
 import { dockTravelLeft } from '../shell/Dock';
 import { InSideSlot } from '../shell/sideSlot';
 import { plainKeyIsElsewhere } from '../shell/keyOwner';
+import { isTypingTarget } from '../shell/shortcuts';
 import { enterOn, keepRing, KEYS_SAID } from './nodeKey';
 import { useKeepWalkInView, useToDrawingKey } from './toDrawing';
 import { useWheelMode } from './canvasPrefs';
@@ -2203,7 +2204,9 @@ function DrawingInner({
   // canvas has no business stealing that keystroke out of a field someone
   // is typing into.
   useEffect(() => {
-    function focusIsInAField(): boolean {
+    function focusIsInAField(event?: KeyboardEvent): boolean {
+      // The key's own target counts: a field Escape closes is gone before this listener hears the key.
+      if (event != null && isTypingTarget(event.target)) return true;
       const el = document.activeElement;
       if (el == null) return false;
       if (el instanceof HTMLElement && el.isContentEditable) return true;
@@ -2230,7 +2233,7 @@ function DrawingInner({
       )
         return;
       if (free.onKeyDown(event)) return;
-      if (event.key === 'Escape' && !event.defaultPrevented && !focusIsInAField()) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !focusIsInAField(event)) {
         if (openedRef.current != null) setOpened(null);
         else if (selected != null) onSelect(null);
         return;

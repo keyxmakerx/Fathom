@@ -44,6 +44,7 @@ import { buildPrintJob, type PrintJob, type PrintOptions, type PrintSection } fr
 import { captureViewPng, downloadDataUrl } from '../../print/viewImage';
 import { buildXlsx } from '../../print/xlsx';
 import { getSession } from '../../state/sessionState';
+import { withWhere } from '../../state/whereHistory';
 import { rememberOwnName } from '../../ownName';
 import type { Selection } from '../drawing';
 import { DocsOverlay } from '../docs/DocsOverlay';
@@ -735,7 +736,8 @@ export function DesignPlace(props: DesignPlaceProps) {
   const openFirmwareModel = useCallback(
     (model: string) => {
       const hash = formatHash({ ...EMPTY_STATE, kind: model === '' ? 'firmware' : 'models', open: model === '' ? '' : modelKey(model) });
-      window.history.pushState(null, '', hash);
+      // Already in Inventory, the entry belongs to it; otherwise the move to Inventory tags it (whereHistory).
+      window.history.pushState(placeNow === 'inventory' ? withWhere(null) : null, '', hash);
       if (placeNow === 'inventory') window.dispatchEvent(new PopStateEvent('popstate'));
       else onPlaceChange('inventory');
     },
@@ -760,8 +762,8 @@ export function DesignPlace(props: DesignPlaceProps) {
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const goToInventory = useCallback(
     (hash: string, replace = false) => {
-      if (replace) window.history.replaceState(null, '', `/${hash}`);
-      else window.history.pushState(null, '', hash);
+      if (replace) window.history.replaceState(placeNow === 'inventory' ? withWhere(null) : null, '', `/${hash}`);
+      else window.history.pushState(placeNow === 'inventory' ? withWhere(null) : null, '', hash);
       if (placeNow === 'inventory') window.dispatchEvent(new PopStateEvent('popstate'));
       else onPlaceChange('inventory');
     },

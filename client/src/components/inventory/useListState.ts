@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { withWhere } from '../../state/whereHistory';
 import { EMPTY_STATE, carryWhere, formatHash, parseHash, type ListState } from './listState';
 
 /** `from` names the place being left; it is the new entry's Back label. */
@@ -18,7 +19,8 @@ interface EntryState {
   back?: string;
 }
 
-const entryOf = (ls: ListState, back: string | undefined): EntryState => (back === undefined ? { inv: ls.open ? 'open' : 'list' } : { inv: ls.open ? 'open' : 'list', back });
+// Each entry keeps the tag of the place it belongs to, so the browser's Back leaves Inventory only after its own pages.
+const entryOf = (ls: ListState, back: string | undefined): EntryState => withWhere<EntryState>(back === undefined ? { inv: ls.open ? 'open' : 'list' } : { inv: ls.open ? 'open' : 'list', back }) as EntryState;
 
 const backOf = (st: unknown): string | undefined => {
   const b = (st as { back?: unknown } | null)?.back;
