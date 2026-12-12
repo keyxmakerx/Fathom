@@ -93,8 +93,9 @@ fn rule_node(out: &fathom_ingest::IngestOutput, uuid: &str) -> usize {
 fn the_dictionary_compiles_and_declares_its_platform() {
     let d = dict();
     assert_eq!(d.platform(), "opnsense");
-    // Six for the rules CSV; the rest are `config-xml.yaml` and `secrets-xml.yaml`.
-    assert_eq!(d.entry_count(), 20);
+    // Six for the rules CSV; the rest are `config-xml.yaml` and `secrets-xml.yaml`,
+    // which grow as the reader reads more of the file, so the count is not pinned.
+    assert!(d.entry_count() > 6, "the XML entries did not load");
 }
 
 /// The sniff must never claim a Junos paste. Cheap to check and expensive to

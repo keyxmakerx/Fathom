@@ -355,6 +355,13 @@ aes = { version = "0.9.3", default-features = false }
 cbc = { version = "0.2.1", default-features = false, features = ["block-padding"] }
 
 [dev-dependencies]
+# `tests/ai_reading_opnsense.rs` pastes a real OPNsense config through the
+# reader and welds it into a graph, so the AI reading is proved over what a
+# paste produces. A path member (names only `fathom-graph`, `fathom-id`,
+# `fathom-ingest` and `fathom-ir`), not an external dependency: gate-zero's
+# closure count is unchanged by this line.
+fathom-weld = { path = "../fathom-weld" }
+
 # `tests/design_api.rs` builds real graphs to prove a save round-trips a
 # genuine `fathom-plain` payload (ADR-0049), which needs the generated node
 # kinds `fathom-workspace` itself does not re-export (that crate is

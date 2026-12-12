@@ -8,10 +8,25 @@
 # every value no entry describes. It shares this directory with the rules CSV
 # (firewall-rules.yaml); a CSV row's first segment is a uuid, and every path
 # here starts with a literal element name, so neither reads the other's.
-# Sources and dates: README-config-xml.md section 5.
+# Sources and dates: README-config-xml.md sections 5 and 8.
+#
+# MOD-9 (2026-12-12) added the interface addresses, static routes, filter rules
+# (legacy and MVC) and NAT. Where the model keeps a record, its `uuid`
+# attribute names it (xml.rs); a record with none is read by no entry here, so
+# its values are destroyed. A value no entry describes is destroyed either way.
 platform: opnsense
-source: { cite: "opnsense/core master: src/etc/config.xml.sample, models/OPNsense/Interfaces/Vlan.xml; see corpus/dict/opnsense/README-config-xml.md section 5", read_on: "2026-10-25" }
+source: { cite: "opnsense/core master 218c59f (2026-12-11): src/etc/config.xml.sample, models/OPNsense/{Interfaces/Vlan,Firewall/Filter,Firewall/DNat,Routing/Gateways,Routes/Route}.xml, scripts/filter/list_legacy_{rules,outbound_nat}.php, etc/inc/{interfaces,filter}.inc; see corpus/dict/opnsense/README-config-xml.md sections 5 and 8", read_on: "2026-12-12" }
 reviewed_by: <named human>
+
+token_maps:
+  # Filter.xml names the NAT sections `snatrules`, `onetoone` and `npt`; the
+  # schema's `NatRuleSetNatType` has source, destination and static. An NPTv6
+  # rule maps one prefix onto another, so it is static (read 2026-12-12).
+  NatRuleSetNatType:
+    snatrules: source
+    onetoone: static
+    npt: static
+
 entries:
   - id: opnsense/xml.system.hostname
     path: [system, hostname, "$h"]
@@ -49,10 +64,12 @@ entries:
     versions: "*"
     reviewed_by: <named human>
 
-  # Kept readable, not yet bound: the address and its prefix length are two
-  # elements, and an Address needs them as one value (README, "Not bound").
+  # An address is bound with its prefix length (the entry below). Alone, the
+  # value is kept readable and binds nothing: `dhcp` is a method of getting an
+  # address, not an address (interfaces.inc, interface_configure).
   - id: opnsense/xml.interfaces.ipaddr
     path: [interfaces, "$role", if, "$i", ipaddr, "$a"]
+    partial: true
     binds:
       nodes:
         - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }
@@ -102,3 +119,682 @@ entries:
         - { as: n1, kind: Vlan, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: description, from: "$d", scalar: Text } ] }
     versions: "*"
     reviewed_by: <named human>
+
+  # `<ipaddr>192.168.1.1</ipaddr><subnet>24</subnet>`: the front end reads the two
+  # leaves together (xml.rs, ADJACENT_PAIRS) only when the first is an address, so
+  # `dhcp` and the other methods never get here. The address goes on a unit 0 of
+  # the interface, as every other reader puts one (eos/interface.ip-address).
+  - id: opnsense/xml.interfaces.ipaddr.subnet
+    path: [interfaces, "$role", if, "$i", ipaddr, "$a", subnet, "$p"]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }
+        - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" }, { field: families, append_enum: Family.inet } ] }
+        - { as: n2, kind: Address, owner: n1, key: "$a", fields: [ { field: value, interface_address: { addr: "$a", len: "$p" } }, { field: family, const_enum: AddressFamily.inet } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.interfaces.ipaddrv6.subnetv6
+    path: [interfaces, "$role", if, "$i", ipaddrv6, "$a", subnetv6, "$p"]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }
+        - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" }, { field: families, append_enum: Family.inet6 } ] }
+        - { as: n2, kind: Address, owner: n1, key: "$a", fields: [ { field: value, interface_address: { addr: "$a", len: "$p" } }, { field: family, const_enum: AddressFamily.inet6 } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # Kept readable, not bound alone: `dhcp6`, `slaac`, `track6`, `idassoc6`, `6rd`, `6to4`, `linklocal` are methods
+  # (interfaces.inc, interface_configure), not addresses.
+  - id: opnsense/xml.interfaces.ipaddrv6
+    path: [interfaces, "$role", if, "$i", ipaddrv6, "$a"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.interfaces.subnetv6
+    path: [interfaces, "$role", if, "$i", subnetv6, "$p"]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # A gateway has no kind in the graph. Its name and address are kept readable so
+  # the stored capture shows what a static route went through; the address is read
+  # once, as that route's next hop, by the route statement below.
+  - id: opnsense/xml.gateways.model.name
+    path: [OPNsense, Gateways, gateway_item, name, "$n"]
+    partial: true
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.gateways.model.address
+    path: [OPNsense, Gateways, gateway_item, name, "$n", gateway, "$a"]
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.gateways.legacy.name
+    path: [gateways, gateway_item, name, "$n"]
+    partial: true
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.gateways.legacy.address
+    path: [gateways, gateway_item, name, "$n", gateway, "$a"]
+    versions: "*"
+    reviewed_by: <named human>
+
+  # `//staticroutes` (Routes/Route.xml: network, gateway, descr, enabled) and the
+  # gateway it names (Routing/Gateways.xml: name, gateway). The front end joins
+  # the three for a route that is on and whose gateway has an address; a route
+  # through a dynamic gateway, or a disabled one, is read by no entry. The route is
+  # in the one default routing instance, as routing-static.yaml puts Junos's.
+  - id: opnsense/xml.staticroutes.route.gateway
+    path: [staticroutes, route, uuid, "$r", network, "$n", gateway, "$g", gateway, "$a"]
+    binds:
+      nodes:
+        - { as: ri, kind: RoutingInstance }
+        - as: route
+          kind: StaticRoute
+          owner: ri
+          key: "$r"
+          fields:
+            - { field: destination, from: "$n", scalar: IpPrefix }
+            - { field: next_hop, next_hop: "$a" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.staticroutes.route
+    path: [staticroutes, route, uuid, "$r"]
+    partial: true
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.staticroutes.route.network
+    path: [staticroutes, route, uuid, "$r", network, "$n"]
+    partial: true
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.staticroutes.route.gateway-name
+    path: [staticroutes, route, uuid, "$r", gateway, "$g"]
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.staticroutes.route.enabled
+    path: [staticroutes, route, uuid, "$r", enabled, "$v"]
+    versions: "*"
+    reviewed_by: <named human>
+
+  # `//OPNsense/Firewall/Filter/rules/rule` (Filter.xml, opnsense/core 218c59f,
+  # read 2026-12-12): an ArrayField, so each rule carries a `uuid` attribute, which
+  # is its name, as the rules CSV names it. MVC and legacy rules are two sets.
+  - id: opnsense/xml.filter.rules.rule
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r"]
+    where: { k: [rules] }
+    partial: true
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.rules.rule.action
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", action, "$v"]
+    where: { k: [rules] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: action, from: "$v", scalar: PolicyAction }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.rules.rule.enabled
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", enabled, "$v"]
+    where: { k: [rules] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: enabled, from: "$v", scalar: bool }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.rules.rule.sequence
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", sequence, "$v"]
+    where: { k: [rules] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: ordinal, from: "$v", scalar: u32 }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.rules.rule.description
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", description, "$v"]
+    where: { k: [rules] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: description, from: "$v", scalar: Text }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.rules.rule.source-any
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", source_net, any]
+    where: { k: [rules] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: match_any_source, const_enum: "bool.1" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.rules.rule.destination-any
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", destination_net, any]
+    where: { k: [rules] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: match_any_destination, const_enum: "bool.1" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # The legacy `<filter><rule>`, which a file keeps until the migration assistant
+  # moves it (Firewall/Menu/Menu.php). `filter_rules_sort()` gives each a `uuid`
+  # attribute (etc/inc/filter.inc); a rule without one has no name and is not
+  # read. Order is the file's order. `$k` is the word `rule`, taken so the legacy
+  # rules are a set of their own.
+  - id: opnsense/xml.filter.legacy.rule
+    path: [filter, "$k", uuid, "$r"]
+    where: { k: [rule] }
+    partial: true
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet, key: "$k" }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.legacy.rule.type
+    path: [filter, "$k", uuid, "$r", type, "$v"]
+    where: { k: [rule] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet, key: "$k" }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: action, from: "$v", scalar: PolicyAction }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # `'enabled' => empty($rule['disabled'])` (list_legacy_rules.php): only a value
+  # that is not empty switches a rule off; `<disabled/>` does not.
+  - id: opnsense/xml.filter.legacy.rule.disabled
+    path: [filter, "$k", uuid, "$r", disabled, "1"]
+    where: { k: [rule] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet, key: "$k" }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: enabled, const_bool: false }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.legacy.rule.descr
+    path: [filter, "$k", uuid, "$r", descr, "$v"]
+    where: { k: [rule] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet, key: "$k" }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: description, from: "$v", scalar: Text }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.legacy.rule.source-any
+    path: [filter, "$k", uuid, "$r", source, any]
+    where: { k: [rule] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet, key: "$k" }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: match_any_source, const_enum: "bool.1" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.legacy.rule.destination-any
+    path: [filter, "$k", uuid, "$r", destination, any]
+    where: { k: [rule] }
+    binds:
+      nodes:
+        - { as: set, kind: PolicySet, key: "$k" }
+        - as: rule
+          kind: SecurityPolicy
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: match_any_destination, const_enum: "bool.1" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.legacy.rule.kept
+    path: [filter, "$k", uuid, "$r", "$leaf", "$v"]
+    where: { k: [rule], leaf: [interface, direction, ipprotocol, protocol, quick, log, floating] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.legacy.rule.kept-side
+    path: [filter, "$k", uuid, "$r", "$side", "$leaf", "$v"]
+    where: { k: [rule], side: [source, destination], leaf: [network, address, port] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # A port forward, `<nat><rule uuid>` (Firewall/DNat.xml, mount `/nat/rule+`,
+  # opnsense/core 218c59f, read 2026-12-12). One rule set holds them. The set's
+  # `from` (which interface) is not read: the interface is an assignment
+  # (`wan`), not a unit this reader makes, so a trace stops on these rules and
+  # says it cannot establish the scope. A rule that is switched off is not read.
+  - id: opnsense/xml.nat.portforward
+    path: [nat, rule, uuid, "$r"]
+    partial: true
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          fields:
+            - { field: name, const_enum: "Identifier.port-forward" }
+            - { field: nat_type, const_enum: "NatRuleSetNatType.destination" }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.portforward.target
+    path: [nat, rule, uuid, "$r", target, "$t"]
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          fields:
+            - { field: name, const_enum: "Identifier.port-forward" }
+            - { field: nat_type, const_enum: "NatRuleSetNatType.destination" }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: then, nat_action: { pool: "$r" } }
+        - as: pool
+          kind: NatPool
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: nat_type, const_enum: "NatPoolNatType.destination" }
+            - { field: address, from: "$t", scalar: HostPrefix }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.portforward.local-port
+    path: [nat, rule, uuid, "$r", local-port, "$p"]
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          fields:
+            - { field: name, const_enum: "Identifier.port-forward" }
+            - { field: nat_type, const_enum: "NatRuleSetNatType.destination" }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+        - as: pool
+          kind: NatPool
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: nat_type, const_enum: "NatPoolNatType.destination" }
+            - { field: port, from: "$p", scalar: L4Port }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.portforward.nordr
+    path: [nat, rule, uuid, "$r", nordr, "1"]
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          fields:
+            - { field: name, const_enum: "Identifier.port-forward" }
+            - { field: nat_type, const_enum: "NatRuleSetNatType.destination" }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: then, nat_action: "off" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.portforward.destination-port
+    path: [nat, rule, uuid, "$r", destination, port, "$p"]
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          fields:
+            - { field: name, const_enum: "Identifier.port-forward" }
+            - { field: nat_type, const_enum: "NatRuleSetNatType.destination" }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: match_destination_port, append_scalar: L4Port, from: "$p" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.portforward.kept
+    path: [nat, rule, uuid, "$r", "$leaf", "$v"]
+    where: { leaf: [interface, ipprotocol, protocol, natreflection, pass] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.portforward.kept-side
+    path: [nat, rule, uuid, "$r", "$side", "$leaf", "$v"]
+    where: { side: [source, destination], leaf: [network, address, port, not] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # Legacy outbound NAT, `<nat><outbound><rule uuid>` (etc/inc/filter.inc still
+  # registers these, 218c59f). Its `<mode>` is kept readable and read as nothing.
+  # A rule with no `uuid` has no name and is not read.
+  - id: opnsense/xml.nat.outbound
+    path: [nat, outbound, "$k", uuid, "$r"]
+    where: { k: [rule] }
+    partial: true
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          key: "$k"
+          fields:
+            - { field: name, const_enum: "Identifier.outbound" }
+            - { field: nat_type, const_enum: "NatRuleSetNatType.source" }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.outbound.nonat
+    path: [nat, outbound, "$k", uuid, "$r", nonat, "1"]
+    where: { k: [rule] }
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          key: "$k"
+          fields:
+            - { field: name, const_enum: "Identifier.outbound" }
+            - { field: nat_type, const_enum: "NatRuleSetNatType.source" }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: then, nat_action: "off" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.outbound.target
+    path: [nat, outbound, "$k", uuid, "$r", target, "$t"]
+    where: { k: [rule] }
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          key: "$k"
+          fields:
+            - { field: name, const_enum: "Identifier.outbound" }
+            - { field: nat_type, const_enum: "NatRuleSetNatType.source" }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: then, nat_action: { pool: "$r" } }
+        - as: pool
+          kind: NatPool
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: nat_type, const_enum: "NatPoolNatType.source" }
+            - { field: address, from: "$t", scalar: HostPrefix }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.outbound.kept
+    path: [nat, outbound, "$k", uuid, "$r", "$leaf", "$v"]
+    where: { k: [rule], leaf: [interface, ipprotocol, protocol, natport, staticnatport] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.outbound.kept-side
+    path: [nat, outbound, "$k", uuid, "$r", "$side", "$leaf", "$v"]
+    where: { k: [rule], side: [source, destination], leaf: [network, address, port, not] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.nat.outbound.mode
+    path: [nat, outbound, mode, "$v"]
+    versions: "*"
+    reviewed_by: <named human>
+
+  # The MVC source NAT, 1:1 and NPTv6 rules, all under `//OPNsense/Firewall/Filter`
+  # (Filter.xml, 218c59f, read 2026-12-12): `snatrules` is source NAT, `onetoone`
+  # and `npt` are static (token map above; an NPTv6 rule is a prefix-for-prefix
+  # map). Each section is a rule set of its own, named for it. A rule is read for
+  # its translation (`nonat`, `target`, `external`, the NPT prefix): one that says
+  # none, or is switched off, is not read.
+  - id: opnsense/xml.filter.snatrules.rule.nonat
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", nonat, "1"]
+    where: { k: [snatrules] }
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          key: "$k"
+          fields:
+            - { field: name, from: "$k", scalar: Identifier }
+            - { field: nat_type, from: "$k", scalar: NatRuleSetNatType }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: then, nat_action: "off" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.snatrules.rule.target
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", target, "$t"]
+    where: { k: [snatrules] }
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          key: "$k"
+          fields:
+            - { field: name, from: "$k", scalar: Identifier }
+            - { field: nat_type, from: "$k", scalar: NatRuleSetNatType }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: then, nat_action: { pool: "$r" } }
+        - as: pool
+          kind: NatPool
+          key: "$r"
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: nat_type, const_enum: "NatPoolNatType.source" }
+            - { field: address, from: "$t", scalar: HostPrefix }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.onetoone.rule.external
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", external, "$e"]
+    where: { k: [onetoone] }
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          key: "$k"
+          fields:
+            - { field: name, from: "$k", scalar: Identifier }
+            - { field: nat_type, from: "$k", scalar: NatRuleSetNatType }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: then, nat_action: { static: "$e" } }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: opnsense/xml.filter.npt.rule.destination-net
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", destination_net, "$e"]
+    where: { k: [npt] }
+    binds:
+      nodes:
+        - as: set
+          kind: NatRuleSet
+          key: "$k"
+          fields:
+            - { field: name, from: "$k", scalar: Identifier }
+            - { field: nat_type, from: "$k", scalar: NatRuleSetNatType }
+        - as: rule
+          kind: NatRule
+          owner: set
+          key: "$r"
+          ordinal_on_create: true
+          fields:
+            - { field: name, from: "$r", scalar: Identifier }
+            - { field: then, nat_action: { static: "$e" } }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # Kept readable, not bound: where a rule matches (interface, networks, ports) has
+  # no binding yet, and none of it is a secret. Every other leaf of a rule is destroyed.
+  - id: opnsense/xml.filter.rule.kept
+    path: [OPNsense, Firewall, Filter, "$k", rule, uuid, "$r", "$leaf", "$v"]
+    where: { k: [rules, snatrules, onetoone, npt], leaf: [interface, direction, ipprotocol, protocol, quick, log, source_net, source_not, source_port, destination_net, destination_not, destination_port, target_port, staticnatport, type, trackif] }
+    versions: "*"
+    reviewed_by: <named human>
+

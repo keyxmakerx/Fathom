@@ -924,6 +924,24 @@ fn bound_value(
                 &text,
             )?)))
         }
+        ValueSpec::InterfaceAddressParts { addr, len } => {
+            let (a, a_red) = capture(entry, stmt, tree, addr).ok_or(())?;
+            let (l, l_red) = capture(entry, stmt, tree, len).ok_or(())?;
+            if a_red.is_some() || l_red.is_some() {
+                return Err(());
+            }
+            // Each half is checked alone before they are joined, so neither
+            // can carry the other's separator: an address with no `/` in it,
+            // a length of digits and nothing else.
+            let ip: scalar::IpAddr = parse(&a)?;
+            if l.is_empty() || l.len() > 3 || !l.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(());
+            }
+            Ok(BoundValue::InterfaceAddress(parse(&format!(
+                "{}/{l}",
+                ip.0
+            ))?))
+        }
         ValueSpec::NextHopFrom { from } => {
             let (text, redacted) = capture(entry, stmt, tree, from).ok_or(())?;
             if redacted.is_some() {
@@ -1142,6 +1160,11 @@ fn scalar_value(dict: &Dictionary, ty: ValueTy, raw: &str) -> Result<BoundValue,
             BoundValue::NatPoolNatType(known(NatPoolNatType::from_token(&neutral), |v| {
                 matches!(v, NatPoolNatType::Unknown(_))
             })?)
+        }
+        ValueTy::HostPrefix => {
+            let ip: scalar::IpAddr = parse(mapped)?;
+            let len = if ip.0.is_ipv4() { 32 } else { 128 };
+            BoundValue::IpPrefix(parse(&format!("{}/{len}", ip.0))?)
         }
     })
 }

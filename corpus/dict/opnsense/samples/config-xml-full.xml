@@ -1,0 +1,524 @@
+<?xml version="1.0"?>
+<opnsense>
+  <theme>opnsense</theme>
+  <sysctl/>
+  <system>
+    <optimization>normal</optimization>
+    <hostname>granite</hostname>
+    <domain>home.arpa</domain>
+    <dnsallowoverride>1</dnsallowoverride>
+    <group>
+      <name>admins</name>
+      <description>System Administrators</description>
+      <scope>system</scope>
+      <gid>1999</gid>
+      <member>0</member>
+      <member>2000</member>
+      <priv>page-all</priv>
+    </group>
+    <user>
+      <name>root</name>
+      <descr>System Administrator</descr>
+      <scope>system</scope>
+      <groupname>admins</groupname>
+      <password>$2y$10$gkiKS8/IOs5b9ujK181golKJUGpuOQc.L/LfMSy0fCqPrdgzx3XYr</password>
+      <apikeys>WCQFm0JGP4RNln2SvG854ZYDQPYnP60MB8f+YI6sylwOiETztCu5Ls52R2SH5I1NPMxHMgHtI3cfDyWO|$6$nWPxFnHxeLAxj65w$mH5vpUF6E3MI7olnFug8g9N.Bheh82Wwg.LamCaW2yaBu4Ltt1iUFuHFuzqR1gV9iPCOo.GAUDThN0gb/VDgKm|1765000000|home automation</apikeys>
+      <uid>0</uid>
+    </user>
+    <user>
+      <name>ops</name>
+      <descr>Operations</descr>
+      <scope>user</scope>
+      <groupname>admins</groupname>
+      <password>$2y$10$IIsehh8g4ta3UOmJpYn8ovvdElZOca8gdgkmBizrdt9f.jddCaVBs</password>
+      <otp_seed>JBSWY3DPEHPK3PXP2YIYPKWBC4Y6NVSH</otp_seed>
+      <apikeys>
+        <item>
+          <key>4S0x6pgModTUp3K+mpvLxtGYmw07v6YkeiIH0+CjmdOMkEvmBO1oZr4KCoRAsMCxldjm0l1P+Y9iZ/Vi</key>
+          <secret>KDkgL8pGBXi8sN7lLJ4mohjTvcv3xA68piLXdsinOr1AFBvD7gHZjAz7T6hFmeqRJeYIIGS1QzPv8Qll</secret>
+        </item>
+      </apikeys>
+      <uid>2000</uid>
+    </user>
+    <authserver>
+      <refid>5f3a1c9d2e4b7</refid>
+      <type>ldap</type>
+      <name>corp-ldap</name>
+      <host>ldap.home.arpa</host>
+      <ldap_port>636</ldap_port>
+      <ldap_binddn>cn=bind,ou=svc,dc=home,dc=arpa</ldap_binddn>
+      <ldap_bindpw>Ld4p-bind-U1pqVAPV9Ylf0N8v</ldap_bindpw>
+    </authserver>
+    <authserver>
+      <refid>5f3a1c9d2e4b8</refid>
+      <type>radius</type>
+      <name>corp-radius</name>
+      <host>radius.home.arpa</host>
+      <radius_auth_port>1812</radius_auth_port>
+      <radius_secret>Rad1us-EhvNmcoyGEkny6yPCr2x</radius_secret>
+    </authserver>
+    <timezone>Europe/London</timezone>
+    <timeservers>0.opnsense.pool.ntp.org 1.opnsense.pool.ntp.org</timeservers>
+    <webgui><protocol>https</protocol><noroot>1</noroot></webgui>
+    <ssh><group>admins</group></ssh>
+  </system>
+  <interfaces>
+    <wan>
+      <enable>1</enable>
+      <if>igb0</if>
+      <descr>ISP</descr>
+      <ipaddr>dhcp</ipaddr>
+      <ipaddrv6>dhcp6</ipaddrv6>
+      <blockpriv>1</blockpriv>
+      <blockbogons>1</blockbogons>
+    </wan>
+    <lan>
+      <enable>1</enable>
+      <if>igb1</if>
+      <descr>LAN &amp; servers</descr>
+      <ipaddr>192.168.1.1</ipaddr>
+      <subnet>24</subnet>
+      <ipaddrv6>track6</ipaddrv6>
+      <track6-interface>wan</track6-interface>
+      <track6-prefix-id>0</track6-prefix-id>
+    </lan>
+    <opt1>
+      <enable>1</enable>
+      <if>vlan0.10</if>
+      <descr>IoT</descr>
+      <ipaddr>10.10.10.1</ipaddr>
+      <subnet>24</subnet>
+      <ipaddrv6>2001:db8:10::1</ipaddrv6>
+      <subnetv6>64</subnetv6>
+    </opt1>
+    <opt2>
+      <enable>1</enable>
+      <if>igb2</if>
+      <descr>Backup uplink</descr>
+      <ipaddr>198.51.100.2</ipaddr>
+      <subnet>29</subnet>
+    </opt2>
+  </interfaces>
+  <vlans version="1.0.0">
+    <vlan uuid="5a17c0de-0000-4001-a134-dbd59959bafc">
+      <if>igb1</if>
+      <tag>10</tag>
+      <pcp>0</pcp>
+      <proto/>
+      <descr>IoT VLAN</descr>
+      <vlanif>vlan0.10</vlanif>
+    </vlan>
+  </vlans>
+  <virtualip version="1.0.0">
+    <vip uuid="5a17c0de-0000-4002-9403-92c213e80ebf">
+      <interface>lan</interface>
+      <mode>carp</mode>
+      <subnet>192.168.1.3</subnet>
+      <subnet_bits>24</subnet_bits>
+      <password>C4rp-SD9onLWC</password>
+      <vhid>1</vhid>
+      <advbase>1</advbase>
+      <advskew>0</advskew>
+      <descr>LAN CARP</descr>
+    </vip>
+  </virtualip>
+  <hasync version="1.0.0">
+    <pfsyncinterface>lan</pfsyncinterface>
+    <synchronizetoip>192.168.1.2</synchronizetoip>
+    <username>sync</username>
+    <password>Sync-v1O0dYz1cTIC</password>
+  </hasync>
+  <gateways/>
+  <staticroutes version="1.0.1">
+    <route uuid="5a17c0de-0000-4003-b37a-2ea77c781e64"><network>172.16.0.0/16</network><gateway>LAB_GW</gateway><descr>lab</descr><enabled>1</enabled></route>
+    <route uuid="5a17c0de-0000-4004-ba14-b229441cf88d"><network>10.99.0.0/24</network><gateway>BACKUP_GW</gateway><descr>remote office</descr><enabled>1</enabled></route>
+    <route uuid="5a17c0de-0000-4005-8cd9-7cce52245623"><network>192.0.2.0/24</network><gateway>WAN_DHCP</gateway><descr>through a dynamic gateway</descr><enabled>1</enabled></route>
+    <route uuid="5a17c0de-0000-4006-aecb-a62594447663"><network>10.77.0.0/16</network><gateway>LAB_GW</gateway><descr>switched off</descr><enabled>0</enabled></route>
+    <route uuid="5a17c0de-0000-4007-b9c9-e196d8dbf971"><network>2001:db8:77::/48</network><gateway>LAB_GW6</gateway><descr>v6 lab</descr><enabled>1</enabled></route>
+  </staticroutes>
+  <nat>
+    <outbound>
+      <mode>hybrid</mode>
+      <rule uuid="5a17c0de-0000-4008-a333-ddd8e5225ba4">
+        <interface>wan</interface>
+        <ipprotocol>inet</ipprotocol>
+        <source><network>10.10.10.0/24</network></source>
+        <destination><any/></destination>
+        <target>203.0.113.5</target>
+        <natport/>
+        <descr>IoT out of the second address</descr>
+      </rule>
+      <rule uuid="5a17c0de-0000-4009-b0b9-e146ac8ae6d3">
+        <interface>wan</interface>
+        <nonat>1</nonat>
+        <source><network>192.168.1.0/24</network></source>
+        <destination><network>10.99.0.0/24</network></destination>
+        <descr>no NAT to the remote office</descr>
+      </rule>
+      <rule>
+        <interface>wan</interface>
+        <source><network>192.168.9.0/24</network></source>
+        <target>203.0.113.9</target>
+        <descr>old rule with no uuid</descr>
+      </rule>
+    </outbound>
+    <rule uuid="5a17c0de-0000-400a-89ec-e73d8a45a0d8">
+      <sequence>1</sequence>
+      <interface>wan</interface>
+      <ipprotocol>inet</ipprotocol>
+      <protocol>tcp</protocol>
+      <source><network>any</network></source>
+      <destination><network>wanip</network><port>443</port></destination>
+      <target>192.168.1.10</target>
+      <local-port>8443</local-port>
+      <descr>HTTPS to the proxy</descr>
+    </rule>
+    <rule uuid="5a17c0de-0000-400b-ae7c-24bb0a502b0f">
+      <sequence>2</sequence>
+      <interface>wan</interface>
+      <protocol>udp</protocol>
+      <destination><network>wanip</network><port>51820</port></destination>
+      <target>192.168.1.20</target>
+      <local-port>51820</local-port>
+      <descr>WireGuard</descr>
+    </rule>
+    <rule uuid="5a17c0de-0000-400c-93f5-26d6c4479900">
+      <sequence>3</sequence>
+      <disabled>1</disabled>
+      <interface>wan</interface>
+      <protocol>tcp</protocol>
+      <destination><network>wanip</network><port>2222</port></destination>
+      <target>192.168.1.30</target>
+      <local-port>22</local-port>
+      <descr>SSH, switched off</descr>
+    </rule>
+    <rule uuid="5a17c0de-0000-400d-b7c9-0302f34bc8dd">
+      <sequence>4</sequence>
+      <nordr>1</nordr>
+      <interface>lan</interface>
+      <protocol>tcp</protocol>
+      <destination><network>wanip</network><port>80</port></destination>
+      <descr>no redirect for the proxy itself</descr>
+    </rule>
+  </nat>
+  <filter>
+    <rule uuid="5a17c0de-0000-400e-a833-f5b80e1c73f8">
+      <type>pass</type>
+      <interface>lan</interface>
+      <ipprotocol>inet</ipprotocol>
+      <source><network>lan</network></source>
+      <destination><any/></destination>
+      <descr>Legacy: LAN to anywhere</descr>
+    </rule>
+    <rule uuid="5a17c0de-0000-400f-96a8-805b075c012c">
+      <type>block</type>
+      <interface>opt1</interface>
+      <ipprotocol>inet</ipprotocol>
+      <source><any/></source>
+      <destination><network>lan</network></destination>
+      <disabled>1</disabled>
+      <descr>Legacy: IoT to LAN, switched off</descr>
+    </rule>
+    <rule>
+      <type>pass</type>
+      <interface>opt2</interface>
+      <source><any/></source>
+      <destination><any/></destination>
+      <descr>Legacy, no uuid</descr>
+    </rule>
+  </filter>
+  <cert uuid="5a17c0de-0000-4010-9b53-fe6a59ccb0a1">
+    <refid>6a1b2c3d4e5f6</refid>
+    <descr>web gui</descr>
+    <crt>LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCndRRVlIaFlvL0g3eHF5Wng0NVQ5UC9xTE9UOVB0NWxCTzdIQXhyOFR6M2pkSTNKNjRRVEY4bVltQTJxTHdtU20KeCtRR2pGWGVJWUdFNHFEWFFhaTBFdEdCb1F5dlFzZVR3NEltb2ZFaitVeWl0THZKUmgvN3QzaVI2a3pVeml0MQowejZuODI2UzVEeURKZmttWWdIdFRUWW1yOGJ6QUU5QWlIU3NIZHJMTjgrdFRaMEZxcjNpbFE3K0tJcWtsVTZQCm4vQWxuYlpmdmhReHNuQzlHNTc2NDVQVUdHVmpWSkVxalpQbkNyMG9GdmdiaytXYW9QTkF0OCtCZ0lpSHl4TGYKbWUxbFB4em1LTFZBWWNzU3ZVZlRhN29LQVJkbXpHRXFHZFZMZVhmY0FLMFl0Ry9tNVVoSjVLbzVnWThHMmw4ZgpjWFpkbkoxS29VRk9sQ3V6NmUxaWJINUVxcmlwL0UzVjY3dHRKM21EUnBJWW5Pek8waldsWWovSTJpYTVoQmhDCjdjVUtobjlZZi8wV3cwSUhXS2ovdzRuMHp5bEtCOU1YM0g4WFhpR2o4b1pCdk5YMU1QTFdrdjZLcTJSWGxIU2MKK3A5bmw1a29ZMnJoY2drVVBrTlNtdkVBajlLZ0NMWVlwSjFaSWNlUlMvQnFQQXhlV1RJWXAyeWxKUXg1YlNsNwpIQXpwMG9sMFlrc2VRZGlQOGp1RTlTNWVtM1FmaG0rTHBnRVNpOC85dS9IZVkzYk9PeXhISm1mUGkrTlo0c29YCnFTdU0wSVZrU2tDWS8yTUw1YXFzd2ZYbncwYmN3a2U1OHo0dTNXeUZDNXJ6eGVUZEM2UmNWb1kxcDE4NDVYbmIKMGVvYmJoT1p2V20xR1gzVjBTcWJsWnBRL0IyK1E5aWVDNFhucWlHVGtRNzFNdzkydzhPb3RiQnpJUTdYVEl0Kwo5OVZuRlUzei9ZSXRNSzc3OFIyelNDZHVMaVo3OGFISWJBMDlhdDkwaTR3UHlLODkzeU9ncDZnaWdOSC9FdmkwCjVCOXB4blJPVk5TRjFaNDAxV1pYOTVpanJaVk5RZkJJSDRlOEZTNnUvL3BidERmM21ldTIvVmZQVFdub01aSEMKN1BYY0xqNUYrek1lMklsajBjZ3NFc2haZ1U0bFYyZGJBc2FCRnhBMGd6YzRTV0RUMnBybG9XazJEbHpNMXNaTQo2ZUVUaEdRVWFYM3g0N3hrS0tlOElZVnVyem9jN1RuQW56VDAyTXkrMFBVKzJ5ZHVnOExTdnI3a1BCejFzWW5VCnBKVDB5YjJtNWZQOWU2dzV5UDN4ZWFRc3JBYmlzSnFOYVRFYlE1VUJaMmpvVVlORFFyNHhUdkIyalE2R2JzSkQKU1NjcmsvRE5sejJ6NDNVZ3hKMTd1Z1ZhYlkzaUpnckZxZVZHSlQwb1RTNmludS9mdUlNV0tHNTBrcXNhc3RQLwpzMEJ5Q3ZySGptQnNJNmowNFkybHkvKzcyMXBYclUzb3c0Zmp5TkFsYVdpeWx6YU8xTUplc0NGZEczTnVMdTNFCnNRcWdRTXNtTUkvMWhVUTBydm1GZGx4Y2hTSE5KYWhIYXNUTTRFWVZ4SDNNamFmcwotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==</crt>
+    <prv>LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCldva3dFYWx2Zm9BRTZqOGNISCthUVFzbmExaTJ4UG5qd2k4N1FUeGdrZ1JqTE92VzVNWDlOZTlrNkk4TCtmbEQKY2Q1M095K21abWRlQmROZTRLTm9Cc04rNDB6aFl1aHN2dnI5NzdWRTg3di9COGdVM3RDRWVSWllHYjQxMEp5ZAp0RUwxL29pRlcycUprM1MwUTBKaHRXRXYzcDlidnkyL1JycEhwQjVZQi9UcXkybUpRQ0xPVERsZ1NOeDE3MzFFCm5jOEtBSWxhZGZjdXV1VFFWTlRURGFpQU5mS1RsRTJBcC9XWTk5VHpTVDZPTFhXUW1idUh1eDkydEFMNXVTcncKWUM1MUFyMGNoL1lWSVUwV2cvb0FCckRMS0pnZ0dYaUpXN3ZTdGFIcTRiTUVwTHdlM0V2d2JQMTgvZXBGM2ZEZAoxaEtlVHBmVk1OTHdvTWxpeWpULy9KK3BycFJ0Q0hEd3JNTVB4ZGpadkVtU3RnZnc5TDlnNlY2M2Z1MmYvZ3ZjClZIcEl6VHVLTXFzVCswV1Rmbk0ySnAzN3ZFUGl6VFVFcXl3UkNnMm04cHl2UEdVYVEvdEszTnpKcU9DdTV6cEYKT0lKNXp0THYxeFdOZGFCU0dIalB5RUxDck9MZ1lrempwMVFCWFFJWnRHemlXUjRpNys0d3NNN0FubW9rVUttNgovRlFDVkVSUzc2aUU5OERQWVZEK2hqbzBiQk10bU4zeFVWTWhlOTBRTEVRRGJYN2xHTUQyZnpBSWFUNEZ6aXRlCnFEaUliYUdsN0V5c2E0NVR5LzdkdytPWkxER0lhMXc3UUNHdXAyNVJBdS9wQXF4dURMUE1wd2Q2dlNEUUczanIKcitqNXV0UUxuYS9BQ3pyZkJvZTZpWW02cGhXUW5mSVpjNUpMUlVlWlRnUmxhNzZZVnJJYmV4TnZnQzZJNktQTgpKbldPRmV0TmRnYjFZdWwxblkyeFBFaWJ1a2RCcml6YkpFYS93RThjdnQ5cEgrelJ1d28yQTdsallhOXh3UHJ5CmI1VjZ5QXNYNFdLQXVPcHN3YW4xNmpFdkZWQ05CbzNnMGNoS1o1MlIzbFBtMStFUjM5djZOb3N6VDltcnJ3MmEKUmZFUGVweWRmR25LVmxTZG1nVnNab3lINDc4OUZrMmI1ZjRZRDRyaHVMdkZocGMvdDJRdFMvVG4xcFNkVDVQTwpwdHVlblJpekFnN2hZUlRHTTN4VFByTzhydGxqZW5EelQydzNSOXAxMTI4S3kxbVBjTi9ySktmY3grbkhDTEYyCi9zVFpaRGFwSGtEWko1eEVVTk5OemdNakN2cWhldXdaWTFmUEVpVHpJODNQV1VnSW1LL2lmTGhiUmNUQ2kwZGwKbVlGUWFLdjdlMnZML0UrVjMrWnNWV29MRUtCMzZCTmNSQXBLS2JPY3JBVzVPRklnZFM1ODFOQktxYjVvbm9OVgpLbEFsa2ZVd1JsV1p0ZGRPSnBUejUvdUt4c2FPd2gwUEI0aFpCOFFHbWZwTU9MRDBUb0Noa2dUMWpnRWhUQ1YxCjBxQUpYRlhMVHI0NmlYRXYwUFZNUHhOaGFjTlZzc29jdkpNRTZaK01tOWVpaENlMVAxMjliZHpYY1NVcVlvSDYKcG05QlBIcmZBeXRTdXl3MHlnUUY4L0VUNFZiVW9wNlk1OW1hQ0VNVmlIQmRhR0ZCTFgydDRaU0x3UzVuUzgyMApyS0p6ZmZMLytvdFJMQTdyTW1wTnZIdlZnMjBhZzhkNXNUbVpGc2pud0N5NDZlWVlNNVVZcjBuSERXT3orR0tVCnVkK1BzSTBjak5aSkZEbkdBSEh4MnRld3h4NUxKanRCYjFiUzVmQmRhc1hncGxhdm5IZGd4SU9TVncydmlMM24KVDFhSjc3eVdiM2hrRmk3bkNEcDdOQjd4RUM2Q2lhUjdBd0w3dmZKT0hTakVvUHMvdFNmaEY0OVM2TVZyMW5KSgprcEVOa1BvU004djIzSlU3WkZZZ0gvK3B4Q2NEdkR1TUtjNFNkdU5Iam1YZ09XdmhIbjRLbDQycUxSR3ArMjZJCnhJV3BJMlN1V291YTFwLy81dUNwOUh3UmVZU21XMkVKaTB0bkJPM0QzUjdWajFMdFlhQ3QvdVd3VVB4VmVwVU0KMkRCZkRBUkM3cXdlbE1JQW0zdEF6SG89Ci0tLS0tRU5EIFBSSVZBVEUgS0VZLS0tLS0K</prv>
+  </cert>
+  <ca uuid="5a17c0de-0000-4011-bd1e-ec1e2a219699">
+    <refid>6a1b2c3d4e5f7</refid>
+    <descr>home CA</descr>
+    <crt>LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCjRpczlINlQrMnZLdyt2NkZkRjNLcVVOejhsek1CenRTYnFMTk13OENENFBGRGlDMnlNSEFvWHduV2NTYjZDTjAKam5zMTgzQTFCaDllYUE0Ymhjb2trSis3RlgwVWFIaXFOdTBnWHloVnk5cUQrRE9QRksvWVA1R0JPUUhSM3NqbwpLcHFHcGlIRi9VWkVpcW1Icy9LNnZySWU1NStiU0VZZG9VazNlV292NCtjVDFqWVZHbXFhdHhod3I5QzlwaldxCkNXbUZRM3VUUFZtMGdpMlFReHlvUDNYdHBBQktCMFR5NklXWnc2bGhBc1BUTjYvek05V3hNR0V0a0M0Um84c2cKOG9QVDJnUU0rK2Voamtzcy8ya1pLQXVheWRVblVVZmIyTFVSZjFOejdVMFJQVmJqY3dYejJtOFpGRHRsR1NxTgorSVJwU1o4RlZMeXN5akN5bzA2YWxFV1pweE94VlJmQWttVkFvWnVoY2NhK2pDVDVBc21nVUp2RjRtWTN5RnNsClNNQ3pwTnlUemxmQjIydmFWV1RqSUlWTFhOczIrY1ZCQmJlUURrUDJ1ZERxTlFneXZZUGpITVI4QzhVMTZpaXYKaGU2c0pGL2pYVFN4SXdkYnh1aldWS0Uzc3NEY3FpV1RmdVFIZnlQU1lnbGZsdUFlSjZPNVdXTlBGRUNFQzl1NwpMNVZVemtYQnQ4azYyNkt6cFp3WERFL3pDTTJUNzZIc0cvN0FMZy8vR0dBVms1b0ZYa3hqMzRGS1VkT1E3MUVYClZ6L0VmWkd6SHYvMjBTaUpGcHFuZGk2eUtZUU9IalduSzN2V1dVeXlFb0dOZnlmUHg2V2d3UXF0ajQ4eW5Fc0wKZmtwZE1IUHJvQy90U2lhdkxqUkdOYndPRzFTMGFwa0pKZEpHczdHWGp4ZzdjVUZFdm9MTDRtM0pLMUlEbjgvYgppM21BYVhwRmkyWHdpcG9GNVJGbThjQW1xbWVCSVFYU1Q1elhWWHVlbDVpaFJpRXNhM3Rxb2VMbmc5blVzaElsCkFPanp6WXFFL3pkTEtLdU9PeWNvWUx2VkNuSU9tK0U2c1ZxSndjb2VZNk9zUzMxWVJYdXFXSEY2TkFUSHRqQ0QKZGp0S1Z4SGhRckRxZXBWU0d4bVVlV1Q2NUJMWlJFVFBPRVFUQlFJZXg0THRkRzZNWjM2aGRBYmEzNmxVamRHeQo2akNNUVRrcUJYbWV1dGYvN2puUGEzV00zSDRxdm5iMVZLQllVRWEwVVFFaEJYSmd6TGFHcjNsek1QOVZmMkY0Cm1YZGE3YURETjRkNzZCRlI5R0p0dnl6aTh2VFpnZjdpbjNwd2J5Ti9FUVZtelpkR2M3WGxjSkNUblc4SUJtZlQKZERqT0xVd1pSQXBOdy9zVUEvSlc1QjB3dUJBYUh5VDh6K0I3MTd0bFE4WHpzd0hEb2lmMHUvdFdmQitIQ0U1aApuZ2ozV3RwbWZsWlRqZDQzY0d5Sm9NK3cydnFuUEhSVGl5TUFkVHEzVlkxVVpMOVk3eU9GUkxiK3RHREdVd0JVClpsNzd2NU5iNXVtYjNocGpiT0lRK0c5YmJQRmRTVlRaMmVPYXdtVWJ0UjgrQmY2SwotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==</crt>
+    <prv>LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCjQ4QjJzVitLbkR3YTlLU3h6a3NjOFZZSVIwNFE0S3cxS1ljMmc1SEo3blRXLzhRRjZFTTEwTFBQdUk5NzRBb2EKamo5emdycWdNUUxDQXoxR2ZHd2VOOGhpY0lPREpmdlowWVUydmxVVXJxbFduaGhIaEJyL2xyZTRBa1d4b2s3QwpaTmxPSkpSWmp1cUtPUXZwT0FrYkkzZmxrS2tjU2JCK1crSlBTQytCMllONzQ5ZFFZa2dTS000a3BQaExwMU0vCkYvRWVyYVJpZUxObE1wOUhCNGVTRzZBdkZ2K3h1a3Z4TFhJdVFHaDMxY05mQitmbCt6alBMRHB4dFV6TzJaQUcKZ2UzZmVaY2d5aFBWdG9kV2pmd0ZkSFlZOVJZVU5hd2JsUW1sb0dMem14SEhmMzlCS0dnVWRkQ2djNE00WjJxUgphd1drZWNqRnR3NkFqQ01GNTA0Z25WTUdaQ1BTTEN6ZUdWY01KL3FPNXB0QzlhYkdDK1N0MmlrL1JtcWlsZVFNCkJsaFZjOHI1M0JuajBaeXh3QVNFQStlVzZvVnpIUUJNZkNaUnhmSDBDK2laTDhQcW1UTGdabG1KRVYzR05RWG0KUUFlYWFnemxWS3dXS1FHZkJPcjMxUnl5Q2NXTXpZVVhVdzE2eENjOVZGdFpMOTFFZ0hhY09mVkgyS3AzL3pTbQpVTnJFeWlIYWUwdFhNWnZIWjJkaExqWVNMbVR5eTV0UUU4OHVXS1Q1aE94SndSczdVN2tkbnpUQ2taY0ZFQnlSClJHS3pjczNJcy96L2dTeW4vY3Q0UFgreUVJSUkzL0xaWTRvaXM0Z2NUNWY5WFlOQm5rdittaU1nTjNoRGttaGsKZVRRSmdMdkZPdkVyM2NvTjRxOUNvRGdMbmYrNGVLaUhVOHFsczNSdjFzaFpmTXg5cUNLWFhWN2JBZUNLcmEraApVQkJ1b2JUQzJiU1BwL0xGdzdtRDRacWtUL01TaHgrQ1BtemJXTkhhT1NMUXE2NzJiRzVuRGJpYkM3VWtKTzV3CmNsVGZYVm5wcHJaMHZRRzlIZFVsVjl3Z215c0V5UzczUmVsSksvckpCUkRieUZEZmEwM24zREFNRmNoVmF3OCsKdlBGMGNnZ1RGK2N4ZlAwQytmcFVaclJ0ZzI0MFJ5R0xWQ0FxdTFIUis5ZGM4aVFFMWhqSDdaRUU3QXN6S3VhTwpQcFNSY0hMc0JyeE5jTE9PWVhVS3ZYVnFjaGZhT2J6UjE4U0pUYzFGZWc0UWVLMXpYVC9LRWdkOHpySTMwQjArCmhJQjNSanhJRGNGaTNXZ0dlWGlqUHZ2MzlEZ2dCbFlLOU8wRmQ2NjRqdEZpT1pJWmpoTEd3UG14ZzduMFRneUgKUDFha3NGYlhvdERSdU5wdGpRTURVRzZSK1dGZUtOUm5ncHplUjJQdWRKL2VQWUVjZFdxUy9DOGduNjF1VHNjVQprSmZoNVRVQ3R0eWExMVJRRURrd1FkOGxtOTczaHBrbCtJdGNROWJrM29PalFCL1gxRXdNc1VwRDZQaVFJMFdLCloraUdhTUFyYUxxZnBSaHlKL3cwOUt1bTVrMERSWm40bkNWQzJXRSt4TTlJZDgvTjBQM0FremE1cGg3bVdUeGEKZURjM3FpREwyUEZqT0Z2MU9iVWQ0b2ZReGtRbXlLQk40K0xXRG4wRSs0aTR5S1NBa1hFZ29sN2FZaWNGMmVPQQpNWU93NStxcWhBVXg5QlhxYzEwanA0Y24rVW4wTXE2Wk9URWpBUUZ0Wno0bkxvdzRQUGRtcWdmeUtFdFZXSUVpCmlraW9IZVUzOTBJN1lMaDM5NWcrcGNjR2NjSlJhL1ZJUktBcmdyOWZYaFBUL3JWNFdRRG9LdmxPSW5rY21lb1UKQ0t3dDczSlFFalpsUk1tTXF5b3puSmp3bE5FNzllWlQ5L1hEbWp6QysyR3dNd1V4OE1TelozbjBVTkxkOW5oRwpPR1QvUUJ3eC9vZHVIaDRFNlE3K1lYdExIbVRDNXIyT0Y4aThncmlSMFcycDB5SEp6RmpZaTVjZElJUzI4dFJQCk13RkNrSWR0aXlyS2dUZXZLYXFtV2FMZEl3N2hIbVZKTzJBa21oSWN1QlNlek1sMkZTYTRSK1hTWElybmROeVIKTDlCdFhoNEg1dGpEd0MxOXBaQXlCLzQ9Ci0tLS0tRU5EIFBSSVZBVEUgS0VZLS0tLS0K</prv>
+    <serial>7</serial>
+  </ca>
+  <openvpn>
+    <openvpn-server>
+      <vpnid>1</vpnid>
+      <mode>p2p_shared_key</mode>
+      <description>old site link</description>
+      <shared_key>IwojIDIwNDggYml0IE9wZW5WUE4gc3RhdGljIGtleQojCi0tLS0tQkVHSU4gT3BlblZQTiBTdGF0aWMga2V5IFYxLS0tLS0KZmE5NGIwZmQ5ZWYxMDgzZDZmODlhNjUyMzVjMjk5NzYKNzYxZWQ0NDhiNTZmMTNjYTUyNmRlNjdjMTcwMjMxZTYKMmE3N2Q1OTZiOGIxZDY1YWE5N2VlZmNjZjI1NTUwMTEKOGMzYmM1ZGNmZjAxMjIwNGNlNTQ3MjlmN2U5NTc4NTIKMWM3MGU4Y2IyY2E0OWM2OWQyMzQzYzZlM2UzMGM1YjMKYjE1ZDBiZDllMGU1ZjQ1NDI0OWMwOTVmMDZkYjcxMzYKZjBjYTQ4NDc2ZTMxMTgwZmY4OTgwZjYzOTZkNzE3ODEKMWQ1ZmEzM2IwYWFiZGM0N2YyZmY2ZTViZjg3MDQyMjUKMzBjYzJkOWM2OTZhZjAzMDkxZWRjMjNkOGE5Y2Q3MDAKNzExNWZkZjFiMWY4MWM1NWFiY2U4ZTdhMGQ5YTliYjUKMjNiNTBkOTJiODAxZTNiYTQyZDRkMjBhNWU2NDAwMDQKZjgwYmJkYWIyZGEwYTY1Mzg5ZTFhMzQ2MjgzOTUwNTEKOTc0NmIxMmVkZGEwZjU2ZTBkMjNmNGY1MThmNGMwZjgKMDc2NTI2NjRmODllY2MyNTBlNzI4MmVhMDc2OWU2YjAKOGRlYWEyZmYyNjhjMzQ5Mzc5MDg1ZjJiOTgzOWY1OGMKYjMxMDgyMjZiZTkzOTUyNTU1YzVkN2EyYmFlMDkyZWEKLS0tLS1FTkQgT3BlblZQTiBTdGF0aWMga2V5IFYxLS0tLS0=</shared_key>
+      <tls>IwojIDIwNDggYml0IE9wZW5WUE4gc3RhdGljIGtleQojCi0tLS0tQkVHSU4gT3BlblZQTiBTdGF0aWMga2V5IFYxLS0tLS0KYmYwZGJhZTU4NTI2ZTZjNDNjMjdjZmU5MjQyZjFmNTUKNTM1OWQ1M2ExYjI2YmFjNTk3OWVlMThjMTI1ZTJlZjYKZjJhNWNlNDg1NGM4NGMyM2ZmNWFjNzI5NGI5ZThjODkKZGU1Njc0NmVmNmU0NjQ2ZDhmNmMxMjk1ZWJmMjdmNTYKZjM4Yjk1NjUzNTk0ZjAyOTU5ODg5MjhkYjYxY2ZjYmEKM2JkNzg0YmI1MDg3YzhkYTFlMGQ5Mzg3MTkzNGQ3NzcKMDE3MWU2Y2YzOGQyODI4YjU1NWE5ZjI0NzE4YWE0NWUKYjY5MWYxMmQ2ZmExNGQyNmQ2ZWUyYjM3YWIxNzhhM2IKOGMxYzI0NjExMTg3YmUyY2Q3NDVkMGI4YWNhYjBiMWYKZDE2ODc0YTA0MzJjNjI2YTgyZWZjMTBiNThjYjNmYmYKY2NiYmY0MmI0OTczOWRhZTljYmY4M2FhY2Q3OTRkYWEKMzQ1OTEyNDEyN2VkNzk0OGQ1ZDdjMWFjNzgwOGVmZmQKZjJjZDAwNWMzMGZiMDIzNzliNThkYTkwMTA0ZDIxY2EKYzlhZmVlY2FkZDkxM2EyNWJiNDY5YmViZTJiMTA1YTkKOGFlYmI1ZmZlYjFiYzMxNzk2MGIyMDlmZTg1NDY5ZmQKZGZjYjdjM2RlNGY0ODJkY2IxOWEyMGQ4MzZjZDE5MzcKLS0tLS1FTkQgT3BlblZQTiBTdGF0aWMga2V5IFYxLS0tLS0=</tls>
+    </openvpn-server>
+    <openvpn-client>
+      <vpnid>2</vpnid>
+      <server_addr>vpn.example.net</server_addr>
+      <auth_user>svc</auth_user>
+      <auth_pass>Ovpn-client-2bb4860af4</auth_pass>
+      <proxy_passwd>Prx-e83b69ce25</proxy_passwd>
+    </openvpn-client>
+  </openvpn>
+  <ipsec>
+    <phase1>
+      <ikeid>1</ikeid>
+      <remote-gateway>203.0.113.77</remote-gateway>
+      <pre-shared-key>Legacy-ph1-9fee6318bf2b1140e907</pre-shared-key>
+    </phase1>
+  </ipsec>
+  <OPNsense>
+    <Gateways version="1.0.0">
+      <gateway_item uuid="5a17c0de-0000-4012-af28-ba0e6f4443ac">
+        <name>LAB_GW</name>
+        <interface>opt1</interface>
+        <ipprotocol>inet</ipprotocol>
+        <gateway>10.10.10.254</gateway>
+        <priority>255</priority>
+        <descr>lab router</descr>
+      </gateway_item>
+      <gateway_item uuid="5a17c0de-0000-4013-8e5e-505b405655fa">
+        <name>BACKUP_GW</name>
+        <interface>opt2</interface>
+        <ipprotocol>inet</ipprotocol>
+        <gateway>198.51.100.1</gateway>
+        <priority>255</priority>
+        <descr>second ISP</descr>
+      </gateway_item>
+      <gateway_item uuid="5a17c0de-0000-4014-9feb-87a6c869830b">
+        <name>LAB_GW6</name>
+        <interface>opt1</interface>
+        <ipprotocol>inet6</ipprotocol>
+        <gateway>2001:db8:10::fe</gateway>
+        <priority>255</priority>
+      </gateway_item>
+    </Gateways>
+    <Firewall>
+      <Filter version="1.0.4">
+        <rules>
+          <rule uuid="5a17c0de-0000-4015-b6f5-1fb879674578">
+            <enabled>1</enabled>
+            <statetype>keep</statetype>
+            <sequence>1</sequence>
+            <action>pass</action>
+            <quick>1</quick>
+            <interface>lan</interface>
+            <direction>in</direction>
+            <ipprotocol>inet</ipprotocol>
+            <protocol>any</protocol>
+            <source_net>lan</source_net>
+            <source_not>0</source_not>
+            <destination_net>any</destination_net>
+            <log>0</log>
+            <description>Default allow LAN to any rule</description>
+          </rule>
+          <rule uuid="5a17c0de-0000-4016-812e-a4d12a6313d5">
+            <enabled>1</enabled>
+            <statetype>keep</statetype>
+            <sequence>11</sequence>
+            <action>block</action>
+            <quick>1</quick>
+            <interface>opt1</interface>
+            <direction>in</direction>
+            <ipprotocol>inet</ipprotocol>
+            <protocol>any</protocol>
+            <source_net>any</source_net>
+            <source_not>0</source_not>
+            <destination_net>lan</destination_net>
+            <log>0</log>
+            <description>IoT cannot reach the LAN</description>
+          </rule>
+          <rule uuid="5a17c0de-0000-4017-a900-4abaaa16a509">
+            <enabled>0</enabled>
+            <statetype>keep</statetype>
+            <sequence>21</sequence>
+            <action>pass</action>
+            <quick>1</quick>
+            <interface>wan</interface>
+            <direction>in</direction>
+            <ipprotocol>inet</ipprotocol>
+            <protocol>tcp</protocol>
+            <source_net>any</source_net>
+            <source_not>0</source_not>
+            <destination_net>any</destination_net>
+            <log>0</log>
+            <description>Old rule, switched off</description>
+          </rule>
+          <rule uuid="5a17c0de-0000-4018-90ca-a03ee5a3732f">
+            <enabled>1</enabled>
+            <statetype>keep</statetype>
+            <sequence>31</sequence>
+            <action>pass</action>
+            <quick>1</quick>
+            <interface>wan</interface>
+            <direction>in</direction>
+            <ipprotocol>inet</ipprotocol>
+            <protocol>udp</protocol>
+            <source_net>any</source_net>
+            <source_not>0</source_not>
+            <destination_net>wanip</destination_net>
+            <destination_port>51820</destination_port>
+            <log>0</log>
+            <description>WireGuard in</description>
+          </rule>
+        </rules>
+        <snatrules>
+          <rule uuid="5a17c0de-0000-4019-9c4d-ee936d2bad98">
+            <enabled>1</enabled>
+            <sequence>1</sequence>
+            <interface>wan</interface>
+            <ipprotocol>inet</ipprotocol>
+            <source_net>192.168.1.0/24</source_net>
+            <destination_net>any</destination_net>
+            <target>203.0.113.6</target>
+            <description>LAN out of the first extra address</description>
+          </rule>
+          <rule uuid="5a17c0de-0000-401a-88c1-07a7cf917265">
+            <enabled>1</enabled>
+            <nonat>1</nonat>
+            <sequence>2</sequence>
+            <interface>opt2</interface>
+            <source_net>192.168.1.0/24</source_net>
+            <destination_net>10.99.0.0/24</destination_net>
+            <description>no NAT over the backup link</description>
+          </rule>
+        </snatrules>
+        <npt>
+          <rule uuid="5a17c0de-0000-401b-8ec0-753e447276e7">
+            <enabled>1</enabled>
+            <sequence>1</sequence>
+            <interface>wan</interface>
+            <source_net>fd00:10::/64</source_net>
+            <destination_net>2001:db8:abcd::/64</destination_net>
+            <description>ULA to the ISP prefix</description>
+          </rule>
+        </npt>
+        <onetoone>
+          <rule uuid="5a17c0de-0000-401c-b628-9a0dc4e5049a">
+            <enabled>1</enabled>
+            <sequence>1</sequence>
+            <interface>wan</interface>
+            <type>binat</type>
+            <source_net>192.168.1.50/32</source_net>
+            <destination_net>any</destination_net>
+            <external>203.0.113.50/32</external>
+            <description>the print server</description>
+          </rule>
+        </onetoone>
+      </Filter>
+    </Firewall>
+    <IPsec version="1.0.4">
+      <preSharedKeys>
+        <preSharedKey uuid="5a17c0de-0000-401d-902d-b25a9baa7ad2">
+          <ident>203.0.113.9</ident>
+          <keyType>PSK</keyType>
+          <Key>Zx7!qP2m</Key>
+        </preSharedKey>
+      </preSharedKeys>
+      <keyPairs>
+        <keyPair uuid="5a17c0de-0000-401e-ab39-32becaaf09a3">
+          <name>site-b</name>
+          <keyType>rsa</keyType>
+          <privateKey>LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCldmTVNHSVpENE9kZWZZa3pMSTZ3RDhoOHJjaVFxb2FuVnpUa1pXWk9MazFuNkpmSmsrazdnazZOSlRZTzZ6VlEKdldtSDYxZDhTK2ZiM1BxYTF3VVViOGRuTDgyQkp1end2T2liOC80NS9zNnQ0RDVsczR3SnE0VkxYa3R6UklGUApVcncyRENhcWpCaktXaVl6eTlsZE5BdXJQNXorVGkvcmY4M3VjbkNJNzBxVWRpaVoxLzBuRXU5M1c4UE1hby9DCmgxc01tZjBhakg3UDV4TU9IdDB2VHpDZ2lweWhZZDZYcGFtV1l0ZG4rOGNqMnE5RFo3VStiZHZWaEtKV3BybEgKOTVuTUZIenBmYXVmcmhtQmdRWmVIL0lES3BZZ2VZcS9HdU5lbks0bzhpV29EMXVtUG9mcGRjYVRFVG5hUE9YQgo2UjdocWszaGh3RSt2TkR6eEFReTZrZ0RWVHVUKzFIb2R4NVIwcm11TU9DemNTVXo4TGpJWU9ja09LOUo0QkVtCkhleElpZ2EvbEtLNWFpUnR2cFA5bHJDVDczRHJkRXFsdTQwdFRPMHdJYllOSnVTOEpFZ0w5elkzUWIyTml2NEUKL2hPY0xWb0xoVjJjV1M3dmY5SGJiRSt6MjkzMmhIOVJJQ0JUMkpWb0VIQ3B4WWNjdE9HeTVMTnBNYWtyMVpHMQpURjMxVjJWb09QaGNBZlhPNXIvUWw3OU96SWVNaHdhY0pmZ1pocnhyU2dBcFdHd0d4cHU3YnZFV2NhaUNBQzBkCkR6TGZPaGlIZlVYMDNPVnJSZ2ZXbGhFWWRyWk9hZXkwbXNDZ1FKRENyYWt2Rk40SWdkNXhyZVY5c2VFNzhlS0IKcGN5RmMycUg3MXlISHFMbXI3K3loM3JUdTZTN1E2K3g3M2hnaGNNWS96bFQzaFB3SHJqakIvQ2ZJdHZ2ZVBIZQpGMWRqY1pjeUN4NVQ0dUljSlBqVzkyU1JOVEYwUm95QzI2cXBwODkxY0ZzcnRrWDN5TkxEbXZaaEhKTDB0MzVrCnplVldHVWoxMDV3enM0eGFSM1JaRXUzRkd1bFRYN0RVQ2Q4WnBGUmpBcVhpUzY3NzJYOWhiWGQyc3JGY1lTek0KVVoyamNVSDk4VVZGSXI4dFZvOXFUMzh6d2tmSDM3MWFpSldyTWNTSDNEa1BpL053U3duMlFQMks2endmdEVEMgpHL2lpeXNlWk4wQkg0MGMvdFdJT2pJcWxCWEhCMnQyTkl5R3RNNjFFTWVLNmVraW9KTWwrUTZEdktiK1VDYnNCCnhNaDQySS9PNEJKTzNRY3hCeUloeHZxNlNFTkNsaUYwSklkLzB6ems0UW4rMHp3eEI1UWJtUmNHaDk5VUtFN3MKamtsWGhiaklZZHRpdDRHTTF0bmRsb1dmOWkvNS90Mi9rZHRhZFM3WDNHdXVZYjNjL2Y0S1NvaWg2dENIYkZMbQp4dVlrMExYZmdLVXgzRkdoL0Jwdlh5djBsbGNPWUVWd1JWOFJXYXdDME02bSszREd1dXc2L2hkNW1xQVBGcndOCk9F</privateKey>
+        </keyPair>
+      </keyPairs>
+    </IPsec>
+    <OpenVPN version="1.0.1">
+      <Instances>
+        <Instance uuid="5a17c0de-0000-401f-89a6-1c9136b6b749">
+          <vpnid>3</vpnid>
+          <role>client</role>
+          <username>svc</username>
+          <password>Ovpn-client-2bb4860af4x</password>
+          <auth-gen-token-secret>hf0wz926hdmxj3ye7f86r04mhwx1r8vxkg7gdeieu27uead5tprd9oriqmdhleag</auth-gen-token-secret>
+        </Instance>
+      </Instances>
+      <StaticKeys>
+        <StaticKey uuid="5a17c0de-0000-4020-afbd-5b404e60beab">
+          <mode>crypt</mode>
+          <key>#
+# 2048 bit OpenVPN static key
+#
+-----BEGIN OpenVPN Static key V1-----
+4d979b6d7821633a95e9b1c9664db669
+9f6b22f0fde3de1f77ea7cb6f5797418
+375cd38ce758326135ca8eef87c1ed65
+48bf22e65b6e49ca85d72e767febaa65
+e616d0e34221dfb704ffdb0c889d6150
+91c664e4356f73469746c72303d0b960
+2ecc5ba0acf37c3c7f07bb1406247a00
+8d834cd3da9ac7b9684d1b05fd239042
+972668f7faa49d6d509695f8dac86fe8
+8da0aebea3bb69cceddbe1c7678b33ce
+d342cb38a70e961d566b2a5313ab5be3
+b1cd455e8ead3ff59c329b73bbfa4073
+01b5086b47c69c30c3d673d40ece153c
+3c07feb53e595e88c772b577b9190e16
+95ee83e64b77c5629d824df42dfdb83f
+03f5693d46fe41bd2abe8b5290c12abb
+-----END OpenVPN Static key V1-----</key>
+          <description>site link</description>
+        </StaticKey>
+      </StaticKeys>
+    </OpenVPN>
+    <wireguard>
+      <server version="1.0.1">
+        <servers>
+          <server uuid="5a17c0de-0000-4021-ba8f-76d2f9acfff4">
+            <enabled>1</enabled>
+            <name>wg0</name>
+            <instance>0</instance>
+            <pubkey>5TjPa8z4+e3EenvPs4WdPB1jw2kZwNhP1uUPZkZI2HE=</pubkey>
+            <privkey>oc5HrXPnR6jWpDtOKi+W1DToxV2Dthl7Fs6RANc0S8o=</privkey>
+            <port>51820</port>
+            <tunneladdress>10.200.0.1/24</tunneladdress>
+          </server>
+        </servers>
+      </server>
+      <client version="1.0.0">
+        <clients>
+          <client uuid="5a17c0de-0000-4022-9f0d-082186647da6">
+            <enabled>1</enabled>
+            <name>laptop</name>
+            <pubkey>5TjPa8z4+e3EenvPs4WdPB1jw2kZwNhP1uUPZkZI2HE=</pubkey>
+            <psk>/D+P8BMml+JIe59MmDXzj2lKzp6Q9sS+krKfE/S0hAo=</psk>
+            <tunneladdress>10.200.0.2/32</tunneladdress>
+            <privkey>eawjhaJorUN9RJiN5TvdCoSPiJ3Udux7WEPxdXfFBUE=</privkey>
+          </client>
+        </clients>
+      </client>
+    </wireguard>
+    <netsnmp>
+      <general version="1.0.0">
+        <enabled>1</enabled>
+        <community>Painite-RO-Community-7Hq2xWm9Lp4Zr</community>
+      </general>
+      <user version="1.0.1">
+        <users>
+          <user uuid="5a17c0de-0000-4023-9970-406b338e9c70">
+            <enabled>1</enabled>
+            <username>monitor</username>
+            <password>Snmp-v3-qPq1ln0FvuFa</password>
+            <enckey>Snmp-enc-bmMlj4V9SRwm</enckey>
+          </user>
+        </users>
+      </user>
+    </netsnmp>
+    <unboundplus version="1.0.0">
+      <dots>
+        <dot uuid="5a17c0de-0000-4024-b746-ccca3dd05f6c">
+          <enabled>1</enabled>
+          <type>forward</type>
+          <domain>corp.example</domain>
+          <server>192.0.2.53</server>
+          <port>53</port>
+        </dot>
+      </dots>
+    </unboundplus>
+  </OPNsense>
+  <unbound><enable>1</enable><forwarding>1</forwarding></unbound>
+  <dnsmasq version="1.0.0">
+    <enable>1</enable>
+    <domainoverrides uuid="5a17c0de-0000-4025-b379-c7059ab1cac1">
+      <domain>lab.example</domain>
+      <ipset/>
+      <srcip>192.0.2.54</srcip>
+    </domainoverrides>
+  </dnsmasq>
+</opnsense>

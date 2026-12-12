@@ -567,6 +567,7 @@ dependencies = [
  "fathom-ir",
  "fathom-orders",
  "fathom-schema",
+ "fathom-weld",
  "fathom-workspace",
  "getrandom 0.4.3",
  "hkdf",

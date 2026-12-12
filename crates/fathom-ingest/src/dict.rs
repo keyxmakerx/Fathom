@@ -317,6 +317,10 @@ pub(crate) enum ValueTy {
     NatRuleSetNatType,
     /// `security nat source|destination pool`.
     NatPoolNatType,
+    /// A bare address read as the prefix of that one host (`192.168.1.10` is
+    /// `192.168.1.10/32`, `2001:db8::1` is `2001:db8::1/128`). An address
+    /// with a `/` in it is not one: it fails, and a network is read as one.
+    HostPrefix,
 }
 
 impl ValueTy {
@@ -357,6 +361,7 @@ impl ValueTy {
             "L4Port" => ValueTy::L4Port,
             "NatRuleSetNatType" => ValueTy::NatRuleSetNatType,
             "NatPoolNatType" => ValueTy::NatPoolNatType,
+            "HostPrefix" => ValueTy::HostPrefix,
             _ => return None,
         })
     }
@@ -374,6 +379,10 @@ impl ValueTy {
             ValueTy::RoutingProtocolProtocol => Some("RoutingProtocolProtocol"),
             ValueTy::ProtocolAdjacencyNetworkType => Some("ProtocolAdjacencyNetworkType"),
             ValueTy::PolicyAction => Some("PolicyAction"),
+            // OPNsense names a NAT section, not its kind: `snatrules` is source
+            // NAT, `onetoone` is static. Junos writes the type itself, so its
+            // dictionary defines no such map and the word is read as it is.
+            ValueTy::NatRuleSetNatType => Some("NatRuleSetNatType"),
             _ => None,
         }
     }
@@ -487,6 +496,14 @@ pub(crate) enum ValueSpec {
     /// `AddressObject.value` as a prefix, from one captured `a.b.c.d/n`.
     AddressPrefix {
         from: String,
+    },
+    /// `Address.value` from two captures of one statement: an address and its
+    /// prefix length, as OPNsense writes them in two elements (`ipaddr`,
+    /// `subnet`). Joined only here, in the binder, after each has been checked
+    /// on its own; the file's own text is never rewritten.
+    InterfaceAddressParts {
+        addr: String,
+        len: String,
     },
     /// One `StaticRoute.next_hop` from a captured token: an address, or
     /// `name.unit` of an interface unit in the same paste. Appends.
@@ -1944,6 +1961,22 @@ fn load_field(
             field,
             value: ValueSpec::NatAction { action },
         });
+    }
+    if let Some(parts) = spec.get("interface_address") {
+        let addr = capture_ref(file, id, line, parts, "addr", path)?;
+        let len = capture_ref(file, id, line, parts, "len", path)?;
+        return match (addr, len) {
+            (Some(addr), Some(len)) => Ok(FieldSpec {
+                field,
+                value: ValueSpec::InterfaceAddressParts { addr, len },
+            }),
+            _ => Err(err(
+                file,
+                line,
+                DictGate::CaptureArity,
+                format!("`{id}`: `interface_address` needs `addr` and `len`"),
+            )),
+        };
     }
     if let Some(from) = capture_ref(file, id, line, spec, "address_prefix", path)? {
         return Ok(FieldSpec {

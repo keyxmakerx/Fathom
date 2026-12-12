@@ -61,6 +61,18 @@ use crate::{CaptureScope, IngestOutput, IngestRefusal, ResidueEntry};
 /// tag, and `if` is how its statements find the device's own port name.
 pub const IDENTITY_KEYS: [&str; 6] = ["name", "vlanif", "ikeid", "vpnid", "refid", "if"];
 
+/// A record with none of [`IDENTITY_KEYS`] is named by its `uuid` attribute:
+/// opnsense/core writes one on every MVC array item (firewall rules, static
+/// routes, port forwards, virtual IPs, SNMP users). Without a name a second
+/// record's leaves would be read as the first's, so a record with neither has
+/// no identity and no dictionary entry reads it: its values are destroyed.
+/// Two sibling leaves one statement reads together: an address and the length
+/// of its prefix, which OPNsense and pfSense write as two elements. The
+/// statement is `[... ipaddr, A, subnet, P]`, both pairs real bytes of the
+/// file, and only when `A` is an IP address and `P` is digits. A value such as
+/// `dhcp` is a method of getting an address, not an address, and joins nothing.
+const ADJACENT_PAIRS: [(&str, &str); 2] = [("ipaddr", "subnet"), ("ipaddrv6", "subnetv6")];
+
 /// The root element of a document that looks like an XML backup, or `None`.
 ///
 /// Exact rather than fuzzy: after an optional BOM, whitespace, `<?xml …?>`
@@ -452,8 +464,93 @@ fn needs_sweep(value: &str) -> bool {
     value.contains(|c: char| c.is_whitespace() || c == '=' || c == ':')
 }
 
+/// A record that is switched off: `<disabled>1</disabled>`, or
+/// `<enabled>0</enabled>`. An empty `<disabled/>` is not (opnsense/core
+/// `list_legacy_rules.php`: `'enabled' => empty($rule['disabled'])`, read
+/// 2026-12-12 at 218c59f).
+fn is_off(doc: &Doc, record: &Elem) -> bool {
+    record.children.iter().any(|c| {
+        let Some(k) = doc.elems.get(*c) else {
+            return false;
+        };
+        let text = k.text.as_ref().map(|t| t.1.as_str()).unwrap_or("");
+        match k.name.as_str() {
+            "disabled" => !text.is_empty() && text != "0",
+            "enabled" => text == "0",
+            _ => false,
+        }
+    })
+}
+
+/// The sections whose rules have no `enabled` of their own in the graph: a
+/// NAT rule that is switched off is not read at all, since the graph would
+/// show it live.
+fn is_nat_rule(prefix: &[(String, ByteSpan)], e: &Elem) -> bool {
+    e.name == "rule"
+        && prefix.last().is_some_and(|(t, _)| {
+            matches!(
+                t.as_str(),
+                "nat" | "outbound" | "snatrules" | "onetoone" | "npt"
+            )
+        })
+}
+
+/// A gateway record's name and address leaves, for a static route that names
+/// the gateway and not its address.
+#[derive(Clone)]
+struct GatewayAt {
+    /// The gateway's `<gateway>` leaf: its name and its text.
+    leaf: (String, ByteSpan),
+    value: (String, ByteSpan),
+}
+
+/// Every gateway record by name: `//OPNsense/Gateways/gateway_item` (the model
+/// since the MVC move, Routing/Gateways.xml) over the legacy `<gateways>`
+/// `gateway_item` it replaced (Routing/Migrations/M1_0_0.php), which a
+/// migrated file no longer carries.
+fn gateways_of(doc: &Doc) -> BTreeMap<String, GatewayAt> {
+    let mut found: BTreeMap<String, GatewayAt> = BTreeMap::new();
+    for pass in [false, true] {
+        // Pass one reads the legacy section, pass two the model, which wins.
+        let mut stack: Vec<(usize, bool)> = vec![(0, false)];
+        while let Some((idx, in_model)) = stack.pop() {
+            let Some(e) = doc.elems.get(idx) else {
+                continue;
+            };
+            if e.name == "gateway_item" && in_model == pass {
+                let leaf = |want: &str| {
+                    e.children.iter().find_map(|c| {
+                        let k = doc.elems.get(*c)?;
+                        let (span, value) = k.text.as_ref()?;
+                        (k.name == want && k.children.is_empty() && !value.is_empty())
+                            .then(|| ((k.name.clone(), k.name_span), (value.clone(), *span)))
+                    })
+                };
+                if let (Some((_, (name, _))), Some((leaf_name, value))) =
+                    (leaf("name"), leaf("gateway"))
+                {
+                    found.insert(
+                        name,
+                        GatewayAt {
+                            leaf: leaf_name,
+                            value,
+                        },
+                    );
+                }
+                continue;
+            }
+            let model = in_model || e.name == "OPNsense";
+            for c in &e.children {
+                stack.push((*c, model));
+            }
+        }
+    }
+    found
+}
+
 struct Builder<'a> {
     doc: &'a Doc,
+    gateways: BTreeMap<String, GatewayAt>,
     tree: StmtTree,
     intern: BTreeMap<String, SegId>,
     stmts: Vec<Stmt>,
@@ -507,6 +604,78 @@ impl Builder<'_> {
         });
     }
 
+    /// The statements that read two leaves together, after the leaf's own.
+    /// `own` is the record's path, `segs` the leaf's (`own`, name, text).
+    ///
+    /// Every segment is still a real name or value of the file with its own
+    /// span; only the arrangement is new. Each leaf keeps its own statement
+    /// too, so what this one cannot match is still destroyed, never kept.
+    fn join(
+        &mut self,
+        record: &Elem,
+        leaf: &Elem,
+        own: &[(String, ByteSpan)],
+        segs: &[(String, ByteSpan)],
+    ) {
+        let doc = self.doc;
+        let Some((span, value)) = leaf.text.as_ref() else {
+            return;
+        };
+        // An address and its prefix length, from the next sibling.
+        if let Some((_, len_name)) = ADJACENT_PAIRS.iter().find(|(a, _)| *a == leaf.name) {
+            let Ok(ip) = value.parse::<std::net::IpAddr>() else {
+                return;
+            };
+            let width: u32 = if ip.is_ipv4() { 32 } else { 128 };
+            let sibling = record.children.iter().find_map(|c| {
+                let k = doc.elems.get(*c)?;
+                let (s, v) = k.text.as_ref()?;
+                (k.name == *len_name
+                    && k.children.is_empty()
+                    && !v.is_empty()
+                    && v.len() <= 3
+                    && v.bytes().all(|b| b.is_ascii_digit())
+                    && v.parse::<u32>().is_ok_and(|n| n <= width))
+                .then(|| (k, *s, v.clone()))
+            });
+            if let Some((k, s, v)) = sibling {
+                let mut joined = segs.to_vec();
+                joined.push((k.name.clone(), k.name_span));
+                joined.push((v, s));
+                self.emit(span.start, &joined, true);
+            }
+            return;
+        }
+        // A static route: its network, the gateway it names and the address
+        // that gateway has, read together, and only when the route is on and
+        // the gateway has an address. A route through a dynamic gateway, or a
+        // disabled one, has no statement here, so nothing binds for it.
+        let in_routes = record.name == "route" && own.iter().any(|(t, _)| t == "staticroutes");
+        if in_routes && leaf.name == "gateway" && !is_off(doc, record) {
+            let network = record.children.iter().find_map(|c| {
+                let k = doc.elems.get(*c)?;
+                let (s, v) = k.text.as_ref()?;
+                (k.name == "network"
+                    && k.children.is_empty()
+                    && <fathom_ir::scalar::IpPrefix as fathom_ir::scalar::Scalar>::parse(v).is_ok())
+                .then(|| ((k.name.clone(), k.name_span), (v.clone(), *s)))
+            });
+            if let (Some((net_name, net_value)), Some(g)) =
+                (network, self.gateways.get(value.as_str()).cloned())
+            {
+                if g.value.0.parse::<std::net::IpAddr>().is_ok() {
+                    let mut joined = own.to_vec();
+                    joined.push(net_name);
+                    joined.push(net_value);
+                    joined.extend(segs.iter().skip(own.len()).cloned());
+                    joined.push(g.leaf);
+                    joined.push(g.value);
+                    self.emit(span.start, &joined, true);
+                }
+            }
+        }
+    }
+
     /// The statements under element `idx`, whose own path is `prefix`.
     fn walk(&mut self, idx: usize, prefix: &[(String, ByteSpan)], named: bool) {
         let doc = self.doc;
@@ -519,24 +688,55 @@ impl Builder<'_> {
                 .filter(|k| k.children.is_empty())
                 .and_then(|k| k.text.as_ref().map(|t| (k, t)))
         };
+        // A NAT rule that is off is kept nameless, so no entry describes it
+        // and every value in it is destroyed.
+        let off = is_nat_rule(prefix, e) && is_off(doc, e);
         let id = IDENTITY_KEYS.iter().find_map(|key| {
             e.children
                 .iter()
                 .find(|c| leaf_text(c).is_some_and(|(k, t)| k.name == *key && !t.1.is_empty()))
                 .copied()
         });
+        let id = id.filter(|_| !off);
         let mut own: Vec<(String, ByteSpan)> = prefix.to_vec();
         if named {
             own.push((e.name.clone(), e.name_span));
         }
+        // Past the leaf keys: the `uuid` attribute.
+        let uuid_attr = e
+            .attrs
+            .iter()
+            .position(|a| a.name == "uuid" && !a.value.is_empty())
+            .filter(|_| id.is_none() && !off);
         if let Some((k, (span, value))) = id.and_then(|c| leaf_text(&c)) {
             own.push((k.name.clone(), k.name_span));
             own.push((value.clone(), *span));
             self.emit(span.start, &own, true);
         }
-        for a in &e.attrs {
+        if let Some(a) = uuid_attr.and_then(|at| e.attrs.get(at)) {
+            // The value without its quotes: a statement token that carries a
+            // quote reads to the gate as broken quoting, and a destroyed
+            // name would take every token after it along.
+            let inner = ByteSpan {
+                start: a.value_span.start + 1,
+                end: a.value_span.end.saturating_sub(1),
+            };
+            own.push((a.name.clone(), a.name_span));
+            own.push((a.value.clone(), inner));
+            self.emit(a.value_span.start, &own, true);
+            if needs_sweep(&a.value) {
+                self.sweep(a.value_span.start, a.value_span, TokenKind::Quoted);
+            }
+        }
+        for (at, a) in e.attrs.iter().enumerate() {
+            if Some(at) == uuid_attr {
+                continue;
+            }
             let mut segs = own.clone();
-            segs.push((a.name.clone(), a.name_span));
+            // An off rule's `uuid` is read without its name, a shape no entry has.
+            if !(off && a.name == "uuid") {
+                segs.push((a.name.clone(), a.name_span));
+            }
             segs.push((a.value.clone(), a.value_span));
             self.emit(a.value_span.start, &segs, true);
             if needs_sweep(&a.value) {
@@ -563,6 +763,7 @@ impl Builder<'_> {
                     if needs_sweep(value) {
                         self.sweep(span.start, *span, TokenKind::Bare);
                     }
+                    self.join(e, k, &own, &segs);
                 }
                 // `<enable/>` or `<enable></enable>`: a flag.
                 None => self.emit(k.name_span.start, &segs, false),
@@ -603,6 +804,7 @@ pub fn ingest_xml(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, Inges
     };
     let mut b = Builder {
         doc: doc.as_ref().unwrap_or(&empty),
+        gateways: doc.as_ref().map(gateways_of).unwrap_or_default(),
         tree: StmtTree {
             arena: Vec::new(),
             roots: Vec::new(),

@@ -124,6 +124,27 @@ export function PasteCard({ state, onText, onPlatform, onChoose, onCancel }: Pas
                 </ul>
               )}
             </dd>
+            {preview.reading.routes.length > 0 && (
+              <>
+                <dt>Static routes</dt>
+                <dd>
+                  <ul className="paste-card__ifaces" data-testid="paste-routes">
+                    {preview.reading.routes.slice(0, SHOWN).map((r) => (
+                      <li key={`${r.destination} ${r.via}`}>
+                        <span>{r.destination}</span> {r.via}
+                      </li>
+                    ))}
+                    {preview.reading.routes.length > SHOWN && <li>and {preview.reading.routes.length - SHOWN} more</li>}
+                  </ul>
+                </dd>
+              </>
+            )}
+            {preview.reading.counts.length > 0 && (
+              <>
+                <dt>Rules</dt>
+                <dd data-testid="paste-rules">{preview.reading.counts.map((c) => `${c.count} ${c.label}`).join(', ')}</dd>
+              </>
+            )}
           </dl>
 
           <p className="paste-card__gate" data-testid="paste-destroyed">

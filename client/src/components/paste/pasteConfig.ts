@@ -16,6 +16,7 @@ import { PASTE_PLATFORMS, type PastePlatform } from '../../engine/frames';
 import type { Mirror } from '../../engine/mirror';
 import { captureOf } from '../../document/capture';
 import { PHYSICAL_NAME, tiePlan, tiePorts } from '../../document/portTies';
+import { readingOf, type PasteReading } from './pasteReading';
 
 export interface PasteInterface {
   name: string;
@@ -39,6 +40,8 @@ export interface PastePreview {
   osVersion: string | null;
   lineCount: number;
   interfaces: PasteInterface[];
+  /** Static routes, firewall rules and NAT rules the paste bound (MOD-9). */
+  reading: PasteReading;
   /** What the gate destroyed: how many values of each kind, never the values. */
   destroyed: { label: string; count: number }[];
   match: PasteMatch | null;
@@ -177,6 +180,7 @@ export function previewPaste(
   const { doc: parsed, result } = mirror.pasteInto(device, text, platform);
 
   const interfaces = interfacesOf(parsed, device);
+  const reading = readingOf(parsed, made.doc);
   const node = findNode(parsed, device);
   const hostname = (node && str(node, 'Device.hostname')) ?? result.summary.hostname;
   let addDoc = parsed;
@@ -200,6 +204,7 @@ export function previewPaste(
     osVersion: node ? str(node, 'Device.os_version') : null,
     lineCount: result.lines.length,
     interfaces,
+    reading,
     destroyed: countByLabel(result.drops.map((d) => d.label)),
     match,
     addChassisId: made.chassisId,
