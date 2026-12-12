@@ -65,6 +65,7 @@ import {
   seedUnplacedDevice,
   seedVerifyScene,
 } from './drive-seed';
+import { buildSample, sample } from './components/home/sampleNetwork';
 
 const ORG_ID = 'org-drive';
 const SCOPE_ID = 'scope-drive';
@@ -230,6 +231,8 @@ async function main() {
   else if (scene === 'networks' || scene === 'networks-010') doc = seedNetworksScene(catalogue, ME);
   else if (scene === 'tags') doc = seedTagsScene(catalogue, ME);
   else if (scene === 'inventory') doc = seedInventoryScene(catalogue, ME);
+  // The full-screen relational filter (d48): the home lab sample, with its VLANs, addresses and two switches.
+  else if (scene === 'relate') doc = buildSample(sample('home-lab'), new Map()).doc;
   else if (scene === 'ipam') doc = seedIpamScene(catalogue, ME);
   else if (scene === 'docker') doc = seedDockerScene(catalogue, ME);
   else if (scene === 'unplaced') doc = seedUnplacedDevice(ME);
@@ -252,7 +255,7 @@ async function main() {
 
   const faceplateTemplates: Array<{ id: string; name: string; role: string | null; ports: unknown[]; createdBy: string }> = [];
   // Shared Inventory views (INV-1, migration 0105): one a colleague shared, which this person may open but not change.
-  type MockView = { id: string; name: string; kind: string; q: string; sorts: Array<{ key: string; dir: string }>; createdBy: string };
+  type MockView = { id: string; name: string; kind: string; q: string; sorts: Array<{ key: string; dir: string }>; createdBy: string; design?: string };
   const sharedViews: MockView[] = [{ id: '01JVIEW0000000000000000001', name: 'Servers', kind: 'devices', q: 'role:server', sorts: [], createdBy: COLLEAGUE }];
   const viewJson = (v: MockView) => ({ ...v, mayChange: v.createdBy === ME });
   // Every saved version of DESIGN_ID, for the History panel: `log[v - 1]`.
@@ -411,10 +414,13 @@ async function main() {
       for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === id) faceplateTemplates.splice(i, 1);
       return new Response(null, { status: 204 });
     }
-    if (p === `${org}/shared-views` && method === 'GET') return json(sharedViews.map(viewJson));
-    if (p === `${org}/shared-views` && method === 'POST') {
+    // A view shared with one design (d48): listed only on that design, as the server's 0200 rows are.
+    const designViews = p.match(new RegExp(`^${org}/designs/([^/]+)/shared-views$`));
+    if (p === `${org}/shared-views` && method === 'GET') return json(sharedViews.filter((v) => !v.design).map(viewJson));
+    if (designViews && method === 'GET') return json(sharedViews.filter((v) => v.design === decodeURIComponent(designViews[1]!)).map(viewJson));
+    if ((p === `${org}/shared-views` || designViews) && method === 'POST') {
       const sent = JSON.parse(new TextDecoder().decode(requestBody)) as Omit<MockView, 'id' | 'createdBy'>;
-      const made = { id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name, kind: sent.kind, q: sent.q ?? '', sorts: sent.sorts ?? [], createdBy: ME };
+      const made: MockView = { id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name, kind: sent.kind, q: sent.q ?? '', sorts: sent.sorts ?? [], createdBy: ME, ...(designViews ? { design: decodeURIComponent(designViews[1]!) } : {}) };
       sharedViews.push(made);
       return json(viewJson(made));
     }
