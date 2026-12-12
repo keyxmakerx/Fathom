@@ -236,6 +236,11 @@
   cursor: grab;
 }
 
+/* A rack's reach is no thing drawn (`rackReach.ts`). */
+.react-flow__minimap.canvas-minimap .canvas-minimap__unseen {
+  display: none;
+}
+
 .react-flow__minimap.canvas-minimap svg:active {
   cursor: grabbing;
 }

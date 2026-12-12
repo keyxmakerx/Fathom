@@ -56,6 +56,21 @@ export function endOffScreen(pt: Pt, rect: Rect, zoom: number, wasStub: boolean)
   return pt.x < rect.x0 - m || pt.x > rect.x1 + m || pt.y < rect.y0 - m || pt.y > rect.y1 + m;
 }
 
+/** How far (screen px) inside the visible canvas an end's box must reach to count as on screen. */
+export const ON_SCREEN_BY_PX = 1;
+
+/**
+ * Whether an end's box is off screen as React Flow sees it. Drawing only what is on screen, it draws a stub only
+ * while the stub's device meets the screen (`stubEdges.ts`, `virtualise.ts`), so a stub is drawn for an end only
+ * while its box (inside its device's) reaches `ON_SCREEN_BY_PX` into the screen: never a stub, or its tag, that
+ * one drawing would show and the other leave out. A stubbed cable returns to a whole line only once the box
+ * reaches `STUB_HYSTERESIS_PX` in, so a cable at the edge does not keep toggling.
+ */
+export function boxOffScreen(box: PortPoint, rect: Rect, zoom: number, wasStub: boolean): boolean {
+  const m = (wasStub ? STUB_HYSTERESIS_PX : ON_SCREEN_BY_PX) / zoom;
+  return box.x + box.w < rect.x0 + m || box.x > rect.x1 - m || box.y + box.h < rect.y0 + m || box.y > rect.y1 - m;
+}
+
 /** "→ sw-09 · in rack R7"; the rack part is left out when the far end sits in none. */
 export function stubTagText(hostname: string, rackLabel: string | null, count = 1): string {
   const name = hostname === '' ? 'unnamed device' : hostname;

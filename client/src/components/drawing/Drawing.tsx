@@ -42,10 +42,12 @@ import { useSuggestGhosts } from './suggestGhosts';
 import { TroubleCanvasBridge, useTroubleFade } from './troubleFade';
 import type { PortTarget } from './plansMarks';
 import { useSettledView } from './settledView';
-import { endOffScreen, packStubTags, stubRunFor, stubTagText, tagZoom, type StubEnd, type Stubbed, type TagSpot } from './stubs';
+import { boxOffScreen, endOffScreen, packStubTags, stubRunFor, stubTagText, tagZoom, type StubEnd, type Stubbed, type TagSpot } from './stubs';
 import { farApart, stubEnds } from './farStubs';
 import { splitStubs } from './stubEdges';
-import { useDrawOnScreen } from './virtualise';
+import { newReachHeld, onReach, reachNodesFor } from './rackReach';
+import { ReachNode } from './ReachNode';
+import { drawsOnScreen, useDrawOnScreen } from './virtualise';
 import { SAID_AS, cableSays, cablesSay } from './thingSays';
 import { viewShowsAny } from '../design/resume';
 import type { Bundle } from './bundles';
@@ -162,6 +164,8 @@ import { isLoosePort } from './missingLinks';
 
 /** No cables: one array, so a view without any reads the same each render. */
 const NO_CABLES: readonly CableView[] = [];
+/** No reaches: a drawing small enough to draw whole. */
+const NO_REACH: RFNode[] = [];
 
 const NODE_TYPES = {
   rack: RackNode,
@@ -171,6 +175,7 @@ const NODE_TYPES = {
   surface: SurfaceNode,
   shelf: ShelfPlate,
   looseCable: LooseCableNode,
+  reach: ReachNode,
 };
 const EDGE_TYPES = { cable: CableEdge, bundle: BundleEdge, planGhost: PlanGhostEdge, cableOverlay: CableOverlayEdge };
 const ALL_NODE_TYPES = { ...NODE_TYPES, ...FREE_NODE_TYPES };
@@ -1371,6 +1376,11 @@ function DrawingInner({
     },
     caches.nodes,
   );
+  // A large drawing draws only what is on screen (`virtualise.ts`); each rack's reach takes in the cables drawn
+  // whole near it (`rackReach.ts`).
+  const large = drawsOnScreen(nodes.length);
+  const reachHeld = useRef(newReachHeld()).current;
+  const reachNodes = large ? reachNodesFor(nodes, reachHeld) : NO_REACH;
   // Walls and shelves measure their ports again at each band, those on screen first (`bandRemeasure.ts`).
   const remeasureKey = nodes.flatMap((n) => (n.type === 'surface' || n.type === 'shelf' ? [n.id] : [])).join('|');
   useBandRemeasure(remeasureKey, zoomBand, settled.rect);
@@ -1575,7 +1585,9 @@ function DrawingInner({
     const boxB = pb ?? deviceBox(b.chassisId);
     if (boxA == null || boxB == null) return undefined;
     const was = stubbed.has(key);
-    const off = [endOffScreen(centreOf(boxA), settled.rect, settled.zoom, was), endOffScreen(centreOf(boxB), settled.rect, settled.zoom, was)] as const;
+    // Drawing only what is on screen, an end is on screen as React Flow sees its device (`boxOffScreen`).
+    const offOf = (box: PortPoint) => (large ? boxOffScreen(box, settled.rect, settled.zoom, was) : endOffScreen(centreOf(box), settled.rect, settled.zoom, was));
+    const off = [offOf(boxA), offOf(boxB)] as const;
     const far = a.rackId != null && b.rackId != null && farApart(rackAt.get(a.rackId), rackAt.get(b.rackId), RACK_NODE_WIDTH + RACK_GAP_PX);
     const which = stubEnds(far, off, a.rackId != null && a.rackId === b.rackId);
     if (off[0] || off[1]) stubbed.add(key);
@@ -1730,7 +1742,7 @@ function DrawingInner({
       waypoints: orderedWaypoints(waypointsByCable.get(cable.id), boxes[0]),
       onClipTie: handleClipTie != null ? edgeHandlers.clipTie : undefined,
     };
-    return {
+    const edge: CableEdgeType = {
       id: cable.id,
       type: 'cable',
       source: source.nodeId,
@@ -1745,7 +1757,9 @@ function DrawingInner({
       // cables, so pressing a port always starts a new cable.
       zIndex: 5,
       data: edgeData,
-    } satisfies CableEdgeType;
+    };
+    // Drawn whole between two racks' devices, it hangs on their reaches (`rackReach.ts`).
+    return large && real.length === 2 ? onReach(edge, [real[0]!.rackId, real[1]!.rackId]) : edge;
   }
 
   function stubForBundle(bundle: Bundle, pa: PortPoint | null, pb: PortPoint | null): Stubbed | undefined {
@@ -1787,9 +1801,7 @@ function DrawingInner({
       onPanTo: edgeHandlers.panTo,
       onHoverChange: handleHoverCable,
     };
-    edges.push(
-      ...splitStubs(
-        {
+    const band: BundleEdgeType = {
       id: `bundle:${bundle.key}`,
       type: 'bundle',
       source: chassisNodeId(bundle.chassisA),
@@ -1801,10 +1813,10 @@ function DrawingInner({
       selectable: false,
       zIndex: 5,
       data: bundleData,
-    } satisfies BundleEdgeType,
-        [bundle.chassisA, bundle.chassisB],
-      ),
-    );
+    };
+    // Stubs hang on their own devices (`stubEdges.ts`); a band drawn whole, on its racks' reaches (`rackReach.ts`).
+    const rackOf = (chassisId: string) => realEndsOf(bundle.members[0]!).find((e) => e.chassisId === chassisId)?.rackId;
+    edges.push(...splitStubs(large ? onReach(band, [rackOf(bundle.chassisA), rackOf(bundle.chassisB)]) : band, [bundle.chassisA, bundle.chassisB]));
 
     if (fanned) {
       for (const member of bundle.members) {
@@ -1862,7 +1874,8 @@ function DrawingInner({
   let overlayAnchor: string | undefined;
   for (const [id, plate] of plates) {
     overlayAnchor ??= id;
-    if (!endOffScreen({ x: plate.x, y: plate.y }, settled.rect, settled.zoom, false)) {
+    const box = deviceBox(id);
+    if (large ? box != null && !boxOffScreen(box, settled.rect, settled.zoom, false) : !endOffScreen({ x: plate.x, y: plate.y }, settled.rect, settled.zoom, false)) {
       overlayAnchor = id;
       break;
     }
@@ -2357,7 +2370,7 @@ function DrawingInner({
     });
   }, [liveStore, selected, dragFromPortId, livePortIds, dropPreview, shakingId, dimmedChassisId, cameraStop, showPortGlyphs, splitBundles, keyCableIds, cableStyle, cableColour]);
 
-  const allNodes = useMemo(() => [...nodes, ...free.nodes, ...looseNodes], [nodes, free.nodes, looseNodes]);
+  const allNodes = useMemo(() => [...nodes, ...reachNodes, ...free.nodes, ...looseNodes], [nodes, reachNodes, free.nodes, looseNodes]);
   const marks = useMemo(
     () =>
       peerMarks(allNodes, peers ?? [], (id) => {
@@ -2382,7 +2395,7 @@ function DrawingInner({
   // Last, so it sees each node as React Flow will: one that has only moved keeps its measured size, and its
   // cables stay on the page while it moves (`movedNodes.ts`).
   const shownNodes = useMovedNodes(shown.nodes);
-  const drawOnScreen = useDrawOnScreen(shownNodes.length);
+  const drawOnScreen = useDrawOnScreen(large);
   // Every drawn cable's id, for the copy above the devices (`CableTopLayer`); the ones a Show, a plan or a
   // trace has faded, which get no copy; and the ones "It's down" is checking, which a selected cable does not
   // dim. The same array and sets while what is in them is the same.

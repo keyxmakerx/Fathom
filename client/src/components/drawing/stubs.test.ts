@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { axisToward, endOffScreen, packStubTags, stubRun, stubTagText, visibleRect, type StubEnd, type TagSpot } from './stubs';
+import { axisToward, boxOffScreen, endOffScreen, packStubTags, stubRun, stubTagText, visibleRect, type StubEnd, type TagSpot } from './stubs';
 
 describe('stubs', () => {
   it('is off screen only past the inset, and sticky at the edge', () => {
@@ -10,6 +10,21 @@ describe('stubs', () => {
     expect(endOffScreen({ x: 1030, y: 300 }, rect, 1, false)).toBe(true);
     expect(endOffScreen({ x: 995, y: 300 }, rect, 1, true)).toBe(true);
     expect(endOffScreen({ x: 980, y: 300 }, rect, 1, true)).toBe(false);
+  });
+  it('drawing only what is on screen, an end is on screen only while its box reaches in, as React Flow sees it (i72 fix 4)', () => {
+    const rect = visibleRect({ x: 0, y: 0, zoom: 0.5 }, { width: 500, height: 300 }); // flow 0..1000 by 0..600
+    const port = (x: number, y: number) => ({ x, y, w: 10, h: 10 });
+    expect(boxOffScreen(port(500, 300), rect, 0.5, false)).toBe(false);
+    // Just past the edge: the centre test's inset would have counted it on screen, and drawn a stub React Flow culls.
+    expect(endOffScreen({ x: 1015, y: 300 }, rect, 0.5, false)).toBe(false);
+    expect(boxOffScreen(port(1010, 300), rect, 0.5, false)).toBe(true);
+    expect(boxOffScreen(port(300, -12), rect, 0.5, false)).toBe(true);
+    // Reaching in by a screen pixel (two flow units at half zoom) counts.
+    expect(boxOffScreen(port(992, 300), rect, 0.5, false)).toBe(false);
+    expect(boxOffScreen(port(300, 597), rect, 0.5, false)).toBe(false);
+    // Sticky: a stubbed cable needs its end well in before it is drawn whole again.
+    expect(boxOffScreen(port(992, 300), rect, 0.5, true)).toBe(true);
+    expect(boxOffScreen(port(970, 300), rect, 0.5, true)).toBe(false);
   });
   it('maps the viewport to flow space', () => {
     expect(visibleRect({ x: -200, y: 100, zoom: 2 }, { width: 400, height: 400 })).toEqual({ x0: 100, y0: -50, x1: 300, y1: 150 });
