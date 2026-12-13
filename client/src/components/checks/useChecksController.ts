@@ -2,6 +2,7 @@
 // panel's own state. The engine and mirror are the design's one pair (`useDesignEngine`, held in DesignPlace);
 // this boots nothing of its own.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isTabletNow } from '../phone/usePhone';
 
 import type { Document } from '../../document/model';
 import type { CheckAction, CheckFinding, ChecksResult } from '../../engine/engine';
@@ -265,7 +266,14 @@ export function useChecksController({ doc, boot, mirrorNow, loadCostMs, extra = 
     });
   }, []);
 
-  const open = prefs.open ?? (foldedUntilChosen ? false : defaultOpen(result, canvasWidth));
+  // The default reads the canvas as it is with the panel folded. Read with the panel open it chased its own tail:
+  // opening narrowed the canvas under the threshold, which folded it, which widened the canvas again, and at 768
+  // the panel's room stood open and blank beside a 500px drawing (the director's INV-6 drive, 2026-12-12).
+  const foldedWidthRef = useRef<number | null>(null);
+  const wasOpenRef = useRef(false);
+  if (!wasOpenRef.current && canvasWidth != null) foldedWidthRef.current = canvasWidth;
+  const open = prefs.open ?? (foldedUntilChosen ? false : defaultOpen(result, foldedWidthRef.current, isTabletNow()));
+  wasOpenRef.current = open;
 
   // A Show belongs to the open panel: folding it ends the Show.
   useEffect(() => {

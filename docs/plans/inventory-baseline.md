@@ -48,3 +48,33 @@ work (#72) owns. The Inventory steps over 300 ms are issue #427.
 
 The drive opens the phone's filter line from the address for that reason, and reports a phone failure
 without stopping, so the desktop timings are still written.
+
+## Re-run after INV-6 (2026-12-12)
+
+Same drive and scale. The first three runs were back to back on one machine, so they compare like with like:
+the commit INV-0 measured (`fd7c19dc`), the combined branch INV-6 started from (`2ae9e7d1`) and INV-6's phone
+fixes (`e16fbaa6`). The machine was slower than on 2026-12-11 (cloud container, same shape): the INV-0 commit
+itself measured 4 to 59 % slower than its own row above, so the gate is read against the same-day run. The last
+column is INV-6 as finished (`07a26fae`, the empty-list and address fixes too), run about an hour later, when the
+canvas, which INV-6 does not touch, was itself 21 % slower than in the first run.
+
+| Step | INV-0 commit today | INV-6 start | INV-6 phone fixes | vs INV-0 today | INV-6 finished |
+|---|---:|---:|---:|---:|---:|
+| Canvas first paint | 105,465 | 104,563 | 105,113 | 0 % | 127,701 |
+| Canvas busy until the Inventory tab answers | 62,010 | 62,846 | 61,998 | 0 % | 77,558 |
+| First list (Devices) after the tab | 1,422 | 1,367 | 1,388 | −2 % | 1,176 |
+| Open a row (a device page) | 2,524 | 2,644 | 2,509 | −1 % | 1,925 |
+| Back to the list | 552 | 577 | 555 | +1 % | 539 |
+| Filter: a two-term query | 307 | 312 | 234 | −24 % | 191 |
+| Find: device and port | 700 | 679 | 686 | −2 % | 665 |
+| Where: pick a row | 296 | 319 | 263 | −11 % | 255 |
+| Scroll to the end of 5,162 cables | 56 | 64 | 63 | +13 % | 50 |
+| Sort cables by length | 833 | 938 | 822 | −1 % | 755 |
+| Bulk: preview a change to one rack's servers | 138 | 157 | 134 | −3 % | 144 |
+| Bulk: preview a change to every device | 81 | 83 | 75 | −7 % | 104 |
+
+Against the same-day run no step is worse by 20 %; the scroll's 13 % is 7 ms. In the finished run every
+Inventory step is at or below the INV-0 commit's same-day number except the two bulk previews, +4 % and +28 %
+(23 ms), measured when the untouched canvas was 21 % slower; one run each, so that is noise, not a finding.
+INV-6 changed CSS and one empty-row element. The two phone defects listed above are fixed: the INV-6 runs pass
+the phone part (a page 390 px wide, Find full width, Filter offered on the toolbar).

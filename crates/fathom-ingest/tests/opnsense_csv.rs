@@ -785,59 +785,42 @@ fn vendor_length_grounded_credentials_do_not_survive_the_gate() {
     }
 }
 
-/// **A discovered gap, pinned rather than hidden — not a passing safety
-/// claim.** CLAUDE.md rule 1 requires "could not establish" over a guess;
-/// the equivalent rule for a gate is that a hole gets written down the
-/// moment it is found, not quietly worked around.
+/// **A gap this file pinned, now closed (2026-12-12).** `description` is a real, dictionary-bound
+/// column (`opnsense/firewall.rule.description`) whose whole point is to hold an operator's prose,
+/// so the column-name coupling to `SECRET_WORD_LIST` correctly does not fire on it. This test drove
+/// the case CLAUDE.md rule 2 asks for, a short password typed into that field the way a person
+/// writes a rule comment ("temp rule, password: Sn0w2x, remove after migration"), and until then it
+/// survived verbatim with `drops == 0`: no shape detector reads short prose, and the delimiter rule
+/// that would (`looks_like_credential`) ran only in the UI hint.
 ///
-/// The compound test above shows the gate catching a credential when the
-/// COLUMN NAME couples it to `SECRET_WORD_LIST` (`key_names_a_secret`,
-/// `crates/fathom-ingest/src/redact.rs`). `description` is a real, dictionary
-/// -bound column (`opnsense/firewall.rule.description`) whose whole point is
-/// to hold arbitrary operator prose, so that column-name coupling correctly
-/// does not fire on it — but this test drove the case CLAUDE.md rule 2 asks
-/// for: an operator's own sentence, of the kind `README-config-xml.md` §3
-/// names as real (a short admin password, a short SNMP community), typed
-/// into that free-text field the way a person actually writes a rule
-/// comment ("temp rule, password: Sn0w2x, remove after migration").
-///
-/// **It survives, verbatim, with `drops == 0`.** Traced this session:
-/// `gate_statement` (`redact.rs`) treats `description`'s value as
-/// `described_by_entry` (it is inside the matched dictionary entry's own
-/// path), which switches the `base64ish` detector off for it — correct,
-/// because a real description must not be destroyed for merely looking
-/// base64-ish — but `crypt_prefix`/`long_hex` do not match ordinary short
-/// prose either, `leaf_name_walk` checks the ENTRY's declared path names
-/// ("description", not a secret word) rather than the cell's own text, and
-/// `raw_walk`'s two-token lookback is never reached because the statement
-/// matched a dictionary entry in full. The ADR-0041 `looks_like_credential`/
-/// `adjacent_secret_word` machinery that WOULD catch a `word: value` pattern
-/// inside free text is, by its own doc comment, wired only into the
-/// non-destructive UI hint path — "never gates anything" — not into ingest.
-///
-/// So a credential typed into a rule's own description is a real, live hole
-/// in the redaction gate, on every platform whose dictionary binds a
-/// free-text field this way, not just OPNsense's. Fixing it is core
-/// `fathom-ingest` work (`redact.rs`), outside this dict builder's ownership
-/// this session; this test exists so the hole cannot be rediscovered as a
-/// surprise, and so a fix makes it start failing rather than nobody
-/// noticing either way.
+/// `gate_statement` now reads any value a pfSense or OPNsense entry binds as free text (`Text`) with
+/// the bare check, so the value is destroyed and the rest of the rule still binds. The pfSense and OPNsense
+/// `descr` forms that reopened this (`WAN pppoe pw Pp4q`, `wifi:Wq3zKEY`) are in
+/// `tests/free_text_credentials.rs`.
 #[test]
-fn a_credential_typed_into_a_free_text_description_is_not_caught_by_the_gate() {
+fn a_credential_typed_into_a_free_text_description_is_caught_by_the_gate() {
     let d = dict();
     let paste = b"@uuid;action;description\n\
                   8f1d0d3e-1c6a-4a4e-9a2f-19f7b0c6d4a1;pass;temp rule password: Sn0w2x remove after migration\n"
         .to_vec();
     let out = ingest_csv(&paste, &d).expect("within the caps");
     assert!(
-        out.capture.text().contains("Sn0w2x"),
-        "if this fails, the gate now catches a free-text credential and this \
-         test should be rewritten to assert the fix rather than deleted \
-         silently -- see the doc comment above"
+        !out.capture.text().contains("Sn0w2x"),
+        "{}",
+        out.capture.text()
     );
-    assert_eq!(
-        out.drops.entries.len(),
-        0,
-        "the gap this test pins is that nothing drops here today"
+    assert_eq!(out.drops.entries.len(), 1, "{:?}", out.drops.entries);
+    // A description with no credential in it is kept as written. (One with `key` or `password`
+    // before any word is not: the check is the bare one, which reads `key switch` as a key.)
+    let paste = b"@uuid;action;description\n\
+                  8f1d0d3e-1c6a-4a4e-9a2f-19f7b0c6d4a1;pass;allow the core switch to reach NTP\n"
+        .to_vec();
+    let out = ingest_csv(&paste, &d).expect("within the caps");
+    assert!(
+        out.capture
+            .text()
+            .contains("allow the core switch to reach NTP"),
+        "{}",
+        out.capture.text()
     );
 }

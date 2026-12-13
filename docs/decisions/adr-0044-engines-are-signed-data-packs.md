@@ -182,6 +182,11 @@ author's and operator's page; §6's sentence is in `docs/OPERATING.md` in those 
   the shipped dictionary: Rule 2 as a check, not a promise.
 - **§7's last item no longer holds:** `engine.yaml` and signature verification exist, so
   `corpus/engines/` may be called engines.
-- **Still deferred:** pinning per design (Rule 4's second half), the redaction-unproven refusal
+- **Rule 4's second half, as built (2026-12-12):** every installed version is kept and a design
+  reads with the version its first paste read with, but a pin never holds back redaction: a
+  pinned version is served only while it destroys every secret its engine has named and the image
+  ships, because one dictionary both reads and redacts a paste. A Steward moves a design to a newer
+  version after seeing what it would change; each move is on the organisation chain.
+- **Still deferred:** the redaction-unproven refusal
   (four shipped dictionaries name no secret, so it needs its own card), and checking that an engine
   carries its capture (§4).

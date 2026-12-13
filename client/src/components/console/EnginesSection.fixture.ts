@@ -16,6 +16,10 @@ export const overviewJson = {
       changed_by: "op_1",
       changed_at_unix: 1797000000,
       problem: null,
+      kept: [
+        { version: 1, designs: 3 },
+        { version: 2, designs: 5 },
+      ],
       name: "Juniper",
       vendor: "juniper",
       claimed_author: "Fathom",

@@ -140,6 +140,38 @@ its signer's fingerprint (`engine_installed`, `engine_set`, `engine_author_key_s
 the same transaction as the row; the page shows that history. Each row is sealed under the site
 row key, and a row whose seal does not verify is not served.
 
+## Pinned per design
+
+ADR-0044 Rule 4's second half: installing a newer engine never quietly changes what an existing
+design means. Every version installed is kept (`engine_versions`, migration 0171), and a design
+reads with the version its first paste read with (`design_engine_pins`, 0172). Until then it follows
+the newest.
+
+- **A pin never holds back redaction.** A paste is read and redacted with one dictionary (the gate
+  and the binder read the same match, `fathom_ingest::ingest`), so the pinned version is the gate too.
+  It is served only while it destroys every secret any version of its engine has named and every
+  secret the image ships, the same check serving holds every dictionary to. Otherwise the design is
+  served the newest version, the paste card says so, and that paste moves the pin.
+- **An open tab keeps up.** Each page of what a design is served carries a stamp (SHA-256 over the
+  dictionaries' canonical bytes). Before each paste the tab asks for the stamp alone
+  (`GET …/designs/{d}/engines/stamp`) and loads the dictionaries again when it differs. If the server
+  still refuses the version a paste read with (409: a newer one raised the floor in between), the tab
+  loads what is served and reads the paste again before anything is kept.
+- **Kept bytes are checked.** A kept version is served only when its SHA-256 is the one the sealed
+  `engines` row names for that version, it passes every check again, it reads the same platforms as
+  the version in use, and it is older than it (an operator who goes back to an older version takes
+  every design with them).
+- **A Steward moves a design.** Search › Reading engines lists each engine's version for the design,
+  who set it and when, and, for a design on an older version, what the newest reads that it does
+  not and the other way round (by statement, compared dictionary to dictionary: raw configs are not
+  kept to read again). Only a Steward presses **Read with version N**. Anyone who can draw sets a
+  pin by pasting.
+- **Every pin change** is an organisation chain entry (`design_engine_pinned`: the design, the
+  engine, the version, the one before and why: `read`, `followed` or `chosen`).
+- **Remove and Turn off are still allowed** with designs pinned. Admin › Engines shows "Pinned by N
+  designs" on the row, with any older versions they keep; those designs then read with what is
+  served. The operator sees counts only, never which designs.
+
 ## The image's engines
 
 The image carries one engine per vendor, built from `corpus/engines/<id>/engine.yaml` and
@@ -155,8 +187,6 @@ the image's engines install unsigned.
 
 ## Not built yet
 
-- **Pinning per design** (ADR-0044 Rule 4): a design does not yet record the engine versions it was
-  drawn against, and one version of an engine is installed at a time.
 - **The redaction-unproven refusal** (ADR-0044 Rule 2 and §7): Admin › Engines shows a platform that
   names no secret, but the paste sheet does not refuse it yet. Four of the image's dictionaries
   (`eos`, `linux-host`, `omada-sw`, `unifi-sw`) name none today; refusing would stop those pastes.

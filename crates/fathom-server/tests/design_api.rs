@@ -332,6 +332,81 @@ async fn a_member_with_scope(
     person
 }
 
+/// A Steward of `scope` alone, usable at once: proposed by the estate's Steward and seconded
+/// by `second`, a second root Steward (see [`bootstrap_stewards`]), so §3.5's quorum is met.
+async fn a_seconded_scope_steward(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    second: &Person,
+    name: &str,
+    scope: ScopeId,
+) -> Person {
+    let person = an_account(pool, name).await;
+    repo::add_member(
+        pool,
+        estate.organisation,
+        estate.steward.account,
+        person.account,
+        repo::Role::Member,
+    )
+    .await
+    .expect("membership");
+    enrol(pool, ring, estate.organisation, &person).await;
+
+    let watch = EpochWatch::new();
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, estate.steward.account)
+        .await
+        .expect("tenant context");
+    let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let proposal = grants::propose_grant(
+        &tx,
+        &auth,
+        &GrantRequest {
+            scope: Some(scope),
+            subject: person.account,
+            capability: Capability::Steward,
+            expires_at_unix: now_unix() + 30 * 24 * 3600,
+        },
+    )
+    .await
+    .expect("proposed");
+    let signature = estate.steward.key.sign(&proposal.bytes);
+    let grant_id = grants::sign_grant(&tx, &auth, &proposal, &signature)
+        .await
+        .expect("signed");
+    tx.commit().await.expect("commit");
+
+    let tx = client.transaction().await.expect("begin");
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, second.account)
+        .await
+        .expect("tenant context");
+    let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let seconding = second.key.sign(&authority::second_bytes(
+        &proposal.bytes,
+        &proposal.granter_key_fpr,
+    ));
+    grants::second_grant(&tx, &auth, &grant_id, &seconding)
+        .await
+        .expect("seconded");
+    tx.commit().await.expect("commit");
+    person
+}
+
 async fn store(pool: &Pool, ring: Arc<KeyRing>) -> SessionStore {
     let client = pool.get().await.expect("connection");
     let deployment = chains::deployment_id(&**client)
@@ -466,6 +541,25 @@ async fn app_with_reader(
     catalogue: Vec<fathom_corpus::catalogue::Model>,
     device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
 ) -> axum::Router {
+    app_with_all(pool, ring, catalogue, device_reader, None).await
+}
+
+async fn app_with_engines(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    catalogue: Vec<fathom_corpus::catalogue::Model>,
+    engines: Option<Arc<fathom_server::engines::EngineContext>>,
+) -> axum::Router {
+    app_with_all(pool, ring, catalogue, None, engines).await
+}
+
+async fn app_with_all(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    catalogue: Vec<fathom_corpus::catalogue::Model>,
+    device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
+    engines: Option<Arc<fathom_server::engines::EngineContext>>,
+) -> axum::Router {
     let sessions = Arc::new(store(pool, Arc::clone(&ring)).await);
     let watch = Arc::new(EpochWatch::new());
 
@@ -507,6 +601,7 @@ async fn app_with_reader(
             fathom_server::termix::Termix::parse("https://termix.example.lan").expect("an origin"),
         ),
         device_reader,
+        engines,
         log_ship: Default::default(),
     };
     fathom_server::api::router(api_state).merge(design_api::router(design_state))
@@ -12921,4 +13016,229 @@ async fn a_whole_version_save_and_a_rename_are_both_queued_for_the_log_server() 
     let (status, said) = call(addr, &estate.steward, "POST", &rename, b"Core, 4th floor").await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
     assert_eq!(spooled().await, before + 2, "and so is the rename");
+}
+
+// ---------------------------------------------------------------------------
+// The engine version each design reads with (ADR-0044 Rule 4, migration 0172)
+// ---------------------------------------------------------------------------
+
+fn engines_path(estate: &Estate, design: impl std::fmt::Display) -> String {
+    format!(
+        "/organisations/{}/designs/{}/engines",
+        estate.organisation, design
+    )
+}
+
+fn pin_body(engine: &str, version: i64, why: &str) -> Vec<u8> {
+    let mut m = std::collections::BTreeMap::new();
+    m.insert("engine".to_string(), fathom_canon::Json::Str(engine.into()));
+    m.insert("version".to_string(), fathom_canon::Json::Int(version));
+    m.insert("why".to_string(), fathom_canon::Json::Str(why.into()));
+    fathom_canon::Json::Obj(m).to_canonical_bytes()
+}
+
+fn juniper_of(page: &Obj) -> Obj {
+    let fathom_canon::Json::Arr(list) = &page["engines"] else {
+        panic!("no engines: {page:?}")
+    };
+    list.iter()
+        .find_map(|e| match e {
+            fathom_canon::Json::Obj(m) if text_of(m, "engine") == "juniper" => Some(m.clone()),
+            _ => None,
+        })
+        .expect("juniper is served")
+}
+
+/// A paste pins the version it read with, once; only a Steward chooses another; a version that
+/// is not kept is refused; another organisation sees none of it; every change is on the chain.
+#[tokio::test]
+async fn a_design_keeps_the_engine_version_its_first_paste_read_with() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let ctx = {
+        let root = repo_root();
+        let tree = fathom_schema::SchemaTree::load(&root.join("schema")).expect("schema");
+        Arc::new(
+            fathom_server::engines::EngineContext::load(&root, &tree)
+                .expect("the image's engines build")
+                .0,
+        )
+    };
+    {
+        let client = pool.get().await.unwrap();
+        let deployment = chains::deployment_id(&**client).await.unwrap();
+        drop(client);
+        fathom_server::engines::seed_on_start(&pool, &ring, &deployment, &ctx)
+            .await
+            .expect("the image's engines are installed");
+    }
+    let (estate, seconds) = bootstrap_stewards(&pool, &ring, 2).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let folder_steward =
+        a_seconded_scope_steward(&pool, &ring, &estate, &seconds[0], "fay", scope).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "dee", Some(Capability::Draw)).await;
+    let reader = a_member_with(&pool, &ring, &estate, "rae", Some(Capability::Read)).await;
+    let other = bootstrap(&pool, &ring).await;
+    let addr =
+        serve(app_with_engines(&pool, Arc::clone(&ring), Vec::new(), Some(Arc::clone(&ctx))).await)
+            .await;
+    let path = engines_path(&estate, design);
+    let pin = format!("{path}/pin");
+
+    // Unpinned: served the version in use.
+    let (status, body) = call(addr, &drawer, "GET", &path, b"").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let page = parsed(&body);
+    let j = juniper_of(&page);
+    let v = int_of(&j, "version");
+    assert_eq!(int_of(&j, "newest"), v);
+    assert_eq!(j["pinned"], fathom_canon::Json::Null);
+    assert_eq!(page["steward"], fathom_canon::Json::Bool(false));
+
+    // Reading needs draw; a version the design is not served is stale.
+    let (status, _) = call(addr, &reader, "POST", &pin, &pin_body("juniper", v, "read")).await;
+    assert_eq!(status, "403");
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &pin,
+        &pin_body("juniper", v + 1, "read"),
+    )
+    .await;
+    assert_eq!(status, "409");
+
+    // The first paste pins; the second changes nothing.
+    let (status, body) = call(addr, &drawer, "POST", &pin, &pin_body("juniper", v, "read")).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let done = parsed(&body);
+    assert_eq!(text_of(&done, "why"), "read");
+    assert_eq!(done["from"], fathom_canon::Json::Null);
+    let (_, body) = call(addr, &drawer, "POST", &pin, &pin_body("juniper", v, "read")).await;
+    assert_eq!(parsed(&body)["why"], fathom_canon::Json::Null);
+    let (_, body) = call(addr, &reader, "GET", &path, b"").await;
+    let j = juniper_of(&parsed(&body));
+    assert_eq!(int_of(&j, "pinned"), v);
+    assert_eq!(text_of(&j, "pinned_by"), "dee");
+
+    // Choosing is a Steward's; a version never installed is refused, and says why.
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &pin,
+        &pin_body("juniper", v, "choose"),
+    )
+    .await;
+    assert_eq!(status, "403");
+    assert!(String::from_utf8_lossy(&body).contains("only a Steward"));
+    // A Steward of the folder alone is not a Steward of the organisation.
+    let (status, body) = call(
+        addr,
+        &folder_steward,
+        "POST",
+        &pin,
+        &pin_body("juniper", v, "choose"),
+    )
+    .await;
+    assert_eq!(status, "403", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("only a Steward"));
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &pin,
+        &pin_body("juniper", 9999, "choose"),
+    )
+    .await;
+    assert_eq!(status, "422", "{}", String::from_utf8_lossy(&body));
+    let (status, body) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &pin,
+        &pin_body("juniper", v, "choose"),
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert_eq!(parsed(&body)["why"], fathom_canon::Json::Null);
+    let (_, body) = call(addr, &estate.steward, "GET", &path, b"").await;
+    let page = parsed(&body);
+    assert_eq!(page["steward"], fathom_canon::Json::Bool(true));
+    // The cheap check a tab makes before each paste names the same stamp.
+    let (status, body) = call(addr, &drawer, "GET", &format!("{path}/stamp"), b"").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let stamp = text_of(&page, "stamp");
+    assert!(!stamp.is_empty());
+    assert_eq!(text_of(&parsed(&body), "stamp"), stamp);
+
+    // Another organisation reaches none of it.
+    for (method, body) in [
+        ("GET", Vec::new()),
+        ("POST", pin_body("juniper", v, "read")),
+    ] {
+        let p = if method == "GET" {
+            path.clone()
+        } else {
+            pin.clone()
+        };
+        let (status, _) = call(addr, &other.steward, method, &p, &body).await;
+        assert_ne!(status, "200", "{method} {p}");
+        let theirs = if method == "GET" {
+            engines_path(&other, design)
+        } else {
+            format!("{}/pin", engines_path(&other, design))
+        };
+        let (status, _) = call(addr, &other.steward, method, &theirs, &body).await;
+        assert_ne!(status, "200", "{method} {theirs}");
+    }
+    let (status, _) = call(addr, &other.steward, "GET", &format!("{path}/stamp"), b"").await;
+    assert_ne!(status, "200", "stamp of another organisation's design");
+    let mut conn = pool.get().await.unwrap();
+    let tx = conn.transaction().await.unwrap();
+    tx.execute(
+        "SELECT set_config('app.tenant_id', $1, true)",
+        &[&other.organisation.to_string()],
+    )
+    .await
+    .unwrap();
+    let seen: i64 = tx
+        .query_one("SELECT count(*) FROM design_engine_pins", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(seen, 0);
+    drop(tx);
+    // The operator plane counts it (Admin › Engines shows counts only).
+    let tx = conn.transaction().await.unwrap();
+    tx.execute(
+        "SELECT set_config('app.operator_custody', 'yes', true)",
+        &[],
+    )
+    .await
+    .unwrap();
+    let counted: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM design_engine_pins WHERE design_id = $1",
+            &[&design.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(counted, 1);
+    drop(tx);
+
+    // The pin is on the organisation's chain, once.
+    let su = support::superuser_client_on_test_database().await;
+    let entries: i64 = su
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE chain_kind = 'org' \
+             AND entry_type = 'design_engine_pinned' AND organisation_id = $1",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(entries, 1);
 }

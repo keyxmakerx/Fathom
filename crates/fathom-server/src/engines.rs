@@ -26,9 +26,17 @@
 //!
 //! # What this does not do yet
 //!
-//! - **Pinning per design** (ADR-0044 Rule 4's second half): a design does not yet record the
-//!   engine versions it was drawn against, and only one version of an engine is installed at a
-//!   time. A follow-up.
+//! # Pinned per design
+//!
+//! Every version installed is kept (`engine_versions`, migration `0171`), and a design reads with
+//! the version it was first read with (`design_engine_pins`, `0172`; `engine_pins.rs` sets and
+//! moves them). [`resolve`] decides what each design is served: the pinned version while it
+//! keeps every secret its engine has ever named and every secret the image ships, and the version
+//! in use otherwise. A paste is read and redacted with one dictionary (`fathom_ingest::ingest`),
+//! so the pinned version is the gate too, and a pin never holds back redaction.
+//!
+//! # What this does not do yet
+//!
 //! - **The redaction-unproven refusal** (ADR-0044 §7): the page shows which platforms name no
 //!   secret; the paste sheet does not yet refuse them, because four of the image's dictionaries
 //!   name none today and refusing would stop those pastes. A follow-up, with its own card.
@@ -869,7 +877,16 @@ async fn record_install(
         changed_seq: appended.seq,
         row_version: current.map_or(1, |r| r.row_version + 1),
     };
-    row.write(tx, ring, current.is_none()).await
+    row.write(tx, ring, current.is_none()).await?;
+    // Kept for a design that reads with it. A version number used here only ever comes back
+    // byte for byte (`version_digests`), so a row already kept is this one.
+    tx.execute(
+        "INSERT INTO engine_versions (engine_id, version, bundle, bundle_sha256) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (engine_id, version) DO NOTHING",
+        &[id, &version, &bundle, &checked.sha256.as_slice()],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Enable, disable or remove an engine. `if_version` is the row version the page read.
@@ -1269,14 +1286,110 @@ fn short_of(ctx: &EngineContext, row: &EngineRow, d: &engine_pack::PlatformDict)
     missing
 }
 
-pub async fn served(
+/// How one engine stands for one design: the version it is served, and why that one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// No pin: the version in use (and no design asked, or this design never read with it).
+    Unpinned,
+    /// Pinned to the version in use.
+    Current(i32),
+    /// Pinned to an older kept version, which is what this design is served.
+    Held(i32),
+    /// Pinned to a version it is not served, and why: the version in use is served instead.
+    Moved { from: i32, why: String },
+}
+
+/// One enabled engine as a design is served it.
+#[derive(Clone)]
+pub struct Resolved {
+    row: EngineRow,
+    /// The version in use.
+    pub current: Arc<Checked>,
+    /// What this design reads with: `current`, or the version it is held to.
+    pub served: Arc<Checked>,
+    pub hold: Hold,
+}
+
+impl Resolved {
+    pub fn engine(&self) -> &str {
+        &self.row.id
+    }
+}
+
+/// A kept version's pack, if it may still be served to a design pinned to it: kept, the bytes
+/// the sealed row's `version_digests` names, passing every check, reading the same platforms as
+/// the version in use, older than it, and destroying every secret the engine has ever named and
+/// the image ships ([`short_of`], the rule serving already holds every dictionary to). `Err`
+/// says, in a sentence for the design's people, why the version in use is served instead.
+async fn hold(
+    tx: &Transaction<'_>,
+    ctx: &EngineContext,
+    row: &EngineRow,
+    current: &Checked,
+    version: i32,
+) -> Result<Result<Arc<Checked>, String>, EngineError> {
+    use sha2::{Digest, Sha256};
+    let in_use = current.manifest.version;
+    if version > in_use {
+        return Ok(Err(format!(
+            "the operator set this engine back to version {in_use}"
+        )));
+    }
+    let Some(found) = tx
+        .query_opt(
+            "SELECT bundle FROM engine_versions WHERE engine_id = $1 AND version = $2",
+            &[&row.id, &version],
+        )
+        .await?
+    else {
+        return Ok(Err(format!("version {version} is no longer kept")));
+    };
+    let bundle: Vec<u8> = found.get(0);
+    let named = row.version_digests.get(&version);
+    if !named.is_some_and(|d| crypto::ct_eq(&Sha256::digest(&bundle), d)) {
+        tracing::error!(engine = %row.id, version, "a kept engine version is not the one its sealed row names; it is not served");
+        return Ok(Err(format!(
+            "the kept copy of version {version} is not the one installed"
+        )));
+    }
+    let old = match ctx.checked(&bundle) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(Err(format!(
+                "version {version} no longer passes its check: {e}"
+            )))
+        }
+    };
+    let platforms = |c: &Checked| -> BTreeSet<String> {
+        c.dictionaries.iter().map(|d| d.platform.clone()).collect()
+    };
+    if platforms(&old) != platforms(current) {
+        return Ok(Err(format!(
+            "version {in_use} reads other platforms than version {version}"
+        )));
+    }
+    if old
+        .dictionaries
+        .iter()
+        .any(|d| !short_of(ctx, row, d).is_empty())
+    {
+        return Ok(Err(format!(
+            "version {in_use} destroys secrets version {version} does not, and a design never \
+             redacts less than the newest"
+        )));
+    }
+    Ok(Ok(old))
+}
+
+/// Every enabled engine that verifies, and the version each is served to a design with these
+/// `pins` (engine → version; empty for no design). Sorted by engine id.
+pub async fn resolve(
     tx: &Transaction<'_>,
     ring: &KeyRing,
     ctx: &EngineContext,
-) -> Result<Json, EngineError> {
-    let trusted = trusted_map(&read_keys(tx, ring).await?);
-    let mut engines = Vec::new();
-    let mut dictionaries = Vec::new();
+    pins: &BTreeMap<String, i32>,
+) -> Result<Vec<Resolved>, EngineError> {
+    let mut out = Vec::new();
     for (row, ok) in read_rows(tx, ring).await? {
         if !ok || row.state != EngineState::Enabled {
             continue;
@@ -1284,15 +1397,92 @@ pub async fn served(
         let Some(bundle) = row.bundle.as_deref() else {
             continue;
         };
-        let checked = match ctx.checked(bundle) {
+        let current = match ctx.checked(bundle) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!(engine = %row.id, error = %e, "an installed engine no longer passes its check; it is not served");
                 continue;
             }
         };
+        let in_use = current.manifest.version;
+        let (served, hold_is) = match pins.get(&row.id).copied() {
+            None => (Arc::clone(&current), Hold::Unpinned),
+            Some(v) if v == in_use => (Arc::clone(&current), Hold::Current(v)),
+            Some(v) => match hold(tx, ctx, &row, &current, v).await? {
+                Ok(old) => (old, Hold::Held(v)),
+                Err(why) => (Arc::clone(&current), Hold::Moved { from: v, why }),
+            },
+        };
+        out.push(Resolved {
+            row,
+            current,
+            served,
+            hold: hold_is,
+        });
+    }
+    Ok(out)
+}
+
+/// At most this many statements are named each way in an upgrade offer; the rest are counted.
+const OFFER_NAMED: usize = 12;
+
+/// What reading with the version in use would change for a design held to an older one, by
+/// statement: what it reads that the older does not, and the other way. Both are
+/// dictionary-to-dictionary (raw configs are not kept to read again). Every statement is shown
+/// only as plain words, never with a character the browser could take as markup or a control.
+fn offer_json(old: &Checked, new: &Checked) -> Json {
+    let paths = |c: &Checked| -> BTreeSet<String> {
+        c.dictionaries
+            .iter()
+            .flat_map(|d| {
+                d.compiled
+                    .entry_paths()
+                    .into_iter()
+                    .map(move |p| format!("{}: {p}", d.platform))
+            })
+            .collect()
+    };
+    let (was, now) = (paths(old), paths(new));
+    let named = |set: Vec<&String>| -> Json {
+        let mut m = BTreeMap::new();
+        m.insert("count".into(), Json::Int(set.len() as i64));
+        m.insert(
+            "named".into(),
+            Json::Arr(
+                set.into_iter()
+                    .filter(|p| !p.chars().any(crate::field_defs::is_unsafe_char))
+                    .take(OFFER_NAMED)
+                    .map(|p| Json::Str(p.clone()))
+                    .collect(),
+            ),
+        );
+        Json::Obj(m)
+    };
+    let mut m = BTreeMap::new();
+    m.insert("reads_more".into(), named(now.difference(&was).collect()));
+    m.insert("reads_fewer".into(), named(was.difference(&now).collect()));
+    Json::Obj(m)
+}
+
+/// `GET /engines/dictionaries`' answer (no design) and a design's (`pins`): every enabled engine
+/// that verifies and the dictionaries of the version it is served, then the image's dictionary
+/// for any platform none of those guards (the floor), sorted by platform. For a design, each
+/// engine also says its pin and, when held to an older version, what the version in use would
+/// change.
+pub async fn served(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    ctx: &EngineContext,
+    pins: Option<&BTreeMap<String, i32>>,
+) -> Result<Json, EngineError> {
+    let trusted = trusted_map(&read_keys(tx, ring).await?);
+    let none = BTreeMap::new();
+    let mut engines = Vec::new();
+    let mut dictionaries = Vec::new();
+    for r in resolve(tx, ring, ctx, pins.unwrap_or(&none)).await? {
+        let checked = &r.served;
         let mut e = BTreeMap::new();
-        e.insert("engine".into(), Json::Str(row.id.clone()));
+        e.insert("engine".into(), Json::Str(r.row.id.clone()));
         e.insert("name".into(), Json::Str(checked.manifest.name.clone()));
         e.insert("version".into(), Json::Int(checked.manifest.version.into()));
         e.insert(
@@ -1307,14 +1497,38 @@ pub async fn served(
             ),
         );
         trust_json(&mut e, &Trust::of(checked.signer.as_ref(), &trusted));
+        if pins.is_some() {
+            e.insert(
+                "newest".into(),
+                Json::Int(r.current.manifest.version.into()),
+            );
+            let (pinned, held, moved) = match &r.hold {
+                Hold::Unpinned => (Json::Null, false, Json::Null),
+                Hold::Current(v) => (Json::Int((*v).into()), false, Json::Null),
+                Hold::Held(v) => (Json::Int((*v).into()), true, Json::Null),
+                Hold::Moved { from, why } => {
+                    (Json::Int((*from).into()), false, Json::Str(why.clone()))
+                }
+            };
+            e.insert("pinned".into(), pinned);
+            e.insert("held".into(), Json::Bool(held));
+            e.insert("moved".into(), moved);
+            if held {
+                e.insert("offer".into(), offer_json(checked, &r.current));
+            }
+        }
         engines.push(Json::Obj(e));
         for d in &checked.dictionaries {
-            let missing = short_of(ctx, &row, d);
+            let missing = short_of(ctx, &r.row, d);
             if !missing.is_empty() {
-                tracing::error!(engine = %row.id, platform = %d.platform, missing = %missing.join("; "), "an enabled engine's dictionary destroys fewer secrets than it must; the shipped one guards its platform");
+                tracing::error!(engine = %r.row.id, platform = %d.platform, missing = %missing.join("; "), "an enabled engine's dictionary destroys fewer secrets than it must; the shipped one guards its platform");
                 continue;
             }
-            dictionaries.push((d.platform.clone(), dictionary_json(d, &row.id, false)));
+            let mut j = dictionary_json(d, &r.row.id, false);
+            if let Json::Obj(m) = &mut j {
+                m.insert("version".into(), Json::Int(checked.manifest.version.into()));
+            }
+            dictionaries.push((d.platform.clone(), j));
         }
     }
     let served: BTreeSet<String> = dictionaries.iter().map(|(p, _)| p.clone()).collect();
@@ -1322,13 +1536,27 @@ pub async fn served(
         dictionaries.push((d.platform.clone(), dictionary_json(&d, &engine, true)));
     }
     dictionaries.sort_by(|a, b| a.0.cmp(&b.0));
+    let dictionaries: Vec<Json> = dictionaries.into_iter().map(|(_, j)| j).collect();
     let mut out = BTreeMap::new();
+    out.insert("stamp".into(), Json::Str(stamp_of(&dictionaries)));
     out.insert("engines".into(), Json::Arr(engines));
-    out.insert(
-        "dictionaries".into(),
-        Json::Arr(dictionaries.into_iter().map(|(_, j)| j).collect()),
-    );
+    out.insert("dictionaries".into(), Json::Arr(dictionaries));
     Ok(Json::Obj(out))
+}
+
+/// What the browser's gate would load, in one digest: the dictionaries exactly as served (platform,
+/// engine, version, floor, every file). A tab compares it with the one it booted with before each
+/// paste, and boots again when they differ, so it never reads with dictionaries the server no longer
+/// serves (a newer version that destroys more, an engine turned off, a Steward's choice elsewhere).
+fn stamp_of(dictionaries: &[Json]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for d in dictionaries {
+        let bytes = d.to_canonical_bytes();
+        h.update((bytes.len() as u64).to_be_bytes());
+        h.update(&bytes);
+    }
+    crypto::hex(&h.finalize())
 }
 
 /// Admin › Engines: every engine (removed and unverifiable ones included, said so), the
@@ -1384,6 +1612,30 @@ pub async fn overview(
             _ => None,
         };
         e.insert("problem".into(), problem.map_or(Json::Null, Json::Str));
+        // Every version kept, and how many designs read with each (counts only: the operator
+        // is not shown which designs).
+        let kept = tx
+            .query(
+                "SELECT v.version, count(p.design_id) FROM engine_versions v \
+                 LEFT JOIN design_engine_pins p \
+                   ON p.engine_id = v.engine_id AND p.version = v.version \
+                 WHERE v.engine_id = $1 GROUP BY v.version ORDER BY v.version",
+                &[&row.id],
+            )
+            .await?;
+        e.insert(
+            "kept".into(),
+            Json::Arr(
+                kept.iter()
+                    .map(|k| {
+                        let mut m = BTreeMap::new();
+                        m.insert("version".into(), Json::Int(k.get::<_, i32>(0).into()));
+                        m.insert("designs".into(), Json::Int(k.get::<_, i64>(1)));
+                        Json::Obj(m)
+                    })
+                    .collect(),
+            ),
+        );
         if let Some(Ok(c)) = &checked {
             if row.state == EngineState::Enabled {
                 served.extend(
@@ -1505,7 +1757,7 @@ async fn dictionaries(
         .map(|_| ())
         .map_err(Refusal::from);
     let answer = match verified {
-        Ok(()) => Some(served(&tx, &state.ring, &state.ctx).await),
+        Ok(()) => Some(served(&tx, &state.ring, &state.ctx, None).await),
         Err(_) => None,
     };
     tx.commit()

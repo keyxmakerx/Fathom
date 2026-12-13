@@ -251,6 +251,25 @@ impl Dictionary {
             .collect()
     }
 
+    /// Every statement this dictionary reads, as words: each entry's path with `$` for a
+    /// capture, one per entry, sorted. Two versions of a dictionary compare by this to say what
+    /// a newer one reads that an older one does not (ADR-0044 Rule 4's upgrade offer).
+    pub fn entry_paths(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .map(|e| {
+                e.path
+                    .iter()
+                    .map(|seg| match seg {
+                        PathSeg::Literal(text) => text.as_str(),
+                        PathSeg::Capture(_) => "$",
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
     /// Whether every statement `shape` describes still has its secret destroyed here, decided
     /// by this dictionary's own matcher ([`Dictionary::lookup`], visit budget and all), not by
     /// comparing shapes. Every statement the shape describes is tried in each way this

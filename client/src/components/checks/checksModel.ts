@@ -29,9 +29,11 @@ export const totalCount = (r: Pick<ChecksResult, 'refuse' | 'warn' | 'idea'>): n
 export const NARROW_CANVAS_PX = 720;
 
 /** Whether the panel is open when the user has not chosen: only for refusals and warnings, and only on a canvas
- * wide enough to spare the room. Ideas alone never open it. */
-export function defaultOpen(r: Pick<ChecksResult, 'refuse' | 'warn'> | null, canvasWidth: number | null): boolean {
-  return r != null && r.refuse + r.warn > 0 && canvasWidth != null && canvasWidth >= NARROW_CANVAS_PX;
+ * wide enough to spare the room. Ideas alone never open it. At a tablet's width or less (`isTabletNow`) it starts
+ * folded to its tab, count showing: at 768 it opened beside a 740px canvas and left the drawing 500px (sign-off
+ * ui-r1-narrow, the canvas fills its pane). */
+export function defaultOpen(r: Pick<ChecksResult, 'refuse' | 'warn'> | null, canvasWidth: number | null, tablet = false): boolean {
+  return !tablet && r != null && r.refuse + r.warn > 0 && canvasWidth != null && canvasWidth >= NARROW_CANVAS_PX;
 }
 
 /** The lines the panel prints under the summary, in the order it prints them. */

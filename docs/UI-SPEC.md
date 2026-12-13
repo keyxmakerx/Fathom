@@ -478,7 +478,8 @@ person shows **Through teams**: each team they are in and what it gives, and any
   kinds in the picker at the top, even with the Sheet chosen at a desk. Find's list shows the name and
   Where (or the next column); the rest is on the row's page.
 - Canvas on a phone is to look at: "View only", Undo off. It fits the whole drawing when it opens, on
-  a phone and at any width up to 1024px (sign-off ui-r1-narrow).
+  a phone and at any width up to 1024px (sign-off ui-r1-narrow). At those widths Checks never opens by itself;
+  it waits on its tab with its count, so the canvas keeps its pane.
 - **Home narrower than 1200px**: Getting started, You and Help sit under the page, on the Designs tab
   only. **Narrower than 1000px**: the organisations are one picker above the page.
 - **Scan** is a full-screen sheet: camera with a frame where the browser can read codes, otherwise the

@@ -140,7 +140,7 @@ export function ListToolbar(props: ListToolbarProps) {
           </button>
         ) : null}
         {filter ? (
-          <span className="inv-filter-pair">
+          <span className="inv-filter-pair inv-toolbar__filter">
             <button type="button" className="btn-quiet" aria-expanded={filter.shown} onClick={filter.onToggle}>
               Filter
             </button>

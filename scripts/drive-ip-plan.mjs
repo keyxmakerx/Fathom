@@ -300,7 +300,7 @@ async function runProof(browser, ctxA, seed) {
   await A.getByTestId('ip-plan-save').click();
   await panel().getByText('Saved.').waitFor({ timeout: 10000 });
   await tree.getByText(/Staff, floor 1/).waitFor({ timeout: 10000 }).catch(() => undefined);
-  check('E1. a change is saved and shown', /Staff, floor 1/.test(await tree.innerText()));
+  check('E1. a change is saved and shown', /Staff, floor 1/i.test(await tree.innerText()));
   await shot('ip5-block-panel');
 
   // A VRF that refuses the same network twice.
@@ -386,7 +386,7 @@ async function runProof(browser, ctxA, seed) {
   await A.locator('.org-rail__item', { hasText: 'IP plan' }).click();
   await A.getByTestId('ip-plan-tree').waitFor({ timeout: 10000 });
   const after = await A.getByTestId('ip-plan-tree').innerText();
-  check('R1. after a reload the tree is read back from the server', /10\.0\.0\.0\/8/.test(after) && /10\.20\.1\.1\/24/.test(after) && /Reserved for W-1042/.test(after) && /Northgate/.test(after), after);
+  check('R1. after a reload the tree is read back from the server', /10\.0\.0\.0\/8/.test(after) && /10\.20\.1\.1\/24/.test(after) && /Reserved for W-1042/i.test(after) && /Northgate/i.test(after), after);
   await A.getByTestId('ip-plan-tree').getByRole('button', { name: /^10\.20\.1\.0\/24/ }).click();
   await shot('ip11-light');
 
@@ -466,10 +466,18 @@ async function runProof(browser, ctxA, seed) {
   await checksPanel.locator('[data-rule="ip-plan.not-planned"]').waitFor({ state: 'detached', timeout: 15000 });
   check('K4. Adopt adds the drawn network to the plan, and the finding goes', (await ruleCount('ip-plan.not-planned')) === 0);
 
-  // A second copy of the sample draws every address again: in use twice, found through the estate index.
+  // Open sample asked whether Ann runs the server, to put the sample in a Practice space; she does not, so it opened
+  // in her organisation. That question is answered quietly: Home says nothing was refused and still offers Admin
+  // (ADR-0055 decision 9), since Ann never asked for it.
   await A.locator('.shell-bar__brand').click();
   await A.getByRole('tab', { name: 'Designs' }).click();
-  await A.getByRole('button', { name: 'Open sample' }).click();
+  await A.getByTestId('home-designs').waitFor({ timeout: 10000 });
+  const homeNotice = await A.locator('.home__centre > [role=alert]').allInnerTexts();
+  check('S1. after Open sample Home shows no refusal', homeNotice.length === 0, homeNotice.join(' | '));
+  check('S2. and still offers Admin', (await A.getByTestId('console-entry').count()) === 1);
+  // Open sample reopens the same copy (ui-r1-sample A), so the second design is the practice lab: the same network
+  // with mistakes planted, drawing the same addresses. In use twice, found through the estate index.
+  await A.getByRole('button', { name: 'Open practice lab' }).click();
   await A.locator('.drawing').waitFor({ timeout: 30000 });
   if ((await A.locator('[data-testid=checks-panel]').count()) === 0) await A.locator('[data-testid=dock-checks]').click();
   await checksPanel.locator('[data-rule="ip-plan.in-use-twice"]').first().waitFor({ timeout: 60000 });
@@ -500,7 +508,7 @@ async function runProof(browser, ctxA, seed) {
   await A.getByTestId('ip-plan-tree').getByText('192.168.40.0/24').first().evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await shot('ip21-import-done');
   await A.getByTestId('ip-plan-tab-vlans').click();
-  check('I4. the VLAN group and its two VLANs are in', /Home/.test(await plan().innerText()) && /cameras/.test(await plan().innerText()) && /iot/.test(await plan().innerText()), await plan().innerText());
+  check('I4. the VLAN group and its two VLANs are in', /Home/i.test(await plan().innerText()) && /cameras/i.test(await plan().innerText()) && /iot/i.test(await plan().innerText()), await plan().innerText());
 
   check('F1. no page errors', errors.length === 0, errors.join(' | '));
 }

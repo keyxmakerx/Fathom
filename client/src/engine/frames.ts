@@ -15,6 +15,10 @@ export interface PlatformDictionary {
   platform: string;
   /** The installed engine it came from, when the server said. */
   engine?: string;
+  /** That engine's version, when the server said: for a design, the one it reads with. */
+  version?: number;
+  /** The image's own dictionary, served because no engine in use covers this platform. */
+  floor?: boolean;
   files: readonly { name: string; source: string }[];
 }
 

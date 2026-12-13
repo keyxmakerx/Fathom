@@ -90,7 +90,7 @@ macro_rules! custody {
 async fn served(pool: &Pool, ring: &KeyRing, ctx: &EngineContext) -> BTreeMap<String, Json> {
     let mut client = pool.get().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    let Json::Obj(page) = engines::served(&tx, ring, ctx).await.expect("served") else {
+    let Json::Obj(page) = engines::served(&tx, ring, ctx, None).await.expect("served") else {
         panic!("not an object")
     };
     tx.commit().await.unwrap();
@@ -112,7 +112,7 @@ async fn served(pool: &Pool, ring: &KeyRing, ctx: &EngineContext) -> BTreeMap<St
 async fn floor_platforms(pool: &Pool, ring: &KeyRing, ctx: &EngineContext) -> Vec<String> {
     let mut client = pool.get().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    let page = engines::served(&tx, ring, ctx).await.expect("served");
+    let page = engines::served(&tx, ring, ctx, None).await.expect("served");
     tx.commit().await.unwrap();
     let Json::Arr(list) = field(&page, "dictionaries") else {
         panic!("no dictionaries")
@@ -719,4 +719,260 @@ async fn the_rule_holds_through_remove_enable_serving_and_the_image() {
         .find(|e| field(e, "engine") == &Json::Str("juniper".into()))
         .unwrap();
     assert_eq!(field(row, "version"), &Json::Int(1));
+}
+
+/// Juniper's tree pack at `version`, each file's text passed through `edit(path, text)`.
+fn juniper_edited(version: i32, edit: impl Fn(&str, String) -> String) -> Vec<u8> {
+    let body = engine_pack::build_body_from_tree(&root(), "juniper", &schema()).unwrap();
+    let opened = engine_pack::open(&body).unwrap();
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for (p, b) in &opened.files {
+        let text = String::from_utf8(b.to_vec()).unwrap();
+        let text = if *p == "engine.yaml" {
+            text.replace("version: 1", &format!("version: {version}"))
+        } else {
+            edit(p, text)
+        };
+        files.insert((*p).to_owned(), text.into_bytes());
+    }
+    engine_pack::encode_body(&files)
+}
+
+const DOMAIN_NAME: &str = "system domain-name $";
+
+/// Version 2 reads no `domain-name` on an SRX; nothing else changes, secrets included.
+fn without_domain_name(path: &str, text: String) -> String {
+    if !path.ends_with("junos-srx/system.yaml") {
+        return text;
+    }
+    let start = text
+        .find("  - id: junos-srx/system.domain-name\n")
+        .expect("the SRX domain-name entry moved; update this test");
+    let end = start
+        + text[start..]
+            .find("\n\n")
+            .expect("an entry ends in a blank line")
+        + 2;
+    format!("{}{}", &text[..start], &text[end..])
+}
+
+/// Version 3 also names a second TACACS+ key as secret: it destroys more than versions 1 and 2.
+fn with_a_second_tacacs_key(path: &str, text: String) -> String {
+    let text = without_domain_name(path, text);
+    if !path.ends_with("junos-srx/system.yaml") {
+        return text;
+    }
+    let entry = "  - id: junos-srx/system.tacplus-server.secret\n";
+    let at = text
+        .find(entry)
+        .expect("the TACACS+ entry moved; update this test");
+    format!(
+        "{}  - id: junos-srx/system.tacplus-backup.secret\n    path: [system, tacplus-backup, \"$ip\", secret, \"$v\"]\n    secret: {{ label: tacacs-key }}\n    versions: \"*\"\n    reviewed_by: <named human>\n\n{}",
+        &text[..at],
+        &text[at..]
+    )
+}
+
+async fn resolved(
+    pool: &Pool,
+    ring: &KeyRing,
+    ctx: &EngineContext,
+    pinned: Option<i32>,
+) -> (i32, engines::Hold) {
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let pins: BTreeMap<String, i32> = pinned
+        .map(|v| ("juniper".to_owned(), v))
+        .into_iter()
+        .collect();
+    let all = engines::resolve(&tx, ring, ctx, &pins)
+        .await
+        .expect("resolve");
+    tx.commit().await.unwrap();
+    let r = all
+        .into_iter()
+        .find(|r| r.engine() == "juniper")
+        .expect("juniper is served");
+    (r.served.manifest.version, r.hold)
+}
+
+fn moved_because(hold: &engines::Hold, words: &str) -> bool {
+    matches!(hold, engines::Hold::Moved { why, .. } if why.contains(words))
+}
+
+/// ADR-0044 Rule 4's second half, at the serving end: a design pinned to an older version is
+/// served it while it destroys everything the newest does, and the newest once it does not.
+#[tokio::test]
+async fn a_design_reads_with_its_version_until_a_newer_one_destroys_more() {
+    let (pool, dep) = deployment_tagged("engines_pins").await;
+    let ring = ring();
+    let ctx = context();
+    engines::seed_on_start(&pool, &ring, &dep, &ctx)
+        .await
+        .expect("seed");
+
+    // Version 2 only reads less.
+    let v2 = juniper_edited(2, without_domain_name);
+    custody!(pool, |tx| engines::install(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &v2,
+        Ticks::NONE
+    )
+    .await
+    .expect("version 2 installs"));
+
+    assert_eq!(
+        resolved(&pool, &ring, &ctx, None).await,
+        (2, engines::Hold::Unpinned)
+    );
+    assert_eq!(
+        resolved(&pool, &ring, &ctx, Some(2)).await,
+        (2, engines::Hold::Current(2))
+    );
+    assert_eq!(
+        resolved(&pool, &ring, &ctx, Some(1)).await,
+        (1, engines::Hold::Held(1))
+    );
+    let (v, hold) = resolved(&pool, &ring, &ctx, Some(7)).await;
+    assert!(
+        v == 2 && moved_because(&hold, "set this engine back to version 2"),
+        "{hold:?}"
+    );
+
+    // A design held to version 1 is told what version 2 would change, and served version 1's
+    // dictionaries.
+    {
+        let mut client = pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let pins = BTreeMap::from([("juniper".to_owned(), 1)]);
+        let page = engines::served(&tx, &ring, &ctx, Some(&pins))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let Json::Arr(list) = field(&page, "engines") else {
+            panic!()
+        };
+        let j = list
+            .iter()
+            .find(|e| field(e, "engine") == &Json::Str("juniper".into()))
+            .unwrap();
+        assert_eq!(field(j, "version"), &Json::Int(1));
+        assert_eq!(field(j, "newest"), &Json::Int(2));
+        assert_eq!(field(j, "held"), &Json::Bool(true));
+        let fewer = field(field(j, "offer"), "reads_fewer");
+        assert_eq!(field(fewer, "count"), &Json::Int(1), "{fewer:?}");
+        assert_eq!(
+            field(fewer, "named"),
+            &Json::Arr(vec![Json::Str(format!("junos-srx: {DOMAIN_NAME}"))])
+        );
+        let Json::Arr(dicts) = field(&page, "dictionaries") else {
+            panic!()
+        };
+        let srx = dicts
+            .iter()
+            .find(|d| field(d, "platform") == &Json::Str("junos-srx".into()))
+            .unwrap();
+        assert_eq!(field(srx, "version"), &Json::Int(1));
+    }
+
+    let stamp_held = {
+        let mut client = pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let pins = BTreeMap::from([("juniper".to_owned(), 1)]);
+        let page = engines::served(&tx, &ring, &ctx, Some(&pins))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        field(&page, "stamp").clone()
+    };
+
+    // A kept copy that is not the bytes the sealed row names is never served.
+    let su = support::superuser_on_isolated("engines_pins").await;
+    su.execute(
+        "UPDATE engine_versions SET bundle = $1 WHERE engine_id = 'juniper' AND version = 1",
+        &[&v2],
+    )
+    .await
+    .unwrap();
+    let (v, hold) = resolved(&pool, &ring, &ctx, Some(1)).await;
+    assert!(
+        v == 2 && moved_because(&hold, "is not the one installed"),
+        "{hold:?}"
+    );
+    su.execute(
+        "UPDATE engine_versions SET bundle = $1 WHERE engine_id = 'juniper' AND version = 1",
+        &[&juniper(1, None)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        resolved(&pool, &ring, &ctx, Some(1)).await,
+        (1, engines::Hold::Held(1))
+    );
+
+    // Version 3 destroys a secret 1 and 2 do not: neither is served any more.
+    let v3 = juniper_edited(3, with_a_second_tacacs_key);
+    custody!(pool, |tx| engines::install(
+        &tx,
+        &ring,
+        &dep,
+        &ctx,
+        "op_test",
+        &v3,
+        Ticks::NONE
+    )
+    .await
+    .expect("version 3 installs"));
+    // A tab that booted with version 1 sees the stamp change, so it boots again before its next paste.
+    {
+        let mut client = pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let pins = BTreeMap::from([("juniper".to_owned(), 1)]);
+        let page = engines::served(&tx, &ring, &ctx, Some(&pins))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_ne!(field(&page, "stamp"), &stamp_held);
+        let Json::Arr(dicts) = field(&page, "dictionaries") else {
+            panic!()
+        };
+        let srx = dicts
+            .iter()
+            .find(|d| field(d, "platform") == &Json::Str("junos-srx".into()))
+            .unwrap();
+        assert_eq!(field(srx, "version"), &Json::Int(3));
+    }
+    for pinned in [1, 2] {
+        let (v, hold) = resolved(&pool, &ring, &ctx, Some(pinned)).await;
+        assert!(
+            v == 3
+                && moved_because(
+                    &hold,
+                    &format!("destroys secrets version {pinned} does not")
+                ),
+            "{hold:?}"
+        );
+    }
+
+    // Admin › Engines lists every version kept.
+    let page = custody!(pool, |tx| engines::overview(&tx, &ring, &ctx)
+        .await
+        .unwrap());
+    let Json::Arr(list) = field(&page, "engines") else {
+        panic!()
+    };
+    let j = list
+        .iter()
+        .find(|e| field(e, "engine") == &Json::Str("juniper".into()))
+        .unwrap();
+    let Json::Arr(kept) = field(j, "kept") else {
+        panic!()
+    };
+    let versions: Vec<&Json> = kept.iter().map(|k| field(k, "version")).collect();
+    assert_eq!(versions, [&Json::Int(1), &Json::Int(2), &Json::Int(3)]);
+    assert!(kept.iter().all(|k| field(k, "designs") == &Json::Int(0)));
 }
