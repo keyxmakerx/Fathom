@@ -403,3 +403,60 @@ snmp-server user u5 grp1 auth-sha512 Sha512Pass1 priv-3des TripleDes1",
         ],
     );
 }
+
+/// Each credential line is dropped under the label `secrets.yaml` names for it (ADR-0044 Rule 2:
+/// the platform names its secrets), in the EdgeSwitch reference's forms (read 2026-12-12).
+#[test]
+fn credentials_carry_their_label() {
+    use fathom_ingest::redact::RedactLabel::{Password, SnmpCommunity, TacacsKey, Unknown};
+    let paste = capture().replace(
+        "tacacs-server keystring TacKeyString9\n",
+        "tacacs-server keystring TacKeyString9\n\
+         snmp-server user u4 grp1 auth-md5-key 0123456789abcdef0123456789abcdef\n\
+         line ssh\n\
+         password Ssh-Pass-12 encrypted\n\
+         exit\n",
+    );
+    let out = read(&paste);
+    let mut seen = 0;
+    let mut long = false;
+    for (ordinal, line) in paste.lines().enumerate() {
+        let labels: Vec<_> = out
+            .drops
+            .entries
+            .iter()
+            .filter(|e| e.ordinal.0 as usize == ordinal)
+            .map(|e| e.label)
+            .collect();
+        // A line after a credential line of 79 characters or more is destroyed whole as its
+        // possible wrap, under `unknown` (README-omada-sw.md).
+        let after_long =
+            std::mem::replace(&mut long, line.chars().count() >= 79 && !labels.is_empty());
+        let want = if after_long || line == format!("password {HEX128_B} encrypted") {
+            // The 80-character `enable password` line takes `line console` with it as its
+            // possible wrap, so the console's password is read outside its block.
+            Unknown
+        } else if line.starts_with("snmp-server community") || line.starts_with("snmp-server host")
+        {
+            SnmpCommunity
+        } else if line.starts_with("radius server") || line.starts_with("tacacs-server key ") {
+            TacacsKey
+        } else if line.starts_with("tacacs-server keystring") {
+            // The reference gives `tacacs-server keystring` with no value (it prompts), so no
+            // entry names this form; the keyword rule still destroys it.
+            Unknown
+        } else if line.starts_with("username")
+            || line.starts_with("enable password")
+            || line.starts_with("password")
+            || line.starts_with("snmp-server user")
+        {
+            Password
+        } else {
+            continue;
+        };
+        assert_eq!(labels, vec![want], "{line}");
+        seen += 1;
+    }
+    assert_eq!(seen, 18);
+    assert!(!out.capture.text().contains("Ssh-Pass-12"));
+}

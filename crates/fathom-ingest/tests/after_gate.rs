@@ -500,7 +500,13 @@ fn takes_the_value_slot(words: &[&str], at: usize) -> bool {
             .trim_end_matches([':', '='])
             .trim_matches(['"', '\''])
             .to_lowercase();
-        if fathom_ingest::redact::names_a_secret(&bare) {
+        // `authentication text KEY`: VRRP and HSRP put the key after the type word `text` (EOS
+        // `vrrp ID peer authentication text KEY`, `corpus/dict/eos/secrets.yaml`), so a marker
+        // after `text` fills the key's own slot. Added when #472's prefix
+        // `vrrp 1 peer authentication text` met this sweep in combined PR 7.
+        let typed_key =
+            bare == "text" && i > 0 && words[i - 1].eq_ignore_ascii_case("authentication");
+        if fathom_ingest::redact::names_a_secret(&bare) || typed_key {
             named = true;
             break;
         }

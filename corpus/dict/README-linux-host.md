@@ -61,6 +61,15 @@ Linux puts an address on the interface itself, with no unit number. `schema/sche
 
 ## Secrets
 
+**Named, 2026-12-12.** `ip xfrm state` pasted with `ip addr` is read too: an SA's `src A dst B` header starts
+a record of its own and its `enc`, `auth`, `auth-trunc` and `aead` lines are named in `secrets.yaml`,
+so each key is dropped as a `psk` (ADR-0044 Rule 2). The forms are iproute2's own (`ip/ipxfrm.c`,
+`algo_types` and `__xfrm_algo_print`, github.com/iproute2/iproute2, read 2026-12-12). The gate also
+catches such a key wherever the paste is read: `0x` and at least ten hex digits two words after one
+of those type words (`redact::sa_key`). Ten, because the shortest key the kernel takes is 40 bits
+(`cbc(cast5)`, `cbc(blowfish)`: `sadb_alg_minbits = 40` in `net/xfrm/xfrm_algo.c`, torvalds/linux,
+read 2026-12-12), shorter than the long-hex detector sees.
+
 `ip addr` and `ip link` print no credentials of their own. What arrives with them is other output
 pasted in the same box, and two rules cover it:
 

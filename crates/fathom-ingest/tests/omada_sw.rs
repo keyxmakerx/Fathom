@@ -279,14 +279,15 @@ fn every_documented_credential_line_is_destroyed() {
 
 /// The words after a credential's first word go too: `cpwd` is followed by
 /// `emode DES epwd …` on the same line, and nothing after `cpwd` survives,
-/// whatever the safety-net sweep proposes for the first of those words.
+/// whatever the safety-net sweep proposes for the first of those words. Since
+/// `cpwd` and `epwd` joined the shared secret words (2026-12-12) the sweep
+/// destroys the line whole, `cpwd` with it, as it does every line naming one.
 #[test]
 fn nothing_after_the_first_keyword_survives() {
     let paste = "!T2600G-28TS\n#\nsnmp-server user ops local grp smode v3 slev authPriv cmode SHA cpwd Abc12345 emode DES epwd Def67890\n#\n";
     let out = read(paste);
     let line = stored_line(&out, "snmp-server user");
-    assert!(line.contains("cpwd "), "{line}");
-    let after = line.split("cpwd ").nth(1).unwrap_or_default();
+    let after = line.split("cpwd ").nth(1).unwrap_or(&line);
     for gone in ["Abc12345", "emode", "DES", "epwd", "Def67890"] {
         assert!(!after.contains(gone), "{gone} survived: {line}");
     }
@@ -412,4 +413,86 @@ fn only_the_bare_command_echo_is_skipped() {
 #[test]
 fn lone_carriage_returns_still_sniff() {
     assert!(looks_like_tplink(b"!T2600G-28TS\r#\rvlan 10\r"));
+}
+
+/// What each line of `paste` was dropped under, by line: empty where nothing was.
+fn labels_by_line(paste: &str) -> Vec<(String, Vec<fathom_ingest::redact::RedactLabel>)> {
+    let out = read(paste);
+    paste
+        .lines()
+        .enumerate()
+        .map(|(ordinal, line)| {
+            let labels = out
+                .drops
+                .entries
+                .iter()
+                .filter(|e| e.ordinal.0 as usize == ordinal)
+                .map(|e| e.label)
+                .collect();
+            (line.to_owned(), labels)
+        })
+        .collect()
+}
+
+/// Each credential line is dropped under the label `secrets.yaml` names for it (ADR-0044 Rule 2:
+/// the platform names its secrets), in the forms TP-Link's guides print (read 2026-12-12).
+#[test]
+fn credentials_carry_their_label() {
+    use fathom_ingest::redact::RedactLabel::{Password, SnmpCommunity, TacacsKey, Unknown};
+    let paste = format!(
+        "!T2600G-28TS\n#\n{CREDENTIALS}\
+user name guest1 secret 0 Gu3st-Pw\n\
+user name tplink privilege admin secret 5 $1$K>@=/'}}.Q7R2K9M4X8P1Z6W3N5B0LJHG$T2Y.\n\
+enable secret 0 Ena-Secret1\n\
+enable admin secret 0 Adm-Secret1\n\
+radius-server host 192.168.0.10 auth-port 1812 key 123456\n\
+radius-server host 192.168.0.10 auth-port 1812 timeout 8 retransmit 3 key 654321\n\
+tacacs-server host 192.168.0.20 auth-port 49 timeout 8 key 112233\n\
+tacacs-server host 192.168.0.21 port 49 timeout 8 key 332211\n\
+tacacs-server host 192.168.0.22 key 0 TacK3y2\n\
+snmp-server host 192.0.2.10 162 Tr4p-Comm smode v2c type trap\n\
+#\nend\n"
+    );
+    let mut seen = 0;
+    let mut long = false;
+    for (line, labels) in labels_by_line(&paste) {
+        // A line after a credential line of 79 characters or more is destroyed whole as its
+        // possible wrap, under `unknown` (README-omada-sw.md).
+        let after_long =
+            std::mem::replace(&mut long, line.chars().count() >= 79 && !labels.is_empty());
+        let want = if after_long {
+            Unknown
+        } else if line.starts_with("snmp-server community") || line.starts_with("snmp-server host")
+        {
+            SnmpCommunity
+        } else if line.starts_with("radius-server") || line.starts_with("tacacs-server") {
+            TacacsKey
+        } else if line.starts_with("user name")
+            || line.starts_with("enable")
+            || line.starts_with("snmp-server user")
+        {
+            Password
+        } else {
+            continue;
+        };
+        assert_eq!(labels, vec![want], "{line}");
+        seen += 1;
+    }
+    assert_eq!(seen, 24);
+    for secret in [
+        "Tr4p-Comm",
+        "Gu3st-Pw",
+        "Ena-Secret1",
+        "Adm-Secret1",
+        "123456",
+        "654321",
+        "112233",
+        "332211",
+        "TacK3y2",
+    ] {
+        assert!(
+            !read(&paste).capture.text().contains(secret),
+            "{secret} survived"
+        );
+    }
 }

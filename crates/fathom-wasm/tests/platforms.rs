@@ -6,10 +6,12 @@
 use fathom_ir::generated::ir_types::DeviceField;
 use fathom_wasm::protocol::{
     decode_reply, ReplyView, ERR_NOTHING_UNDERSTOOD, ERR_PASTE_FRAME, ERR_PLATFORM_CHOICE,
-    PASTE_PLATFORMS,
+    ERR_REDACTION_UNPROVEN, PASTE_PLATFORMS,
 };
 use fathom_wasm::shell::Shell;
-use fathom_wasm::{OP_EQUIP_ADD, OP_EXPORT_PLAIN, OP_PASTE, OP_PASTE_INTO, OP_REDACT_TEXT};
+use fathom_wasm::{
+    OP_DICT, OP_EQUIP_ADD, OP_EXPORT_PLAIN, OP_PASTE, OP_PASTE_INTO, OP_REDACT_TEXT,
+};
 
 #[allow(dead_code)]
 mod common;
@@ -809,5 +811,74 @@ fn an_arista_config_is_detected_read_and_no_credential_survives() {
         "Vlan11",
     ] {
         assert!(contains(&stored, kept), "{kept} was not stored");
+    }
+}
+
+/// ADR-0044 Rule 2: a platform whose dictionary names no secret is redaction-unproven, and a
+/// config read as it is refused, by detection or by name, through either paste door, and
+/// nothing is stored. The same paste is taken once the dictionary names its secrets.
+#[test]
+fn a_platform_that_names_no_secret_is_refused_and_nothing_is_stored() {
+    let mut shell = common::all_booted_shell();
+    platform_of(&shell.handle(OP_PASTE, &frame(0, &srx_config())));
+    // The EOS dictionary as an engine with no secret entries would ship it.
+    let reply = shell.handle(
+        OP_DICT,
+        &common::platform_frame_without("eos", "secrets.yaml"),
+    );
+    assert!(reply.is_empty(), "the stripped dictionary boots");
+    let before = shell.handle(OP_EXPORT_PLAIN, &[]);
+    for flags in [0, named("eos")] {
+        let (code, detail) = refusal(&shell.handle(OP_PASTE, &frame(flags, &eos_paste())));
+        assert_eq!(code, ERR_REDACTION_UNPROVEN, "{detail}");
+        assert_eq!(detail, "eos");
+        assert_eq!(
+            shell.handle(OP_EXPORT_PLAIN, &[]),
+            before,
+            "a refusal stores nothing"
+        );
+    }
+    let device = place(&mut shell, "eos");
+    let (code, _) = refusal(&shell.handle(
+        OP_PASTE_INTO,
+        &into_frame(named("eos"), &device, &eos_paste()),
+    ));
+    assert_eq!(code, ERR_REDACTION_UNPROVEN);
+
+    // Every dictionary the image ships names its secrets, so none is refused.
+    let reply = shell.handle(OP_DICT, &common::platform_frame_without("eos", ""));
+    assert!(reply.is_empty());
+    assert_eq!(
+        platform_of(&shell.handle(OP_PASTE, &frame(0, &eos_paste()))),
+        "eos"
+    );
+}
+
+/// The block-config and `ip` packs' statements in a note, and inside a paste read as junos-srx:
+/// SNMPv3 users in EOS, TP-Link and EdgeSwitch syntax, an EOS VRRP key, an SA key at the shortest
+/// a host takes and a commented `wpa_passphrase` line. Every value goes, through the note door
+/// (`OP_REDACT_TEXT`) and through the paste door with junos-srx named.
+#[test]
+fn block_pack_secrets_go_through_the_note_door_and_a_junos_paste() {
+    let lines = "snmp-server user u1 g1 v3 auth sha Au7hpw01 priv aes Pr1vpw01\n\
+        interface Ethernet1\n   vrrp 1 peer authentication text Vr1t\n\
+        snmp-server user u1 local g1 smode v3 slev authPriv cmode SHA cpwd Ab12cd35 emode DES epwd Ef12cd35\n\
+        snmp-server user u1 g1 auth-sha Au12cd34 priv-des Pr12cd34\n\
+        snmp-server host 192.0.2.5 Cm12cd34\n\
+        \tauth hmac(sha1) 0x5e\n\
+        \t#psk=\"wpa3pass\"\n";
+    let secrets = [
+        "Au7hpw01", "Pr1vpw01", "Vr1t", "Ab12cd35", "Ef12cd35", "Au12cd34", "Pr12cd34", "Cm12cd34",
+        "0x5e", "wpa3pass",
+    ];
+    let note = common::all_booted_shell().handle(OP_REDACT_TEXT, lines.as_bytes());
+    let paste = format!("set system host-name r1\n{lines}");
+    let mut shell = common::all_booted_shell();
+    let reply = shell.handle(OP_PASTE, &frame(named("junos-srx"), &paste));
+    let stored = shell.handle(OP_EXPORT_PLAIN, &[]);
+    for s in secrets {
+        assert!(!contains(&note, s), "the note reply leaks {s}");
+        assert!(!contains(&reply, s), "the junos-srx paste reply leaks {s}");
+        assert!(!contains(&stored, s), "the junos-srx paste stores {s}");
     }
 }

@@ -37,9 +37,6 @@
 //!
 //! # What this does not do yet
 //!
-//! - **The redaction-unproven refusal** (ADR-0044 §7): the page shows which platforms name no
-//!   secret; the paste sheet does not yet refuse them, because four of the image's dictionaries
-//!   name none today and refusing would stop those pastes. A follow-up, with its own card.
 //! - **The catalogue and teaching corpus** stay files in the tree (ADR-0044 §5 Phase 6).
 
 use std::collections::{BTreeMap, BTreeSet};

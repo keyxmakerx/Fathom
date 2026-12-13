@@ -415,3 +415,103 @@ fn a_null0_route_is_a_discard_route() {
         .expect("the Null0 route binds");
     assert!(null.contains("Discard"), "{null}");
 }
+
+/// Each credential line is dropped under the label its `secrets.yaml` entry names (ADR-0044
+/// Rule 2: the platform names its secrets). A form no entry names, such as a key chain's
+/// `key-string`, is still destroyed, under `unknown`.
+#[test]
+fn credentials_carry_their_label() {
+    use fathom_ingest::redact::RedactLabel;
+    let out = read(CONFIG);
+    let label_of = |starts: &str| {
+        let ordinal = CONFIG
+            .lines()
+            .position(|l| l.trim_start().starts_with(starts))
+            .unwrap_or_else(|| panic!("no line {starts}"));
+        let labels: Vec<RedactLabel> = out
+            .drops
+            .entries
+            .iter()
+            .filter(|e| e.ordinal.0 as usize == ordinal)
+            .map(|e| e.label)
+            .collect();
+        assert!(!labels.is_empty(), "{starts}: nothing dropped");
+        labels
+    };
+    for (line, want) in [
+        ("username admin privilege 15 role", RedactLabel::Password),
+        ("username c privilege 1", RedactLabel::Password),
+        ("aaa root secret", RedactLabel::Password),
+        ("isis authentication key", RedactLabel::Password),
+        ("ip ospf message-digest-key", RedactLabel::Password),
+        ("ip ospf authentication-key", RedactLabel::Password),
+        ("vrrp 1 peer authentication text", RedactLabel::Password),
+        ("ntp authentication-key", RedactLabel::Password),
+        ("snmp-server community c", RedactLabel::SnmpCommunity),
+        ("snmp-server user", RedactLabel::Password),
+        ("tacacs-server host", RedactLabel::TacacsKey),
+        ("radius-server host", RedactLabel::TacacsKey),
+        ("neighbor 10.255.255.0 password", RedactLabel::Password),
+    ] {
+        assert_eq!(label_of(line), vec![want], "{line}");
+    }
+    assert_eq!(label_of("key-string"), vec![RedactLabel::Unknown]);
+}
+
+/// The SVI forms (`interface Vlan11` opens as [interface, Vlan11, Vlan, 11]) and the forms the
+/// fixture above does not carry, each as AVD writes it (`corpus/dict/eos/secrets.yaml`).
+#[test]
+fn every_named_form_is_labelled() {
+    use fathom_ingest::redact::RedactLabel;
+    let config = "!
+username ops role network-operator secret sha512 $6$abc$Def0
+username ro secret sha512 $6$abc$Def1
+enable password sha512 $6$abc$Def2
+snmp-server user u2 grp1 v3 localized 0011223344 auth sha key 7 Au7hK2
+tacacs-server host 192.0.2.100 vrf MGMT key 7 Tk3y2
+tacacs-server host 192.0.2.102 timeout 5 key 7 Tk3y3
+tacacs-server host 192.0.2.103 vrf MGMT timeout 5 key 7 Tk3y4
+radius-server host 192.0.2.104 vrf MGMT key 7 Rk3y2
+!
+interface Ethernet2
+   ip ospf authentication-key 7 OsAk2
+   ip ospf message-digest-key 2 sha256 7 OsMd52
+   vrrp 2 peer authentication ietf-md5 key-string 7 VrMd2
+!
+interface Vlan30
+   isis authentication key 7 IsK3
+   vrrp 3 peer authentication ietf-md5 key-string 7 VrMd3
+!
+end
+";
+    let out = read(config);
+    let text = out.capture.text();
+    for secret in [
+        "Def0", "Def1", "Def2", "Au7hK2", "Tk3y2", "Tk3y3", "Tk3y4", "Rk3y2", "OsAk2", "OsMd52",
+        "VrMd2", "IsK3", "VrMd3",
+    ] {
+        assert!(!text.contains(secret), "{secret} survived:\n{text}");
+    }
+    for (ordinal, line) in config.lines().enumerate() {
+        let want = if line.starts_with("tacacs") || line.starts_with("radius") {
+            RedactLabel::TacacsKey
+        } else {
+            RedactLabel::Password
+        };
+        let labels: Vec<RedactLabel> = out
+            .drops
+            .entries
+            .iter()
+            .filter(|e| e.ordinal.0 as usize == ordinal)
+            .map(|e| e.label)
+            .collect();
+        if !labels.is_empty() {
+            assert_eq!(labels, vec![want], "{line}");
+        } else {
+            assert!(
+                !line.contains("key") && !line.contains("secret") && !line.contains("password"),
+                "{line}: nothing dropped"
+            );
+        }
+    }
+}

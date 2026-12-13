@@ -706,3 +706,27 @@ pub fn recovery_code_text(token: &[u8]) -> Vec<u8> {
     }
     out.into_bytes()
 }
+
+/// A copy of the repository's `corpus/` in a fresh directory named for `name`, for a test that
+/// builds an altered image from it (`EngineContext::load` on the returned root). The caller
+/// removes it when done.
+#[allow(dead_code)]
+pub fn corpus_copy(name: &str) -> std::path::PathBuf {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let at = std::env::temp_dir().join(format!("fathom-engines-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&at);
+    copy(&root.join("corpus"), &at.join("corpus"));
+    at
+}

@@ -397,3 +397,37 @@ async fn write(
         why: Some(why),
     })
 }
+
+/// ADR-0044 Rule 2 at the server: a capture read as a platform whose dictionary, as this design
+/// is served it, names no secret is refused at the write, as the browser refuses its paste
+/// (`fathom_ingest::dict::Dictionary::redaction_unproven`, the one rule both ask). `design` is
+/// `None` for a design not yet made, which is served with no pins. The image's dictionaries all
+/// name secrets, so only an installed engine can make a platform unproven.
+pub async fn refuse_unproven(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    ctx: &EngineContext,
+    design: Option<DesignId>,
+    platforms: &std::collections::BTreeSet<String>,
+) -> Result<(), PinError> {
+    if platforms.is_empty() {
+        return Ok(());
+    }
+    let pins = match design {
+        Some(d) => versions_of(&pin_rows(tx, auth, d).await?),
+        None => BTreeMap::new(),
+    };
+    let unproven = engines::resolve(tx, auth.ring, ctx, &pins)
+        .await?
+        .iter()
+        .flat_map(|r| r.served.dictionaries.iter())
+        .find(|d| platforms.contains(&d.platform) && d.compiled.redaction_unproven())
+        .map(|d| d.platform.clone());
+    match unproven {
+        Some(platform) => Err(PinError::Refused(format!(
+            "a {platform} capture cannot be stored: this platform's engine declares no secrets; \
+             a config cannot be accepted until it does"
+        ))),
+        None => Ok(()),
+    }
+}

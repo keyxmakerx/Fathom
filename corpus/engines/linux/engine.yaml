@@ -3,7 +3,7 @@
 engine: linux
 name: Linux hosts
 vendor: linux
-version: 1
+version: 2
 platforms: [linux-host]
 author: Fathom
 licence: CC-BY-SA-4.0
