@@ -43,6 +43,7 @@ const facts = (addresses: DrawnAddress[], extra: Partial<DrawnFacts> = {}): Draw
   addresses,
   asns: [],
   devices: [{ id: 'device:core-sw1', name: 'core-sw1' }],
+  work: [],
   ...extra,
 });
 const rules = (f: DrawnFacts, records = plan) => ipPlanFindings(f, records).map((x) => x.rule);
@@ -178,5 +179,36 @@ describe('the difference checks between a design and the IP plan (ADR-0083 decis
     expect(plannedWords([f!.mark!])).toEqual({ tag: 'PLAN 10.20.1.1/24', title: '10.20.1.1/24 is planned for "core-sw1 vlan120" in the IP plan and is not drawn here yet.' });
     expect(plannedWords([f!.mark!, { ...f!.mark!, address: '10.20.2.1/24' }]).tag).toBe('PLAN 10.20.1.1/24 +1');
   });
-});
 
+  it('a reservation held by a piece of work here is quiet while it is open, a check once done with nothing drawn, and Release once called off', () => {
+    const numbers = { 'plan:wan': 1042 };
+    const withWork = (state: 'open' | 'done' | 'called_off', addresses: DrawnAddress[] = []) => facts(addresses, { work: [{ elementId: 'plan:wan', title: 'New WAN link', state }] });
+    const work = (f: DrawnFacts) => ipPlanFindings(f, plan, new Map(), numbers).filter((x) => x.rule.startsWith('ip-plan.reserved'));
+    expect(work(withWork('open'))).toEqual([]);
+    // Without its number (the server has not given one yet) nothing is said.
+    expect(ipPlanFindings(withWork('done'), plan).filter((x) => x.rule.startsWith('ip-plan.reserved'))).toEqual([]);
+    const [done] = work(withWork('done'));
+    expect(done).toMatchObject({ rule: 'ip-plan.reserved-not-drawn', title: 'W-1042 (New WAN link) is done, but nothing in 10.20.9.0/29 it reserved is drawn here', release: wan });
+    expect(done?.elements).toEqual([{ id: 'plan:wan', name: 'W-1042 (New WAN link)' }]);
+    // Drawn inside the reservation: in use, nothing to say.
+    expect(work(withWork('done', [addr('edge', '10.20.9.2/29')]))).toEqual([]);
+    const [off] = work(withWork('called_off', [addr('edge', '10.20.9.2/29')]));
+    expect(off).toMatchObject({ rule: 'ip-plan.reserved-for-called-off-work', severity: 'warn', release: wan });
+  });
+
+  it('reads plans and issues, and whether each is open, done or called off', () => {
+    const got = drawnFacts({
+      ...emptyDocument(),
+      nodes: [
+        { id: 'maintenance-plan:01KAAAAAAAAAAAAAAAAAAAAAAA', fields: { 'MaintenancePlan.title': { presence: 'set', prov: 'p', value: 'WAN' }, 'MaintenancePlan.stage': { presence: 'set', prov: 'p', value: 'recorded' } } },
+        { id: 'maintenance-plan:01KBBBBBBBBBBBBBBBBBBBBBBB', fields: { 'MaintenancePlan.title': { presence: 'set', prov: 'p', value: 'Old' }, 'MaintenancePlan.stage': { presence: 'set', prov: 'p', value: 'called_off' } } },
+        { id: 'issue:01KCCCCCCCCCCCCCCCCCCCCCCC', fields: { 'Issue.title': { presence: 'set', prov: 'p', value: 'Down' }, 'Issue.stage': { presence: 'set', prov: 'p', value: 'open' } } },
+      ],
+    } as unknown as Document);
+    expect(got.work).toEqual([
+      { elementId: 'maintenance-plan:01KAAAAAAAAAAAAAAAAAAAAAAA', title: 'WAN', state: 'done' },
+      { elementId: 'maintenance-plan:01KBBBBBBBBBBBBBBBBBBBBBBB', title: 'Old', state: 'called_off' },
+      { elementId: 'issue:01KCCCCCCCCCCCCCCCCCCCCCCC', title: 'Down', state: 'open' },
+    ]);
+  });
+});

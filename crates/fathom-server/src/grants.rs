@@ -3706,14 +3706,9 @@ pub(crate) async fn covering_scopes(
     let mut covering: BTreeSet<Option<String>> = BTreeSet::new();
     covering.insert(None);
     if let Some(scope) = scope {
-        let row = tx
-            .query_opt(
-                "SELECT path FROM scopes WHERE id = $1 AND organisation_id = $2",
-                &[&scope, &organisation],
-            )
+        let path = crate::repo::scope_path(tx, organisation, scope)
             .await?
             .ok_or(AuthorityError::NotAuthorised)?;
-        let path: String = row.get(0);
         for ancestor in path.split('.') {
             covering.insert(Some(ancestor.to_string()));
         }

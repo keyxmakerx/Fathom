@@ -5298,3 +5298,458 @@ async fn disabling_the_owner_stops_every_ai_connection_and_ends_its_tokens_for_g
     let (status, _) = ai_call(addr, &key, "GET", "/ai/v1/whoami", b"").await;
     assert_eq!(status, "200", "the key works again, as a passkey would");
 }
+
+/// MOD-3, the writing half (sign-off r-model-gaps-build, pick A, 2026-12-11). An AI suggests a
+/// record for the IP plan through the connector; nothing is added until a person accepts it.
+/// One the plan would refuse (a VLAN number already used in its group) is refused when it is
+/// sent, with the plan's own sentence; a holder is never the AI's to name; a connection without
+/// the addresses level is told so. Accepting makes the record as the person; dismissing keeps
+/// nothing the AI wrote.
+#[tokio::test]
+async fn an_ai_suggests_an_ip_plan_entry_and_a_person_accepts_or_dismisses_it() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let owner = a_member(&pool, &ring, &estate, "owner", None, Capability::Draw).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+
+    // A VLAN group with VLAN 20 in it, made by the Steward on the IP plan.
+    let made = |kind: &str, fields: Vec<(&str, Json)>| {
+        canon(vec![("kind", s(kind)), ("fields", canon_obj(fields))])
+    };
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/create"),
+        &made(
+            "vlan_group",
+            vec![("name", s("campus")), ("vid_ranges", strs(&["1-4094"]))],
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let group = match obj(&body).get("record") {
+        Some(Json::Obj(r)) => match r.get("id") {
+            Some(Json::Str(id)) => id.clone(),
+            _ => panic!("no id"),
+        },
+        _ => panic!("no record in {}", text(&body)),
+    };
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/create"),
+        &made(
+            "vlan",
+            vec![
+                ("group", s(&group)),
+                ("vid", s("20")),
+                ("name", s("lab")),
+                ("status", s("active")),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+
+    // A layout connection that may change designs: told the plan needs addresses.
+    let layout_key = a_changing_key(addr, &owner_session, o, &["layout"]).await;
+    let prefix = canon(vec![
+        ("kind", s("IpamPrefix")),
+        (
+            "fields",
+            canon_obj(vec![
+                ("prefix", s("10.0.30.0/24")),
+                ("status", s("active")),
+                ("is_pool", Json::Bool(false)),
+                ("mark_utilised", Json::Bool(false)),
+            ]),
+        ),
+        ("why", s("the new lab switch's subnet")),
+    ]);
+    let (status, body) = ai_call(addr, &layout_key, "POST", "/ai/v1/ip-plan/ideas", &prefix).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(
+        text(&body).contains("addresses access level"),
+        "{}",
+        text(&body)
+    );
+
+    // Through the connector, at addresses: the tool is listed, and the prefix waits.
+    let (verifier, challenge) = pkce();
+    let request = sign_in_request(CLAUDE, CLAUDE_BACK, &challenge, "st-p");
+    let (status, body) = browser(
+        addr,
+        &owner_session,
+        "POST",
+        &format!("/organisations/{o}/ai/connect"),
+        &canon(vec![
+            ("request", s(&request)),
+            ("allow", Json::Bool(true)),
+            ("aiAccount", s("dana@example.org")),
+            ("scopes", strs(&[])),
+            ("sees", strs(&["layout", "addresses"])),
+            ("mayRecommend", Json::Bool(true)),
+            ("mayChange", Json::Bool(true)),
+            ("days", Json::Int(30)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let code = query_of(&str_of(&obj(&body), "redirect"))["code"].clone();
+    let (status, body) = token(
+        addr,
+        FROM_CLAUDE,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("redirect_uri", CLAUDE_BACK),
+            ("client_id", CLAUDE),
+        ],
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let access = str_of(&obj(&body), "access_token");
+    let (status, body) = mcp(addr, &access, FROM_CLAUDE, rpc(1, "tools/list", vec![])).await;
+    assert_eq!(status, "200");
+    assert!(
+        text(&body).contains("\"name\":\"suggest_ip_plan_entry\""),
+        "{}",
+        text(&body)
+    );
+    let suggest = |id: i64, arguments: Json| {
+        let access = access.clone();
+        async move {
+            mcp(
+                addr,
+                &access,
+                FROM_CLAUDE,
+                rpc(
+                    id,
+                    "tools/call",
+                    vec![
+                        ("name", s("suggest_ip_plan_entry")),
+                        ("arguments", arguments),
+                    ],
+                ),
+            )
+            .await
+            .1
+        }
+    };
+    let Json::Obj(args) = fathom_canon::Json::parse_canonical(&prefix).unwrap() else {
+        panic!("an object")
+    };
+    let idea = tool_ok(&suggest(2, Json::Obj(args)).await);
+    let Json::Obj(idea) = idea else {
+        panic!("an idea")
+    };
+    assert_eq!(idea.get("state"), Some(&s("open")));
+    let idea_id = str_of(&idea, "id");
+
+    // Nothing is in the plan yet.
+    let list_path = format!("/organisations/{o}/ipam/list");
+    let empty = canon(vec![]);
+    let plan = || browser(addr, &steward, "POST", &list_path, &empty);
+    let (status, listed) = plan().await;
+    assert_eq!(status, "200", "{}", text(&listed));
+    assert!(!text(&listed).contains("10.0.30.0/24"));
+
+    // VLAN 20 again in the same group: refused now, with the plan's own words.
+    let body = suggest(
+        3,
+        canon_obj(vec![
+            ("kind", s("IpamVlan")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("group", s(&group)),
+                    ("vid", Json::Int(20)),
+                    ("name", s("lab-two")),
+                    ("status", s("active")),
+                ]),
+            ),
+        ]),
+    )
+    .await;
+    assert!(
+        text(&body).contains("\"isError\":true")
+            && text(&body).contains("The IP plan would refuse it"),
+        "{}",
+        text(&body)
+    );
+    // A holder is the person who accepts, never the AI's to name.
+    let body = suggest(
+        4,
+        canon_obj(vec![
+            ("kind", s("IpamReservation")),
+            (
+                "fields",
+                canon_obj(vec![("address", s("10.0.30.9")), ("holder", s(&owner_id))]),
+            ),
+        ]),
+    )
+    .await;
+    assert!(
+        text(&body).contains("\"isError\":true") && text(&body).contains("who holds a reservation"),
+        "{}",
+        text(&body)
+    );
+
+    // The Steward sees the idea, and accepts it: the prefix is in the plan, made by them.
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas"),
+        &canon(vec![]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains(&idea_id), "{}", text(&body));
+    assert!(
+        text(&body).contains("the new lab switch"),
+        "{}",
+        text(&body)
+    );
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas/accept"),
+        &canon(vec![("id", s(&idea_id)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("\"state\":\"accepted\""),
+        "{}",
+        text(&body)
+    );
+    assert!(text(&plan().await.1).contains("10.0.30.0/24"));
+    // Deciding it twice is a conflict, not a second record.
+    let (status, _) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas/accept"),
+        &canon(vec![("id", s(&idea_id)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "409");
+
+    // The same prefix suggested again overlaps nothing the plan refuses (the global table does
+    // not enforce unique space), so it waits; dismissed, nothing of it is kept.
+    let second = canon_obj(vec![
+        ("kind", s("IpamPrefix")),
+        (
+            "fields",
+            canon_obj(vec![
+                ("prefix", s("10.0.31.0/24")),
+                ("status", s("reserved")),
+                ("is_pool", Json::Bool(false)),
+                ("mark_utilised", Json::Bool(false)),
+            ]),
+        ),
+        ("why", s("room for the cameras")),
+    ]);
+    let Json::Obj(second) = tool_ok(&suggest(5, second).await) else {
+        panic!("an idea")
+    };
+    let second_id = str_of(&second, "id");
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas/dismiss"),
+        &canon(vec![("id", s(&second_id)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(!text(&body).contains("cameras"), "{}", text(&body));
+    assert!(!text(&body).contains("10.0.31.0/24"), "{}", text(&body));
+    assert!(!text(&plan().await.1).contains("10.0.31.0/24"));
+
+    // The AI is told what became of each.
+    let (status, body) = ai_call(addr, &layout_key, "GET", "/ai/v1/ip-plan/ideas", b"").await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert_eq!(
+        text(&body).trim(),
+        "[]",
+        "a connection sees only its own ideas"
+    );
+}
+
+async fn ai_call_owned(addr: SocketAddr, app: &AiApp, body: Vec<u8>) -> (String, Vec<u8>) {
+    ai_call(addr, app, "POST", "/ai/v1/ip-plan/ideas", &body).await
+}
+
+/// The director's check of #467 (12 Dec 2026). Deciding an IP plan idea needs Draw, as a
+/// design's ideas do; an idea's why is one clean line; an idea with no folder follows the
+/// strictest folder rule in force; and the IP plan itself refuses a credential or an invisible
+/// character whoever sends it.
+#[tokio::test]
+async fn ip_plan_ideas_need_draw_to_decide_and_no_folder_means_the_strictest_rule() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let owner = a_member(&pool, &ring, &estate, "ideas-owner", None, Capability::Draw).await;
+    let reader = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "ideas-reader",
+        None,
+        Capability::Read,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let building = place.building_a.to_string();
+    let policy = |version: i64, ideas_only: &[&str]| {
+        canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[&building])),
+            ("ideasOnlyScopes", strs(ideas_only)),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(version)),
+        ])
+    };
+    let policy_path = format!("/organisations/{o}/ai/policy");
+    let (status, body) = browser(addr, &steward, "POST", &policy_path, &policy(0, &[])).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let key = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+    let prefix = |p: &str, why: &str| {
+        canon(vec![
+            ("kind", s("IpamPrefix")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("prefix", s(p)),
+                    ("status", s("active")),
+                    ("is_pool", Json::Bool(false)),
+                    ("mark_utilised", Json::Bool(false)),
+                ]),
+            ),
+            ("why", s(why)),
+        ])
+    };
+    let suggest = |body: Vec<u8>| ai_call_owned(addr, &key, body);
+
+    // A why with a right-to-left override or a zero-width space is refused, not kept raw.
+    for bad in ["swap \u{202E}txet", "zero\u{200B}width"] {
+        let (status, body) = suggest(prefix("10.0.40.0/24", bad)).await;
+        assert_eq!(status, "400", "{}", text(&body));
+        assert!(text(&body).contains("invisible"), "{}", text(&body));
+    }
+
+    // No folder: it waits, as no folder is ideas-only yet.
+    let (status, body) = suggest(prefix("10.0.40.0/24", "the lab")).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let idea_id = str_of(&obj(&body), "id");
+    async fn decide(
+        addr: SocketAddr,
+        who: &LiveSession,
+        o: OrganisationId,
+        verb: &str,
+        id: &str,
+    ) -> (String, Vec<u8>) {
+        let path = format!("/organisations/{o}/ipam/ideas/{verb}");
+        let body = canon(vec![("id", s(id)), ("version", Json::Int(1))]);
+        browser(addr, who, "POST", &path, &body).await
+    }
+
+    // Someone who may only read sees it but may not dismiss it, and it is still there.
+    let reader_session = sign_in(addr, &reader).await;
+    let (status, body) = decide(addr, &reader_session, o, "dismiss", &idea_id).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("needs Draw"), "{}", text(&body));
+    let (status, body) = decide(addr, &reader_session, o, "accept", &idea_id).await;
+    assert_eq!(status, "403", "{}", text(&body));
+
+    // A folder asks for a second person, so the owner may not accept their own no-folder idea.
+    let (status, body) = decide(addr, &owner_session, o, "accept", &idea_id).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("second person"), "{}", text(&body));
+    let (status, body) = decide(addr, &steward, o, "accept", &idea_id).await;
+    assert_eq!(status, "200", "{}", text(&body));
+
+    // Once a folder takes ideas only, an idea with no folder is refused too.
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &policy_path,
+        &policy(1, &[&building]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let (status, body) = suggest(prefix("10.0.41.0/24", "more room")).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("ideas only"), "{}", text(&body));
+
+    // The plan's own create refuses a credential or an invisible character, from anyone.
+    for (note, says) in [
+        ("snmp-server community s3cr3tR0 RO", "password or key"),
+        ("lab\u{200B}net", "invisible"),
+    ] {
+        let (status, body) = browser(
+            addr,
+            &steward,
+            "POST",
+            &format!("/organisations/{o}/ipam/create"),
+            &canon(vec![
+                ("kind", s("prefix")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("prefix", s("10.0.42.0/24")),
+                        ("status", s("active")),
+                        ("is_pool", Json::Bool(false)),
+                        ("mark_utilised", Json::Bool(false)),
+                        ("note", s(note)),
+                    ]),
+                ),
+            ]),
+        )
+        .await;
+        assert_eq!(status, "422", "{}", text(&body));
+        assert!(text(&body).contains(says), "{says}: {}", text(&body));
+    }
+}

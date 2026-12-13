@@ -552,6 +552,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0125_estate_wifi_rows.sql",
         sql: include_str!("../migrations/0125_estate_wifi_rows.sql"),
     },
+    // An AI's ideas for the IP plan (MOD-3; sign-off r-model-gaps-build, r-ipam-ideas). 0133 to
+    // 0135 were given to the IP plan thread.
+    Migration {
+        version: 133,
+        name: "0133_ai_ipam_ideas.sql",
+        sql: include_str!("../migrations/0133_ai_ipam_ideas.sql"),
+    },
     // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
     // d49). Numbered 0150: the director gave this build 0150 to 0159.
     Migration {
