@@ -527,6 +527,8 @@ export interface OrderHold {
   design: string;
   device: string;
   port: string | null;
+  /** Other orders' holds on the same thing, by place in the list (the server's one rule). */
+  meets: number[];
 }
 
 export function parseHolds(v: unknown): OrderHold[] {
@@ -544,6 +546,7 @@ export function parseHolds(v: unknown): OrderHold[] {
       design: s(x.design),
       device: s(x.device),
       port: os(x.port),
+      meets: arr(x.meets).map(n),
     };
   });
 }
@@ -551,6 +554,12 @@ export function parseHolds(v: unknown): OrderHold[] {
 /** What the open orders hold, on every design. */
 export async function fetchOrderHolds(organisation: string): Promise<OrderHold[]> {
   return parseHolds(json(await signedFetch('GET', `${base(organisation)}/orders/holds`)));
+}
+
+/** Which open orders' holds each device or port about to be picked would meet (by place in `holds`), leaving out `except`'s. */
+export async function meetHolds(organisation: string, refs: readonly { design: string; device: string; port?: string | null }[], except: string | null): Promise<{ holds: OrderHold[]; meets: number[][] }> {
+  const v = json(await signedFetch('POST', `${base(organisation)}/orders/holds/meet`, body({ refs: refs.map((r) => ({ design: r.design, device: r.device, port: r.port ?? null })), except })));
+  return { holds: parseHolds(v), meets: arr(rec(v).meets).map((m) => arr(m).map(n)) };
 }
 
 export async function openOrder(organisation: string, type: string, answers: Record<string, AnswerValue>): Promise<Order> {
@@ -563,6 +572,7 @@ export type OrderAct =
   | { action: 'send_back' | 'cancel'; job: string; reason: string }
   | { action: 'link_plan'; job: string; design: string; plan: string }
   | { action: 'approve'; stage: string }
+  | { action: 'send_back'; stage: string; to: string; reason: string }
   | { action: 'answer'; field: string; value: AnswerValue | null; reason?: string }
   | { action: 'cancel_order'; reason: string };
 

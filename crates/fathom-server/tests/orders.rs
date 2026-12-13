@@ -1315,3 +1315,161 @@ async fn the_clock_carries_out_a_due_rule_on_its_timer_with_nobody_signed_in() {
         Some("lead")
     );
 }
+
+fn edge_port(port: &str) -> Json {
+    Json::Obj(
+        [
+            ("design".to_string(), Json::Str("design:edge".into())),
+            ("device".to_string(), Json::Str("device:pe1".into())),
+            ("port".to_string(), Json::Str(port.into())),
+        ]
+        .into_iter()
+        .collect(),
+    )
+}
+
+/// Brings a 10G DIA order to Design waiting for its sign-off, with `port` held.
+async fn at_design_sign_off(
+    pool: &Pool,
+    ring: &KeyRing,
+    e: &Estate,
+    type_id: &str,
+    port: &str,
+) -> String {
+    let org = &e.org;
+    let m = |slug: &str| e.members[slug].account;
+    let order = open(pool, ring, org, m("order-desk"), type_id, answers("10G"))
+        .await
+        .expect("opens")
+        .id;
+    finish(pool, ring, org, m("order-desk"), &order, "check").await;
+    doing(
+        pool,
+        ring,
+        org,
+        m("network-design"),
+        &order,
+        "answer",
+        &[
+            ("field", Json::Str("edge_port".into())),
+            ("value", edge_port(port)),
+        ],
+    )
+    .await
+    .expect("network design answers");
+    finish(pool, ring, org, m("network-design"), &order, "port").await;
+    finish(pool, ring, org, m("ip-design"), &order, "addresses").await;
+    order
+}
+
+#[tokio::test]
+async fn a_stage_is_sent_back_in_place_of_its_sign_off_and_two_orders_on_one_port_meet() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(48);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let order = at_design_sign_off(&pool, &ring, &e, &ty.id, "Et49").await;
+    let lead = a_member(&pool, &ring, org, "lead").await;
+    make_lead(&pool, &ring, org, &e.teams["ip-design"], lead.account).await;
+    let back = |reason: &str| {
+        vec![
+            ("stage", Json::Str("design".into())),
+            ("to", Json::Str("design".into())),
+            ("reason", Json::Str(reason.into())),
+        ]
+    };
+
+    // Only someone who may sign it off sends it back, and the reason goes through the gate.
+    let outsider = a_member(&pool, &ring, org, "outsider").await;
+    let e1 = refused(
+        doing(
+            &pool,
+            &ring,
+            org,
+            outsider.account,
+            &order,
+            "send_back",
+            &back("wrong block"),
+        )
+        .await,
+    );
+    assert!(e1.contains("approve_plans"), "{e1}");
+    let leak = doing(
+        &pool,
+        &ring,
+        org,
+        lead.account,
+        &order,
+        "send_back",
+        &back("snmp-server community Rv3rside2026 RO"),
+    )
+    .await;
+    assert!(
+        matches!(leak, Err(OrderError::LooksSecret(_))),
+        "{:?}",
+        leak.err()
+    );
+    let view = doing(
+        &pool,
+        &ring,
+        org,
+        lead.account,
+        &order,
+        "send_back",
+        &back("Use the /29 from the new range"),
+    )
+    .await
+    .expect("a lead of ip-design sends it back");
+    assert_eq!(
+        view.order.stage("design").unwrap().status,
+        fathom_orders::engine::StageStatus::Running
+    );
+    assert_eq!(
+        view.order.job("addresses").unwrap().status,
+        fathom_orders::engine::JobStatus::Ready
+    );
+
+    // Stored as a send-back with the stage's keys, and read back the same.
+    let read = get(&pool, &ring, org, outsider.account, &order).await;
+    let last = read.order.events().last().unwrap().clone();
+    assert_eq!(
+        last.action,
+        Action::SendBackStage {
+            stage: "design".into(),
+            to: "design".into(),
+            reason: "Use the /29 from the new range".into(),
+        }
+    );
+    assert_eq!(last.by, Actor::Person(lead.account.to_string()));
+    let text = String::from_utf8(read.to_json().to_canonical_bytes()).unwrap();
+    assert!(text.contains("\"action\":\"send_back\""), "{text}");
+    assert!(text.contains("\"to\":\"design\""), "{text}");
+
+    // A second order picks the same port: each hold meets the other's, and a pick of that port
+    // (or the device whole) meets both, leaving out the order whose answer is changing.
+    let other = at_design_sign_off(&pool, &ring, &e, &ty.id, "Et49").await;
+    let third = at_design_sign_off(&pool, &ring, &e, &ty.id, "Et50").await;
+    let held = as_who!(&pool, &ring, org, outsider.account, |tx, auth| {
+        orders::held(&tx, &auth).await
+    })
+    .expect("lists what is held");
+    assert_eq!(held.len(), 3);
+    let at = |id: &str| held.iter().position(|h| h.order == id).unwrap();
+    let meets = fathom_server::order_holds::meets(&held);
+    assert_eq!(meets[at(&order)], vec![at(&other)]);
+    assert_eq!(meets[at(&other)], vec![at(&order)]);
+    assert!(meets[at(&third)].is_empty(), "another port on the device");
+    let pick = |port: Option<&str>| fathom_orders::engine::Ref {
+        design: "design:edge".into(),
+        device: "device:pe1".into(),
+        port: port.map(Into::into),
+    };
+    let meeting =
+        fathom_server::order_holds::meeting(&held, &[pick(Some("Et49")), pick(None)], Some(&other));
+    assert_eq!(meeting[0], vec![at(&order)]);
+    assert_eq!(meeting[1].len(), 2);
+}
