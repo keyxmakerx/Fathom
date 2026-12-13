@@ -1,6 +1,6 @@
 // ADR-0102: what goes onto the bench and comes off it, and Bring in…'s search. Pure.
 
-import type { ClosetView, FixtureView } from '../../document/view';
+import { rackDevices, type ClosetView, type FixtureView } from '../../document/view';
 import { findDevice, findRack, findShelf } from '../drawing/lookup';
 import { livesAt, type BenchItem } from './benchLayout';
 
@@ -62,14 +62,14 @@ export interface BringRow {
 export function bringInRows(view: ClosetView, query: string, onBench: readonly BenchItem[], limit = 30): BringRow[] {
   const taken = new Set(onBench.map((i) => `${i.kind}:${i.id}`));
   const rackOf = new Map<string, string>();
-  for (const i of onBench) if (i.kind === 'rack') for (const c of findRack(view, i.id)?.chassis ?? []) rackOf.set(c.id, i.id);
+  for (const i of onBench) if (i.kind === 'rack') for (const c of rackDevices(findRack(view, i.id) ?? { chassis: [] })) rackOf.set(c.id, i.id);
   const rows: BringRow[] = [];
   for (const r of view.racks) rows.push({ item: { kind: 'rack', id: r.id }, name: r.label || 'Rack', detail: `rack · ${r.heightU}U` });
   for (const s of view.surfaces ?? []) rows.push({ item: { kind: 'surface', id: s.id }, name: s.label || 'Wall', detail: `${s.form} · ${s.fixtures.length} on it` });
   for (const r of view.racks) for (const s of r.shelves ?? []) rows.push({ item: { kind: 'shelf', id: s.id }, name: s.label || 'Shelf', detail: `shelf · ${r.label || 'Rack'} · ${s.occupants.length} on it` });
   const devices = new Set<string>();
   for (const r of view.racks) {
-    for (const c of r.chassis) devices.add(c.id);
+    for (const c of rackDevices(r)) devices.add(c.id);
     for (const s of r.shelves ?? []) for (const o of s.occupants) if (o.chassis) devices.add(o.chassis.id);
   }
   const walk = (fs: readonly FixtureView[]) => fs.forEach((f) => (f.chassis && devices.add(f.chassis.id), walk(f.fixtures)));

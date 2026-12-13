@@ -466,6 +466,18 @@ impl From<crypto::CryptoError> for DesignError {
         Self::Crypto(e)
     }
 }
+impl From<crate::chains::ChainStoreError> for DesignError {
+    fn from(e: crate::chains::ChainStoreError) -> Self {
+        use crate::chains::ChainStoreError as C;
+        match e {
+            C::Db(e) => Self::Db(e),
+            C::Keys(e) => Self::Keys(e),
+            C::Crypto(e) => Self::Crypto(e),
+            C::Corrupt(what) => Self::Corrupt(what),
+            C::NoDeployment => Self::Corrupt("deployment identity"),
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The payload's associated data
@@ -573,6 +585,7 @@ pub async fn create_design_with_first_version_in_tx(
     scope: ScopeId,
     payload: &[u8],
     payload_schema_version: i32,
+    batch_tail: Option<&str>,
     bounds: &audit::SpoolBounds,
 ) -> Result<(DesignId, i64, i64, Capability), DesignError> {
     if payload.len() > MAX_PAYLOAD_BYTES {
@@ -617,6 +630,7 @@ pub async fn create_design_with_first_version_in_tx(
         id,
         payload,
         payload_schema_version,
+        batch_tail,
         None,
     )
     .await?;
@@ -871,6 +885,7 @@ pub async fn write_version_under(
         payload,
         payload_schema_version,
         None,
+        None,
     )
     .await?;
 
@@ -901,6 +916,7 @@ pub async fn write_version_in_tx(
     scope: Option<ScopeId>,
     payload: &[u8],
     payload_schema_version: i32,
+    batch_tail: Option<&str>,
     base: i64,
     bounds: &audit::SpoolBounds,
 ) -> Result<i64, DesignError> {
@@ -922,6 +938,7 @@ pub async fn write_version_in_tx(
         design,
         payload,
         payload_schema_version,
+        batch_tail,
         Some(base),
     )
     .await
@@ -1046,7 +1063,9 @@ fn refuse_guarded(head: Option<&[u8]>, payload: &[u8]) -> Result<(), DesignError
 /// version is written unconditionally, exactly as it always was, so nothing
 /// that already calls [`write_version_under`] or
 /// [`create_design_with_first_version_in_tx`] had to change its own
-/// signature for this task.
+/// signature for this task. `batch_tail` is the payload's last batch id (#140), `None` where the
+/// caller did not read it.
+#[allow(clippy::too_many_arguments)]
 async fn write_version_locked(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -1054,6 +1073,7 @@ async fn write_version_locked(
     design: DesignId,
     payload: &[u8],
     payload_schema_version: i32,
+    batch_tail: Option<&str>,
     expected_base: Option<i64>,
 ) -> Result<i64, DesignError> {
     let tenant_text = ctx.tenant().to_string();
@@ -1084,8 +1104,8 @@ async fn write_version_locked(
     tx.execute(
         "INSERT INTO design_payload \
              (design_id, organisation_id, design_version, ciphertext, nonce, key_epoch, \
-              wrap_version, aead_alg_id, payload_schema_version, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+              wrap_version, aead_alg_id, payload_schema_version, created_by, batch_tail) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         &[
             &design_text,
             &tenant_text,
@@ -1097,6 +1117,7 @@ async fn write_version_locked(
             &crypto::AEAD_ALG_CHACHA20POLY1305_IETF,
             &payload_schema_version,
             &ctx.actor().to_string(),
+            &batch_tail,
         ],
     )
     .await?;

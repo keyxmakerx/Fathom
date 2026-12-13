@@ -75,7 +75,7 @@ const WHAT_HAPPENS: Record<Exclude<Bucket, 'skipped'>, { label: string; text: st
   new: { label: 'New', text: 'Added, placed in their racks' },
   match: { label: 'Match', text: 'Same name and no clash: blanks filled in, nothing overwritten' },
   differ: { label: 'Differ', text: 'Yours vs the file, side by side; you pick' },
-  unplaced: { label: 'No rack spot', text: 'Added with their model and ports, on the canvas beside the racks' },
+  unplaced: { label: 'No rack spot', text: 'Added with their model and ports: under their rack, spot unknown, when the file names one; else beside the racks' },
   nomodel: { label: 'No model', text: 'Added as free boxes' },
 };
 

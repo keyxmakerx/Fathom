@@ -766,3 +766,5 @@ fields:
   FaceMark.h_mm: 797
   FaceMark.points: 798
   FaceMark.text: 799
+  # 0.51: native VLAN on a trunk (#86); keys 860-869 were set aside for this build
+  VlanMember.native: 860

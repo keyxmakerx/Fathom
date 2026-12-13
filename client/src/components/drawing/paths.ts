@@ -56,7 +56,7 @@ import type { CableView, ChassisView, ClosetView, PortView } from './contract';
 // `document/view.ts`, the one place it is declared, for the same reason
 // `lookup.ts`'s own file header gives: `./contract.ts` (off limits this
 // session) has not widened its re-export list to carry it yet.
-import type { FixtureView } from '../../document/view';
+import { rackDevices, type FixtureView } from '../../document/view';
 import { locatePort } from './lookup';
 import type { PortalGroup } from './portals';
 
@@ -124,7 +124,7 @@ function fixturePortByPassThroughId(
  * resolves to `undefined` rather than guessed past. */
 function portByPassThroughId(view: ClosetView, passThroughId: string, exceptPortId: string): PortView | undefined {
   for (const rack of view.racks) {
-    for (const chassis of rack.chassis) {
+    for (const chassis of rackDevices(rack)) {
       const found = chassis.ports.find((p) => p.id !== exceptPortId && p.passThroughId === passThroughId);
       if (found) return found;
     }

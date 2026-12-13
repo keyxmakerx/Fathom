@@ -7,9 +7,9 @@ import { HistoryPanel, whenLabel } from './HistoryPanel';
 import type { History } from './useHistory';
 
 const SAVES = [
-  { seq: 3, entryType: 'change', designVersion: 3, atUnix: 1_700_000_200, actor: 'ABC12345XYZ', viaAi: 'Claude Code on the web' },
-  { seq: 2, entryType: 'update', designVersion: 2, atUnix: 1_700_000_100, actor: 'ABC12345XYZ', viaAi: null },
-  { seq: 1, entryType: 'create', designVersion: 1, atUnix: 1_700_000_000, actor: null, viaAi: null },
+  { seq: 3, entryType: 'change', designVersion: 3, atUnix: 1_700_000_200, actor: 'ABC12345XYZ', viaAi: 'Claude Code on the web', batchTail: null },
+  { seq: 2, entryType: 'update', designVersion: 2, atUnix: 1_700_000_100, actor: 'ABC12345XYZ', viaAi: null, batchTail: null },
+  { seq: 1, entryType: 'create', designVersion: 1, atUnix: 1_700_000_000, actor: null, viaAi: null, batchTail: null },
 ];
 
 function history(over: Partial<History> = {}): History {

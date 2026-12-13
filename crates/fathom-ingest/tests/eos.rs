@@ -318,7 +318,10 @@ fn trunk_and_access_vlans_are_memberships() {
         .fragment
         .pending
         .iter()
-        .any(|p| p.kind == EdgeKind::VlanMember && format!("{:?}", p.target).contains("\"4092\"")));
+        .any(|p| p.kind == EdgeKind::VlanMember
+            && format!("{:?}", p.target).contains("\"4092\"")
+            // `switchport trunk native vlan` marks the member native (0.47, #86).
+            && p.fields.iter().any(|f| f.key == fathom_ir::bag::FieldKey(860))));
     let e6_unit = unit_of(&out, index_of(&out, NodeKind::Interface, "\"Ethernet6\""));
     assert!(edge(&out, EdgeKind::VlanMember, e6_unit, vlan("12")));
     // `1-4094` says "every VLAN"; it is not read as 4094 memberships.

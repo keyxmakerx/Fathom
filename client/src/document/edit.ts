@@ -282,7 +282,10 @@ function mountedTop(edge: GraphEdge): number {
     const entry = edge.fields[key];
     return entry && entry.presence === 'set' && typeof entry.value === 'number' ? entry.value : undefined;
   };
-  return (read('MountedIn.position_u') ?? 1) + (read('MountedIn.height_u') ?? 1) - 1;
+  const position = read('MountedIn.position_u');
+  // In the spot-unknown strip (#295): it reaches no unit, so it never holds a rack's height up.
+  if (position === undefined) return 0;
+  return position + (read('MountedIn.height_u') ?? 1) - 1;
 }
 
 /**

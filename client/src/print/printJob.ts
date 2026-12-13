@@ -1,6 +1,6 @@
 // Assembles whatever the panel asked for into unpaginated sheets — a real
 // page split needs measured heights, so that stays in `PrintPreview.tsx`.
-import type { CableView, ChassisView, RackView, ShelfView } from '../document/view';
+import { rackDevices, type CableView, type ChassisView, type RackView, type ShelfView } from '../document/view';
 import type { CutSheetDevice } from './cutSheet';
 import { cutSheetBodyRows, cutSheetColumnHeaderRow, type CutSheetBodyRow, type CutSheetTableRow } from './cutSheetTable';
 import type { PaperSize } from './paper';
@@ -84,7 +84,7 @@ export interface PrintJob {
 }
 
 function buildRackSheet(
-  rack: Pick<RackView, 'id' | 'label' | 'heightU' | 'unitNumbering' | 'chassis' | 'shelves'>,
+  rack: Pick<RackView, 'id' | 'label' | 'heightU' | 'unitNumbering' | 'chassis' | 'spotUnknown' | 'shelves'>,
   options: Pick<PrintOptions, 'cables' | 'hideSensitive'>,
   cables: readonly CableView[],
   designName: string,
@@ -93,7 +93,7 @@ function buildRackSheet(
   const sheathByCableId = new Map(cables.map((c) => [c.id, c.sheath] as const));
   const cablesNote = options.cables === 'all' ? 'cables: all' : options.cables === 'screen' ? 'cables: as shown on screen' : 'cables: none';
   const keep = (lines: ElevationCableLine[]) => (options.cables === 'none' ? [] : lines.filter((l) => options.cables === 'all' || shown == null || shown.has(l.cableId)));
-  const deviceCount = rack.chassis.length + rack.shelves.reduce((sum, s) => sum + s.occupants.length, 0);
+  const deviceCount = rackDevices(rack).length + rack.shelves.reduce((sum, s) => sum + s.occupants.length, 0);
   return {
     kind: 'rack',
     section: 'racks',
@@ -106,7 +106,8 @@ function buildRackSheet(
     hideSensitive: options.hideSensitive,
     frontCables: keep(elevationCableLines(rack.chassis, 'front', sheathByCableId)),
     rearCables: keep(elevationCableLines(rack.chassis, 'rear', sheathByCableId)),
-    allCables: keep(allCableLines(rack.chassis, sheathByCableId)),
+    // Every cable in the rack is listed, a spot-unknown device's too; the elevation draws only devices at a unit.
+    allCables: keep(allCableLines(rackDevices(rack), sheathByCableId)),
     deviceRows: rackDeviceRows(rack, options.hideSensitive),
     heading: {
       title: `Rack ${rack.label} · ${designName}`,
@@ -133,7 +134,7 @@ export interface BuildPrintJobInput {
   /** The page-list rows ticked, any order; printed in `PRINT_SECTIONS` order. */
   sections: ReadonlySet<PrintSection>;
   /** Racks to draw — already narrowed by the panel's rack scope. */
-  racks: readonly Pick<RackView, 'id' | 'label' | 'heightU' | 'unitNumbering' | 'chassis' | 'shelves'>[];
+  racks: readonly Pick<RackView, 'id' | 'label' | 'heightU' | 'unitNumbering' | 'chassis' | 'spotUnknown' | 'shelves'>[];
   /** Every live cable in the closet — only the sheath word is read, for
    * "cable colours also written as words" in black-and-white mode. */
   cables: readonly CableView[];

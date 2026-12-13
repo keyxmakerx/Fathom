@@ -14,6 +14,9 @@ export interface HistoryEntry {
   actor: string | null;
   /** The AI connection that made this change in the actor's name (ADR-0077), by its label. */
   viaAi: string | null;
+  /** The last batch this version carries (#140): what a save changed is read off the open design's log
+   * between this and the save before's. `null` for a version saved before the server kept it. */
+  batchTail: string | null;
 }
 
 export type VerifyOutcome =
@@ -41,6 +44,7 @@ export function parseHistory(bytes: Uint8Array): HistoryEntry[] {
       atUnix: r.at_unix,
       actor: typeof r.actor === 'string' ? r.actor : null,
       viaAi: typeof r.via_ai === 'string' ? r.via_ai : null,
+      batchTail: typeof r.batch_tail === 'string' ? r.batch_tail : null,
     };
   });
 }

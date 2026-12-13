@@ -3,7 +3,7 @@ import { deviceOfChassis } from '../../document/firmware';
 import type { Document } from '../../document/model';
 import { deriveNetworks } from '../../document/networks-derive';
 import { tagsOf } from '../../document/tags';
-import type { ClosetView, FixtureView, SurfaceView } from '../../document/view';
+import { rackDevices, rackSpot, type ClosetView, type FixtureView, type SurfaceView } from '../../document/view';
 import type { Selection } from '../drawing/contract';
 
 /** One quick-search result: what the list shows and what choosing it selects. */
@@ -38,7 +38,7 @@ export function searchDesign(view: Pick<ClosetView, 'racks'> & Partial<Pick<Clos
 
   const nameOf = new Map<string, string>();
   for (const rack of view.racks) {
-    for (const ch of rack.chassis) {
+    for (const ch of rackDevices(rack)) {
       const device = ch.hostname || ch.model;
       for (const port of ch.ports) nameOf.set(port.id, `${device} · ${port.label}`);
     }
@@ -49,16 +49,16 @@ export function searchDesign(view: Pick<ClosetView, 'racks'> & Partial<Pick<Clos
     const rackNameMatches = has(rack.label);
     const rackTagHit = rackNameMatches ? undefined : matchingTagName(rack.id);
     if (rackNameMatches || rackTagHit) {
-      const why = rackTagHit ? `tag: ${rackTagHit}` : `${rack.heightU}U · ${rack.chassis.length} devices`;
+      const why = rackTagHit ? `tag: ${rackTagHit}` : `${rack.heightU}U · ${rackDevices(rack).length} devices`;
       hits.push({ group: 'Racks', name: rack.label, why, selection: { kind: 'rack', id: rack.id } });
     }
-    for (const ch of rack.chassis) {
+    for (const ch of rackDevices(rack)) {
       const device = ch.hostname || ch.model;
       const deviceNameMatches = has(ch.hostname) || has(ch.model) || has(ch.serial) || has(ch.managementAddress);
       const deviceTagHit = deviceNameMatches ? undefined : matchingTagName(ch.deviceId);
       if (deviceNameMatches || deviceTagHit) {
-        const why = deviceTagHit ? `tag: ${deviceTagHit}` : `${ch.model} · ${rack.label} U${ch.positionU}`;
-        hits.push({ group: 'Devices', name: device, why, where: `${rack.label} · U${ch.positionU}`, selection: { kind: 'chassis', id: ch.id } });
+        const why = deviceTagHit ? `tag: ${deviceTagHit}` : `${ch.model} · ${rack.label} ${rackSpot(ch)}`;
+        hits.push({ group: 'Devices', name: device, why, where: `${rack.label} · ${rackSpot(ch)}`, selection: { kind: 'chassis', id: ch.id } });
       }
       for (const port of ch.ports) {
         const name = `${device} · ${port.label}`;
@@ -96,7 +96,7 @@ export function searchDesign(view: Pick<ClosetView, 'racks'> & Partial<Pick<Clos
     }
   }
   for (const rack of view.racks) {
-    for (const ch of rack.chassis) for (const port of ch.ports) hostOfPort.set(port.id, ch.hostname || ch.model);
+    for (const ch of rackDevices(rack)) for (const port of ch.ports) hostOfPort.set(port.id, ch.hostname || ch.model);
   }
   for (const cable of view.cables ?? []) {
     const ends = cable.ends.map((e) => ('portId' in e ? hostOfPort.get(e.portId) : e.label));
@@ -132,7 +132,7 @@ export function searchDesign(view: Pick<ClosetView, 'racks'> & Partial<Pick<Clos
     }
 
     for (const rack of view.racks) {
-      for (const ch of rack.chassis) {
+      for (const ch of rackDevices(rack)) {
         for (const c of containersOnDevice(doc, ch.deviceId)) {
           const nameMatches = has(c.name);
           const tagHit = nameMatches ? undefined : matchingTagName(c.id);

@@ -4,7 +4,7 @@ import type { ChassisView, ClosetView, PortView, RackView } from './contract';
 // they are declared, for the same reason `elevation.ts`'s and
 // `ShelfPlate.tsx`'s own file headers give: `./contract.ts` (off limits
 // this session) has not widened its re-export list to carry them yet.
-import type { FixtureView, OccupantView, ShelfView, SurfaceView } from '../../document/view';
+import { rackDevices, type FixtureView, type OccupantView, type ShelfView, type SurfaceView } from '../../document/view';
 import { shelfNodeId, surfaceNodeId } from './nodeId';
 
 /** Pure lookups over the view, shared by the editor and the drawing. Never
@@ -51,7 +51,7 @@ export function findChassis(
   chassisId: string,
 ): { rack: RackView; chassis: ChassisView } | undefined {
   return indexed<{ rack: RackView; chassis: ChassisView }>(view, 'chassis', (put) => {
-    for (const rack of view.racks) for (const chassis of rack.chassis) put(chassis.id, { rack, chassis });
+    for (const rack of view.racks) for (const chassis of rackDevices(rack)) put(chassis.id, { rack, chassis });
   }).get(chassisId);
 }
 
@@ -68,7 +68,7 @@ export function findPort(
   portId: string,
 ): { rack: RackView; chassis: ChassisView; port: PortView } | undefined {
   return indexed<{ rack: RackView; chassis: ChassisView; port: PortView }>(view, 'port', (put) => {
-    for (const rack of view.racks) for (const chassis of rack.chassis) for (const port of chassis.ports) put(port.id, { rack, chassis, port });
+    for (const rack of view.racks) for (const chassis of rackDevices(rack)) for (const port of chassis.ports) put(port.id, { rack, chassis, port });
   }).get(portId);
 }
 
@@ -84,7 +84,7 @@ export function findAnyPort(
   const onFaceplate = findPort(view, portId);
   if (onFaceplate) return { ...onFaceplate, isPsuInlet: false };
   return indexed<{ rack: RackView; chassis: ChassisView; port: PortView; isPsuInlet: boolean }>(view, 'inlet', (put) => {
-    for (const rack of view.racks) for (const chassis of rack.chassis) for (const inlet of chassis.psuInlets) put(inlet.id, { rack, chassis, port: inlet, isPsuInlet: true });
+    for (const rack of view.racks) for (const chassis of rackDevices(rack)) for (const inlet of chassis.psuInlets) put(inlet.id, { rack, chassis, port: inlet, isPsuInlet: true });
   }).get(portId);
 }
 

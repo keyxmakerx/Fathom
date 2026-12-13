@@ -72,6 +72,7 @@ import {
   seedBulkEstate,
   seedSingleDevice,
   seedTagsScene,
+  seedSpotUnknownScene,
   seedUnplacedDevice,
   seedVerifyScene,
 } from './drive-seed';
@@ -310,6 +311,7 @@ async function main() {
   else if (scene === 'spare-firmware') doc = seedSpareFirmwareScene(catalogue, ME);
   else if (scene === 'networks' || scene === 'networks-010') doc = seedNetworksScene(catalogue, ME);
   else if (scene === 'tags') doc = seedTagsScene(catalogue, ME);
+  else if (scene === 'spot-unknown') doc = seedSpotUnknownScene(catalogue, ME);
   else if (scene === 'inventory') doc = seedInventoryScene(catalogue, ME);
   // The full-screen relational filter (d48): the home lab sample, with its VLANs, addresses and two switches.
   else if (scene === 'relate') doc = buildSample(sample('home-lab'), new Map()).doc;

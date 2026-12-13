@@ -46,7 +46,7 @@ import { useResumeView } from './useResumeView';
 import type { CameraHub } from '../drawing/camera';
 import { edgesIn, edgesOut, parseNodeId, type Document } from '../../document/model';
 import { tiePlan } from '../../document/portTies';
-import { viewOf, type ChassisView, type ClosetView } from '../../document/view';
+import { rackDevices, viewOf, type ChassisView, type ClosetView } from '../../document/view';
 import { refusalSentence } from '../../engine/mirror';
 import { useDesignEngine, useMirrorFor, type DesignEngine } from '../design/useDesignEngine';
 import { useDnsActions } from '../design/useDnsActions';
@@ -1165,7 +1165,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     }
     if (selection.kind === 'chassis') {
       for (const rack of realView.racks) {
-        if (rack.chassis.some((c) => c.id === selection.id)) {
+        if (rackDevices(rack).some((c) => c.id === selection.id)) {
           onActiveRackChange(rack.id);
           return;
         }

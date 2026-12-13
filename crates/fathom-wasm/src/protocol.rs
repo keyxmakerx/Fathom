@@ -179,8 +179,7 @@ pub const FACE_RACK_CLASH: u8 = 14;
 ///
 /// **29, not 15: the third face-code collision in two days** (15 went to the shape
 /// digest, 16–19 to findings, 20–28 to rung 4, on parallel branches).
-/// `artifact.rs`'s `the_pages_face_codes_match_the_modules` now catches it. Read the
-/// next free number out of this file.
+/// Read the next free number out of this file.
 pub const FACE_INV_KEY: u8 = 29;
 
 // --- the config drawer's two line faces (ADR-0052 §2) ---

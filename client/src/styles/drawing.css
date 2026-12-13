@@ -325,6 +325,25 @@
   pointer-events: none;
 }
 
+.drawing-rack__spot-strip {
+  /* #295: what is in this rack at a unit nobody knows yet, under the frame. Dashed: a place that is not a unit. */
+  box-sizing: border-box;
+  border: 1.5px dashed var(--muted);
+  border-top: none;
+  background: var(--page);
+}
+
+.drawing-rack__spot-strip-label {
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: var(--t-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .drawing-rack__free {
   position: absolute;
   left: 0;

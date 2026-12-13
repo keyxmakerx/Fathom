@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { Document } from '../../document/model';
 import { deviceOfChassis } from '../../document/firmware';
-import type { ChassisView, ClosetView, FixtureView } from '../../document/view';
+import { rackDevices, type ChassisView, type ClosetView, type FixtureView } from '../../document/view';
 import type { TraceResult } from '../../engine/engine';
 import type { Mirror } from '../../engine/mirror';
 import { searchDesign } from '../shell/search';
@@ -70,7 +70,7 @@ export interface Stepping {
 /** The trace end for a device, found by its chassis id wherever it sits: a rack unit, a shelf slot, a wall,
  * desk or ceiling, or nowhere yet. A shelf or surface device's Device is read off the design itself. */
 function endFor(view: Pick<ClosetView, 'racks' | 'unplaced'> & Partial<Pick<ClosetView, 'surfaces'>>, doc: Document | null, chassisId: string): TraceEnd | null {
-  for (const rack of view.racks) for (const c of rack.chassis) if (c.id === chassisId) return endOf(c);
+  for (const rack of view.racks) for (const c of rackDevices(rack)) if (c.id === chassisId) return endOf(c);
   const loose = view.unplaced.find((c) => c.id === chassisId);
   if (loose != null) return endOf(loose);
   const label = offRackLabel(view, chassisId);

@@ -7,6 +7,7 @@ import type { Document } from '../../document/model';
 import { deriveNetworks } from '../../document/networks-derive';
 import type { ClosetView } from '../drawing/contract';
 import { NOTE_TAB } from './explainers';
+import { rackDevices } from '../../document/view';
 
 export type NoteAnchor = { kind: 'chassis'; id: string } | { kind: 'cable'; id: string };
 
@@ -36,7 +37,7 @@ export function learnNotes(doc: Document | null, view: ClosetView, explainers: r
   if (doc == null) return [];
   const bySubject = new Map(explainers.filter((e) => e.tab === NOTE_TAB && e.subject != null).map((e) => [e.subject!, e]));
   const notes: LearnNote[] = [];
-  const chassis = [...view.racks.flatMap((r) => r.chassis), ...view.unplaced];
+  const chassis = [...view.racks.flatMap(rackDevices), ...view.unplaced];
 
   for (const r of ROLE_NOTES) {
     const e = bySubject.get(r.subject);

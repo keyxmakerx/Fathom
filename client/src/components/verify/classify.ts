@@ -21,7 +21,7 @@ import {
   type GraphNode,
 } from '../../document/model';
 import { itemTitle, listStock, storeById, type StockItemView } from '../../document/stock';
-import { viewOfAll, type ClosetView, type FixtureView } from '../../document/view';
+import { rackDevices, viewOfAll, type ClosetView, type FixtureView } from '../../document/view';
 import { buildPlaceIndex, placeText, siteLabel, type Place, type PlaceIndex } from '../inventory/placeIndex';
 import { parseScannedText } from '../phone/scan';
 
@@ -142,7 +142,7 @@ export function makeCounter(doc: Document, scope: CountScope, ctx: CounterContex
     for (const rack of row.racks) {
       names.set(rack.id, rack.label || 'unnamed rack');
       const rackPlace = idx.racks.get(rack.id);
-      for (const c of rack.chassis) names.set(c.id, c.hostname || 'unnamed device');
+      for (const c of rackDevices(rack)) names.set(c.id, c.hostname || 'unnamed device');
       for (const shelf of rack.shelves) {
         names.set(shelf.id, shelf.label || 'shelf');
         if (rackPlace) shelfPlaces.set(shelf.id, { ...rackPlace, u: shelf.positionU });

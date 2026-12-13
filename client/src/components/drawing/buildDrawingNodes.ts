@@ -6,7 +6,7 @@ import type { Node } from '@xyflow/react';
 import type { Facing } from './elevation';
 import type { CameraStop } from './geometry';
 import type { ClosetView, Selection, Sheath } from './contract';
-import { RACK_HEADER_PX, RACK_INNER_PX, RAIL_PX, U_PX, sortFreeRuns, uToOffsetPx } from './geometry';
+import { RACK_HEADER_PX, RACK_INNER_PX, RAIL_PX, U_PX, sortFreeRuns, spotStripPx, spotStripTops, uToOffsetPx } from './geometry';
 import { faceplateItems, type FaceplateItem } from './elevation';
 import { IdCache, StableRef } from './idCache';
 import {
@@ -30,6 +30,8 @@ import { SAID_AS, deviceSays, rackSays, rowSays, shelfSays, surfaceSays, wayOutS
 import { RACK_GAP_PX, ROW_GAP_PX, rowBandY, rowKey, type RowLayout, type SurfacesLayout } from './rows';
 import type { RowView } from './contract';
 import type { ShelfView } from '../../document/view';
+
+const NO_ITEMS: readonly FaceplateItem[] = [];
 
 /** Gap between one rack's portal tray(s) and the next, on the same side. */
 const TRAY_GAP_PX = 12;
@@ -192,7 +194,7 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
 
       const rackSnapshot = caches.rackSnapshotRef.get(
         rack.id,
-        { label: rack.label, heightU: rack.heightU, freeRuns: sortFreeRuns(rack.freeRuns), cableRuns: rack.cableRuns },
+        { label: rack.label, heightU: rack.heightU, freeRuns: sortFreeRuns(rack.freeRuns), cableRuns: rack.cableRuns, stripPx: spotStripPx(rack) },
         rackSnapshotEqual,
       );
       nodes.push(
@@ -217,12 +219,21 @@ export function buildDrawingNodes(input: BuildDrawingNodesInput, caches: Drawing
         })),
       );
 
-      for (const item of items) {
+      // #295: a device in the rack at a unit nobody knows yet draws in the strip under the frame, as the same
+      // draggable chassis node; dropping it in the frame sets its unit (`Drawing.tsx`'s drag stop).
+      const spotKey = `${rack.id}#spot`;
+      const spotFresh = rack.spotUnknown?.length
+        ? caches.faceplateItemsCache.get(spotKey, [rack.spotUnknown, elevation], () => faceplateItems(rack.spotUnknown!, elevation))
+        : NO_ITEMS;
+      const spotItems = caches.itemsRef.get(spotKey, spotFresh, faceplateItemsEqual);
+      const spotTops = spotStripTops(rack);
+      const placed = [
+        ...items.map((item) => ({ item, top: RACK_HEADER_PX + uToOffsetPx(rack.heightU, item.chassis.positionU, item.chassis.heightU) })),
+        ...spotItems.map((item, i) => ({ item, top: spotTops[i]! })),
+      ];
+      for (const { item, top } of placed) {
         const { chassis } = item;
-        const documentPosition = {
-          x: pos.x + RAIL_PX,
-          y: pos.y + RACK_HEADER_PX + uToOffsetPx(rack.heightU, chassis.positionU, chassis.heightU),
-        };
+        const documentPosition = { x: pos.x + RAIL_PX, y: pos.y + top };
         const nodePosition =
           dragOverride != null && dragOverride.id === chassisNodeId(chassis.id) ? dragOverride.position : documentPosition;
         nodes.push(

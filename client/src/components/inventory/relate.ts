@@ -5,7 +5,7 @@
 // A drawn path follows drawn cables, through patch panels (`cablePath.ts`, the canvas's own walk), and drawn lines
 // between boxes. It never reads policy: Fathom does not say whether traffic would pass.
 
-import type { ClosetView, FixtureView } from '../../document/view';
+import { rackDevices, type ClosetView, type FixtureView } from '../../document/view';
 import { parseCidr, parseIpv4, rangeOf } from '../../document/ipam';
 import type { NetworksDerived } from '../../document/networks-derive';
 import { cablePath } from './cablePath';
@@ -128,7 +128,7 @@ export function buildRelateGraph(input: RelateInput): RelateGraph {
   };
   for (const row of view.rows) {
     for (const rack of row.racks) {
-      for (const c of rack.chassis) noteVendor(c.id, c.vendor);
+      for (const c of rackDevices(rack)) noteVendor(c.id, c.vendor);
       for (const s of rack.shelves) for (const o of s.occupants) noteVendor(o.id, o.chassis?.vendor);
     }
   }

@@ -104,6 +104,7 @@ import { CanvasTools, type CanvasTool } from './CanvasTools';
 import { dockTravelLeft } from '../shell/Dock';
 import { InSideSlot } from '../shell/sideSlot';
 import { plainKeyIsElsewhere } from '../shell/keyOwner';
+import { isTypingTarget } from '../shell/shortcuts';
 import { enterOn, keepRing, KEYS_SAID } from './nodeKey';
 import { useKeepWalkInView, useToDrawingKey } from './toDrawing';
 import { useWheelMode } from './canvasPrefs';
@@ -165,6 +166,7 @@ import { looseRect, LOOSE_NODE_W, LOOSE_RUN_PX } from './looseEnd';
 import { isLoosePort } from './missingLinks';
 import { BackButton } from '../ui/NavButtons';
 import { isTabletNow } from '../phone/usePhone';
+import { rackDevices } from '../../document/view';
 
 /** No cables: one array, so a view without any reads the same each render. */
 const NO_CABLES: readonly CableView[] = [];
@@ -1238,7 +1240,7 @@ function DrawingInner({
   // (`CAMERA_STOPS`) that a shelf occupant or surface fixture does not
   // share a camera reading with.
   const selectedChassis: ChassisView | null =
-    selected?.kind === 'chassis' ? (view.racks.flatMap((r) => r.chassis).find((c) => c.id === selected.id) ?? null) : null;
+    selected?.kind === 'chassis' ? (view.racks.flatMap(rackDevices).find((c) => c.id === selected.id) ?? null) : null;
   // Motion #9: "A surface slides in from the right and out again; the
   // drawing beneath does not move" — content only, never whether to draw at
   // all: the caller decides that (`renderConfigDrawer`'s own doc, above) by
@@ -1447,7 +1449,7 @@ function DrawingInner({
   useEffect(() => {
     if (showRequest == null || showRequest === handledShowRef.current) return undefined;
     const { deviceId } = showRequest;
-    if (view.racks.some((r) => r.chassis.some((c) => c.id === deviceId))) {
+    if (view.racks.some((r) => rackDevices(r).some((c) => c.id === deviceId))) {
       handledShowRef.current = showRequest;
       return undefined;
     }
@@ -1576,7 +1578,7 @@ function DrawingInner({
 
   // Far-apart cables draw as stubs with a tag naming the far end (ADR-0061 round 7).
   const chassisInfo = new Map<string, { hostname: string; rackLabel: string | null }>();
-  for (const rack of view.racks) for (const c of rack.chassis) chassisInfo.set(c.id, { hostname: c.hostname, rackLabel: rack.label });
+  for (const rack of view.racks) for (const c of rackDevices(rack)) chassisInfo.set(c.id, { hostname: c.hostname, rackLabel: rack.label });
   const centreOf = (b: PortPoint): { x: number; y: number } => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
   const stubbed = stubbedRef.current;
   // A port with no box on the face shown (a rear port, seen from the front) stubs from its device's own box.
@@ -2291,13 +2293,8 @@ function DrawingInner({
   // canvas has no business stealing that keystroke out of a field someone
   // is typing into.
   useEffect(() => {
-    function focusIsInAField(): boolean {
-      const el = document.activeElement;
-      if (el == null) return false;
-      if (el instanceof HTMLElement && el.isContentEditable) return true;
-      const tag = el.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-    }
+    // The key's own target counts too: a field Escape closes is gone before this listener hears the key.
+    const focusIsInAField = (event?: KeyboardEvent) => isTypingTarget(event?.target ?? null) || isTypingTarget(document.activeElement);
 
     function onKeyDown(event: KeyboardEvent) {
       // An arrow key, Delete or Backspace pressed on a button or a list outside the drawing that the keyboard
@@ -2318,7 +2315,7 @@ function DrawingInner({
       )
         return;
       if (free.onKeyDown(event)) return;
-      if (event.key === 'Escape' && !event.defaultPrevented && !focusIsInAField()) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !focusIsInAField(event)) {
         if (openedRef.current != null) setOpened(null);
         else if (selected != null) onSelect(null);
         return;

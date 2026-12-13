@@ -25,6 +25,7 @@ import { headRoom } from './headRoom';
 import { formatLastChange, groupDeviceRows, whereText, type DeviceRow } from './rows';
 import type { Place, PlaceIndex } from './placeIndex';
 import type { FacetSpec } from './rowQuery';
+import { rackDevices } from '../../document/view';
 
 export type Kind = 'devices' | 'ports' | 'parts' | 'racks' | 'cables' | 'networks' | 'prefixes' | 'vlans' | 'addresses' | 'models' | 'firmware' | 'passwords' | 'issues' | 'docs' | 'maintenance' | 'tags' | 'counts' | 'unsorted' | 'everywhere';
 /** The side list's kinds in quiet groups. Issues has its own body. */
@@ -463,7 +464,7 @@ export function rackRows(doc: Document, view: ClosetView, defs: readonly FieldDe
       row: rack.row ?? '',
       bay: rack.bay != null ? String(rack.bay) : '',
       used: `${used} of ${rack.heightU}U`,
-      devices: String(rack.chassis.length),
+      devices: String(rackDevices(rack).length),
       free: `${free}U`,
     };
     const { tags } = withExtras(doc, 'racks', rack.id, cells, defs);
@@ -471,7 +472,7 @@ export function rackRows(doc: Document, view: ClosetView, defs: readonly FieldDe
     return {
       places: idx ? (place ? [place] : []) : undefined,
       facets: place ? placeFacets([place]) : undefined,
-      nums: { used, free, devices: rack.chassis.length, height: rack.heightU, ...(rack.bay != null ? { bay: rack.bay } : {}) },
+      nums: { used, free, devices: rackDevices(rack).length, height: rack.heightU, ...(rack.bay != null ? { bay: rack.bay } : {}) },
       key: `rack:${rack.id}`,
       selection: { kind: 'rack', id: rack.id },
       ownerId: rack.id,
@@ -585,7 +586,7 @@ export const PART_KIND_WORD: Readonly<Record<PartRef['kind'], string>> = { card:
  */
 export function partRows(doc: Document, view: ClosetView, idx: PlaceIndex): InvRow[] {
   const out: InvRow[] = [];
-  const chassis = [...view.rows.flatMap((r) => r.racks.flatMap((k) => k.chassis)), ...view.unplaced];
+  const chassis = [...view.rows.flatMap((r) => r.racks.flatMap((k) => rackDevices(k))), ...view.unplaced];
   const whereOf = (place: Place | null | undefined) =>
     place ? [place.site, place.rack, place.u != null ? `U${place.u}` : ''].filter(Boolean).join(' · ') : '';
   for (const c of chassis) {

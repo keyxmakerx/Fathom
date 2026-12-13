@@ -137,6 +137,29 @@ export function rackHeightPx(heightU: number): number {
   return RACK_HEADER_PX + heightU * U_PX;
 }
 
+/** The "spot unknown" strip under a rack's frame (#295): a label row, then each device there stacked
+ * one under the next, `SPOT_STRIP_GAP_PX` apart. */
+export const SPOT_STRIP_HEADER_PX = 18;
+export const SPOT_STRIP_GAP_PX = 4;
+
+/** Each spot-unknown device's top, measured from the top of the rack node (its label row included). */
+export function spotStripTops(rack: { heightU: number; spotUnknown?: ReadonlyArray<{ heightU: number }> }): number[] {
+  const tops: number[] = [];
+  let y = rackHeightPx(rack.heightU) + SPOT_STRIP_HEADER_PX;
+  for (const c of rack.spotUnknown ?? []) {
+    tops.push(y);
+    y += c.heightU * U_PX + SPOT_STRIP_GAP_PX;
+  }
+  return tops;
+}
+
+/** The strip's whole height, 0 when nothing in the rack is waiting for a unit. */
+export function spotStripPx(rack: { spotUnknown?: ReadonlyArray<{ heightU: number }> }): number {
+  const held = rack.spotUnknown ?? [];
+  if (held.length === 0) return 0;
+  return SPOT_STRIP_HEADER_PX + held.reduce((sum, c) => sum + c.heightU * U_PX + SPOT_STRIP_GAP_PX, 0);
+}
+
 /** A surface panel's label row. Here, not in SurfaceNode, for the same reason. */
 export const SURFACE_HEADER_PX = 16;
 
