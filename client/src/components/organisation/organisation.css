@@ -1,44 +1,6 @@
 /* The Organisation tab: People, Waiting for you, Folders. Ink and weight, not
    colour; every size and rule is a token from design/tokens.css. */
 
-.org {
-  display: flex;
-  gap: var(--s5);
-  align-items: flex-start;
-}
-
-.org-rail {
-  width: 168px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s1);
-  border-right: var(--rule-hair) solid var(--hairline);
-  padding-right: var(--s3);
-}
-
-.org-rail__item {
-  text-align: left;
-  background: none;
-  border: none;
-  border-left: var(--rule-accent) solid transparent;
-  padding: var(--s1) var(--s2);
-  font-size: var(--t-body);
-  color: var(--ink);
-  cursor: pointer;
-  box-shadow: none;
-}
-
-.org-rail__item--on {
-  border-left-color: var(--ink);
-  font-weight: 700;
-}
-
-.org__body {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
 .org-page {
   display: flex;
   flex-direction: column;
@@ -372,25 +334,6 @@
   font-size: var(--t-small);
 }
 
-/* ADR-0088: the Steward list in quiet groups. A heading is a label, not a control. */
-.org-rail__group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s1);
-}
-
-.org-rail__group + .org-rail__group {
-  margin-top: var(--s3);
-}
-
-.org-rail__heading {
-  padding: 0 var(--s2);
-  font-size: var(--t-small);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--muted);
-}
-
 /* A one-line pick and its button (Teams: add a member, give a folder). */
 .org-inline {
   display: flex;
@@ -432,13 +375,6 @@
 
 .org-scroll .org-table td:not(:first-child) {
   text-align: center;
-}
-
-/* The "Not finished" mark sits under the name in the rail, for all three alike. */
-.org-rail__item .not-finished {
-  display: block;
-  width: max-content;
-  margin: var(--s1) 0 0;
 }
 
 /* Steward › IP plan (ADR-0083 decision 7). The tree reads like Inventory's tables; the panel

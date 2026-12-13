@@ -601,7 +601,7 @@ async function main() {
   // field in it, its button by `type=submit`, and its outcome by the class the
   // pending change is drawn in with the change id in a `<code>` -- not by the
   // sentence around them, which is copy.
-  await page.click('[data-testid="console-tab-operators"]');
+  await page.click('[data-testid="console-tab-accounts"]');
   const colleagueForm = page.locator('form:has(#console-operator-name)');
   await page.fill('#console-operator-name', COLLEAGUE.name);
   await page.fill('#console-operator-address', COLLEAGUE.address);
@@ -634,7 +634,7 @@ async function main() {
   );
 
   // ---- 5. the SMTP form ---------------------------------------------------
-  await page.click('[data-testid="console-tab-settings"]');
+  await page.click('[data-testid="console-tab-mail"]');
   await page.fill('#smtp-host', 'smtp.example.test');
   await page.fill('#smtp-port', '587');
   await page.selectOption('#smtp-tls', 'starttls');
@@ -655,6 +655,7 @@ async function main() {
   await shot('the-smtp-form-saved');
 
   // ---- 6. the placement form ---------------------------------------------
+  await page.click('[data-testid="console-tab-server"]');
   await page.fill('#placement-hosts', 'localhost');
   await page.fill('#placement-window', '1');
   await page.locator('form:has(#placement-hosts) button[type=submit]').click();
@@ -746,7 +747,7 @@ async function main() {
     secondEntry === '',
     secondEntry.slice(0, 160),
   );
-  await page.click('[data-testid="console-tab-settings"]');
+  await page.click('[data-testid="console-tab-server"]');
   await page.waitForSelector('#placement-hosts', { timeout: 10000 }).catch(() => {});
   check(
     'and the console answers there again, with its placement form back',
@@ -757,7 +758,7 @@ async function main() {
   // The register, read after all of it: two rows once the colleague's
   // request has applied, one until then. Reported, not asserted either way --
   // the delay is 24 hours and this drive does not wait it out.
-  await page.click('[data-testid="console-tab-operators"]');
+  await page.click('[data-testid="console-tab-accounts"]');
   const register = await page.locator('.console__table').last().innerText();
   check("the register carries the operator's address of record", register.includes(ADDRESS));
   await shot('the-console-before-signing-out');

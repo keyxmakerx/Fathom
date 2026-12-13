@@ -57,6 +57,14 @@ use crate::keys::KeyRing;
 use crate::repo::{AccountId, OrganisationId, RepoError};
 use crate::sessions::{Assurance, PrincipalKind, VerifiedSession};
 
+mod health;
+mod requests;
+pub use health::{AdminCheck, HealthFacts, ADMIN_CHECKS, FLAG_DECISIONS};
+pub(crate) use requests::account_never_set_up;
+pub use requests::{
+    ConsolePending, PendingOperatorRequest, PendingSettingChange, SeatAwaitingSetup, SpentSetup,
+};
+
 // ---------------------------------------------------------------------------
 // The labels
 // ---------------------------------------------------------------------------
@@ -715,11 +723,19 @@ impl Operator {
     /// could second THIS requester and asks for a second signature only if there
     /// is one. With nobody, the request stands alone **with the delay**, which
     /// decision 3 says quorum 1 never removes.
-    pub fn is_eligible_to_second(&self, requester: &str, now_unix: i64) -> bool {
-        self.id != requester
-            && self.created_by.as_deref() != Some(requester)
+    pub fn is_eligible_to_second(&self, requester: &Operator, now_unix: i64) -> bool {
+        self.id != requester.id
+            && !sponsor_pair(self, requester)
             && self.counts_towards_quorum(now_unix)
     }
+}
+
+/// ADR-0108: a requester and the seat they asked for are a sponsor pair, and neither may ever
+/// second the other's requests. Otherwise one person could ask for a seat, take its setup code
+/// themselves, and be both signatures. `0015` §G's trigger refuses one direction (a seconder the
+/// requester created); this is both, and every two-admin act checks it here.
+pub fn sponsor_pair(a: &Operator, b: &Operator) -> bool {
+    a.created_by.as_deref() == Some(b.id.as_str()) || b.created_by.as_deref() == Some(a.id.as_str())
 }
 
 /// One pending change — a setting or an operator — as §5.3 stores it.
@@ -3585,6 +3601,8 @@ impl OperatorStore {
         if row.facts.requested_by == acting {
             return Err(OperatorError::SecondedByTheRequester);
         }
+        self.refuse_sponsor_pair(&tx, &acting, &row.facts.requested_by)
+            .await?;
         if row.facts.seconded_by.is_some()
             || row.facts.cancelled_at_unix != 0
             || row.facts.applied_at_unix != 0
@@ -4227,6 +4245,8 @@ impl OperatorStore {
         if row.requested_by == acting {
             return Err(OperatorError::SecondedByTheRequester);
         }
+        self.refuse_sponsor_pair(&tx, &acting, &row.requested_by)
+            .await?;
         if row.seconded_by.is_some() || row.cancelled_at_unix != 0 || row.applied_at_unix != 0 {
             return Err(OperatorError::NotYetEffective);
         }
@@ -4298,7 +4318,7 @@ impl OperatorStore {
     /// is no scheduler (`0014` §C).
     pub async fn apply_due_operator_requests(&self) -> Result<Vec<Invitation>, OperatorError> {
         let mut client = self.pool.get().await?;
-        let tx = client.transaction().await?;
+        let mut tx = client.transaction().await?;
         enter_operator_custody(&tx).await?;
         enter_enrolment_custody(&tx).await?;
 
@@ -4316,11 +4336,22 @@ impl OperatorStore {
             )
             .await?;
 
+        // ADR-0108: each request applies inside a savepoint of its own, so one that fails is
+        // rolled back alone and logged, and neither blocks the others nor the register that
+        // called this sweep.
         let mut issued = Vec::new();
         for row in &rows {
             let id: String = row.get(0);
-            if let Some(invitation) = self.apply_operator_request(&tx, &id).await? {
-                issued.push(invitation);
+            let one = tx.savepoint("apply_operator_request").await?;
+            match self.apply_operator_request(&one, &id).await {
+                Ok(invitation) => {
+                    one.commit().await?;
+                    issued.extend(invitation);
+                }
+                Err(e) => {
+                    tracing::error!(request = %id, error = %e, "a due operator request could not apply");
+                    one.rollback().await?;
+                }
             }
         }
 
@@ -6284,12 +6315,14 @@ impl OperatorStore {
         &self,
         tx: &Transaction<'_>,
         token: &[u8],
-    ) -> Result<String, OperatorError> {
+    ) -> Result<SpentSetup, OperatorError> {
         let row = self.spend_token(tx, token, Purpose::Setup).await?;
         let operator = row
             .operator_id
             .clone()
             .ok_or(OperatorError::Corrupt("enrolment token subject"))?;
+        // ADR-0108: a code another admin issued only ever sets a first password.
+        let first_setup_only = row.issued_by != operator;
 
         let redeemed = chains::append_site(
             tx,
@@ -6307,7 +6340,10 @@ impl OperatorStore {
         )
         .await?;
         self.mark_redeemed(tx, &row, redeemed.seq).await?;
-        Ok(operator)
+        Ok(SpentSetup {
+            operator,
+            first_setup_only,
+        })
     }
 
     /// **Is this a live `purpose = 'setup'` token?** Says which operator it is for,
@@ -6746,15 +6782,18 @@ pub async fn eligible_seconders_for(
         .query("SELECT id FROM operators ORDER BY id", &[])
         .await?;
     let now = now_unix();
-    let mut count = 0i64;
+    let mut register = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: String = row.get(0);
-        let operator = verify_operator_row(tx, ring, &id).await?;
-        if operator.is_eligible_to_second(requester, now) {
-            count += 1;
-        }
+        register.push(verify_operator_row(tx, ring, &id).await?);
     }
-    Ok(count)
+    let Some(requester) = register.iter().find(|o| o.id == requester) else {
+        return Ok(0);
+    };
+    Ok(register
+        .iter()
+        .filter(|o| o.is_eligible_to_second(requester, now))
+        .count() as i64)
 }
 
 /// **The quorum for a request made by `requester`**: `min(2, 1 + eligible
@@ -6838,10 +6877,24 @@ impl OperatorStore {
         display_name: &str,
         created_by: &str,
     ) -> Result<String, OperatorError> {
-        if let Some(row) = tx
-            .query_opt("SELECT id FROM accounts WHERE email = $1", &[&address])
+        // `accounts` is read under `app.account_custody` (`0018` §E): without it the row that
+        // exists is invisible, and the INSERT below meets the unique address instead. The
+        // caller's setting is put back as it was.
+        let before: Option<String> = tx
+            .query_one("SELECT current_setting('app.account_custody', true)", &[])
             .await?
-        {
+            .get(0);
+        tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
+            .await?;
+        let existing = tx
+            .query_opt("SELECT id FROM accounts WHERE email = $1", &[&address])
+            .await?;
+        tx.execute(
+            "SELECT set_config('app.account_custody', $1, true)",
+            &[&before.unwrap_or_default()],
+        )
+        .await?;
+        if let Some(row) = existing {
             return Ok(row.get(0));
         }
 

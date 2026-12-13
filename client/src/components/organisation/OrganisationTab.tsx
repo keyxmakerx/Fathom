@@ -34,7 +34,8 @@ import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
 import { LogShippingPage } from './LogShippingPage';
 import { MailPage } from './MailPage';
-import { isOrganisationOnly, shownRail } from './stewardRail';
+import { isOrganisationOnly, shownRail, type StewardPage } from './stewardRail';
+import { SideRail } from '../ui/SideRail';
 import { ViewLinksPage } from './ViewLinksPage';
 import { NotFinishedMark } from '../ui/NotFinished';
 import { IpPlanPage } from './IpPlanPage';
@@ -498,26 +499,20 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
 
   return (
     <div className="org">
-      <nav className="org-rail" aria-label="Steward">
-        {shownRail({ waitingReady, organisationSteward }).map((group) => (
-          <div className="org-rail__group" key={group.heading} role="group" aria-label={group.heading}>
-            <div className="org-rail__heading">{group.heading}</div>
-            {group.entries.map((entry) => (
-              <button
-                key={entry.page}
-                type="button"
-                className={current === entry.page ? 'org-rail__item org-rail__item--on' : 'org-rail__item'}
-                data-testid={entry.page === 'people' || entry.page === 'folders' ? undefined : `rail-${entry.page}`}
-                aria-current={current === entry.page ? 'page' : undefined}
-                onClick={() => go({ kind: entry.page })}
-              >
-                {entry.page === 'waiting' && needs > 0 ? `${entry.label} (${needs})` : entry.label}
-                {entry.notFinished && <NotFinishedMark />}
-              </button>
-            ))}
-          </div>
-        ))}
-      </nav>
+      <SideRail<StewardPage>
+        label="Steward"
+        current={current as StewardPage}
+        onSelect={(next) => go({ kind: next })}
+        groups={shownRail({ waitingReady, organisationSteward }).map((group) => ({
+          heading: group.heading,
+          items: group.entries.map((entry) => ({
+            key: entry.page,
+            label: entry.page === 'waiting' && needs > 0 ? `${entry.label} (${needs})` : entry.label,
+            mark: entry.notFinished ? <NotFinishedMark /> : undefined,
+            testId: entry.page === 'people' || entry.page === 'folders' ? undefined : `rail-${entry.page}`,
+          })),
+        }))}
+      />
       <div className="org__body">
         <p className="home__muted" data-testid="steward-line">
           For whoever looks after this organisation: people, folders, passwords.

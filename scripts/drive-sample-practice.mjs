@@ -338,6 +338,8 @@ async function runDrive(tab) {
     await tab.locator('.console__section').waitFor({ timeout: 25000 });
   }
   await tab.waitForTimeout(1500);
+  // Admin opens on Health (ADR-0108); the forms below are under Accounts.
+  await tab.click('[data-testid="console-tab-accounts"]');
   const who = await tab.locator('.console__who').innerText();
   check('7. Admin says who is signed in by name or address, not an id', !ULID.test(who) && who.includes(ADDRESS), who.replace(/\n/g, ' '));
   const banner = tab.locator('.console-banner');
@@ -356,7 +358,7 @@ async function runDrive(tab) {
   await picker.selectOption({ index: 1 });
   await tab.locator('form.console__form:has(#console-reissue-id)').screenshot({ path: `${SHOTS}p4-admin-picker.png` });
 
-  await tab.click('[data-testid="console-tab-activity"]');
+  await tab.click('[data-testid="console-tab-history"]');
   await tab.locator('[data-testid="activity-table"]').waitFor({ timeout: 15000 });
   await tab.waitForTimeout(800);
   const widths = await tab.evaluate(() => {

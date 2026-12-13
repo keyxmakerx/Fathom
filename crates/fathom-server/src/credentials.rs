@@ -2698,13 +2698,17 @@ impl CredentialStore {
         tx.execute("SELECT set_config('app.reset_custody', 'yes', true)", &[])
             .await?;
 
-        let operator = match operators.spend_setup_token(&tx, token).await {
-            Ok(operator) => operator,
+        let spent = match operators.spend_setup_token(&tx, token).await {
+            Ok(spent) => spent,
             // The one real refusal. Anything else (a database error, a deadlock abort)
             // surfaces as an error rather than being told apart from a wrong token.
             Err(OperatorError::EnrolmentRefused) => return Err(CredentialError::TokenRefused),
             Err(e) => return Err(e.into()),
         };
+        let operator = spent.operator;
+        // ADR-0108: a code another admin handed over sets a first password and nothing more,
+        // so it can never take over an account whose owner already chose one.
+        let require_pending = require_pending || spent.first_setup_only;
         // Whichever token this was, no OTHER live `purpose = 'setup'` token
         // for this operator survives its spend — see the doc above.
         operators
@@ -2738,6 +2742,12 @@ impl CredentialStore {
         // The `UPDATE` alone would still be safe, but a caller who cannot win must
         // not pay argon2id's cost to be told so.
         if require_pending && row.password_hash.is_some() {
+            return Err(CredentialError::TokenRefused);
+        }
+        // ADR-0108 decision 6: a code another admin issued sets the first credential of an
+        // account nobody has set up, and nothing on a live one (a passkey or a browser key
+        // without a password is live). That person takes the seat by signing in.
+        if spent.first_setup_only && !operators::account_never_set_up(&tx, &account).await? {
             return Err(CredentialError::TokenRefused);
         }
 

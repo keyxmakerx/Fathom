@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { type ActivityEntry, fetchActivity } from '../../api/activity';
+import { PageHeader } from '../ui/PageHeader';
 import { SkeletonRows } from '../ui/Skeleton';
+import './adminPages.css';
 import './console.css';
 
 /**
- * Admin › Activity (sign-offs r52, 2026-10-27). Who signed in, who was refused
+ * Admin › History (sign-offs r52, 2026-10-27, as Activity; ADR-0108 adds the filters, the day groups and folded
+ * bursts). Who signed in, who was refused
  * and what was done on this console, newest first, with the address each came
  * from. It is read out of the sealed site history rather than a log file, so
  * nothing on it can have been edited since; an entry that does not verify says
@@ -110,11 +113,13 @@ export function reasonWords(reason: string): string {
   return REASONS[reason] ?? reason.replace(/_/g, ' ');
 }
 
-export type ActivityFilter = 'all' | 'signins' | 'refused';
+export type ActivityFilter = 'all' | 'signins' | 'refused' | 'admin' | 'settings';
 
 export function matchesFilter(e: ActivityEntry, filter: ActivityFilter): boolean {
   if (filter === 'refused') return e.entryType.endsWith('_failed');
   if (filter === 'signins') return /signin|signed_out/.test(e.entryType);
+  if (filter === 'admin') return e.as === 'admin' || e.entryType.startsWith('operator_');
+  if (filter === 'settings') return /^(setting_|console_placement_)/.test(e.entryType);
   return true;
 }
 
@@ -131,9 +136,41 @@ function throughAddress(via: string): string {
   return /[.:]/.test(via) ? via : '';
 }
 
+/** Entries this alike, in a row, fold into one line. */
+export const BURST = 3;
+
+export type HistoryLine = { kind: 'one'; e: ActivityEntry } | { kind: 'burst'; entries: ActivityEntry[] };
+
+/** The entries of one day, newest first, with runs of the same act by the same person from the same address folded
+ * (a script signing in every minute reads as one line, not sixty). Pure, so it is tested without a DOM. */
+export function historyDays(rows: readonly ActivityEntry[]): { day: string; lines: HistoryLine[] }[] {
+  const days: { day: string; lines: HistoryLine[] }[] = [];
+  const alike = (a: ActivityEntry, b: ActivityEntry) =>
+    a.verified && b.verified && a.entryType === b.entryType && a.account === b.account && a.client === b.client && a.reason === b.reason;
+  let i = 0;
+  while (i < rows.length) {
+    const day = when(rows[i].at).day;
+    let group = days[days.length - 1];
+    if (!group || group.day !== day) {
+      group = { day, lines: [] };
+      days.push(group);
+    }
+    let j = i + 1;
+    while (j < rows.length && when(rows[j].at).day === day && alike(rows[i], rows[j])) j++;
+    if (j - i >= BURST) group.lines.push({ kind: 'burst', entries: rows.slice(i, j) });
+    else for (let k = i; k < j; k++) group.lines.push({ kind: 'one', e: rows[k] });
+    i = j;
+  }
+  return days;
+}
+
 export interface ActivityViewProps {
   loaded: { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; value: ActivityEntry[] };
   filter: ActivityFilter;
+  /** An account id: only what they did. */
+  who?: string;
+  /** `YYYY-MM-DD`: only that day (UTC). */
+  day?: string;
 }
 
 function Who({ e }: { e: ActivityEntry }) {
@@ -147,10 +184,66 @@ function Who({ e }: { e: ActivityEntry }) {
   );
 }
 
-export function ActivityView({ loaded, filter }: ActivityViewProps) {
-  if (loaded.status === 'loading') return <SkeletonRows label="Loading activity…" rows={4} />;
-  if (loaded.status === 'error') return <p className="console__warn">Could not read the activity: {loaded.message}</p>;
-  const rows = loaded.value.filter((e) => matchesFilter(e, filter));
+function Row({ e }: { e: ActivityEntry }) {
+  const at = when(e.at);
+  const through = throughAddress(e.via);
+  return (
+    <tr>
+      <td className="console__when">{at.time}</td>
+      {e.verified ? (
+        <>
+          <td>
+            {entryWords(e.entryType)}
+            {e.reason && <span className="console__note"> ({reasonWords(e.reason)})</span>}
+          </td>
+          <td>
+            <Who e={e} />
+          </td>
+          <td>{e.client ? <code>{e.client}</code> : <span className="console__note">not recorded</span>}</td>
+          <td>{through ? <code>{through}</code> : '—'}</td>
+        </>
+      ) : (
+        <td colSpan={4} className="console__warn">
+          Entry {e.seq} ({entryWords(e.entryType)}) did not verify: its row was changed in the database. Treat it as an incident.
+        </td>
+      )}
+    </tr>
+  );
+}
+
+function Burst({ entries }: { entries: ActivityEntry[] }) {
+  const [open, setOpen] = useState(false);
+  const first = entries[0];
+  const last = entries[entries.length - 1];
+  return (
+    <>
+      <tr>
+        <td className="console__when">
+          {when(last.at).time.slice(0, 5)}–{when(first.at).time.slice(0, 5)}
+        </td>
+        <td>
+          <button type="button" className="hist-row__burst" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+            {entries.length} × {entryWords(first.entryType)}
+            {first.reason && <span className="console__note"> ({reasonWords(first.reason)})</span>}
+          </button>
+        </td>
+        <td>
+          <Who e={first} />
+        </td>
+        <td>{first.client ? <code>{first.client}</code> : <span className="console__note">not recorded</span>}</td>
+        <td>{throughAddress(first.via) ? <code>{throughAddress(first.via)}</code> : '—'}</td>
+      </tr>
+      {open && entries.map((e) => <Row key={e.seq} e={e} />)}
+    </>
+  );
+}
+
+export function ActivityView({ loaded, filter, who, day }: ActivityViewProps) {
+  if (loaded.status === 'loading') return <SkeletonRows label="Loading the history…" rows={4} />;
+  if (loaded.status === 'error') return <p className="console__warn">Could not read the history: {loaded.message}</p>;
+  const rows = loaded.value.filter(
+    (e) => matchesFilter(e, filter) && (who === undefined || who === '' || e.account === who) && (day === undefined || day === '' || when(e.at).day === day),
+  );
   if (rows.length === 0) return <p className="console__note">Nothing to show.</p>;
   return (
     <table className="console__table console__table--wide" data-testid="activity-table">
@@ -163,36 +256,16 @@ export function ActivityView({ loaded, filter }: ActivityViewProps) {
           <th>Through</th>
         </tr>
       </thead>
-      <tbody>
-        {rows.map((e) => {
-          const at = when(e.at);
-          const through = throughAddress(e.via);
-          return (
-            <tr key={e.seq}>
-              <td className="console__when">
-                {at.day} <span className="console__note">{at.time}</span>
-              </td>
-              {e.verified ? (
-                <>
-                  <td>
-                    {entryWords(e.entryType)}
-                    {e.reason && <span className="console__note"> ({reasonWords(e.reason)})</span>}
-                  </td>
-                  <td>
-                    <Who e={e} />
-                  </td>
-                  <td>{e.client ? <code>{e.client}</code> : <span className="console__note">not recorded</span>}</td>
-                  <td>{through ? <code>{through}</code> : '—'}</td>
-                </>
-              ) : (
-                <td colSpan={4} className="console__warn">
-                  Entry {e.seq} ({entryWords(e.entryType)}) did not verify: its row was changed in the database. Treat it as an incident.
-                </td>
-              )}
-            </tr>
-          );
-        })}
-      </tbody>
+      {historyDays(rows).map((d) => (
+        <tbody key={d.day}>
+          <tr>
+            <th colSpan={5} className="hist-day" scope="rowgroup">
+              {d.day}
+            </th>
+          </tr>
+          {d.lines.map((l) => (l.kind === 'one' ? <Row key={l.e.seq} e={l.e} /> : <Burst key={l.entries[0].seq} entries={l.entries} />))}
+        </tbody>
+      ))}
     </table>
   );
 }
@@ -201,11 +274,15 @@ const FILTERS: [ActivityFilter, string][] = [
   ['all', 'Everything'],
   ['signins', 'Sign-ins'],
   ['refused', 'Refused'],
+  ['admin', 'Server admins'],
+  ['settings', 'Settings'],
 ];
 
 export function ActivityPanel() {
   const [loaded, setLoaded] = useState<ActivityViewProps['loaded']>({ status: 'loading' });
   const [filter, setFilter] = useState<ActivityFilter>('all');
+  const [who, setWho] = useState('');
+  const [day, setDay] = useState('');
   const [more, setMore] = useState(true);
   const fail = (error: unknown) =>
     setLoaded({ status: 'error', message: error instanceof Error ? error.message : String(error) });
@@ -228,37 +305,60 @@ export function ActivityPanel() {
       })
       .catch(fail);
   };
+  const people = new Map<string, string>();
+  if (loaded.status === 'ready') for (const e of loaded.value) if (e.account !== '' && !people.has(e.account)) people.set(e.account, e.name || e.account);
   return (
-    <div className="console__activity" aria-label="Activity">
-      <p className="console__note">
-        From the sealed history, so it cannot have been edited. "From" is the person's own address; "Through" is the
-        proxy in front, if there is one.
-      </p>
-      <div className="console__tabs" role="tablist" aria-label="Show">
-        {FILTERS.map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={filter === key}
-            className={filter === key ? 'console__tab console__tab--on' : 'console__tab'}
-            onClick={() => setFilter(key)}
-          >
-            {label}
+    <section className="console__section console__activity" aria-label="History" data-testid="console-history">
+      <PageHeader
+        title="History"
+        lede="Who signed in, who was refused and what was done here, newest first."
+        tip={`From the sealed save history, so nothing on it can have been edited. "From" is the person's own address; "Through" is the proxy in front, if there is one. Times are UTC.`}
+        actions={
+          <button type="button" className="btn" onClick={refresh}>
+            Refresh
           </button>
-        ))}
-      </div>
-      <ActivityView loaded={loaded} filter={filter} />
-      <div className="console__row">
-        <button type="button" className="btn" onClick={refresh}>
-          Refresh
-        </button>
-        {more && loaded.status === 'ready' && (
-          <button type="button" className="btn" onClick={older}>
-            Older
+        }
+      />
+      <div className="hist-filter">
+        <label>
+          <span className="vh">Show</span>
+          <select value={filter} onChange={(e) => setFilter(e.target.value as ActivityFilter)} data-testid="history-kind">
+            {FILTERS.map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span className="vh">Who</span>
+          <select value={who} onChange={(e) => setWho(e.target.value)} data-testid="history-who">
+            <option value="">Anyone</option>
+            {[...people].map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span className="vh">Day</span>
+          <input type="date" value={day} onChange={(e) => setDay(e.target.value)} data-testid="history-day" />
+        </label>
+        {(filter !== 'all' || who !== '' || day !== '') && (
+          <button type="button" className="btn btn-small" onClick={() => (setFilter('all'), setWho(''), setDay(''))}>
+            Clear
           </button>
         )}
       </div>
-    </div>
+      <ActivityView loaded={loaded} filter={filter} who={who} day={day} />
+      {more && loaded.status === 'ready' && (
+        <div className="console__row">
+          <button type="button" className="btn" onClick={older}>
+            Older
+          </button>
+        </div>
+      )}
+    </section>
   );
 }
