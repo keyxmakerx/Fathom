@@ -66,6 +66,7 @@ import {
   seedShelfScene,
   seedShelfRoomScene,
   seedShelfCableScene,
+  seedShelfFarScene,
   seedSweetchScene,
   seedSweetchCrossScene,
   seedBulkEstate,
@@ -321,6 +322,7 @@ async function main() {
   else if (scene === 'node-identity') doc = seedManyDevicesScene(catalogue, ME);
   else if (scene === 'shelf') doc = seedShelfScene(catalogue, ME);
   else if (scene === 'shelf-room') doc = seedShelfRoomScene(catalogue, ME);
+  else if (scene === 'shelf-room-far') doc = seedShelfFarScene(catalogue, ME);
   else if (scene === 'shelf-cable') doc = seedShelfCableScene(catalogue, ME);
   else if (scene === 'sweetch') doc = seedSweetchScene(catalogue, ME);
   else if (scene === 'sweetch-cross') doc = seedSweetchCrossScene(catalogue, ME);

@@ -4,7 +4,7 @@
 import { setPortSpeed } from './document/portSpeed';
 import { parseCatalogueModel, type CatalogueModel } from './api/catalogue';
 import { createPremises } from './components/racks/emptyDesign';
-import { connectPorts, setCableField, type Sheath } from './document/cables';
+import { connectOneEnd, connectPorts, setCableField, type Sheath } from './document/cables';
 import {
   addSketchPort,
   createRack,
@@ -682,6 +682,45 @@ export function seedShelfRoomScene(catalogue: CatalogueModel[], me: string): Doc
   });
   // Sign-off shelf-view: one cable between two things on the same shelf, which hangs between them.
   working = connectPorts(working, shelfThings[0]!.ports[1]!.id, shelfThings[1]!.ports[1]!.id, { sheath: 'yellow' as Sheath }, { actor: me });
+  return working;
+}
+
+/** The shelf room's cables that leave it for several places: a switch each for one, two and two cables,
+ * and and two cables with a loose end, so every kind of far-end tag shows at once (bench cable labels). */
+export function seedShelfFarScene(catalogue: CatalogueModel[], me: string): Document {
+  let working = seedShelfRoomScene(catalogue, me);
+  const rackOf = (d: Document) => viewOf(d, catalogue).racks[0]!;
+  const rackId = rackOf(working).id;
+  const far: Array<[string, number, number]> = [['sweetch', 12, 2], ['sodola', 14, 3]];
+  for (const [name, u, ports] of far) {
+    const dev = newSketchDevice(working, name, me);
+    working = movePlacement(dev.doc, dev.chassisId, { kind: 'rack', rackId, positionU: u, face: 'front' }, { actor: me });
+    for (let i = 0; i < ports; i += 1) working = addSketchPort(working, dev.chassisId, { label: `p${i}`, connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  }
+  const shelfId = rackOf(working).shelves[0]!.id;
+  for (const t of rackOf(working).shelves.find((x) => x.id === shelfId)!.occupants.filter((o) => o.label !== 'bnuuy-edge')) {
+    for (let i = 0; i < 2; i += 1) working = addSketchPort(working, t.id, { label: `x${i}`, connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  }
+  const view = viewOf(working, catalogue);
+  const rack = view.racks[0]!;
+  const free = (o: { ports: Array<{ id: string; cable: unknown }> }) => o.ports.filter((p) => p.cable == null);
+  const dev = (name: string) => rack.chassis.find((c) => c.hostname === name)!;
+  const plan: Array<[string, { ports: Array<{ id: string }> }]> = [
+    ['pihole-02', dev('sweetch')], ['kvm', dev('sodola')], ['kvm', dev('sodola')],
+  ];
+  const used = new Map<string, number>();
+  for (const [name, target] of plan) {
+    const t = viewOf(working, catalogue).racks[0]!.shelves.find((x) => x.id === shelfId)!.occupants.find((o) => o.label === name)!;
+    const from = free(t)[0]!;
+    const n = used.get(target.ports[0]!.id) ?? 0;
+    used.set(target.ports[0]!.id, n + 1);
+    working = connectPorts(working, from.id, target.ports[n]!.id, { sheath: 'blue' as Sheath }, { actor: me });
+  }
+  // Two cables with one end not yet landed anywhere.
+  for (let n = 0; n < 2; n += 1) {
+    const after = viewOf(working, catalogue).racks[0]!.shelves.find((x) => x.id === shelfId)!.occupants;
+    working = connectOneEnd(working, free(after.find((o) => o.label === 'padparadscha')!)[0]!.id, { sheath: 'blue' as Sheath }, { actor: me });
+  }
   return working;
 }
 
