@@ -114,7 +114,8 @@ async function runProof(ctx) {
   await A.getByTestId('hostname-submit').click();
   await A.waitForFunction(() => /letters a to z/.test(document.querySelector('[data-testid=hostname-refusal]')?.textContent ?? ''), null, { timeout: 10000 });
   const accent = await refusal().innerText();
-  check('H4. a non-ASCII name is refused, in plain words', /"café\.example\.net" cannot be used as a hostname/.test(accent) && /letters a to z/.test(accent), accent);
+  // The refused text is not quoted back (the guards' review findings, #434): the words name what a hostname may hold.
+  check('H4. a non-ASCII name is refused, in plain words, without quoting it', /cannot be used as a hostname/.test(accent) && /letters a to z/.test(accent) && !accent.includes('café'), accent);
   check('H5. nothing was stored by either refusal', (await A.getByTestId('hostnames-list').count()) === 0);
 
   // --- the real name: on immich, public, routed via caddy with TLS that ends there ----------------------------------
