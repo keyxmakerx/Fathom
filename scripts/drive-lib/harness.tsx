@@ -523,6 +523,7 @@ async function main() {
         sharedViews.splice(at, 1, next);
         return json(viewJson(next));
       }
+    }
     // d62: the organisation's drawn models (migration 0240), every version kept, the caller a Steward.
     if (p === `${org}/drawn-models` && method === 'GET') return json({ steward: true, versions: drawnModels });
     if (p === `${org}/drawn-models` && method === 'POST') {
