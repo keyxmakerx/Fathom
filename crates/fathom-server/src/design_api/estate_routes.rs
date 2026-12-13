@@ -188,13 +188,13 @@ async fn rebuild(
 }
 
 /// The designs the caller may read, with their newest version and name.
-struct Readable {
-    ids: Vec<String>,
-    latest: BTreeMap<String, i64>,
-    names: BTreeMap<String, Option<String>>,
+pub(super) struct Readable {
+    pub(super) ids: Vec<String>,
+    pub(super) latest: BTreeMap<String, i64>,
+    pub(super) names: BTreeMap<String, Option<String>>,
 }
 
-async fn readable(
+pub(super) async fn readable(
     tx: &deadpool_postgres::Transaction<'_>,
     auth: &Authority<'_>,
 ) -> Result<Readable, RouteError> {
@@ -273,7 +273,7 @@ fn answer_fields(
     let hits = hits
         .into_iter()
         .map(|hit| {
-            let mut m = match hit.row {
+            let mut m = match estate::strip_reach(hit.row) {
                 Json::Obj(m) => m,
                 _ => BTreeMap::new(),
             };
@@ -626,7 +626,7 @@ fn far_of_hit(row: &Json) -> Option<(String, String)> {
 
 /// The display names of those of `accounts` who are members here. Someone who has left is
 /// simply not named; the client says "someone no longer here".
-async fn names_of(
+pub(super) async fn names_of(
     tx: &deadpool_postgres::Transaction<'_>,
     organisation: &str,
     accounts: &[String],
@@ -649,7 +649,7 @@ async fn names_of(
         .collect())
 }
 
-fn people_json(names: &BTreeMap<String, String>) -> Json {
+pub(super) fn people_json(names: &BTreeMap<String, String>) -> Json {
     Json::Obj(
         names
             .iter()
@@ -693,23 +693,26 @@ async fn work_handler(
     let tenant = ctx.tenant();
     let org = tenant.to_string();
     let keys = IndexKeys::derive(&tenant_key, &org);
-    let hits = estate::work(&tx, &keys, &org, &readable.ids, done, WORK_LIMIT)
+    let mut hits = estate::work(&tx, &keys, &org, &readable.ids, done, WORK_LIMIT)
         .await
         .map_err(|_| SessionError::Corrupt("estate index"))?;
+    let mut accounts: Vec<String> = if done {
+        Vec::new()
+    } else {
+        super::work_clash_routes::mark_freezes(&tx, &auth, &org, &mut hits).await?;
+        super::work_clash_routes::mark_clashes(&tx, &keys, &org, &mut hits, &readable).await?
+    };
 
-    let mut accounts: Vec<String> = hits
-        .iter()
-        .filter_map(|h| match &h.row {
-            Json::Obj(m) => match m.get("work") {
-                Some(Json::Obj(w)) => match w.get("assigned") {
-                    Some(Json::Str(a)) if !a.is_empty() => Some(a.clone()),
-                    _ => None,
-                },
+    accounts.extend(hits.iter().filter_map(|h| match &h.row {
+        Json::Obj(m) => match m.get("work") {
+            Some(Json::Obj(w)) => match w.get("assigned") {
+                Some(Json::Str(a)) if !a.is_empty() => Some(a.clone()),
                 _ => None,
             },
             _ => None,
-        })
-        .collect();
+        },
+        _ => None,
+    }));
     accounts.sort();
     accounts.dedup();
     let names = names_of(&tx, &org, &accounts).await?;

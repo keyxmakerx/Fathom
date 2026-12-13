@@ -405,6 +405,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(vault_routes::routes())
         .merge(estate_routes::routes())
         .merge(overview_routes::routes())
+        .merge(work_clash_routes::routes())
         .merge(teams_routes::routes())
         .merge(log_ship_routes::routes())
         .merge(plan_approval_routes::routes())
@@ -475,6 +476,8 @@ mod engine_pin_routes;
 mod estate_routes;
 // The estate overview's folder facts (ADR-0095): a folder's spot and the hub serving a customer.
 mod overview_routes;
+// Work that clashes across designs (r105 part 2, ADR-0107), from the estate index.
+mod work_clash_routes;
 
 // The IP plan store (ADR-0083): records beside the designs, and next free under a lock.
 mod ipam_routes;

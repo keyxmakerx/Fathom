@@ -6,6 +6,8 @@
 import { body } from './fieldDefinitions';
 import { parseEstate, type EstateHit } from './estate';
 import { signedFetch } from './signedFetch';
+import { parseFreeze, type Freeze } from './planApprovals';
+import { parseClashList, type ElsewhereClash, type Unseen } from './workClashes';
 
 export type WorkRowKind = 'plan' | 'issue' | 'spare';
 
@@ -33,6 +35,32 @@ export interface WorkRow {
   stepsDone: number;
   stepsDifferently: number;
   comments: number;
+  /** Other open work on the same devices at the same time, in any design (sign-off r105 part 2). */
+  clashes: ElsewhereClash[];
+  /** Other work in designs this person can't open, on these devices then. */
+  unseen: Unseen | null;
+  /** Other plans its person is on at the same time. */
+  busy: Busy[];
+  /** A planned plan under a standing freeze's folder: its window, its site's zone (or empty), and
+   * those freezes (ADR-0107 §3); null otherwise. */
+  freezeCheck: { start: string; end: string; zone: string; freezes: Freeze[] } | null;
+}
+
+/** Another plan the same person is on then. */
+export interface Busy {
+  design: string;
+  element: string;
+  number: number | null;
+  title: string;
+  maybe: boolean;
+}
+
+function parseBusy(raw: unknown): Busy[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((x) => {
+    const o = (x ?? {}) as Record<string, unknown>;
+    return { design: str(o.design), element: str(o.element), number: typeof o.number === 'number' ? o.number : null, title: str(o.title), maybe: o.maybe === true };
+  });
 }
 
 export interface Present {
@@ -80,7 +108,16 @@ function rowOf(hit: EstateHit, raw: Record<string, unknown>): WorkRow | null {
     stepsDone: num(w.stepsDone),
     stepsDifferently: num(w.stepsDifferently),
     comments: num(w.comments),
+    ...parseClashList(raw.clashes),
+    busy: parseBusy(raw.busy),
+    freezeCheck: parseFreezeCheck(raw.window, raw.freezes),
   };
+}
+
+function parseFreezeCheck(window: unknown, freezes: unknown): WorkRow['freezeCheck'] {
+  if (window == null || typeof window !== 'object' || !Array.isArray(freezes) || freezes.length === 0) return null;
+  const w = window as Record<string, unknown>;
+  return { start: str(w.start), end: str(w.end), zone: str(w.zone), freezes: freezes.map(parseFreeze) };
 }
 
 export function parseWork(bytes: Uint8Array): WorkAnswer {

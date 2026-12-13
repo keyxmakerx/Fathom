@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
 import { check, fails, waitForHttp } from './drive-lib/kit.mjs';
 import { freePort } from './drive-lib/run.mjs';
+import { runStops } from './drive-lib/stops-proof.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -119,7 +120,9 @@ async function main() {
       if (fired < 2) await sleep(1500);
     }
     check('T1. with nobody signed in, the server\'s timer carried out W-4\'s two due rules', fired === 2, `overdue events: ${fired}`);
-    await runProof(browser, ctxA, seed);
+    // drive-stops.mjs runs ADR-0107's proof on the same seed instead.
+    if (process.env.FATHOM_DRIVE_PART === 'stops') await runStops(browser, ctxA, seed, { signIn, password: STEWARD_PASSWORD, shots: SHOTS });
+    else await runProof(browser, ctxA, seed);
   } finally {
     await browser.close();
   }

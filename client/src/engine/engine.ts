@@ -726,6 +726,9 @@ export interface WorkClash {
   theirsAfterMine: WindowText | null;
   /** The open order that holds these devices (ADR-0084 decision 18), filled by the page. */
   order?: { id: string; number: number; code: string | null; name: string; job: string; jobName: string };
+  /** Work in another design, from the server (sign-off r105 part 2), filled by the page. `maybe`: the sites keep
+   * different time zones and the windows come within a day. */
+  elsewhere?: { design: string; designName: string | null; number: number | null; maybe: boolean };
 }
 
 /** A device, or a port on it, that an open order holds: what mode 2 of `OP_WORK_CLASHES` is asked with. */

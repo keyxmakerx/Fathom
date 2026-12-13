@@ -199,7 +199,7 @@ import { siteLinkTouching } from '../../document/siteLinks';
 import { useAddressLinkFindings } from '../checks/addressLinks';
 import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
-import { fetchOrderHolds } from '../../api/orders';
+import { usePlanLoaders } from '../plans/usePlanLoaders';
 
 // `canDrawFor`/`refusalFor` now live in `components/design/useDesignSession.ts`,
 // re-exported here unchanged, so the two
@@ -635,8 +635,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     const engine = engineRef.current;
     return engine == null ? null : (t: string) => engine.redactText(t).text;
   }, [engineRef]);
-  const holdsOrg = session.organisationId;
-  const loadOrderHolds = useMemo(() => (holdsOrg ? () => fetchOrderHolds(holdsOrg) : undefined), [holdsOrg]);
+  const planLoaders = usePlanLoaders(session.organisationId, session.designId);
   const plans = usePlansController({
     doc,
     boot: ensureMirror,
@@ -651,8 +650,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     findings: checks.result?.findings ?? null,
     onTroubleshoot: (from) => troubleRef.current?.start(from.deviceId, { stepId: from.stepId, said: from.said }),
     onOpenIssue: (id) => troubleRef.current?.openIssue(id),
-    // ADR-0084 decision 18: what open orders hold shows beside the plan's other work.
-    loadHolds: loadOrderHolds,
+    // What open orders hold, and work in other designs, show beside the plan's other work.
+    ...planLoaders,
     designId: session.designId,
     trailShow,
   });
