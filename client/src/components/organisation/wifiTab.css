@@ -1,0 +1,58 @@
+/* Steward › IP plan › Wi-Fi (MOD-10). Ink and weight; narrow screens stack each network's facts under its name. */
+.wifi-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+.wifi-tab__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.wifi-tab__group h3 {
+  margin: 0;
+}
+.wifi-tab__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.wifi-tab__row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1.2fr) minmax(10rem, 2fr) 6rem minmax(8rem, 1.2fr);
+  gap: var(--s1) var(--s3);
+  align-items: baseline;
+  padding: var(--s1) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.wifi-tab__ssid {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.wifi-tab__facts,
+.wifi-tab__aps {
+  color: var(--muted);
+}
+.wifi-tab .wifi-tab__design {
+  justify-self: start;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--ink);
+  text-decoration: underline;
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .wifi-tab__row {
+    grid-template-columns: 1fr auto;
+  }
+  .wifi-tab__facts {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .wifi-tab__design {
+    grid-column: 1 / -1;
+  }
+}

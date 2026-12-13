@@ -30,3 +30,9 @@
 export function invitationAddress(origin: string, token: string): string {
   return `${origin.replace(/\/+$/, '')}/invite#${token}`;
 }
+
+/** Where a new server admin sets their first password with the setup code another admin handed them (ADR-0108):
+ * the same rule, the code after the `#`. `FirstRun.tsx`'s `setupCodeFromLocation` reads it. */
+export function setupAddress(origin: string, token: string): string {
+  return `${origin.replace(/\/+$/, '')}/setup#${token}`;
+}

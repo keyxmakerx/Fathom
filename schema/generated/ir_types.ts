@@ -3,7 +3,7 @@
 
 /** `schema.yaml`'s declared `schema.version`, verbatim (62 §16.1). Mirrors
  * `fathom_ir::generated::SCHEMA_VERSION` — same source, both emitters. */
-export const SCHEMA_VERSION = "0.46";
+export const SCHEMA_VERSION = "0.51";
 
 /** Node kinds, declaration order (62 §2.3). */
 export type NodeKind =
@@ -104,7 +104,15 @@ export type NodeKind =
   | "DhcpServer"
   | "VirtualServer"
   | "LbPool"
-  | "LbPoolMember";
+  | "LbPoolMember"
+  | "WifiNetwork"
+  | "Hostname"
+  | "DnsServer"
+  | "DnsZone"
+  | "ArrangementPin"
+  | "Guest"
+  | "GuestNic"
+  | "FaceMark";
 export const NODE_KINDS: readonly NodeKind[] = [
   "Site",
   "Device",
@@ -204,6 +212,14 @@ export const NODE_KINDS: readonly NodeKind[] = [
   "VirtualServer",
   "LbPool",
   "LbPoolMember",
+  "WifiNetwork",
+  "Hostname",
+  "DnsServer",
+  "DnsZone",
+  "ArrangementPin",
+  "Guest",
+  "GuestNic",
+  "FaceMark",
 ];
 
 /** Asserted edge kinds, declaration order. */
@@ -346,7 +362,22 @@ export type EdgeKind =
   | "HasLbPool"
   | "HasPoolMember"
   | "UsesPool"
-  | "SnatFrom";
+  | "SnatFrom"
+  | "HasWifiNetwork"
+  | "Broadcasts"
+  | "HasHostname"
+  | "ServedBy"
+  | "RoutedVia"
+  | "HasDnsServer"
+  | "HasDnsZone"
+  | "Serves"
+  | "Forwards"
+  | "HasArrangementPin"
+  | "HasGuest"
+  | "HasGuestNic"
+  | "VNicOn"
+  | "BridgePort"
+  | "HasMark";
 export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasDevice",
   "HasChassis",
@@ -487,6 +518,21 @@ export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasPoolMember",
   "UsesPool",
   "SnatFrom",
+  "HasWifiNetwork",
+  "Broadcasts",
+  "HasHostname",
+  "ServedBy",
+  "RoutedVia",
+  "HasDnsServer",
+  "HasDnsZone",
+  "Serves",
+  "Forwards",
+  "HasArrangementPin",
+  "HasGuest",
+  "HasGuestNic",
+  "VNicOn",
+  "BridgePort",
+  "HasMark",
 ];
 
 /** Derived edge kinds — separate arena, never serialised (62 §11.4). */
@@ -513,7 +559,7 @@ export const DERIVED_EDGE_KINDS: readonly DerivedEdgeKind[] = [
 /** `schema.oldest_readable`. Mirrors `fathom_ir::generated::OLDEST_READABLE_SCHEMA_VERSION`. */
 export const OLDEST_READABLE_SCHEMA_VERSION = "0.10";
 /** The older headers a reader accepts. Mirrors `fathom_ir::generated::ACCEPTED_OLDER_SCHEMA_VERSIONS`. */
-export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45"];
+export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50"];
 /** The minor that first declared a node kind (`since:`); absent when as old as the oldest readable. */
 export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   NatPool: 39,
@@ -559,6 +605,14 @@ export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   VirtualServer: 43,
   LbPool: 43,
   LbPoolMember: 43,
+  WifiNetwork: 47,
+  Hostname: 47,
+  DnsServer: 47,
+  DnsZone: 47,
+  ArrangementPin: 48,
+  Guest: 49,
+  GuestNic: 49,
+  FaceMark: 50,
 };
 /** As `NODE_KIND_SINCE`, for asserted edge kinds. */
 export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
@@ -608,6 +662,21 @@ export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
   HasPoolMember: 43,
   UsesPool: 43,
   SnatFrom: 43,
+  HasWifiNetwork: 47,
+  Broadcasts: 47,
+  HasHostname: 47,
+  ServedBy: 47,
+  RoutedVia: 47,
+  HasDnsServer: 47,
+  HasDnsZone: 47,
+  Serves: 47,
+  Forwards: 47,
+  HasArrangementPin: 48,
+  HasGuest: 49,
+  HasGuestNic: 49,
+  VNicOn: 49,
+  BridgePort: 49,
+  HasMark: 50,
 };
 /** Edge kinds marked `retired: true`: read where history names them, never added by a new change. */
 export const RETIRED_EDGE_KINDS: readonly EdgeKind[] = [
@@ -690,10 +759,10 @@ export const VPN_MODE_VARIANTS: readonly VpnMode[] = ["route_based", "policy_bas
 export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Site: ["name", "code", "address", "timezone", "criticality"],
   Device: ["hostname", "platform", "os_version", "role", "domain_name", "management_address", "cluster_id", "default_cross_zone_action", "default_inbound_action", "aggregate_device_count", "reth_count", "name_conformance", "firmware_hold", "firmware_target"],
-  Chassis: ["member_index", "model", "serial", "slots"],
+  Chassis: ["member_index", "model", "serial", "slots", "drawn_model", "drawn_version"],
   RedundancyGroup: ["number", "node_priority", "preempt", "hold_down_interval", "gratuitous_arp_count"],
   ExternalPeer: ["label", "address", "organisation", "contact", "platform_guess", "far_design", "far_element"],
-  Interface: ["name", "form", "description", "admin_up", "mtu", "speed", "duplex", "flow_control", "vlan_tagging"],
+  Interface: ["name", "form", "description", "admin_up", "mtu", "speed", "duplex", "flow_control", "vlan_tagging", "vlan_aware"],
   AggregateInterface: ["name", "lacp_mode", "lacp_periodic", "minimum_links", "link_speed", "description", "admin_up", "mtu"],
   RethInterface: ["name", "minimum_links", "lacp_mode", "description", "admin_up", "mtu"],
   TunnelInterface: ["name", "technology", "description", "admin_up"],
@@ -727,7 +796,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   SystemSettings: ["time_zone", "root_authentication_set", "name_servers", "telnet_enabled", "http_enabled"],
   NtpServer: ["address", "prefer", "key_id"],
   SyslogTarget: ["host", "facility", "severity", "structured_data"],
-  PhysicalPort: ["label", "position", "connector", "service", "face", "plate_x", "plate_y", "mac", "console_baud", "speed_max", "transceiver", "notes", "occupied"],
+  PhysicalPort: ["label", "position", "connector", "service", "face", "plate_x", "plate_y", "mac", "console_baud", "connection_point", "circuit", "carrier", "speed_max", "transceiver", "notes", "occupied"],
   Cable: ["label", "assembly", "media", "length_m", "installed_on", "ownership", "provider_circuit", "notes", "last_confirmed", "sheath", "needs_finishing"],
   PassiveNode: ["label", "form", "split_ratio", "model", "serial", "slots"],
   Premises: ["label", "street", "clli", "form", "region", "coordinates", "notes"],
@@ -786,6 +855,14 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   VirtualServer: ["name", "destination", "port", "protocol", "enabled", "source_translation"],
   LbPool: ["name"],
   LbPoolMember: ["address", "port"],
+  WifiNetwork: ["ssid", "bands", "vlan_id", "security", "hidden", "note"],
+  Hostname: ["name", "public", "note"],
+  DnsServer: ["software", "role", "forwarders", "note"],
+  DnsZone: ["name", "note"],
+  ArrangementPin: ["arrangement", "x", "y"],
+  Guest: ["name", "vmid", "guest_type", "state", "template"],
+  GuestNic: ["name", "mac", "vlan_tag", "address"],
+  FaceMark: ["face", "shape", "x_mm", "y_mm", "w_mm", "h_mm", "points", "text"],
 };
 
 /** The field-key registry — append-only, keys never reused (62 §17.1). */
@@ -1382,9 +1459,53 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "LbPool.name": 655,
   "LbPoolMember.address": 656,
   "LbPoolMember.port": 657,
+  "PhysicalPort.connection_point": 660,
+  "PhysicalPort.circuit": 661,
+  "PhysicalPort.carrier": 662,
+  "ArrangementPin.arrangement": 663,
+  "ArrangementPin.x": 664,
+  "ArrangementPin.y": 665,
+  "WifiNetwork.ssid": 680,
+  "WifiNetwork.bands": 681,
+  "WifiNetwork.vlan_id": 682,
+  "WifiNetwork.security": 683,
+  "WifiNetwork.hidden": 684,
+  "WifiNetwork.note": 685,
+  "Hostname.name": 686,
+  "Hostname.public": 687,
+  "Hostname.note": 688,
+  "RoutedVia.tls": 689,
+  "DnsServer.software": 690,
+  "DnsServer.role": 691,
+  "DnsServer.forwarders": 692,
+  "DnsServer.note": 693,
+  "DnsZone.name": 694,
+  "DnsZone.note": 695,
+  "Forwards.domain": 696,
+  "Interface.vlan_aware": 710,
+  "Guest.name": 711,
+  "Guest.vmid": 712,
+  "Guest.guest_type": 713,
+  "Guest.state": 714,
+  "Guest.template": 715,
+  "GuestNic.name": 716,
+  "GuestNic.mac": 717,
+  "GuestNic.vlan_tag": 718,
+  "GuestNic.address": 719,
   "StockItem.carrier": 770,
   "StockItem.tracking": 771,
   "StockItem.version": 772,
   "StockItem.platform": 773,
   "Doc.kind": 780,
+  "Chassis.drawn_model": 790,
+  "Chassis.drawn_version": 791,
+  "FaceMark.face": 792,
+  "FaceMark.shape": 793,
+  "FaceMark.x_mm": 794,
+  "FaceMark.y_mm": 795,
+  "FaceMark.w_mm": 796,
+  "FaceMark.h_mm": 797,
+  "FaceMark.points": 798,
+  "FaceMark.text": 799,
+  "VlanMember.native": 860,
 };

@@ -13,7 +13,8 @@ use fathom_server::keys::{self, DataKey, KeyRing};
 use fathom_server::repo::{self, AccountId, OrganisationId, ScopeId};
 use std::collections::BTreeSet;
 
-use fathom_server::plan_approval::{self, PlanFacts, NEEDS_APPROVAL};
+use fathom_server::plan_approval::{self, Freeze, PlanFacts, RuleAsk, NEEDS_APPROVAL};
+use fathom_server::plan_stops::{self, StartFacts, CLASHING, FROZEN};
 #[allow(unused_imports)]
 use fathom_server::roles::{self, Power, RoleRequest};
 use fathom_server::teams::{self, NewTeam, TeamActRequest};
@@ -823,4 +824,260 @@ async fn whoever_asked_may_not_approve_and_a_send_back_needs_a_note() {
     approve(&pool, &ring, &org, &other, &facts, "before", "")
         .await
         .expect("a second supervisor who did not ask approves");
+}
+
+// ---------------------------------------------------------------------------
+// A folder's hard stop and change freezes (migration 0139, ADR-0107)
+
+async fn set_ask(
+    pool: &Pool,
+    ring: &KeyRing,
+    org: &Org,
+    who: &Person,
+    ask: RuleAsk,
+) -> Result<String, AuthorityError> {
+    let fpr = fathom_server::authority::key_fingerprint(&who.key.public_key());
+    as_who!(pool, ring, org, who.account, |tx, auth| {
+        match plan_approval::propose_rule_of(&tx, &auth, None, ask, &fpr).await {
+            Ok(p) => {
+                let signature = who.key.sign(&p.bytes);
+                plan_approval::commit_rule(&tx, &auth, &p, &signature).await
+            }
+            Err(e) => Err(e),
+        }
+    })
+}
+
+fn a_freeze(from: i64, to: i64, reason: &str) -> RuleAsk {
+    RuleAsk {
+        kind: plan_approval::RULE_FREEZE.into(),
+        required: true,
+        freeze: Some(Freeze {
+            from_unix: from,
+            to_unix: to,
+            zone: "Europe/London".into(),
+            reason: reason.into(),
+            ..Freeze::default()
+        }),
+        freeze_of: None,
+    }
+}
+
+/// What the stops say about starting `facts` (clashing in its own design or not), as `who`.
+async fn stop_gate(
+    pool: &Pool,
+    ring: &KeyRing,
+    org: &Org,
+    who: AccountId,
+    facts: &PlanFacts,
+    clashes_here: bool,
+) -> Option<&'static str> {
+    let start = StartFacts {
+        plan: facts.plan.clone(),
+        clashes_here,
+        ..StartFacts::default()
+    };
+    as_who!(pool, ring, org, who, |tx, auth| {
+        plan_stops::refuse_starts(
+            &tx,
+            &auth,
+            DESIGN,
+            None,
+            std::slice::from_ref(facts),
+            std::slice::from_ref(&start),
+        )
+        .await
+        .expect("the gate answers")
+    })
+}
+
+#[tokio::test]
+async fn a_freeze_in_force_stops_every_start_until_it_ends_or_an_emergency_starts_one() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(216);
+    let org = an_org(&pool, &ring, 1).await;
+    let crew = a_crew(&pool, &ring, &org).await;
+    let steward = &org.stewards[0];
+    let now = now_unix();
+    let facts = plan(crew.writer.account, "", &crew.team, 1);
+
+    // Only a Steward sets one; a freeze must end in the future, after it starts, with a reason.
+    assert!(set_ask(
+        &pool,
+        &ring,
+        &org,
+        &crew.supervisor,
+        a_freeze(now - 60, now + 3600, "Close")
+    )
+    .await
+    .is_err());
+    for bad in [
+        a_freeze(now - 7200, now - 60, "Over already"),
+        a_freeze(now + 60, now + 30, "Backwards"),
+        a_freeze(now - 60, now + 3600, ""),
+        a_freeze(now - 60, now + 400 * 24 * 3600, "Too long"),
+    ] {
+        assert!(set_ask(&pool, &ring, &org, steward, bad).await.is_err());
+    }
+    // One later on says nothing now.
+    set_ask(
+        &pool,
+        &ring,
+        &org,
+        steward,
+        a_freeze(now + 3600, now + 7200, "Next week"),
+    )
+    .await
+    .expect("a later freeze");
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &facts, false).await,
+        None
+    );
+
+    let id = set_ask(
+        &pool,
+        &ring,
+        &org,
+        steward,
+        a_freeze(now - 60, now + 3600, "Quarter-end close"),
+    )
+    .await
+    .expect("a freeze in force");
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &facts, false).await,
+        Some(FROZEN)
+    );
+    let listed = as_who!(pool, &ring, org, crew.outsider.account, |tx, auth| {
+        plan_stops::freezes_now(&tx, &auth).await.expect("freezes")
+    });
+    assert_eq!(listed.len(), 2, "any member sees the standing freezes");
+    assert_eq!(listed[0].reason, "Quarter-end close", "the reason opens");
+
+    // An emergency start lifts it for that plan as it reads; any change needs another.
+    approve(
+        &pool,
+        &ring,
+        &org,
+        &crew.tech,
+        &facts,
+        "emergency",
+        "Core switch down",
+    )
+    .await
+    .expect("the maintenance tech starts it");
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &facts, false).await,
+        None
+    );
+    let changed = plan(crew.writer.account, "", &crew.team, 2);
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &changed, false).await,
+        Some(FROZEN)
+    );
+
+    // Ending it: only a standing freeze on the same folder, once.
+    let end = |of: &str| RuleAsk {
+        kind: plan_approval::RULE_FREEZE.into(),
+        required: false,
+        freeze: None,
+        freeze_of: Some(of.to_string()),
+    };
+    assert!(set_ask(
+        &pool,
+        &ring,
+        &org,
+        steward,
+        end("01JQZ0000000000000000000ZZ")
+    )
+    .await
+    .is_err());
+    set_ask(&pool, &ring, &org, steward, end(&id))
+        .await
+        .expect("ended");
+    assert!(set_ask(&pool, &ring, &org, steward, end(&id))
+        .await
+        .is_err());
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &changed, false).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn where_clashing_work_is_stopped_a_clashing_plan_waits_for_an_emergency_start() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(216);
+    let org = an_org(&pool, &ring, 1).await;
+    let crew = a_crew(&pool, &ring, &org).await;
+    let steward = &org.stewards[0];
+    let facts = plan(crew.writer.account, "", &crew.team, 1);
+    let stop = |on: bool| RuleAsk {
+        kind: plan_approval::RULE_CLASH_STOP.into(),
+        required: on,
+        ..RuleAsk::default()
+    };
+
+    // Off, a clash only warns.
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &facts, true).await,
+        None
+    );
+    assert!(set_ask(&pool, &ring, &org, &crew.supervisor, stop(true))
+        .await
+        .is_err());
+    set_ask(&pool, &ring, &org, steward, stop(true))
+        .await
+        .expect("on");
+    assert!(
+        set_ask(&pool, &ring, &org, steward, stop(true))
+            .await
+            .is_err(),
+        "saying it again changes nothing"
+    );
+
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &facts, true).await,
+        Some(CLASHING)
+    );
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &facts, false).await,
+        None
+    );
+    // The stop is not the approval rule: approval is still not asked.
+    assert_eq!(
+        gate(&pool, &ring, &org, crew.writer.account, &facts).await,
+        None
+    );
+    let rules = as_who!(pool, &ring, org, steward.account, |tx, auth| {
+        plan_approval::rules_now(&tx, &auth).await.expect("rules")
+    });
+    assert_eq!(
+        rules,
+        vec![(None, plan_approval::RULE_CLASH_STOP.to_string(), true)]
+    );
+
+    approve(
+        &pool,
+        &ring,
+        &org,
+        &crew.tech,
+        &facts,
+        "emergency",
+        "Core switch down",
+    )
+    .await
+    .expect("the maintenance tech starts it");
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &facts, true).await,
+        None
+    );
+
+    set_ask(&pool, &ring, &org, steward, stop(false))
+        .await
+        .expect("off");
+    let other = plan(crew.writer.account, "", &crew.team, 3);
+    assert_eq!(
+        stop_gate(&pool, &ring, &org, crew.writer.account, &other, true).await,
+        None
+    );
 }

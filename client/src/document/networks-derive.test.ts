@@ -609,6 +609,61 @@ describe('deriveNetworks — untagged flood, conflicts, and role hints', () => {
   });
 });
 
+/** A switch (role set) with one port per label, each port a trunk member of VLAN 10 the switch
+ * owns, and one bare host cabled to each port with an address in `prefix`. */
+function switchWithTrunkHosts(labels: readonly string[], addresses: readonly string[], prefix: string, nativeOn: readonly string[] = []): { doc: Document; hosts: string[] } {
+  const sw = deviceWithPorts(labels);
+  let doc = setDeviceField(sw.doc, sw.deviceId, 'role', 'switch', { now: NOW });
+  const set = (v: FieldEntry['value']): FieldEntry => ({ presence: 'set', prov: newUlid(NOW), value: v });
+  const vlan10 = formatNodeId('Vlan', newUlid(NOW));
+  const nodes: GraphNode[] = [{ id: vlan10, existence: newUlid(NOW), fields: { 'Vlan.vlan_id': set('10') } }];
+  const edges: GraphEdge[] = [{ id: formatEdgeId('HasVlan', newUlid(NOW)), from: sw.deviceId, to: vlan10, prov: newUlid(NOW), fields: {} }];
+  labels.forEach((label, i) => {
+    const iface = formatNodeId('Interface', newUlid(NOW));
+    const unit = formatNodeId('LogicalUnit', newUlid(NOW));
+    nodes.push({ id: iface, existence: newUlid(NOW), fields: { 'Interface.name': set(label) } }, { id: unit, existence: newUlid(NOW), fields: { 'LogicalUnit.index': set(0) } });
+    const memberFields: Record<string, FieldEntry> = { 'VlanMember.mode': set('trunk') };
+    if (nativeOn.includes(label)) memberFields['VlanMember.native'] = set(true);
+    edges.push(
+      { id: formatEdgeId('HasInterface', newUlid(NOW)), from: sw.deviceId, to: iface, prov: newUlid(NOW), fields: {} },
+      { id: formatEdgeId('Occupies', newUlid(NOW)), from: iface, to: sw.portIds[i], prov: newUlid(NOW), fields: {} },
+      { id: formatEdgeId('HasUnit', newUlid(NOW)), from: iface, to: unit, prov: newUlid(NOW), fields: {} },
+      { id: formatEdgeId('VlanMember', newUlid(NOW)), from: unit, to: vlan10, prov: newUlid(NOW), fields: memberFields },
+    );
+  });
+  doc = { ...doc, nodes: [...doc.nodes, ...nodes], edges: [...doc.edges, ...edges] };
+  const hosts: string[] = [];
+  addresses.forEach((address, i) => {
+    const h = deviceWithPorts(['eth0']);
+    hosts.push(h.deviceId);
+    doc = { ...doc, nodes: [...doc.nodes, ...h.doc.nodes], edges: [...doc.edges, ...h.doc.edges], provenance: [...doc.provenance, ...h.doc.provenance], batches: [...doc.batches, ...h.doc.batches] };
+    doc = connectPorts(doc, sw.portIds[i], h.portIds[0], {}, { now: NOW });
+    doc = addSubnet(doc, { prefix, attach: [{ target: { kind: 'port', portId: h.portIds[0], interfaceName: 'eth0' }, address }] }, { now: NOW });
+  });
+  return { doc, hosts };
+}
+
+describe('deriveNetworks — untagged traffic on trunk ports (#86)', () => {
+  it('two untagged hosts on one switch\'s trunk ports are one subnet row, not two', () => {
+    const { doc, hosts } = switchWithTrunkHosts(['Et1', 'Et2'], ['10.7.7.10/24', '10.7.7.11/24'], '10.7.7.0/24');
+    const { subnetRows, vlanRows } = deriveNetworks(doc);
+    expect(subnetRows).toHaveLength(1);
+    expect(subnetRows[0].members.map((m) => m.deviceId).sort()).toEqual([...hosts].sort());
+    // Untagged is not VLAN 10: neither host joins its row.
+    expect(vlanRows.find((r) => r.vlanId === 10)!.members.some((m) => hosts.includes(m.deviceId))).toBe(false);
+  });
+
+  it('a trunk whose native VLAN is 10 puts its untagged host in VLAN 10, apart from a host on a plain trunk', () => {
+    const { doc, hosts } = switchWithTrunkHosts(['Et1', 'Et2'], ['10.7.7.10/24', '10.7.7.11/24'], '10.7.7.0/24', ['Et1']);
+    const { subnetRows, vlanRows } = deriveNetworks(doc);
+    const row10 = vlanRows.find((r) => r.vlanId === 10)!;
+    expect(row10.members.some((m) => m.deviceId === hosts[0])).toBe(true);
+    expect(row10.members.some((m) => m.deviceId === hosts[1])).toBe(false);
+    expect(subnetRows).toHaveLength(1);
+    expect(subnetRows[0].members.map((m) => m.deviceId)).toEqual([hosts[1]]);
+  });
+});
+
 describe('deriveNetworks — performance', () => {
   /** A raw, bulk-built design: `numSwitches` access switches, each with
    * `portsPerSwitch` host-facing ports, each cabled to its bare host and

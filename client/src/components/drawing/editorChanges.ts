@@ -1,7 +1,7 @@
 // The pure halves of the editor's controls: each builds the `EditorChange` a control raises, or
 // the words a panel shows, so their shape is testable without rendering (`Editor.tsx` re-exports
 // them for its existing importers).
-import type { RackView } from '../../document/view';
+import { rackDevices, type RackView } from '../../document/view';
 import type { SwapPlan } from '../../document/swapModel';
 import type { PortFace } from '../../document/compat';
 import { ABSENT, UNNAMED_HOSTNAME, type CableEnd, type ClosetView, type EditorChange } from './contract';
@@ -73,7 +73,7 @@ export function duplicateDeviceChange(chassisId: string): EditorChange {
  * other id. */
 export function holderOf(view: ClosetView, id: string): { noun: string; onIt: string } | null {
   const rack = findRack(view, id);
-  if (rack != null) return { noun: 'rack', onIt: holderContentsWords({ devices: rack.chassis.length, shelves: rack.shelves.length, others: 0 }) };
+  if (rack != null) return { noun: 'rack', onIt: holderContentsWords({ devices: rackDevices(rack).length, shelves: rack.shelves.length, others: 0 }) };
   const shelf = findShelf(view, id)?.shelf;
   if (shelf != null) {
     const devices = shelf.occupants.filter((o) => o.kind === 'chassis').length;

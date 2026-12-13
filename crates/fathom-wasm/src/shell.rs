@@ -15,16 +15,16 @@ use crate::protocol::{
     ERR_EQUIP_FRAME, ERR_EQUIP_STORE, ERR_FIELD_VALUE, ERR_INGEST_REFUSED, ERR_LINK_CHOICE,
     ERR_NOTHING_UNDERSTOOD, ERR_NOT_INITIALISED, ERR_NO_CABLE, ERR_NO_DICTIONARY, ERR_NO_ELEMENT,
     ERR_NO_LINK, ERR_PASTE_CHOICE, ERR_PASTE_FRAME, ERR_PLAIN_REFUSED, ERR_PLATFORM_CHOICE,
-    ERR_RESYNC, ERR_UNKNOWN_OP, ERR_WELD_REFUSED,
+    ERR_REDACTION_UNPROVEN, ERR_RESYNC, ERR_UNKNOWN_OP, ERR_WELD_REFUSED,
 };
 #[cfg(feature = "demo-estate")]
 use crate::OP_ESTATE_DEMO;
 use crate::{
-    OP_BARCODE, OP_CABLE, OP_CHECKS, OP_CHECK_GESTURE, OP_DIAGRAM, OP_DICT, OP_ELEMENT,
-    OP_ELEMENT_REMOVE, OP_EQUIPMENT, OP_EQUIP_ADD, OP_EXPORT_PLAIN, OP_FIELD_SET, OP_FINDINGS,
-    OP_INIT, OP_INSIDE, OP_INV_ROWS, OP_LINK, OP_LOAD_PLAIN, OP_PASTE, OP_PASTE_INTO, OP_PLACE,
-    OP_PLAN_PREVIEW, OP_QUERY, OP_RACK_ELEVATION, OP_RACK_PLACE, OP_REDACT_TEXT, OP_SYNC, OP_TRACE,
-    OP_VAULT_KDF, OP_WORK_CLASHES,
+    OP_BARCODE, OP_CABLE, OP_CHECKS, OP_CHECK_GESTURE, OP_DIAGRAM, OP_DICT, OP_DOCKER_READ,
+    OP_ELEMENT, OP_ELEMENT_REMOVE, OP_EQUIPMENT, OP_EQUIP_ADD, OP_EXPORT_PLAIN, OP_FIELD_SET,
+    OP_FINDINGS, OP_GUARD_CHECK, OP_INIT, OP_INSIDE, OP_INV_ROWS, OP_LINK, OP_LOAD_PLAIN, OP_PASTE,
+    OP_PASTE_INTO, OP_PLACE, OP_PLAN_PREVIEW, OP_QUERY, OP_RACK_ELEVATION, OP_RACK_PLACE,
+    OP_REDACT_TEXT, OP_SYNC, OP_TRACE, OP_VAULT_KDF, OP_WORK_CLASHES,
 };
 
 pub struct Shell {
@@ -85,6 +85,8 @@ impl Shell {
             OP_VAULT_KDF => crate::vaultkdf::call(req),
             OP_BARCODE => crate::barcode::call(req),
             OP_WORK_CLASHES => self.work_clashes(req),
+            OP_DOCKER_READ => docker_read(req),
+            OP_GUARD_CHECK => self.guard_check(req),
             OP_LOAD_PLAIN => self.load_plain(req),
             OP_SYNC => self.sync(req),
             OP_EXPORT_PLAIN => self.export_plain(req),
@@ -135,7 +137,8 @@ impl Shell {
 
     /// The dictionary choice, the ingest run, and the typed refusals both paste doors
     /// share (`OP_PASTE`, `OP_PASTE_INTO`, ADR-0052 §4): no dictionary yet, a platform
-    /// that cannot be told, and a paste that bound nothing.
+    /// that cannot be told, a platform whose dictionary names no secret, and a paste that
+    /// bound nothing.
     ///
     /// `hint` is the platform the page named (a device's model, or the operator's
     /// answer). With none, the platform is detected: the rules-CSV header is an exact
@@ -286,6 +289,17 @@ impl Shell {
             self.detect_set_form(text)?
         };
 
+        // ADR-0044 Rule 2: a platform whose dictionary names no secret is redaction-unproven,
+        // and its config is refused, not warned about. The gate above still ran; what it
+        // destroyed is not the point: nothing from a reading with no named secrets is kept.
+        if self
+            .dicts
+            .get(platform.as_str())
+            .is_some_and(|d| d.redaction_unproven())
+        {
+            return Err(protocol::encode_error(ERR_REDACTION_UNPROVEN, &platform));
+        }
+
         // A paste that bound nothing is not an estate. The binder seeds a `Device` root
         // before reading a statement, so a Cisco config, or Junos in curly-brace form,
         // would validate, weld and **silently replace the operator's estate with an empty
@@ -366,6 +380,12 @@ impl Shell {
     /// and `fathom_ingest::redact_only`'s stages are the set-form ones, so each loaded
     /// platform's secret-bearing statements are destroyed, never just one's. A later pass
     /// reads the earlier pass's output; drop rows are summed (their offsets are per pass).
+    ///
+    /// The block-config and `ip` platforms' statements are destroyed here by the shared rules
+    /// their readers also ask (`raw_walk`'s words, `Statement`, `sa_key`), proved entry by entry
+    /// by `dict::tests::every_block_pack_secret_is_caught_by_every_gate`. Their readers are not
+    /// run over a note: a later reader would sketch a whole line an earlier pass had already
+    /// redacted in place.
     /// Writes nothing: `self.estate` is untouched on success or refusal.
     fn redact_text(&self, req: &[u8]) -> Vec<u8> {
         let mut dicts = self
@@ -3168,6 +3188,43 @@ fn nothing_understood(ingest: &fathom_ingest::IngestOutput) -> String {
          fact. Nothing was changed; what you had is still loaded.",
         lines.len()
     )
+}
+
+impl Shell {
+    /// `OP_GUARD_CHECK`: see [`crate::OP_GUARD_CHECK`].
+    fn guard_check(&self, req: &[u8]) -> Vec<u8> {
+        let change = match fathom_workspace::read_change(req) {
+            Ok(c) => c,
+            Err(e) => return protocol::encode_error(ERR_BAD_FRAME, &e.to_string()),
+        };
+        let empty = fathom_graph::Graph::new();
+        let before = self.estate.as_ref().unwrap_or(&empty);
+        protocol::encode_guard_reply(&fathom_workspace::guard_change(before, &change))
+    }
+}
+
+/// `OP_DOCKER_READ`: see [`crate::OP_DOCKER_READ`]. A free function: it touches no state.
+fn docker_read(req: &[u8]) -> Vec<u8> {
+    use fathom_ingest::docker::{read_docker, DockerRefusal};
+    match read_docker(req) {
+        Ok(read) => protocol::encode_docker_reply(&read),
+        Err(e) => protocol::encode_error(
+            ERR_INGEST_REFUSED,
+            &match e {
+                DockerRefusal::Undecodable { offset } => {
+                    format!("the paste is not UTF-8: the first bad byte is at offset {offset}")
+                }
+                DockerRefusal::TooLarge { bytes, lines } => format!(
+                    "the paste is {bytes} bytes over {lines} lines; the caps are {} and {}",
+                    fathom_ingest::MAX_PASTE_BYTES,
+                    fathom_ingest::MAX_PASTE_LINES
+                ),
+                DockerRefusal::NotDocker => {
+                    "this is not docker ps --format json output or a compose file".to_owned()
+                }
+            },
+        ),
+    }
 }
 
 fn refusal_text(e: fathom_ingest::IngestRefusal) -> String {

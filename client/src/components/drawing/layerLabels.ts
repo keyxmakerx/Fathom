@@ -12,6 +12,7 @@ import { overlaysOf } from '../../document/overlays';
 import type { ClosetView } from './contract';
 import { layerOn, type LayerSet } from './layers';
 import type { Rect } from './diagram';
+import { rackDevices } from '../../document/view';
 
 export interface CableWords {
   /** One address per end, nearest the port. */
@@ -72,7 +73,7 @@ export function layerWords(doc: Document | null, view: ClosetView, layers: Layer
       const addr = new Map<string, string>();
       for (const row of net.vlanRows) for (const m of row.members) if (m.address != null) addr.set(`${m.deviceId}|${m.interfaceLabel}`, hostOnly(m.address));
       for (const row of net.subnetRows) for (const m of row.members) addr.set(`${m.deviceId}|${m.interfaceLabel}`, hostOnly(m.address));
-      const chassisById = new Map(view.racks.flatMap((r) => r.chassis).map((c) => [c.id, c]));
+      const chassisById = new Map(view.racks.flatMap(rackDevices).map((c) => [c.id, c]));
       for (const cable of view.cables) {
         const ends = cable.ends.filter((e): e is { portId: string; chassisId: string; rackId: string | null } => 'portId' in e);
         if (ends.length !== 2) continue;
@@ -99,7 +100,7 @@ export function layerWords(doc: Document | null, view: ClosetView, layers: Layer
   }
 
   if (wantTags || wantDocs || wantMaint || wantVpns) {
-    for (const ch of view.racks.flatMap((r) => r.chassis)) {
+    for (const ch of view.racks.flatMap(rackDevices)) {
       const words: string[] = [];
       const plan = planned.get(ch.deviceId);
       if (plan != null) words.push(plan);

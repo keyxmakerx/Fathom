@@ -4,7 +4,7 @@
 import { setPortSpeed } from './document/portSpeed';
 import { parseCatalogueModel, type CatalogueModel } from './api/catalogue';
 import { createPremises } from './components/racks/emptyDesign';
-import { connectPorts, setCableField, type Sheath } from './document/cables';
+import { connectOneEnd, connectPorts, setCableField, type Sheath } from './document/cables';
 import {
   addSketchPort,
   createRack,
@@ -12,6 +12,7 @@ import {
   createSketchDevice,
   createSurface,
   fixTo,
+  mountSpotUnknown,
   movePlacement,
   placeChassis,
   placeOnShelf,
@@ -21,7 +22,9 @@ import {
 import { setChassisField, setDeviceField, setPortMac } from './document/edit';
 import { addNote, type NoteHow } from './document/notes';
 import { edgesOut, emptyDocument, findNode, formatEdgeId, formatNodeId, identifier, parseNodeId, token, type Document, type NodeKind } from './document/model';
-import { addSubnet, addVlan } from './document/networks';
+import { addSubnet, addVlan, attachTargetForPort } from './document/networks';
+import { addOverlay } from './document/overlays';
+import { addContainer, addContainerNetwork, attachContainerToNetwork } from './document/docker';
 import { addRoute } from './document/routes';
 import { addVirtualServer } from './document/loadBalancers';
 import { setFieldValue, type FieldDefView } from './document/fields';
@@ -66,11 +69,14 @@ function place(
   hostname: string,
   actor: string,
 ): Document {
-  let working = placeChassis(doc, rackId, model, positionU, 'front', { actor });
-  const rack = viewOf(working, catalogue).racks.find((r) => r.id === rackId)!;
-  const chassis = rack.chassis.find((c) => c.positionU === positionU)!;
-  working = setDeviceField(working, chassis.deviceId, 'hostname', hostname, { actor });
-  return working;
+  const working = placeChassis(doc, rackId, model, positionU, 'front', { actor });
+  // The device this placement added, from its own batch: rebuilding the view each time made a big scene quadratic.
+  const added = working.batches.at(-1)?.ops.find((o) => o.type === 'add_node' && parseNodeId(o.node).kind === 'Device');
+  const deviceId =
+    added?.type === 'add_node'
+      ? added.node
+      : viewOf(working, catalogue).racks.find((r) => r.id === rackId)!.chassis.find((c) => c.positionU === positionU)!.deviceId;
+  return setDeviceField(working, deviceId, 'hostname', hostname, { actor });
 }
 
 /** The device's lowest-numbered front RJ45 port, so both cable ends always
@@ -178,6 +184,22 @@ export function seedConnectedDevices(catalogue: CatalogueModel[], me: string): D
   const b = frontRj45(working, catalogue, 'acc-01');
   const sheath: Sheath = 'blue';
   return connectPorts(working, a.portId, b.portId, { sheath }, { actor: me });
+}
+
+/** #295: `seedConnectedDevices`, plus two devices in the rack at a unit nobody knows yet: `nas-01`, a 2U
+ * sketch cabled to core-01, and `spare-sw`, a 1U sketch. Both draw in the strip under the frame. */
+export function seedSpotUnknownScene(catalogue: CatalogueModel[], me: string): Document {
+  const doc = seedConnectedDevices(catalogue, me);
+  const rackId = firstRack(doc, catalogue).id;
+  const nas = newSketchDevice(doc, 'nas-01', me);
+  let working = addSketchPort(nas.doc, nas.chassisId, { label: 'eth0', connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  working = mountSpotUnknown(working, nas.chassisId, rackId, 2, { actor: me });
+  const spare = newSketchDevice(working, 'spare-sw', me);
+  working = mountSpotUnknown(spare.doc, spare.chassisId, rackId, 1, { actor: me });
+  const nasPort = viewOf(working, catalogue).racks[0]!.spotUnknown!.find((c) => c.hostname === 'nas-01')!.ports[0]!;
+  const coreChassis = viewOf(working, catalogue).racks[0]!.chassis.find((c) => c.hostname === 'core-01')!;
+  const free = coreChassis.ports.filter((p) => p.face === 'front' && p.connector === 'rj45' && p.cable == null)[0]!;
+  return connectPorts(working, free.id, nasPort.id, { sheath: 'blue' }, { actor: me });
 }
 
 /** `seedConnectedDevices`, plus a colleague's own batch landed after it: the cable's label changed. The cable is
@@ -664,7 +686,10 @@ export function seedShelfRoomScene(catalogue: CatalogueModel[], me: string): Doc
   // 75 x 75 mm), so the shelf draws it solid beside the guessed, dashed ones.
   const edge = newSketchDevice(working, 'bnuuy-edge', me);
   working = placeOnShelf(edge.doc, edge.chassisId, shelfId, 4, { actor: me });
-  working = setChassisField(working, edge.chassisId, 'model', 'R2', { actor: me });
+  // The editor sets only a chassis's serial (`setChassisField`); a model is the catalogue's word, set as a capture does.
+  const withModel = begin(working, { actor: me });
+  setNodeField(withModel, edge.chassisId, 'Chassis.model', identifier('R2'));
+  working = finish(withModel, 'seed: catalogue model');
   const view = viewOf(working, catalogue);
   const rack = view.racks.find((r) => r.id === rackId)!;
   const swPorts = rack.chassis.find((c) => c.hostname === 'core-sw')!.ports;
@@ -674,6 +699,45 @@ export function seedShelfRoomScene(catalogue: CatalogueModel[], me: string): Doc
   });
   // Sign-off shelf-view: one cable between two things on the same shelf, which hangs between them.
   working = connectPorts(working, shelfThings[0]!.ports[1]!.id, shelfThings[1]!.ports[1]!.id, { sheath: 'yellow' as Sheath }, { actor: me });
+  return working;
+}
+
+/** The shelf room's cables that leave it for several places: a switch each for one, two and two cables,
+ * and and two cables with a loose end, so every kind of far-end tag shows at once (bench cable labels). */
+export function seedShelfFarScene(catalogue: CatalogueModel[], me: string): Document {
+  let working = seedShelfRoomScene(catalogue, me);
+  const rackOf = (d: Document) => viewOf(d, catalogue).racks[0]!;
+  const rackId = rackOf(working).id;
+  const far: Array<[string, number, number]> = [['sweetch', 12, 2], ['sodola', 14, 3]];
+  for (const [name, u, ports] of far) {
+    const dev = newSketchDevice(working, name, me);
+    working = movePlacement(dev.doc, dev.chassisId, { kind: 'rack', rackId, positionU: u, face: 'front' }, { actor: me });
+    for (let i = 0; i < ports; i += 1) working = addSketchPort(working, dev.chassisId, { label: `p${i}`, connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  }
+  const shelfId = rackOf(working).shelves[0]!.id;
+  for (const t of rackOf(working).shelves.find((x) => x.id === shelfId)!.occupants.filter((o) => o.label !== 'bnuuy-edge')) {
+    for (let i = 0; i < 2; i += 1) working = addSketchPort(working, t.id, { label: `x${i}`, connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  }
+  const view = viewOf(working, catalogue);
+  const rack = view.racks[0]!;
+  const free = (o: { ports: Array<{ id: string; cable: unknown }> }) => o.ports.filter((p) => p.cable == null);
+  const dev = (name: string) => rack.chassis.find((c) => c.hostname === name)!;
+  const plan: Array<[string, { ports: Array<{ id: string }> }]> = [
+    ['pihole-02', dev('sweetch')], ['kvm', dev('sodola')], ['kvm', dev('sodola')],
+  ];
+  const used = new Map<string, number>();
+  for (const [name, target] of plan) {
+    const t = viewOf(working, catalogue).racks[0]!.shelves.find((x) => x.id === shelfId)!.occupants.find((o) => o.label === name)!;
+    const from = free(t)[0]!;
+    const n = used.get(target.ports[0]!.id) ?? 0;
+    used.set(target.ports[0]!.id, n + 1);
+    working = connectPorts(working, from.id, target.ports[n]!.id, { sheath: 'blue' as Sheath }, { actor: me });
+  }
+  // Two cables with one end not yet landed anywhere.
+  for (let n = 0; n < 2; n += 1) {
+    const after = viewOf(working, catalogue).racks[0]!.shelves.find((x) => x.id === shelfId)!.occupants;
+    working = connectOneEnd(working, free(after.find((o) => o.label === 'padparadscha')!)[0]!.id, { sheath: 'blue' as Sheath }, { actor: me });
+  }
   return working;
 }
 
@@ -901,8 +965,8 @@ export function seedShipmentsScene(catalogue: CatalogueModel[], me: string): Doc
 
 /** Inventory v5's drives: a made-up estate (components/inventory/bulkEstate.ts). `scale` 1 is about
  * 1,900 devices, 13,000 ports and 5,000 cables. */
-export function seedBulkEstate(me: string, scale: number): Document {
-  return bulkEstate({ scale, actor: me }).doc;
+export function seedBulkEstate(me: string, scale: number, sites?: readonly string[]): Document {
+  return bulkEstate({ scale, actor: me, sites }).doc;
 }
 
 /** The lowest-numbered UNCABLED front RJ45 port — `frontRj45`'s own doc,
@@ -1198,6 +1262,33 @@ export function seedLinksScene(catalogue: CatalogueModel[], me: string): Documen
   return working;
 }
 
+/** The Diagram's By network arrangement (ADR-0095, card d42): the Links scene, plus a router on a stick (edge-fw's
+ * third port a gateway on VLANs 20 and 30 at once, so one line through two bands), a management subnet with no
+ * VLAN, a Docker host (srv-01) with one network and two containers, and a WireGuard mesh on edge-fw and nas-01. */
+export function seedByNetworkScene(catalogue: CatalogueModel[], me: string): Document {
+  let working = seedLinksScene(catalogue, me);
+  const ch = (host: string) => firstRack(working, catalogue).chassis.find((c) => c.hostname === host)!;
+  const rj = (host: string) =>
+    ch(host).ports.filter((p) => p.connector.toLowerCase() === 'rj45').sort((x, y) => naturalLabelCompare(x.label, y.label));
+  const fw = rj('edge-fw');
+  const srv = rj('srv-01');
+  const at = (port: { id: string; label: string }) => ({ target: { kind: 'port' as const, portId: port.id, interfaceName: port.label } });
+  working = addVlan(working, { vlanId: 40, name: 'Guests', attach: [{ ...at(fw[2]!), gateway: true }], subnet: '10.0.40.0/24', gatewayAddress: '10.0.40.1/24' }, { actor: me });
+  working = addVlan(working, { vlanId: 50, name: 'Cameras', attach: [{ target: attachTargetForPort(working, fw[2]!.id, fw[2]!.label), gateway: true }], subnet: '10.0.50.0/24', gatewayAddress: '10.0.50.1/24' }, { actor: me });
+  working = addSubnet(working, { prefix: '10.99.0.0/24', attach: [{ ...at(fw[3]!), address: '10.99.0.1/24' }, { ...at(srv[1]!), address: '10.99.0.20/24' }] }, { actor: me });
+  const srvDevice = ch('srv-01').deviceId;
+  working = addContainerNetwork(working, { hostDeviceId: srvDevice, name: 'app_net', driver: 'bridge', subnets: ['172.18.0.0/16'] }, { actor: me });
+  const net = working.nodes.find((n) => parseNodeId(n.id).kind === 'ContainerNetwork')!.id;
+  for (const [name, address] of [['gitea', '172.18.0.3/16'], ['postgres', '172.18.0.4/16']] as const) {
+    const had = new Set(working.nodes.map((n) => n.id));
+    working = addContainer(working, { hostDeviceId: srvDevice, name }, { actor: me });
+    const id = working.nodes.find((n) => !had.has(n.id) && parseNodeId(n.id).kind === 'Container')!.id;
+    working = attachContainerToNetwork(working, { networkId: net, container: { kind: 'existing', containerId: id }, address }, { actor: me });
+  }
+  working = addOverlay(working, { name: 'wg-sites', provider: 'wireguard', range: '10.200.0.0/24', members: [{ deviceId: ch('edge-fw').deviceId, address: '10.200.0.1' }, { deviceId: ch('nas-01').deviceId, address: '10.200.0.2' }] }, { actor: me }).doc;
+  return working;
+}
+
 /** The port strip (sign-off r109, item 4): two racks. A-04 holds edge-fw and two switches, core-sw (48 ports)
  * and acc-sw1 (24); B-01 holds two servers and a NAS. The switches carry role switch, so the Diagram draws
  * their strips; six cables leave them from scattered ports, to the box beside, below and across. */
@@ -1332,6 +1423,13 @@ export function seedHostsScene(me: string): Document {
   doc = addSketchPort(nas.doc, nas.chassisId, { label: 'eth0', connector: 'rj45', face: 'front' }, { actor: me });
   const port = doc.nodes.find((n) => parseNodeId(n.id).kind === 'PhysicalPort' && !nas.doc.nodes.some((m) => m.id === n.id))!;
   return setPortMac(doc, port.id, '000f.fe84.bb73', { actor: me });
+}
+
+/** MOD-8: two boxes on the canvas, blackopal (a server, the host a Docker paste goes to) and switch-1 (not one). */
+export function seedDockerPasteScene(me: string): Document {
+  let doc = createPremises(emptyDocument(), { actor: me }).doc;
+  doc = createFreeBox(doc, { hostname: 'blackopal', role: 'server', x: 120, y: 120, actor: me }).doc;
+  return createFreeBox(doc, { hostname: 'switch-1', role: 'switch', x: 560, y: 120, actor: me }).doc;
 }
 
 /** A dropped folder of configs (r29-pull A): srx-edge is drawn with no config yet, nas-1 beside it. */
@@ -1525,6 +1623,35 @@ export function seedPowerScene(catalogue: CatalogueModel[], me: string): Documen
   return working;
 }
 
+/** The bench (ADR-0102): the power scene's rack with a shelf of two boxes at U2, an ONT on a wall, and an
+ * unplaced eight-port switch to bring in. */
+export function seedBenchScene(catalogue: CatalogueModel[], me: string): Document {
+  let working = seedPowerScene(catalogue, me);
+  const rack = firstRack(working, catalogue);
+  const premisesId = working.nodes.find((n) => parseNodeId(n.id).kind === 'Premises')!.id;
+  const before = working;
+  working = createShelf(working, rack.id, { positionU: 2, label: 'Shelf A', actor: me });
+  const shelfId = newestNode(before, working, 'PassiveNode');
+  working = resizeShelf(working, shelfId, { slots: 2 }, { actor: me, catalogue });
+  for (const [name, slot, count] of [['nuc-01', 1, 2], ['nas-02', 2, 4]] as const) {
+    const t = newSketchDevice(working, name, me);
+    working = placeOnShelf(t.doc, t.chassisId, shelfId, slot, { actor: me });
+    for (let i = 0; i < count; i += 1) working = addSketchPort(working, t.chassisId, { label: `eth${i}`, connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+    working = addSketchPort(working, t.chassisId, { label: 'DC', connector: 'c14', service: 'power', face: 'rear' }, { actor: me });
+  }
+  const wall = newSurface(working, premisesId, { label: 'Study wall', form: 'wall', actor: me });
+  working = wall.doc;
+  const ont = newSketchDevice(working, 'ont-01', me);
+  working = fixTo(ont.doc, ont.chassisId, wall.surfaceId, { xMm: 200, yMm: 800 }, { actor: me });
+  working = addSketchPort(working, ont.chassisId, { label: 'eth0', connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  working = addSketchPort(working, ont.chassisId, { label: 'pon', connector: 'sc', service: 'pon', face: 'front' }, { actor: me });
+  working = addSketchPort(working, ont.chassisId, { label: 'reset', connector: 'other', service: 'other', face: 'left' }, { actor: me });
+  const spare = newSketchDevice(working, 'switch-8', me);
+  working = spare.doc;
+  for (let i = 1; i <= 8; i += 1) working = addSketchPort(working, spare.chassisId, { label: String(i), connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  return working;
+}
+
 function findDevice(doc: Document, chassisId: string): string {
   const e = doc.edges.find((x) => x.to === chassisId && x.id.startsWith('has-chassis:'));
   if (!e) throw new Error(`no device holds ${chassisId}`);
@@ -1639,4 +1766,28 @@ export function seedDocsScene(catalogue: CatalogueModel[], me: string, colleague
     .replace('## If it goes down\n\n', `## If it goes down\nFollow [[${runbook.id}]].\n`);
   doc = editDoc(doc, page.id, { body }, by(me));
   return doc;
+}
+/** d62's drive: a hand-typed 1U firewall in a rack with its ports typed in, two empty hand-typed boxes
+ * under it to draw from the saved model, and a free-standing tower on a desk. The "faces" scene. */
+export function seedFacesScene(catalogue: CatalogueModel[], me: string): Document {
+  const { doc, rackId, premisesId } = oneRack(catalogue, me, 24);
+  let working = doc;
+  const racked = (name: string, u: number) => {
+    const t = newSketchDevice(working, name, me);
+    working = movePlacement(t.doc, t.chassisId, { kind: 'rack', rackId, positionU: u, face: 'front' }, { actor: me });
+    return t.chassisId;
+  };
+  const fw = racked('fw-01', 20);
+  for (let i = 0; i < 8; i += 1) working = addSketchPort(working, fw, { label: `igc${i}`, connector: 'rj45', service: 'ethernet', face: 'front' }, { actor: me });
+  for (let i = 0; i < 4; i += 1) working = addSketchPort(working, fw, { label: `xe${i}`, connector: 'sfp_plus', service: 'ethernet', face: 'front' }, { actor: me });
+  working = addSketchPort(working, fw, { label: 'psu1', connector: 'c14', service: 'power', face: 'rear' }, { actor: me });
+  racked('fw-02', 18);
+  racked('fw-03', 16);
+  const desk = newSurface(working, premisesId, { label: 'Desk 1', form: 'desk', actor: me });
+  working = desk.doc;
+  const tower = newSketchDevice(working, 'tower-01', me);
+  working = fixTo(tower.doc, tower.chassisId, desk.surfaceId, { xMm: 300, yMm: 100 }, { actor: me });
+  working = addSketchPort(working, tower.chassisId, { label: 'eth0', connector: 'rj45', service: 'ethernet', face: 'rear' }, { actor: me });
+  working = addSketchPort(working, tower.chassisId, { label: 'psu', connector: 'c14', service: 'power', face: 'rear' }, { actor: me });
+  return working;
 }

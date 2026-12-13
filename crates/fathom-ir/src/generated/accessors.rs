@@ -186,6 +186,16 @@ mod body {
         pub fn slots<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u8, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(21))
         }
+        /// `Chassis.drawn_model` — `Identifier`, card `0..1`, emit `—`.
+        /// 0.50 — the organisation's drawn model this box was placed from or saved as: the id in the organisation's catalogue on the server. Only the id; the drawing itself is the box's own FaceMarks and ports. Absent for a box nobody drew.
+        pub fn drawn_model<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(790))
+        }
+        /// `Chassis.drawn_version` — `u16`, card `0..1`, emit `—`.
+        /// 0.50 — which version of drawn_model the box was placed with. A newer version never changes the box until a person updates it (ADR-0101 §4).
+        pub fn drawn_version<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u16, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(791))
+        }
     }
     /// Typed reads for `RedundancyGroup` fields.
     pub mod redundancy_group {
@@ -254,8 +264,8 @@ mod body {
         pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::InterfaceName, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(32))
         }
-        /// `Interface.form` — `enum { ethernet, serial, loopback, management, irb }`, card `1`, emit `—`.
-        /// Discriminant, not a kind (11 §6.1).
+        /// `Interface.form` — `enum { ethernet, serial, loopback, management, irb, bridge }`, card `1`, emit `—`.
+        /// Discriminant, not a kind (11 §6.1). `bridge` (0.49, ADR-0103) is a Linux bridge on a hypervisor, such as Proxmox's vmbr0: the switch inside the box its guests' virtual NICs plug into.
         pub fn form<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::InterfaceForm, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(33))
         }
@@ -290,6 +300,11 @@ mod body {
         /// Required on Junos before a unit may carry a VLAN id.
         pub fn vlan_tagging<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(40))
+        }
+        /// `Interface.vlan_aware` — `bool`, card `0..1`, emit `—`.
+        /// A bridge's bridge-vlan-aware (0.49, ADR-0103): true when the bridge passes tagged frames and each guest NIC's tag picks its VLAN, so it draws as a small switch. Absent on anything that is not a bridge, and on a bridge whose reading did not say.
+        pub fn vlan_aware<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(710))
         }
     }
     /// Typed reads for `AggregateInterface` fields.
@@ -1191,8 +1206,8 @@ mod body {
         pub fn position<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::value::PortPosition, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(209))
         }
-        /// `PhysicalPort.connector` — `enum { rj45, sfp, sfp_plus, sfp28, qsfp, qsfp28, lc, sc, mpo, f, bnc, c13, c14, nema515r, nema515p, other }`, card `0..1`, emit `—`.
-        /// c13/c14 are the IEC 60320 power connectors — a PDU outlet is c13, a device PSU inlet is c14 (docs/UI-SPEC.md "Power"). ADR-0051 §1 adds nema515r and nema515p beside them: the North American household outlet and plug a tower UPS and many PDUs carry (NEMA 5-15), receptacle and plug the same pairing c13/c14 already model.
+        /// `PhysicalPort.connector` — `enum { rj45, sfp, sfp_plus, sfp28, qsfp, qsfp28, lc, sc, mpo, f, bnc, c13, c14, nema515r, nema515p, usb, other }`, card `0..1`, emit `—`.
+        /// c13/c14 are the IEC 60320 power connectors — a PDU outlet is c13, a device PSU inlet is c14 (docs/UI-SPEC.md "Power"). ADR-0051 §1 adds nema515r and nema515p beside them: the North American household outlet and plug a tower UPS and many PDUs carry (NEMA 5-15), receptacle and plug the same pairing c13/c14 already model. 0.50 adds usb, declared before other: the face editor draws a USB port as what it is (ADR-0101).
         pub fn connector<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::PhysicalPortConnector, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(210))
         }
@@ -1225,6 +1240,21 @@ mod body {
         /// 0.34 (ADR-0080 decision 10): a console port's speed in bits per second (9600, 115200). Absent means nobody has said; the vendor's documented default is offered where a source exists.
         pub fn console_baud<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(553))
+        }
+        /// `PhysicalPort.connection_point` — `enum { customer_handoff, carrier_circuit, cross_connect, splice, our_sites }`, card `0..1`, emit `—`.
+        /// 0.48 (ADR-0095 decision 8): where one network meets another at this port. Absent means unmarked; a port whose cable is a link to another design is a connection point all the same.
+        pub fn connection_point<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::PhysicalPortConnectionPoint, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(660))
+        }
+        /// `PhysicalPort.circuit` — `Text`, card `0..1`, emit `—`.
+        /// 0.48: the circuit's id at this connection point (NW-4471, CUST-0193), as the carrier or customer writes it. Text until Circuit exists (ADR-0068 point 7).
+        pub fn circuit<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(661))
+        }
+        /// `PhysicalPort.carrier` — `Text`, card `0..1`, emit `—`.
+        /// 0.48: who provides the circuit at this connection point (FibreCo).
+        pub fn carrier<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(662))
         }
         /// `PhysicalPort.speed_max` — `Bandwidth`, card `0..1`, emit `—`.
         /// The cage's ceiling — a different fact from Interface.speed.
@@ -3045,6 +3075,204 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(657))
         }
     }
+    /// Typed reads for `WifiNetwork` fields.
+    pub mod wifi_network {
+        /// `WifiNetwork.ssid` — `Text`, card `1`, emit `—`.
+        /// The network name, 1 to 32 octets: IEEE 802.11-2016 section 9.4.2.2 as cited by Fuchsia's fuchsia.wlan.ieee80211 MAX_SSID_BYTE_LEN and Microsoft's DOT11_SSID, both read 2026-12-11. The schema type is Text; the command that writes it refuses a name outside that length.
+        pub fn ssid<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(680))
+        }
+        /// `WifiNetwork.bands` — `enum { ghz24, ghz5, ghz6 }`, card `0..n`, emit `—`.
+        /// The bands it is offered on: ghz24 (2.4 GHz), ghz5 (5 GHz), ghz6 (6 GHz). The tokens carry no underscore inside the number because the schema grammar's enum segments must start a-z (schemagen: `ghz_2_4` is refused). Absent means not stated, not every band.
+        pub fn bands<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&Vec<crate::generated::ir_types::WifiNetworkBands>, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(681))
+        }
+        /// `WifiNetwork.vlan_id` — `VlanId`, card `0..1`, emit `—`.
+        /// The VLAN its clients land on, where the access points tag it.
+        pub fn vlan_id<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::VlanId, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(682))
+        }
+        /// `WifiNetwork.security` — `enum { open, owe, wpa2_personal, wpa3_personal, wpa2_wpa3_personal, wpa2_enterprise, wpa3_enterprise }`, card `0..1`, emit `—`.
+        /// How a client authenticates. The mode only: never the passphrase, never a password.
+        pub fn security<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::WifiNetworkSecurity, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(683))
+        }
+        /// `WifiNetwork.hidden` — `bool`, card `0..1`, emit `—`.
+        /// True when the SSID is not announced in beacons.
+        pub fn hidden<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(684))
+        }
+        /// `WifiNetwork.note` — `Text`, card `0..1`, emit `—`.
+        /// Words for it.
+        pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(685))
+        }
+    }
+    /// Typed reads for `Hostname` fields.
+    pub mod hostname {
+        /// `Hostname.name` — `Fqdn`, card `1`, emit `—`.
+        /// The name, stored as text and never resolved (invariant 2).
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Fqdn, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(686))
+        }
+        /// `Hostname.public` — `bool`, card `0..1`, emit `—`.
+        /// True when it is reachable from the internet; false when only inside. Absent means not stated.
+        pub fn public<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(687))
+        }
+        /// `Hostname.note` — `Text`, card `0..1`, emit `—`.
+        /// Words for it.
+        pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(688))
+        }
+    }
+    /// Typed reads for `DnsServer` fields.
+    pub mod dns_server {
+        /// `DnsServer.software` — `enum { unbound, dnsmasq, bind, pihole, adguard_home, coredns, powerdns, technitium, windows, other }`, card `1`, emit `—`.
+        /// What runs it.
+        pub fn software<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::DnsServerSoftware, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(690))
+        }
+        /// `DnsServer.role` — `enum { resolver, authoritative, both }`, card `1`, emit `—`.
+        /// A resolver answers for clients by asking others; an authoritative server holds zones; both does both.
+        pub fn role<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::DnsServerRole, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(691))
+        }
+        /// `DnsServer.forwarders` — `IpAddr`, card `0..n`, emit `—`.
+        /// Forwarders outside the design (1.1.1.1), for every name. A forward to a server that is in the design is a Forwards edge, and a forward for one domain only is a Forwards edge's domain.
+        pub fn forwarders<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&Vec<crate::scalar::IpAddr>, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(692))
+        }
+        /// `DnsServer.note` — `Text`, card `0..1`, emit `—`.
+        /// Words for it.
+        pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(693))
+        }
+    }
+    /// Typed reads for `DnsZone` fields.
+    pub mod dns_zone {
+        /// `DnsZone.name` — `Fqdn`, card `1`, emit `—`.
+        /// The zone's name, stored as text and never resolved (invariant 2).
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Fqdn, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(694))
+        }
+        /// `DnsZone.note` — `Text`, card `0..1`, emit `—`.
+        /// Words for it.
+        pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(695))
+        }
+    }
+    /// Typed reads for `ArrangementPin` fields.
+    pub mod arrangement_pin {
+        /// `ArrangementPin.arrangement` — `enum { by_network }`, card `1`, emit `—`.
+        /// Which arrangement of the Diagram view this place is in.
+        pub fn arrangement<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::ArrangementPinArrangement, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(663))
+        }
+        /// `ArrangementPin.x` — `i32`, card `1`, emit `—`.
+        /// Absolute scene x in that arrangement, on the 4 px grid.
+        pub fn x<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&i32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(664))
+        }
+        /// `ArrangementPin.y` — `i32`, card `1`, emit `—`.
+        /// Absolute scene y in that arrangement, on the 4 px grid.
+        pub fn y<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&i32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(665))
+        }
+    }
+    /// Typed reads for `Guest` fields.
+    pub mod guest {
+        /// `Guest.name` — `Text`, card `1`, emit `—`.
+        /// The guest's name as the hypervisor lists it (Proxmox `name`, or `hostname` for a container).
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(711))
+        }
+        /// `Guest.vmid` — `u32`, card `1`, emit `—`.
+        /// The hypervisor's number for the guest. Proxmox numbers guests across the whole cluster, so the number follows a guest that moves.
+        pub fn vmid<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(712))
+        }
+        /// `Guest.guest_type` — `enum { vm, container }`, card `1`, emit `—`.
+        /// `vm` is a QEMU virtual machine, `container` an LXC container (Proxmox `qemu` and `lxc`).
+        pub fn guest_type<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::GuestGuestType, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(713))
+        }
+        /// `Guest.state` — `enum { running, stopped, paused, other }`, card `0..1`, emit `—`.
+        /// As of the last reading Accepted. Absent means nobody read it.
+        pub fn state<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::GuestState, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(714))
+        }
+        /// `Guest.template` — `bool`, card `0..1`, emit `—`.
+        /// True for a template a person clones guests from; a template never runs.
+        pub fn template<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(715))
+        }
+    }
+    /// Typed reads for `GuestNic` fields.
+    pub mod guest_nic {
+        /// `GuestNic.name` — `Identifier`, card `1`, emit `—`.
+        /// net0, net1: the hypervisor's own slot name.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(716))
+        }
+        /// `GuestNic.mac` — `MacAddress`, card `0..1`, emit `—`.
+        pub fn mac<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::MacAddress, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(717))
+        }
+        /// `GuestNic.vlan_tag` — `VlanId`, card `0..1`, emit `—`.
+        /// The tag the bridge puts on this NIC's frames. Absent means untagged.
+        pub fn vlan_tag<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::VlanId, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(718))
+        }
+        /// `GuestNic.address` — `InterfaceAddress`, card `0..n`, emit `—`.
+        /// Only where the guest's config states one (a container's ip=, a VM's cloud-init ipconfig). A guest that takes DHCP has none here.
+        pub fn address<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&Vec<crate::scalar::InterfaceAddress>, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(719))
+        }
+    }
+    /// Typed reads for `FaceMark` fields.
+    pub mod face_mark {
+        /// `FaceMark.face` — `enum { front, rear, left, right, top }`, card `1`, emit `—`.
+        /// The face it is drawn on, PhysicalPort.face's words.
+        pub fn face<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::FaceMarkFace, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(792))
+        }
+        /// `FaceMark.shape` — `enum { rect, rounded, line, polyline, light, fan, label, psu_bay, card_bay, drive_bay }`, card `1`, emit `—`.
+        /// What is drawn. rect, rounded, line and polyline are outline; light, fan and label are marks; the three bays take a part.
+        pub fn shape<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::FaceMarkShape, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(793))
+        }
+        /// `FaceMark.x_mm` — `u32`, card `1`, emit `—`.
+        /// Left edge, millimetres from the face's left. A line's first end.
+        pub fn x_mm<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(794))
+        }
+        /// `FaceMark.y_mm` — `u32`, card `1`, emit `—`.
+        /// Top edge, millimetres from the face's top. A line's first end.
+        pub fn y_mm<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(795))
+        }
+        /// `FaceMark.w_mm` — `u32`, card `0..1`, emit `—`.
+        /// Width, millimetres. A line's second end is (x_mm + w_mm, y_mm + h_mm). Absent for a status light.
+        pub fn w_mm<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(796))
+        }
+        /// `FaceMark.h_mm` — `u32`, card `0..1`, emit `—`.
+        /// Height, millimetres. Absent for a status light.
+        pub fn h_mm<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(797))
+        }
+        /// `FaceMark.points` — `Text`, card `0..1`, emit `—`.
+        /// A polyline's corners after the first, as "x,y x,y" in millimetres from the face's top-left. At most 64 points; the server refuses more.
+        pub fn points<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(798))
+        }
+        /// `FaceMark.text` — `Text`, card `0..1`, emit `—`.
+        /// A label's words, or a bay's slot name ("PSU 1", "Bay 3") that FittedIn or HasCard names.
+        pub fn text<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(799))
+        }
+    }
     /// The declared slot type for a wire key: its `TypeId` and the exact type
     /// path the read accessors use, for every entry in the field-key registry,
     /// node and edge fields alike. `None` for a key this schema version does
@@ -3643,11 +3871,55 @@ mod body {
             655 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             656 => Some((core::any::TypeId::of::<crate::scalar::IpAddr>(), "crate::scalar::IpAddr")),
             657 => Some((core::any::TypeId::of::<crate::scalar::L4Port>(), "crate::scalar::L4Port")),
+            660 => Some((core::any::TypeId::of::<crate::generated::ir_types::PhysicalPortConnectionPoint>(), "crate::generated::ir_types::PhysicalPortConnectionPoint")),
+            661 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            662 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            663 => Some((core::any::TypeId::of::<crate::generated::ir_types::ArrangementPinArrangement>(), "crate::generated::ir_types::ArrangementPinArrangement")),
+            664 => Some((core::any::TypeId::of::<i32>(), "i32")),
+            665 => Some((core::any::TypeId::of::<i32>(), "i32")),
+            680 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            681 => Some((core::any::TypeId::of::<Vec<crate::generated::ir_types::WifiNetworkBands>>(), "Vec<crate::generated::ir_types::WifiNetworkBands>")),
+            682 => Some((core::any::TypeId::of::<crate::scalar::VlanId>(), "crate::scalar::VlanId")),
+            683 => Some((core::any::TypeId::of::<crate::generated::ir_types::WifiNetworkSecurity>(), "crate::generated::ir_types::WifiNetworkSecurity")),
+            684 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            685 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            686 => Some((core::any::TypeId::of::<crate::scalar::Fqdn>(), "crate::scalar::Fqdn")),
+            687 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            688 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            689 => Some((core::any::TypeId::of::<crate::generated::ir_types::RoutedViaTls>(), "crate::generated::ir_types::RoutedViaTls")),
+            690 => Some((core::any::TypeId::of::<crate::generated::ir_types::DnsServerSoftware>(), "crate::generated::ir_types::DnsServerSoftware")),
+            691 => Some((core::any::TypeId::of::<crate::generated::ir_types::DnsServerRole>(), "crate::generated::ir_types::DnsServerRole")),
+            692 => Some((core::any::TypeId::of::<Vec<crate::scalar::IpAddr>>(), "Vec<crate::scalar::IpAddr>")),
+            693 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            694 => Some((core::any::TypeId::of::<crate::scalar::Fqdn>(), "crate::scalar::Fqdn")),
+            695 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            696 => Some((core::any::TypeId::of::<crate::scalar::Fqdn>(), "crate::scalar::Fqdn")),
+            710 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            711 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            712 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            713 => Some((core::any::TypeId::of::<crate::generated::ir_types::GuestGuestType>(), "crate::generated::ir_types::GuestGuestType")),
+            714 => Some((core::any::TypeId::of::<crate::generated::ir_types::GuestState>(), "crate::generated::ir_types::GuestState")),
+            715 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            716 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            717 => Some((core::any::TypeId::of::<crate::scalar::MacAddress>(), "crate::scalar::MacAddress")),
+            718 => Some((core::any::TypeId::of::<crate::scalar::VlanId>(), "crate::scalar::VlanId")),
+            719 => Some((core::any::TypeId::of::<Vec<crate::scalar::InterfaceAddress>>(), "Vec<crate::scalar::InterfaceAddress>")),
             770 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             771 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             772 => Some((core::any::TypeId::of::<crate::scalar::OsVersion>(), "crate::scalar::OsVersion")),
             773 => Some((core::any::TypeId::of::<crate::scalar::PlatformId>(), "crate::scalar::PlatformId")),
             780 => Some((core::any::TypeId::of::<crate::generated::ir_types::DocKind>(), "crate::generated::ir_types::DocKind")),
+            790 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            791 => Some((core::any::TypeId::of::<u16>(), "u16")),
+            792 => Some((core::any::TypeId::of::<crate::generated::ir_types::FaceMarkFace>(), "crate::generated::ir_types::FaceMarkFace")),
+            793 => Some((core::any::TypeId::of::<crate::generated::ir_types::FaceMarkShape>(), "crate::generated::ir_types::FaceMarkShape")),
+            794 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            795 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            796 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            797 => Some((core::any::TypeId::of::<u32>(), "u32")),
+            798 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            799 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            860 => Some((core::any::TypeId::of::<bool>(), "bool")),
             _ => None,
         }
     }
@@ -4248,11 +4520,55 @@ mod body {
             655 => crate::canon::slot_to::<crate::scalar::Identifier>(655, "crate::scalar::Identifier", value),
             656 => crate::canon::slot_to::<crate::scalar::IpAddr>(656, "crate::scalar::IpAddr", value),
             657 => crate::canon::slot_to::<crate::scalar::L4Port>(657, "crate::scalar::L4Port", value),
+            660 => crate::canon::slot_to::<crate::generated::ir_types::PhysicalPortConnectionPoint>(660, "crate::generated::ir_types::PhysicalPortConnectionPoint", value),
+            661 => crate::canon::slot_to::<crate::scalar::Text>(661, "crate::scalar::Text", value),
+            662 => crate::canon::slot_to::<crate::scalar::Text>(662, "crate::scalar::Text", value),
+            663 => crate::canon::slot_to::<crate::generated::ir_types::ArrangementPinArrangement>(663, "crate::generated::ir_types::ArrangementPinArrangement", value),
+            664 => crate::canon::slot_to::<i32>(664, "i32", value),
+            665 => crate::canon::slot_to::<i32>(665, "i32", value),
+            680 => crate::canon::slot_to::<crate::scalar::Text>(680, "crate::scalar::Text", value),
+            681 => crate::canon::slot_to::<Vec<crate::generated::ir_types::WifiNetworkBands>>(681, "Vec<crate::generated::ir_types::WifiNetworkBands>", value),
+            682 => crate::canon::slot_to::<crate::scalar::VlanId>(682, "crate::scalar::VlanId", value),
+            683 => crate::canon::slot_to::<crate::generated::ir_types::WifiNetworkSecurity>(683, "crate::generated::ir_types::WifiNetworkSecurity", value),
+            684 => crate::canon::slot_to::<bool>(684, "bool", value),
+            685 => crate::canon::slot_to::<crate::scalar::Text>(685, "crate::scalar::Text", value),
+            686 => crate::canon::slot_to::<crate::scalar::Fqdn>(686, "crate::scalar::Fqdn", value),
+            687 => crate::canon::slot_to::<bool>(687, "bool", value),
+            688 => crate::canon::slot_to::<crate::scalar::Text>(688, "crate::scalar::Text", value),
+            689 => crate::canon::slot_to::<crate::generated::ir_types::RoutedViaTls>(689, "crate::generated::ir_types::RoutedViaTls", value),
+            690 => crate::canon::slot_to::<crate::generated::ir_types::DnsServerSoftware>(690, "crate::generated::ir_types::DnsServerSoftware", value),
+            691 => crate::canon::slot_to::<crate::generated::ir_types::DnsServerRole>(691, "crate::generated::ir_types::DnsServerRole", value),
+            692 => crate::canon::slot_to::<Vec<crate::scalar::IpAddr>>(692, "Vec<crate::scalar::IpAddr>", value),
+            693 => crate::canon::slot_to::<crate::scalar::Text>(693, "crate::scalar::Text", value),
+            694 => crate::canon::slot_to::<crate::scalar::Fqdn>(694, "crate::scalar::Fqdn", value),
+            695 => crate::canon::slot_to::<crate::scalar::Text>(695, "crate::scalar::Text", value),
+            696 => crate::canon::slot_to::<crate::scalar::Fqdn>(696, "crate::scalar::Fqdn", value),
+            710 => crate::canon::slot_to::<bool>(710, "bool", value),
+            711 => crate::canon::slot_to::<crate::scalar::Text>(711, "crate::scalar::Text", value),
+            712 => crate::canon::slot_to::<u32>(712, "u32", value),
+            713 => crate::canon::slot_to::<crate::generated::ir_types::GuestGuestType>(713, "crate::generated::ir_types::GuestGuestType", value),
+            714 => crate::canon::slot_to::<crate::generated::ir_types::GuestState>(714, "crate::generated::ir_types::GuestState", value),
+            715 => crate::canon::slot_to::<bool>(715, "bool", value),
+            716 => crate::canon::slot_to::<crate::scalar::Identifier>(716, "crate::scalar::Identifier", value),
+            717 => crate::canon::slot_to::<crate::scalar::MacAddress>(717, "crate::scalar::MacAddress", value),
+            718 => crate::canon::slot_to::<crate::scalar::VlanId>(718, "crate::scalar::VlanId", value),
+            719 => crate::canon::slot_to::<Vec<crate::scalar::InterfaceAddress>>(719, "Vec<crate::scalar::InterfaceAddress>", value),
             770 => crate::canon::slot_to::<crate::scalar::Text>(770, "crate::scalar::Text", value),
             771 => crate::canon::slot_to::<crate::scalar::Text>(771, "crate::scalar::Text", value),
             772 => crate::canon::slot_to::<crate::scalar::OsVersion>(772, "crate::scalar::OsVersion", value),
             773 => crate::canon::slot_to::<crate::scalar::PlatformId>(773, "crate::scalar::PlatformId", value),
             780 => crate::canon::slot_to::<crate::generated::ir_types::DocKind>(780, "crate::generated::ir_types::DocKind", value),
+            790 => crate::canon::slot_to::<crate::scalar::Identifier>(790, "crate::scalar::Identifier", value),
+            791 => crate::canon::slot_to::<u16>(791, "u16", value),
+            792 => crate::canon::slot_to::<crate::generated::ir_types::FaceMarkFace>(792, "crate::generated::ir_types::FaceMarkFace", value),
+            793 => crate::canon::slot_to::<crate::generated::ir_types::FaceMarkShape>(793, "crate::generated::ir_types::FaceMarkShape", value),
+            794 => crate::canon::slot_to::<u32>(794, "u32", value),
+            795 => crate::canon::slot_to::<u32>(795, "u32", value),
+            796 => crate::canon::slot_to::<u32>(796, "u32", value),
+            797 => crate::canon::slot_to::<u32>(797, "u32", value),
+            798 => crate::canon::slot_to::<crate::scalar::Text>(798, "crate::scalar::Text", value),
+            799 => crate::canon::slot_to::<crate::scalar::Text>(799, "crate::scalar::Text", value),
+            860 => crate::canon::slot_to::<bool>(860, "bool", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -4851,11 +5167,55 @@ mod body {
             655 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             656 => crate::canon::slot_from::<crate::scalar::IpAddr>(j),
             657 => crate::canon::slot_from::<crate::scalar::L4Port>(j),
+            660 => crate::canon::slot_from::<crate::generated::ir_types::PhysicalPortConnectionPoint>(j),
+            661 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            662 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            663 => crate::canon::slot_from::<crate::generated::ir_types::ArrangementPinArrangement>(j),
+            664 => crate::canon::slot_from::<i32>(j),
+            665 => crate::canon::slot_from::<i32>(j),
+            680 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            681 => crate::canon::slot_from::<Vec<crate::generated::ir_types::WifiNetworkBands>>(j),
+            682 => crate::canon::slot_from::<crate::scalar::VlanId>(j),
+            683 => crate::canon::slot_from::<crate::generated::ir_types::WifiNetworkSecurity>(j),
+            684 => crate::canon::slot_from::<bool>(j),
+            685 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            686 => crate::canon::slot_from::<crate::scalar::Fqdn>(j),
+            687 => crate::canon::slot_from::<bool>(j),
+            688 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            689 => crate::canon::slot_from::<crate::generated::ir_types::RoutedViaTls>(j),
+            690 => crate::canon::slot_from::<crate::generated::ir_types::DnsServerSoftware>(j),
+            691 => crate::canon::slot_from::<crate::generated::ir_types::DnsServerRole>(j),
+            692 => crate::canon::slot_from::<Vec<crate::scalar::IpAddr>>(j),
+            693 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            694 => crate::canon::slot_from::<crate::scalar::Fqdn>(j),
+            695 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            696 => crate::canon::slot_from::<crate::scalar::Fqdn>(j),
+            710 => crate::canon::slot_from::<bool>(j),
+            711 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            712 => crate::canon::slot_from::<u32>(j),
+            713 => crate::canon::slot_from::<crate::generated::ir_types::GuestGuestType>(j),
+            714 => crate::canon::slot_from::<crate::generated::ir_types::GuestState>(j),
+            715 => crate::canon::slot_from::<bool>(j),
+            716 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            717 => crate::canon::slot_from::<crate::scalar::MacAddress>(j),
+            718 => crate::canon::slot_from::<crate::scalar::VlanId>(j),
+            719 => crate::canon::slot_from::<Vec<crate::scalar::InterfaceAddress>>(j),
             770 => crate::canon::slot_from::<crate::scalar::Text>(j),
             771 => crate::canon::slot_from::<crate::scalar::Text>(j),
             772 => crate::canon::slot_from::<crate::scalar::OsVersion>(j),
             773 => crate::canon::slot_from::<crate::scalar::PlatformId>(j),
             780 => crate::canon::slot_from::<crate::generated::ir_types::DocKind>(j),
+            790 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            791 => crate::canon::slot_from::<u16>(j),
+            792 => crate::canon::slot_from::<crate::generated::ir_types::FaceMarkFace>(j),
+            793 => crate::canon::slot_from::<crate::generated::ir_types::FaceMarkShape>(j),
+            794 => crate::canon::slot_from::<u32>(j),
+            795 => crate::canon::slot_from::<u32>(j),
+            796 => crate::canon::slot_from::<u32>(j),
+            797 => crate::canon::slot_from::<u32>(j),
+            798 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            799 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            860 => crate::canon::slot_from::<bool>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

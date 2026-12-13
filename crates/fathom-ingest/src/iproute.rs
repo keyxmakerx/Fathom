@@ -38,10 +38,16 @@
 //!
 //! An indented line is read as an attribute only when its first word is one
 //! of [`ATTRIBUTE_WORDS`]. Anything else under a record (`valid_lft …`,
-//! `bridge_slave …`, or the output of another command pasted below, such as
-//! `ip xfrm state`, whose `auth-trunc` and `enc` lines carry keys) yields no
-//! statement. Every line, shaped or not, goes to the gate's safety-net sweep
-//! before anything is stored, at the same aggression as any unshaped line.
+//! `bridge_slave …`, or the output of another command pasted below it) yields
+//! no statement. Every line, shaped or not, goes to the gate's safety-net
+//! sweep before anything is stored, at the same aggression as any unshaped
+//! line.
+//!
+//! `ip xfrm state` pasted alongside is the one place a credential arrives: an
+//! SA's `src A dst B` header starts a record of its own, and its key lines
+//! (`enc`, `auth`, `auth-trunc`, `aead`) become `[src, enc, ALG, KEY…]`, which
+//! `corpus/dict/linux-host/secrets.yaml` names (ADR-0044 Rule 2). A key line
+//! under an interface's record is no SA's and yields no statement.
 //!
 //! A shell prompt (`root@fw1:~# ip -d addr`) names the host. Its command is
 //! swept like any other line.
@@ -279,8 +285,8 @@ pub fn ingest_iproute(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, I
     let mut stmts: Vec<Stmt> = Vec::new();
     let mut unshaped: Vec<UnshapedLine> = Vec::new();
     let mut noise: Vec<UnshapedLine> = Vec::new();
-    // The record in force: the interface name as a path segment.
-    let mut record: Option<Seg> = None;
+    // The record in force: an interface, or an IPsec SA from `ip xfrm state`.
+    let mut record: Option<Record> = None;
 
     for line in &lines {
         let span = line
@@ -398,15 +404,21 @@ pub fn ingest_iproute(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, I
                 for part in groups {
                     attribute(&me, part, &mut emit);
                 }
-                record = Some(me);
+                record = Some(Record::Link(me));
+            }
+            // `src 192.0.2.1 dst 192.0.2.2`: an SA's header in `ip xfrm state`. It binds nothing;
+            // the key lines under it are named so they are destroyed under their label.
+            [src, _, dst, _] if !indented && src.text == "src" && dst.text == "dst" => {
+                record = Some(Record::Sa(seg(src)));
             }
             // An attribute line under the record in force.
             [_, ..] if indented => match record.as_ref() {
-                Some(me) => {
+                Some(Record::Link(me)) => {
                     for part in parts(&ws) {
                         attribute(me, part, &mut emit);
                     }
                 }
+                Some(Record::Sa(src)) => sa_key(&capture, src, &ws, &mut emit),
                 None => {
                     unshaped.push(UnshapedLine {
                         line: line.ordinal,
@@ -520,6 +532,40 @@ fn header(me: &Seg, ws: &[Word], emit: &mut impl FnMut(&[Seg])) {
             emit(&[me.clone(), seg(k), seg(v)]);
         }
     }
+}
+
+/// What the indented lines below a header belong to.
+enum Record {
+    /// `2: eth0: <…>`: the interface's name.
+    Link(Seg),
+    /// `src A dst B`: the `src` word, which starts every statement under it.
+    Sa(Seg),
+}
+
+/// `enc cbc(aes) 0x77bb…522e`, `auth-trunc hmac(sha256) 0x6f7a…4314 128`: `[src, enc, ALG, REST]`,
+/// where REST is the key and whatever follows it (a truncation or ICV length, `-s`'s `(256
+/// bits)`) as one segment. `__xfrm_algo_print` writes the type, the algorithm name and then the
+/// key (`ip/ipxfrm.c`, iproute2, read 2026-12-12).
+fn sa_key(capture: &str, src: &Seg, ws: &[Word], emit: &mut impl FnMut(&[Seg])) {
+    let [kind, alg, first, ..] = ws else {
+        return;
+    };
+    if !crate::redact::SA_KEY_WORDS.contains(&kind.text.as_str()) {
+        return;
+    }
+    let Some(last) = ws.last() else {
+        return;
+    };
+    let rest = ByteSpan {
+        start: first.span.start,
+        end: last.span.end,
+    };
+    emit(&[
+        src.clone(),
+        seg(kind),
+        seg(alg),
+        (frame::slice(capture, rest).to_owned(), bare(rest)),
+    ]);
 }
 
 /// `inet 192.0.2.10/24 brd …`, `vlan protocol 802.1Q id 10 …`, `link/ether …`.

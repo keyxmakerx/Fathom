@@ -64,7 +64,7 @@ describe("Admin › Engines", () => {
     expect(html).toContain('data-testid="admin-engines-new-signer"');
   });
 
-  it("names a platform whose dictionary names no secrets, and warns about it", () => {
+  it("names a platform whose dictionary names no secrets, and says its pastes are refused", () => {
     const html = render();
     expect(html).toContain("names no secrets");
     expect(html).toContain("names 14 secrets");
@@ -76,6 +76,8 @@ describe("Admin › Engines", () => {
     expect(warning.slice(0, warning.indexOf("</p>"))).toMatch(
       />eos\b(?!.*opnsense)/,
     );
+    // ADR-0044 Rule 2: the paste is refused, not merely warned about.
+    expect(warning.slice(0, warning.indexOf("</p>"))).toContain("is refused until");
   });
 
   it("lists a removed engine with the highest version it had, and no buttons for it", () => {

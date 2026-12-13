@@ -31,6 +31,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod outside;
+
 use std::collections::BTreeMap;
 
 /// The parser's nesting cap. No schema-shaped value approaches it; an

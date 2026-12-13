@@ -138,6 +138,9 @@ import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
 import { useChecksController } from '../checks/useChecksController';
 import { useDesignEngine, useMirrorFor, type DesignEngine } from '../design/useDesignEngine';
+import { useDnsActions } from '../design/useDnsActions';
+import { useHostnameActions } from '../design/useHostnameActions';
+import { useWifiActions } from '../design/useWifiActions';
 import { elementRow } from './elementRow';
 import { SelectThing, SelectThingHint } from '../shell/ThingName';
 import type { SideTab } from '../shell/sideSlot';
@@ -364,6 +367,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
   const { mirrorNow, withMirror } = useMirrorFor(designEngine, doc);
+  const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror, organisationId });
+  const hostnames = useHostnameActions({ doc, canDraw, accountId, applyDocChange, withMirror });
+  const dns = useDnsActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const cableName = useCallback((id: string) => rowsByKind.cables?.find((r) => r.ids.cableId === id)?.title, [rowsByKind]);
   const workKinds = useWorkKinds({ doc, placeIdx, kind, withMirror, onOpenPlan, nameOf: cableName });
   const { docs: docsList, maintenance: plansList } = workKinds;
@@ -798,6 +804,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       const t = linkTarget(s);
       if (t) push({ kind: t.kind, q: '', sorts: [], view: '', open: t.open, tab: '' });
     },
+    wifi,
+    hostnames,
+    dns,
     notesOf: notesActions.notesOf,
     onAddNote: canDraw ? notesActions.onAddNote : undefined,
     onRemoveNote: canDraw ? notesActions.onRemoveNote : undefined,

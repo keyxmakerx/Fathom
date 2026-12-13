@@ -1,7 +1,7 @@
 // What an empty design says, and when Equipment opens by itself (ADR-0068 §3). The Equipment list is the
 // first tab of the dock on the RIGHT edge (`shell/RightDock.tsx`); the words here must name that side.
 
-import type { FixtureView } from '../../document/view';
+import { rackDevices, type FixtureView } from '../../document/view';
 import type { ClosetView } from '../drawing/contract';
 
 /** The side Equipment is on. One place, so the hints, the button's label and their tests agree. */
@@ -22,7 +22,7 @@ const fixturesIn = (fixtures: readonly FixtureView[]): number => fixtures.reduce
 /** True when the design holds no device at all: no racked, shelved, fixed, unplaced or free device. A rack
  * with nothing in it counts as empty, because the first thing a person does there is add equipment. */
 export function designHasNoDevices(view: ClosetView): boolean {
-  const racked = view.racks.some((r) => r.chassis.length > 0 || (r.shelves ?? []).some((s) => s.occupants.length > 0));
+  const racked = view.racks.some((r) => rackDevices(r).length > 0 || (r.shelves ?? []).some((s) => s.occupants.length > 0));
   const fixed = (view.surfaces ?? []).some((s) => fixturesIn(s.fixtures) > 0);
   return !racked && !fixed && view.unplaced.length === 0 && view.free.length === 0;
 }

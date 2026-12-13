@@ -20,9 +20,9 @@ things differ from the text below, both on card r141 and approved there as built
   address (decision 5). It carries the link and never the sign-in name, so it is not a way in
   by itself, and only goes when the Steward ticks it.
 
-Not built yet: the other security mails (device approval, a new sign-in, an AI key disabled),
-the work and order notices, the digest and each person's choices, the titles switch, and
-`List-Unsubscribe` (which only the work and order mails need).
+**Part two built 2026-12-12** (ADR-0106): the work and order notices, the digest and each
+person's choices, the titles switch, `List-Unsubscribe`, and the new-sign-in and AI-key security
+mails. Still not built: device approval by mail, team and mention notices, "IPs added".
 
 **Builds on:** ADR-0055 (the `smtp` console setting, sealed, and decision 7's reset by mail),
 ADR-0065 decision 6 (device approval by mail), the r75 work plan item 8 (approved 2026-11-02).

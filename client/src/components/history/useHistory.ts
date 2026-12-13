@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchHistory, fetchVerify, verifyWords, type HistoryEntry, type VerifyOutcome } from '../../api/history';
 import { openDesign } from '../../api/payload';
-import { describeSave, outlineIds, type SaveChange } from '../../document/historyDiff';
+import { batchesBetween, describeBatches, describeSave, outlineIds, type SaveChange } from '../../document/historyDiff';
 import type { Batch, Document } from '../../document/model';
 import { readPlain } from '../../document/plain';
 import { historyWordsOf } from '../design/changeToast';
@@ -26,6 +26,24 @@ export function checkLine(asked: Promise<VerifyOutcome>): Promise<string> {
 function saveChange(before: Document | null, after: Document): SaveChange {
   const wordsOf = historyWordsOf(after);
   return describeSave(before, after, (batch: Batch) => {
+    const words = wordsOf(batch);
+    return words.charAt(0).toLowerCase() + words.slice(1);
+  });
+}
+
+/** The batches `save` added, off the open design's log; `null` when the log cannot say. */
+function logBatches(now: Document | null, save: HistoryEntry, before: HistoryEntry | null): Batch[] | null {
+  if (now == null || save.batchTail == null || (before != null && before.batchTail == null)) return null;
+  return batchesBetween(now, before?.batchTail ?? null, save.batchTail);
+}
+
+/** What a save changed read off the open design's own log, with no download (#140); `null` when the log
+ * cannot say, and the two versions are read instead. */
+export function saveChangeFromLog(now: Document | null, save: HistoryEntry, before: HistoryEntry | null): SaveChange | null {
+  const batches = logBatches(now, save, before);
+  if (now == null || batches == null) return null;
+  const wordsOf = historyWordsOf(now);
+  return describeBatches(now, batches, (batch: Batch) => {
     const words = wordsOf(batch);
     return words.charAt(0).toLowerCase() + words.slice(1);
   });
@@ -95,8 +113,14 @@ export function withOlder(held: Fetched, page: readonly HistoryEntry[]): Fetched
 }
 
 /** `edits` changes whenever the open design changes (yours or a peer's live change); the list
- * then catches up quietly, keeping what is picked. */
-export function useHistory(organisationId: string, designId: string, active: boolean, edits = 0): History {
+ * then catches up quietly, keeping what is picked. `now` is the design open now: what each save changed is
+ * read off its log where the server named each save's last batch (#140). */
+export function useHistory(organisationId: string, designId: string, active: boolean, edits = 0, now: Document | null = null): History {
+  // Read when a summary is worked out, not a reason to work them all out again on every edit.
+  const nowRef = useRef(now);
+  useEffect(() => {
+    nowRef.current = now;
+  }, [now]);
   const [fetched, setFetched] = useState<Fetched | null>(null);
   const saves = useMemo(() => (fetched == null ? null : savesOf(bySeq(fetched.entries))), [fetched]);
   const hasOlder = fetched?.hasOlder ?? false;
@@ -199,8 +223,15 @@ export function useHistory(organisationId: string, designId: string, active: boo
       for (let i = 0; i < end && live; i += 1) {
         const v = saves[i]!.designVersion;
         if (changes.current.has(v)) continue;
+        const fromLog = saveChangeFromLog(nowRef.current, saves[i]!, saves[i + 1] ?? null);
+        if (fromLog != null) {
+          changes.current.set(v, fromLog);
+          setSummaries((m) => new Map(m).set(v, fromLog.summary));
+          continue;
+        }
         for (let j = i; j <= Math.min(i + AHEAD, end, saves.length - 1); j += 1) {
-          if (!changes.current.has(saves[j]!.designVersion)) prefetch(saves[j]!.designVersion);
+          // Only a save its log cannot say is downloaded (#140).
+          if (!changes.current.has(saves[j]!.designVersion) && logBatches(nowRef.current, saves[j]!, saves[j + 1] ?? null) == null) prefetch(saves[j]!.designVersion);
         }
         try {
           const after = await load(v);

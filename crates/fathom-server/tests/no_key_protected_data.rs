@@ -299,6 +299,27 @@ const TABLES: &[TableClaim] = &[
               it and when, the key epoch.",
     },
     TableClaim {
+        name: "drawn_models",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "the organisation's drawn models (migration 0240, ADR-0101): name, vendor, kind, \
+              size, every face's ports and marks, citation and note, one sealed blob per \
+              version. In the clear: the model id, the version, who saved it and when, the key \
+              epoch.",
+    },
+    TableClaim {
+        name: "drawn_model_signatures",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "a Steward's signature on one drawn model version (migration 0240, ADR-0101): the \
+              sealed body names the signer and its associated data binds the version. In the \
+              clear: the model id, version, signer, when, the key epoch.",
+    },
+    TableClaim {
         name: "member_cable_views",
         protection: Protection::KeyProtected {
             columns: &["ciphertext"],
@@ -614,10 +635,15 @@ const TABLES: &[TableClaim] = &[
     },
     TableClaim {
         name: "plan_rules",
-        protection: Protection::NoKeyProtectedMaterial,
-        why: "append-only signed folder rules (0072): a folder id, whether plans there must be \
-              approved before they start, fingerprints, a 64-byte signature, a chain sequence \
-              and a seal. A permission setting, readable from a dump as the permission map is.",
+        protection: Protection::KeyProtected {
+            columns: &["reason_ct"],
+            under: "the organisation content key, which is wrapped under the tenant key",
+        },
+        why: "append-only signed folder rules (0072, 0139): a folder id, whether plans there \
+              must be approved, whether clashing work is stopped, a freeze's instants and zone, \
+              fingerprints, a 64-byte signature, a chain sequence and a seal. A permission \
+              setting, readable from a dump as the permission map is. A freeze's reason is the \
+              Steward's words about the network, so it is sealed like the design's own words.",
     },
     TableClaim {
         name: "plan_approvals",
@@ -763,6 +789,48 @@ const TABLES: &[TableClaim] = &[
               invitation link, is sealed in `body_ct` and removed once the mail is sent or \
               fails. In the clear: the kind (reset or invitation), the state, the tries, the \
               times, and the mail server's own reply, which is what Steward › Mail shows.",
+    },
+    // ---- ADR-0106: notices by mail (`0136`) -------------------------------
+    TableClaim {
+        name: "mail_people",
+        protection: Protection::KeyProtected {
+            columns: &["address_ct", "pending_ct"],
+            under: "a subkey of the site chain key (`fathom/mail/people/v1`), never in \
+                    PostgreSQL; the AAD names the account and the part.",
+        },
+        why: "where a person's notices go when their sign-in is not that address: a confirmed \
+              address and one waiting for its link, both sealed. In the clear: the account, the \
+              tagged SHA-256 of the waiting link's token (`crypto::token_hash` of a random \
+              token, not a secret's stand-in), when it was sent and expires, the digest hour and \
+              when the last digest went.",
+    },
+    TableClaim {
+        name: "mail_choices",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "per account and notice kind, `now`, `digest` or `off`. Settings, not content.",
+    },
+    TableClaim {
+        name: "mail_waiting",
+        protection: Protection::KeyProtected {
+            columns: &["line_ct"],
+            under: "a subkey of the site chain key (`fathom/mail/waiting/v1`), never in \
+                    PostgreSQL; the AAD names the row.",
+        },
+        why: "notices waiting for a person's digest: each one's number, title and name, sealed \
+              together. In the clear: the account, the organisation, the kind, when.",
+    },
+    TableClaim {
+        name: "mail_places",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "a keyed hash (HMAC under the people subkey) of an account and the network a \
+              sign-in came from, so a sign-in from a new place is mailed once. The network \
+              itself is not kept, and the hash cannot be reversed without the key.",
+    },
+    TableClaim {
+        name: "mail_organisations",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "per organisation: whether work titles go in notices, the last day due-tomorrow \
+              mails were checked, and which Steward last changed the switch.",
     },
     TableClaim {
         name: "organisation_log_shipping",
@@ -1170,6 +1238,19 @@ const TABLES: &[TableClaim] = &[
         protection: Protection::NoKeyProtectedMaterial,
         why: "the Fathom number of each piece of work (a plan, an issue, a spare that is out), \
               beside its design and element ids. Ids and a number (sign-off r74).",
+    },
+    TableClaim {
+        name: "ai_ipam_ideas",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation's content key, under the tenant key; the idea id, key, owner \
+                    and kind are bound in the AEAD associated data",
+        },
+        why: "an AI's idea for the organisation's IP plan (migration 0133, MOD-3): the record's \
+              fields and the reason are sealed whole after every string has passed the \
+              credential check. Dismissing one seals an empty body in its place. The kind, \
+              folder id, state, who decided and the record an accepted one made are ids and \
+              tokens.",
     },
     TableClaim {
         name: "ipam_records",

@@ -422,7 +422,7 @@ fn a_payload(seed: u128) -> Vec<u8> {
     fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
 }
 
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 46;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 51;
 
 fn save_body(payload: &[u8]) -> Vec<u8> {
     let mut out = CURRENT_SCHEMA_WIRE_VERSION.to_le_bytes().to_vec();
@@ -4446,6 +4446,786 @@ async fn a_host_ai_sends_a_protocol_by_name_and_a_version_with_its_os_name() {
     assert!(after.contains("\"os_version\":\"26.04\""), "{after}");
 }
 
+/// MOD-8: what a Docker paste adds (a host, a container, its network, the attachment and a
+/// published port) reads back through `read_design`'s own reading. At layout an AI sees the
+/// containers, networks and ports; the bind address and the subnet are addresses, so they wait
+/// for that tier, and so does the attachment itself (`AttachedTo` is an addresses edge).
+#[test]
+fn a_host_with_containers_reads_back_at_layout_and_its_addresses_at_addresses() {
+    use fathom_ir::generated::ir_types::{
+        ContainerField, ContainerNetworkDriver, ContainerNetworkField, EdgeKind, PublishedPortField,
+    };
+    use fathom_server::ai_reading::{reading, Tier};
+    use std::collections::BTreeSet;
+
+    let p = prov(8);
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(80)), "docker fixture")
+        .expect("open batch");
+    let host = g
+        .insert_node(NodeKind::Device, Ulid(81), p.clone())
+        .expect("host");
+    g.set_field(
+        host.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier("blackopal".into()),
+        p.clone(),
+    )
+    .expect("hostname");
+    let container = g
+        .insert_node(NodeKind::Container, Ulid(82), p.clone())
+        .expect("container");
+    g.set_field(
+        container.into(),
+        ContainerField::Name.key(),
+        scalar::Identifier("jellyfin".into()),
+        p.clone(),
+    )
+    .expect("container name");
+    let network = g
+        .insert_node(NodeKind::ContainerNetwork, Ulid(83), p.clone())
+        .expect("network");
+    g.set_field(
+        network.into(),
+        ContainerNetworkField::Name.key(),
+        scalar::Text("media_default".into()),
+        p.clone(),
+    )
+    .expect("network name");
+    g.set_field(
+        network.into(),
+        ContainerNetworkField::Driver.key(),
+        ContainerNetworkDriver::from_token("bridge"),
+        p.clone(),
+    )
+    .expect("driver");
+    g.set_field(
+        network.into(),
+        ContainerNetworkField::Subnet.key(),
+        vec![scalar::IpPrefix {
+            addr: "172.28.0.0".parse().expect("an address"),
+            len: 16,
+        }],
+        p.clone(),
+    )
+    .expect("subnet");
+    let port = g
+        .insert_node(NodeKind::PublishedPort, Ulid(84), p.clone())
+        .expect("port");
+    g.set_field(
+        port.into(),
+        PublishedPortField::Protocol.key(),
+        scalar::IpProtocol(6),
+        p.clone(),
+    )
+    .expect("protocol");
+    g.set_field(
+        port.into(),
+        PublishedPortField::ContainerPort.key(),
+        scalar::L4Port(8096),
+        p.clone(),
+    )
+    .expect("container port");
+    g.set_field(
+        port.into(),
+        PublishedPortField::HostPort.key(),
+        scalar::L4Port(8096),
+        p.clone(),
+    )
+    .expect("host port");
+    g.set_field(
+        port.into(),
+        PublishedPortField::HostAddress.key(),
+        scalar::IpAddr("10.0.0.5".parse().expect("an address")),
+        p.clone(),
+    )
+    .expect("host address");
+    for (n, kind, from, to) in [
+        (85, EdgeKind::HasContainer, host, container),
+        (86, EdgeKind::HasContainerNetwork, host, network),
+        (87, EdgeKind::HasPublishedPort, container, port),
+        (88, EdgeKind::AttachedTo, container, network),
+    ] {
+        g.insert_edge(kind, Ulid(n), from, to, p.clone())
+            .expect("an edge");
+    }
+    g.end_batch().expect("close batch");
+
+    let read = |tiers: &[Tier]| {
+        let tiers: BTreeSet<Tier> = tiers.iter().copied().collect();
+        let out = reading(&g, &tiers).expect("a reading");
+        String::from_utf8(out.document.to_canonical_bytes()).expect("utf-8")
+    };
+
+    let layout = read(&[Tier::Layout]);
+    for word in [
+        "blackopal",
+        "jellyfin",
+        "media_default",
+        "\"driver\":\"bridge\"",
+        "\"container_port\":\"8096\"",
+        "\"host_port\":\"8096\"",
+        "\"protocol\":\"6\"",
+        "\"HasContainer\"",
+        "\"HasContainerNetwork\"",
+        "\"HasPublishedPort\"",
+    ] {
+        assert!(layout.contains(word), "{word} missing at layout: {layout}");
+    }
+    for word in ["10.0.0.5", "172.28.0.0", "\"AttachedTo\""] {
+        assert!(
+            !layout.contains(word),
+            "{word} must wait for addresses: {layout}"
+        );
+    }
+
+    let addresses = read(&[Tier::Layout, Tier::Addresses]);
+    for word in ["10.0.0.5", "172.28.0.0/16", "\"AttachedTo\""] {
+        assert!(
+            addresses.contains(word),
+            "{word} missing at addresses: {addresses}"
+        );
+    }
+}
+
+/// A small estate holding every MOD-10, MOD-11 and MOD-12 kind (schema 0.47): an access point
+/// that broadcasts a Wi-Fi network, a hostname served by a container behind a proxy, and a DNS
+/// server that serves a zone and forwards to another. Every text field carries a marker word,
+/// so a test can say which ones reached a reading.
+fn wifi_names_and_dns_graph() -> Graph {
+    use fathom_ir::generated::ir_types::{
+        ContainerField, DnsServerField, DnsServerRole, DnsServerSoftware, DnsZoneField,
+        ForwardsField, HostnameField, RoutedViaField, RoutedViaTls, WifiNetworkBands,
+        WifiNetworkField, WifiNetworkSecurity,
+    };
+    let p = prov(9);
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(90)), "wifi names and dns fixture")
+        .expect("open batch");
+    let node = |g: &mut Graph, kind: NodeKind, n: u128| {
+        g.insert_node(kind, Ulid(n), p.clone()).expect("a node")
+    };
+    let site = node(&mut g, NodeKind::Site, 91);
+    let ap = node(&mut g, NodeKind::Device, 92);
+    let wifi = node(&mut g, NodeKind::WifiNetwork, 93);
+    let host = node(&mut g, NodeKind::Hostname, 94);
+    let proxy = node(&mut g, NodeKind::Container, 95);
+    let dns = node(&mut g, NodeKind::DnsServer, 96);
+    let upstream = node(&mut g, NodeKind::DnsServer, 97);
+    let zone = node(&mut g, NodeKind::DnsZone, 98);
+    g.set_field(
+        ap.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier("ap-hall".into()),
+        p.clone(),
+    )
+    .expect("hostname");
+    g.set_field(
+        proxy.into(),
+        ContainerField::Name.key(),
+        scalar::Identifier("caddy".into()),
+        p.clone(),
+    )
+    .expect("container name");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Ssid.key(),
+        scalar::Text("HomeNet".into()),
+        p.clone(),
+    )
+    .expect("ssid");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Bands.key(),
+        vec![
+            WifiNetworkBands::from_token("ghz5"),
+            WifiNetworkBands::from_token("ghz6"),
+        ],
+        p.clone(),
+    )
+    .expect("bands");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::VlanId.key(),
+        scalar::VlanId(30),
+        p.clone(),
+    )
+    .expect("vlan");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Security.key(),
+        WifiNetworkSecurity::from_token("wpa3_personal"),
+        p.clone(),
+    )
+    .expect("security");
+    g.set_field(wifi.into(), WifiNetworkField::Hidden.key(), true, p.clone())
+        .expect("hidden");
+    g.set_field(
+        wifi.into(),
+        WifiNetworkField::Note.key(),
+        scalar::Text("wifi-note-marker".into()),
+        p.clone(),
+    )
+    .expect("wifi note");
+    g.set_field(
+        host.into(),
+        HostnameField::Name.key(),
+        scalar::Fqdn("files.example.org".into()),
+        p.clone(),
+    )
+    .expect("hostname name");
+    g.set_field(host.into(), HostnameField::Public.key(), true, p.clone())
+        .expect("public");
+    g.set_field(
+        host.into(),
+        HostnameField::Note.key(),
+        scalar::Text("hostname-note-marker".into()),
+        p.clone(),
+    )
+    .expect("hostname note");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Software.key(),
+        DnsServerSoftware::from_token("unbound"),
+        p.clone(),
+    )
+    .expect("software");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Role.key(),
+        DnsServerRole::from_token("resolver"),
+        p.clone(),
+    )
+    .expect("role");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Forwarders.key(),
+        vec![scalar::IpAddr("9.9.9.9".parse().expect("an address"))],
+        p.clone(),
+    )
+    .expect("forwarders");
+    g.set_field(
+        dns.into(),
+        DnsServerField::Note.key(),
+        scalar::Text("dns-note-marker".into()),
+        p.clone(),
+    )
+    .expect("dns note");
+    g.set_field(
+        upstream.into(),
+        DnsServerField::Software.key(),
+        DnsServerSoftware::from_token("pihole"),
+        p.clone(),
+    )
+    .expect("software");
+    g.set_field(
+        upstream.into(),
+        DnsServerField::Role.key(),
+        DnsServerRole::from_token("both"),
+        p.clone(),
+    )
+    .expect("role");
+    g.set_field(
+        zone.into(),
+        DnsZoneField::Name.key(),
+        scalar::Fqdn("home.arpa".into()),
+        p.clone(),
+    )
+    .expect("zone name");
+    g.set_field(
+        zone.into(),
+        DnsZoneField::Note.key(),
+        scalar::Text("zone-note-marker".into()),
+        p.clone(),
+    )
+    .expect("zone note");
+    let edge = |g: &mut Graph, kind: EdgeKind, n: u128, from, to| {
+        g.insert_edge(kind, Ulid(n), from, to, p.clone())
+            .expect("an edge")
+    };
+    edge(&mut g, EdgeKind::HasWifiNetwork, 100, site, wifi);
+    edge(&mut g, EdgeKind::Broadcasts, 101, ap, wifi);
+    edge(&mut g, EdgeKind::HasHostname, 102, site, host);
+    edge(&mut g, EdgeKind::ServedBy, 103, host, proxy);
+    let via = edge(&mut g, EdgeKind::RoutedVia, 104, host, proxy);
+    g.set_field(
+        via.into(),
+        RoutedViaField::Tls.key(),
+        RoutedViaTls::from_token("terminates"),
+        p.clone(),
+    )
+    .expect("tls");
+    edge(&mut g, EdgeKind::HasDnsServer, 105, ap, dns);
+    edge(&mut g, EdgeKind::HasDnsServer, 106, proxy, upstream);
+    edge(&mut g, EdgeKind::HasDnsZone, 107, site, zone);
+    edge(&mut g, EdgeKind::Serves, 108, dns, zone);
+    let fwd = edge(&mut g, EdgeKind::Forwards, 109, dns, upstream);
+    g.set_field(
+        fwd.into(),
+        ForwardsField::Domain.key(),
+        scalar::Fqdn("corp.example.org".into()),
+        p.clone(),
+    )
+    .expect("domain");
+    g.end_batch().expect("close batch");
+    g
+}
+
+/// MOD-10 to MOD-12: Wi-Fi networks, hostnames, DNS servers and zones, and their edges, are read
+/// and may be proposed at the addresses level, and at layout alone none of them leaves; their
+/// notes wait for the notes level, as an overlay network's does.
+#[test]
+fn wifi_hostnames_and_dns_are_absent_at_layout_and_read_and_proposed_at_addresses() {
+    use fathom_server::ai_reading::{
+        needed_tier_edge, needed_tier_node, reading, settable_edge_field, settable_edge_kind,
+        settable_node_field, settable_node_kind, shows_edge_kind, shows_node_kind, why_hidden,
+        why_hidden_edge, Hidden, Tier,
+    };
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers = |t: &[Tier]| -> BTreeSet<Tier> { t.iter().copied().collect() };
+    let read = |t: &[Tier]| {
+        let out = reading(&g, &tiers(t)).expect("a reading");
+        String::from_utf8(out.document.to_canonical_bytes()).expect("utf-8")
+    };
+    let layout_tiers = tiers(&[Tier::Layout]);
+    let addresses_tiers = tiers(&[Tier::Layout, Tier::Addresses]);
+    let kinds = [
+        NodeKind::WifiNetwork,
+        NodeKind::Hostname,
+        NodeKind::DnsServer,
+        NodeKind::DnsZone,
+    ];
+    let edges = [
+        EdgeKind::HasWifiNetwork,
+        EdgeKind::Broadcasts,
+        EdgeKind::HasHostname,
+        EdgeKind::ServedBy,
+        EdgeKind::RoutedVia,
+        EdgeKind::HasDnsServer,
+        EdgeKind::HasDnsZone,
+        EdgeKind::Serves,
+        EdgeKind::Forwards,
+    ];
+    for kind in kinds {
+        assert!(!shows_node_kind(&layout_tiers, kind), "{kind:?} at layout");
+        assert!(shows_node_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(needed_tier_node(kind), Some(Tier::Addresses), "{kind:?}");
+        assert!(!settable_node_kind(&layout_tiers, kind), "{kind:?}");
+        assert!(settable_node_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(
+            why_hidden(kind, &layout_tiers),
+            Some(Hidden::NeedsLevel(Tier::Addresses))
+        );
+        assert_eq!(why_hidden(kind, &addresses_tiers), None);
+    }
+    for kind in edges {
+        assert!(!shows_edge_kind(&layout_tiers, kind), "{kind:?} at layout");
+        assert!(shows_edge_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(needed_tier_edge(kind), Some(Tier::Addresses), "{kind:?}");
+        assert!(!settable_edge_kind(&layout_tiers, kind), "{kind:?}");
+        assert!(settable_edge_kind(&addresses_tiers, kind), "{kind:?}");
+        assert_eq!(why_hidden_edge(kind, &addresses_tiers), None);
+    }
+    assert!(settable_edge_field(&addresses_tiers, EdgeKind::RoutedVia, "tls").is_some());
+    assert!(settable_edge_field(&addresses_tiers, EdgeKind::Forwards, "domain").is_some());
+    assert!(settable_node_field(&addresses_tiers, NodeKind::WifiNetwork, "ssid").is_some());
+    assert!(settable_node_field(&addresses_tiers, NodeKind::DnsServer, "forwarders").is_some());
+    assert!(settable_node_field(&addresses_tiers, NodeKind::DnsServer, "note").is_none());
+
+    // At layout, nothing of the four reaches the reading, and it says what is waiting.
+    let layout = read(&[Tier::Layout]);
+    for word in [
+        "HomeNet",
+        "files.example.org",
+        "home.arpa",
+        "9.9.9.9",
+        "unbound",
+        "wpa3_personal",
+        "corp.example.org",
+        "\"Broadcasts\"",
+        "\"Forwards\"",
+        "\"RoutedVia\"",
+        "\"Serves\"",
+    ] {
+        assert!(!layout.contains(word), "{word} must wait: {layout}");
+    }
+    assert!(
+        layout.contains(
+            "\"needsLevel\":{\"addresses\":{\"DnsServer\":2,\"DnsZone\":1,\"Hostname\":1,\"WifiNetwork\":1}}"
+        ),
+        "{layout}"
+    );
+    assert!(
+        layout.contains("ap-hall") && layout.contains("caddy"),
+        "{layout}"
+    );
+
+    // At addresses, every kind, every listed field and every edge, never a note.
+    let addresses = read(&[Tier::Layout, Tier::Addresses]);
+    for word in [
+        "HomeNet",
+        "\"bands\":[\"ghz5\",\"ghz6\"]",
+        "\"vlan_id\":\"30\"",
+        "\"security\":\"wpa3_personal\"",
+        "\"hidden\":true",
+        "files.example.org",
+        "\"public\":true",
+        "\"software\":\"unbound\"",
+        "\"role\":\"resolver\"",
+        "9.9.9.9",
+        "\"software\":\"pihole\"",
+        "home.arpa",
+        "corp.example.org",
+        "\"tls\":\"terminates\"",
+        "\"HasWifiNetwork\"",
+        "\"Broadcasts\"",
+        "\"HasHostname\"",
+        "\"ServedBy\"",
+        "\"RoutedVia\"",
+        "\"HasDnsServer\"",
+        "\"HasDnsZone\"",
+        "\"Serves\"",
+        "\"Forwards\"",
+    ] {
+        assert!(addresses.contains(word), "{word} missing: {addresses}");
+    }
+    for marker in [
+        "wifi-note-marker",
+        "hostname-note-marker",
+        "dns-note-marker",
+        "zone-note-marker",
+    ] {
+        assert!(
+            !addresses.contains(marker),
+            "{marker} is notes: {addresses}"
+        );
+    }
+
+    // At notes, the notes too.
+    let notes = read(&[Tier::Layout, Tier::Addresses, Tier::Notes]);
+    for marker in [
+        "wifi-note-marker",
+        "hostname-note-marker",
+        "dns-note-marker",
+        "zone-note-marker",
+    ] {
+        assert!(notes.contains(marker), "{marker} missing: {notes}");
+    }
+}
+
+/// MOD-10: a Wi-Fi network has no passphrase, key, secret or password field, in the schema and
+/// on every list an AI is shown or may set from (ADR-0042: that belongs in the vault).
+#[test]
+fn a_wifi_network_has_no_passphrase_like_field_on_any_list() {
+    use fathom_ir::generated::ir_types::WifiNetworkField;
+    use fathom_server::ai_reading::{reading, settable_node_field, Tier};
+    use std::collections::BTreeSet;
+
+    let banned = [
+        "pass",
+        "psk",
+        "key",
+        "secret",
+        "pwd",
+        "credential",
+        "token",
+        "shared",
+    ];
+    let declared: Vec<&str> = WifiNetworkField::ALL.iter().map(|f| f.name()).collect();
+    assert_eq!(
+        declared,
+        ["ssid", "bands", "vlan_id", "security", "hidden", "note"],
+        "the fields WifiNetwork declares: a new one is a decision, not an addition"
+    );
+    for name in &declared {
+        for word in banned {
+            assert!(!name.contains(word), "{name} looks like a secret ({word})");
+        }
+    }
+
+    let g = wifi_names_and_dns_graph();
+    let all: BTreeSet<Tier> = Tier::ALL.into_iter().collect();
+    let out = reading(&g, &all).expect("a reading");
+    let Json::Obj(doc) = out.document else {
+        panic!("a reading is an object")
+    };
+    let Some(Json::Arr(nodes)) = doc.get("nodes") else {
+        panic!("a reading lists nodes")
+    };
+    let mut seen = 0;
+    for node in nodes {
+        let Json::Obj(node) = node else { continue };
+        if !matches!(node.get("kind"), Some(Json::Str(k)) if k == "WifiNetwork") {
+            continue;
+        }
+        seen += 1;
+        let Some(Json::Obj(fields)) = node.get("fields") else {
+            panic!("a node lists its fields")
+        };
+        for name in fields.keys() {
+            assert!(
+                declared.contains(&name.as_str()),
+                "a Wi-Fi network listed {name}"
+            );
+        }
+        assert_eq!(fields.len(), declared.len(), "{fields:?}");
+    }
+    assert_eq!(seen, 1, "the fixture's one Wi-Fi network");
+
+    for guess in [
+        "passphrase",
+        "password",
+        "psk",
+        "pre_shared_key",
+        "key",
+        "secret",
+        "radius_secret",
+    ] {
+        assert!(
+            settable_node_field(&all, NodeKind::WifiNetwork, guess).is_none(),
+            "an AI may not set {guess}"
+        );
+    }
+}
+
+/// The guards (`fathom_workspace::guard_change`) hold an AI's idea too: a change that sets an
+/// ssid over 32 octets is refused when it is built, so it is refused when sent and again on
+/// accept, with the guard's own words. 16 x "é" is 32 octets and is built.
+#[test]
+fn an_ai_idea_with_an_ssid_over_32_octets_is_refused_with_the_guards_words() {
+    use fathom_server::ai::AiError;
+    use fathom_server::ai_change::{build, Ask, Asked};
+    use fathom_server::ai_reading::Tier;
+    use fathom_server::ai_work::Rules;
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+    let mut next = 5_000u128;
+    let mut try_ssid = |ssid: &str| {
+        let asked = Asked {
+            version: 1,
+            summary: "A guest network".to_owned(),
+            ops: vec![Ask::AddNode {
+                kind: "WifiNetwork".to_owned(),
+                name: Some("guest".to_owned()),
+                fields: vec![("ssid".to_owned(), Json::Str(ssid.to_owned()))],
+            }],
+        };
+        build(
+            &g,
+            &tiers,
+            &Rules::open(),
+            "AI idea: ",
+            &asked,
+            Ulid(7),
+            0,
+            || {
+                next += 1;
+                Ulid(next)
+            },
+        )
+        .map(|_| ())
+    };
+    match try_ssid(&"a".repeat(33)) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("at most 32 octets"), "{why}")
+        }
+        other => panic!("a 33-octet ssid must be refused by the guard: {other:?}"),
+    }
+    match try_ssid(&"é".repeat(17)) {
+        Err(AiError::ChangeRefused(_)) => {}
+        other => panic!("a 34-octet ssid must be refused: {other:?}"),
+    }
+    try_ssid(&"é".repeat(16)).expect("32 octets of two-octet letters is built");
+}
+
+/// MOD-12: a DNS server and what it forwards to read back as structure, not words: the server's
+/// software, role and outside forwarders, the `Forwards` edge to the other server with its domain,
+/// the zone it `Serves`, and the box that runs it. The notes wait for the notes level.
+#[test]
+fn a_dns_server_and_its_forwards_read_back_as_structure_at_the_addresses_level() {
+    use fathom_server::ai_reading::{reading, Tier};
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+    let out = reading(&g, &tiers).expect("a reading");
+    let Json::Obj(doc) = out.document else {
+        panic!("a reading is an object")
+    };
+    let (Some(Json::Arr(nodes)), Some(Json::Arr(edges))) = (doc.get("nodes"), doc.get("edges"))
+    else {
+        panic!("a reading lists nodes and edges")
+    };
+    let text = |j: Option<&Json>| match j {
+        Some(Json::Str(s)) => s.clone(),
+        other => panic!("expected text, got {other:?}"),
+    };
+    let object = |j: &Json| match j {
+        Json::Obj(m) => m.clone(),
+        other => panic!("expected an object, got {other:?}"),
+    };
+    // The two servers, by software.
+    let mut by_software = std::collections::BTreeMap::new();
+    for n in nodes.iter().map(object) {
+        if text(n.get("kind")) != "DnsServer" {
+            continue;
+        }
+        let fields = object(n.get("fields").expect("fields"));
+        by_software.insert(text(fields.get("software")), (text(n.get("id")), fields));
+    }
+    let (unbound_id, unbound) = by_software.get("unbound").expect("the Unbound").clone();
+    let (pihole_id, pihole) = by_software.get("pihole").expect("the Pi-hole").clone();
+    assert_eq!(text(unbound.get("role")), "resolver");
+    assert_eq!(
+        unbound.get("forwarders"),
+        Some(&Json::Arr(vec![Json::Str("9.9.9.9".into())]))
+    );
+    assert_eq!(text(pihole.get("role")), "both");
+    assert!(!pihole.contains_key("forwarders"), "{pihole:?}");
+    assert!(
+        !unbound.contains_key("note"),
+        "a note waits for the notes level: {unbound:?}"
+    );
+
+    let edge_of = |kind: &str| -> Vec<std::collections::BTreeMap<String, Json>> {
+        edges
+            .iter()
+            .map(object)
+            .filter(|e| text(e.get("kind")) == kind)
+            .collect()
+    };
+    // "Unbound forwards corp.example.org to the Pi-hole": one edge, with its domain.
+    let forwards = edge_of("Forwards");
+    assert_eq!(forwards.len(), 1);
+    assert_eq!(text(forwards[0].get("from")), unbound_id);
+    assert_eq!(text(forwards[0].get("to")), pihole_id);
+    assert_eq!(
+        object(forwards[0].get("fields").expect("fields")).get("domain"),
+        Some(&Json::Str("corp.example.org".into()))
+    );
+    // It serves a zone, and a device runs it, a container runs the other.
+    let serves = edge_of("Serves");
+    assert_eq!(serves.len(), 1);
+    assert_eq!(text(serves[0].get("from")), unbound_id);
+    assert!(text(serves[0].get("to")).starts_with("dns-zone:"));
+    let runs: Vec<(String, String)> = edge_of("HasDnsServer")
+        .iter()
+        .map(|e| (text(e.get("from")), text(e.get("to"))))
+        .collect();
+    assert!(runs
+        .iter()
+        .any(|(from, to)| from.starts_with("device:") && *to == unbound_id));
+    assert!(runs
+        .iter()
+        .any(|(from, to)| from.starts_with("container:") && *to == pihole_id));
+}
+
+/// MOD-12: the guards hold an AI's idea of a DNS server as they hold a person's: a second server of
+/// the same software on one box, and a server that forwards to itself, are refused with the
+/// guards' own words; a forward to the other server for one domain is built.
+#[test]
+fn an_ai_idea_of_dns_is_held_to_the_guards() {
+    use fathom_graph::NodeId;
+    use fathom_server::ai::AiError;
+    use fathom_server::ai_change::{build, Ask, Asked};
+    use fathom_server::ai_reading::Tier;
+    use fathom_server::ai_work::Rules;
+    use std::collections::BTreeSet;
+
+    let g = wifi_names_and_dns_graph();
+    let tiers: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+    let id = |kind: NodeKind, n: u128| {
+        NodeId {
+            kind,
+            ulid: Ulid(n),
+        }
+        .to_string()
+    };
+    let (ap, unbound, pihole) = (
+        id(NodeKind::Device, 92),
+        id(NodeKind::DnsServer, 96),
+        id(NodeKind::DnsServer, 97),
+    );
+    let mut next = 7_000u128;
+    let mut try_ops = |ops: Vec<Ask>| {
+        let asked = Asked {
+            version: 1,
+            summary: "DNS".to_owned(),
+            ops,
+        };
+        build(
+            &g,
+            &tiers,
+            &Rules::open(),
+            "AI idea: ",
+            &asked,
+            Ulid(7),
+            0,
+            || {
+                next += 1;
+                Ulid(next)
+            },
+        )
+        .map(|_| ())
+    };
+    let server = |software: &str| Ask::AddNode {
+        kind: "DnsServer".to_owned(),
+        name: Some("second".to_owned()),
+        fields: vec![
+            ("software".to_owned(), Json::Str(software.to_owned())),
+            ("role".to_owned(), Json::Str("resolver".to_owned())),
+        ],
+    };
+    let runs = |owner: &str| Ask::AddEdge {
+        kind: "HasDnsServer".to_owned(),
+        from: owner.to_owned(),
+        to: "second".to_owned(),
+        name: None,
+        fields: vec![],
+    };
+    // The access point already runs Unbound.
+    match try_ops(vec![server("unbound"), runs(&ap)]) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("This device already runs Unbound"), "{why}")
+        }
+        other => panic!("a second Unbound on one device must be refused: {other:?}"),
+    }
+    try_ops(vec![server("dnsmasq"), runs(&ap)]).expect("another software is built");
+
+    let forward = |from: &str, to: &str, domain: Option<&str>| Ask::AddEdge {
+        kind: "Forwards".to_owned(),
+        from: from.to_owned(),
+        to: to.to_owned(),
+        name: None,
+        fields: domain
+            .map(|d| vec![("domain".to_owned(), Json::Str(d.to_owned()))])
+            .unwrap_or_default(),
+    };
+    match try_ops(vec![forward(&unbound, &unbound, None)]) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("cannot forward to itself"), "{why}")
+        }
+        other => panic!("a self-forward must be refused: {other:?}"),
+    }
+    // The Pi-hole forwarding one domain back is another fact; the same forward twice is not.
+    try_ops(vec![forward(&pihole, &unbound, Some("lab.internal"))]).expect("a forward is built");
+    match try_ops(vec![forward(&unbound, &pihole, Some("corp.example.org"))]) {
+        Err(AiError::ChangeRefused(why)) => {
+            assert!(why.contains("already forwards"), "{why}")
+        }
+        other => panic!("a repeated forward must be refused: {other:?}"),
+    }
+    // A domain that is not a name is not built: the AI path reads its value before a guard could.
+    assert!(
+        try_ops(vec![forward(&pihole, &unbound, Some("Lab.Internal"))]).is_err(),
+        "a domain with capitals must not be built"
+    );
+}
+
 /// #50, ASVS 5.0.0 7.4.2 (OWASP ASVS v5.0.0, 0x16-V7-Session-Management.md, read 2026-12-11:
 /// "terminates all active sessions when a user account is disabled or deleted"). An AI app's
 /// connection is a session an app holds: disabling its owner stops every one at once, ends the
@@ -4517,4 +5297,459 @@ async fn disabling_the_owner_stops_every_ai_connection_and_ends_its_tokens_for_g
     assert_eq!(status, "400", "and so does its refresh: {}", text(&body));
     let (status, _) = ai_call(addr, &key, "GET", "/ai/v1/whoami", b"").await;
     assert_eq!(status, "200", "the key works again, as a passkey would");
+}
+
+/// MOD-3, the writing half (sign-off r-model-gaps-build, pick A, 2026-12-11). An AI suggests a
+/// record for the IP plan through the connector; nothing is added until a person accepts it.
+/// One the plan would refuse (a VLAN number already used in its group) is refused when it is
+/// sent, with the plan's own sentence; a holder is never the AI's to name; a connection without
+/// the addresses level is told so. Accepting makes the record as the person; dismissing keeps
+/// nothing the AI wrote.
+#[tokio::test]
+async fn an_ai_suggests_an_ip_plan_entry_and_a_person_accepts_or_dismisses_it() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let owner = a_member(&pool, &ring, &estate, "owner", None, Capability::Draw).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+
+    // A VLAN group with VLAN 20 in it, made by the Steward on the IP plan.
+    let made = |kind: &str, fields: Vec<(&str, Json)>| {
+        canon(vec![("kind", s(kind)), ("fields", canon_obj(fields))])
+    };
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/create"),
+        &made(
+            "vlan_group",
+            vec![("name", s("campus")), ("vid_ranges", strs(&["1-4094"]))],
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let group = match obj(&body).get("record") {
+        Some(Json::Obj(r)) => match r.get("id") {
+            Some(Json::Str(id)) => id.clone(),
+            _ => panic!("no id"),
+        },
+        _ => panic!("no record in {}", text(&body)),
+    };
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/create"),
+        &made(
+            "vlan",
+            vec![
+                ("group", s(&group)),
+                ("vid", s("20")),
+                ("name", s("lab")),
+                ("status", s("active")),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+
+    // A layout connection that may change designs: told the plan needs addresses.
+    let layout_key = a_changing_key(addr, &owner_session, o, &["layout"]).await;
+    let prefix = canon(vec![
+        ("kind", s("IpamPrefix")),
+        (
+            "fields",
+            canon_obj(vec![
+                ("prefix", s("10.0.30.0/24")),
+                ("status", s("active")),
+                ("is_pool", Json::Bool(false)),
+                ("mark_utilised", Json::Bool(false)),
+            ]),
+        ),
+        ("why", s("the new lab switch's subnet")),
+    ]);
+    let (status, body) = ai_call(addr, &layout_key, "POST", "/ai/v1/ip-plan/ideas", &prefix).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(
+        text(&body).contains("addresses access level"),
+        "{}",
+        text(&body)
+    );
+
+    // Through the connector, at addresses: the tool is listed, and the prefix waits.
+    let (verifier, challenge) = pkce();
+    let request = sign_in_request(CLAUDE, CLAUDE_BACK, &challenge, "st-p");
+    let (status, body) = browser(
+        addr,
+        &owner_session,
+        "POST",
+        &format!("/organisations/{o}/ai/connect"),
+        &canon(vec![
+            ("request", s(&request)),
+            ("allow", Json::Bool(true)),
+            ("aiAccount", s("dana@example.org")),
+            ("scopes", strs(&[])),
+            ("sees", strs(&["layout", "addresses"])),
+            ("mayRecommend", Json::Bool(true)),
+            ("mayChange", Json::Bool(true)),
+            ("days", Json::Int(30)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let code = query_of(&str_of(&obj(&body), "redirect"))["code"].clone();
+    let (status, body) = token(
+        addr,
+        FROM_CLAUDE,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("redirect_uri", CLAUDE_BACK),
+            ("client_id", CLAUDE),
+        ],
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let access = str_of(&obj(&body), "access_token");
+    let (status, body) = mcp(addr, &access, FROM_CLAUDE, rpc(1, "tools/list", vec![])).await;
+    assert_eq!(status, "200");
+    assert!(
+        text(&body).contains("\"name\":\"suggest_ip_plan_entry\""),
+        "{}",
+        text(&body)
+    );
+    let suggest = |id: i64, arguments: Json| {
+        let access = access.clone();
+        async move {
+            mcp(
+                addr,
+                &access,
+                FROM_CLAUDE,
+                rpc(
+                    id,
+                    "tools/call",
+                    vec![
+                        ("name", s("suggest_ip_plan_entry")),
+                        ("arguments", arguments),
+                    ],
+                ),
+            )
+            .await
+            .1
+        }
+    };
+    let Json::Obj(args) = fathom_canon::Json::parse_canonical(&prefix).unwrap() else {
+        panic!("an object")
+    };
+    let idea = tool_ok(&suggest(2, Json::Obj(args)).await);
+    let Json::Obj(idea) = idea else {
+        panic!("an idea")
+    };
+    assert_eq!(idea.get("state"), Some(&s("open")));
+    let idea_id = str_of(&idea, "id");
+
+    // Nothing is in the plan yet.
+    let list_path = format!("/organisations/{o}/ipam/list");
+    let empty = canon(vec![]);
+    let plan = || browser(addr, &steward, "POST", &list_path, &empty);
+    let (status, listed) = plan().await;
+    assert_eq!(status, "200", "{}", text(&listed));
+    assert!(!text(&listed).contains("10.0.30.0/24"));
+
+    // VLAN 20 again in the same group: refused now, with the plan's own words.
+    let body = suggest(
+        3,
+        canon_obj(vec![
+            ("kind", s("IpamVlan")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("group", s(&group)),
+                    ("vid", Json::Int(20)),
+                    ("name", s("lab-two")),
+                    ("status", s("active")),
+                ]),
+            ),
+        ]),
+    )
+    .await;
+    assert!(
+        text(&body).contains("\"isError\":true")
+            && text(&body).contains("The IP plan would refuse it"),
+        "{}",
+        text(&body)
+    );
+    // A holder is the person who accepts, never the AI's to name.
+    let body = suggest(
+        4,
+        canon_obj(vec![
+            ("kind", s("IpamReservation")),
+            (
+                "fields",
+                canon_obj(vec![("address", s("10.0.30.9")), ("holder", s(&owner_id))]),
+            ),
+        ]),
+    )
+    .await;
+    assert!(
+        text(&body).contains("\"isError\":true") && text(&body).contains("who holds a reservation"),
+        "{}",
+        text(&body)
+    );
+
+    // The Steward sees the idea, and accepts it: the prefix is in the plan, made by them.
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas"),
+        &canon(vec![]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains(&idea_id), "{}", text(&body));
+    assert!(
+        text(&body).contains("the new lab switch"),
+        "{}",
+        text(&body)
+    );
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas/accept"),
+        &canon(vec![("id", s(&idea_id)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("\"state\":\"accepted\""),
+        "{}",
+        text(&body)
+    );
+    assert!(text(&plan().await.1).contains("10.0.30.0/24"));
+    // Deciding it twice is a conflict, not a second record.
+    let (status, _) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas/accept"),
+        &canon(vec![("id", s(&idea_id)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "409");
+
+    // The same prefix suggested again overlaps nothing the plan refuses (the global table does
+    // not enforce unique space), so it waits; dismissed, nothing of it is kept.
+    let second = canon_obj(vec![
+        ("kind", s("IpamPrefix")),
+        (
+            "fields",
+            canon_obj(vec![
+                ("prefix", s("10.0.31.0/24")),
+                ("status", s("reserved")),
+                ("is_pool", Json::Bool(false)),
+                ("mark_utilised", Json::Bool(false)),
+            ]),
+        ),
+        ("why", s("room for the cameras")),
+    ]);
+    let Json::Obj(second) = tool_ok(&suggest(5, second).await) else {
+        panic!("an idea")
+    };
+    let second_id = str_of(&second, "id");
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas/dismiss"),
+        &canon(vec![("id", s(&second_id)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(!text(&body).contains("cameras"), "{}", text(&body));
+    assert!(!text(&body).contains("10.0.31.0/24"), "{}", text(&body));
+    assert!(!text(&plan().await.1).contains("10.0.31.0/24"));
+
+    // The AI is told what became of each.
+    let (status, body) = ai_call(addr, &layout_key, "GET", "/ai/v1/ip-plan/ideas", b"").await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert_eq!(
+        text(&body).trim(),
+        "[]",
+        "a connection sees only its own ideas"
+    );
+}
+
+async fn ai_call_owned(addr: SocketAddr, app: &AiApp, body: Vec<u8>) -> (String, Vec<u8>) {
+    ai_call(addr, app, "POST", "/ai/v1/ip-plan/ideas", &body).await
+}
+
+/// The director's check of #467 (12 Dec 2026). Deciding an IP plan idea needs Draw, as a
+/// design's ideas do; an idea's why is one clean line; an idea with no folder follows the
+/// strictest folder rule in force; and the IP plan itself refuses a credential or an invisible
+/// character whoever sends it.
+#[tokio::test]
+async fn ip_plan_ideas_need_draw_to_decide_and_no_folder_means_the_strictest_rule() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let owner = a_member(&pool, &ring, &estate, "ideas-owner", None, Capability::Draw).await;
+    let reader = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "ideas-reader",
+        None,
+        Capability::Read,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let building = place.building_a.to_string();
+    let policy = |version: i64, ideas_only: &[&str]| {
+        canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[&building])),
+            ("ideasOnlyScopes", strs(ideas_only)),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(version)),
+        ])
+    };
+    let policy_path = format!("/organisations/{o}/ai/policy");
+    let (status, body) = browser(addr, &steward, "POST", &policy_path, &policy(0, &[])).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let key = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+    let prefix = |p: &str, why: &str| {
+        canon(vec![
+            ("kind", s("IpamPrefix")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("prefix", s(p)),
+                    ("status", s("active")),
+                    ("is_pool", Json::Bool(false)),
+                    ("mark_utilised", Json::Bool(false)),
+                ]),
+            ),
+            ("why", s(why)),
+        ])
+    };
+    let suggest = |body: Vec<u8>| ai_call_owned(addr, &key, body);
+
+    // A why with a right-to-left override or a zero-width space is refused, not kept raw.
+    for bad in ["swap \u{202E}txet", "zero\u{200B}width"] {
+        let (status, body) = suggest(prefix("10.0.40.0/24", bad)).await;
+        assert_eq!(status, "400", "{}", text(&body));
+        assert!(text(&body).contains("invisible"), "{}", text(&body));
+    }
+
+    // No folder: it waits, as no folder is ideas-only yet.
+    let (status, body) = suggest(prefix("10.0.40.0/24", "the lab")).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let idea_id = str_of(&obj(&body), "id");
+    async fn decide(
+        addr: SocketAddr,
+        who: &LiveSession,
+        o: OrganisationId,
+        verb: &str,
+        id: &str,
+    ) -> (String, Vec<u8>) {
+        let path = format!("/organisations/{o}/ipam/ideas/{verb}");
+        let body = canon(vec![("id", s(id)), ("version", Json::Int(1))]);
+        browser(addr, who, "POST", &path, &body).await
+    }
+
+    // Someone who may only read sees it but may not dismiss it, and it is still there.
+    let reader_session = sign_in(addr, &reader).await;
+    let (status, body) = decide(addr, &reader_session, o, "dismiss", &idea_id).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("needs Draw"), "{}", text(&body));
+    let (status, body) = decide(addr, &reader_session, o, "accept", &idea_id).await;
+    assert_eq!(status, "403", "{}", text(&body));
+
+    // A folder asks for a second person, so the owner may not accept their own no-folder idea.
+    let (status, body) = decide(addr, &owner_session, o, "accept", &idea_id).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("second person"), "{}", text(&body));
+    let (status, body) = decide(addr, &steward, o, "accept", &idea_id).await;
+    assert_eq!(status, "200", "{}", text(&body));
+
+    // Once a folder takes ideas only, an idea with no folder is refused too.
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &policy_path,
+        &policy(1, &[&building]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let (status, body) = suggest(prefix("10.0.41.0/24", "more room")).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("ideas only"), "{}", text(&body));
+
+    // The plan's own create refuses a credential or an invisible character, from anyone.
+    for (note, says) in [
+        ("snmp-server community s3cr3tR0 RO", "password or key"),
+        ("lab\u{200B}net", "invisible"),
+    ] {
+        let (status, body) = browser(
+            addr,
+            &steward,
+            "POST",
+            &format!("/organisations/{o}/ipam/create"),
+            &canon(vec![
+                ("kind", s("prefix")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("prefix", s("10.0.42.0/24")),
+                        ("status", s("active")),
+                        ("is_pool", Json::Bool(false)),
+                        ("mark_utilised", Json::Bool(false)),
+                        ("note", s(note)),
+                    ]),
+                ),
+            ]),
+        )
+        .await;
+        assert_eq!(status, "422", "{}", text(&body));
+        assert!(text(&body).contains(says), "{says}: {}", text(&body));
+    }
 }

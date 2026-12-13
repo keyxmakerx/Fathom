@@ -13,6 +13,7 @@
 // `SitsOn` / `FixedTo` is live for it — `commands.ts`'s `movePlacement` is
 // this module's write-side mirror: exactly one of the three survives.
 
+import { drawnModelOf, marksOf, type FaceMarkView } from './faceMarks';
 import { portSpeed } from './portSpeed';
 import { cableRunsOf, type CableRunView } from './cableRuns';
 import { cardOfPort, cardsOf, opticOf, type CardView, type Optic } from './cards';
@@ -65,7 +66,9 @@ export type { CableKind, Sheath };
  * the two apart to know which coordinate space `xMm`/`yMm` are in.
  * `commands.ts`'s `movePlacement` takes this same type on the write side. */
 export type Placement =
-  | { kind: 'rack'; rackId: string; positionU: number; face: 'front' | 'rear' }
+  /** `spotUnknown`: in the rack with no `position_u` (#295), drawn in its "spot unknown" strip;
+   * `positionU` is then 0. Only the read side sets it; `mountSpotUnknown` is its write side. */
+  | { kind: 'rack'; rackId: string; positionU: number; face: 'front' | 'rear'; spotUnknown?: true }
   | { kind: 'shelf'; shelfId: string; slot: number }
   | { kind: 'surface'; surfaceId: string; xMm: number | null; yMm: number | null }
   | { kind: 'board'; boardId: string; xMm: number | null; yMm: number | null }
@@ -149,6 +152,10 @@ export interface PortView {
   mac?: string;
   /** Schema 0.33 — a console port's speed in bits per second (ADR-0080 decision 10). */
   consoleBaud?: number;
+  /** Schema 0.43 (ADR-0095 decision 8): a connection point's kind, circuit and carrier. */
+  connectionPoint?: string;
+  circuit?: string;
+  carrier?: string;
   /** Its interface's configured speed (`Interface.speed`), in bits per second (sign-off r109). */
   speedBps?: number;
   /** Schema 0.28 — the card this port is on (`OnCard`), absent for a port fixed to the chassis. */
@@ -234,6 +241,11 @@ export interface ChassisView {
   /** r35 — the slot names the catalogue gives this model (`card_slots`), in its order. Absent
    * for a model with none, or with no catalogue entry: then any slot name is typed by hand. */
   cardSlots?: string[];
+  /** Schema 0.43 (ADR-0101) — what is drawn on the box's faces besides its ports. Optional so a
+   * `ChassisView` literal written before it still type-checks; absent reads as none. */
+  marks?: FaceMarkView[];
+  /** Schema 0.43 — the organisation's drawn model the box was placed from, and which version. */
+  drawnModel?: { id: string; version: number } | null;
 }
 
 export interface RackView {
@@ -247,6 +259,10 @@ export interface RackView {
    * below splits `MountedIn`'s occupants by the mounted node's own kind). */
   shelves: ShelfView[];
   freeRuns: Array<{ fromU: number; toU: number }>;
+  /** #295: chassis in this rack at a unit nobody knows yet (`MountedIn` with no `position_u`), drawn in
+   * the strip under the frame and kept out of `chassis`, so no overlap, free run or count sees them.
+   * Absent reads as none. */
+  spotUnknown?: ChassisView[];
   /** ADR-0050 §2 — `Rack.row`/`Rack.bay`, `null` when unset (a rack recorded
    * before its closet stop existed, or one whose row/bay nobody has typed
    * yet). */
@@ -658,6 +674,9 @@ function portView(
         service: fields.service ?? null,
         ...(fields.mac !== undefined ? { mac: fields.mac } : {}),
     ...(fields.consoleBaud !== undefined ? { consoleBaud: fields.consoleBaud } : {}),
+    ...(fields.connectionPoint !== undefined ? { connectionPoint: fields.connectionPoint } : {}),
+    ...(fields.circuit !== undefined ? { circuit: fields.circuit } : {}),
+    ...(fields.carrier !== undefined ? { carrier: fields.carrier } : {}),
         ...extra,
       };
     }
@@ -679,6 +698,9 @@ function portView(
     ...(fields.plateX !== undefined && fields.plateY !== undefined ? { plate: { x: fields.plateX, y: fields.plateY } } : {}),
     ...(fields.mac !== undefined ? { mac: fields.mac } : {}),
     ...(fields.consoleBaud !== undefined ? { consoleBaud: fields.consoleBaud } : {}),
+    ...(fields.connectionPoint !== undefined ? { connectionPoint: fields.connectionPoint } : {}),
+    ...(fields.circuit !== undefined ? { circuit: fields.circuit } : {}),
+    ...(fields.carrier !== undefined ? { carrier: fields.carrier } : {}),
     ...extra,
   };
 }
@@ -824,7 +846,10 @@ function placementOf(doc: Document, itemId: string): Placement {
   const mounted = edgesOut(doc, itemId, 'MountedIn')[0];
   if (mounted) {
     const f = readMountedInFields(mounted);
-    return { kind: 'rack', rackId: mounted.to, positionU: f.positionU ?? 1, face: f.face === 'rear' ? 'rear' : 'front' };
+    const face = f.face === 'rear' ? 'rear' : 'front';
+    return f.positionU === undefined
+      ? { kind: 'rack', rackId: mounted.to, positionU: 0, face, spotUnknown: true }
+      : { kind: 'rack', rackId: mounted.to, positionU: f.positionU, face };
   }
   const sitsOn = edgesOut(doc, itemId, 'SitsOn')[0];
   if (sitsOn) {
@@ -901,7 +926,7 @@ function chassisView(
     hostname,
     model,
     vendor: catalogueModel?.vendor ?? '',
-    positionU: mountedFields?.positionU ?? 1,
+    positionU: mounted ? (mountedFields?.positionU ?? 0) : 1,
     heightU,
     face,
     ports,
@@ -914,6 +939,8 @@ function chassisView(
     placement,
     sketch: chassisFields.model === undefined && hasPorts.length > 0,
     cards: cardsOf(doc, chassisId),
+    marks: marksOf(doc, chassisId),
+    drawnModel: drawnModelOf(chassisNode),
     ...(catalogueModel?.cardSlots?.length ? { cardSlots: catalogueModel.cardSlots.map((s) => s.name) } : {}),
   };
 }
@@ -1170,9 +1197,11 @@ function rackView(
   const chassisEdges = mountedEdges.filter((e) => isNodeOfKind(e.from, 'Chassis'));
   const shelfEdges = mountedEdges.filter((e) => isNodeOfKind(e.from, 'PassiveNode'));
 
-  const chassis = chassisEdges
+  const allChassis = chassisEdges
     .map((e) => chassisView(doc, e.from, catalogue, closetRackIds))
     .filter((c): c is ChassisView => c !== undefined);
+  const chassis = allChassis.filter((c) => c.placement.kind !== 'rack' || !c.placement.spotUnknown);
+  const spotUnknown = allChassis.filter((c) => c.placement.kind === 'rack' && c.placement.spotUnknown);
   const shelves = shelfEdges
     .map((e) => shelfView(doc, e, catalogue, closetRackIds))
     .filter((s): s is ShelfView => s !== undefined);
@@ -1191,11 +1220,27 @@ function rackView(
     chassis,
     shelves,
     freeRuns: freeRuns(heightU, occupied),
+    ...(spotUnknown.length > 0 ? { spotUnknown } : {}),
     row: fields.row ?? null,
     bay: fields.bay ?? null,
     cableRuns: cableRunsOf(doc, rackId),
     ...(pin ? { pin } : {}),
   };
+}
+
+/** Every device in `rack`, at a known unit or in its spot-unknown strip (#295). */
+export function rackDevices<C>(rack: { chassis: readonly C[]; spotUnknown?: readonly C[] }): readonly C[] {
+  return rack.spotUnknown?.length ? [...rack.chassis, ...rack.spotUnknown] : rack.chassis;
+}
+
+/** A chassis in a known rack at a unit nobody knows yet (#295): its `positionU` is 0, which no real unit is. */
+export function isSpotUnknown(ch: Pick<ChassisView, 'positionU'>): boolean {
+  return ch.positionU === 0;
+}
+
+/** Where in its rack a chassis is, as a person says it: "spot unknown", or its unit as `known` words it ("U12"). */
+export function rackSpot<C extends Pick<ChassisView, 'positionU'>>(ch: C, known: (ch: C) => string = (c) => `U${c.positionU}`): string {
+  return isSpotUnknown(ch) ? 'spot unknown' : known(ch);
 }
 
 /** `racks` grouped by `RackView.row`, front-ascending by `bay` within each

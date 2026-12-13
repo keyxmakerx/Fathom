@@ -545,6 +545,48 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0120_unsorted.sql",
         sql: include_str!("../migrations/0120_unsorted.sql"),
     },
+    // Wi-Fi networks become rows of the estate index (MOD-10). Numbered 0125, the range MODEL-GAPS
+    // gives the model-gap work, so a parallel branch's migration never takes the same number.
+    Migration {
+        version: 125,
+        name: "0125_estate_wifi_rows.sql",
+        sql: include_str!("../migrations/0125_estate_wifi_rows.sql"),
+    },
+    // An AI's ideas for the IP plan (MOD-3; sign-off r-model-gaps-build, r-ipam-ideas). 0133 to
+    // 0135 were given to the IP plan thread.
+    Migration {
+        version: 133,
+        name: "0133_ai_ipam_ideas.sql",
+        sql: include_str!("../migrations/0133_ai_ipam_ideas.sql"),
+    },
+    // Notices by mail: a person's address and choices, the digest, new-place sign-ins, a
+    // Steward's titles switch (ADR-0085 part two, ADR-0106). 0136 to 0138 were given to this work
+    // by the director thread.
+    Migration {
+        version: 136,
+        name: "0136_mail_notices.sql",
+        sql: include_str!("../migrations/0136_mail_notices.sql"),
+    },
+    // A folder's hard stop on clashing work, and change freezes (ADR-0107; #315, #316). The
+    // director gave this work 0139 to 0141.
+    Migration {
+        version: 139,
+        name: "0139_plan_stops.sql",
+        sql: include_str!("../migrations/0139_plan_stops.sql"),
+    },
+    // Decided cable corrections are cleared a year after their decision (#126).
+    Migration {
+        version: 145,
+        name: "0145_correction_sweep.sql",
+        sql: include_str!("../migrations/0145_correction_sweep.sql"),
+    },
+    // Each saved version names the last batch it carries, so History reads a save's changes
+    // without downloading it (#140).
+    Migration {
+        version: 146,
+        name: "0146_payload_batch_tail.sql",
+        sql: include_str!("../migrations/0146_payload_batch_tail.sql"),
+    },
     // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
     // d49). Numbered 0150: the director gave this build 0150 to 0159.
     Migration {
@@ -592,12 +634,47 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0200_design_shared_views.sql",
         sql: include_str!("../migrations/0200_design_shared_views.sql"),
     },
+    // The estate overview: a folder's spot and serving hub, and connection points in the estate
+    // index (ADR-0095). Numbered 0210: the director gave this build 0210 to 0219.
+    Migration {
+        version: 210,
+        name: "0210_estate_overview.sql",
+        sql: include_str!("../migrations/0210_estate_overview.sql"),
+    },
+    // Proxmox over its API: certificates beside host keys, and a `proxmox` reading (ADR-0103).
+    // Numbered from 0220: the director gave this build 0220 to 0229.
+    Migration {
+        version: 220,
+        name: "0220_device_read_proxmox.sql",
+        sql: include_str!("../migrations/0220_device_read_proxmox.sql"),
+    },
+    // The organisation's drawn models and their signatures, sealed, insert only (d62, ADR-0101).
+    // Numbered 0240 from the director's block for this build thread.
+    Migration {
+        version: 240,
+        name: "0240_drawn_models.sql",
+        sql: include_str!("../migrations/0240_drawn_models.sql"),
+    },
     // 0190's chain entry types plus `design_engine_pinned` (0172's pins), run after 0190 so the
     // union does not drop it on a new server.
     Migration {
         version: 300,
         name: "0300_entry_types_pins.sql",
         sql: include_str!("../migrations/0300_entry_types_pins.sql"),
+    },
+    // The Admin console rework's three site entry types (ADR-0108), in the 0300 block where
+    // every entry-type redefinition now lives.
+    Migration {
+        version: 301,
+        name: "0301_admin_console_entry_types.sql",
+        sql: include_str!("../migrations/0301_admin_console_entry_types.sql"),
+    },
+    // Cable corrections: the entry types for a send and a dismissal (#126), as the union of
+    // every earlier list. Entry-type lists live in the 0300 block so they apply after 0190.
+    Migration {
+        version: 302,
+        name: "0302_correction_entry_types.sql",
+        sql: include_str!("../migrations/0302_correction_entry_types.sql"),
     },
 ];
 

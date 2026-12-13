@@ -28,7 +28,7 @@
 import { kebab, type Document } from '../../document/model';
 import { cablesForVlan, deriveNetworks } from '../../document/networks-derive';
 import { listTags, objectsInTagGroupByNodeId, tagGroupByNodeId } from '../../document/tags';
-import type { FixtureView } from '../../document/view';
+import { rackDevices, type FixtureView } from '../../document/view';
 import type { CableView, ClosetView } from './contract';
 import { loadJsonPref, readPref, saveJsonPref, writePref } from '../../prefs';
 
@@ -168,7 +168,7 @@ function closetPortIdsUncached(view: ClosetView): Set<string> {
     id: string;
   }
   for (const rack of view.racks ?? []) {
-    for (const c of rack.chassis) noteChassisLike(c.ports, c.psuInlets);
+    for (const c of rackDevices(rack)) noteChassisLike(c.ports, c.psuInlets);
     for (const shelf of rack.shelves ?? []) for (const occ of shelf.occupants) noteChassisLike(occ.ports);
   }
   function walkFixtures(fixtures: readonly FixtureView[]): void {
@@ -317,7 +317,7 @@ export function deviceNameIndex(view: ClosetView): ReadonlyMap<string, string> {
     if (name.length > 0) map.set(id, name);
   }
   for (const rack of view.racks ?? []) {
-    for (const c of rack.chassis) note(c.id, c.hostname, c.model);
+    for (const c of rackDevices(rack)) note(c.id, c.hostname, c.model);
     for (const shelf of rack.shelves ?? []) for (const occ of shelf.occupants) note(occ.id, occ.label, occ.model);
   }
   function walkFixtures(fixtures: readonly FixtureView[]): void {

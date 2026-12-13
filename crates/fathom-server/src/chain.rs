@@ -578,6 +578,15 @@ pub enum EntryType {
     /// `operator_bootstrapped`**: no operator is created, and an auditor must
     /// tell a first start from an upgrade.
     OperatorAdopted,
+    // ---- Admin console rework (migration 0301, ADR-0108) ---------------------
+    /// An admin cancelled an operator request before it applied: `request`, `display_name`,
+    /// `cancelled_by`.
+    OperatorRequestCancelled,
+    /// An admin ticked off a check Fathom cannot make itself (`what`: `key_file`, the one `operators::ADMIN_CHECKS` names),
+    /// with `by`. Health shows the newest of each.
+    AdminCheckRecorded,
+    /// An admin decided a Security flag: `flag`, `signal`, `decision` (`looks_fine` or `looked_into`), `by`.
+    SecurityFlagDecided,
     // ADR-0055 stream (c) -- console placement (decision 11, migration
     // `0020_console_placement.sql` §C). Written by `placement.rs`. Not in
     // §7.2's list (`0020`'s header carries the report).
@@ -679,6 +688,12 @@ pub enum EntryType {
     /// A Steward set whether only Draw and Steward read a folder's trail (sign-off d49, migration
     /// `0150`): the `scope`, `draw_and_up`, and the `actor`.
     TrailReadingSet,
+    /// A cable correction sent from the floor (migration `0302`, #126): the `design`, `cable`,
+    /// `correction` id, its `kind` word and the `actor`. Never the text.
+    CorrectionSent,
+    /// A cable correction dismissed (migration `0302`, #126): the `design`, `cable`, `correction`
+    /// id and the `actor`. An accepted one is an ordinary design edit, already in its history.
+    CorrectionDismissed,
 }
 
 impl EntryType {
@@ -730,6 +745,9 @@ impl EntryType {
             Self::OperatorKeyEnrolled => "operator_key_enrolled",
             Self::OperatorSeatHoldCleared => "operator_seat_hold_cleared",
             Self::OperatorAdopted => "operator_adopted",
+            Self::OperatorRequestCancelled => "operator_request_cancelled",
+            Self::AdminCheckRecorded => "admin_check_recorded",
+            Self::SecurityFlagDecided => "security_flag_decided",
             Self::OrgGenesis => "org_genesis",
             Self::Rewrap => "rewrap",
             Self::AccountKeyEnrolled => "account_key_enrolled",
@@ -810,6 +828,8 @@ impl EntryType {
             Self::ViewLinkEnded => "view_link_ended",
             Self::LogShippingSet => "log_shipping_set",
             Self::TrailReadingSet => "trail_reading_set",
+            Self::CorrectionSent => "correction_sent",
+            Self::CorrectionDismissed => "correction_dismissed",
         }
     }
 
@@ -861,6 +881,9 @@ impl EntryType {
             "operator_key_enrolled" => Some(Self::OperatorKeyEnrolled),
             "operator_seat_hold_cleared" => Some(Self::OperatorSeatHoldCleared),
             "operator_adopted" => Some(Self::OperatorAdopted),
+            "operator_request_cancelled" => Some(Self::OperatorRequestCancelled),
+            "admin_check_recorded" => Some(Self::AdminCheckRecorded),
+            "security_flag_decided" => Some(Self::SecurityFlagDecided),
             "org_genesis" => Some(Self::OrgGenesis),
             "rewrap" => Some(Self::Rewrap),
             "account_key_enrolled" => Some(Self::AccountKeyEnrolled),
@@ -941,6 +964,8 @@ impl EntryType {
             "view_link_ended" => Some(Self::ViewLinkEnded),
             "log_shipping_set" => Some(Self::LogShippingSet),
             "trail_reading_set" => Some(Self::TrailReadingSet),
+            "correction_sent" => Some(Self::CorrectionSent),
+            "correction_dismissed" => Some(Self::CorrectionDismissed),
             _ => None,
         }
     }
@@ -998,6 +1023,10 @@ impl EntryType {
             | Self::OperatorKeyEnrolled
             | Self::OperatorSeatHoldCleared
             | Self::OperatorAdopted => &[ChainKind::Site],
+            // `0301`, ADR-0108.
+            Self::OperatorRequestCancelled
+            | Self::AdminCheckRecorded
+            | Self::SecurityFlagDecided => &[ChainKind::Site],
             // ADR-0055 stream (c)
             | Self::ConsolePlacementRequested
             | Self::ConsolePlacementConfirmed
@@ -1079,7 +1108,9 @@ impl EntryType {
             | Self::ViewLinkOpened
             | Self::ViewLinkEnded
             | Self::LogShippingSet
-            | Self::TrailReadingSet => &[ChainKind::Org],
+            | Self::TrailReadingSet
+            | Self::CorrectionSent
+            | Self::CorrectionDismissed => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
             // operator plane this one authority-adjacent verb: the organisation

@@ -1,8 +1,9 @@
 import type { TrailShow } from './trailFilter';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useAiPreview } from '../ai/aiPreview';
 import { FIT_CARD_EVENT } from '../drawing/Parts';
+import { useSteadyHandlers } from '../drawing/useSteady';
 import { askPanel } from '../drawing/Editor';
 import { devicePaletteActions } from '../drawing/devicePaletteActions';
 import { createShelfChange, takeOutChange } from '../drawing/editorChanges';
@@ -45,13 +46,21 @@ import { useResumeView } from './useResumeView';
 import type { CameraHub } from '../drawing/camera';
 import { edgesIn, edgesOut, parseNodeId, type Document } from '../../document/model';
 import { tiePlan } from '../../document/portTies';
-import { viewOf, type ChassisView, type ClosetView } from '../../document/view';
+import { rackDevices, viewOf, type ChassisView, type ClosetView } from '../../document/view';
 import { refusalSentence } from '../../engine/mirror';
 import { useDesignEngine, useMirrorFor, type DesignEngine } from '../design/useDesignEngine';
+import { useDnsActions } from '../design/useDnsActions';
+import { useHostnameActions } from '../design/useHostnameActions';
+import { useWifiActions } from '../design/useWifiActions';
 import { JotView } from '../jot/JotView';
+import { BenchView } from '../bench/BenchView';
+import { pullOut } from '../bench/benchItems';
+import type { BenchItem } from '../bench/benchLayout';
 import { ShelfRoom } from './ShelfRoom';
 import { deviceChassis, jotPlates, jotSpot, originOf } from '../jot/jotLayout';
 import { PasteCard, type PasteState } from '../paste/PasteCard';
+import { DockerCard } from '../paste/DockerCard';
+import { appliedNotice, containerViews, looksLikeDocker } from '../paste/dockerPaste';
 import { readingLine } from '../engines/ReadingEnginesSheet';
 import { SuggestCard } from '../suggest/SuggestCard';
 import { FolderCard } from '../paste/FolderCard';
@@ -66,6 +75,7 @@ import { READ_AS_PASTE } from '../reading/store';
 import { countsOfCapture, pastedNotice } from '../paste/pastedNotice';
 import { ConfigDrawer } from '../config/ConfigDrawer';
 import { canDrawFor, refusalFor, type DesignSession } from '../design/useDesignSession';
+import { useFaceDrawing } from '../jot/faceDraw/useFaceDrawing';
 import { MultiDevicePanel } from '../drawing/MultiDevicePanel';
 import { Drawing, EditorFor, Palette, type NotesActions, type Selection, type TagsActions, type FieldsActions } from '../drawing';
 import { holderOf } from '../drawing/editorChanges';
@@ -88,14 +98,23 @@ import { CableGroupsPopover } from '../drawing/CableGroupsPopover';
 import { loadCableView, peekCableView, storeCableView } from '../drawing/cableViewStore';
 import { CAMERA_STOPS } from '../drawing/geometry';
 import { DiagramDrawing } from '../drawing/DiagramDrawing';
+import { NetworkDrawing } from '../drawing/NetworkDrawing';
+import { ArrangementSwitch } from '../drawing/ArrangementSwitch';
+import { arrangementSpots, placeInArrangement } from '../../document/arrangement';
+import { deriveNetworks } from '../../document/networks-derive';
+import { NetworkPage, deviceHostname } from '../inventory/NetworksPanel';
 import { layerWords } from '../drawing/layerLabels';
 import { useLearn } from '../learn/context';
 import { learnNotes } from '../learn/learnNotes';
 import { layerOn, loadLayers, saveLayers, type LayerId, type LayerSet } from '../drawing/layers';
-import { loadDiagramStyle, saveDiagramStyle, type DiagramStyle } from '../drawing/diagramStyle';
+import { loadDiagramArrangement, loadDiagramStyle, saveDiagramArrangement, saveDiagramStyle, type DiagramArrangement, type DiagramStyle } from '../drawing/diagramStyle';
 import { loadCableColour, loadCableStyle, saveCableColour, saveCableStyle, type CableColour, type CableStyle } from '../drawing/cableStyle';
-import { loadLook, saveLook, type Look } from '../drawing/look';
+import { LOOKS, LOOK_LABEL, loadLook, saveLook, type Look } from '../drawing/look';
+import { Segmented } from '../shell/Segmented';
+import { usePhone } from '../phone/usePhone';
 import { InsideStop } from '../inside/InsideStop';
+import { HypervisorInside } from '../inside/HypervisorInside';
+import { hasHypervisorInside } from '../inside/hypervisor';
 import { ChecksSurface } from '../checks/ChecksPanel';
 import { totalCount } from '../checks/checksModel';
 import { MissingLinksChip } from '../drawing/MissingLinksChip';
@@ -164,8 +183,8 @@ import { SkeletonRacks } from '../ui/Skeleton';
 import { useSavedViews } from './useSavedViews';
 import { findEdge, findNode } from '../../document/model';
 import { colourKeyShown, useCanvasAids } from '../drawing/canvasAids';
-import { colourKeyRows } from '../drawing/colourKey';
-import { ColourKey } from '../drawing/ColourKey';
+import { colourKeyCount } from '../drawing/colourKey';
+import { ColourKeyFor } from '../drawing/ColourKey';
 import { PortPeek } from '../drawing/PortPeek';
 import { QuickCard } from '../drawing/QuickCard';
 import { JumpTrail } from './JumpTrail';
@@ -180,7 +199,7 @@ import { siteLinkTouching } from '../../document/siteLinks';
 import { useAddressLinkFindings } from '../checks/addressLinks';
 import { useIpPlanFindings } from '../checks/ipPlanChecks';
 import { useSiteLinkFindings } from '../checks/siteLinkChecks';
-import { fetchOrderHolds } from '../../api/orders';
+import { usePlanLoaders } from '../plans/usePlanLoaders';
 
 // `canDrawFor`/`refusalFor` now live in `components/design/useDesignSession.ts`,
 // re-exported here unchanged, so the two
@@ -453,6 +472,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   }, [onSelectedChange, selectedId]);
   const resumeView = useResumeView({ accountId, designId, doc, hasFocus: initialFocus != null, selection, setSelection });
   // Rack or Diagram: this person's choice for this design, kept in this browser.
+  const phone = usePhone();
   const [look, setLookState] = useState<Look>(() => loadLook(accountId, session.designId));
   useEffect(() => setLookState(loadLook(accountId, session.designId)), [accountId, session.designId]);
   // Set by the first switch, so the Rack look refits on its return.
@@ -494,6 +514,26 @@ export function RacksPlace(props: RacksPlaceProps) {
       saveDiagramStyle(accountId, session.designId, next);
     },
     [accountId, session.designId],
+  );
+  // By cable or By network in the Diagram look (ADR-0095): this person's choice, kept in this browser. The band
+  // selected in By network opens its network's page in the panel.
+  const [arrangement, setArrangementState] = useState<DiagramArrangement>(() => loadDiagramArrangement(accountId, session.designId));
+  useEffect(() => setArrangementState(loadDiagramArrangement(accountId, session.designId)), [accountId, session.designId]);
+  const [bandKey, setBandKey] = useState<string | null>(null);
+  // Decision 5: a selected band opens its network's page in the panel, not a quick card (a VPN keeps its own card).
+  useEffect(() => {
+    if (bandKey != null && !bandKey.startsWith('vpn:')) window.dispatchEvent(new Event(SHOW_DETAILS_EVENT));
+  }, [bandKey]);
+  const onLensChange = shellProps.onLensChange;
+  const changeArrangement = useCallback(
+    (next: DiagramArrangement) => {
+      setArrangementState(next);
+      setBandKey(null);
+      saveDiagramArrangement(accountId, session.designId, next);
+      // Decision 6: Links is lit on arriving in By network; any other lens can be chosen after.
+      if (next === 'by_network') onLensChange?.('links');
+    },
+    [accountId, session.designId, onLensChange],
   );
   // The Show menu's ticked layers: this person's, this design's, this browser's.
   const [layers, setLayers] = useState<LayerSet>(() => loadLayers(accountId, session.designId));
@@ -574,7 +614,10 @@ export function RacksPlace(props: RacksPlaceProps) {
   const ownEngine = useDesignEngine();
   const designEngine = engine ?? ownEngine;
   const { mirrorRef, engineRef, mirrorLoadedDocRef, discardTrapped, ensureMirror, loadInto, loadCostMs } = designEngine;
-  const { withMirror, mirrorNow, readFresh } = useMirrorFor(designEngine, doc);
+  const { withMirror, mirrorNow, readFresh, warm } = useMirrorFor(designEngine, doc);
+  const wifi = useWifiActions({ doc, canDraw, accountId, applyDocChange, withMirror, organisationId: session.organisationId });
+  const hostnames = useHostnameActions({ doc, canDraw, accountId, applyDocChange, withMirror });
+  const dns = useDnsActions({ doc, canDraw, accountId, applyDocChange, withMirror });
   const linkFindings = useSiteLinkFindings(doc, session.organisationId, session.designId);
   const planChecks = useIpPlanFindings(doc, session.organisationId, session.designId);
   const addressFindings = useAddressLinkFindings(doc, canDraw ? applyDocChange : undefined, accountId ?? undefined);
@@ -592,8 +635,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     const engine = engineRef.current;
     return engine == null ? null : (t: string) => engine.redactText(t).text;
   }, [engineRef]);
-  const holdsOrg = session.organisationId;
-  const loadOrderHolds = useMemo(() => (holdsOrg ? () => fetchOrderHolds(holdsOrg) : undefined), [holdsOrg]);
+  const planLoaders = usePlanLoaders(session.organisationId, session.designId);
   const plans = usePlansController({
     doc,
     boot: ensureMirror,
@@ -608,8 +650,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     findings: checks.result?.findings ?? null,
     onTroubleshoot: (from) => troubleRef.current?.start(from.deviceId, { stepId: from.stepId, said: from.said }),
     onOpenIssue: (id) => troubleRef.current?.openIssue(id),
-    // ADR-0084 decision 18: what open orders hold shows beside the plan's other work.
-    loadHolds: loadOrderHolds,
+    // What open orders hold, and work in other designs, show beside the plan's other work.
+    ...planLoaders,
     designId: session.designId,
     trailShow,
   });
@@ -687,8 +729,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   // this session actually acts on the module's reply.
   useEffect(() => {
     if (selectedChassisId == null) return;
-    withMirror().catch(() => {});
-  }, [selectedChassisId, withMirror]);
+    warm().catch(() => {});
+  }, [selectedChassisId, warm]);
 
   const [pasteRefusal, setPasteRefusal] = useState<string | null>(null);
   // ADR-0052 §1: "the drawer's gutter lights the port it built" — hover and
@@ -723,7 +765,7 @@ export function RacksPlace(props: RacksPlaceProps) {
       setPasteRefusal(null);
       setDrawerAsk(null);
       // Read with what the server serves this design now (`readFresh`); kept only once that is settled.
-      readFresh((mirror) => mirror.pasteInto(deviceId, text, platform ?? (doc ? devicePlatform(doc, deviceId) : null) ?? undefined).doc)
+      readFresh((mirror) => mirror.pasteInto(deviceId, text, platform ?? (doc ? devicePlatform(doc, deviceId) : null) ?? undefined, accountId ?? undefined).doc)
         .then((nextDoc) => {
           // Door three, ADR-0052 §4: "the human answer ADR-0010 asks for" —
           // `pasteInto`'s own reply already carries `PasteResult`, but the
@@ -731,13 +773,12 @@ export function RacksPlace(props: RacksPlaceProps) {
           // saved document's own provenance on reopen (`document/capture.ts`'s
           // `captureOf`, ADR-0052 §3) rather than kept from this reply, so
           // only the `Document` it returns is used here.
-          // The module already holds exactly this document — its own
-          // `OP_EXPORT_PLAIN` is what `nextDoc` was read back from
-          // (`mirror.ts`'s `pasteInto`) — so the next call to reach for the
-          // mirror (a hover, a second paste, the inside stop) must not pay
-          // `writePlain`/`loadPlain` again for a round-trip that already
-          // happened.
-          mirrorLoadedDocRef.current = nextDoc;
+          // The module holds exactly this document only when the paste was left as `LOCAL`'s: its own
+          // `OP_EXPORT_PLAIN` is what `nextDoc` was read back from (`mirror.ts`'s `pasteInto`), so the next
+          // call to reach for the mirror need not pay `writePlain`/`loadPlain` again. Once `nextDoc` names
+          // the signed-in account on what the paste wrote, the module's copy still says `LOCAL`, so the next
+          // call loads this one in first.
+          mirrorLoadedDocRef.current = accountId == null ? nextDoc : null;
           applyDocChange(nextDoc);
           const pasted = captureOf(nextDoc, deviceId);
           if (pasted != null) setPastedNote(pastedNotice(countsOfCapture(pasted)));
@@ -754,7 +795,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           else setPasteRefusal(refusalSentence(error));
         });
     },
-    [readFresh, applyDocChange, doc, mirrorLoadedDocRef],
+    [readFresh, applyDocChange, doc, mirrorLoadedDocRef, accountId],
   );
 
   // ADR-0052 §5 — "when a chassis is selected
@@ -802,6 +843,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   // again the moment it is.
   const renderInsideStop = useCallback(
     (chassis: ChassisView) => {
+      // A hypervisor's inside is drawn from the design itself: its bridges and guests (ADR-0103).
+      if (doc != null && hasHypervisorInside(doc, chassis.deviceId)) return <HypervisorInside doc={doc} chassis={chassis} litPortLabel={litPortLabel} />;
       if (mirrorRef.current == null) return null;
       // Loaded on demand, the same reference-equality dedupe `withMirror`
       // above uses: this stop needs the module in step with `doc` right
@@ -877,6 +920,17 @@ export function RacksPlace(props: RacksPlaceProps) {
     [doc, displayView, layers, learnExplainers],
   );
   const vpns = useMemo(() => (doc != null && layerOn(layers, 'vpns') ? listOverlays(doc) : undefined), [doc, layers]);
+  const byNetwork = look === 'diagram' && arrangement === 'by_network';
+  const netDerived = useMemo(() => (doc != null && byNetwork ? deriveNetworks(doc) : null), [doc, byNetwork]);
+  const netOverlays = useMemo(() => (doc != null && byNetwork ? listOverlays(doc) : []), [doc, byNetwork]);
+  const netSpots = useMemo(() => (doc != null && byNetwork ? arrangementSpots(doc, 'by_network') : new Map<string, { x: number; y: number }>()), [doc, byNetwork]);
+  const netHostname = useCallback((deviceId: string) => (doc == null ? '' : deviceHostname(doc, deviceId)), [doc]);
+  const placeByNetwork = useCallback(
+    (moves: { id: string; x: number; y: number }[]) => {
+      if (doc != null) applyDocChange(placeInArrangement(doc, 'by_network', moves, actorOpts(accountId)));
+    },
+    [doc, applyDocChange, accountId],
+  );
 
   // The Cables list, each person's own per design. With an organisation it lives on the server
   // (sign-off r114, `cableViewStore.ts`); the first render draws the memory copy when there is one
@@ -1111,7 +1165,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     }
     if (selection.kind === 'chassis') {
       for (const rack of realView.racks) {
-        if (rack.chassis.some((c) => c.id === selection.id)) {
+        if (rackDevices(rack).some((c) => c.id === selection.id)) {
           onActiveRackChange(rack.id);
           return;
         }
@@ -1278,6 +1332,10 @@ export function RacksPlace(props: RacksPlaceProps) {
     onDeviceOpenedRef.current?.(id, deviceChassis(realViewRef.current, id)?.hostname ?? '');
   }, []);
   const leaveJot = useCallback(() => setJot(null), []);
+  // ADR-0102: the bench. Racks, shelves, walls and boxes pulled out together; what is on it is scratch, kept
+  // only while it is open, and nothing on it moves a device.
+  const [bench, setBench] = useState<BenchItem[] | null>(null);
+  const leaveBench = useCallback(() => setBench(null), []);
   // Sign-off r63: stepping into a shelf. It sits over the canvas like an opened device; a device opened
   // from it sits over it in turn, and leaving that comes back to the shelf.
   const [shelfOpen, setShelfOpen] = useState<string | null>(null);
@@ -1307,12 +1365,17 @@ export function RacksPlace(props: RacksPlaceProps) {
   // Small aids over the canvas: the mini-map and cable colour key (both switched in the Show menu), the port
   // peek, and the trail of where you have been with Alt+Left and Alt+Right.
   const canvasAids = useCanvasAids(accountId);
-  const keyRows = useMemo(() => (look === 'rack' ? colourKeyRows(doc, realView) : []), [doc, realView, look]);
-  const keyOn = colourKeyShown(canvasAids.prefs.colourKey, keyRows.length);
+  // The key works out every network in the design (`deriveNetworks`), about a quarter of a second at estate size, so
+  // it follows an edit a moment later rather than holding up the frame that shows it (#72).
+  const keyDoc = useDeferredValue(doc);
+  const keyView = useDeferredValue(realView);
+  // The key's rows are worked out only while it is open (`ColourKey`); the bar needs only how many there are.
+  const keyCount = useMemo(() => (look === 'rack' ? colourKeyCount(keyView) : 0), [keyView, look]);
+  const keyOn = colourKeyShown(canvasAids.prefs.colourKey, keyCount);
   const [keyCableIds, setKeyCableIds] = useState<ReadonlySet<string> | null>(null);
   const showAids = useMemo(
-    () => showAidsFor(canvasAids.prefs, { rack: look === 'rack', colours: keyRows.length }, (id) => canvasAids.toggle(id, keyOn)),
-    [canvasAids, look, keyRows.length, keyOn],
+    () => showAidsFor(canvasAids.prefs, { rack: look === 'rack', colours: keyCount }, (id) => canvasAids.toggle(id, keyOn)),
+    [canvasAids, look, keyCount, keyOn],
   );
   const jumpExists = useCallback(
     (spot: { selection: { id: string } | null; jotId: string | null }) => {
@@ -1373,7 +1436,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   const [suggest, setSuggest] = useState<{ deviceId: string | null; text?: string } | null>(null);
   const suggestStore = useMemo(createSuggestStore, []);
   const selectedChassis = selection?.kind === 'chassis' ? selection.id : null;
-  const startPaste = useCallback(
+  const startConfigPaste = useCallback(
     (text: string, platform?: PastePlatform) => {
       if (doc == null || !canDraw) return;
       pendingPasteRef.current = null;
@@ -1407,6 +1470,21 @@ export function RacksPlace(props: RacksPlaceProps) {
         });
     },
     [doc, canDraw, readFresh, openSpot, accountId, selectedChassis, mirrorLoadedDocRef, engineRef],
+  );
+  const dockerActor = useMemo(() => actorOpts(accountId), [accountId]);
+  // MOD-8: Docker output (`docker ps --format json` lines or a compose file) is read before any config platform is
+  // tried. The Rust reader decides; text it refuses falls through to the ordinary paste.
+  const startPaste = useCallback(
+    (text: string, platform?: PastePlatform) => {
+      if (doc == null || !canDraw) return;
+      if (platform !== undefined || !looksLikeDocker(text)) return startConfigPaste(text, platform);
+      pendingPasteRef.current = null;
+      setPasteState({ kind: 'reading' });
+      withMirror()
+        .then((mirror) => setPasteState({ kind: 'docker', read: mirror.dockerRead(text) }))
+        .catch(() => startConfigPaste(text));
+    },
+    [doc, canDraw, withMirror, startConfigPaste],
   );
   // A folder of configs dropped on the canvas (r29-pull A): each file read as a paste, matched by hostname. One file
   // dropped is a paste. The texts are held only while the card is open.
@@ -1540,15 +1618,17 @@ export function RacksPlace(props: RacksPlaceProps) {
     if (shelfOpen != null && doc != null && findShelf(realView, shelfOpen) == null) setShelfOpen(null);
   }, [shelfOpen, doc, realView]);
   const handleJotConnect = useCallback(
-    (fromPortId: string, toPortId: string) => {
-      if (doc == null) return;
-      if (checks.api.guardCable(fromPortId, toPortId, mediaCandidates(realView, fromPortId, toPortId))) return;
+    (fromPortId: string, toPortId: string): boolean => {
+      if (doc == null) return false;
+      if (checks.api.guardCable(fromPortId, toPortId, mediaCandidates(realView, fromPortId, toPortId))) return false;
       try {
         applyDocChange(connectPorts(doc, fromPortId, toPortId, { sheath: 'grey' }, actorOpts(accountId)));
+        return true;
       } catch (e) {
         if (e instanceof IncompatibleConnectorError) setCanvasNotice(`Those two ports can't be cabled together: ${e.reason}`);
         else if (e instanceof PortAlreadyTerminatedError) setCanvasNotice('One of those ports already has a cable. A port takes one.');
         else setCanvasNotice(refusalFor(e)?.refused ?? 'That cable could not be made.');
+        return false;
       }
     },
     [doc, applyDocChange, accountId, checks.api, realView],
@@ -1582,6 +1662,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     (chassisId: string, places: PortPlace[]) => void freeWrite((d, o) => ({ doc: placePorts(d, chassisId, places, o), out: null })),
     [freeWrite],
   );
+  // d62: the face editor and the newer-drawing banner, through the same one-undo-step writer.
+  const faceDrawing = useFaceDrawing({ doc, write: freeWrite, organisationId: session.organisationId ?? null, accountId, canDraw, onUndo: shellProps.onUndo, onRedo: shellProps.onRedo });
   const handleResetPorts = useCallback((chassisId: string) => void freeWrite((d, o) => ({ doc: resetPortPlaces(d, chassisId, o), out: null })), [freeWrite]);
   const handleApplyTemplate = useCallback(
     (chassisId: string, ports: readonly TemplatePort[]) => void freeWrite((d, o) => ({ doc: addTemplatePorts(d, chassisId, ports, o), out: null })),
@@ -1920,7 +2002,20 @@ export function RacksPlace(props: RacksPlaceProps) {
     setSelection({ kind: 'chassis', id });
     askPanel(event, id);
   };
+  // Pull out a device that is one of several picked together brings the whole group.
+  const handlePullOut = (target: BenchItem) => {
+    const targets: BenchItem[] = target.kind === 'chassis' && groupIds.length > 1 && groupIds.includes(target.id) ? groupIds.map((id) => ({ kind: 'chassis', id })) : [target];
+    const items = pullOut(realView, targets);
+    if (items.length === 0) {
+      setCanvasNotice('There is nothing on it to pull out.');
+      return;
+    }
+    setJot(null);
+    setShelfOpen(null);
+    setBench(items);
+  };
   const deviceMenu: Partial<MenuActions> = {
+    onPullOut: handlePullOut,
     onShowInInventory: onOpenInventory,
     onTakeOut: canDraw ? (id) => void handleEdit(takeOutChange(id)) : undefined,
     // r116: the rack, port and cable menus' own actions.
@@ -1972,14 +2067,18 @@ export function RacksPlace(props: RacksPlaceProps) {
   // r116: every action by name, the ones that left the short menu too: Ctrl K and Inventory's hand-off.
   const deviceActionsFor = (id: string) => deviceMenuItems(id, panelMenu, { free: realView.free.some((f) => f.id === id), inPanel: true, all: true });
   // Sign-off r60: a name in Plans, Checks, History, It's down or Trace selects its thing here.
-  const selectThing = (id: string): boolean => {
-    const sel = doc != null ? canvasSelectionOf(doc, id) : null;
-    if (sel == null) return false;
-    setJot(null);
-    setSelection(sel);
-    if (sel.kind === 'cable') setRevealRequest({ cableId: sel.id });
-    return true;
-  };
+  // One identity, as it goes into a context above the drawing: a new one each render made React visit every node
+  // on the canvas at each zoom the bar was told of (#72).
+  const { selectThing } = useSteadyHandlers({
+    selectThing: (id: string): boolean => {
+      const sel = doc != null ? canvasSelectionOf(doc, id) : null;
+      if (sel == null) return false;
+      setJot(null);
+      setSelection(sel);
+      if (sel.kind === 'cable') setRevealRequest({ cableId: sel.id });
+      return true;
+    },
+  });
   // A device's own ids (its device, chassis, ports and cards): what a plan, a check or an AI idea may name.
   const deviceIdsOf = (chassisId: string): ReadonlySet<string> => {
     const c = deviceChassis(realView, chassisId);
@@ -2090,6 +2189,11 @@ export function RacksPlace(props: RacksPlaceProps) {
             // ADR-0053 §5/§6 — every reader may read a Notes section; only a
             // writer may add or remove one.
             notesOf: notesActions.notesOf,
+            // MOD-8: a host's Docker containers, read-only.
+            containersOf: (deviceId) => (doc == null ? [] : containerViews(doc, deviceId)),
+            wifi,
+            hostnames,
+            dns,
             onAddNote: canDraw ? notesActions.onAddNote : undefined,
             onRemoveNote: canDraw ? notesActions.onRemoveNote : undefined,
             // ADR-0059 — every reader may read
@@ -2165,6 +2269,8 @@ export function RacksPlace(props: RacksPlaceProps) {
           Reload
         </button>
       </div>
+    ) : doc != null && selection == null && byNetwork && bandKey != null && netDerived != null && !bandKey.startsWith('vpn:') ? (
+      <NetworkPage doc={doc} derived={netDerived} view={displayView} bandKey={bandKey} applyDocChange={applyDocChange} canDraw={canDraw} onClose={() => setBandKey(null)} />
     ) : doc != null && selection == null && groupIds.length >= 2 ? (
       <MultiDevicePanel
         ids={groupIds}
@@ -2174,6 +2280,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         actor={actorOpts(accountId)}
         canDraw={canDraw}
         onClear={() => setGroupClear((n) => n + 1)}
+        onPullOut={() => handlePullOut({ kind: 'chassis', id: groupIds[0]! })}
       />
     ) : selectedPanel != null ? (
       <>
@@ -2299,10 +2406,20 @@ export function RacksPlace(props: RacksPlaceProps) {
           ]
         : shelfPath;
 
+  const designTail = shellProps.path[shellProps.path.length - 1];
+  const benchPath: PathPart[] =
+    bench != null && designTail != null
+      ? [
+          ...shellProps.path.slice(0, -1),
+          { ...designTail, opensTree: false, hint: 'Back to the canvas', onSelect: () => { designTail.onSelect?.(); leaveBench(); } },
+          { label: 'Bench' },
+        ]
+      : jotPath;
+
   return (
     <PowerLensContext.Provider value={powerKeys ?? filterLit?.keys ?? null}>
     <SelectThing.Provider value={selectThing}>
-    <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyRows.length > 0 ? <ColourKey rows={keyRows} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
+    <Shell {...shellProps} path={withStartAgain(benchPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyCount > 0 ? <ColourKeyFor doc={keyDoc} view={keyView} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
           <MissingLinksChip found={missingLinks} onGo={handleGoToMissingLink} />
         ) : undefined
@@ -2328,6 +2445,30 @@ export function RacksPlace(props: RacksPlaceProps) {
       <TraceContext.Provider value={trace.store}>
       {doc == null ? (
         <div className="racks-place__loading">{loadError ?? <SkeletonRacks label="Opening the design…" />}</div>
+      ) : byNetwork && netDerived != null ? (
+        <NetworkDrawing
+          doc={doc}
+          view={displayView}
+          derived={netDerived}
+          overlays={netOverlays}
+          spots={netSpots}
+          selected={selection}
+          onSelect={setSelection}
+          bandKey={bandKey}
+          onBand={(key) => {
+            setBandKey(key);
+            if (key != null) setSelection(null);
+          }}
+          onPlace={canDraw ? placeByNetwork : undefined}
+          hostnameOf={netHostname}
+          zoom={shellProps.zoom}
+          onZoomChange={onZoomChange}
+          fitRequest={fitRequest}
+          cameraHub={cameraHub}
+          minimap={canvasAids.prefs.minimap}
+          links={links}
+          routing={routing}
+        />
       ) : look === 'diagram' ? (
         <DiagramDrawing
           view={displayView}
@@ -2478,7 +2619,36 @@ export function RacksPlace(props: RacksPlaceProps) {
           onResetPorts={canDraw ? handleResetPorts : undefined}
           templateOwner={templateOwner}
           onApplyTemplate={canDraw ? handleApplyTemplate : undefined}
+          renderFaceEditor={canDraw ? faceDrawing.renderFaceEditor : undefined}
+          renderModelBanner={faceDrawing.renderModelBanner}
         />
+      ) : null}
+      {bench != null && doc != null ? (
+        <BenchView
+          view={realView}
+          items={bench}
+          onItemsChange={setBench}
+          canDraw={canDraw}
+          selected={selection}
+          onSelect={setSelection}
+          onBack={leaveBench}
+          onConnect={handleJotConnect}
+          onDisconnect={handleDisconnect}
+          fitRequest={fitRequest}
+          paused={pasteState != null || jot != null}
+        />
+      ) : null}
+      {doc != null && phone ? (
+        // On a phone the tool row is folded away; Rack or Diagram, and the Diagram's arrangement, stay (Key Maker,
+        // 12 Dec 2026: the diagram and By network are offered on a phone too).
+        <InSideSlot id="canvas-tools">
+          <Segmented label="Look" testId="phone-look" options={LOOKS} words={LOOK_LABEL} value={look} onChange={changeLook} />
+        </InSideSlot>
+      ) : null}
+      {doc != null && look === 'diagram' ? (
+        <InSideSlot id="canvas-tools">
+          <ArrangementSwitch value={arrangement} onChange={changeArrangement} />
+        </InSideSlot>
       ) : null}
       {doc != null ? (
         <InSideSlot id="jump-trail">
@@ -2486,7 +2656,8 @@ export function RacksPlace(props: RacksPlaceProps) {
         </InSideSlot>
       ) : null}
       {doc != null ? <PortPeek doc={doc} view={displayView} /> : null}
-      <QuickCard view={displayView} doc={doc} />
+      {/* The peek card sits above a paste card; the Docker card is wide enough to meet it, so it waits. */}
+      {pasteState?.kind === 'docker' ? null : <QuickCard view={displayView} doc={doc} />}
       {deviceLabels != null ? <LabelsPreview items={deviceLabels} onClose={() => setDeviceLabels(null)} /> : null}
       {drawerAsk != null && pasteState == null ? (
         <PasteCard
@@ -2497,7 +2668,22 @@ export function RacksPlace(props: RacksPlaceProps) {
           onCancel={() => setDrawerAsk(null)}
         />
       ) : null}
-      {pasteState != null ? (
+      {pasteState?.kind === 'docker' && doc != null ? (
+        <DockerCard
+          read={pasteState.read}
+          doc={doc}
+          selectedChassisId={selectedChassis}
+          actor={dockerActor}
+          onApply={(applied, host) => {
+            applyDocChange(applied.doc);
+            if (host.chassisId !== null) setSelection({ kind: 'chassis', id: host.chassisId });
+            setPasteState(null);
+            setPastedNote(appliedNotice(applied));
+          }}
+          onCancel={() => setPasteState(null)}
+        />
+      ) : null}
+      {pasteState != null && pasteState.kind !== 'docker' ? (
         <PasteCard
           state={pasteState}
           onText={(t) => startPaste(t)}

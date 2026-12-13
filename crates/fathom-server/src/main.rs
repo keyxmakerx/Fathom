@@ -548,6 +548,8 @@ async fn main() -> ExitCode {
         Arc::clone(&operators),
         mail_tls,
     ));
+    // Decided cable corrections are kept a year (#126, migration 0145).
+    tokio::spawn(fathom_server::corrections::run_sweeps(pool.clone()));
 
     // Sign-off d49: each organisation's trail to its own log server, when the operator lists one.
     if config.log_ship.hosts.is_empty() {
@@ -1227,6 +1229,14 @@ async fn main() -> ExitCode {
                 sessions: Arc::clone(&sessions),
                 client_address: client_address.clone(),
                 reader: device_reader.clone(),
+            },
+        ))
+        // ADR-0108: what waits for a second admin, cancel, and a new admin's setup code.
+        .merge(fathom_server::admin_console::router(
+            fathom_server::admin_console::AdminConsoleState {
+                sessions: Arc::clone(&sessions),
+                operators: Arc::clone(&operators),
+                client_address: client_address.clone(),
             },
         ))
         // ADR-0044 Phase 5: Admin › Engines, inside the same gate.

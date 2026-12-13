@@ -196,6 +196,24 @@ set security ike policy ike-two pre-shared-key ascii-text hunter22
     await context.close();
   }
 
+  // Part 1b: a platform whose engine names no secrets is refused, not warned about (ADR-0044
+  // Rule 2), and nothing reaches the canvas.
+  {
+    const { context, page, pageErrors } = await open('empty&unproven=eos');
+    const EOS = '!\nusername admin privilege 15 role network-admin secret 0 Adm1nPass9\n!\nhostname dc1-leaf1a\n!\n'
+      + 'vlan 11\n   name VRF10_VLAN11\n!\ninterface Port-Channel5\n   switchport trunk allowed vlan 11\n!\n'
+      + 'interface Ethernet5\n   channel-group 5 mode active\n!\ninterface Management1\n   ip address 172.16.1.101/24\n!\nend\n';
+    await pasteText(page, EOS);
+    await page.waitForSelector('.paste-card__refusal', { timeout: 15_000 });
+    const card = await page.locator('[data-testid=paste-card]').innerText();
+    check('an Arista paste with no named secrets is refused in the ADR\'s words', /Arista EOS/.test(card) && /engine declares no secrets/.test(card) && /cannot be accepted until it does/.test(card), card.replace(/\s+/g, ' ').slice(0, 300));
+    check('the refusal never shows the secret', !card.includes('Adm1nPass9'));
+    check('nothing reaches the canvas', (await boxes(page).count()) === 0);
+    await shot(page, 'S8-03b-paste-unproven');
+    check('no uncaught page errors (unproven)', pageErrors.length === 0, pageErrors.join(' | '));
+    await context.close();
+  }
+
   // Part 2: open a device.
   {
     const { context, page, pageErrors } = await open('canvas');

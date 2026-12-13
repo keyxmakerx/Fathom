@@ -80,6 +80,18 @@ describe('ShelfRoom (render-to-string)', () => {
     expect(markup).not.toContain('shelf-room__tag');
   });
 
+  it('a cable with nothing at its far end says so, one tag to a place, each speaking for its cable', () => {
+    const loose = (id: string) => ({ cableId: id, farPortId: null, farChassisId: null, outsideCloset: false });
+    const markup = render({
+      ...shelf,
+      occupants: [occupant('a', 1, { ports: [port('p1', { cable: loose('c1') }), port('p2', { cable: loose('c2') })] })],
+    });
+    expect(markup).not.toContain('to —');
+    expect(markup.match(/loose end ×2/g)?.length).toBe(1);
+    expect(markup).toContain('data-cable-id="c1"');
+    expect(markup).toContain('data-cable-id="c2"');
+  });
+
   it('from the front, a thing with only rear ports says they are on the back', () => {
     const rearOnly = occupant('nuc', 1, { ports: [port('lan', { face: 'rear' })] });
     const markup = render({ ...shelf, occupants: [rearOnly] });

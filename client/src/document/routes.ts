@@ -64,7 +64,7 @@ function unitName(doc: Document, unitId: string): string {
   return name === '' ? `unit ${index}` : `${name}.${index}`;
 }
 
-function hopWords(doc: Document, hops: unknown): string {
+export function hopWords(doc: Document, hops: unknown): string {
   if (!Array.isArray(hops) || hops.length === 0) return 'no next hop';
   return hops
     .map((h) => {

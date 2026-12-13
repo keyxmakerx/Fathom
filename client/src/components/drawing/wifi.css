@@ -1,0 +1,90 @@
+/* MOD-10: the device panel's Wi-Fi section. Ink and weight; the buttons are base.css's. */
+.wifi-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.wifi-section__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.wifi-section__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s2);
+}
+.wifi-section__pick {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s1);
+}
+.wifi-section__ssid {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.wifi-section__meta {
+  flex: 1 1 8rem;
+  color: var(--muted);
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+.wifi-section__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  width: 100%;
+  min-width: 0;
+}
+.wifi-section__label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wifi-section__label input,
+.wifi-section__label select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.wifi-section__bands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.wifi-section__bands label,
+.wifi-section__check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+}
+.wifi-section__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.wifi-section__hint {
+  margin: 0;
+  font-size: var(--t-micro);
+  color: var(--muted);
+}
+.wifi-section__refusal {
+  color: var(--caution);
+  overflow-wrap: anywhere;
+}
+.wifi-section__confirm {
+  flex: 1 0 100%;
+}
+.wifi-section__confirm p {
+  margin: var(--s1) 0;
+}
+.wifi-section > .btn-small {
+  align-self: flex-start;
+}

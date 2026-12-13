@@ -40,8 +40,8 @@ use fathom_canon::Json;
 use fathom_graph::snap::Snapshot;
 use fathom_ir::generated::ir_types::{
     AddressField, CardField, ChassisField, DeviceField, EdgeKind, ExternalPeerField, IssueField,
-    MaintenancePlanField, MountedInField, NodeKind, PhysicalPortField, PlanStepField,
-    PowerSupplyField, RackField, StockItemField, StoreField,
+    MaintenancePlanField, MountedInField, NodeKind, PassiveNodeField, PhysicalPortField,
+    PlanStepField, PowerSupplyField, RackField, SiteField, StockItemField, StoreField,
 };
 
 use crate::crypto::{self, Key32, NONCE_LEN};
@@ -81,7 +81,7 @@ impl IndexKeys {
         }
     }
 
-    fn term_hash(&self, term: &str) -> Vec<u8> {
+    pub(crate) fn term_hash(&self, term: &str) -> Vec<u8> {
         crypto::mac(self.term.expose(), term.as_bytes()).to_vec()
     }
 }
@@ -103,7 +103,7 @@ fn row_aad(organisation: &str, design: &str, element: &str, kind: &str) -> Vec<u
 pub struct Row {
     /// The node's id; for an optic, the port's.
     pub element: String,
-    /// `device`, `card`, `optic`, `power_supply` or `spare`.
+    /// `device`, `card`, `optic`, `power_supply`, `spare`, `plan`, `issue` or `wifi`.
     pub kind: &'static str,
     /// What opening the row shows, as a label's link names it (ADR-0075): a device's,
     /// card's or power supply's chassis, an optic's port, a spare's store.
@@ -123,6 +123,112 @@ pub struct Row {
     pub ports: Vec<Port>,
     /// What the Work tab shows of a plan, an issue or a spare that is out (sign-off r74).
     pub work: Option<Work>,
+    /// What the IP plan's Wi-Fi tab shows of a Wi-Fi network (MOD-10).
+    pub wifi: Option<crate::estate_wifi::Wifi>,
+    /// A connection point's mark and far end (ADR-0095 decision 8); only on a `connection` row.
+    pub point: Option<Point>,
+    /// What an open plan or issue could touch, for the clash check across designs (r105 part 2).
+    /// Sealed with the rest; never answered to a browser ([`strip_reach`]).
+    pub touch: Option<Touch>,
+}
+
+/// Where one network meets another at a port (ADR-0095 decision 8): a row of kind
+/// `connection`, whose `name` is the port's and `device` its device's or passive's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Point {
+    /// `PhysicalPort.connection_point`'s word, or empty for an unmarked link to another design.
+    pub meets: String,
+    pub circuit: String,
+    pub carrier: String,
+    /// The far end as this design names it: an outside peer's label, or the device and port at
+    /// the cable's other end. Never read from another design.
+    pub their: String,
+    /// The far design and port, when the cable is a link to another design (ADR-0079).
+    pub far: Option<(String, String)>,
+}
+
+/// One open plan's or issue's reach, as `fathom_inventory::open_reach` gives it, with what the
+/// clash check needs beside it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Touch {
+    /// Devices: id, name and serial (serials of its chassis, space-separated).
+    pub devices: Vec<(String, String, String)>,
+    /// Ports: id and name (`core-sw1 Gi1/0/48`).
+    pub ports: Vec<(String, String)>,
+    /// Ports of its own whose cable is a link to another design: port id, far design, far port.
+    pub far: Vec<(String, String, String)>,
+    /// A plan's window end as typed; empty for an issue.
+    pub end: String,
+    pub team: String,
+    pub author: String,
+    /// The time zone the design's site names, or empty.
+    pub zone: String,
+}
+
+impl Touch {
+    fn to_json(&self) -> Json {
+        let s = |v: &str| Json::Str(v.to_string());
+        let obj = |pairs: Vec<(&str, &str)>| {
+            Json::Obj(
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), s(v)))
+                    .collect(),
+            )
+        };
+        let mut m = BTreeMap::new();
+        m.insert(
+            "devices".into(),
+            Json::Arr(
+                self.devices
+                    .iter()
+                    .map(|(id, name, serial)| {
+                        obj(vec![("id", id), ("name", name), ("serial", serial)])
+                    })
+                    .collect(),
+            ),
+        );
+        m.insert(
+            "ports".into(),
+            Json::Arr(
+                self.ports
+                    .iter()
+                    .map(|(id, name)| obj(vec![("id", id), ("name", name)]))
+                    .collect(),
+            ),
+        );
+        m.insert(
+            "far".into(),
+            Json::Arr(
+                self.far
+                    .iter()
+                    .map(|(port, design, element)| {
+                        obj(vec![
+                            ("port", port),
+                            ("design", design),
+                            ("element", element),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+        m.insert("end".into(), s(&self.end));
+        m.insert("team".into(), s(&self.team));
+        m.insert("author".into(), s(&self.author));
+        m.insert("zone".into(), s(&self.zone));
+        Json::Obj(m)
+    }
+}
+
+/// A row as a browser may see it: without the reach the clash check keeps.
+pub fn strip_reach(row: Json) -> Json {
+    match row {
+        Json::Obj(mut m) => {
+            m.remove("touch");
+            Json::Obj(m)
+        }
+        other => other,
+    }
 }
 
 /// A plan is still going on until it is recorded, or called off before any work (schema 0.37).
@@ -174,7 +280,7 @@ pub struct Port {
 }
 
 impl Row {
-    fn to_json(&self) -> Json {
+    pub(crate) fn to_json(&self) -> Json {
         let mut m = BTreeMap::new();
         let s = |v: &str| Json::Str(v.to_string());
         m.insert("element".into(), s(&self.element));
@@ -219,6 +325,24 @@ impl Row {
             o.insert("comments".into(), Json::Int(w.comments));
             m.insert("work".into(), Json::Obj(o));
         }
+        if let Some(p) = &self.point {
+            let mut o = BTreeMap::new();
+            o.insert("meets".into(), s(&p.meets));
+            o.insert("circuit".into(), s(&p.circuit));
+            o.insert("carrier".into(), s(&p.carrier));
+            o.insert("their".into(), s(&p.their));
+            if let Some((design, element)) = &p.far {
+                o.insert("farDesign".into(), s(design));
+                o.insert("farElement".into(), s(element));
+            }
+            m.insert("point".into(), Json::Obj(o));
+        }
+        if let Some(w) = &self.wifi {
+            w.put(&mut m);
+        }
+        if let Some(t) = &self.touch {
+            m.insert("touch".into(), t.to_json());
+        }
         Json::Obj(m)
     }
 
@@ -232,10 +356,15 @@ impl Row {
         ]
         .into_iter()
         .chain(self.addresses.iter().map(String::as_str))
+        .chain(
+            self.point
+                .iter()
+                .flat_map(|p| [p.circuit.as_str(), p.carrier.as_str(), p.their.as_str()]),
+        )
     }
 }
 
-fn text(value: &Option<Json>) -> String {
+pub(crate) fn text(value: &Option<Json>) -> String {
     match value {
         Some(Json::Str(s)) => s.clone(),
         Some(Json::Int(n)) => n.to_string(),
@@ -249,14 +378,15 @@ type Fields = Vec<(fathom_ir::bag::FieldKey, Option<Json>)>;
 /// Every indexed thing in one design, from its plain face.
 pub fn rows_of(plain: &[u8]) -> Result<Vec<Row>, &'static str> {
     let graph = fathom_workspace::read_plain(plain).map_err(|_| "the design could not be read")?;
+    let reach = fathom_inventory::open_reach(&graph);
     let snap = graph
         .to_snapshot()
         .map_err(|_| "the design could not be read")?;
-    Ok(rows_of_snapshot(&snap))
+    Ok(rows_of_snapshot(&snap, &reach))
 }
 
-/// [`rows_of`] over a snapshot already in hand.
-pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
+/// [`rows_of`] over a snapshot already in hand, with the engine's reach of its open work.
+pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> Vec<Row> {
     // Live nodes' fields by id, and live edges by kind.
     let mut fields: HashMap<String, (NodeKind, BTreeMap<fathom_ir::bag::FieldKey, Option<Json>>)> =
         HashMap::new();
@@ -328,9 +458,15 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
     // A port's link to another design: port -> cable -> the cable's other end, an
     // ExternalPeer that names a far design and element.
     let mut far_of_port: HashMap<String, (String, String)> = HashMap::new();
+    // Each port's cable's other end, a port or a peer (ADR-0095: a connection point's far side).
+    let mut other_end: HashMap<String, String> = HashMap::new();
     for ((kind, _cable), ends) in &out_edges {
         if *kind != EdgeKind::Terminates {
             continue;
+        }
+        if let [(a, _), (b, _)] = ends.as_slice() {
+            other_end.insert(a.clone(), b.clone());
+            other_end.insert(b.clone(), a.clone());
         }
         let peer = ends
             .iter()
@@ -424,6 +560,9 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             addresses,
             ports,
             work: None,
+            point: None,
+            wifi: None,
+            touch: None,
         });
     }
 
@@ -459,6 +598,9 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                point: None,
+                wifi: None,
+                touch: None,
             });
         }
         let mut ports = targets(EdgeKind::HasPort, id);
@@ -476,6 +618,9 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                point: None,
+                wifi: None,
+                touch: None,
             });
         }
         ports.sort();
@@ -506,8 +651,80 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                point: None,
+                wifi: None,
+                touch: None,
             });
         }
+    }
+
+    // Connection points (ADR-0095 decision 8): a port marked as one, or whose cable is a link to
+    // another design. One row each, on a device's chassis or a passive.
+    let mut port_owner: HashMap<String, (String, String)> = HashMap::new();
+    for id in &ids {
+        let (kind, _) = &fields[*id];
+        let (name, place) = match kind {
+            NodeKind::Chassis => (
+                chassis_owner.get(*id).cloned().unwrap_or_default(),
+                place_of_chassis(id),
+            ),
+            NodeKind::PassiveNode => (field(id, PassiveNodeField::Label.key()), String::new()),
+            _ => continue,
+        };
+        for port in targets(EdgeKind::HasPort, id) {
+            port_owner.insert(port, (name.clone(), place.clone()));
+        }
+    }
+    let port_word = |port: &str| -> String {
+        let (owner, _) = port_owner.get(port).cloned().unwrap_or_default();
+        let label = field(port, PhysicalPortField::Label.key());
+        [owner, label]
+            .into_iter()
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    for id in &ids {
+        let (kind, _) = &fields[*id];
+        if *kind != NodeKind::PhysicalPort {
+            continue;
+        }
+        let meets = field(id, PhysicalPortField::ConnectionPoint.key());
+        let far = far_of_port.get(*id).cloned();
+        if meets.is_empty() && far.is_none() {
+            continue;
+        }
+        let their = match other_end.get(*id) {
+            Some(end) => match fields.get(end) {
+                Some((NodeKind::ExternalPeer, _)) => field(end, ExternalPeerField::Label.key()),
+                Some((NodeKind::PhysicalPort, _)) => port_word(end),
+                _ => String::new(),
+            },
+            None => String::new(),
+        };
+        let (device, place) = port_owner.get(*id).cloned().unwrap_or_default();
+        rows.push(Row {
+            element: (*id).clone(),
+            kind: "connection",
+            open: (*id).clone(),
+            name: field(id, PhysicalPortField::Label.key()),
+            model: String::new(),
+            serial: String::new(),
+            device,
+            place,
+            addresses: Vec::new(),
+            ports: Vec::new(),
+            work: None,
+            touch: None,
+            wifi: None,
+            point: Some(Point {
+                meets,
+                circuit: field(id, PhysicalPortField::Circuit.key()),
+                carrier: field(id, PhysicalPortField::Carrier.key()),
+                their,
+                far,
+            }),
+        });
     }
 
     for id in &ids {
@@ -555,11 +772,59 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
             addresses: Vec::new(),
             ports: Vec::new(),
             work,
+            point: None,
+            wifi: None,
+            touch: None,
         });
     }
 
     // Maintenance plans and "It's down" issues (sign-off r74): the Work tab's own rows.
     let hostname_of = |device: &str| field(device, DeviceField::Hostname.key());
+    // The site's time zone, when the design's sites name exactly one.
+    let mut zones: BTreeSet<String> = fields
+        .iter()
+        .filter(|(_, (k, _))| *k == NodeKind::Site)
+        .map(|(id, _)| field(id, SiteField::Timezone.key()))
+        .filter(|z| !z.is_empty())
+        .collect();
+    let zone = if zones.len() == 1 {
+        zones.pop_first().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let serial_of = |device: &str| {
+        targets(EdgeKind::HasChassis, device)
+            .iter()
+            .map(|c| field(c, ChassisField::Serial.key()))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let reach_of: HashMap<String, &fathom_inventory::Reach> =
+        reach.iter().map(|r| (r.work.to_string(), r)).collect();
+    let touch_of = |id: &str, end: String, team: String, author: String| {
+        reach_of.get(id).map(|r| Touch {
+            devices: r
+                .devices
+                .iter()
+                .map(|(d, name)| (d.clone(), name.clone(), serial_of(d)))
+                .collect(),
+            ports: r.ports.clone(),
+            far: r
+                .ports
+                .iter()
+                .filter_map(|(p, _)| {
+                    far_of_port
+                        .get(p)
+                        .map(|(d, e)| (p.clone(), d.clone(), e.clone()))
+                })
+                .collect(),
+            end,
+            team,
+            author,
+            zone: zone.clone(),
+        })
+    };
     let place_of_device = |device: &str| {
         targets(EdgeKind::HasChassis, device)
             .first()
@@ -611,6 +876,14 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         steps_differently: differently,
                         comments: targets(EdgeKind::HasNote, id).len() as i64,
                     }),
+                    point: None,
+                    wifi: None,
+                    touch: touch_of(
+                        id,
+                        field(id, MaintenancePlanField::WindowEnd.key()),
+                        field(id, MaintenancePlanField::Team.key()),
+                        field(id, MaintenancePlanField::Author.key()),
+                    ),
                 });
             }
             NodeKind::Issue => {
@@ -636,11 +909,20 @@ pub fn rows_of_snapshot(snap: &Snapshot) -> Vec<Row> {
                         comments: targets(EdgeKind::HasNote, id).len() as i64,
                         ..Work::default()
                     }),
+                    point: None,
+                    wifi: None,
+                    touch: touch_of(
+                        id,
+                        String::new(),
+                        String::new(),
+                        field(id, IssueField::Author.key()),
+                    ),
                 });
             }
             _ => {}
         }
     }
+    rows.extend(crate::estate_wifi::rows(snap));
     rows
 }
 
@@ -710,8 +992,58 @@ pub fn query_terms(query: &str) -> Vec<String> {
 // Storage
 // ---------------------------------------------------------------------------
 
+/// One rebuild of a design at a time across every server: the scheduler that coalesces
+/// rebuilds is per process, and behind a load balancer two servers can rebuild one design at
+/// once. Held to the end of the caller's transaction; taking it again in the same transaction
+/// is free.
+async fn lock_design(tx: &Transaction<'_>, organisation: &str, design: &str) -> Result<(), String> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&format!("fathom estate index|{organisation}|{design}")],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// The work rows the index holds for `design`, opened, and the version they were built at;
+/// `None` when the design was never indexed. What a rebuild compares against (ADR-0106). Takes
+/// the rebuild's lock first, so what it reads is what [`replace_design`] replaces.
+pub async fn work_rows_of_design(
+    tx: &Transaction<'_>,
+    keys: &IndexKeys,
+    organisation: &str,
+    design: &str,
+) -> Result<Option<(i64, Vec<Json>)>, String> {
+    lock_design(tx, organisation, design).await?;
+    let built = tx
+        .query_opt(
+            "SELECT design_version FROM estate_built WHERE organisation_id = $1 AND design_id = $2",
+            &[&organisation, &design],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(built) = built.map(|r| r.get::<_, i64>(0)) else {
+        return Ok(None);
+    };
+    let rows = tx
+        .query(
+            "SELECT element_id FROM estate_rows WHERE organisation_id = $1 AND design_id = $2 \
+               AND kind IN ('plan', 'issue', 'spare')",
+            &[&organisation, &design],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let pairs: Vec<(String, String)> = rows
+        .iter()
+        .map(|r| (design.to_string(), r.get(0)))
+        .collect();
+    let hits = open_rows(tx, keys, organisation, &pairs).await?;
+    Ok(Some((built, hits.into_iter().map(|h| h.row).collect())))
+}
+
 /// Replace one design's rows with `rows`, built at `version`. In the caller's
-/// tenant transaction.
+/// tenant transaction. Answers false when a newer build was already there and nothing changed.
 pub async fn replace_design(
     tx: &Transaction<'_>,
     keys: &IndexKeys,
@@ -719,17 +1051,9 @@ pub async fn replace_design(
     design: &str,
     version: i64,
     rows: &[Row],
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let db = |e: tokio_postgres::Error| e.to_string();
-    // One rebuild of a design at a time across every server: the scheduler that coalesces
-    // rebuilds is per process, and behind a load balancer two servers can rebuild one design
-    // at once. Held to the end of the caller's transaction.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        &[&format!("fathom estate index|{organisation}|{design}")],
-    )
-    .await
-    .map_err(db)?;
+    lock_design(tx, organisation, design).await?;
     // A rebuild that read an older version than the one already indexed has nothing to add,
     // and replacing would put the older rows back.
     let built = tx
@@ -741,7 +1065,7 @@ pub async fn replace_design(
         .map_err(db)?
         .map(|r| r.get::<_, i64>(0));
     if built.is_some_and(|b| b > version) {
-        return Ok(());
+        return Ok(false);
     }
     tx.execute(
         "DELETE FROM estate_rows WHERE organisation_id = $1 AND design_id = $2",
@@ -780,6 +1104,7 @@ pub async fn replace_design(
             .into_iter()
             .chain(port_terms(row))
             .chain(number_term)
+            .chain(crate::work_clashes::reach_terms(design, row))
         {
             term_hashes.push(keys.term_hash(&term));
             term_elements.push(row.element.clone());
@@ -817,7 +1142,7 @@ pub async fn replace_design(
     )
     .await
     .map_err(db)?;
-    Ok(())
+    Ok(true)
 }
 
 /// The Fathom number of each of `elements` in `design`, giving the next numbers in the
@@ -942,7 +1267,7 @@ pub struct Hit {
     pub row: Json,
 }
 
-async fn open_rows(
+pub(crate) async fn open_rows(
     tx: &Transaction<'_>,
     keys: &IndexKeys,
     organisation: &str,
@@ -1094,6 +1419,35 @@ pub async fn page(
                 &after_element,
                 &limit.clamp(1, 500),
             ],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let pairs: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    open_rows(tx, keys, organisation, &pairs).await
+}
+
+/// The most connection points one answer carries (ADR-0095 decision 11). The overview and its
+/// list read every one the caller may see; past this the answer says it stopped.
+pub const CONNECTIONS_MAX: i64 = 5_000;
+
+/// Every connection point in `designs`, opened, at most [`CONNECTIONS_MAX`] (ADR-0095 decision
+/// 11), in design and port order. `kind` is in the clear, so this reads only connection rows.
+pub async fn connections(
+    tx: &Transaction<'_>,
+    keys: &IndexKeys,
+    organisation: &str,
+    designs: &[String],
+) -> Result<Vec<Hit>, String> {
+    if designs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = tx
+        .query(
+            "SELECT design_id, element_id FROM estate_rows \
+             WHERE organisation_id = $1 AND design_id = ANY($2) AND kind = 'connection' \
+             ORDER BY design_id, element_id \
+             LIMIT $3",
+            &[&organisation, &designs, &CONNECTIONS_MAX],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -1288,6 +1642,36 @@ mod tests {
             addresses: vec!["10.20.0.1".into()],
             ports: Vec::new(),
             work: None,
+            point: None,
+            wifi: None,
+            touch: None,
+        }
+    }
+
+    /// A connection point is found by its circuit, its carrier and what the near design calls
+    /// the far end (ADR-0095 decision 11: searchable by circuit, customer or port).
+    #[test]
+    fn a_connection_point_is_found_by_circuit_carrier_and_far_name() {
+        let mut r = row();
+        r.kind = "connection";
+        r.name = "PON 1/4".into();
+        r.point = Some(Point {
+            meets: "customer_handoff".into(),
+            circuit: "CUST-0193".into(),
+            carrier: "FibreCo".into(),
+            their: "Acme Bakery".into(),
+            far: None,
+        });
+        let t = terms_of(&r);
+        for found in [
+            "cust-0193",
+            "cus",
+            "fibreco",
+            "acme",
+            "bakery",
+            "kind:connection",
+        ] {
+            assert!(t.contains(found), "{found} missing from {t:?}");
         }
     }
 
@@ -1494,12 +1878,25 @@ mod tests {
             .unwrap();
         g.end_batch().unwrap();
 
-        let rows = rows_of_snapshot(&g.to_snapshot().unwrap());
+        let rows = rows_of_snapshot(&g.to_snapshot().unwrap(), &[]);
         let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
         assert_eq!(
             kinds,
-            vec!["device", "card", "power_supply", "optic"],
+            vec!["device", "card", "power_supply", "optic", "connection"],
             "{rows:#?}"
+        );
+        // The link to another site is a connection point even unmarked (ADR-0095 decision 8).
+        assert_eq!(rows[4].element, port.to_string());
+        assert_eq!(rows[4].device, "core-sw-01");
+        assert_eq!(
+            rows[4].point,
+            Some(Point {
+                meets: String::new(),
+                circuit: String::new(),
+                carrier: String::new(),
+                their: "DC East · core-sw-02".into(),
+                far: Some(("design-east".into(), "physical-port:far".into())),
+            })
         );
         assert_eq!(rows[0].model, "EX4300-48T");
         assert_eq!(rows[0].serial, "PE3714AF0123");
@@ -1514,5 +1911,97 @@ mod tests {
                 far: Some(("design-east".into(), "physical-port:far".into())),
             }]
         );
+    }
+
+    /// A marked port on a passive is a connection point with its kind, circuit and carrier, and
+    /// names the device and port at its cable's other end. An unmarked port with no far design
+    /// gives no connection row.
+    #[test]
+    fn a_marked_splice_port_is_a_connection_point_naming_its_far_port() {
+        use fathom_graph::{BatchId, Graph};
+        use fathom_id::Ulid;
+        use fathom_ir::generated::ir_types::PhysicalPortConnectionPoint;
+        use fathom_ir::scalar;
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(Ulid(1)), "splice fixture").unwrap();
+        let p = prov(1);
+        let tray = g
+            .insert_node(NodeKind::PassiveNode, Ulid(10), p.clone())
+            .unwrap();
+        g.set_field(
+            tray.into(),
+            PassiveNodeField::Label.key(),
+            scalar::Text("splice tray 3".into()),
+            p.clone(),
+        )
+        .unwrap();
+        let cabinet = g
+            .insert_node(NodeKind::PassiveNode, Ulid(11), p.clone())
+            .unwrap();
+        g.set_field(
+            cabinet.into(),
+            PassiveNodeField::Label.key(),
+            scalar::Text("Street cabinet 14".into()),
+            p.clone(),
+        )
+        .unwrap();
+        let fibre = g
+            .insert_node(NodeKind::PhysicalPort, Ulid(12), p.clone())
+            .unwrap();
+        g.set_field(
+            fibre.into(),
+            PhysicalPortField::Label.key(),
+            scalar::Text("fibre 7".into()),
+            p.clone(),
+        )
+        .unwrap();
+        g.set_field(
+            fibre.into(),
+            PhysicalPortField::ConnectionPoint.key(),
+            PhysicalPortConnectionPoint::Splice,
+            p.clone(),
+        )
+        .unwrap();
+        g.set_field(
+            fibre.into(),
+            PhysicalPortField::Circuit.key(),
+            scalar::Text("SPL-0007".into()),
+            p.clone(),
+        )
+        .unwrap();
+        g.insert_edge(EdgeKind::HasPort, Ulid(13), tray, fibre, p.clone())
+            .unwrap();
+        let far = g
+            .insert_node(NodeKind::PhysicalPort, Ulid(14), p.clone())
+            .unwrap();
+        g.set_field(
+            far.into(),
+            PhysicalPortField::Label.key(),
+            scalar::Text("in 2".into()),
+            p.clone(),
+        )
+        .unwrap();
+        g.insert_edge(EdgeKind::HasPort, Ulid(15), cabinet, far, p.clone())
+            .unwrap();
+        let cable = g.insert_node(NodeKind::Cable, Ulid(16), p.clone()).unwrap();
+        g.insert_edge(EdgeKind::Terminates, Ulid(17), cable, fibre, p.clone())
+            .unwrap();
+        g.insert_edge(EdgeKind::Terminates, Ulid(18), cable, far, p.clone())
+            .unwrap();
+        g.end_batch().unwrap();
+
+        let rows = rows_of_snapshot(&g.to_snapshot().unwrap(), &[]);
+        let points: Vec<&Row> = rows.iter().filter(|r| r.kind == "connection").collect();
+        assert_eq!(points.len(), 1, "only the marked port: {rows:#?}");
+        let r = points[0];
+        assert_eq!(
+            (r.name.as_str(), r.device.as_str()),
+            ("fibre 7", "splice tray 3")
+        );
+        let point = r.point.as_ref().unwrap();
+        assert_eq!(point.meets, "splice");
+        assert_eq!(point.circuit, "SPL-0007");
+        assert_eq!(point.their, "Street cabinet 14 · in 2");
+        assert_eq!(point.far, None);
     }
 }

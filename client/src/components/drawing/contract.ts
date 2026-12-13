@@ -56,6 +56,10 @@ import type { PortFace } from '../../document/compat';
 import type { ModelGuess } from '../../document/guessModel';
 import type { SwapPlan } from '../../document/swapModel';
 import type { CardPorts, Optic } from '../../document/cards';
+import type { DeviceHostnames, HostnameChange, HostnameRef } from '../../document/hostnames';
+import type { DeviceWifi, WifiChange } from '../../document/wifi';
+import type { DeviceDns, DnsChange, DnsServerRef, DnsZoneView } from '../../document/dns';
+import type { ProxmoxReading } from '../reading/proxmoxReview';
 
 export type {
   CableEnd,
@@ -274,7 +278,7 @@ export type EditorChange =
   | { kind: 'shelf-arrange'; id: string; positions: ReadonlyArray<{ itemId: string; xMm: number; yMm?: number }> }
   /** Round 15: a port's MAC address (`document/edit.ts`'s `setPortMac`), any common spelling. ADR-0080
    * decision 10: a console port's speed (`setPortConsoleBaud`), in bits per second. */
-  | { kind: 'port'; id: string; field: 'mac' | 'console_baud' | 'speed'; value: string | null }
+  | { kind: 'port'; id: string; field: 'mac' | 'console_baud' | 'speed' | 'connection_point' | 'circuit' | 'carrier'; value: string | null }
   /** Round 15, ports by pattern: hand-typed ports by their labels, one batch (`plate.ts`'s `addTemplatePorts`). */
   | { kind: 'add-sketch-ports'; chassisId: string; labels: string[]; connector: string; service: string | null; face: PortFace }
   /** Round 15: slide everything in a rack up to close the gaps (`document/rackTidy.ts`). */
@@ -307,6 +311,9 @@ export type EditorChange =
   /** A cable between two free ports (`document/cables.ts`'s `connectPorts`), as device reading's
    * "Add cable" makes one from an LLDP neighbour (ADR-0082). */
   | { kind: 'cable-connect'; fromPortId: string; toPortId: string }
+  /** The ticked rows of a Proxmox reading's review (ADR-0103 §4), worked out again against the
+   * design and written as one undo step. `deviceId` is the node that was read. */
+  | { kind: 'proxmox-accept'; deviceId: string; reading: ProxmoxReading; keys: readonly string[]; incomplete: readonly string[] }
   /** Several changes as one undo step: device reading's "Accept all" (sign-off r100). Refused whole
    * when any one is refused. */
   | { kind: 'all'; changes: readonly EditorChange[] };
@@ -334,6 +341,50 @@ export type EditorChange =
  * Exception: `'duplicate-device'` always writes its copy, placed or not,
  * and reuses `{ refused }` as a NOTICE when the copy landed unplaced — the
  * document did still change. */
+/** One Docker container on a host, as the device panel lists it (MOD-8). */
+export interface ContainerView {
+  id: string;
+  name: string;
+  networks: string[];
+  /** `8080→80/tcp`, `127.0.0.1:8443→443/tcp`. */
+  ports: string[];
+}
+
+/** The Wi-Fi section's two members, grouped like `NotesActions`; `onWifi` is absent for a reader. */
+export interface WifiActions {
+  /** Read fresh off the held `Document`, `notesOf`'s own contract. */
+  wifiOf(id: string): DeviceWifi | null;
+  /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
+   * it. Absent where the person may only look. */
+  onWifi?(change: WifiChange): Promise<{ refused: string } | void>;
+  /** The IP plan's name for each VLAN ID, shown beside the number; absent or empty until the plan answers. */
+  vlanNames?: ReadonlyMap<number, string>;
+}
+
+/** The hostnames' members (MOD-11), grouped like `WifiActions`; `onHostname` is absent for a reader. */
+export interface HostnameActions {
+  /** Read fresh off the held `Document`, `notesOf`'s own contract. */
+  hostnamesOf(deviceId: string): DeviceHostnames | null;
+  /** What a proxy can be: every container and device in the design. Asked for only when a form opens. */
+  proxies(): { containers: HostnameRef[]; devices: HostnameRef[] };
+  /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
+   * it. Absent where the person may only look. */
+  onHostname?(change: HostnameChange): Promise<{ refused: string } | void>;
+}
+
+/** The DNS servers' members (MOD-12), grouped like `HostnameActions`; `onDns` is absent for a reader. */
+export interface DnsActions {
+  /** Read fresh off the held `Document`, `notesOf`'s own contract. */
+  dnsOf(deviceId: string): DeviceDns | null;
+  /** What a forward can point at: every server in the design. Asked for only when a form opens. */
+  servers(): DnsServerRef[];
+  /** The zones the design holds, for serving one a second server already has. Asked for only when a form opens. */
+  zones(): DnsZoneView[];
+  /** Makes one change as one undo step, after the Rust guards have looked at it; resolves with the words that refused
+   * it. Absent where the person may only look. */
+  onDns?(change: DnsChange): Promise<{ refused: string } | void>;
+}
+
 export interface EditorActions {
   /** Optional — ADR-0052 §5's view-only rendering: a caller that holds only
    * `read` capability (`RacksPlace.tsx`'s `canDraw`) omits this entirely
@@ -365,6 +416,16 @@ export interface EditorActions {
    * absent renders no Notes section at all, not an empty one (ADR-0052 §5's
    * "no action, not a disabled one"). */
   notesOf?(ownerId: string): NoteView[];
+  /** MOD-8 — the Docker containers on `deviceId`, with their networks and published ports in words, read fresh off
+   * the caller's held `Document` like `notesOf`. Optional; the panel shows a Containers section only for a host that
+   * has some. Read-only: containers are added by pasting `docker ps` output or a compose file. */
+  containersOf?(deviceId: string): ContainerView[];
+  /** MOD-10 — the device panel's Wi-Fi section. Optional; absent renders no section. */
+  wifi?: WifiActions;
+  /** MOD-11 — the hostnames under each container and on a device's own panel. Optional; absent renders none. */
+  hostnames?: HostnameActions;
+  /** MOD-12 — the DNS servers under each container and on a device's own panel. Optional; absent renders none. */
+  dns?: DnsActions;
   /** Typed text is stored exactly as given; pasted text is the caller's own
    * job to run through the redaction gate FIRST (`engine.ts`'s
    * `redactText`, ADR-0053 §6) before this is ever called — this function

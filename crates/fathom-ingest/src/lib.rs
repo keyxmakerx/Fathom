@@ -34,6 +34,7 @@ pub mod bind;
 pub mod blockcfg;
 pub mod csv;
 pub mod dict;
+pub mod docker;
 pub mod frame;
 pub mod hosted;
 pub mod iproute;

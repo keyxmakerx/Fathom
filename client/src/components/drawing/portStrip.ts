@@ -7,7 +7,7 @@
  * Pure: the view in, cell positions out. The box draws the cells and the router starts each line at
  * its cell, from the same numbers, so a line always meets the port it says. */
 
-import type { ClosetView, PortView } from '../../document/view';
+import { rackDevices, type ClosetView, type PortView } from '../../document/view';
 import type { FixtureView } from '../../document/view';
 import { BOX_H, BOX_W } from './diagram';
 import { isPowerConnector } from './power';
@@ -76,7 +76,7 @@ export function portStrip(ports: readonly PortView[], boxW = BOX_W, boxH = BOX_H
 export function portsByChassis(view: ClosetView): Map<string, PortView[]> {
   const out = new Map<string, PortView[]>();
   for (const rack of view.racks) {
-    for (const c of rack.chassis) out.set(c.id, c.ports);
+    for (const c of rackDevices(rack)) out.set(c.id, c.ports);
     for (const s of rack.shelves ?? []) for (const o of s.occupants) if (o.kind === 'chassis') out.set(o.id, o.ports);
   }
   const fixtures = (list: readonly FixtureView[]) => {

@@ -11,6 +11,7 @@ import { fetchDesignStamp, pinEngine } from '../../api/engines';
 import type { Document } from '../../document/model';
 import { Engine, EngineTrap } from '../../engine/engine';
 import { Mirror } from '../../engine/mirror';
+import { mayLoadHere } from '../checks/checksModel';
 
 /** The design an engine reads for (ADR-0044 Rule 4): it boots with the version of each engine this design reads
  * with, and the first paste that reads with one pins it. */
@@ -195,9 +196,9 @@ export async function readFreshWith<T>(
 }
 
 /** The engine for one document: `withMirror` boots and syncs before a use; `mirrorNow` returns what is booted
- * (synced first if stale, unless `load` is false), for Checks' standing run and gesture guard. */
+ * (synced first if stale, unless `load` is false), for Checks' standing run and gesture guard; `warm` gets ready. */
 export function useMirrorFor(engine: DesignEngine, doc: Document | null) {
-  const { ensureMirror, loadInto, mirrorRef, mirrorLoadedDocRef } = engine;
+  const { ensureMirror, loadInto, loadCostMs, mirrorRef, mirrorLoadedDocRef } = engine;
   const withMirror = useCallback(async (): Promise<Mirror> => {
     const mirror = await ensureMirror();
     if (doc != null && mirrorLoadedDocRef.current !== doc) loadInto(mirror, doc);
@@ -220,5 +221,12 @@ export function useMirrorFor(engine: DesignEngine, doc: Document | null) {
     <T,>(read: (mirror: Mirror) => T): Promise<T> => readFreshWith({ ensureFresh, mirror: withMirror, engine: () => engineRef.current, reboot }, read),
     [ensureFresh, withMirror, engineRef, reboot],
   );
-  return { withMirror, mirrorNow, readFresh };
+  // Ready for what a selected device may ask next (the drawer, the inside stop): boots the engine and brings it
+  // up to `doc`, unless that means loading a design whole that Checks' worker measured as dear. Then whatever
+  // truly needs the design here pays that once, not the select.
+  const warm = useCallback(async (): Promise<void> => {
+    const mirror = await ensureMirror();
+    if (doc != null && mirrorLoadedDocRef.current !== doc && mayLoadHere(mirror, doc, loadCostMs())) loadInto(mirror, doc);
+  }, [ensureMirror, doc, loadInto, loadCostMs, mirrorLoadedDocRef]);
+  return { withMirror, mirrorNow, readFresh, warm };
 }

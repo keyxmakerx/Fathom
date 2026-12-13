@@ -16,6 +16,7 @@ import { ThemeMenu } from './ThemeMenu';
 import { AboutSheet } from '../about/AboutSheet';
 import type { AccountInfo, EditsOff, MainView, Place, PresenceUser, ShellProps, ShellSearch } from './types';
 import { VaultBadge, VaultMenuRows } from '../vault/VaultBadge';
+import { useAdminAttention } from '../../api/adminAttention';
 
 // The bar's own `gap` and side padding, counted when measuring its row.
 const BAR_GAP = 12;
@@ -123,6 +124,9 @@ export function Bar({
   const [fold, setFold] = useState(0);
   // r135: "About this Fathom" opens from the account menu, wherever the bar is.
   const [aboutOpen, setAboutOpen] = useState(false);
+  // ADR-0108: the pill fills amber, with a count, while Health has something for this server admin.
+  const attention = useAdminAttention();
+  const pillCount = attention > 0 ? <span className="shell-admin-pill__count" aria-label={`${attention} need you`}> {attention}</span> : null;
   const foldRef = useRef(0);
   foldRef.current = fold;
   const neededRef = useRef<(number | undefined)[]>([]);
@@ -376,11 +380,11 @@ export function Bar({
         {adminPill && !actionsFolded &&
           (adminPill.onSelect && !adminPill.current ? (
             <button type="button" className="shell-admin-pill" data-testid="shell-admin-pill" onClick={adminPill.onSelect} {...hint('Admin', BAR_HINT.admin)}>
-              Admin
+              Admin{pillCount}
             </button>
           ) : (
             <span className="shell-admin-pill" data-testid="shell-admin-pill" aria-current={adminPill.current ? 'page' : undefined}>
-              Admin
+              Admin{pillCount}
             </span>
           ))}
         {onShortcuts && (

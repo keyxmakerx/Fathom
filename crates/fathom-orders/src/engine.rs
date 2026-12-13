@@ -20,6 +20,9 @@
 //!     └─`when` false─▶ LeftOut                      └─Cancel──▶ Cancelled
 //! ```
 //!
+//! A stage waiting for its sign-off is signed off (Approve) or sent back
+//! (SendBackStage) by the same people: to itself or an earlier stage in its lane.
+//!
 //! A stage is done when every job in it is finished (Done, Cancelled or
 //! LeftOut) and, if it asks for a sign-off, someone allowed has signed it.
 //! The next stage in its lane then starts, as do lanes that start after it.
@@ -42,6 +45,18 @@ pub struct Ref {
     pub design: String,
     pub device: String,
     pub port: Option<String>,
+}
+
+impl Ref {
+    /// Whether two holds are on the same thing (decision 18, r105): the same
+    /// port, or one device when either holds the device whole. Two ports of
+    /// one device don't meet. The one rule the order page, the Work tab and
+    /// the port picker all show.
+    pub fn meets(&self, other: &Ref) -> bool {
+        self.design == other.design
+            && self.device == other.device
+            && (self.port.is_none() || other.port.is_none() || self.port == other.port)
+    }
 }
 
 /// An answer to one field.
@@ -104,6 +119,13 @@ pub enum Action {
     Cancel { job: String, reason: String },
     /// Signs a stage off.
     Approve { stage: String },
+    /// Whoever may sign a stage off sends it back instead, with a reason: to
+    /// the stage itself (its jobs start again) or an earlier stage in its lane.
+    SendBackStage {
+        stage: String,
+        to: String,
+        reason: String,
+    },
     /// Closes the whole order unfinished.
     CancelOrder { reason: String },
     /// The engine carries out a job's overdue rule (decision 11): `rule` is its
@@ -652,7 +674,33 @@ impl Order {
             }
             Action::Approve { stage } => {
                 let who = person.ok_or_else(|| no("only a person signs a stage off"))?;
-                self.approve(who, stage, people)
+                self.may_sign_off(who, stage, people)?;
+                let st = self.stages.get_mut(stage).expect("checked");
+                st.approved_by = Some(who.to_owned());
+                st.status = StageStatus::Done;
+                Ok(())
+            }
+            Action::SendBackStage { stage, to, reason } => {
+                let who = person.ok_or_else(|| no("only a person sends a stage back"))?;
+                self.may_sign_off(who, stage, people)?;
+                let lane = self
+                    .def
+                    .lanes
+                    .iter()
+                    .find(|l| l.stages.iter().any(|s| &s.id == stage))
+                    .expect("found by may_sign_off");
+                let at_stage = lane.stages.iter().position(|s| &s.id == stage);
+                let at_to = lane.stages.iter().position(|s| &s.id == to);
+                if !matches!((at_to, at_stage), (Some(t), Some(s)) if t <= s) {
+                    return Err(no(
+                        "a stage goes back to itself or an earlier stage in its lane",
+                    ));
+                }
+                if reason.trim().is_empty() {
+                    return Err(no("say why it goes back"));
+                }
+                self.go_back(to, at);
+                Ok(())
             }
             Action::CancelOrder { reason } => {
                 let who = person.ok_or_else(|| no("the engine never cancels an order"))?;
@@ -722,7 +770,11 @@ impl Order {
         Ok(())
     }
 
-    fn approve(&mut self, who: &str, stage: &str, people: &dyn People) -> Result<(), Refusal> {
+    /// Whether `who` may sign this stage off, or send it back in place of a
+    /// sign-off (decision 17): it waits for one; they didn't open the order or
+    /// work in the stage; they hold its power on one of its jobs' teams, or
+    /// are a Steward.
+    fn may_sign_off(&self, who: &str, stage: &str, people: &dyn People) -> Result<(), Refusal> {
         let (power, jobs) = self
             .def
             .lanes
@@ -758,9 +810,6 @@ impl Order {
                 "signing this off needs `{power}` on the job's team, or a Steward"
             )));
         }
-        let st = self.stages.get_mut(stage).expect("checked");
-        st.approved_by = Some(who.to_owned());
-        st.status = StageStatus::Done;
         Ok(())
     }
 

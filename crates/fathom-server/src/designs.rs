@@ -171,6 +171,14 @@ pub enum DesignError {
     InvalidTemplate(&'static str),
     /// No such faceplate template in this organisation.
     NoSuchTemplate,
+    /// A drawn model (migration `0240`, ADR-0101) that fails the name, face, port or mark rules.
+    InvalidModel(&'static str),
+    /// No such drawn model, or version of one, in this organisation.
+    NoSuchModel,
+    /// A drawn model gained a version since the caller read it.
+    ModelConflict {
+        current: i32,
+    },
     /// A Cables list (migration `0076`) of the wrong shape or size.
     InvalidCableView(&'static str),
     /// A shared Inventory view (migration `0105`) that fails the name, kind, line or sort rules.
@@ -334,6 +342,11 @@ impl fmt::Display for DesignError {
             Self::NoSuchTemplate => f.write_str("no such faceplate template"),
             Self::InvalidSharedView(why) => f.write_str(why),
             Self::NoSuchSharedView => f.write_str("no such shared view"),
+            Self::InvalidModel(why) => f.write_str(why),
+            Self::NoSuchModel => f.write_str("no such model in the organisation's catalogue"),
+            Self::ModelConflict { current } => {
+                write!(f, "that model is now at version {current}")
+            }
             Self::InvalidCorrection(why) | Self::CorrectionCap(why) => f.write_str(why),
             Self::CorrectionLooksSecret => f.write_str("correction text looks like a credential"),
             Self::NoSuchCorrection => f.write_str("no such correction"),
@@ -453,6 +466,18 @@ impl From<crypto::CryptoError> for DesignError {
         Self::Crypto(e)
     }
 }
+impl From<crate::chains::ChainStoreError> for DesignError {
+    fn from(e: crate::chains::ChainStoreError) -> Self {
+        use crate::chains::ChainStoreError as C;
+        match e {
+            C::Db(e) => Self::Db(e),
+            C::Keys(e) => Self::Keys(e),
+            C::Crypto(e) => Self::Crypto(e),
+            C::Corrupt(what) => Self::Corrupt(what),
+            C::NoDeployment => Self::Corrupt("deployment identity"),
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The payload's associated data
@@ -560,6 +585,7 @@ pub async fn create_design_with_first_version_in_tx(
     scope: ScopeId,
     payload: &[u8],
     payload_schema_version: i32,
+    batch_tail: Option<&str>,
     bounds: &audit::SpoolBounds,
 ) -> Result<(DesignId, i64, i64, Capability), DesignError> {
     if payload.len() > MAX_PAYLOAD_BYTES {
@@ -571,6 +597,9 @@ pub async fn create_design_with_first_version_in_tx(
     let answer = grants::authorise_account(tx, auth, Some(scope), Capability::Draw)
         .await
         .map_err(DesignError::Authority)?;
+    // A new design (an import, a copy built in the browser) has no head: everything it holds is
+    // new, and is held to the guards as a change would be.
+    refuse_guarded(None, payload)?;
 
     let ctx = auth.ctx;
     let tenant_text = ctx.tenant().to_string();
@@ -590,6 +619,9 @@ pub async fn create_design_with_first_version_in_tx(
         )
         .await?;
     let created_at_unix: i64 = row.ok_or(DesignError::NoSuchScope)?.get(0);
+    // A first version may start a plan too: the same gates as any save (ADR-0107), checked on
+    // the new row before anything is stored, so a refusal leaves no design behind.
+    refuse_starts_in_version(tx, auth, id, Some(scope), payload).await?;
 
     let version = write_version_locked(
         tx,
@@ -598,6 +630,7 @@ pub async fn create_design_with_first_version_in_tx(
         id,
         payload,
         payload_schema_version,
+        batch_tail,
         None,
     )
     .await?;
@@ -852,6 +885,7 @@ pub async fn write_version_under(
         payload,
         payload_schema_version,
         None,
+        None,
     )
     .await?;
 
@@ -882,6 +916,7 @@ pub async fn write_version_in_tx(
     scope: Option<ScopeId>,
     payload: &[u8],
     payload_schema_version: i32,
+    batch_tail: Option<&str>,
     base: i64,
     bounds: &audit::SpoolBounds,
 ) -> Result<i64, DesignError> {
@@ -894,7 +929,8 @@ pub async fn write_version_in_tx(
     grants::authorise_account(tx, auth, scope, Capability::Draw)
         .await
         .map_err(DesignError::Authority)?;
-    refuse_unapproved_starts_in_version(tx, auth, design, scope, payload).await?;
+    refuse_starts_in_version(tx, auth, design, scope, payload).await?;
+    refuse_guarded_values_in_version(tx, auth, design, payload).await?;
     write_version_locked(
         tx,
         auth.ring,
@@ -902,15 +938,17 @@ pub async fn write_version_in_tx(
         design,
         payload,
         payload_schema_version,
+        batch_tail,
         Some(base),
     )
     .await
 }
 
-/// A whole version saved over the head must not start a plan its folder asks to be approved
-/// (sign-off r102-plan-approval), exactly as a change may not. Only read when some folder in
-/// the organisation asks, so a save elsewhere costs one query.
-async fn refuse_unapproved_starts_in_version(
+/// A whole version (a save over the head, or a new design's first) must not start a plan its
+/// folder asks to be approved (sign-off r102-plan-approval) or stops (a freeze or a hard stop on
+/// clashing work, ADR-0107), exactly as a change may not. Only read when some folder in the
+/// organisation has a rule on, so a save elsewhere costs one query.
+async fn refuse_starts_in_version(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     design: DesignId,
@@ -935,7 +973,7 @@ async fn refuse_unapproved_starts_in_version(
         Err(e) => return Err(e),
     };
     // A graph is not `Send`: both are built, compared and dropped before the next await.
-    let starting = {
+    let (starting, stop_facts) = {
         let after =
             fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
         let before = match &current {
@@ -943,21 +981,76 @@ async fn refuse_unapproved_starts_in_version(
                 .map_err(|_| DesignError::Corrupt("design head"))?,
             None => fathom_graph::Graph::new(),
         };
-        crate::plan_approval::plans_starting(&before, &after)
+        let starting = crate::plan_approval::plans_starting(&before, &after);
+        let facts = crate::plan_stops::start_facts(&after, &starting);
+        (starting, facts)
     };
     let scope_text = scope.map(|s| s.to_string());
-    match crate::plan_approval::refuse_unapproved_starts(
+    match crate::plan_stops::refuse_starts(
         tx,
         auth,
         &design_text,
         scope_text.as_deref(),
         &starting,
+        &stop_facts,
     )
     .await
     .map_err(DesignError::Authority)?
     {
         None => Ok(()),
         Some(why) => Err(DesignError::ChangeRefused(why.to_string())),
+    }
+}
+
+/// A whole version saved over the head is held to the guards (`fathom_workspace::guard_save`)
+/// on what it writes that the head does not already hold, as a change is (`change_guards`).
+/// A value the head already holds passes, so a design saved before a guard existed keeps
+/// saving. The head is read only when the payload holds a guarded kind at all.
+async fn refuse_guarded_values_in_version(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: DesignId,
+    payload: &[u8],
+) -> Result<(), DesignError> {
+    // A graph is not `Send`: each is built, used and dropped before the next await.
+    let applies = {
+        let after =
+            fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
+        fathom_workspace::guards_apply_to(&after)
+    };
+    if !applies {
+        return Ok(());
+    }
+    let tenant = auth.ctx.tenant().to_string();
+    lock_design(tx, &design.to_string(), &tenant).await?;
+    let current = match read_version_locked(tx, auth.ring, auth.ctx, design, None, None).await {
+        Ok(current) => Some(current.payload),
+        Err(DesignError::NoSuchVersion) => None,
+        Err(e) => return Err(e),
+    };
+    refuse_guarded(current.as_deref(), payload)
+}
+
+/// The guards over `payload` against `head` (`None`: a design with no version yet, so all of
+/// it is new). Not `async`: the graphs are not `Send`, and are built and dropped here.
+fn refuse_guarded(head: Option<&[u8]>, payload: &[u8]) -> Result<(), DesignError> {
+    let after = fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
+    if !fathom_workspace::guards_apply_to(&after) {
+        return Ok(());
+    }
+    let before = match head {
+        Some(bytes) => {
+            fathom_workspace::read_plain(bytes).map_err(|_| DesignError::Corrupt("design head"))?
+        }
+        None => fathom_graph::Graph::new(),
+    };
+    let refusals = fathom_workspace::guard_save(&before, &after);
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(DesignError::ChangeRefused(fathom_workspace::refusal_words(
+            &refusals,
+        )))
     }
 }
 
@@ -970,7 +1063,9 @@ async fn refuse_unapproved_starts_in_version(
 /// version is written unconditionally, exactly as it always was, so nothing
 /// that already calls [`write_version_under`] or
 /// [`create_design_with_first_version_in_tx`] had to change its own
-/// signature for this task.
+/// signature for this task. `batch_tail` is the payload's last batch id (#140), `None` where the
+/// caller did not read it.
+#[allow(clippy::too_many_arguments)]
 async fn write_version_locked(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -978,6 +1073,7 @@ async fn write_version_locked(
     design: DesignId,
     payload: &[u8],
     payload_schema_version: i32,
+    batch_tail: Option<&str>,
     expected_base: Option<i64>,
 ) -> Result<i64, DesignError> {
     let tenant_text = ctx.tenant().to_string();
@@ -1008,8 +1104,8 @@ async fn write_version_locked(
     tx.execute(
         "INSERT INTO design_payload \
              (design_id, organisation_id, design_version, ciphertext, nonce, key_epoch, \
-              wrap_version, aead_alg_id, payload_schema_version, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+              wrap_version, aead_alg_id, payload_schema_version, created_by, batch_tail) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         &[
             &design_text,
             &tenant_text,
@@ -1021,6 +1117,7 @@ async fn write_version_locked(
             &crypto::AEAD_ALG_CHACHA20POLY1305_IETF,
             &payload_schema_version,
             &ctx.actor().to_string(),
+            &batch_tail,
         ],
     )
     .await?;
@@ -2291,12 +2388,13 @@ async fn write_change_as(
     // r102-plan-approval). Checked before anything is stored; refused, the copy is dropped.
     if !applied.starting.is_empty() {
         let scope_text = scope.map(|s| s.to_string());
-        match crate::plan_approval::refuse_unapproved_starts(
+        match crate::plan_stops::refuse_starts(
             tx,
             auth,
             &design_text,
             scope_text.as_deref(),
             &applied.starting,
+            &applied.stop_facts,
         )
         .await
         {

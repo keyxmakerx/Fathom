@@ -11,7 +11,7 @@
 // device opens it, and the bar's path and Esc lead back out, as before (sign-off r63).
 import { useEffect, useMemo, useRef, useState, type JSX, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from 'react';
 
-import type { ClosetView, OccupantView, PortView } from '../../document/view';
+import { rackDevices, type ClosetView, type OccupantView, type PortView } from '../../document/view';
 import type { Selection } from '../drawing/contract';
 import { hangCable, type Obstacle, type Pt } from '../drawing/cablePhysics';
 import { useCableSway } from '../drawing/cableShape';
@@ -104,7 +104,7 @@ const DROP_PX = 150;
 const PORT_PITCH_MM = 14;
 const PORT_W_MM = 11;
 /** The space between two cables running down the same post. */
-const POST_LANE_PX = 10;
+const POST_LANE_PX = 22;
 
 /** What each side is called on its button, in the drawing's captions, and when naming where ports are. */
 const FACE_BUTTON: Record<ShelfFace, string> = { front: 'Front', right: 'Right', rear: 'Back', left: 'Left' };
@@ -218,7 +218,7 @@ export function ShelfRoom({ view: realView, shelfId, selected, paused, onSelect,
   const frontTop = planBottom - nearest * kd + BETWEEN_PX;
   const shelfY = frontTop + DROP_PX * 0.6 + tallest * k;
   const svgW = x0 + alongMax * k + MARGIN_PX;
-  const svgH = shelfY + DROP_PX + 70;
+  const svgH = shelfY + DROP_PX + 70 + POST_LANE_PX * 3;
   const boxX = (it: ShelfItem) => x0 + at(it).u * k;
   const planBoxY = (it: ShelfItem) => vy(at(it).v + at(it).vd);
   // The shelf's front lip in the strip: along its near edge from the front, its far edge from behind,
@@ -264,10 +264,12 @@ export function ShelfRoom({ view: realView, shelfId, selected, paused, onSelect,
     obstacles: Obstacle[];
     /** A cable the AI idea shown would add. */
     ai: boolean;
+    /** How many cables share its tag. */
+    count?: number;
   }
   const hangs: Hang[] = [];
   const seen = new Set<string>();
-  const leaving: Array<{ left: boolean; up: boolean }> = [];
+  const leaving: Array<{ id: string; a: Pt; left: boolean; up: boolean; tag: string; stroke: string; ai: boolean }> = [];
   for (const s of portSpots) {
     const cable = s.port.cable;
     if (cable == null || seen.has(cable.cableId)) continue;
@@ -284,18 +286,39 @@ export function ShelfRoom({ view: realView, shelfId, selected, paused, onSelect,
     const onShelfElsewhere = cable.farChassisId != null && byId.has(cable.farChassisId);
     const left = s.x < x0 + W / 2;
     // A cable to a device racked above the shelf climbs the post; every other one drops down it.
-    const farRacked = cable.farChassisId != null ? rack.chassis.find((c) => c.id === cable.farChassisId) : undefined;
+    const farRacked = cable.farChassisId != null ? rackDevices(rack).find((c) => c.id === cable.farChassisId) : undefined;
     const up = farRacked != null && farRacked.positionU > shelf.positionU;
-    const lane = leaving.filter((l) => l.left === left && l.up === up).length;
-    const postX = left ? x0 - POST_PX / 2 - 8 : x0 + W + 8 + POST_PX / 2;
-    const b = { x: postX + (left ? 1 : -1) * (lane % 2 === 0 ? 0 : 4), y: up ? frontTop + 40 + lane * POST_LANE_PX : shelfY + DROP_PX + lane * POST_LANE_PX };
     const name = farName(cable.farChassisId);
     const farFace = cable.farPortId != null ? portFace.get(cable.farPortId) : undefined;
-    const tag = onShelfElsewhere
-      ? `to ${name ?? 'this shelf'}${farFace != null && farFace !== 'top' ? `, its ${FACE_WORD[farFace]}` : ''}`
-      : `to ${name ?? (cable.outsideCloset ? 'another closet' : '—')}${up ? ', above' : ''}`;
-    leaving.push({ left, up });
-    hangs.push({ id: cable.cableId, a, b, slack: up ? 0.04 : 0.12, stroke, tag, up, obstacles: [], ai: aiCable(cable.cableId) });
+    // A cable with nothing at its far end yet says so, rather than naming nothing.
+    const where = name ?? (cable.farChassisId == null && !cable.outsideCloset ? null : cable.outsideCloset ? 'another closet' : 'an unnamed device');
+    const tag =
+      where == null
+        ? 'loose end'
+        : onShelfElsewhere
+          ? `to ${name ?? 'this shelf'}${farFace != null && farFace !== 'top' ? `, its ${FACE_WORD[farFace]}` : ''}`
+          : `to ${where}${up ? ', above' : ''}`;
+    leaving.push({ id: cable.cableId, a, left, up, tag, stroke, ai: aiCable(cable.cableId) });
+  }
+  // Each place a post carries cables to gets one row of its own, so the tags never sit on one another;
+  // the cables to it land on that row side by side.
+  const rows = new Map<string, string[]>();
+  for (const l of leaving) {
+    const key = `${l.left ? 'L' : 'R'}${l.up ? 'U' : 'D'}|${l.tag}`;
+    rows.set(key, [...(rows.get(key) ?? []), l.id]);
+  }
+  const rowIndex = new Map<string, number>();
+  for (const key of rows.keys()) {
+    const side = key.slice(0, 2);
+    rowIndex.set(key, [...rowIndex.keys()].filter((k) => k.startsWith(side)).length);
+  }
+  for (const l of leaving) {
+    const key = `${l.left ? 'L' : 'R'}${l.up ? 'U' : 'D'}|${l.tag}`;
+    const row = rowIndex.get(key) ?? 0;
+    const nth = (rows.get(key) ?? []).indexOf(l.id);
+    const postX = l.left ? x0 - POST_PX / 2 - 8 : x0 + W + 8 + POST_PX / 2;
+    const b = { x: postX, y: (l.up ? frontTop + 40 + row * POST_LANE_PX : shelfY + DROP_PX + row * POST_LANE_PX) + nth * 3 };
+    hangs.push({ id: l.id, a: l.a, b, slack: l.up ? 0.04 : 0.12, stroke: l.stroke, tag: l.tag, up: l.up, obstacles: [], ai: l.ai, count: (rows.get(key) ?? []).length });
   }
 
   const select = (sel: Selection) => onSelect(sel);
@@ -647,9 +670,14 @@ export function ShelfRoom({ view: realView, shelfId, selected, paused, onSelect,
               </rect>
             );
           })}
+          {/* Where a cable runs down its post it can be clicked: the quick card speaks for it. Across the boxes it cannot,
+              so a thing under it still opens and drags. */}
+          {hangs.map((h) => (
+            <line key={`post-${h.id}`} className="shelf-room__hit" data-cable-id={h.id} x1={h.b.x} x2={h.b.x} y1={h.b.y} y2={h.b.y + (h.up ? -POST_LANE_PX : POST_LANE_PX)} />
+          ))}
           {tagsOf(hangs).map((h) =>
             h.tag != null ? (
-              <g key={`tag-${h.id}`} className="shelf-room__tag">
+              <g key={`tag-${h.id}`} className="shelf-room__tag" data-cable-id={h.id}>
                 <rect x={h.b.x < x0 ? h.b.x - 6 : h.b.x - h.tag.length * 6.2 - 2} y={h.up ? h.b.y - 22 : h.b.y + 6} width={h.tag.length * 6.2 + 8} height={16} />
                 <text className="shelf-room__mono" x={h.b.x < x0 ? h.b.x - 2 : h.b.x - h.tag.length * 6.2 + 2} y={h.up ? h.b.y - 10 : h.b.y + 18}>
                   {h.tag}
@@ -674,25 +702,26 @@ export function ShelfRoom({ view: realView, shelfId, selected, paused, onSelect,
   );
 }
 
-/** One tag for each run of cables to the same place down the same post: the last one's end, with a count. */
-function tagsOf<T extends { id: string; b: Pt; tag: string | null }>(hangs: readonly T[]): T[] {
-  const groups = new Map<string, T[]>();
+/** One tag for each place a post carries cables to, with a count: it speaks for its first cable. */
+function tagsOf<T extends { id: string; b: Pt; up: boolean; tag: string | null; count?: number }>(hangs: readonly T[]): T[] {
+  const groups = new Map<string, T>();
   for (const h of hangs) {
     if (h.tag == null) continue;
-    const key = `${h.tag}|${h.b.x > 0 ? Math.round(h.b.x / 40) : 0}`;
-    groups.set(key, [...(groups.get(key) ?? []), h]);
+    const key = `${h.tag}|${Math.round(h.b.x)}|${h.up}`;
+    if (!groups.has(key)) groups.set(key, h);
   }
-  return [...groups.values()].map((g) => {
-    const last = g[g.length - 1]!;
-    return g.length > 1 ? { ...last, tag: `${last.tag} ×${g.length}` } : last;
-  });
+  return [...groups.values()].map((h) => ((h.count ?? 1) > 1 ? { ...h, tag: `${h.tag} ×${h.count}` } : h));
 }
 
 /** One cable hanging between two points, swinging back to rest after either end moves. */
 function HangingCable({ id, a, b, slack, stroke, obstacles, ai }: { id: string; a: Pt; b: Pt; slack: number; stroke: string; obstacles: Obstacle[]; ai: boolean }): JSX.Element {
   const sway = useCableSway(id, true, a.x, a.y, b.x, b.y);
   const { d } = hangCable({ a: { ...a, dir: 1 }, b, slack, sway, ...(obstacles.length > 0 ? { obstacles } : {}) });
-  return <path className={`shelf-room__cable${ai ? ' shelf-room__cable--ai' : ''}`} d={d} style={{ stroke }} data-ai={ai ? 'adds' : undefined} />;
+  return (
+    <g data-cable-id={id}>
+      <path className={`shelf-room__cable${ai ? ' shelf-room__cable--ai' : ''}`} d={d} style={{ stroke }} data-ai={ai ? 'adds' : undefined} />
+    </g>
+  );
 }
 
 /** While dragging in the strip: how far the thing's front face is back from the shelf's lip, measured

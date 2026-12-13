@@ -10,6 +10,13 @@ export const DEVICE_SECTIONS = [
   { id: 'power', title: 'Power' },
   // ADR-0093: a load balancer's virtual addresses and pools; shown only on a load_balancer.
   { id: 'virtual', title: 'Virtual addresses' },
+  { id: 'containers', title: 'Containers' },
+  // MOD-11: the names a device answers or routes (the ones on a container are in Containers).
+  { id: 'hostnames', title: 'Hostnames' },
+  // MOD-12: the DNS servers a device runs and what they forward to (the ones in a container are in Containers).
+  { id: 'dns', title: 'DNS' },
+  // MOD-10: the Wi-Fi networks a device broadcasts, and a way to add one.
+  { id: 'wifi', title: 'Wi-Fi' },
   { id: 'management', title: 'Management' },
   { id: 'firmware', title: 'Firmware' },
   { id: 'about', title: 'About' },

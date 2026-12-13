@@ -4,7 +4,7 @@
 // The schema has Premises (a site), and racks stand in a named `row`; it has no Room. So the middle
 // level of Where is the rack's row, and the site is the premises the closet belongs to.
 
-import type { AllPremisesView, ClosetView, FixtureView, PortView } from '../../document/view';
+import { isSpotUnknown, rackDevices, type AllPremisesView, type ClosetView, type FixtureView, type PortView } from '../../document/view';
 import { findNode, readPremisesFields, type Document } from '../../document/model';
 
 export interface Place {
@@ -106,8 +106,8 @@ export function buildPlaceIndex(doc: Document | null, view: ClosetView): PlaceIn
     for (const rack of row.racks) {
       const rackPlace: Place = { site: ofRack.get(rack.id) ?? site, row: rack.row ?? '', rack: rack.label, rackId: rack.id, u: null };
       racks.set(rack.id, rackPlace);
-      for (const c of rack.chassis) {
-        const place = { ...rackPlace, u: c.positionU };
+      for (const c of rackDevices(rack)) {
+        const place = { ...rackPlace, u: isSpotUnknown(c) ? null : c.positionU };
         hosts.set(c.id, place);
         for (const p of c.ports) add(p, c.id, c.hostname || 'unnamed', 'chassis', c.role ?? '', place);
       }

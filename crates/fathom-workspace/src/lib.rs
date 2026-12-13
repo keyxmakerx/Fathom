@@ -44,9 +44,15 @@
 mod change;
 mod compact;
 mod doc_text;
+mod guards;
 mod retire;
 pub use change::*;
 pub use compact::*;
+pub use guards::{
+    guard_change, guard_save, guards_apply_to, refusal_words, EdgeAdd, EdgeFieldGuard, EdgeGuard,
+    FieldGuard, FieldWrite, NodeGuard, Refusal, Watch, EDGE_FIELD_GUARDS, EDGE_GUARDS,
+    FIELD_GUARDS, NODE_GUARDS,
+};
 pub use retire::{links_to_cables, live_links, refuse_retired_kinds, LINKS_TO_CABLES_LABEL};
 
 use std::collections::BTreeMap;

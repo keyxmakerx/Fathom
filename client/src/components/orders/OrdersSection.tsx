@@ -7,7 +7,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchOrder, fetchOrders, fetchOrderTypes, type Order, type OrderLine, type OrderTypeLine } from '../../api/orders';
 import { OpenOrderForm } from './OpenOrderForm';
 import { OrderPage } from './OrderPage';
-import { orderNumber, personWords, readyForYou, whenWords, whereItIs } from './orderModel';
+import { sharedRowWords, sharedWith, useOrderHolds } from './holdClashes';
+import { forYouWords, orderNumber, personWords, whenWords, whereItIs } from './orderModel';
+import type { OrderHold } from '../../api/orders';
 import './orders.css';
 
 /** At most this many open orders are opened for their "where it is" line; the rest say less. */
@@ -30,6 +32,8 @@ export function OrdersSection({ organisationId, refreshMs, onFull }: { organisat
   const [finished, setFinished] = useState<{ orders: OrderLine[]; people: Record<string, string> } | null | 'loading'>(null);
   const detailsRef = useRef(details);
   detailsRef.current = details;
+  // What open orders hold, asked again only when an order has moved.
+  const holds = useOrderHolds(organisationId, lines?.orders.map((l) => `${l.id}@${l.updatedAt}`).join('|') ?? '');
 
   const load = useCallback(() => {
     fetchOrderTypes(organisationId).then(
@@ -111,7 +115,7 @@ export function OrdersSection({ organisationId, refreshMs, onFull }: { organisat
         </p>
       ) : null}
       {lines !== null && lines.orders.length > 0 ? (
-        <OrderRows lines={lines.orders} people={lines.people} details={details} typeName={typeName} onOpen={(id) => setView({ kind: 'order', id, initial: details[id]?.order })} />
+        <OrderRows lines={lines.orders} people={lines.people} details={details} holds={holds} typeName={typeName} onOpen={(id) => setView({ kind: 'order', id, initial: details[id]?.order })} />
       ) : null}
       {finished === null ? (
         <button type="button" className="btn-quiet orders__finished" onClick={showFinished}>
@@ -132,12 +136,14 @@ function OrderRows({
   lines,
   people,
   details,
+  holds = [],
   typeName,
   onOpen,
 }: {
   lines: readonly OrderLine[];
   people: Record<string, string>;
   details: Record<string, { at: number; order: Order }>;
+  holds?: readonly OrderHold[];
   typeName: (id: string) => string;
   onOpen: (id: string) => void;
 }) {
@@ -151,7 +157,8 @@ function OrderRows({
       </li>
       {lines.map((l) => {
         const o = details[l.id]?.order;
-        const mine = o ? readyForYou(o) : [];
+        const mine = o ? forYouWords(o) : null;
+        const shared = sharedRowWords(sharedWith(holds, l.id));
         const customer = o?.definition.fields.find((f) => f.kind === 'text' && typeof o.answers[f.key] === 'string');
         return (
           <li key={l.id} className="orders__row" data-testid="order-row">
@@ -165,8 +172,15 @@ function OrderRows({
                 Opened {whenWords(l.openedAt)} by {personWords(people, l.openedBy)}
               </span>
             </span>
-            <span className="orders__where">{o ? whereItIs(o) : l.status === 'open' ? 'Open' : l.status === 'done' ? 'Done' : 'Cancelled'}</span>
-            <span className="orders__mine">{mine.length === 0 ? '' : mine.length === 1 ? <b>{mine[0].name}</b> : <b>{mine.length} jobs</b>}</span>
+            <span className="orders__where">
+              {o ? whereItIs(o) : l.status === 'open' ? 'Open' : l.status === 'done' ? 'Done' : 'Cancelled'}
+              {shared ? (
+                <span className="orders__shared" data-testid="order-row-shared">
+                  {shared}
+                </span>
+              ) : null}
+            </span>
+            <span className="orders__mine">{mine ? <b>{mine}</b> : ''}</span>
           </li>
         );
       })}

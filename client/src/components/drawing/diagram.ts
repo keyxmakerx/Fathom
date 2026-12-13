@@ -4,6 +4,7 @@
 
 import type { CableView, ClosetView } from "./contract";
 import type { FixtureView } from "../../document/view";
+import { rackDevices } from '../../document/view';
 
 export const BOX_W = 200;
 export const BOX_H = 64;
@@ -66,7 +67,7 @@ export function layoutDiagram(view: ClosetView): DiagramBox[] {
     if (fresh.length > 0) col += 1;
   };
   for (const rack of view.racks) {
-    const ordered = [...rack.chassis].sort(
+    const ordered = [...rackDevices(rack)].sort(
       (a, b) => b.positionU - a.positionU || a.id.localeCompare(b.id),
     );
     const onShelves = (rack.shelves ?? []).flatMap((s) =>

@@ -15,6 +15,7 @@ import {
 import type { Organisation } from '../../api/organisations';
 import { fetchPeople, removeAccess, secondSteward, type AccessRow, type People } from '../../api/people';
 import { fetchRules, setRule, type PlanRules } from '../../api/planApprovals';
+import { endFreeze, setFreeze, setStop } from '../../api/planStops';
 import { fetchTrailRules, saveTrailReading } from '../../api/logShipping';
 import type { Place, Scope } from '../../api/scopes';
 import { makeSteward, shareWith } from '../../api/share';
@@ -34,7 +35,8 @@ import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
 import { LogShippingPage } from './LogShippingPage';
 import { MailPage } from './MailPage';
-import { isOrganisationOnly, shownRail } from './stewardRail';
+import { isOrganisationOnly, shownRail, type StewardPage } from './stewardRail';
+import { SideRail } from '../ui/SideRail';
 import { ViewLinksPage } from './ViewLinksPage';
 import { NotFinishedMark } from '../ui/NotFinished';
 import { IpPlanPage } from './IpPlanPage';
@@ -71,7 +73,7 @@ export interface OrganisationTabProps {
   onCreateScope: (parentId: string | null, parentLabel: string, child: string) => void;
   scopeForm: ReactNode;
   /** ADR-0074: a steward sets a folder's kind of place and role. */
-  onSetPlace?: (scopeId: string, place: Place) => Promise<void>;
+  onSetPlace?: (scopeId: string, place: Place, servedBy?: string | null) => Promise<void>;
   /** ADR-0074 §8: what the NetBox import needs; absent, the Folders page has no import. */
   estate?: FoldersPanelProps['estate'];
   /** Someone a Steward named to connect AI apps, who is not an admin here: the tab is AI
@@ -297,8 +299,16 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
           estate={estate}
           planApproval={{
             rules: planRules,
-            onSet: async (scopeId, required) => {
-              await setRule(org, scopeId, required);
+            onSet: async (scopeId, kind, required) => {
+              await (kind === 'approval' ? setRule : setStop)(org, scopeId, required);
+              setPlanRules(await fetchRules(org));
+            },
+            onFreeze: async (scopeId, freeze) => {
+              await setFreeze(org, scopeId, freeze);
+              setPlanRules(await fetchRules(org));
+            },
+            onEndFreeze: async (scopeId, id) => {
+              await endFreeze(org, scopeId, id);
               setPlanRules(await fetchRules(org));
             },
           }}
@@ -498,26 +508,20 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
 
   return (
     <div className="org">
-      <nav className="org-rail" aria-label="Steward">
-        {shownRail({ waitingReady, organisationSteward }).map((group) => (
-          <div className="org-rail__group" key={group.heading} role="group" aria-label={group.heading}>
-            <div className="org-rail__heading">{group.heading}</div>
-            {group.entries.map((entry) => (
-              <button
-                key={entry.page}
-                type="button"
-                className={current === entry.page ? 'org-rail__item org-rail__item--on' : 'org-rail__item'}
-                data-testid={entry.page === 'people' || entry.page === 'folders' ? undefined : `rail-${entry.page}`}
-                aria-current={current === entry.page ? 'page' : undefined}
-                onClick={() => go({ kind: entry.page })}
-              >
-                {entry.page === 'waiting' && needs > 0 ? `${entry.label} (${needs})` : entry.label}
-                {entry.notFinished && <NotFinishedMark />}
-              </button>
-            ))}
-          </div>
-        ))}
-      </nav>
+      <SideRail<StewardPage>
+        label="Steward"
+        current={current as StewardPage}
+        onSelect={(next) => go({ kind: next })}
+        groups={shownRail({ waitingReady, organisationSteward }).map((group) => ({
+          heading: group.heading,
+          items: group.entries.map((entry) => ({
+            key: entry.page,
+            label: entry.page === 'waiting' && needs > 0 ? `${entry.label} (${needs})` : entry.label,
+            mark: entry.notFinished ? <NotFinishedMark /> : undefined,
+            testId: entry.page === 'people' || entry.page === 'folders' ? undefined : `rail-${entry.page}`,
+          })),
+        }))}
+      />
       <div className="org__body">
         <p className="home__muted" data-testid="steward-line">
           For whoever looks after this organisation: people, folders, passwords.

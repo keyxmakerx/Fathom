@@ -2,6 +2,7 @@
 // A free box is an unplaced sketch Device+Chassis with a LayoutPin; a Line joins two
 // boxes through LineEnd edges; a Label is a text label or an area. All pure, one batch each.
 
+import { batchLabel } from './batchLabel';
 import type { PortFace } from './compat';
 import { cascadeRemoval } from './cascade';
 import { createSketchDevice } from './commands';
@@ -143,7 +144,7 @@ export function tombstone(b: Build, nodeIds: Set<string>, edgeIds: Set<string>):
   for (const element of [...nodeIds, ...edgeIds]) b.ops.push({ type: 'tombstone', element, at: b.now, by: b.actor });
 }
 
-function int32(n: number): number {
+export function int32(n: number): number {
   if (!Number.isInteger(n) || n < -(2 ** 31) || n > 2 ** 31 - 1) throw new RangeError(`i32: ${n} is out of range`);
   return n;
 }
@@ -221,7 +222,7 @@ export function foldFrom(doc: Document, from: number, label?: string): Document 
   const added = doc.batches.slice(from);
   if (added.length === 0) return doc;
   if (added.length < 2 && label === undefined) return doc;
-  const merged = { ...added[0]!, ops: added.flatMap((x) => x.ops), ...(label !== undefined ? { label } : {}) };
+  const merged = { ...added[0]!, ops: added.flatMap((x) => x.ops), ...(label !== undefined ? { label: batchLabel(label) } : {}) };
   return { ...doc, batches: [...doc.batches.slice(0, from), merged] };
 }
 

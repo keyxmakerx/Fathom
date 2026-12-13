@@ -23,7 +23,7 @@ import {
 import { connectOneEnd, connectPorts, connectToOutside, disconnect, setCableField, setCableNeedsFinishing } from '../../document/cables';
 import { addCableRun, addCableTie, moveCableTie, removeCableRun, removeCableTie } from '../../document/cableRuns';
 import { foldFrom, removeFree, setLabel, setLineLabel } from '../../document/freeform';
-import { FieldValueError, setChassisField, setPortConsoleBaud, setPortMac, setDeviceField, setPassiveNodeField, setRackField, setRackHeight, setSurfaceLabel } from '../../document/edit';
+import { FieldValueError, setChassisField, setPortConnectionField, setPortConsoleBaud, setPortMac, setDeviceField, setPassiveNodeField, setRackField, setRackHeight, setSurfaceLabel } from '../../document/edit';
 import { edgesIn, findNode, readDeviceFields, type Document } from '../../document/model';
 import { copyName, hostnamesOf } from '../racks/pick';
 import { pinOnCanvas } from '../racks/canvasSpots';
@@ -32,6 +32,7 @@ import { fitCard, moveOptic, removeCard, setCardField, setOptic } from '../../do
 import { addTemplatePorts } from '../../document/plate';
 import { closeRackGaps, copyRack } from '../../document/rackTidy';
 import { swapModel } from '../../document/swapModel';
+import { acceptProxmox } from '../reading/proxmoxReview';
 
 /** Throws the same errors the document commands throw; `refusalFor` words them. `notice` is set
  * only by a duplicate whose copy landed unplaced. */
@@ -47,6 +48,8 @@ export function applyEditorChange(
     next = doc;
     for (const one of change.changes) next = applyEditorChange(next, one, catalogue, opts).doc;
     next = foldFrom(next, doc.batches.length);
+  } else if (change.kind === 'proxmox-accept') {
+    next = acceptProxmox(doc, change.deviceId, change.reading, new Set(change.keys), { ...opts, incomplete: change.incomplete });
   } else if (change.kind === 'cable-connect') {
     next = connectPorts(doc, change.fromPortId, change.toPortId, {}, opts);
   } else if (change.kind === 'device') {
@@ -187,7 +190,14 @@ export function applyEditorChange(
   } else if (change.kind === 'free-remove') {
     next = removeFree(doc, [change.id], opts);
   } else if (change.kind === 'port') {
-    next = change.field === 'console_baud' ? setPortConsoleBaud(doc, change.id, change.value, opts) : change.field === 'speed' ? setPortSpeed(doc, change.id, change.value, opts) : setPortMac(doc, change.id, change.value, opts);
+    next =
+      change.field === 'console_baud'
+        ? setPortConsoleBaud(doc, change.id, change.value, opts)
+        : change.field === 'speed'
+          ? setPortSpeed(doc, change.id, change.value, opts)
+          : change.field === 'connection_point' || change.field === 'circuit' || change.field === 'carrier'
+            ? setPortConnectionField(doc, change.id, change.field, change.value, opts)
+            : setPortMac(doc, change.id, change.value, opts);
   } else if (change.kind === 'add-sketch-ports') {
     next = addTemplatePorts(
       doc,

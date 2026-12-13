@@ -239,6 +239,25 @@ and `OP_WORK_CLASHES` mode 2 answers an order row for each hold on a plan's devi
 *Decision 5, dragging:* jobs and stages are dragged (or moved with Alt and the arrows), + Job and
 + Stage add one, and each move rewrites only the lines that move.
 
+## Added 12 December: sign-offs end to end, and orders that hold the same thing (card r169)
+
+The owner's r169 asked for stage approvals end to end and orders in the work-clash check before
+feature complete; the director accepted these defaults the same day.
+
+20. **A stage waiting for its sign-off may be sent back instead.** Whoever may sign it off (decision
+    17, the same people and the same exclusions) may send it back with a reason, to the stage itself
+    (its jobs start again) or to an earlier stage in its lane (that stage and every later one in the
+    lane start again, as a job's `send_back` does). It is recorded as a `send_back` with `stage`,
+    `to` and `reason`, so no new action word. A stage waiting for your sign-off shows in the Work
+    tab's "For you" column, and a Steward marks a stage as needing a sign-off on the board as well as
+    in the file. `approve_plans` stays the only sign-off power.
+21. **Two open orders holding the same thing are shown, and never stopped.** Two holds meet when
+    they name the same port, or the same device when either holds it whole (`Ref::meets`, the one
+    rule). The order page, the Work tab's order row and the device and port picker each say which
+    other order holds it, from the server's answer (`GET .../orders/holds` adds `meets`;
+    `POST .../orders/holds/meet` answers for what is about to be picked). Plans and It's down issues
+    on what an order holds, across designs, are the server's work index (issue #381).
+
 The two later items from r105 are issues #315 (a Steward makes a clash a hard stop for a folder)
 and #316 (change freezes).
 

@@ -4,7 +4,7 @@ import type { Facing } from '../components/drawing/elevation';
 import { faceplateItem } from '../components/drawing/elevation';
 import { portKindFor } from '../components/drawing/portGlyph';
 import type { PortKind } from '../components/ports';
-import type { ChassisView, OccupantView, PortView, RackView, ShelfView } from '../document/view';
+import { rackDevices, rackSpot, type ChassisView, type OccupantView, type PortView, type RackView, type ShelfView } from '../document/view';
 import { contentHeightMm, type PaperSize } from './paper';
 import { physicalBottomRow, physicalTopRow, unitRangeLabel } from './units';
 
@@ -44,12 +44,13 @@ function cabledCount(ports: readonly { cable: unknown }[]): string {
 }
 
 /** Every chassis and every shelf occupant in `rack`, top to bottom — a
- * shelf's own occupants are listed at the shelf's unit, named. */
-export function rackDeviceRows(rack: Pick<RackView, 'heightU' | 'unitNumbering' | 'chassis' | 'shelves'>, hideSensitive: boolean): RackDeviceRow[] {
-  const chassisRows = rack.chassis.map((c) => ({
+ * shelf's own occupants are listed at the shelf's unit, named; a device whose
+ * spot is unknown (#295) comes last, saying so. */
+export function rackDeviceRows(rack: Pick<RackView, 'heightU' | 'unitNumbering' | 'chassis' | 'spotUnknown' | 'shelves'>, hideSensitive: boolean): RackDeviceRow[] {
+  const chassisRows = rackDevices(rack).map((c) => ({
     positionU: c.positionU,
     row: {
-      unit: unitRangeLabel(rack.heightU, rack.unitNumbering, c.positionU, c.heightU),
+      unit: rackSpot(c, () => unitRangeLabel(rack.heightU, rack.unitNumbering, c.positionU, c.heightU)),
       name: c.hostname || ABSENT,
       model: c.model || ABSENT,
       serial: hideSensitive ? ABSENT : (c.serial ?? ABSENT),

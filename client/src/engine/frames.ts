@@ -28,11 +28,8 @@ const fieldKeysFiles = import.meta.glob('../../../schema/field-keys.yaml', {
   import: 'default',
 }) as Record<string, string>;
 
-/** `dictionary.rs`'s own `FIELD_KEYS_SOURCE` — the name the reference
- * encoder (`crates/fathom-artifact/src/dictionary.rs`) gives the registry in
- * the frame. The module keys on the role byte, never on this name, but the
- * reference encoder is the thing to match rather than invent a second
- * spelling of. */
+/** The registry's name in the frame, as `crates/fathom-wasm/tests/common` packs it. The module
+ * keys on the role byte, never on this name. */
 const FIELD_KEYS_NAME = 'schema/field-keys.yaml';
 
 function fieldKeysText(): string {
@@ -87,6 +84,20 @@ export function packDict(dict: PlatformDictionary): Uint8Array {
  * 0 and the 1-based index here in bits 1-3; no platform means the engine detects. */
 export const PASTE_PLATFORMS = ['junos-srx', 'junos-ex', 'edgeos', 'opnsense', 'routeros', 'pfsense', 'linux-host', 'omada-sw', 'unifi-sw', 'eos'] as const;
 export type PastePlatform = (typeof PASTE_PLATFORMS)[number];
+
+/** The platform names as a person says them, for the "which device is this from?" question and a refusal. */
+export const PLATFORM_WORDS: Readonly<Record<PastePlatform, string>> = {
+  'junos-srx': 'Juniper SRX',
+  'junos-ex': 'Juniper EX',
+  edgeos: 'Ubiquiti EdgeOS',
+  opnsense: 'OPNsense',
+  routeros: 'MikroTik RouterOS',
+  pfsense: 'pfSense',
+  'linux-host': 'Linux (ip addr)',
+  'omada-sw': 'TP-Link Omada switch',
+  'unifi-sw': 'UniFi switch',
+  eos: 'Arista EOS',
+};
 
 /** `OP_PASTE`'s frame (`shell.rs`'s `Shell::paste`): an 8-byte little-endian
  * clock, 16 bytes of entropy, one confirm byte, then the pasted text

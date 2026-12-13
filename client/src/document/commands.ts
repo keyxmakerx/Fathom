@@ -132,12 +132,10 @@ function readNumber(entry: FieldEntry | undefined): number | undefined {
 
 function occupiedRanges(doc: Document, rackId: string, exceptChassisId?: string): Array<[number, number]> {
   return edgesIn(doc, rackId, 'MountedIn')
-    .filter((e) => e.from !== exceptChassisId)
+    .filter((e) => e.from !== exceptChassisId && readNumber(e.fields['MountedIn.position_u']) !== undefined)
     .map((e) => {
-      const positionU = readNumber(e.fields['MountedIn.position_u']);
-      if (positionU === undefined) {
-        throw new Error(`MountedIn edge "${e.id}" has no MountedIn.position_u set`);
-      }
+      // A box with no `position_u` is in the rack's "spot unknown" strip (0.47, #295): it takes no unit.
+      const positionU = readNumber(e.fields['MountedIn.position_u'])!;
       // Absent height renders as 1U and is MARKED unstated (ADR-0036) — the
       // conservative width for an overlap check when nobody has counted it.
       const heightU = readNumber(e.fields['MountedIn.height_u']) ?? 1;
@@ -986,7 +984,8 @@ export function resizeShelf(
     }
     for (const edge of edgesIn(doc, rackId, 'MountedIn')) {
       if (edge.id === mounted.id) continue;
-      const lo = readNumber(edge.fields['MountedIn.position_u']) ?? 1;
+      const lo = readNumber(edge.fields['MountedIn.position_u']);
+      if (lo === undefined) continue; // in the spot-unknown strip, so in nobody's way
       const hi = lo + (readNumber(edge.fields['MountedIn.height_u']) ?? 1) - 1;
       if (position <= hi && lo <= top) {
         throw new ShelfResizeError(shelfId, `${nameOfMounted(doc, edge.from)} is in U${lo}${hi > lo ? `-${hi}` : ''}, in the way of ${label}`);
@@ -1289,6 +1288,51 @@ export function fixTo(doc: Document, itemId: string, targetId: string, fields: F
  * "A chassis on a shelf or a surface has no unit" — no `MountedIn` edge is
  * written for either, so there is no `positionU`/`heightU` to read.
  */
+/** A new `MountedIn` from `itemId` into `rackId`, with its fields. `positionU` absent writes none: the
+ * box is in the rack at a spot nobody knows yet (#295). Checks nothing; callers check first. */
+function addMountedIn(
+  doc: Document,
+  now: number,
+  actor: string,
+  itemId: string,
+  rackId: string,
+  at: { positionU?: number; heightU: number; face: 'front' | 'rear' },
+): { doc: Document; ops: Op[] } {
+  const prov = assertHand(doc, { assertedAt: now, assertedBy: actor });
+  let working = prov.doc;
+  const mountedId = formatEdgeId('MountedIn', newUlid(now));
+  const fields: Record<string, FieldEntry> = {};
+  const ops: Op[] = [{ type: 'add_edge', edge: mountedId, from: itemId, to: rackId, prov: prov.id }];
+  const put = (key: string, value: FieldEntry['value']): void => {
+    const built = setField(working, now, actor, mountedId, undefined, key, value);
+    working = built.doc;
+    fields[key] = built.entry;
+    ops.push(built.op);
+  };
+  if (at.positionU !== undefined) put('MountedIn.position_u', uint(at.positionU, 8));
+  put('MountedIn.height_u', uint(at.heightU, 8));
+  put('MountedIn.face', token(at.face));
+  working = withEdge(working, { id: mountedId, from: itemId, to: rackId, prov: prov.id, fields });
+  return { doc: working, ops };
+}
+
+/** Puts `itemId` in `rackId` at an unknown unit (#295): it draws in the rack's "spot unknown" strip
+ * until someone drags it to a unit. Whatever placed it before is retired, in the same batch. */
+export function mountSpotUnknown(doc: Document, itemId: string, rackId: string, heightU: number, opts?: Actor): Document {
+  requireLiveItem(doc, itemId, 'a Chassis or PassiveNode');
+  rackHeightU(doc, rackId); // refuses a rack this document does not have
+  const { actor, now } = resolve(opts);
+  let working = doc;
+  const ops: Op[] = [];
+  const existing = livePlacementEdge(doc, itemId);
+  if (existing) {
+    working = { ...working, edges: working.edges.map((e) => (e.id === existing.id ? { ...e, absentSince: now } : e)) };
+    ops.push({ type: 'tombstone', element: existing.id, at: now, by: actor });
+  }
+  const mounted = addMountedIn(working, now, actor, itemId, rackId, { heightU: Math.max(1, Math.trunc(heightU)), face: 'front' });
+  return withBatch(mounted.doc, { id: newUlid(now), label: 'in rack, spot unknown', ops: [...ops, ...mounted.ops] });
+}
+
 export function movePlacement(doc: Document, itemId: string, placement: Placement, opts?: Actor): Document {
   requireLiveItem(doc, itemId, 'a Chassis or PassiveNode');
   const { actor, now } = resolve(opts);
@@ -1308,32 +1352,9 @@ export function movePlacement(doc: Document, itemId: string, placement: Placemen
     const heightU = priorHeightU ?? 1;
     checkPlacement(working, placement.rackId, rackHeightU(working, placement.rackId), placement.positionU, heightU, itemId);
 
-    const mountedProv = assertHand(working, { assertedAt: now, assertedBy: actor });
-    working = mountedProv.doc;
-    const mountedId = formatEdgeId('MountedIn', newUlid(now));
-    const positionEntry = setField(working, now, actor, mountedId, undefined, 'MountedIn.position_u', uint(placement.positionU, 8));
-    working = positionEntry.doc;
-    const heightEntry = setField(working, now, actor, mountedId, undefined, 'MountedIn.height_u', uint(heightU, 8));
-    working = heightEntry.doc;
-    const faceEntry = setField(working, now, actor, mountedId, undefined, 'MountedIn.face', token(placement.face));
-    working = faceEntry.doc;
-    working = withEdge(working, {
-      id: mountedId,
-      from: itemId,
-      to: placement.rackId,
-      prov: mountedProv.id,
-      fields: {
-        'MountedIn.position_u': positionEntry.entry,
-        'MountedIn.height_u': heightEntry.entry,
-        'MountedIn.face': faceEntry.entry,
-      },
-    });
-    ops.push(
-      { type: 'add_edge', edge: mountedId, from: itemId, to: placement.rackId, prov: mountedProv.id },
-      positionEntry.op,
-      heightEntry.op,
-      faceEntry.op,
-    );
+    const mounted = addMountedIn(working, now, actor, itemId, placement.rackId, { positionU: placement.positionU, heightU, face: placement.face });
+    working = mounted.doc;
+    ops.push(...mounted.ops);
   } else if (placement.kind === 'shelf') {
     requireShelf(working, placement.shelfId);
     if (occupiedSlots(working, placement.shelfId, itemId).has(placement.slot)) {
@@ -1566,6 +1587,16 @@ export function addSketchPortRange(doc: Document, chassisId: string, fields: Add
   return withBatch(working, batch);
 }
 
+/** What removing a hand-typed port takes away: the port, its `HasPort` edge and the `Terminates`
+ * edge of any cable plugged into it, in that order. Shared by `removeSketchPort` and the face
+ * editor's model update (`plate.ts`), which removes ports inside a larger batch. */
+export function sketchPortRemoval(doc: Document, chassisId: string, portId: string): { node: string; edges: string[] } {
+  requireLiveItem(doc, chassisId, 'Chassis');
+  const hasPort = edgesOut(doc, chassisId, 'HasPort').find((e) => e.to === portId);
+  if (!hasPort) throw new UnknownReferenceError(portId, 'a port on this chassis');
+  return { node: portId, edges: [hasPort.id, ...edgesIn(doc, portId, 'Terminates').map((e) => e.id)] };
+}
+
 /**
  * ADR-0051 §1 — the reverse of `addSketchPort`: tombstones the port and its
  * `HasPort` edge, and the `Terminates` edge of a cable plugged into it, all
@@ -1577,23 +1608,15 @@ export function addSketchPortRange(doc: Document, chassisId: string, fields: Add
  * here — a real cycle): the cable survives, only its end goes.
  */
 export function removeSketchPort(doc: Document, chassisId: string, portId: string, opts?: Actor): Document {
-  requireLiveItem(doc, chassisId, 'Chassis');
-  const hasPort = edgesOut(doc, chassisId, 'HasPort').find((e) => e.to === portId);
-  if (!hasPort) throw new UnknownReferenceError(portId, 'a port on this chassis');
-
+  const { node, edges } = sketchPortRemoval(doc, chassisId, portId);
   const { actor, now } = resolve(opts);
-  const terminations = edgesIn(doc, portId, 'Terminates');
-  const gone = new Set([hasPort.id, ...terminations.map((e) => e.id)]);
+  const gone = new Set(edges);
   const working: Document = {
     ...doc,
-    nodes: doc.nodes.map((n) => (n.id === portId ? { ...n, absentSince: now } : n)),
+    nodes: doc.nodes.map((n) => (n.id === node ? { ...n, absentSince: now } : n)),
     edges: doc.edges.map((e) => (gone.has(e.id) ? { ...e, absentSince: now } : e)),
   };
-  const ops: Op[] = [
-    { type: 'tombstone', element: portId, at: now, by: actor },
-    { type: 'tombstone', element: hasPort.id, at: now, by: actor },
-    ...terminations.map((e): Op => ({ type: 'tombstone', element: e.id, at: now, by: actor })),
-  ];
+  const ops: Op[] = [node, ...edges].map((element): Op => ({ type: 'tombstone', element, at: now, by: actor }));
   const batch: Batch = { id: newUlid(now), label: 'remove sketch port', ops };
   return withBatch(working, batch);
 }

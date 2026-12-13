@@ -93,8 +93,9 @@ fn rule_node(out: &fathom_ingest::IngestOutput, uuid: &str) -> usize {
 fn the_dictionary_compiles_and_declares_its_platform() {
     let d = dict();
     assert_eq!(d.platform(), "opnsense");
-    // Six for the rules CSV; the rest are `config-xml.yaml` and `secrets-xml.yaml`.
-    assert_eq!(d.entry_count(), 20);
+    // Six for the rules CSV; the rest are `config-xml.yaml` and `secrets-xml.yaml`,
+    // which grow as the reader reads more of the file, so the count is not pinned.
+    assert!(d.entry_count() > 6, "the XML entries did not load");
 }
 
 /// The sniff must never claim a Junos paste. Cheap to check and expensive to
@@ -699,9 +700,10 @@ fn the_read_is_deterministic() {
 /// `include_str!`'d and started arriving over `OP_DICT` from the page, and this
 /// dictionary followed it rather than being the one exception. So the thing
 /// under test changed with it — not *"are the embedded bytes the disk's bytes"*,
-/// which the compiler used to guarantee and the artifact assembler now guards
-/// (`fathom-artifact`'s `tests/artifact.rs`), but *"does the route the browser
-/// actually takes read the same"*. `dictionary_from_host` never opens the schema
+/// which the compiler used to guarantee (in production the browser now hands in
+/// the server's installed engines, ADR-0044 Phase 5, held to the shipped
+/// dictionaries' secret floor by `fathom-server`'s `engines.rs`), but *"does the
+/// route the browser actually takes read the same"*. `dictionary_from_host` never opens the schema
 /// tree, so equal bytes are not by themselves equal behaviour.
 #[test]
 fn the_handed_in_opnsense_dictionary_reads_what_the_disk_reads() {

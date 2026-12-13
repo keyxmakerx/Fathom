@@ -6,6 +6,7 @@ import { placeFormLabel, placeRoleLabel, takesRole } from '../organisation/place
 import { BuildingPlan } from './BuildingPlan';
 import { closetsOf } from './doorScan';
 import { mapView, stopInside, type MapBox, type UpperStop } from './placesMap';
+import { EstateOverview, type OverviewData } from './EstateOverview';
 import './places.css';
 
 /** What a box is called in the counts under it. */
@@ -37,6 +38,8 @@ export interface PlacesMapProps {
     designs: readonly DesignSummary[];
     onDesignMade: (design: DesignSummary) => void;
   };
+  /** ADR-0095: what the Every site stop needs to be the overview. Absent, it stays a list of boxes. */
+  overview?: OverviewData;
 }
 
 /**
@@ -44,7 +47,7 @@ export interface PlacesMapProps {
  * in; a closet opens its design. A hub has a double border, and many small sites fold into a
  * counted stack that unfolds on a click.
  */
-export function PlacesMap({ scopes, currentScopeId, stop, focusId, designScopeIds, onGo, onOpenScope, onBack, floorPlan }: PlacesMapProps) {
+export function PlacesMap({ scopes, currentScopeId, stop, focusId, designScopeIds, onGo, onOpenScope, onBack, floorPlan, overview }: PlacesMapProps) {
   const view = mapView(scopes, stop, focusId, currentScopeId, designScopeIds);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const inside = stopInside(stop);
@@ -89,7 +92,9 @@ export function PlacesMap({ scopes, currentScopeId, stop, focusId, designScopeId
         </button>
       </header>
 
-      {shown.length === 0 && view.stacks.length === 0 ? (
+      {stop === 'estate' && overview != null && view.boxes.length + view.stacks.length > 0 ? (
+        <EstateOverview boxes={[...view.boxes, ...view.stacks.flatMap((s) => s.boxes)]} scopes={scopes} data={overview} onOpen={open} />
+      ) : shown.length === 0 && view.stacks.length === 0 ? (
         <p className="places-map__empty">
           {stop === 'estate'
             ? 'No sites you can see yet. A steward makes them in Home › Steward › Folders.'
@@ -152,7 +157,7 @@ function PlaceWords({ scope }: { scope: Scope }) {
   );
 }
 
-function PlaceBox({ box, opens, onOpen }: { box: MapBox; opens: boolean; onOpen: () => void }) {
+export function PlaceBox({ box, opens, onOpen }: { box: MapBox; opens: boolean; onOpen: () => void }) {
   const { scope } = box;
   const words = INSIDE_WORD[scope.kind] ?? ['folder', 'folders'];
   const counts = [

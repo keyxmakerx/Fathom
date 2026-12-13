@@ -172,7 +172,19 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // `DhcpServer` joins `Placeable`, +1 (its pin). `ServesDhcpOn` is REFERENCE.
     // 169 -> 175 (load balancers, schema 0.43): `HasVirtualServer`, `HasLbPool`, `HasPoolMember`,
     // +3; the three kinds join `Placeable`, +3 (their pins). `UsesPool` and `SnatFrom` are REFERENCE.
-    assert_eq!(resolved, 175, "the containment pair set moved");
+    // 175 -> 184 (Wi-Fi, hostnames and DNS, schema 0.47): `HasWifiNetwork` (Site, WifiNetwork),
+    // `HasHostname` (Site, Hostname), `HasDnsZone` (Site, DnsZone), and `HasDnsServer` over
+    // `DnsHost` (Device, DnsServer) and (Container, DnsServer), +5; the four kinds join
+    // `Placeable`, +4 (their pins). `Broadcasts`, `ServedBy`, `RoutedVia`, `Serves` and
+    // `Forwards` are REFERENCE.
+    // 184 -> 185 (the By network arrangement, schema 0.48, ADR-0095): `HasArrangementPin`
+    // (Chassis, ArrangementPin), +1. `ArrangementPin` is itself a pin, so it is not `Placeable`.
+    // 185 -> 190 (guests on a hypervisor, schema 0.49): `HasGuest` (Device, Guest) and
+    // `HasGuestNic` (Guest, GuestNic), +2; `Guest` and `GuestNic` join `Placeable`, +2 (their
+    // pins); `Guest` joins `Notable`, +1 (`HasNote`). `VNicOn` and `BridgePort` are REFERENCE.
+    // 190 -> 192 (drawn faces, schema 0.50): `HasMark` (Chassis, FaceMark), +1; `FaceMark` joins
+    // `Placeable`, +1 (its pin).
+    assert_eq!(resolved, 192, "the containment pair set moved");
 
     // The 43 containment kinds are all still containment kinds, and every
     // kind but `LearnedRoute` and `Site` is somebody's containment child.
@@ -217,7 +229,13 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // 76 (NAT pools, schema 0.39): `HasNatPool` (Device -> NatPool).
     // 77 (DHCP servers, schema 0.41): `HasDhcpServer` (Device -> DhcpServer).
     // 80 (load balancers, schema 0.43): `HasVirtualServer`, `HasLbPool`, `HasPoolMember`.
-    assert_eq!(containment, 80);
+    // 84 (Wi-Fi, hostnames and DNS, schema 0.47): `HasWifiNetwork`, `HasHostname`,
+    // `HasDnsServer` (DnsHost -> DnsServer), `HasDnsZone`.
+    // 85 (the By network arrangement, schema 0.48): `HasArrangementPin` (Chassis -> ArrangementPin).
+    // 87 (guests on a hypervisor, schema 0.49): `HasGuest` (Device -> Guest), `HasGuestNic`
+    // (Guest -> GuestNic). `VNicOn` and `BridgePort` are REFERENCE.
+    // 88 (drawn faces, schema 0.50): `HasMark` (Chassis -> FaceMark).
+    assert_eq!(containment, 88);
     let orphans: Vec<&str> = NodeKind::ALL
         .into_iter()
         .filter(|child| {

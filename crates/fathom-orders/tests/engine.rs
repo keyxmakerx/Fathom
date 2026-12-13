@@ -821,3 +821,137 @@ fn reassign_to_another_team_moves_who_may_work_on_it() {
     run.finish("bob@beta", "j");
     assert_eq!(run.order.status(), OrderStatus::Done);
 }
+
+fn send_back_stage(stage: &str, to: &str, reason: &str) -> Action {
+    Action::SendBackStage {
+        stage: stage.into(),
+        to: to.into(),
+        reason: reason.into(),
+    }
+}
+
+/// Brings a 10G DIA order to Design waiting for its sign-off.
+fn dia_at_design_sign_off() -> Run {
+    let mut r = Run::new(starter("dia.yaml"), "ana@order-desk", dia_answers("10G"));
+    r.finish("ana@order-desk", "check");
+    r.act(
+        "bo@network-design",
+        Action::Answer {
+            field: "edge_port".into(),
+            value: Some(port("Et49")),
+            reason: None,
+        },
+    );
+    r.finish("bo@network-design", "port");
+    r.finish("cy@ip-design", "addresses");
+    assert_eq!(
+        r.order.stage("design").unwrap().status,
+        StageStatus::AwaitingSignOff
+    );
+    r
+}
+
+#[test]
+fn a_stage_waiting_for_its_sign_off_is_sent_back_to_its_jobs() {
+    let mut r = dia_at_design_sign_off();
+    // Only someone who may sign it off may send it back, and with a reason.
+    let e = r.refused(
+        "dee@network-design",
+        send_back_stage("design", "design", "x"),
+    );
+    assert!(e.contains("approve_plans"), "{e}");
+    let e = r.refused(
+        "bo@network-design",
+        send_back_stage("design", "design", "x"),
+    );
+    assert!(e.contains("worked on"), "{e}");
+    let e = r.refused("ana@order-desk", send_back_stage("design", "design", "x"));
+    assert!(e.contains("opened the order"), "{e}");
+    let e = r.refused("lead@ip-design", send_back_stage("design", "design", "  "));
+    assert!(e.contains("say why"), "{e}");
+    // Never forward, never to another lane's stage, never a stage not waiting.
+    let e = r.refused(
+        "lead@ip-design",
+        send_back_stage("design", "provision", "x"),
+    );
+    assert!(e.contains("earlier stage in its lane"), "{e}");
+    let e = r.refused("lead@ip-design", send_back_stage("design", "nowhere", "x"));
+    assert!(e.contains("earlier stage in its lane"), "{e}");
+    let e = r.refused("lead@ip-design", send_back_stage("order", "order", "x"));
+    assert!(e.contains("doesn't ask for a sign-off"), "{e}");
+
+    r.act(
+        "lead@ip-design",
+        send_back_stage("design", "design", "Use the /29 from the new range"),
+    );
+    let design = r.order.stage("design").unwrap();
+    assert_eq!(design.status, StageStatus::Running);
+    assert_eq!(design.approved_by, None);
+    assert_eq!(r.status("addresses"), JobStatus::Ready);
+    assert_eq!(r.status("port"), JobStatus::Ready);
+    assert_eq!(r.status("check"), JobStatus::Done, "earlier stages stand");
+    assert_eq!(r.status("configure"), JobStatus::NotStarted);
+    let e = r.refused(
+        "lead@ip-design",
+        Action::Approve {
+            stage: "design".into(),
+        },
+    );
+    assert!(e.contains("isn't waiting"), "{e}");
+
+    // Done again, it waits for a sign-off again, and the same person may give it.
+    r.finish("bo@network-design", "port");
+    r.finish("cy@ip-design", "addresses");
+    r.act(
+        "lead@ip-design",
+        Action::Approve {
+            stage: "design".into(),
+        },
+    );
+    assert_eq!(r.status("configure"), JobStatus::Ready);
+
+    let again = Order::replay(starter("dia.yaml"), r.order.events()).expect("replays");
+    assert_eq!(again.events(), r.order.events());
+    assert_eq!(again.stage("design"), r.order.stage("design"));
+}
+
+#[test]
+fn a_stage_sent_back_to_an_earlier_stage_starts_the_lane_again_from_there() {
+    let mut r = dia_at_design_sign_off();
+    r.act(
+        "steward",
+        send_back_stage("design", "order", "The contract isn't signed"),
+    );
+    assert_eq!(r.status("check"), JobStatus::Ready);
+    assert_eq!(r.status("addresses"), JobStatus::NotStarted);
+    assert_eq!(
+        r.order.stage("design").unwrap().status,
+        StageStatus::NotStarted
+    );
+    assert!(r.order.job("check").unwrap().ticks.is_empty());
+}
+
+#[test]
+fn a_hold_meets_the_same_port_or_a_whole_device() {
+    let r = |design: &str, device: &str, port: Option<&str>| Ref {
+        design: design.into(),
+        device: device.into(),
+        port: port.map(Into::into),
+    };
+    let et49 = r("design:edge", "device:pe1", Some("Et49"));
+    assert!(et49.meets(&r("design:edge", "device:pe1", Some("Et49"))));
+    assert!(
+        et49.meets(&r("design:edge", "device:pe1", None)),
+        "the device whole"
+    );
+    assert!(r("design:edge", "device:pe1", None).meets(&et49));
+    assert!(
+        !et49.meets(&r("design:edge", "device:pe1", Some("Et50"))),
+        "another port"
+    );
+    assert!(!et49.meets(&r("design:edge", "device:pe2", Some("Et49"))));
+    assert!(
+        !et49.meets(&r("design:core", "device:pe1", Some("Et49"))),
+        "another design"
+    );
+}

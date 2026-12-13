@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { describeError } from '../../api/invitations';
-import { fetchMailPage, type MailPageData, type SentMail } from '../../api/mail';
+import { fetchMailPage, setMailTitles, type MailPageData, type SentMail } from '../../api/mail';
 import { dateTimeLabel } from './model';
 
 type Load = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; value: MailPageData };
@@ -23,7 +23,20 @@ export function howItWent(m: SentMail): string {
 }
 
 /** The page, given what the server answered. Separate so a test can render it without a server. */
-export function MailView({ data, onRefresh, busy }: { data: MailPageData; onRefresh: () => void; busy: boolean }) {
+export function MailView({
+  data,
+  onRefresh,
+  busy,
+  onTitles,
+  titlesError = null,
+}: {
+  data: MailPageData;
+  onRefresh: () => void;
+  busy: boolean;
+  /** Turns titles in notices on or off; absent while it cannot be changed. */
+  onTitles?: (titles: boolean) => void;
+  titlesError?: string | null;
+}) {
   return (
     <section className="org-page" data-testid="steward-mail">
       <div className="org-page__title">Mail</div>
@@ -62,14 +75,46 @@ export function MailView({ data, onRefresh, busy }: { data: MailPageData; onRefr
               yourself.
             </td>
           </tr>
-          <tr className="org-mail__later">
+          <tr>
             <td>
               <strong>Work and order notices</strong>
             </td>
-            <td>Not yet. They come with the Work screens, and each person will choose their own.</td>
+            <td>
+              Work assigned to someone, started, done, due tomorrow or not gone to plan, and receipts for orders. Each person chooses
+              their own, at once, in a daily digest or not at all, under Your account. Never about their own change.
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <strong>Security notices</strong>
+            </td>
+            <td>
+              A sign-in from a new place, a changed mail address, an AI key stopped by someone else. Always on, to the person
+              themselves.
+            </td>
           </tr>
         </tbody>
       </table>
+      <label className="org-mail__titles">
+        <input
+          type="checkbox"
+          checked={data.titles}
+          disabled={busy || onTitles === undefined}
+          onChange={(e) => onTitles?.(e.target.checked)}
+          data-testid="steward-mail-titles"
+        />{' '}
+        Put titles and names in notices
+      </label>
+      <p className="org-field__hint">
+        {data.titles
+          ? 'A notice reads “W-12 “Replace core switch” was assigned to you by Sam Lee.” Turn this off if titles or names say more than a mailbox should hold.'
+          : 'A notice reads “W-12 was assigned to you.” and nothing more: the title is only in Fathom.'}
+      </p>
+      {titlesError && (
+        <p className="home__error" role="alert">
+          {titlesError}
+        </p>
+      )}
       <div className="org-mail__head">
         <div className="org-field__label">Sent for this organisation</div>
         <button type="button" className="btn btn-small" disabled={busy} onClick={onRefresh} data-testid="steward-mail-refresh">
@@ -116,6 +161,7 @@ export function MailView({ data, onRefresh, busy }: { data: MailPageData; onRefr
 export function MailPage({ organisationId }: { organisationId: string }) {
   const [load, setLoad] = useState<Load>({ status: 'loading' });
   const [busy, setBusy] = useState(false);
+  const [titlesError, setTitlesError] = useState<string | null>(null);
 
   const reload = useCallback(() => {
     setBusy(true);
@@ -143,5 +189,23 @@ export function MailPage({ organisationId }: { organisationId: string }) {
       </section>
     );
   }
-  return <MailView data={load.value} onRefresh={reload} busy={busy} />;
+  const value = load.value;
+  const onTitles = (titles: boolean) => {
+    // Shown at once; the server's answer, or what it still holds after a refusal, follows.
+    setLoad({ status: 'ready', value: { ...value, titles } });
+    setBusy(true);
+    setTitlesError(null);
+    setMailTitles(organisationId, titles).then(
+      (shown) => {
+        setLoad({ status: 'ready', value: { ...value, titles: shown } });
+        setBusy(false);
+      },
+      (e: unknown) => {
+        setLoad({ status: 'ready', value });
+        setTitlesError(describeError(e));
+        setBusy(false);
+      },
+    );
+  };
+  return <MailView data={value} onRefresh={reload} busy={busy} onTitles={onTitles} titlesError={titlesError} />;
 }

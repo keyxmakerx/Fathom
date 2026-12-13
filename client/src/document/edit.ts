@@ -111,7 +111,7 @@ function identifierOrRefuse(field: string, value: string): FieldEntry['value'] {
  * module's private helper. ADR-0053 §2 — `existing`, when given, is archived
  * into `doc.history` first (`model.ts`'s `archiveField`), the same
  * `archive_replaced` mirror `commands.ts`'s own `setField` makes. */
-function setFieldEntry(
+export function setFieldEntry(
   working: Document,
   now: number,
   actor: string,
@@ -282,7 +282,10 @@ function mountedTop(edge: GraphEdge): number {
     const entry = edge.fields[key];
     return entry && entry.presence === 'set' && typeof entry.value === 'number' ? entry.value : undefined;
   };
-  return (read('MountedIn.position_u') ?? 1) + (read('MountedIn.height_u') ?? 1) - 1;
+  const position = read('MountedIn.position_u');
+  // In the spot-unknown strip (#295): it reaches no unit, so it never holds a rack's height up.
+  if (position === undefined) return 0;
+  return position + (read('MountedIn.height_u') ?? 1) - 1;
 }
 
 /**
@@ -358,6 +361,35 @@ export function setPortMac(doc: Document, portId: string, value: string | null, 
       encoded = macAddress(value);
     } catch {
       throw new FieldValueError(wireKey, value, 'is not a MAC address (write it like 3c:22:fb:01:02:03)');
+    }
+  }
+  const { actor, now } = resolve(opts);
+  const built = setFieldEntry(doc, now, actor, portId, node.fields[wireKey], wireKey, encoded);
+  return commitField(built.doc, now, portId, wireKey, built.entry, built.op, `set ${wireKey}`);
+}
+
+/** `PhysicalPort.connection_point`'s words (schema 0.43, ADR-0095 decision 8). */
+export const CONNECTION_POINT_KINDS = ['customer_handoff', 'carrier_circuit', 'cross_connect', 'splice', 'our_sites'] as const;
+/** A circuit id or carrier name is a short label, not a note. */
+export const CONNECTION_TEXT_MAX = 120;
+
+/**
+ * A port as a connection point (schema 0.43, ADR-0095 decision 8): its kind (`connection_point`), or the circuit or
+ * carrier that meets there. `value: null` or blank clears it. One batch.
+ */
+export function setPortConnectionField(doc: Document, portId: string, field: 'connection_point' | 'circuit' | 'carrier', value: string | null, opts?: Actor): Document {
+  const node = findNode(doc, portId);
+  if (!node || node.absentSince !== undefined || !portId.startsWith('physical-port:')) throw new UnknownReferenceError(portId, 'PhysicalPort');
+  const wireKey = `PhysicalPort.${field}`;
+  const typed = (value ?? '').trim();
+  let encoded: FieldEntry['value'] | undefined;
+  if (typed !== '') {
+    if (field === 'connection_point') {
+      if (!(CONNECTION_POINT_KINDS as readonly string[]).includes(typed)) throw new FieldValueError(wireKey, typed, `is not one of: ${CONNECTION_POINT_KINDS.join(', ')}`);
+      encoded = token(typed);
+    } else {
+      if (typed.length > CONNECTION_TEXT_MAX) throw new FieldValueError(wireKey, typed, `is longer than ${CONNECTION_TEXT_MAX} characters`);
+      encoded = text(typed);
     }
   }
   const { actor, now } = resolve(opts);

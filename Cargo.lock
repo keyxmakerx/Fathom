@@ -425,16 +425,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443176a9f2c162692bd3d352d745ef9413eec5782a80d8fd6f8a1ac692a07f7"
 
 [[package]]
-name = "fathom-artifact"
-version = "0.1.0"
-dependencies = [
- "fathom-corpus",
- "fathom-ingest",
- "fathom-ir",
- "fathom-wasm",
-]
-
-[[package]]
 name = "fathom-barcode"
 version = "0.1.0"
 
@@ -489,6 +479,7 @@ version = "0.1.0"
 name = "fathom-ingest"
 version = "0.1.0"
 dependencies = [
+ "fathom-canon",
  "fathom-ir",
  "fathom-schema",
 ]
@@ -572,9 +563,11 @@ dependencies = [
  "fathom-http1",
  "fathom-id",
  "fathom-ingest",
+ "fathom-inventory",
  "fathom-ir",
  "fathom-orders",
  "fathom-schema",
+ "fathom-weld",
  "fathom-workspace",
  "getrandom 0.4.3",
  "hkdf",
@@ -600,6 +593,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "fathom-barcode",
+ "fathom-canon",
  "fathom-corpus",
  "fathom-find",
  "fathom-graph",

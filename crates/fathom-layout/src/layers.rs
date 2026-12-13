@@ -325,6 +325,8 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         | NodeKind::PowerSupply
         //     `Card` (ADR-0073), PowerSupply's rule again: drawn inside its chassis.
         | NodeKind::Card
+        //     `FaceMark` (ADR-0101), Card's rule: drawn on its chassis's face.
+        | NodeKind::FaceMark
         //     `Surface` (ADR-0051 §1) joins them by the same rule again: `56`
         //     has no row for a wall, floor, desk or ceiling either, and a
         //     surface's elevation — a flat panel beside the rack rows — is,
@@ -377,6 +379,14 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         //     Sign-off r145 (2026-11-14): a DHCP server is the relay's sibling,
         //     a per-device setting with no geometry, drawn UNTABLED beside it.
         | NodeKind::DhcpServer
+        //     MOD-10 to MOD-12 (2026-12-11, schema 0.47): a Wi-Fi network, a hostname,
+        //     a DNS server and a DNS zone are lists on a site, a device or a container,
+        //     with no geometry. `56` has no row for any of them, so all four are drawn
+        //     UNTABLED; the client draws no box for them.
+        | NodeKind::WifiNetwork
+        | NodeKind::Hostname
+        | NodeKind::DnsServer
+        | NodeKind::DnsZone
         //     ADR-0052 §3 (2026-09-18): a capture is a per-device fact with no
         //     geometry of its own, the same shape as `DhcpRelay` above. `56`
         //     has no row for it — it predates the config drawer entirely — so
@@ -402,6 +412,10 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         | NodeKind::ContainerNetwork
         | NodeKind::Container
         | NodeKind::PublishedPort
+        //     ADR-0103: a guest and its NICs are drawn by the client's Inside stop of
+        //     their node, never laid out here, so they stay UNTABLED like `Container`.
+        | NodeKind::Guest
+        | NodeKind::GuestNic
         //     ADR-0059: a tag is a name with no geometry, drawn UNTABLED
         //     like `Note` above -- the client draws no tag box.
         | NodeKind::Tag
@@ -451,7 +465,8 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         // upstream is the mechanism, and this arm is what stops a future caller
         // that forgets it from drawing pins as boxes at every layer, which is
         // what `UNTABLED` would have done.
-        NodeKind::LayoutPin => Projection {
+        // `ArrangementPin` is its sibling for an arrangement of the Diagram view (ADR-0095).
+        NodeKind::LayoutPin | NodeKind::ArrangementPin => Projection {
             layers: LayerMask(0),
             tabled: true,
             treatment: "not drawn — a position, not an element (ADR-0035)",

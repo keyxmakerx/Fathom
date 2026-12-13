@@ -256,6 +256,36 @@ export function mayCancelOrder(order: Order): boolean {
   return order.you.steward || Object.values(order.you.teams).some((t) => t.roles.includes(LEAD));
 }
 
+/** Pure: the latest send-back to a stage that isn't done yet, so the people redoing it see why without opening the history. */
+export function sentBackTo(order: Order, stageId: string): { by: string; at: number; from: string; reason: string } | null {
+  if (stageOf(order, stageId)?.stage.status === 'done') return null;
+  for (let i = order.history.length - 1; i >= 0; i -= 1) {
+    const h = order.history[i];
+    if (h.action !== 'send_back') continue;
+    const d = h.detail;
+    const job = typeof d.job === 'string' ? jobDef(order.definition, d.job) : undefined;
+    const to = typeof d.to === 'string' ? d.to : job?.sendBack?.to;
+    if (to !== stageId) continue;
+    const from = typeof d.stage === 'string' ? (stageOf(order, d.stage)?.stage.name ?? '') : typeof d.job === 'string' ? jobName(order, d.job) : '';
+    return { by: h.by, at: h.at, from, reason: typeof d.reason === 'string' ? d.reason : '' };
+  }
+  return null;
+}
+
+/** Pure: where a stage waiting for its sign-off may be sent back to: itself first, then each earlier stage in its lane, nearest first. */
+export function sendBackTargets(order: Order, stageId: string): StageState[] {
+  const at = stageOf(order, stageId);
+  if (!at) return [];
+  const i = at.lane.stages.findIndex((s) => s.id === stageId);
+  return at.lane.stages.slice(0, i + 1).reverse();
+}
+
+/** Pure: the stages waiting for a sign-off the person looking may give, for the order list's "for you" line. */
+export function signOffsForYou(order: Order): StageState[] {
+  if (order.status !== 'open') return [];
+  return order.lanes.flatMap((l) => l.stages).filter((s) => signOff(order, s).may);
+}
+
 /** Pure: the jobs that are yours to act on now, for the order list's "for you" line. */
 /** Pure: an overdue job an `escalate` rule put in front of a role you hold on its team. */
 export function escalatedToYou(order: Order, job: JobState): boolean {
@@ -264,6 +294,15 @@ export function escalatedToYou(order: Order, job: JobState): boolean {
 
 export function readyForYou(order: Order): JobState[] {
   return order.lanes.flatMap((l) => l.stages.flatMap((s) => s.jobs)).filter((j) => mayWork(order, j) || escalatedToYou(order, j));
+}
+
+/** Pure: the order list's "for you" line: a sign-off waiting for you first, then your jobs; null when nothing is yours. */
+export function forYouWords(order: Order): string | null {
+  const signs = signOffsForYou(order).map((s) => `Sign off ${s.name}`);
+  const jobs = readyForYou(order);
+  if (signs.length === 0) return jobs.length === 0 ? null : jobs.length === 1 ? jobs[0].name : `${jobs.length} jobs`;
+  const more = signs.length - 1 + jobs.length;
+  return more === 0 ? signs[0] : `${signs[0]} and ${more} more`;
 }
 
 /** Pure: one overdue rule in words, as the order type says it. */
@@ -315,8 +354,12 @@ export function historyWords(order: Order, action: string, detail: Record<string
       return `linked a plan to ${job}`;
     case 'finish':
       return `finished ${job}`;
-    case 'send_back':
-      return `sent the order back from ${job}${reason}`;
+    case 'send_back': {
+      if (typeof detail.stage !== 'string') return `sent the order back from ${job}${reason}`;
+      const from = stageOf(order, detail.stage)?.stage.name ?? 'a stage';
+      const to = typeof detail.to === 'string' ? stageOf(order, detail.to)?.stage.name : undefined;
+      return to === undefined || detail.to === detail.stage ? `sent ${from} back instead of signing it off${reason}` : `sent ${from} back to ${to} instead of signing it off${reason}`;
+    }
     case 'cancel':
       return `cancelled ${job}${reason}`;
     case 'approve': {

@@ -3,6 +3,7 @@
 // engine's ids back into the plans the page already reads. Nothing here decides a clash.
 import type { HeldThing, PlanClashes, RunningHere as EngineRunning, WindowText, WorkClash } from '../../engine/engine';
 import type { OrderHold } from '../../api/orders';
+import { unseenWords, type ElsewhereClash, type Unseen } from '../../api/workClashes';
 import type { Document } from '../../document/model';
 import { readPlan, type Plan, type PlanStep } from '../../document/plans';
 
@@ -49,6 +50,25 @@ export function withOrders(reply: PlanClashes, holds: readonly OrderHold[]): Pla
   return { ...reply, clashes: out };
 }
 
+/** Work in another design as the panel's own clash lines: the server names this design's devices and ports, and the
+ * line opens the other design. Nothing of theirs is offered a note: a note can't be left in another design. */
+export function fromElsewhere(c: ElsewhereClash): WorkClash {
+  return {
+    kind: c.kind,
+    id: c.element,
+    title: c.title,
+    stage: c.stage,
+    devices: c.devices,
+    ports: c.ports,
+    window: c.window,
+    team: c.team,
+    assignedTo: c.assignedTo,
+    author: c.author,
+    theirsAfterMine: null,
+    elsewhere: { design: c.design, designName: c.designName, number: c.number, maybe: c.maybe },
+  };
+}
+
 /** A plan under way on a device, for It's down: the plan, and its finished steps there, newest first. */
 export interface RunningHere {
   plan: Plan;
@@ -93,14 +113,17 @@ export function windowWords(w: WindowText): string {
 const where = (c: WorkClash): string =>
   c.ports.length > 0 ? `the same port ${c.ports.map((p) => p.name).join(', ')}` : c.devices.map((d) => d.name).join(', ');
 
-/** The note Start anyway leaves on the plan: one line naming each clash. */
-export function clashNote(clashes: readonly WorkClash[]): string {
+/** The note Start anyway leaves on the plan: one line naming each clash, and the work they couldn't open. */
+export function clashNote(clashes: readonly WorkClash[], unseen: Unseen | null = null): string {
   const one = (c: WorkClash): string => {
     const what =
       c.kind === 'issue' ? `It's down "${c.title}"` : c.kind === 'order' ? `order ${c.title}` : `plan "${c.title}" (${c.stage === 'doing' ? 'under way' : 'planned'})`;
-    return `${what} on ${where(c)}`;
+    const there = c.elsewhere ? ` in ${c.elsewhere.designName ?? 'another design'}` : '';
+    return `${what}${there} on ${where(c)}`;
   };
-  return `Started anyway while other work was open on these devices: ${clashes.map(one).join('; ')}.`;
+  const lines = clashes.map(one);
+  if (unseen) lines.push(unseenWords(unseen).replace(/\.$/, '').replace(/^Other/, 'other'));
+  return `Started anyway while other work was open on these devices: ${lines.join('; ')}.`;
 }
 
 /** The note offered to whoever has the other work (sign-off r105, from the owner's note): what clashes, and a time

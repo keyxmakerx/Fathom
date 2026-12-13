@@ -3,6 +3,7 @@
 // vitest drives it. Plate units are the plate's own flow pixels; the document keeps thousandths.
 
 import { PLATE_SPAN } from '../drawing/faceplate';
+import { snapRect } from './faceDraw/faceSnap';
 
 /** The plate grid, in plate pixels (a quarter of a rack unit). */
 export const PLATE_GRID = 4;
@@ -22,18 +23,10 @@ export interface SnappedPort {
   guides: { v: number[]; h: number[] };
 }
 
-function nearest(value: number, lines: readonly number[], within: number): number | null {
-  let best: number | null = null;
-  for (const l of lines) {
-    const d = Math.abs(l - value);
-    if (d <= within && (best === null || d < Math.abs(best - value))) best = l;
-  }
-  return best;
-}
-
 /**
  * Where a dragged port's centre settles. Another port's centre line within `within` wins (and
  * shows a guide); otherwise the grid. Always kept so the whole `w`×`h` port stays on the plate.
+ * The face editor's `snapRect` does the lining up, with centres only.
  */
 export function snapPort(
   at: { cx: number; cy: number },
@@ -43,11 +36,13 @@ export function snapPort(
   within: number = ALIGN_PX,
 ): SnappedPort {
   const keep = (v: number, half: number, span: number) => Math.max(half, Math.min(span - half, v));
-  const vx = nearest(at.cx, others.map((o) => o.cx), within);
-  const hy = nearest(at.cy, others.map((o) => o.cy), within);
-  const cx = keep(vx ?? Math.round(at.cx / PLATE_GRID) * PLATE_GRID, size.w / 2, plate.w);
-  const cy = keep(hy ?? Math.round(at.cy / PLATE_GRID) * PLATE_GRID, size.h / 2, plate.h);
-  return { cx, cy, guides: { v: vx !== null && vx === cx ? [vx] : [], h: hy !== null && hy === cy ? [hy] : [] } };
+  const centres = others.map((o) => ({ id: o.id, x: o.cx, y: o.cy, w: 0, h: 0 }));
+  const s = snapRect({ x: at.cx, y: at.cy, w: 0, h: 0 }, centres, { grid: PLATE_GRID, within, bounds: plate, centresOnly: true });
+  const cx = keep(s.x, size.w / 2, plate.w);
+  const cy = keep(s.y, size.h / 2, plate.h);
+  const v = s.guides.filter((g) => g.axis === 'v' && g.at === cx).map((g) => g.at);
+  const h = s.guides.filter((g) => g.axis === 'h' && g.at === cy).map((g) => g.at);
+  return { cx, cy, guides: { v, h } };
 }
 
 /** A centre in plate pixels as the document keeps it: thousandths of the plate. */

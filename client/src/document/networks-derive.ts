@@ -42,7 +42,7 @@
 // and every numeric parse is guarded — an inet6 or otherwise unreadable
 // Address must not take the whole list down, it is skipped.
 
-import { asString, fieldValue, ipv4NetworkOf, kebab, parseEdgeId, parseNodeId, type Document, type FieldEntry, type GraphEdge, type GraphNode, NODE_KINDS, EDGE_KINDS } from './model';
+import { asString, fieldValue, ipv4NetworkOf, kebab, type Document, type FieldEntry, type GraphEdge, type GraphNode, NODE_KINDS, EDGE_KINDS } from './model';
 
 // A node/edge kind, read off its id's own prefix through a plain `Map`
 // lookup rather than `parseNodeId`/`parseEdgeId` — those also canonicalise
@@ -87,14 +87,16 @@ function formatMaskedIpv4(value: number, len: number): string {
 
 interface DocIndex {
   nodeById: Map<string, GraphNode>; // live nodes only
-  nodesByKind: Map<string, GraphNode[]>; // live nodes only, bucketed once by parseNodeId(n.id).kind
-  outByKind: Map<string, GraphEdge[]>; // key `${from}\u0000${kind}`, live edges only
-  inByKind: Map<string, GraphEdge[]>; // key `${to}\u0000${kind}`, live edges only
+  nodesByKind: Map<string, GraphNode[]>; // live nodes only, bucketed once by nodeKindOf(n.id)
+  outByKind: Map<string, Map<string, GraphEdge[]>>; // kind -> from -> live edges (no key strings built per lookup)
+  inByKind: Map<string, Map<string, GraphEdge[]>>; // kind -> to -> live edges
   passThroughByPort: Map<string, GraphEdge>; // live PassThrough, keyed by both its ends
   lastChangeByElement: Map<string, number>; // node/edge id -> latest assertedAt among its fields
 }
 
-function pushIndexed(map: Map<string, GraphEdge[]>, key: string, e: GraphEdge): void {
+function pushIndexed(byKind: Map<string, Map<string, GraphEdge[]>>, kind: string, key: string, e: GraphEdge): void {
+  let map = byKind.get(kind);
+  if (!map) byKind.set(kind, (map = new Map()));
   const arr = map.get(key);
   if (arr) arr.push(e);
   else map.set(key, [e]);
@@ -113,15 +115,15 @@ function buildIndex(doc: Document): DocIndex {
     else nodesByKind.set(kind, [n]);
   }
 
-  const outByKind = new Map<string, GraphEdge[]>();
-  const inByKind = new Map<string, GraphEdge[]>();
+  const outByKind = new Map<string, Map<string, GraphEdge[]>>();
+  const inByKind = new Map<string, Map<string, GraphEdge[]>>();
   const passThroughByPort = new Map<string, GraphEdge>();
   for (const e of doc.edges) {
     if (e.absentSince !== undefined) continue;
     const kind = edgeKindOf(e.id);
     if (kind === undefined) continue;
-    pushIndexed(outByKind, `${e.from}\u0000${kind}`, e);
-    pushIndexed(inByKind, `${e.to}\u0000${kind}`, e);
+    pushIndexed(outByKind, kind, e.from, e);
+    pushIndexed(inByKind, kind, e.to, e);
     if (kind === 'PassThrough') {
       passThroughByPort.set(e.from, e);
       passThroughByPort.set(e.to, e);
@@ -155,11 +157,11 @@ function liveNode(idx: DocIndex, id: string | undefined): GraphNode | undefined 
 }
 
 function edgesOutIdx(idx: DocIndex, from: string, kind: string): readonly GraphEdge[] {
-  return idx.outByKind.get(`${from}\u0000${kind}`) ?? EMPTY_EDGES;
+  return idx.outByKind.get(kind)?.get(from) ?? EMPTY_EDGES;
 }
 
 function edgesInIdx(idx: DocIndex, to: string, kind: string): readonly GraphEdge[] {
-  return idx.inByKind.get(`${to}\u0000${kind}`) ?? EMPTY_EDGES;
+  return idx.inByKind.get(kind)?.get(to) ?? EMPTY_EDGES;
 }
 
 const EMPTY_EDGES: readonly GraphEdge[] = [];
@@ -444,6 +446,11 @@ function unitCarries(idx: DocIndex, unitId: string, idValue: number, idSet: Read
   return undefined;
 }
 
+/** `VlanMember.native` (0.47): on a trunk, the VLAN the port sends untagged. */
+function isNativeMember(vm: GraphEdge): boolean {
+  return fieldValue(vm.fields, 'VlanMember.native') === true;
+}
+
 /** Does `unitId` assert ANY VLAN config at all — any live `VlanMember`, or
  * a `vlan_id` field? An untagged flood must stop at such a unit rather than
  * flood past it or relabel it; "untagged meets access" only ever adds a
@@ -476,7 +483,7 @@ function accessVlanIdOf(idx: DocIndex, unitId: string): number | undefined {
 export function trunkVlanIdsOf(doc: Document, unitId: string): number[] {
   const ids: number[] = [];
   for (const e of doc.edges) {
-    if (e.absentSince !== undefined || e.from !== unitId || parseEdgeId(e.id).kind !== 'VlanMember') continue;
+    if (e.absentSince !== undefined || e.from !== unitId || edgeKindOf(e.id) !== 'VlanMember') continue;
     const target = doc.nodes.find((n) => n.id === e.to && n.absentSince === undefined);
     if (!target) continue;
     if (asString(fieldValue(e.fields, 'VlanMember.mode')) !== 'trunk') continue;
@@ -493,8 +500,8 @@ function vlanIdOfNode(n: GraphNode): number | undefined {
 
 function allLiveVlanNodesWithId(idx: DocIndex, idValue: number): GraphNode[] {
   const result: GraphNode[] = [];
-  for (const n of idx.nodeById.values()) {
-    if (parseNodeId(n.id).kind !== 'Vlan' || vlanIdOfNode(n) !== idValue) continue;
+  for (const n of idx.nodesByKind.get('Vlan') ?? EMPTY_NODES) {
+    if (vlanIdOfNode(n) !== idValue) continue;
     const hv = edgesInIdx(idx, n.id, 'HasVlan')[0];
     if (!hv || !liveNode(idx, hv.from)) continue;
     result.push(n);
@@ -517,8 +524,7 @@ function buildVlanCarrierIndex(idx: DocIndex): Map<number, string[]> {
     if (arr) arr.push(unitId);
     else byId.set(id, [unitId]);
   }
-  for (const n of idx.nodeById.values()) {
-    if (parseNodeId(n.id).kind !== 'LogicalUnit') continue;
+  for (const n of idx.nodesByKind.get('LogicalUnit') ?? EMPTY_NODES) {
     for (const vm of edgesOutIdx(idx, n.id, 'VlanMember')) {
       const vn = liveNode(idx, vm.to);
       const id = vn ? vlanIdOfNode(vn) : undefined;
@@ -803,11 +809,12 @@ function buildVlanRow(
   const memberByUnit = new Map<string, VlanMemberRow>();
   const accessSeedPorts: string[] = [];
 
-  function addMember(unitId: string, deviceId: string, interfaceId: string, opts: { vlanMemberEdgeId?: string; mode: 'access' | 'trunk' | undefined }): void {
+  function addMember(unitId: string, deviceId: string, interfaceId: string, opts: { vlanMemberEdgeId?: string; mode: 'access' | 'trunk' | undefined; native?: boolean }): void {
     if (memberByUnit.has(unitId)) return;
     devices.add(deviceId);
     const res = resolvePortForInterface(idx, interfaceId);
-    if (opts.mode === 'access' && (res.kind === 'live' || res.kind === 'inferred')) accessSeedPorts.push(res.portId);
+    // An access port, or a trunk's native VLAN, sends this VLAN untagged.
+    if ((opts.mode === 'access' || opts.native) && (res.kind === 'live' || res.kind === 'inferred')) accessSeedPorts.push(res.portId);
     const { label, isFallback, portRemoved } = memberDisplay(idx, interfaceId, res);
     const far = farInfoFor(idx, base, res, deviceId);
     const address = firstAddressValue(idx, unitId);
@@ -852,7 +859,7 @@ function buildVlanRow(
       const ctx = unitContext(idx, vm.from);
       if (!ctx) continue;
       const mode = asString(fieldValue(vm.fields, 'VlanMember.mode'));
-      addMember(vm.from, ctx.deviceId, ctx.interfaceId, { vlanMemberEdgeId: vm.id, mode: mode === 'access' || mode === 'trunk' ? mode : undefined });
+      addMember(vm.from, ctx.deviceId, ctx.interfaceId, { vlanMemberEdgeId: vm.id, mode: mode === 'access' || mode === 'trunk' ? mode : undefined, native: isNativeMember(vm) });
       elementIds.push(vm.id);
     }
     for (const l3 of edgesOutIdx(idx, vn.id, 'L3Interface')) {
@@ -880,9 +887,10 @@ function buildVlanRow(
     addMember(unitId, ctx.deviceId, ctx.interfaceId, { mode: 'trunk' });
   }
 
-  // Pass 2: flood outward from this row's ACCESS carriers only (a trunk
-  // seeds nothing; an untagged unit on a trunk joins no VLAN, it stays in
-  // the subnet rows by its component). A boundary that turns out to be
+  // Pass 2: flood outward from this row's ACCESS carriers and the trunks
+  // whose native VLAN this is (a plain trunk seeds nothing; an untagged
+  // unit on one joins no VLAN, it stays in the subnet rows on its switch's
+  // untagged plane, `untaggedPlanes`). A boundary that turns out to be
   // another VLAN's access carrier is a conflict, not a silent join and not
   // a silent theft.
   const { implicit, conflicts } = floodFromAccessCarriers(idx, base, idValue, accessSeedPorts);
@@ -958,8 +966,7 @@ function vlanRowsForId(idx: DocIndex, base: PortGraph, idValue: number, vlanNode
 
 function vlanRowsOf(idx: DocIndex, base: PortGraph, carrierIndex: ReadonlyMap<number, string[]>): VlanRow[] {
   const byId = new Map<number, GraphNode[]>();
-  for (const n of idx.nodeById.values()) {
-    if (parseNodeId(n.id).kind !== 'Vlan') continue;
+  for (const n of idx.nodesByKind.get('Vlan') ?? EMPTY_NODES) {
     const id = vlanIdOfNode(n);
     if (id === undefined) continue;
     const hv = edgesInIdx(idx, n.id, 'HasVlan')[0];
@@ -1023,10 +1030,47 @@ function buildSubnetRow(idx: DocIndex, prefix: string, members: readonly SubnetC
   };
 }
 
+/** Untagged frames on a plain trunk (no native member) ride the switch's
+ * default plane: every such port on one VLAN-aware switch or AP is one
+ * segment for subnet grouping (#86). Kept apart from `base.uf`, which stays
+ * VLAN-independent, so no VLAN row ever joins through it. Only trunk ports
+ * join: an unconfigured port on a VLAN-aware switch is still guessed at by
+ * nobody, its own segment as before. Keyed by base-graph root. */
+function untaggedPlanes(idx: DocIndex, base: PortGraph): UnionFind {
+  const plane = new UnionFind();
+  for (const n of idx.nodesByKind.get('Device') ?? EMPTY_NODES) {
+    const role = deviceRole(idx, n.id);
+    // A blank bridge (no VLANs) already joins every port in `base.uf`.
+    if (role === undefined || !BRIDGING_ROLES.has(role) || !deviceOwnsAnyVlan(idx, n.id)) continue;
+    let first: string | undefined;
+    for (const portId of chassisPortsOf(idx, n.id)) {
+      if (!isPlainTrunkPort(idx, portId)) continue;
+      const root = base.uf.find(portId);
+      if (first === undefined) first = root;
+      else plane.union(first, root);
+    }
+  }
+  return plane;
+}
+
+/** A port whose unit is a trunk member of some VLAN and native for none. */
+function isPlainTrunkPort(idx: DocIndex, portId: string): boolean {
+  const iface = interfacesAtPort(idx, portId)[0];
+  if (!iface) return false;
+  let trunk = false;
+  for (const unitId of unitsAtInterface(idx, iface.interfaceId)) {
+    for (const vm of edgesOutIdx(idx, unitId, 'VlanMember')) {
+      if (!liveNode(idx, vm.to)) continue;
+      if (isNativeMember(vm)) return false;
+      if (asString(fieldValue(vm.fields, 'VlanMember.mode')) === 'trunk') trunk = true;
+    }
+  }
+  return trunk;
+}
+
 function subnetRowsOf(idx: DocIndex, base: PortGraph, excludeUnits: ReadonlySet<string>): SubnetRow[] {
   const candidates: SubnetCandidate[] = [];
-  for (const n of idx.nodeById.values()) {
-    if (parseNodeId(n.id).kind !== 'Address') continue;
+  for (const n of idx.nodesByKind.get('Address') ?? EMPTY_NODES) {
     const ha = edgesInIdx(idx, n.id, 'HasAddress')[0];
     if (!ha || !liveNode(idx, ha.from)) continue;
     if (excludeUnits.has(ha.from)) continue;
@@ -1050,6 +1094,7 @@ function subnetRowsOf(idx: DocIndex, base: PortGraph, excludeUnits: ReadonlySet<
   }
 
   const rows: SubnetRow[] = [];
+  let plane: UnionFind | undefined; // built only when some prefix has two members
   for (const [prefix, members] of byPrefix) {
     if (members.length === 1) {
       rows.push(buildSubnetRow(idx, prefix, members, true));
@@ -1057,7 +1102,9 @@ function subnetRowsOf(idx: DocIndex, base: PortGraph, excludeUnits: ReadonlySet<
     }
     const groupKeyOf = (m: SubnetCandidate): string => {
       const res = resolvePortForInterface(idx, m.interfaceId);
-      return res.kind === 'live' || res.kind === 'inferred' ? `p:${base.uf.find(res.portId)}` : `u:${m.unitId}`;
+      if (res.kind !== 'live' && res.kind !== 'inferred') return `u:${m.unitId}`;
+      plane ??= untaggedPlanes(idx, base);
+      return `p:${plane.find(base.uf.find(res.portId))}`;
     };
     const groups = new Map<string, SubnetCandidate[]>();
     for (const m of members) {
@@ -1094,8 +1141,8 @@ function roleHintsForSubnets(idx: DocIndex, base: PortGraph, rows: readonly Subn
       if (res.kind === 'live' || res.kind === 'inferred') rootOfRow.set(r.key, base.uf.find(res.portId));
     }
     if (rootOfRow.size < 2) continue;
-    for (const n of idx.nodeById.values()) {
-      if (parseNodeId(n.id).kind !== 'Device' || deviceRole(idx, n.id) !== undefined) continue;
+    for (const n of idx.nodesByKind.get('Device') ?? EMPTY_NODES) {
+      if (deviceRole(idx, n.id) !== undefined) continue;
       const ports = chassisPortsOf(idx, n.id);
       if (ports.length < 2) continue;
       const farRoots = new Set<string>();

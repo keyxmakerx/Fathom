@@ -70,7 +70,7 @@
 //! (`fathom_corpus::catalogue::Catalogue::load_platform`). Whatever builds a
 //! [`DesignApiState`] supplies the root, today `config.schema_root`'s parent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -95,6 +95,7 @@ use crate::counts;
 use crate::crypto;
 use crate::crypto::hex;
 use crate::crypto::unhex;
+use crate::design_payload::{read_u32_le, schema_version_as_u32, validate_payload};
 use crate::designs::{self, DesignError};
 use crate::faceplate_templates;
 use crate::field_defs;
@@ -237,7 +238,6 @@ pub fn router(state: DesignApiState) -> Router {
             "/organisations/{organisation}/grants/{grant}/second",
             get(second_view_any_scope_handler).post(second_grant_any_scope_handler),
         )
-        .route("/organisations/{organisation}/mail", get(mail_page_handler))
         .route(
             "/organisations/{organisation}/invitations",
             get(list_invitations_handler).post(issue_invitation_handler),
@@ -404,6 +404,8 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(ai_routes::routes())
         .merge(vault_routes::routes())
         .merge(estate_routes::routes())
+        .merge(overview_routes::routes())
+        .merge(work_clash_routes::routes())
         .merge(teams_routes::routes())
         .merge(log_ship_routes::routes())
         .merge(plan_approval_routes::routes())
@@ -411,7 +413,9 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(device_read_routes::routes())
         .merge(discovery_routes::routes())
         .merge(orders_routes::routes())
+        .merge(drawn_model_routes::routes())
         .merge(engine_pin_routes::routes())
+        .merge(mail_routes::routes())
         .merge(shared_view_routes::routes())
         .merge(unsorted_routes::routes())
         .merge(view_link_routes::routes())
@@ -467,15 +471,22 @@ mod body;
 mod device_read_routes;
 // The engine version each design reads with (ADR-0044 Rule 4).
 mod discovery_routes;
+mod drawn_model_routes;
 mod engine_pin_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;
+// The estate overview's folder facts (ADR-0095): a folder's spot and the hub serving a customer.
+mod overview_routes;
+// Work that clashes across designs (r105 part 2, ADR-0107), from the estate index.
+mod work_clash_routes;
 
 // The IP plan store (ADR-0083): records beside the designs, and next free under a lock.
 mod ipam_routes;
 // The password vault's routes (ADR-0071). A child module, so it shares this file's extractor,
 // transaction opening and body helpers without making any of them public.
 mod vault_routes;
+// Mail (ADR-0085, ADR-0106): Steward › Mail, a person's address and choices, one-click off.
+mod mail_routes;
 // Orders (ADR-0084 piece 2): order types, orders and acting on them.
 mod orders_routes;
 // Inventory views shared with the organisation (INV-1, migration 0105).
@@ -741,6 +752,19 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         DesignError::NoSuchSharedView => {
             (StatusCode::NOT_FOUND, "no such shared view\n").into_response()
         }
+        DesignError::InvalidModel(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchModel => (
+            StatusCode::NOT_FOUND,
+            "no such model in the organisation's catalogue\n",
+        )
+            .into_response(),
+        DesignError::ModelConflict { current } => (
+            StatusCode::CONFLICT,
+            format!("that model is now at version {current}; reload and try again\n"),
+        )
+            .into_response(),
         DesignError::InvalidCorrection(why) => {
             (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
         }
@@ -1278,7 +1302,8 @@ async fn list_scopes_handler(
 
     let rows = tx
         .query(
-            "SELECT id, parent_scope_id, kind, display_name, path, depth, place_form, place_role \
+            "SELECT id, parent_scope_id, kind, display_name, path, depth, place_form, place_role, \
+                    map_x, map_y, served_by \
              FROM scopes \
              WHERE organisation_id = $1 \
              ORDER BY path",
@@ -1288,6 +1313,7 @@ async fn list_scopes_handler(
         .map_err(SessionError::Db)?;
 
     let mut out = Vec::new();
+    let mut readable = std::collections::HashSet::new();
     for row in rows {
         let id_text: String = row.get(0);
         let parent_text: Option<String> = row.get(1);
@@ -1297,6 +1323,7 @@ async fn list_scopes_handler(
         let depth: i16 = row.get(5);
         let place_form: Option<String> = row.get(6);
         let place_role: Option<String> = row.get(7);
+        let spot = overview_routes::Spot::from_columns(row.get(8), row.get(9), row.get(10));
 
         let scope: ScopeId = id_text
             .parse()
@@ -1318,7 +1345,7 @@ async fn list_scopes_handler(
             Err(other) => return Err(SessionError::Authority(other).into()),
         };
 
-        out.push(scope_json(
+        let json = scope_json(
             &repo::Scope {
                 id: scope,
                 organisation_id: tenant,
@@ -1334,8 +1361,26 @@ async fn list_scopes_handler(
                 place_role,
             },
             capability,
-        ));
+        );
+        readable.insert(scope.to_string());
+        out.push((json, spot));
     }
+    // A Customer folder's hub is named only to someone who may read the hub: to anyone else the list
+    // has no such folder, so naming it would say it exists.
+    let out = out
+        .into_iter()
+        .map(|(mut json, mut spot)| {
+            if spot
+                .served_by
+                .as_ref()
+                .is_some_and(|hub| !readable.contains(hub))
+            {
+                spot.served_by = None;
+            }
+            spot.add_to(&mut json);
+            json
+        })
+        .collect();
 
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(Json::Arr(out)))
@@ -1484,38 +1529,23 @@ async fn set_scope_place_handler(
 
     let row = tx
         .query_opt(
-            "SELECT parent_scope_id, kind, display_name, path, depth \
-             FROM scopes WHERE id = $1 AND organisation_id = $2",
+            "SELECT kind FROM scopes WHERE id = $1 AND organisation_id = $2",
             &[&scope_id.to_string(), &ctx.tenant().to_string()],
         )
         .await
         .map_err(SessionError::Db)?
         .ok_or(DesignError::NoSuchScope)?;
-    let parent_text: Option<String> = row.get(0);
-    let kind_text: String = row.get(1);
+    let kind_text: String = row.get(0);
     let kind = repo::ScopeKind::parse(&kind_text).ok_or(SessionError::Corrupt("scope kind"))?;
     check_place_fits(kind, form.as_deref(), role.as_deref())?;
 
     repo::set_scope_place_in_tx(&tx, tenant, scope_id, form.as_deref(), role.as_deref())
         .await
         .map_err(SessionError::from)?;
+    let json =
+        overview_routes::scope_answer(&tx, &auth, tenant, scope_id, answer.capability).await?;
     tx.commit().await.map_err(SessionError::Db)?;
-
-    let scope = repo::Scope {
-        id: scope_id,
-        organisation_id: tenant,
-        parent_scope_id: parent_text
-            .map(|p| p.parse())
-            .transpose()
-            .map_err(|_| SessionError::Corrupt("parent scope id"))?,
-        kind,
-        display_name: row.get(2),
-        path: row.get(3),
-        depth: row.get(4),
-        place_form: form,
-        place_role: role,
-    };
-    Ok(json_response(scope_json(&scope, answer.capability)))
+    Ok(json_response(json))
 }
 
 /// Reads the place kind and role (ADR-0074) as two length-prefixed fields, each empty
@@ -1632,7 +1662,7 @@ async fn create_design_handler(
     let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
 
-    let (schema_version, payload) = validate_payload(&signed.body)?;
+    let (schema_version, payload, platforms, batch_tail) = validate_payload(&signed.body)?;
 
     let mut client = state
         .sessions
@@ -1660,9 +1690,13 @@ async fn create_design_handler(
             scope_id,
             payload,
             schema_version as i32,
+            batch_tail.as_deref(),
             &audit::SpoolBounds::from_env(),
         )
         .await?;
+    if let Some(refused) = unproven_refusal(&state, &tx, &auth, None, &platforms).await? {
+        return Ok(refused);
+    }
 
     tx.commit().await.map_err(SessionError::Db)?;
 
@@ -2347,93 +2381,6 @@ async fn issue_invitation_handler(
         "expires_at_unix".to_string(),
         Json::Int(issued.expires_at_unix),
     );
-    Ok(json_response(Json::Obj(map)))
-}
-
-/// `GET /organisations/{organisation}/mail`: the Steward's Mail page (ADR-0085 decision 7's
-/// Admin › Mail, for one organisation). **Requires `steward` at the organisation's root.**
-///
-/// Answers whether mail can go out (`set_up`, `links`, `from_address`, `problem`) and the
-/// newest 100 mails of this organisation: what, to whom, sent, waiting or failed, with the mail
-/// server's own reply. Never a body, and never the mail settings' password or user.
-async fn mail_page_handler(
-    State(state): State<DesignApiState>,
-    PathExtractor(organisation): PathExtractor<String>,
-    signed: Signed,
-) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(SessionError::Pool)?;
-    let tx = client.transaction().await.map_err(SessionError::Db)?;
-    let (session, tx) = signed.verify_and_commit(&state, tx).await?;
-    let ctx = sessions::open_tenant_context(&tx, tenant, &session).await?;
-    let tenant_key = crate::keys::tenant_key(&tx, &state.ring, &ctx)
-        .await
-        .map_err(SessionError::Keys)?;
-    let auth = Authority {
-        ring: &state.ring,
-        ctx: &ctx,
-        tenant_key: &tenant_key,
-        watch: &state.watch,
-    };
-    grants::authorise_account(&tx, &auth, None, Capability::Steward)
-        .await
-        .map_err(SessionError::Authority)?;
-    let rows = crate::mail::outbox::list_for_organisation(
-        &tx,
-        &state.ring,
-        &ctx.tenant().to_string(),
-        100,
-    )
-    .await
-    .map_err(|_| SessionError::Corrupt("mail outbox"))?;
-    tx.commit().await.map_err(SessionError::Db)?;
-
-    let status = match crate::mail::installed() {
-        Some(m) => m.status().await,
-        None => crate::mail::Status {
-            links: false,
-            from_address: None,
-            problem: Some(
-                "This server's mail is not set up. An operator sets it in the console.".to_string(),
-            ),
-        },
-    };
-    let opt_int = |v: Option<i64>| v.map(Json::Int).unwrap_or(Json::Null);
-    let opt_str = |v: Option<String>| v.map(Json::Str).unwrap_or(Json::Null);
-    let mail = rows
-        .into_iter()
-        .map(|r| {
-            let mut m = BTreeMap::new();
-            m.insert("id".to_string(), Json::Str(r.id));
-            m.insert("kind".to_string(), Json::Str(r.kind.as_str().to_string()));
-            m.insert("state".to_string(), Json::Str(r.state.to_string()));
-            m.insert("to".to_string(), Json::Str(r.to));
-            m.insert("what".to_string(), Json::Str(r.what));
-            m.insert("attempts".to_string(), Json::Int(r.attempts as i64));
-            m.insert("created_at_unix".to_string(), Json::Int(r.created_at_unix));
-            m.insert(
-                "next_attempt_at_unix".to_string(),
-                opt_int(r.next_attempt_at_unix),
-            );
-            m.insert("finished_at_unix".to_string(), opt_int(r.finished_at_unix));
-            m.insert("last_reply".to_string(), opt_str(r.last_reply));
-            Json::Obj(m)
-        })
-        .collect();
-    let mut map = BTreeMap::new();
-    map.insert(
-        "set_up".to_string(),
-        Json::Bool(status.problem.is_none() && status.links),
-    );
-    map.insert("links".to_string(), Json::Bool(status.links));
-    map.insert("from_address".to_string(), opt_str(status.from_address));
-    map.insert("problem".to_string(), opt_str(status.problem));
-    map.insert("mail".to_string(), Json::Arr(mail));
     Ok(json_response(Json::Obj(map)))
 }
 
@@ -3403,7 +3350,7 @@ async fn save_design_handler(
     let tenant = parse_organisation(&organisation)?;
     let design_id = parse_design(&design)?;
 
-    let (schema_version, payload) = validate_payload(&signed.body)?;
+    let (schema_version, payload, platforms, batch_tail) = validate_payload(&signed.body)?;
 
     // ADR-0054 #1: required, a signed query parameter.
     let base: i64 = signed
@@ -3443,10 +3390,15 @@ async fn save_design_handler(
         scope,
         payload,
         schema_version as i32,
+        batch_tail.as_deref(),
         base,
         &audit::SpoolBounds::from_env(),
     )
     .await?;
+    if let Some(refused) = unproven_refusal(&state, &tx, &auth, Some(design_id), &platforms).await?
+    {
+        return Ok(refused);
+    }
 
     tx.commit().await.map_err(SessionError::Db)?;
     state.live.hub.wake_design(&design_id.to_string());
@@ -3460,103 +3412,25 @@ async fn save_design_handler(
         .into_response())
 }
 
-/// Everything ADR-0049 and the brief require of a wire payload before it is
-/// written, by a save or a design-creation route (shared, so they cannot drift).
-///
-/// # The server reads every payload back before storing it (ADR-0049 #2)
-///
-/// `payload` is parsed with [`fathom_workspace::read_plain`] before the database is
-/// touched. A design payload is a `fathom-plain 1` document (ADR-0049 #1), the one
-/// graph format the engine reads, so unreadable bytes are refused at the door, not
-/// stored opaque. This runs before the session is verified, like [`read_u32_le`]:
-/// a malformed request costs the database nothing.
-///
-/// ADR-0049 #4: the wire prefix and the payload's declared schema version (line 3)
-/// must agree. `read_plain` already refused a line 3 that is not this build's
-/// version, so [`declared_schema_version`] reads it back from the same bytes.
-/// [`schema_version_as_u32`] defines the wire number: strip the fixed `"0."` from
-/// `SCHEMA_VERSION` and parse the minor.
-///
-/// # The payload's own text fields, checked once more, at the door
-///
-/// The redaction gate runs client-side (`fathom-ingest`, compiled for the browser;
-/// CLAUDE.md rule 3), so every `Capture.text`, `Note.text` and the text of a `Doc` and its links here should already
-/// have had credential shapes destroyed. A hit means an old client that predates
-/// the gate or a hostile one that skipped it: the write is refused, naming field
-/// kind and line, before anything is stored.
-///
-/// [`fathom_workspace::find_credential`] uses `fathom_ingest::redact::looks_like_credential_bare` for
-/// `Capture.text`, not a second detector: the gate's `looks_like_credential` plus
-/// its `raw_walk`/`gate_unshaped` bare-adjacency rule, restated because this caller
-/// has no lexed token list. Plain `looks_like_credential` needs a `:`/`=` beside a
-/// secret word and misses most real device output (`keyword <secret>` with a bare
-/// space; CLAUDE.md rule 2). `Note.text` stays on the plain predicate, since a note
-/// may be hand-typed prose and bare adjacency flags "replaced the key switch"
-/// (ADR-0053 §5). Both are hints over unstructured text, not the dictionary-driven
-/// path, so a keyword missing from the static list (SNMPv3's `auth`/`priv`) is not
-/// caught: a residual gap, not claimed closed.
-fn validate_payload(body: &[u8]) -> Result<(u32, &[u8]), RouteError> {
-    let (schema_version, payload) =
-        read_u32_le(body).ok_or(SessionError::Malformed("design payload body"))?;
-
-    // ADR-0049 #2: refuse anything the engine cannot read, before the session is
-    // verified or the database touched. This function is not `async`, and
-    // `fathom_graph::Graph` boxes values as `dyn Any` with no `Send` bound, so the
-    // `Graph` is built, scanned and dropped before return; nothing crosses an
-    // `.await`.
-    let graph = fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
-
-    // ADR-0049 #4: the wire prefix and the payload's declared schema version must
-    // agree. `read_plain` already proved line 3 is a well-formed `schema <version>`
-    // line.
-    let declared = declared_schema_version(payload)
-        .expect("read_plain already validated a well-formed line 3");
-    if schema_version_as_u32(declared) != Some(schema_version) {
-        return Err(DesignError::SchemaVersionPrefixMismatch {
-            prefix: schema_version,
-            declared: declared.to_owned(),
-        }
-        .into());
+/// ADR-0044 Rule 2's server half ([`crate::engine_pins::refuse_unproven`]), run after a write's
+/// own grant check and before its commit, so a refusal rolls the write back and tells nobody
+/// more than the grant allowed. `Some` is the refusal to answer. With no engines loaded the
+/// image's dictionaries are served, and every one names secrets.
+async fn unproven_refusal(
+    state: &DesignApiState,
+    tx: &deadpool_postgres::Transaction<'_>,
+    auth: &Authority<'_>,
+    design: Option<repo::DesignId>,
+    platforms: &BTreeSet<String>,
+) -> Result<Option<Response>, RouteError> {
+    let Some(engines) = state.engines.as_deref() else {
+        return Ok(None);
+    };
+    match crate::engine_pins::refuse_unproven(tx, auth, engines, design, platforms).await {
+        Ok(()) => Ok(None),
+        Err(crate::engine_pins::PinError::Design(e)) => Err(RouteError::Design(e)),
+        Err(e) => Ok(Some(e.response())),
     }
-
-    if let Some((kind, line)) = fathom_workspace::find_credential(&graph) {
-        return Err(DesignError::CredentialInPayload { kind, line }.into());
-    }
-    crate::doc_rules::check_graph(&graph).map_err(DesignError::ChangeRefused)?;
-
-    Ok((schema_version, payload))
-}
-
-fn read_u32_le(bytes: &[u8]) -> Option<(u32, &[u8])> {
-    if bytes.len() < 4 {
-        return None;
-    }
-    let (head, rest) = bytes.split_at(4);
-    let arr: [u8; 4] = head.try_into().ok()?;
-    Some((u32::from_le_bytes(arr), rest))
-}
-
-/// Line 3 of a `fathom-plain` payload, read from the raw bytes (`fathom_workspace`
-/// has no policy of its own). Only called after `read_plain` accepted the same
-/// bytes, so line 3 is well-formed (`schema <version>`); `None` only if that
-/// breaks.
-fn declared_schema_version(payload: &[u8]) -> Option<&str> {
-    payload
-        .split(|&b| b == b'\n')
-        .nth(2)
-        .and_then(|line| core::str::from_utf8(line).ok())
-        .and_then(|line| line.strip_prefix("schema "))
-}
-
-/// ADR-0049 #4's wire number for `SCHEMA_VERSION` (`fathom-ir`'s `"0.N"` string).
-/// Nothing else in the tree has a numeric form, so this defines it: strip the
-/// fixed `"0."` (no major bump yet; `schema/schema.yaml`) and parse the minor.
-/// Any other shape, such as a future major bump, returns `None`, an unconditional
-/// refusal until the 1.x wire form is decided.
-fn schema_version_as_u32(declared: &str) -> Option<u32> {
-    declared
-        .strip_prefix("0.")
-        .and_then(|minor| minor.parse().ok())
 }
 
 // ---- Live co-editing (ADR-0063) ----
@@ -3639,8 +3513,19 @@ async fn post_change_handler(
         &audit::SpoolBounds::from_env(),
     )
     .await?;
-
     let design_text = design_id.to_string();
+    // The change was read once already by the write above, so it reads here.
+    let platforms = fathom_workspace::read_change(doc)
+        .map(|c| fathom_workspace::capture_platforms_written(&c))
+        .unwrap_or_default();
+    if let Some(refused) = unproven_refusal(&state, &tx, &auth, Some(design_id), &platforms).await?
+    {
+        if let Some(applied) = written.applied {
+            state.live.heads.abort(&design_text, applied.ticket);
+        }
+        return Ok(refused);
+    }
+
     match tx.commit().await {
         Ok(()) => {
             if let Some(applied) = written.applied {
@@ -3915,7 +3800,8 @@ async fn history_handler(
         .query(
             "SELECT e.seq, e.entry_type, e.chain_key_epoch, e.design_version, \
                     coalesce(c.created_by, p.created_by), \
-                    extract(epoch FROM e.created_at)::bigint, k.label \
+                    extract(epoch FROM e.created_at)::bigint, k.label, \
+                    coalesce(c.batch_id, p.batch_tail) \
              FROM chain_entries e \
              LEFT JOIN design_change c \
                ON c.design_id = e.design_id AND c.organisation_id = e.organisation_id \
@@ -3950,6 +3836,9 @@ async fn history_handler(
         let at_unix: i64 = row.get(5);
         // ADR-0077 decision 5: the connection an AI made this change through, by its label.
         let via_ai: Option<String> = row.get(6);
+        // #140: the last batch this version carries (a change's own batch), so History reads what
+        // a save changed off the open design instead of downloading two versions.
+        let batch_tail: Option<String> = row.get(7);
         let entry_type = chain::StoredEntryType::from_column(&entry_type_text);
 
         let mut map = BTreeMap::new();
@@ -3973,6 +3862,9 @@ async fn history_handler(
         map.insert("actor".to_string(), actor.map_or(Json::Null, Json::Str));
         if let Some(label) = via_ai {
             map.insert("via_ai".to_string(), Json::Str(label));
+        }
+        if let Some(tail) = batch_tail {
+            map.insert("batch_tail".to_string(), Json::Str(tail));
         }
         out.push(Json::Obj(map));
     }

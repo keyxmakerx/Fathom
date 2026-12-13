@@ -121,7 +121,8 @@ export function EnginesSectionView({
     <div data-testid="admin-engines">
       <PageHeader
         title="Engines"
-        lede="An engine is what Fathom knows about one vendor’s configs. The redaction gate in each person’s browser loads the enabled engines, so what it can recognise as a secret is what is installed here. A signature says who wrote an engine, not that anyone checked it."
+        lede="What Fathom knows about each vendor’s configs. Each person’s redaction gate loads the engines that are on."
+        tip="What the redaction gate can recognise as a secret is what is installed here. A signature says who wrote an engine, not that anyone checked it."
       />
       {error && (
         <p className="console__error" role="alert">
@@ -287,9 +288,9 @@ export function EnginesSectionView({
       {unproven.length > 0 && (
         <p className="console__warn" data-testid="admin-engines-unproven">
           {unproven.join(", ")} {unproven.length === 1 ? "names" : "name"} no
-          secrets. A paste for {unproven.length === 1 ? "it" : "them"} is
-          protected only by the checks built into Fathom, which catch secrets by
-          their shape and not by where they sit in the config.
+          secrets, so a config pasted for {unproven.length === 1 ? "it" : "them"}{" "}
+          is refused until {unproven.length === 1 ? "its engine names them" : "their engines name them"}.
+          Devices entered by hand are not affected.
         </p>
       )}
       {overview.floor.length > 0 && (

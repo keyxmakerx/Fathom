@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 
 import { signIn, signOut } from '../api/auth';
 import { PRINCIPAL_KIND_STEWARD } from '../api/constants';
-import { redeemOperatorSetup } from '../api/credentials';
+import { PASSWORD_MINIMUM, redeemOperatorSetup } from '../api/credentials';
 import { ApiRefusal } from '../api/errors';
 import { checkSetupToken, refreshSetupState, type SetupState } from '../api/setup';
 import { utf8 } from '../crypto/bytes';
@@ -50,12 +50,6 @@ import '../styles/signin.css';
  * it, and cleared with it.
  */
 
-/** The fifteen-character floor, said inline on the screen that asks for a
- * password and checked here before the round trip. The server is what
- * enforces it (`credentials.rs`'s password policy, the one refusal that
- * explains itself); this only spares the person a refusal for something the
- * screen had already told them. */
-const PASSWORD_MINIMUM = 15;
 
 /** How many steps a person is walked through, and what each is called
  * (ADR-0056 decision 2). Steps 3 and 4 are drawn by the enrolment component,
@@ -175,6 +169,9 @@ export const FIRST_RUN_CODE_REFUSED =
   'That code was not accepted — wait for your authenticator app’s next code and type it again, or use one of your recovery codes.';
 
 export interface FirstRunProps {
+  /** ADR-0108: a setup code another admin handed over, opened at `/setup#op_…`. It fills the
+   * first field; nothing is checked until the person presses the button. */
+  initialCode?: string;
   /**
    * The flow is finished: the password is set, the authenticator app is
    * confirmed, the recovery codes are saved, and the session this browser
@@ -272,8 +269,8 @@ export function setupSecretBytes(typed: string): Uint8Array {
   return utf8(typed);
 }
 
-export function FirstRun({ onDone, onUseTheDoor }: FirstRunProps) {
-  const [token, setToken] = useState('');
+export function FirstRun({ onDone, onUseTheDoor, initialCode }: FirstRunProps) {
+  const [token, setToken] = useState(initialCode ?? '');
   const [password, setPassword] = useState('');
   const [again, setAgain] = useState('');
   const [code, setCode] = useState('');
@@ -674,8 +671,9 @@ export function TokenStage({
               the server tells the two shapes apart (`parse_recovery_code`);
               this client sends exactly what was typed (`setupSecretBytes`). */}
           <p className="signin__hint">
-            The FATHOM_SETUP_PASSWORD you set in the server&apos;s .env file. Given a recovery
-            code by <code>fathom-server recover-operator</code>? Enter that instead.
+            The FATHOM_SETUP_PASSWORD you set in the server&apos;s .env file. Given a setup code by
+            another admin, or a recovery code by <code>fathom-server recover-operator</code>? Enter
+            that instead.
           </p>
         </div>
 
@@ -1042,4 +1040,13 @@ export function FinalSignInStage({
       </form>
     </div>
   );
+}
+
+/** ADR-0108: the setup code in a `/setup#op_…` link, or `null`. The code is in the fragment so it
+ * never reaches a request line or a log, as an invitation's is (`Enrol.tsx`). */
+export function setupCodeFromLocation(location: { pathname?: string; hash?: string }): string | null {
+  const path = (location.pathname ?? '').replace(/\/+$/, '');
+  if (path !== '/setup') return null;
+  const fragment = (location.hash ?? '').replace(/^#/, '').trim();
+  return fragment.length === 0 ? null : fragment;
 }

@@ -53,7 +53,15 @@ Hypervisor and Firewall boards. ADR-0060 decision 10 governs how a device is ope
 never single lines, labelled with carrier and circuit IDs; a link to another organisation goes through
 a portal, as a cable between closets does. The tree in the path's pop-over is how you move and how
 permission is held. A saved list is a saved filter across everything. A map image may sit behind the
-estate, placed by hand, never required.
+estate, placed by hand, never required. **Built (ADR-0095, card d44):** a steward's placement is kept on the
+folder, anyone else's lasts the visit; customer sites fold behind the hub that serves them as a counted stack;
+a hollow diamond marks each connection point where a bundle meets a site; **Connection points** lists them
+across the organisation. The map image is not built.
+
+**The Diagram's two arrangements (ADR-0095, card d42).** By cable (boxes and their cables) and By network
+(boxes hung from a band per network, one ink line per interface, a dot where it joins). The switch sits in
+the tool row; it is not a view, and the view bar keeps its views. On a phone the Canvas tab offers Rack |
+Diagram and this switch, and the band titles are pinned to the screen's left edge (Key Maker, 2026-12-12).
 
 **Lenses.** Cables · Links · Routing · Power · Owner, one at a time. A lens changes marks and colours
 on the same boxes; it never moves or hides one. In Inventory it picks the columns. Routing is a lens,
@@ -313,10 +321,11 @@ only (Ctrl Z, Ctrl Shift Z). On Home and the admin surfaces neither place is mar
 cluster is absent, because none is the camera. Home shows no presence: it is not a shared document.
 (The account menu's contents changed under ADR-0060 decision 7.)
 
-**Two questions, unsettled:**
-- A plate pushed out while a lead is in hand from one of its ports: the lead springs back, follows the
-  plate off, or blocks the push-out.
-- A maintenance record spanning scopes: which scope's chain seals the outcome (`OPEN-QUESTIONS` D10).
+**Settled (ADR-0102, 2026-12-11):** a plate pushed out while a lead is in hand from one of its ports: the
+lead springs back to your hand and nothing is recorded.
+
+**One question, unsettled:** a maintenance record spanning scopes: which scope's chain seals the outcome
+(`OPEN-QUESTIONS` D10).
 
 ## The building
 
@@ -350,6 +359,10 @@ pulling a plate in does not move the device, nothing remembers where plates were
 recorded exactly as one drawn on the rack. Every single-plate rule holds (compatible ports only, one
 cable per port, droop on the drag, colour on release, a portal when the cable leaves the closet), and
 presence rings appear on pulled-in plates.
+
+**Built as the bench (ADR-0102).** **Pull out** on a rack, shelf, wall, device or a picked group opens
+them together on a bench under the path "… › Bench"; **Bring in…** finds more by name; **Turn round**
+shows the rear, inlets as ports, a free-standing box's sides too. Back or Esc puts everything back.
 
 **The far-end picker suggests; it never records** (ADR-0038). Candidates carry a reason each (the
 device at the far end of the panel port you are on, the same rack, the same closet, a config line

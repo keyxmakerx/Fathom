@@ -11,7 +11,7 @@ import {
   setPassword,
   type TotpEnrolment,
 } from '../api/credentials';
-import { ApiRefusal } from '../api/errors';
+import { describeRefusal as describe } from '../api/errors';
 import {
   addPasskey,
   listPasskeys,
@@ -27,6 +27,7 @@ import { getSession } from '../state/sessionState';
 import { formatLastChange } from './inventory/rows';
 import { QrCode } from '../qr';
 import { Appearance } from './Appearance';
+import { MailSettings } from './account/MailSettings';
 import { describeAppCodeRefusal } from './appCodeRefusal';
 import { downloadBytes } from '../print/download';
 import '../styles/signin.css';
@@ -55,7 +56,9 @@ export interface AccountProps {
   onClose?: () => void;
   /** Opens scrolled to one section: the account menu's "Signed-in browsers"
    * (ADR-0060 decision 7). */
-  focus?: 'browsers';
+  focus?: 'browsers' | 'mail';
+  /** A mail confirmation link's token (`#mail-confirm=`), used once by the Mail section. */
+  mailToken?: string;
   /** Called when the person turns "type it yourself" on in an organisation, so an open design can
    * show commands to be typed without being opened again. */
   onTypeItYourself?: (organisationId: string) => void;
@@ -77,9 +80,9 @@ export interface AccountProps {
  * once, on open, so the authenticator section knows whether it is a first
  * enrolment or a replacement that needs re-authenticating.
  */
-export function Account({ address, purpose = 'settings', onDone, onClose, focus, onTypeItYourself }: AccountProps) {
+export function Account({ address, purpose = 'settings', onDone, onClose, focus, mailToken, onTypeItYourself }: AccountProps) {
   useEffect(() => {
-    if (focus === 'browsers') document.getElementById('account-browsers')?.scrollIntoView();
+    if (focus) document.getElementById(`account-${focus}`)?.scrollIntoView();
   }, [focus]);
 
   // `null` while unknown; the authenticator section defaults to "first
@@ -133,6 +136,8 @@ export function Account({ address, purpose = 'settings', onDone, onClose, focus,
           {settings && <Passkeys hasAuthenticator={hasAuthenticator} />}
 
           {settings && <TypeItYourselfSettings onTurnedOn={onTypeItYourself} />}
+
+          {settings && <MailSettings confirmToken={mailToken} />}
 
           <AuthenticatorEnrolment
             address={address}
@@ -1332,15 +1337,6 @@ function downloadRecoveryCodes(address: string, codes: readonly string[]): void 
   downloadBytes('fathom-recovery-codes.txt', recoveryCodeFile(address, codes), 'text/plain;charset=utf-8');
 }
 
-/** The server's own sentence, verbatim, or this screen's honest "it did not
- * complete". The password policy is the one refusal that explains itself
- * (`api.rs`'s `CredentialRefusal`); everything else is uniform on purpose and
- * is not interpreted here. */
-export function describe(error: unknown): string {
-  if (error instanceof ApiRefusal) {
-    return error.retryAfterSeconds != null
-      ? `${error.message} Try again in ${error.retryAfterSeconds}s.`
-      : error.message;
-  }
-  return 'That did not complete. See the console for detail.';
-}
+/** The server's own sentence, verbatim (`api/errors.ts`). Kept under this name for the screens that
+ * import it from here. */
+export { describe };

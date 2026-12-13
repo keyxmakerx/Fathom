@@ -6,17 +6,21 @@
 //
 // The columns read are NetBox's import columns (the ones Download for NetBox writes, checked
 // against NetBox 4.7.5's import forms), and the same names as a NetBox table export heads them
-// ("Start address", "Is pool"), spaces and case aside.
+// ("Start address", "Is pool"), spaces and case aside. A NetBox API list (`GET /api/ipam/prefixes/`,
+// saved as JSON) reads too: `read.ts` flattens it, so a nested VRF is `vrf.name` and a status is its
+// value; the API shapes are NetBox 4.7.7's serializers (netbox/ipam/api/serializers_/ on
+// netbox-community/netbox main, release.yaml 4.7.7 published 2026-12-08, read 2026-12-12).
 
 import type { PlanFields, PlanKind, PlanRecord } from '../api/ipPlan';
-import { flag, parseCidrBig, parseRangeBig, spanContains, text } from '../components/organisation/ipPlanModel';
+import { flag, parseCidrBig, parseRangeBig, spanContains, text, texts } from '../components/organisation/ipPlanModel';
 import type { GatedTable } from './table';
 
 /** The NetBox lists read, in the order they are made, so each finds what it names. */
-export const IMPORT_ORDER = ['vrf', 'aggregate', 'vlan_group', 'vlan', 'prefix', 'range', 'address', 'asn_range', 'asn'] as const satisfies readonly PlanKind[];
+export const IMPORT_ORDER = ['route_target', 'vrf', 'aggregate', 'vlan_group', 'vlan', 'prefix', 'range', 'address', 'asn_range', 'asn'] as const satisfies readonly PlanKind[];
 export type ImportKind = (typeof IMPORT_ORDER)[number];
 
 const NETBOX_WORDS: Record<ImportKind, string> = {
+  route_target: 'Route targets',
   vrf: 'VRFs',
   aggregate: 'Aggregates',
   vlan_group: 'VLAN groups',
@@ -39,8 +43,8 @@ export interface ImportRow {
   says: string;
   /** The record's fields, with VRFs, groups and ranges still named, not yet ids. */
   fields: PlanFields;
-  /** The names this row points at: VRF, VLAN group. */
-  refs: { vrf?: string; group?: string };
+  /** The names this row points at: VRF, VLAN group, a VRF's route targets by value. */
+  refs: { vrf?: string; group?: string; imports?: string[]; exports?: string[] };
   /** The record it matches or differs from. */
   existing: PlanRecord | null;
 }
@@ -64,10 +68,21 @@ const ALIASES: Record<string, string> = {
   route_distinguisher: 'rd',
   vlan_id: 'vid',
   dns: 'dns_name',
+  // A NetBox API list, flattened: the nested object's name or number.
+  'vrf.name': 'vrf',
+  'role.name': 'role',
+  'group.name': 'group',
+  'rir.name': 'rir',
+  'vlan.vid': 'vlan',
 };
 
-/** Which NetBox list a table is, by its columns. */
-export function kindOf(headers: readonly string[]): ImportKind | null {
+/** A route target's shape, as the schema's RouteTarget reads it: a 2-byte AS number or an IPv4
+ * address, a colon, a number. The store checks the bounds. */
+const ROUTE_TARGET = /^(?:\d+|\d+\.\d+\.\d+\.\d+):\d+$/;
+
+/** Which NetBox list a table is, by its columns. A route targets list has only a name, so it is
+ * known by its names too: every one shaped like a route target. */
+export function kindOf(headers: readonly string[], rows: readonly (readonly string[])[] = []): ImportKind | null {
   const h = new Set(headers.map(norm).map((x) => ALIASES[x] ?? x));
   if (h.has('start_address') && h.has('end_address')) return 'range';
   if (h.has('address')) return 'address';
@@ -76,9 +91,21 @@ export function kindOf(headers: readonly string[]): ImportKind | null {
   if (h.has('name') && h.has('start') && h.has('end')) return 'asn_range';
   if (h.has('vid')) return 'vlan';
   if (h.has('name') && (h.has('vid_ranges') || (h.has('slug') && !h.has('rd')))) return 'vlan_group';
-  if (h.has('name') && (h.has('rd') || h.has('enforce_unique'))) return 'vrf';
+  if (h.has('name') && (h.has('rd') || h.has('enforce_unique') || h.has('import_targets') || h.has('export_targets'))) return 'vrf';
+  const at = headers.map(norm).indexOf('name');
+  if (at >= 0 && !h.has('slug') && !h.has('start') && !h.has('end')) {
+    const names = rows.map((r) => (r[at] ?? '').trim()).filter((v) => v !== '');
+    if (names.length > 0 && names.every((v) => ROUTE_TARGET.test(v))) return 'route_target';
+  }
   return null;
 }
+
+/** A list cell: "65000:1,65000:2" as NetBox's import writes it, or "65000:1, 65000:2" as an API list flattens. */
+const listOf = (v: string) =>
+  v
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => x !== '');
 
 const YES = new Set(['true', 'yes', 'y', '1', '✓', '✔', 'x']);
 const bool = (v: string) => YES.has(v.trim().toLowerCase());
@@ -102,12 +129,20 @@ function readRow(kind: ImportKind, cell: (name: string) => string): Read {
   const vrf = cell('vrf');
   const refs = vrf && !/^(global|global table|none)$/i.test(vrf) ? { vrf } : {};
   switch (kind) {
+    case 'route_target': {
+      const value = cell('name');
+      if (!ROUTE_TARGET.test(value)) return { skip: 'it is not a route target', label: value || 'A route target' };
+      return { fields: withNote({ value }), refs: {}, label: `Route target ${value}` };
+    }
     case 'vrf': {
       const name = cell('name');
       if (!name) return { skip: 'it has no name', label: 'A VRF' };
       const f: Record<string, string | boolean | string[]> = { name, enforce_unique: bool(cell('enforce_unique')) };
       if (cell('rd')) f.route_distinguisher = cell('rd');
-      return { fields: withNote(f), refs: {}, label: `VRF ${name}` };
+      const targets = { imports: listOf(cell('import_targets')), exports: listOf(cell('export_targets')) };
+      const bad = [...targets.imports, ...targets.exports].find((t) => !ROUTE_TARGET.test(t));
+      if (bad !== undefined) return { skip: `"${bad}" is not a route target`, label: `VRF ${name}` };
+      return { fields: withNote(f), refs: targets, label: `VRF ${name}` };
     }
     case 'aggregate': {
       const prefix = cell('prefix');
@@ -204,6 +239,8 @@ function identity(kind: ImportKind, fields: PlanFields, refs: ImportRow['refs'])
       return `${(refs.group ?? '').toLowerCase()}|${t('vid')}`;
     case 'asn':
       return t('asn');
+    case 'route_target':
+      return t('value');
   }
 }
 
@@ -215,9 +252,25 @@ function identityOf(r: PlanRecord, records: readonly PlanRecord[]): string {
   return identity(kind, r.fields, refs);
 }
 
+/** A VRF's route targets by value, sorted, for comparing with a file's. */
+const targetValues = (records: readonly PlanRecord[], ids: readonly string[]) =>
+  ids
+    .map((id) => (text(records.find((r) => r.id === id)?.fields ?? {}, 'value') ?? '').toLowerCase())
+    .sort()
+    .join(',');
+const sortedNames = (names: readonly string[] | undefined) =>
+  [...(names ?? [])]
+    .map((x) => x.toLowerCase())
+    .sort()
+    .join(',');
+
 /** The fields a row and its record disagree on, in words. VRFs and groups are part of what it is. */
-function differences(fields: PlanFields, existing: PlanRecord): string[] {
+function differences(fields: PlanFields, existing: PlanRecord, refs: ImportRow['refs'], records: readonly PlanRecord[]): string[] {
   const out: string[] = [];
+  if (existing.kind === 'vrf') {
+    if (sortedNames(refs.imports) !== targetValues(records, texts(existing.fields, 'import_targets'))) out.push('import targets');
+    if (sortedNames(refs.exports) !== targetValues(records, texts(existing.fields, 'export_targets'))) out.push('export targets');
+  }
   for (const [k, v] of Object.entries(fields)) {
     const was = existing.fields[k];
     const same = Array.isArray(v) ? Array.isArray(was) && v.join(',') === was.join(',') : typeof v === 'boolean' ? flag(existing.fields, k) === v : (text(existing.fields, k) ?? '') === v;
@@ -232,7 +285,7 @@ export function planImport(tables: readonly GatedTable[], records: readonly Plan
   for (const r of records) if ((IMPORT_ORDER as readonly string[]).includes(r.kind)) known.set(`${r.kind}|${identityOf(r, records)}`, r);
   const seen = new Set<string>();
   return tables.map((table) => {
-    const kind = kindOf(table.headers);
+    const kind = kindOf(table.headers, table.rows);
     if (kind === null) return { label: table.label, kind: null, rows: [] };
     const index = new Map<string, number>();
     table.headers.forEach((h, i) => {
@@ -249,7 +302,7 @@ export function planImport(tables: readonly GatedTable[], records: readonly Plan
       seen.add(id);
       const existing = known.get(id) ?? null;
       if (!existing) return { kind, label: read.label, state: 'new', says: '', fields: read.fields, refs: read.refs, existing: null };
-      const diff = differences(read.fields, existing);
+      const diff = differences(read.fields, existing, read.refs, records);
       return diff.length === 0
         ? { kind, label: read.label, state: 'match', says: '', fields: read.fields, refs: read.refs, existing }
         : { kind, label: read.label, state: 'differ', says: `The file has a different ${diff.join(', ')}.`, fields: read.fields, refs: read.refs, existing };
@@ -297,6 +350,18 @@ export async function applyPlanImport(files: readonly ImportFile[], records: rea
         }
         fields.vrf = vrf.id;
       }
+      if (row.refs.imports || row.refs.exports) {
+        const ids = (names: readonly string[]) => names.map((v) => all.find((r) => r.kind === 'route_target' && (text(r.fields, 'value') ?? '').toLowerCase() === v.toLowerCase())?.id);
+        const imports = ids(row.refs.imports ?? []);
+        const exports = ids(row.refs.exports ?? []);
+        const missing = [...(row.refs.imports ?? []), ...(row.refs.exports ?? [])].filter((_, i) => [...imports, ...exports][i] === undefined);
+        if (missing.length > 0) {
+          result.refused.push({ label: row.label, why: `The plan has no route target ${missing.join(', ')}; load route targets first.` });
+          continue;
+        }
+        if (imports.length > 0) fields.import_targets = imports as string[];
+        if (exports.length > 0) fields.export_targets = exports as string[];
+      }
       if (row.refs.group) {
         const group = byName('vlan_group', row.refs.group);
         if (!group) {
@@ -312,7 +377,10 @@ export async function applyPlanImport(files: readonly ImportFile[], records: rea
       }
       try {
         if (row.state === 'differ' && row.existing) {
-          const saved = await writer.update(row.existing, { ...row.existing.fields, ...fields });
+          const merged: Record<string, PlanFields[string]> = { ...row.existing.fields, ...fields };
+          // The file's list of route targets replaces the plan's, an empty one too.
+          if (kind === 'vrf') for (const k of ['import_targets', 'export_targets']) if (!(k in fields)) delete merged[k];
+          const saved = await writer.update(row.existing, merged);
           all.splice(all.indexOf(row.existing), 1, saved);
           result.changed += 1;
         } else {

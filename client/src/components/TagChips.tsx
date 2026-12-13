@@ -114,7 +114,9 @@ export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: 
       e.preventDefault();
       if (highlight < filtered.length) commit(filtered[highlight]!.name);
       else commit(draft);
-    } else if (e.key === 'Escape') {
+    } else if (e.key === 'Escape' && open) {
+      // The Esc shuts the list and nothing under it (the panel, the selection).
+      e.preventDefault();
       setOpen(false);
     }
   }
@@ -134,7 +136,10 @@ export function TagChips({ tags, suggestions = [], onAdd, onRemove, onRename }: 
               onChange={(e) => setRenaming({ id: t.id, draft: e.target.value })}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') commitRename();
-                else if (e.key === 'Escape') setRenaming(null);
+                else if (e.key === 'Escape') {
+                  e.preventDefault(); // the Esc is the rename's, not the panel's
+                  setRenaming(null);
+                }
               }}
               onBlur={commitRename}
             />

@@ -214,9 +214,10 @@ export async function waitForHttp(url, timeoutMs = 60_000) {
 }
 
 /** What `read()` settles at after something that animates, such as a camera glide: with `from`, first until it has
- * moved off that value (a glide may not have started yet), then until two reads 100ms apart agree. Gives up after
+ * moved off that value (a glide may not have started yet), then until four reads 100ms apart agree. Gives up after
  * `timeoutMs` and returns the last read, so a check still runs and says what it saw. A fixed wait read a glide
- * mid-way on a slow runner (a zoom of 1.08065 on its way to 1.1 then 1). */
+ * mid-way on a slow runner (a zoom of 1.08065 on its way to 1.1 then 1); so did two agreeing reads, when a busy
+ * runner drew no frame between them (a zoom of 1.01505 on its way to 1, CI run 48934305404). */
 export async function settled(read, { from, same = (a, b) => Math.abs(a - b) < 1e-4, timeoutMs = 5000 } = {}) {
   const start = Date.now();
   const pause = () => new Promise((r) => setTimeout(r, 100));
@@ -227,10 +228,12 @@ export async function settled(read, { from, same = (a, b) => Math.abs(a - b) < 1
       last = await read();
     }
   }
+  let agreeing = 0;
   for (;;) {
     await pause();
     const next = await read();
-    if (same(next, last) || Date.now() - start >= timeoutMs) return next;
+    agreeing = same(next, last) ? agreeing + 1 : 0;
+    if (agreeing >= 3 || Date.now() - start >= timeoutMs) return next;
     last = next;
   }
 }

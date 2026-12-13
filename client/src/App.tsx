@@ -30,9 +30,10 @@ import { doorScan, doorScanNotice } from './components/places/doorScan';
 import { TermixOrganisation } from './components/termix/useTermix';
 import { TypeItYourself } from './components/typing/typeItYourself';
 import { Enrol, invitationFromLocation } from './components/Enrol';
-import { FirstRun } from './components/FirstRun';
+import { FirstRun, setupCodeFromLocation } from './components/FirstRun';
 import { InviteWhileSignedIn } from './components/InviteWhileSignedIn';
 import { Reset, tokenFromLocation } from './components/Reset';
+import { useMailLink } from './components/account/mailLink';
 import type { HomeTab } from './components/home';
 import { initialPageLink } from './components/home/pageLink';
 
@@ -56,17 +57,9 @@ import { generateKeyPair, listKeySlots } from './crypto/keys';
 import { ownInitials, useOwnInitials } from './ownName';
 import { installExpiryTimers } from './state/expiryTimers';
 import { takeSignedOutNotice } from './state/signedOutNotice';
-import {
-  ACCOUNT_PLANE,
-  getSession,
-  getSessionOn,
-  OPERATOR_PLANE,
-  setPlane,
-  setSession,
-  subscribe,
-  type ActiveSession,
-} from './state/sessionState';
+import { ACCOUNT_PLANE, getSession, getSessionOn, OPERATOR_PLANE, setPlane, setSession, subscribe, type ActiveSession } from './state/sessionState';
 import { claimThisTab, loadAccountSession, sweepStaleTabSessions } from './state/tabSessions';
+import { usePlaceHistory } from './state/whereHistory';
 
 // Split from the first screen: sign-in, enrolment and the Home list load at once; the design
 // canvas (React Flow and the engine's callers), the Admin console, Account settings, the AI
@@ -227,6 +220,16 @@ export default function App() {
   const [invitationToken] = useState<string | null>(() =>
     typeof window === 'undefined' ? null : invitationFromLocation(window.location),
   );
+  // ADR-0108: a new admin opens the setup code a colleague handed them at `/setup#op_…`. Read
+  // once and cleared from the address bar, as the invitation is.
+  const [setupCode, setSetupCode] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : setupCodeFromLocation(window.location),
+  );
+  useEffect(() => {
+    if (setupCode !== null && typeof window !== 'undefined' && window.location.pathname.startsWith('/setup')) {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [setupCode]);
   // ADR-0072 decision 15: an AI app sends the person to `/oauth/authorize?…` to sign in
   // and choose what it may read. Read once, before sign-in can change the address; the
   // page shows after sign-in, in place of Home.
@@ -259,12 +262,12 @@ export default function App() {
 
   // The fragment is cleared from the address bar as soon as it has been
   // read, so a reload, a bookmark or a pasted URL does not carry a live
-  // invitation token any further. `replaceState` leaves no history entry to
+  // invitation or reset token any further. `replaceState` leaves no history entry to
   // go back to.
   useEffect(() => {
-    if (invitationToken === null || typeof window === 'undefined') return;
+    if ((invitationToken === null && resetToken === null) || typeof window === 'undefined') return;
     window.history.replaceState(null, '', window.location.pathname);
-  }, [invitationToken]);
+  }, [invitationToken, resetToken]);
   // An invitation link opened by somebody already signed in (owner,
   // 2026-10-12: "i got lost when i tried to accept her invite"). The enrol
   // door only draws with no session, so without this the link landed on Home
@@ -318,7 +321,7 @@ export default function App() {
   // ADR-0055 client (a): the account's own credential screen is open, and
   // the account menu's "Signed-in browsers" opens it at that section.
   const [accountOpen, setAccountOpen] = useState(false);
-  const [accountFocus, setAccountFocus] = useState<'browsers' | undefined>(undefined);
+  const [accountFocus, setAccountFocus] = useState<'browsers' | 'mail' | undefined>(undefined);
 
   // Home's tab (ADR-0060 decision 7), kept here so leaving Admin by a tab
   // lands on that tab, and the Admin pill can choose Admin.
@@ -342,6 +345,19 @@ export default function App() {
     setAccountOpen(false);
     setClaiming(null);
   }, [accountSessionId]);
+  usePlaceHistory({ view, homeTab, accountOpen }, { setView, setHomeTab, setAccountOpen }, accountSessionId);
+  // ADR-0106: a link from Fathom's mail opens its page once someone is signed in.
+  const mailLink = useMailLink(accountSessionId);
+  const [mailToken, setMailToken] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (mailLink?.kind === 'work') setHomeTab('work');
+    if (mailLink?.kind === 'account' || mailLink?.kind === 'confirm') {
+      setPlane(ACCOUNT_PLANE);
+      setAccountFocus(mailLink.kind === 'confirm' || mailLink.mail ? 'mail' : undefined);
+      setMailToken(mailLink.kind === 'confirm' ? mailLink.token : undefined);
+      setAccountOpen(true);
+    }
+  }, [mailLink]);
 
   // ADR-0057 decision 8: a tab whose session died elsewhere finds out here,
   // the next time it notices. A deliberate `signOut` never sets the flag
@@ -832,12 +848,17 @@ export default function App() {
   // this branch and the server can agree about which screen a deployment is
   // on. The bit read at boot still says `pending` in this page's memory, so
   // something has to carry the newer answer, and this is it.
-  if (firstRun) {
+  if (firstRun || (setupCode !== null && !session)) {
     return (
       <FirstRun
-        onDone={() => setFirstRunDone(true)}
+        initialCode={setupCode ?? undefined}
+        onDone={() => {
+          setFirstRunDone(true);
+          setSetupCode(null);
+        }}
         onUseTheDoor={(address, notice) => {
           setFirstRunDone(true);
+          setSetupCode(null);
           setSignInAddress(address);
           setSignInNotice(notice);
           setDoor('sign-in');
@@ -1022,7 +1043,7 @@ export default function App() {
     setClaiming({ token: claim.token, noticeAddress: claim.noticeAddress });
   };
   // The account's own screens, from Admin too: they are the account plane's.
-  const openAccount = (focus?: 'browsers') => {
+  const openAccount = (focus?: 'browsers' | 'mail') => {
     setPlane(ACCOUNT_PLANE);
     setAccountFocus(focus);
     setAccountOpen(true);
@@ -1136,6 +1157,7 @@ export default function App() {
     const closeAccount = () => {
       setAccountOpen(false);
       setAccountFocus(undefined);
+      setMailToken(undefined);
     };
     return (
       <Shell
@@ -1154,6 +1176,7 @@ export default function App() {
           <Account
             address={session.address}
             focus={accountFocus}
+            mailToken={mailToken}
             onClose={closeAccount}
             onTypeItYourself={(organisationId) =>
               setView((v) =>
@@ -1311,6 +1334,11 @@ export default function App() {
         organisationId: view.organisation.organisationId,
         designs: orgDesigns,
         onDesignMade: (design: DesignSummary) => setOrgDesigns((current) => [...current, design]),
+      },
+      overview: {
+        organisationId: view.organisation.organisationId,
+        designs: orgDesigns,
+        onScopeChanged: (scope: Scope) => setScopes((current) => current.map((s) => (s.scopeId === scope.scopeId ? scope : s))),
       },
     },
   };

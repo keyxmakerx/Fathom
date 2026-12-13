@@ -165,8 +165,8 @@ pub fn build_concept_table(corpus: &Corpus, lex: &Lexicons) -> Result<ConceptTab
     //
     // The refusal is reached long before a user is: the artifact assembler runs
     // the packed frame through the module's own `OP_INIT`
-    // (`fathom_artifact::corpus::verify`), so a corpus tree with no
-    // `concepts/` fails `cargo run -p fathom-artifact` as a build defect.
+    // (`fathom-wasm`'s `tests/corpus_frame.rs`), so a corpus tree with no
+    // `concepts/` fails `cargo test` as a build defect.
     if corpus.concept_sources.is_empty() {
         return Err(
             "no concept sources: corpus/concepts/ was not handed in, and a finder \
