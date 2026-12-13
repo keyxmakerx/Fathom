@@ -124,6 +124,7 @@ const SET_UP = {
   links: true,
   from_address: 'fathom@northwind.example',
   problem: null,
+  titles: true,
   mail: [
     { id: 'mail_01', kind: 'invitation', state: 'queued', to: 'kit@northwind.example', what: 'Invitation for Kit Moss', attempts: 2, created_at_unix: T - 400, next_attempt_at_unix: T + 1500, finished_at_unix: null, last_reply: '451 4.7.1 Greylisted, please try again later' },
     { id: 'mail_02', kind: 'invitation', state: 'sent', to: 'jo@northwind.example', what: 'Invitation for Jo Kim', attempts: 1, created_at_unix: T - 3600, next_attempt_at_unix: null, finished_at_unix: T - 3596, last_reply: '250 2.0.0 Ok: queued as 4F2A1C0B7' },

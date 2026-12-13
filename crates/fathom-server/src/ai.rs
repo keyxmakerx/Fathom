@@ -1989,9 +1989,46 @@ pub async fn stop_key(
     key.version += 1;
     write_key(tx, auth.ring, &key).await?;
     close_ideas_of(tx, auth, &key.id).await?;
+    if !owner {
+        stopped_notice(tx, auth.ring, &organisation, &key.owner, false).await;
+    }
     read_key(tx, auth.ring, &organisation, id, false)
         .await?
         .ok_or(AiError::Unverifiable("a key just written"))
+}
+
+/// ADR-0085: someone else stopping a person's key is a security mail to that person.
+async fn stopped_notice(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    owner: &str,
+    by_operator: bool,
+) {
+    let name = match tx
+        .query_opt(
+            "SELECT display_name FROM organisations WHERE id = $1",
+            &[&organisation],
+        )
+        .await
+    {
+        Ok(Some(r)) => r.get::<_, String>(0),
+        _ => "an organisation".to_string(),
+    };
+    crate::mail::notices::guarded(tx, "AI key stopped", async {
+        crate::mail::notices::security(
+            tx,
+            ring,
+            owner,
+            crate::mail::notices::Security::AiKeyStopped {
+                organisation,
+                organisation_name: &name,
+                by_operator,
+            },
+        )
+        .await
+    })
+    .await;
 }
 
 /// A stopped key's waiting ideas close with it (sign-off r61): each is dismissed by the
@@ -2258,6 +2295,7 @@ pub(crate) async fn operator_disable_key(
     key.changed_seq = appended.seq;
     key.version += 1;
     write_key(tx, ring, &key).await?;
+    stopped_notice(tx, ring, organisation, &key.owner, true).await;
     chains::append_site(
         tx,
         ring,

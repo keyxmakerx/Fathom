@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 
 import { signIn, signOut } from '../api/auth';
 import { PRINCIPAL_KIND_STEWARD } from '../api/constants';
-import { redeemOperatorSetup } from '../api/credentials';
+import { PASSWORD_MINIMUM, redeemOperatorSetup } from '../api/credentials';
 import { ApiRefusal } from '../api/errors';
 import { checkSetupToken, refreshSetupState, type SetupState } from '../api/setup';
 import { utf8 } from '../crypto/bytes';
@@ -50,12 +50,6 @@ import '../styles/signin.css';
  * it, and cleared with it.
  */
 
-/** The fifteen-character floor, said inline on the screen that asks for a
- * password and checked here before the round trip. The server is what
- * enforces it (`credentials.rs`'s password policy, the one refusal that
- * explains itself); this only spares the person a refusal for something the
- * screen had already told them. */
-const PASSWORD_MINIMUM = 15;
 
 /** How many steps a person is walked through, and what each is called
  * (ADR-0056 decision 2). Steps 3 and 4 are drawn by the enrolment component,

@@ -559,6 +559,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0133_ai_ipam_ideas.sql",
         sql: include_str!("../migrations/0133_ai_ipam_ideas.sql"),
     },
+    // Notices by mail: a person's address and choices, the digest, new-place sign-ins, a
+    // Steward's titles switch (ADR-0085 part two, ADR-0106). 0136 to 0138 were given to this work
+    // by the director thread.
+    Migration {
+        version: 136,
+        name: "0136_mail_notices.sql",
+        sql: include_str!("../migrations/0136_mail_notices.sql"),
+    },
     // A folder's hard stop on clashing work, and change freezes (ADR-0107; #315, #316). The
     // director gave this work 0139 to 0141.
     Migration {

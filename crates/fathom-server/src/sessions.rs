@@ -1772,8 +1772,9 @@ impl SessionStore {
     }
 
     /// One page-load bucket: `bucket:` + the source under the `source` kind, in the sign-in
-    /// window and table, with no sealed entry.
-    async fn check_page_budget(
+    /// window and table, with no sealed entry. Also a signed-in act's own bucket, keyed by
+    /// account (`mail-confirm`, ADR-0106).
+    pub(crate) async fn check_page_budget(
         &self,
         bucket: &str,
         max: i32,
@@ -1860,7 +1861,8 @@ impl SessionStore {
         leave_session_custody(&tx).await?;
         tx.commit().await?;
 
-        let within = count <= self.limits.max_per_account;
+        // A third of a sign-in's budget (3 at the default 10): each one mails a real person.
+        let within = count <= (self.limits.max_per_account / 3).max(1);
         if !within {
             // The log line says a bucket closed and names no address: the keyed
             // hash is not a name to anybody holding the log either.
@@ -2797,6 +2799,18 @@ impl SessionStore {
                 SessionError::Db(e),
             )
         })?;
+
+        // ADR-0085: a sign-in from a new browser and network is mailed. Never fails the sign-in.
+        if kind == PrincipalKind::Account {
+            crate::mail::notices::signed_in(
+                tx,
+                &self.ring,
+                &account,
+                row.bound_address_class.as_deref(),
+                row.browser_label.as_deref(),
+            )
+            .await;
+        }
 
         Ok((
             account.clone(),

@@ -726,6 +726,7 @@ async fn forgot_my_password_answers_the_same_for_an_address_that_belongs_to_nobo
     let creds = credential_store(&pool, Arc::clone(&ring)).await;
     let person = an_account(&pool, "forgetful").await;
     set_password_directly(&pool, &ring, &creds, &person, A_REAL_PASSWORD).await;
+    support::give_password_and_app_code(&pool, &ring, &person.account.to_string(), None).await;
 
     let addr = credential_surface(&pool, &ring, Arc::clone(&sessions)).await;
 
@@ -831,9 +832,9 @@ async fn a_reset_token_is_spent_by_the_first_attempt_whatever_the_outcome() {
     let person = an_account(&pool, "resetter").await;
     set_password_directly(&pool, &ring, &creds, &person, A_REAL_PASSWORD).await;
 
-    // Two tokens: one to spend properly, one to spend on a refused password.
+    // Two tokens: one to spend properly, and one older that the new password retires.
+    let older = a_reset_token(&pool, &ring, &creds, &person).await;
     let good = a_reset_token(&pool, &ring, &creds, &person).await;
-    let wasted = a_reset_token(&pool, &ring, &creds, &person).await;
 
     creds
         .redeem_reset(&good, ANOTHER_REAL_PASSWORD)
@@ -844,6 +845,14 @@ async fn a_reset_token_is_spent_by_the_first_attempt_whatever_the_outcome() {
         matches!(again, Err(CredentialError::TokenRefused)),
         "a reset token is single use: {again:?}"
     );
+    let retired = creds.redeem_reset(&older, A_REAL_PASSWORD).await;
+    assert!(
+        matches!(retired, Err(CredentialError::TokenRefused)),
+        "a link issued before the password changed no longer works: {retired:?}"
+    );
+
+    // One more, to spend on a refused password.
+    let wasted = a_reset_token(&pool, &ring, &creds, &person).await;
 
     // A password the policy refuses: the token is spent anyway, which the
     // contracts are explicit about — "a wrong password on a live token is a
@@ -861,6 +870,51 @@ async fn a_reset_token_is_spent_by_the_first_attempt_whatever_the_outcome() {
 
     assert!(site_entries_of("reset_spent").await >= 2);
     assert!(site_entries_of("password_set").await >= 1);
+}
+
+/// **Asking for a new link ends the older one at once**, before any password changes: A, then
+/// B, and A no longer works while B does.
+#[tokio::test]
+async fn a_new_reset_link_ends_the_older_unused_one() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let person = an_account(&pool, "twolinks").await;
+    set_password_directly(&pool, &ring, &creds, &person, A_REAL_PASSWORD).await;
+
+    let a = a_reset_token(&pool, &ring, &creds, &person).await;
+    let b = a_reset_token(&pool, &ring, &creds, &person).await;
+    let old = creds.redeem_reset(&a, ANOTHER_REAL_PASSWORD).await;
+    assert!(
+        matches!(old, Err(CredentialError::TokenRefused)),
+        "the older link stopped working when the newer one was issued: {old:?}"
+    );
+    creds
+        .redeem_reset(&b, ANOTHER_REAL_PASSWORD)
+        .await
+        .expect("the newest link still works");
+}
+
+/// **No reset for an account without a password and a confirmed app code.** The mailed link
+/// would be a way in by itself (ADR-0055 decision 7, ADR-0085 "Keeps"), so such an address
+/// takes the same branch as one that belongs to nobody.
+#[tokio::test]
+async fn no_reset_token_for_an_account_without_an_app_code() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let password_only = an_account(&pool, "nocode").await;
+    set_password_directly(&pool, &ring, &creds, &password_only, A_REAL_PASSWORD).await;
+    let no_password = an_account(&pool, "keyonly").await;
+    for person in [&password_only, &no_password] {
+        let token = creds
+            .issue_reset_token(&person.address, "198.51.100.1")
+            .await
+            .expect("answers");
+        assert!(token.is_none(), "no token for {}", person.address);
+    }
 }
 
 /// **A reset token stops working when its lifetime runs out, and that
@@ -908,6 +962,7 @@ async fn a_reset_token_stops_working_when_its_twenty_four_hours_run_out() {
         short_lived_credential_store(&pool, Arc::clone(&ring), Duration::from_secs(1)).await;
     let person = an_account(&pool, "shortlived").await;
     set_password_directly(&pool, &ring, &creds, &person, A_REAL_PASSWORD).await;
+    support::give_password_and_app_code(&pool, &ring, &person.account.to_string(), None).await;
     let token = brief
         .issue_reset_token(&person.address, "198.51.100.1")
         .await
@@ -1761,6 +1816,13 @@ async fn forgot_my_password_takes_about_as_long_for_an_address_that_belongs_to_n
         },
     ));
     let person = an_account(&pool, "timed").await;
+    support::give_password_and_app_code(
+        &pool,
+        &ring,
+        &person.account.to_string(),
+        Some(A_REAL_PASSWORD),
+    )
+    .await;
     let nobody = unique("nobody-at-all");
     // Counted under a source of its own, so these probes spend nobody else's budget.
     let addr = serve(api::credential_router(CredentialApiState {
@@ -2086,7 +2148,8 @@ async fn a_reset_token(
     store: &CredentialStore,
     person: &Person,
 ) -> Vec<u8> {
-    let _ = (pool, ring);
+    // A reset is only for an account with a password and a confirmed app code.
+    support::give_password_and_app_code(pool, ring, &person.account.to_string(), None).await;
     store
         .issue_reset_token(&person.address, "198.51.100.1")
         .await

@@ -365,3 +365,7 @@ async function unsigned(path: string, body: Uint8Array): Promise<Uint8Array> {
   }
   return new Uint8Array(await response.arrayBuffer());
 }
+
+/** The password floor in characters, as `credentials.rs`'s `PASSWORD_MIN` enforces it. Checked
+ * before the round trip so a screen can say so first; the server is what enforces it. */
+export const PASSWORD_MINIMUM = 15;

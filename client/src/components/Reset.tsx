@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 
-import { redeemReset, requestReset } from '../api/credentials';
+import { PASSWORD_MINIMUM, redeemReset, requestReset } from '../api/credentials';
 import { MalformedTokenError, parseToken } from '../api/enrolment';
 import { describe } from './Account';
 import '../styles/signin.css';
@@ -90,6 +90,12 @@ export function Reset({ onUseSignIn, initialToken }: ResetProps) {
     }
     if (password !== again) {
       setRefusal('The two passwords are not the same.');
+      return;
+    }
+    // Checked here first: the server spends the link on any refusal, so a short password
+    // would burn it.
+    if ([...password].length < PASSWORD_MINIMUM) {
+      setRefusal('That password is shorter than fifteen characters.');
       return;
     }
 
@@ -265,20 +271,14 @@ export function Reset({ onUseSignIn, initialToken }: ResetProps) {
 /**
  * The reset token in the address bar, if the person arrived by a link.
  *
- * Both `#reset=…` and `?reset=…` are read, the fragment first: a fragment is
- * not part of the request target (RFC 3986 §3.5), so a token carried there
- * does not travel to this server in the request line the way a query string
- * does. Which of the two the mailed link actually uses is the mail stream's
- * to settle — ADR-0055 cost/order item 5 — and this reads either rather than
- * guessing one and breaking on the other. A token that is not the right
- * shape is ignored here and refused by `parseToken` if it is pasted.
+ * Only `#reset=…`: a fragment is not part of the request target (RFC 3986 §3.5), so the token
+ * never reaches a request line or a log. `App.tsx` clears it from the address bar once read. A
+ * token that is not the right shape is ignored here and refused by `parseToken` if it is pasted.
  *
  * Takes the location as an argument so a test can pass one; `App.tsx` passes
  * `window.location`.
  */
-export function tokenFromLocation(location: { hash?: string; search?: string }): string | null {
-  const fromHash = new URLSearchParams((location.hash ?? '').replace(/^#/, '')).get('reset');
-  const fromQuery = new URLSearchParams(location.search ?? '').get('reset');
-  const found = fromHash ?? fromQuery;
+export function tokenFromLocation(location: { hash?: string }): string | null {
+  const found = new URLSearchParams((location.hash ?? '').replace(/^#/, '')).get('reset');
   return found && found.trim().length > 0 ? found.trim() : null;
 }
