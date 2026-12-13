@@ -108,6 +108,8 @@ import { LOOKS, LOOK_LABEL, loadLook, saveLook, type Look } from '../drawing/loo
 import { Segmented } from '../shell/Segmented';
 import { usePhone } from '../phone/usePhone';
 import { InsideStop } from '../inside/InsideStop';
+import { HypervisorInside } from '../inside/HypervisorInside';
+import { hasHypervisorInside } from '../inside/hypervisor';
 import { ChecksSurface } from '../checks/ChecksPanel';
 import { totalCount } from '../checks/checksModel';
 import { MissingLinksChip } from '../drawing/MissingLinksChip';
@@ -837,6 +839,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   // again the moment it is.
   const renderInsideStop = useCallback(
     (chassis: ChassisView) => {
+      // A hypervisor's inside is drawn from the design itself: its bridges and guests (ADR-0103).
+      if (doc != null && hasHypervisorInside(doc, chassis.deviceId)) return <HypervisorInside doc={doc} chassis={chassis} litPortLabel={litPortLabel} />;
       if (mirrorRef.current == null) return null;
       // Loaded on demand, the same reference-equality dedupe `withMirror`
       // above uses: this stop needs the module in step with `doc` right

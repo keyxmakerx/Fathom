@@ -248,7 +248,10 @@ fn schema_version_is_the_trees() {
     // 0.47 -> 0.48: connection points on ports and ArrangementPin (ADR-0095): three optional
     // PhysicalPort fields, one kind, one edge, field keys 660-665; MINOR. (Built at 0.43,
     // renumbered 0.48 in combined PR 7.)
-    assert_eq!(SCHEMA_VERSION, "0.48");
+    // 0.48 -> 0.49: guests on a hypervisor (ADR-0103). Two kinds, four edges, `bridge` on
+    // `Interface.form` and `Interface.vlan_aware`; field keys 710-719; MINOR. (Built at 0.45,
+    // renumbered 0.49 in combined PR 7.)
+    assert_eq!(SCHEMA_VERSION, "0.49");
 }
 
 #[test]
@@ -808,7 +811,8 @@ fn dispatch_names_every_registry_key() {
     // 583 -> 592: load balancers (649-657, schema 0.43).
     // 597 -> 614: Wi-Fi networks, hostnames, DNS servers and zones (680-696, schema 0.47).
     // 614 -> 620: connection points and ArrangementPin (660-665, schema 0.48).
-    assert_eq!(FIELD_KEYS.len(), 620, "the registry grew or shrank");
+    // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
+    assert_eq!(FIELD_KEYS.len(), 630, "the registry grew or shrank");
     // `()` is no slot type, so every key must reach an arm and refuse on the
     // type — which proves the arm exists. A missing arm would answer
     // `UnknownKey` instead.

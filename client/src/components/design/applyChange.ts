@@ -32,6 +32,7 @@ import { fitCard, moveOptic, removeCard, setCardField, setOptic } from '../../do
 import { addTemplatePorts } from '../../document/plate';
 import { closeRackGaps, copyRack } from '../../document/rackTidy';
 import { swapModel } from '../../document/swapModel';
+import { acceptProxmox } from '../reading/proxmoxReview';
 
 /** Throws the same errors the document commands throw; `refusalFor` words them. `notice` is set
  * only by a duplicate whose copy landed unplaced. */
@@ -47,6 +48,8 @@ export function applyEditorChange(
     next = doc;
     for (const one of change.changes) next = applyEditorChange(next, one, catalogue, opts).doc;
     next = foldFrom(next, doc.batches.length);
+  } else if (change.kind === 'proxmox-accept') {
+    next = acceptProxmox(doc, change.deviceId, change.reading, new Set(change.keys), { ...opts, incomplete: change.incomplete });
   } else if (change.kind === 'cable-connect') {
     next = connectPorts(doc, change.fromPortId, change.toPortId, {}, opts);
   } else if (change.kind === 'device') {

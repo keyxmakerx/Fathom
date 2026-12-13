@@ -63,7 +63,7 @@ name = "ring"
 # The owner's exception for this reader (r87-reader-packages, question 2 A): ring under russh, for
 # SSH reads only. `wrappers` makes it mechanical: a second parent fails the build.
 wrappers = ["russh", "rustls", "rustls-webpki"]
-reason = "C7. ring carries C and assembly. Allowed in the reader under russh, for SSH (r87-reader-packages, question 2 A; deps/decisions/russh.md), and under rustls for HTTPS to a monitoring system's API (ADR-0089 §9.3; sign-off research-discovery-status, reader packages; deps/decisions/rustls.md)."
+reason = "C7. ring carries C and assembly. Allowed in the reader under russh, for SSH (r87-reader-packages, question 2 A; deps/decisions/russh.md), and under rustls for HTTPS to a monitoring system's API (ADR-0089 §9.3; sign-off research-discovery-status, reader packages; deps/decisions/rustls.md), and for Proxmox over its API (ADR-0103, d57)."
 
 [sources]
 unknown-registry = "deny"

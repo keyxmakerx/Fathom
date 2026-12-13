@@ -103,8 +103,10 @@ fn shipped_tree_declaration_counts_hold() {
     // `HasHostname`, `ServedBy`, `RoutedVia`, `HasDnsServer`, `HasDnsZone`, `Serves`,
     // `Forwards`), +1 class (`DnsHost`), +17 keys (680-696).
     // ADR-0095 (schema 0.48): +1 kind (ArrangementPin), +1 edge (HasArrangementPin), +6 keys.
-    assert_eq!(tree.kinds.len(), 103, "kind count");
-    assert_eq!(tree.edges.len(), 157, "edge count (108 + 8 derived)");
+    // Guests on a hypervisor (schema 0.49, ADR-0103): +2 kinds (`Guest`, `GuestNic`), +4 edges
+    // (`HasGuest`, `HasGuestNic`, `VNicOn`, `BridgePort`), +10 keys (710-719).
+    assert_eq!(tree.kinds.len(), 105, "kind count");
+    assert_eq!(tree.edges.len(), 161, "edge count (108 + 8 derived)");
     // Custom-field values (2026-10-02, schema 0.16): +1 kind (`FieldValue`), +1 edge
     // (`HasFieldValue`), +1 CLASS (`Fieldable`), +2 field keys (380 -> 382).
     assert_eq!(tree.scalars.len(), 61, "scalar count");
@@ -137,7 +139,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 592 -> 597: shipments on spares, a spare's firmware and a doc's kind (770-773, 780).
     // 597 -> 614: Wi-Fi, hostnames and DNS (680-696, schema 0.47).
     // 614 -> 620: connection points and ArrangementPin (660-665, schema 0.48).
-    assert_eq!(fk.entries.len(), 620, "field-key registry entries");
+    // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
+    assert_eq!(fk.entries.len(), 630, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -246,7 +249,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.45 -> 0.46 is a doc's kind: one optional field, `Doc.kind` (780).
     // 0.46 -> 0.47 is Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10 to MOD-12).
     // 0.47 -> 0.48 is ADR-0095: three PhysicalPort fields, ArrangementPin, HasArrangementPin.
-    assert_eq!(tree.version.as_deref(), Some("0.48"));
+    // 0.48 -> 0.49 is guests on a hypervisor (ADR-0103): two kinds, four edges, a variant, a field.
+    assert_eq!(tree.version.as_deref(), Some("0.49"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

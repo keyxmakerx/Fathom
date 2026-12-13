@@ -8,5 +8,5 @@
 # release; an aspirationally populated chain today would be exactly
 # the invented claim the house rules forbid.
 
-schema_version = "0.48"
+schema_version = "0.49"
 migrations = []

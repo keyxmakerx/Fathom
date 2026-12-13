@@ -606,6 +606,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0210_estate_overview.sql",
         sql: include_str!("../migrations/0210_estate_overview.sql"),
     },
+    // Proxmox over its API: certificates beside host keys, and a `proxmox` reading (ADR-0103).
+    // Numbered from 0220: the director gave this build 0220 to 0229.
+    Migration {
+        version: 220,
+        name: "0220_device_read_proxmox.sql",
+        sql: include_str!("../migrations/0220_device_read_proxmox.sql"),
+    },
     // 0190's chain entry types plus `design_engine_pinned` (0172's pins), run after 0190 so the
     // union does not drop it on a new server.
     Migration {

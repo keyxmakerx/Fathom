@@ -145,7 +145,8 @@ fn slot_type_covers_every_registry_key() {
         FIELD_KEYS.len(),
         // 597 -> 614: Wi-Fi, hostnames and DNS (680-696), schema 0.47.
         // 614 -> 620: connection points (660-662) and ArrangementPin (663-665), schema 0.48.
-        620, // 580 -> 583: plaintext management (646, 647) and DhcpServer (648), schema 0.41; 583 -> 592: load balancers (649-657, schema 0.43); 592 -> 596: shipments on spares (770, 771) and a spare's version and platform (772, 773), schema 0.45; 596 -> 597: `Doc.kind` (780), schema 0.46.
+        // 620 -> 630: guests on a hypervisor (710-719), schema 0.49.
+        630, // 580 -> 583: plaintext management (646, 647) and DhcpServer (648), schema 0.41; 583 -> 592: load balancers (649-657, schema 0.43); 592 -> 596: shipments on spares (770, 771) and a spare's version and platform (772, 773), schema 0.45; 596 -> 597: `Doc.kind` (780), schema 0.46.
         "the registry the tables are cut from"
     );
     for (name, key) in FIELD_KEYS {

@@ -949,6 +949,9 @@ pub async fn use_login_to_read(
                 Protocol::Ssh if meta.kind != "login" => Err(VaultError::NotAllowed(
                     "reading over SSH needs a login (a user and a password or an SSH key), ticked read-only",
                 )),
+                Protocol::Proxmox if meta.kind != "api" => Err(VaultError::NotAllowed(
+                    "reading Proxmox needs an API login (the token id as its user, such as fathom@pve!reader, and the token's secret), ticked read-only",
+                )),
                 _ => Ok(()),
             }
         },
@@ -961,7 +964,7 @@ pub async fn use_login_to_read(
                 .ok_or(VaultError::Corrupt("an SNMP login's authentication"))?;
             Ok((login, Some(auth_name)))
         }
-        Protocol::Ssh => Ok((login, None)),
+        Protocol::Ssh | Protocol::Proxmox => Ok((login, None)),
     }
 }
 
