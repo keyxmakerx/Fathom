@@ -24,6 +24,7 @@ import { rememberNames } from '../collab/changesSince';
 import type { Point, PointerInfo } from '../collab/pointers';
 import { openDesign } from '../../api/payload';
 import { applyEditorChange } from './applyChange';
+import { CabledPortError } from '../../document/faceMarks';
 import { writeChange } from '../../document/change';
 import { ConditionalSave } from './conditionalSave';
 import { LiveEditing, type LiveMode, type LiveView } from './liveSession';
@@ -95,6 +96,7 @@ export function refusalFor(error: unknown): { refused: string } | undefined {
     return { refused: error.message };
   }
   if (error instanceof SlotTakenByCardError || error instanceof CageTakenError) return { refused: error.message };
+  if (error instanceof CabledPortError) return { refused: error.message };
   if (error instanceof RackRangeError || error instanceof RackOverlapError || error instanceof SwapDoesNotFitError) {
     return { refused: error.message };
   }

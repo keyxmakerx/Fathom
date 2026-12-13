@@ -613,6 +613,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0220_device_read_proxmox.sql",
         sql: include_str!("../migrations/0220_device_read_proxmox.sql"),
     },
+    // The organisation's drawn models and their signatures, sealed, insert only (d62, ADR-0101).
+    // Numbered 0240 from the director's block for this build thread.
+    Migration {
+        version: 240,
+        name: "0240_drawn_models.sql",
+        sql: include_str!("../migrations/0240_drawn_models.sql"),
+    },
     // 0190's chain entry types plus `design_engine_pinned` (0172's pins), run after 0190 so the
     // union does not drop it on a new server.
     Migration {

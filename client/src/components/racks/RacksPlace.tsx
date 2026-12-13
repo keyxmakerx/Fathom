@@ -53,6 +53,9 @@ import { useDnsActions } from '../design/useDnsActions';
 import { useHostnameActions } from '../design/useHostnameActions';
 import { useWifiActions } from '../design/useWifiActions';
 import { JotView } from '../jot/JotView';
+import { BenchView } from '../bench/BenchView';
+import { pullOut } from '../bench/benchItems';
+import type { BenchItem } from '../bench/benchLayout';
 import { ShelfRoom } from './ShelfRoom';
 import { deviceChassis, jotPlates, jotSpot, originOf } from '../jot/jotLayout';
 import { PasteCard, type PasteState } from '../paste/PasteCard';
@@ -72,6 +75,7 @@ import { READ_AS_PASTE } from '../reading/store';
 import { countsOfCapture, pastedNotice } from '../paste/pastedNotice';
 import { ConfigDrawer } from '../config/ConfigDrawer';
 import { canDrawFor, refusalFor, type DesignSession } from '../design/useDesignSession';
+import { useFaceDrawing } from '../jot/faceDraw/useFaceDrawing';
 import { MultiDevicePanel } from '../drawing/MultiDevicePanel';
 import { Drawing, EditorFor, Palette, type NotesActions, type Selection, type TagsActions, type FieldsActions } from '../drawing';
 import { holderOf } from '../drawing/editorChanges';
@@ -1329,6 +1333,10 @@ export function RacksPlace(props: RacksPlaceProps) {
     onDeviceOpenedRef.current?.(id, deviceChassis(realViewRef.current, id)?.hostname ?? '');
   }, []);
   const leaveJot = useCallback(() => setJot(null), []);
+  // ADR-0102: the bench. Racks, shelves, walls and boxes pulled out together; what is on it is scratch, kept
+  // only while it is open, and nothing on it moves a device.
+  const [bench, setBench] = useState<BenchItem[] | null>(null);
+  const leaveBench = useCallback(() => setBench(null), []);
   // Sign-off r63: stepping into a shelf. It sits over the canvas like an opened device; a device opened
   // from it sits over it in turn, and leaving that comes back to the shelf.
   const [shelfOpen, setShelfOpen] = useState<string | null>(null);
@@ -1611,15 +1619,17 @@ export function RacksPlace(props: RacksPlaceProps) {
     if (shelfOpen != null && doc != null && findShelf(realView, shelfOpen) == null) setShelfOpen(null);
   }, [shelfOpen, doc, realView]);
   const handleJotConnect = useCallback(
-    (fromPortId: string, toPortId: string) => {
-      if (doc == null) return;
-      if (checks.api.guardCable(fromPortId, toPortId, mediaCandidates(realView, fromPortId, toPortId))) return;
+    (fromPortId: string, toPortId: string): boolean => {
+      if (doc == null) return false;
+      if (checks.api.guardCable(fromPortId, toPortId, mediaCandidates(realView, fromPortId, toPortId))) return false;
       try {
         applyDocChange(connectPorts(doc, fromPortId, toPortId, { sheath: 'grey' }, actorOpts(accountId)));
+        return true;
       } catch (e) {
         if (e instanceof IncompatibleConnectorError) setCanvasNotice(`Those two ports can't be cabled together: ${e.reason}`);
         else if (e instanceof PortAlreadyTerminatedError) setCanvasNotice('One of those ports already has a cable. A port takes one.');
         else setCanvasNotice(refusalFor(e)?.refused ?? 'That cable could not be made.');
+        return false;
       }
     },
     [doc, applyDocChange, accountId, checks.api, realView],
@@ -1653,6 +1663,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     (chassisId: string, places: PortPlace[]) => void freeWrite((d, o) => ({ doc: placePorts(d, chassisId, places, o), out: null })),
     [freeWrite],
   );
+  // d62: the face editor and the newer-drawing banner, through the same one-undo-step writer.
+  const faceDrawing = useFaceDrawing({ doc, write: freeWrite, organisationId: session.organisationId ?? null, accountId, canDraw, onUndo: shellProps.onUndo, onRedo: shellProps.onRedo });
   const handleResetPorts = useCallback((chassisId: string) => void freeWrite((d, o) => ({ doc: resetPortPlaces(d, chassisId, o), out: null })), [freeWrite]);
   const handleApplyTemplate = useCallback(
     (chassisId: string, ports: readonly TemplatePort[]) => void freeWrite((d, o) => ({ doc: addTemplatePorts(d, chassisId, ports, o), out: null })),
@@ -1991,7 +2003,20 @@ export function RacksPlace(props: RacksPlaceProps) {
     setSelection({ kind: 'chassis', id });
     askPanel(event, id);
   };
+  // Pull out a device that is one of several picked together brings the whole group.
+  const handlePullOut = (target: BenchItem) => {
+    const targets: BenchItem[] = target.kind === 'chassis' && groupIds.length > 1 && groupIds.includes(target.id) ? groupIds.map((id) => ({ kind: 'chassis', id })) : [target];
+    const items = pullOut(realView, targets);
+    if (items.length === 0) {
+      setCanvasNotice('There is nothing on it to pull out.');
+      return;
+    }
+    setJot(null);
+    setShelfOpen(null);
+    setBench(items);
+  };
   const deviceMenu: Partial<MenuActions> = {
+    onPullOut: handlePullOut,
     onShowInInventory: onOpenInventory,
     onTakeOut: canDraw ? (id) => void handleEdit(takeOutChange(id)) : undefined,
     // r116: the rack, port and cable menus' own actions.
@@ -2256,6 +2281,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         actor={actorOpts(accountId)}
         canDraw={canDraw}
         onClear={() => setGroupClear((n) => n + 1)}
+        onPullOut={() => handlePullOut({ kind: 'chassis', id: groupIds[0]! })}
       />
     ) : selectedPanel != null ? (
       <>
@@ -2381,10 +2407,20 @@ export function RacksPlace(props: RacksPlaceProps) {
           ]
         : shelfPath;
 
+  const designTail = shellProps.path[shellProps.path.length - 1];
+  const benchPath: PathPart[] =
+    bench != null && designTail != null
+      ? [
+          ...shellProps.path.slice(0, -1),
+          { ...designTail, opensTree: false, hint: 'Back to the canvas', onSelect: () => { designTail.onSelect?.(); leaveBench(); } },
+          { label: 'Bench' },
+        ]
+      : jotPath;
+
   return (
     <PowerLensContext.Provider value={powerKeys ?? filterLit?.keys ?? null}>
     <SelectThing.Provider value={selectThing}>
-    <Shell {...shellProps} path={withStartAgain(jotPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyCount > 0 ? <ColourKeyFor doc={keyDoc} view={keyView} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
+    <Shell {...shellProps} path={withStartAgain(benchPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyCount > 0 ? <ColourKeyFor doc={keyDoc} view={keyView} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
           <MissingLinksChip found={missingLinks} onGo={handleGoToMissingLink} />
         ) : undefined
@@ -2584,6 +2620,23 @@ export function RacksPlace(props: RacksPlaceProps) {
           onResetPorts={canDraw ? handleResetPorts : undefined}
           templateOwner={templateOwner}
           onApplyTemplate={canDraw ? handleApplyTemplate : undefined}
+          renderFaceEditor={canDraw ? faceDrawing.renderFaceEditor : undefined}
+          renderModelBanner={faceDrawing.renderModelBanner}
+        />
+      ) : null}
+      {bench != null && doc != null ? (
+        <BenchView
+          view={realView}
+          items={bench}
+          onItemsChange={setBench}
+          canDraw={canDraw}
+          selected={selection}
+          onSelect={setSelection}
+          onBack={leaveBench}
+          onConnect={handleJotConnect}
+          onDisconnect={handleDisconnect}
+          fitRequest={fitRequest}
+          paused={pasteState != null || jot != null}
         />
       ) : null}
       {doc != null && phone ? (

@@ -105,8 +105,10 @@ fn shipped_tree_declaration_counts_hold() {
     // ADR-0095 (schema 0.48): +1 kind (ArrangementPin), +1 edge (HasArrangementPin), +6 keys.
     // Guests on a hypervisor (schema 0.49, ADR-0103): +2 kinds (`Guest`, `GuestNic`), +4 edges
     // (`HasGuest`, `HasGuestNic`, `VNicOn`, `BridgePort`), +10 keys (710-719).
-    assert_eq!(tree.kinds.len(), 105, "kind count");
-    assert_eq!(tree.edges.len(), 161, "edge count (108 + 8 derived)");
+    // Drawn faces (schema 0.50, ADR-0101): +1 kind (`FaceMark`), +1 edge (`HasMark`), +10 keys
+    // (790-799).
+    assert_eq!(tree.kinds.len(), 106, "kind count");
+    assert_eq!(tree.edges.len(), 162, "edge count (108 + 8 derived)");
     // Custom-field values (2026-10-02, schema 0.16): +1 kind (`FieldValue`), +1 edge
     // (`HasFieldValue`), +1 CLASS (`Fieldable`), +2 field keys (380 -> 382).
     assert_eq!(tree.scalars.len(), 61, "scalar count");
@@ -140,7 +142,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 597 -> 614: Wi-Fi, hostnames and DNS (680-696, schema 0.47).
     // 614 -> 620: connection points and ArrangementPin (660-665, schema 0.48).
     // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
-    assert_eq!(fk.entries.len(), 630, "field-key registry entries");
+    // 630 -> 640: drawn equipment faces (790-799, schema 0.50).
+    assert_eq!(fk.entries.len(), 640, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -250,7 +253,9 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.46 -> 0.47 is Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10 to MOD-12).
     // 0.47 -> 0.48 is ADR-0095: three PhysicalPort fields, ArrangementPin, HasArrangementPin.
     // 0.48 -> 0.49 is guests on a hypervisor (ADR-0103): two kinds, four edges, a variant, a field.
-    assert_eq!(tree.version.as_deref(), Some("0.49"));
+    // 0.49 -> 0.50 is drawn equipment faces (ADR-0101): FaceMark, HasMark, Chassis.drawn_model
+    // and drawn_version, `usb` on PhysicalPort.connector; field keys 790-799.
+    assert_eq!(tree.version.as_deref(), Some("0.50"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

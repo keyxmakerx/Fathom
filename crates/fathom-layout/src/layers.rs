@@ -325,6 +325,8 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         | NodeKind::PowerSupply
         //     `Card` (ADR-0073), PowerSupply's rule again: drawn inside its chassis.
         | NodeKind::Card
+        //     `FaceMark` (ADR-0101), Card's rule: drawn on its chassis's face.
+        | NodeKind::FaceMark
         //     `Surface` (ADR-0051 §1) joins them by the same rule again: `56`
         //     has no row for a wall, floor, desk or ceiling either, and a
         //     surface's elevation — a flat panel beside the rack rows — is,

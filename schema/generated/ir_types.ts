@@ -3,7 +3,7 @@
 
 /** `schema.yaml`'s declared `schema.version`, verbatim (62 §16.1). Mirrors
  * `fathom_ir::generated::SCHEMA_VERSION` — same source, both emitters. */
-export const SCHEMA_VERSION = "0.49";
+export const SCHEMA_VERSION = "0.50";
 
 /** Node kinds, declaration order (62 §2.3). */
 export type NodeKind =
@@ -111,7 +111,8 @@ export type NodeKind =
   | "DnsZone"
   | "ArrangementPin"
   | "Guest"
-  | "GuestNic";
+  | "GuestNic"
+  | "FaceMark";
 export const NODE_KINDS: readonly NodeKind[] = [
   "Site",
   "Device",
@@ -218,6 +219,7 @@ export const NODE_KINDS: readonly NodeKind[] = [
   "ArrangementPin",
   "Guest",
   "GuestNic",
+  "FaceMark",
 ];
 
 /** Asserted edge kinds, declaration order. */
@@ -374,7 +376,8 @@ export type EdgeKind =
   | "HasGuest"
   | "HasGuestNic"
   | "VNicOn"
-  | "BridgePort";
+  | "BridgePort"
+  | "HasMark";
 export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasDevice",
   "HasChassis",
@@ -529,6 +532,7 @@ export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasGuestNic",
   "VNicOn",
   "BridgePort",
+  "HasMark",
 ];
 
 /** Derived edge kinds — separate arena, never serialised (62 §11.4). */
@@ -555,7 +559,7 @@ export const DERIVED_EDGE_KINDS: readonly DerivedEdgeKind[] = [
 /** `schema.oldest_readable`. Mirrors `fathom_ir::generated::OLDEST_READABLE_SCHEMA_VERSION`. */
 export const OLDEST_READABLE_SCHEMA_VERSION = "0.10";
 /** The older headers a reader accepts. Mirrors `fathom_ir::generated::ACCEPTED_OLDER_SCHEMA_VERSIONS`. */
-export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48"];
+export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49"];
 /** The minor that first declared a node kind (`since:`); absent when as old as the oldest readable. */
 export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   NatPool: 39,
@@ -608,6 +612,7 @@ export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   ArrangementPin: 48,
   Guest: 49,
   GuestNic: 49,
+  FaceMark: 50,
 };
 /** As `NODE_KIND_SINCE`, for asserted edge kinds. */
 export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
@@ -671,6 +676,7 @@ export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
   HasGuestNic: 49,
   VNicOn: 49,
   BridgePort: 49,
+  HasMark: 50,
 };
 /** Edge kinds marked `retired: true`: read where history names them, never added by a new change. */
 export const RETIRED_EDGE_KINDS: readonly EdgeKind[] = [
@@ -753,7 +759,7 @@ export const VPN_MODE_VARIANTS: readonly VpnMode[] = ["route_based", "policy_bas
 export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Site: ["name", "code", "address", "timezone", "criticality"],
   Device: ["hostname", "platform", "os_version", "role", "domain_name", "management_address", "cluster_id", "default_cross_zone_action", "default_inbound_action", "aggregate_device_count", "reth_count", "name_conformance", "firmware_hold", "firmware_target"],
-  Chassis: ["member_index", "model", "serial", "slots"],
+  Chassis: ["member_index", "model", "serial", "slots", "drawn_model", "drawn_version"],
   RedundancyGroup: ["number", "node_priority", "preempt", "hold_down_interval", "gratuitous_arp_count"],
   ExternalPeer: ["label", "address", "organisation", "contact", "platform_guess", "far_design", "far_element"],
   Interface: ["name", "form", "description", "admin_up", "mtu", "speed", "duplex", "flow_control", "vlan_tagging", "vlan_aware"],
@@ -856,6 +862,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   ArrangementPin: ["arrangement", "x", "y"],
   Guest: ["name", "vmid", "guest_type", "state", "template"],
   GuestNic: ["name", "mac", "vlan_tag", "address"],
+  FaceMark: ["face", "shape", "x_mm", "y_mm", "w_mm", "h_mm", "points", "text"],
 };
 
 /** The field-key registry — append-only, keys never reused (62 §17.1). */
@@ -1490,4 +1497,14 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "StockItem.version": 772,
   "StockItem.platform": 773,
   "Doc.kind": 780,
+  "Chassis.drawn_model": 790,
+  "Chassis.drawn_version": 791,
+  "FaceMark.face": 792,
+  "FaceMark.shape": 793,
+  "FaceMark.x_mm": 794,
+  "FaceMark.y_mm": 795,
+  "FaceMark.w_mm": 796,
+  "FaceMark.h_mm": 797,
+  "FaceMark.points": 798,
+  "FaceMark.text": 799,
 };

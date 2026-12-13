@@ -66,3 +66,4 @@
     animation: none;
   }
 }
+.multi-panel__pull { margin: var(--s2) 0; }

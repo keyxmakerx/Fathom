@@ -243,6 +243,10 @@ impl Shard {
         apply_change_in_place_with(&mut next, &doc, Actor::User(UserId(actor)), reversal)
             .map_err(|e| HeadError::Refused(e.to_string()))?;
         crate::doc_rules::check_change(&head.graph, &next, &doc).map_err(HeadError::Refused)?;
+        // A drawn face's marks are bounded and plain on the graph the change leaves (ADR-0101 §3).
+        if let Some(why) = crate::drawn_models::bad_marks_in(&next) {
+            return Err(HeadError::Refused(why.to_string()));
+        }
         let starting = crate::plan_approval::plans_starting(&head.graph, &next);
         let facts = crate::log_ship::facts::facts(&head.graph, &next, &doc);
         let mut cost = head.cost.saturating_add(change.len() * COST_FACTOR);

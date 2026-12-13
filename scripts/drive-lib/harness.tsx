@@ -50,6 +50,8 @@ import {
   seedDockerScene,
   seedEmptyDesign,
   seedFreestanding,
+  seedFacesScene,
+  seedBenchScene,
   seedFirmwareScene,
   seedSpareFirmwareScene,
   COST_CENTRE,
@@ -232,6 +234,8 @@ declare global {
     __noSignal__?: boolean;
     /** A drive sets this to make every save answer 503, to prove what the client does then. */
     __failSaves__?: boolean;
+    /** d62: versions saved from now on were drawn by someone else, so the drive's Steward may sign them. */
+    __drawnByOther__?: boolean;
     /** The design's AI ideas, as the server lists them (ADR-0072); none unless a script sets some. */
     __aiIdeas__?: unknown[];
   }
@@ -287,6 +291,7 @@ async function main() {
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
   else if (scene === 'lb') doc = seedLbScene(catalogue, ME);
+  else if (scene === 'bench') doc = seedBenchScene(catalogue, ME);
   else if (scene === 'links') doc = seedLinksScene(catalogue, ME);
   else if (scene === 'by-network') doc = seedByNetworkScene(catalogue, ME);
   else if (scene === 'overview') doc = seedLinksScene(catalogue, ME);
@@ -299,6 +304,7 @@ async function main() {
   else if (scene === 'beside') doc = seedBesideChange(catalogue, ME, COLLEAGUE);
   else if (scene === 'note' || scene === 'typed') doc = seedSingleDevice(catalogue, ME);
   else if (scene === 'freestanding') doc = seedFreestanding(catalogue, ME);
+  else if (scene === 'faces') doc = seedFacesScene(catalogue, ME);
   else if (scene === 'firmware') doc = seedFirmwareScene(catalogue, ME);
   else if (scene === 'spare-firmware') doc = seedSpareFirmwareScene(catalogue, ME);
   else if (scene === 'networks' || scene === 'networks-010') doc = seedNetworksScene(catalogue, ME);
@@ -331,6 +337,7 @@ async function main() {
   type MockView = { id: string; name: string; kind: string; q: string; sorts: Array<{ key: string; dir: string }>; createdBy: string; design?: string };
   const sharedViews: MockView[] = [{ id: '01JVIEW0000000000000000001', name: 'Servers', kind: 'devices', q: 'role:server', sorts: [], createdBy: COLLEAGUE }];
   const viewJson = (v: MockView) => ({ ...v, mayChange: v.createdBy === ME });
+  const drawnModels: Array<{ id: string; version: number; createdBy: string; createdAt: number; drawing: unknown; signedBy: string | null }> = [];
   // Every saved version of DESIGN_ID, for the History panel: `log[v - 1]`.
   const nowUnix = Math.floor(Date.now() / 1000);
   const log: { bytes: Uint8Array; atUnix: number; actor: string }[] = [];
@@ -512,6 +519,24 @@ async function main() {
         sharedViews.splice(at, 1, next);
         return json(viewJson(next));
       }
+    // d62: the organisation's drawn models (migration 0240), every version kept, the caller a Steward.
+    if (p === `${org}/drawn-models` && method === 'GET') return json({ steward: true, versions: drawnModels });
+    if (p === `${org}/drawn-models` && method === 'POST') {
+      const sent = JSON.parse(new TextDecoder().decode(requestBody)) as { drawing: unknown; model?: string; base?: number };
+      const id = sent.model ?? `01JMODEL${String(new Set(drawnModels.map((m) => m.id)).size + 1).padStart(18, '0')}`;
+      const have = drawnModels.filter((m) => m.id === id).length;
+      if (sent.model !== undefined && sent.base !== have) return json({ error: 'conflict', current: have }, 409);
+      const made = { id, version: have + 1, createdBy: window.__drawnByOther__ ? 'another-account' : ME, createdAt: Math.floor(Date.now() / 1000), drawing: sent.drawing, signedBy: null };
+      drawnModels.push(made);
+      return json(made);
+    }
+    const signing = /^(.*)\/drawn-models\/([^/]+)\/versions\/(\d+)\/sign$/.exec(p);
+    if (signing && signing[1] === org && method === 'POST') {
+      const v = drawnModels.find((m) => m.id === decodeURIComponent(signing[2]!) && m.version === Number(signing[3]));
+      if (!v) return json({ error: 'not found' }, 404);
+      if (v.createdBy === ME) return json({ error: 'the maker cannot sign' }, 403);
+      v.signedBy = ME;
+      return new Response(null, { status: 204 });
     }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });
