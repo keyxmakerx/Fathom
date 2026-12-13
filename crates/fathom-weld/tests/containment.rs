@@ -177,7 +177,9 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // `DnsHost` (Device, DnsServer) and (Container, DnsServer), +5; the four kinds join
     // `Placeable`, +4 (their pins). `Broadcasts`, `ServedBy`, `RoutedVia`, `Serves` and
     // `Forwards` are REFERENCE.
-    assert_eq!(resolved, 184, "the containment pair set moved");
+    // 184 -> 185 (the By network arrangement, schema 0.48, ADR-0095): `HasArrangementPin`
+    // (Chassis, ArrangementPin), +1. `ArrangementPin` is itself a pin, so it is not `Placeable`.
+    assert_eq!(resolved, 185, "the containment pair set moved");
 
     // The 43 containment kinds are all still containment kinds, and every
     // kind but `LearnedRoute` and `Site` is somebody's containment child.
@@ -224,7 +226,8 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // 80 (load balancers, schema 0.43): `HasVirtualServer`, `HasLbPool`, `HasPoolMember`.
     // 84 (Wi-Fi, hostnames and DNS, schema 0.47): `HasWifiNetwork`, `HasHostname`,
     // `HasDnsServer` (DnsHost -> DnsServer), `HasDnsZone`.
-    assert_eq!(containment, 84);
+    // 85 (the By network arrangement, schema 0.48): `HasArrangementPin` (Chassis -> ArrangementPin).
+    assert_eq!(containment, 85);
     let orphans: Vec<&str> = NodeKind::ALL
         .into_iter()
         .filter(|child| {

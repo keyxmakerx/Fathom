@@ -3,7 +3,7 @@
 
 /** `schema.yaml`'s declared `schema.version`, verbatim (62 §16.1). Mirrors
  * `fathom_ir::generated::SCHEMA_VERSION` — same source, both emitters. */
-export const SCHEMA_VERSION = "0.47";
+export const SCHEMA_VERSION = "0.48";
 
 /** Node kinds, declaration order (62 §2.3). */
 export type NodeKind =
@@ -108,7 +108,8 @@ export type NodeKind =
   | "WifiNetwork"
   | "Hostname"
   | "DnsServer"
-  | "DnsZone";
+  | "DnsZone"
+  | "ArrangementPin";
 export const NODE_KINDS: readonly NodeKind[] = [
   "Site",
   "Device",
@@ -212,6 +213,7 @@ export const NODE_KINDS: readonly NodeKind[] = [
   "Hostname",
   "DnsServer",
   "DnsZone",
+  "ArrangementPin",
 ];
 
 /** Asserted edge kinds, declaration order. */
@@ -363,7 +365,8 @@ export type EdgeKind =
   | "HasDnsServer"
   | "HasDnsZone"
   | "Serves"
-  | "Forwards";
+  | "Forwards"
+  | "HasArrangementPin";
 export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasDevice",
   "HasChassis",
@@ -513,6 +516,7 @@ export const EDGE_KINDS: readonly EdgeKind[] = [
   "HasDnsZone",
   "Serves",
   "Forwards",
+  "HasArrangementPin",
 ];
 
 /** Derived edge kinds — separate arena, never serialised (62 §11.4). */
@@ -539,7 +543,7 @@ export const DERIVED_EDGE_KINDS: readonly DerivedEdgeKind[] = [
 /** `schema.oldest_readable`. Mirrors `fathom_ir::generated::OLDEST_READABLE_SCHEMA_VERSION`. */
 export const OLDEST_READABLE_SCHEMA_VERSION = "0.10";
 /** The older headers a reader accepts. Mirrors `fathom_ir::generated::ACCEPTED_OLDER_SCHEMA_VERSIONS`. */
-export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46"];
+export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47"];
 /** The minor that first declared a node kind (`since:`); absent when as old as the oldest readable. */
 export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   NatPool: 39,
@@ -589,6 +593,7 @@ export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   Hostname: 47,
   DnsServer: 47,
   DnsZone: 47,
+  ArrangementPin: 48,
 };
 /** As `NODE_KIND_SINCE`, for asserted edge kinds. */
 export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
@@ -647,6 +652,7 @@ export const EDGE_KIND_SINCE: Readonly<Partial<Record<EdgeKind, number>>> = {
   HasDnsZone: 47,
   Serves: 47,
   Forwards: 47,
+  HasArrangementPin: 48,
 };
 /** Edge kinds marked `retired: true`: read where history names them, never added by a new change. */
 export const RETIRED_EDGE_KINDS: readonly EdgeKind[] = [
@@ -766,7 +772,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   SystemSettings: ["time_zone", "root_authentication_set", "name_servers", "telnet_enabled", "http_enabled"],
   NtpServer: ["address", "prefer", "key_id"],
   SyslogTarget: ["host", "facility", "severity", "structured_data"],
-  PhysicalPort: ["label", "position", "connector", "service", "face", "plate_x", "plate_y", "mac", "console_baud", "speed_max", "transceiver", "notes", "occupied"],
+  PhysicalPort: ["label", "position", "connector", "service", "face", "plate_x", "plate_y", "mac", "console_baud", "connection_point", "circuit", "carrier", "speed_max", "transceiver", "notes", "occupied"],
   Cable: ["label", "assembly", "media", "length_m", "installed_on", "ownership", "provider_circuit", "notes", "last_confirmed", "sheath", "needs_finishing"],
   PassiveNode: ["label", "form", "split_ratio", "model", "serial", "slots"],
   Premises: ["label", "street", "clli", "form", "region", "coordinates", "notes"],
@@ -829,6 +835,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Hostname: ["name", "public", "note"],
   DnsServer: ["software", "role", "forwarders", "note"],
   DnsZone: ["name", "note"],
+  ArrangementPin: ["arrangement", "x", "y"],
 };
 
 /** The field-key registry — append-only, keys never reused (62 §17.1). */
@@ -1425,6 +1432,12 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "LbPool.name": 655,
   "LbPoolMember.address": 656,
   "LbPoolMember.port": 657,
+  "PhysicalPort.connection_point": 660,
+  "PhysicalPort.circuit": 661,
+  "PhysicalPort.carrier": 662,
+  "ArrangementPin.arrangement": 663,
+  "ArrangementPin.x": 664,
+  "ArrangementPin.y": 665,
   "WifiNetwork.ssid": 680,
   "WifiNetwork.bands": 681,
   "WifiNetwork.vlan_id": 682,

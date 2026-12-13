@@ -425,7 +425,7 @@ fn signatures(g: &Graph, live: &[NodeId]) -> Vec<Sig> {
 fn live_nodes(g: &Graph) -> Vec<NodeId> {
     NodeKind::ALL
         .into_iter()
-        .filter(|k| !matches!(k, NodeKind::LayoutPin))
+        .filter(|k| !matches!(k, NodeKind::LayoutPin | NodeKind::ArrangementPin))
         .flat_map(|k| g.nodes_of_kind(k))
         .filter(|n| n.absent_since.is_none())
         .map(|n| n.id)

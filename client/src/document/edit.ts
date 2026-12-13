@@ -365,6 +365,35 @@ export function setPortMac(doc: Document, portId: string, value: string | null, 
   return commitField(built.doc, now, portId, wireKey, built.entry, built.op, `set ${wireKey}`);
 }
 
+/** `PhysicalPort.connection_point`'s words (schema 0.43, ADR-0095 decision 8). */
+export const CONNECTION_POINT_KINDS = ['customer_handoff', 'carrier_circuit', 'cross_connect', 'splice', 'our_sites'] as const;
+/** A circuit id or carrier name is a short label, not a note. */
+export const CONNECTION_TEXT_MAX = 120;
+
+/**
+ * A port as a connection point (schema 0.43, ADR-0095 decision 8): its kind (`connection_point`), or the circuit or
+ * carrier that meets there. `value: null` or blank clears it. One batch.
+ */
+export function setPortConnectionField(doc: Document, portId: string, field: 'connection_point' | 'circuit' | 'carrier', value: string | null, opts?: Actor): Document {
+  const node = findNode(doc, portId);
+  if (!node || node.absentSince !== undefined || !portId.startsWith('physical-port:')) throw new UnknownReferenceError(portId, 'PhysicalPort');
+  const wireKey = `PhysicalPort.${field}`;
+  const typed = (value ?? '').trim();
+  let encoded: FieldEntry['value'] | undefined;
+  if (typed !== '') {
+    if (field === 'connection_point') {
+      if (!(CONNECTION_POINT_KINDS as readonly string[]).includes(typed)) throw new FieldValueError(wireKey, typed, `is not one of: ${CONNECTION_POINT_KINDS.join(', ')}`);
+      encoded = token(typed);
+    } else {
+      if (typed.length > CONNECTION_TEXT_MAX) throw new FieldValueError(wireKey, typed, `is longer than ${CONNECTION_TEXT_MAX} characters`);
+      encoded = text(typed);
+    }
+  }
+  const { actor, now } = resolve(opts);
+  const built = setFieldEntry(doc, now, actor, portId, node.fields[wireKey], wireKey, encoded);
+  return commitField(built.doc, now, portId, wireKey, built.entry, built.op, `set ${wireKey}`);
+}
+
 /** The speeds a console port is set to, in bits per second: anything from 50 to 4,000,000. */
 export const CONSOLE_BAUD_MIN = 50;
 export const CONSOLE_BAUD_MAX = 4_000_000;

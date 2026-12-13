@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { SHEATH_VAR, needsHairlineOutline } from './sheath';
 import {
   Background,
@@ -13,7 +13,6 @@ import {
   type EdgeProps,
   type Node,
   type NodeProps,
-  type OnMove,
 } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import '../../styles/drawing.css';
@@ -21,7 +20,7 @@ import '../../styles/drawing.css';
 import type { CableView, ClosetView, Selection } from './contract';
 import { BOX_H, BOX_W, diagramLines, layoutDiagram } from './diagram';
 import { routeDiagram, type Route } from './diagramRoutes';
-import { DIAGRAM_MAX_ZOOM, MIN_ZOOM, U_PX, zoomBandAt } from './geometry';
+import { DIAGRAM_MAX_ZOOM, MIN_ZOOM, U_PX } from './geometry';
 import { DeviceIcon, ICON_H, ICON_W, iconForRole, type IconKind } from './deviceIcons';
 import type { DiagramStyle } from './diagramStyle';
 import { CableCheckBadge, CheckBadge } from '../checks/CheckBadge';
@@ -30,11 +29,10 @@ import { StubTags } from './StubTags';
 import { cableCandidates, placeLabels, type LayerWords } from './layerLabels';
 import { CollabLayer } from '../collab/CollabLayer';
 import { CanvasTools } from './CanvasTools';
-import { useWheelMode } from './canvasPrefs';
-import { useSettledView } from './settledView';
 import { endOffScreen, stubTagText, type StubEnd } from './stubs';
 import { SAID_AS, cableSays, looseDeviceSays } from './thingSays';
-import { useCameraHub, type CameraHub } from './camera';
+import type { CameraHub } from './camera';
+import { useDiagramCamera } from './diagramCamera';
 import { CanvasMiniMap } from './CanvasMiniMap';
 import { useLearn } from '../learn/context';
 import '../learn/learn.css';
@@ -44,11 +42,9 @@ import { overlayShapes } from './overlayDraw';
 import { OverlayCard, OverlayLayer } from './OverlayLayer';
 import type { RoutingMarks, RoutingWord } from './routingLens';
 import { speedText, speedWidth, TRUNK_MIN_W, type LinksLine, type LinksMarks } from './linksLens';
-import { enterOn, escapeClears, KEYS_SAID } from './nodeKey';
+import { enterOn, KEYS_SAID } from './nodeKey';
 import { useOwnDoubleClick } from './ownDoubleClick';
 import { useToDrawingKey } from './toDrawing';
-import { openAbove } from '../shell/clickAnswer';
-import { isTypingTarget } from '../shell/shortcuts';
 import { CELL_LABEL_W, diagramStrips, type StripCell } from './portStrip';
 
 /** The Routing lens's table picker: the tables to choose from, the lit one, and what it lights. */
@@ -69,7 +65,7 @@ import { diagramTrace, numberText } from './diagramTrace';
  * sheath colour. It shows the same document as the Rack look; devices are added,
  * moved and cabled in Rack. */
 
-interface BoxData extends Record<string, unknown> {
+export interface BoxData extends Record<string, unknown> {
   /** The chassis id Checks counts against. */
   deviceId: string;
   hostname: string;
@@ -104,7 +100,8 @@ function PortStrip({ cells }: { cells: StripCell[] }) {
   );
 }
 
-function DiagramBoxNode({ data }: NodeProps<Node<BoxData, 'diagramBox'>>) {
+/** A device's box in the Diagram view; the By network arrangement draws the same box (`NetworkDrawing.tsx`). */
+export function DiagramBoxNode({ data }: NodeProps<Node<BoxData, 'diagramBox'>>) {
   const cls = ['drawing-diagram-box', data.icon != null && 'drawing-diagram-box--icon', data.strip != null && 'drawing-diagram-box--strip', data.selected && 'drawing-diagram-box--selected', data.stopped && 'drawing-diagram-box--stop'].filter(Boolean).join(' ');
   return (
     <div className={cls}>
@@ -277,7 +274,7 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
     return { cables, devices: wordsIn?.devices ?? new Map() };
   }, [routing, wordsIn]);
   const dashedCableIds = useMemo(() => (routing == null ? dashedIn : new Set([...(dashedIn ?? []), ...routing.switched])), [routing, dashedIn]);
-  const settled = useSettledView();
+  const { settled, band, wheel, setWheel, handleMove, handleMoveEnd } = useDiagramCamera({ zoom, onZoomChange, fitRequest, cameraHub, selected, onSelect });
   const stubbedRef = useRef(new Set<string>());
   // r159: G takes the keyboard to the drawing, as on the Canvas.
   const rootRef = useRef<HTMLDivElement>(null);
@@ -285,7 +282,6 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
   useOwnDoubleClick(rootRef);
   useToDrawingKey(rootRef, selected);
   const [hoverId, setHoverId] = useState<string | null>(null);
-  const [band, setBand] = useState(() => zoomBandAt(Math.max(zoom, 1)));
 
     // Icons style: a device with an icon is just the icon (lines meet its edge, the name sits under it); the rest stay boxes.
   const boxes = useMemo(
@@ -463,58 +459,6 @@ function DiagramInner({ view, selected, onSelect, zoom, onZoomChange, fitRequest
     }
     return out;
   }, [notes, boxes, lines, routes, edges, settled.zoom]);
-
-  // The bar's Fit button and its zoom percentage, as the Rack look obeys them.
-  const prevFit = useRef(fitRequest);
-  useEffect(() => {
-    if (fitRequest == null || fitRequest === prevFit.current) return;
-    prevFit.current = fitRequest;
-    void rf.fitView({ padding: 0.15, duration: 300 });
-  }, [fitRequest, rf]);
-  useEffect(() => {
-    void rf.fitView({ padding: 0.15 });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once on mount
-  }, []);
-  // Follows the bar's zoom about the pane centre; skipped on mount, where the
-  // fit above wins over the zoom the Rack look left behind.
-  const zoomMounted = useRef(false);
-  useEffect(() => {
-    if (!zoomMounted.current) {
-      zoomMounted.current = true;
-      return;
-    }
-    if (Math.round(rf.getZoom() * 100) === zoom) return;
-    void rf.zoomTo(zoom / 100);
-  }, [zoom, rf]);
-  useCameraHub(cameraHub);
-
-  // Escape clears the selection, as it does in the Canvas look and as the shortcuts sheet says. It once did
-  // nothing here. What goes first is `escapeClears`; a copy left to fade (`ghost.ts`) is not up.
-  useEffect(() => {
-    if (selected == null) return undefined;
-    const onKey = (event: KeyboardEvent) => {
-      const up = {
-        above: openAbove(),
-        peek: document.querySelector('.port-peek:not([data-ghost])') != null,
-        card: document.querySelector('.quick-card:not([data-ghost])') != null,
-        typing: isTypingTarget(document.activeElement),
-      };
-      if (escapeClears(event, up)) onSelect(null);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [selected, onSelect]);
-
-  const [wheel, setWheel] = useWheelMode('zoom');
-  const handleMove: OnMove = useCallback((_e, vp) => setBand(zoomBandAt(Math.round(vp.zoom * 1000) / 10)), []);
-  const handleMoveEnd: OnMove = useCallback(
-    (_e, vp) => {
-      settled.settle(vp);
-      const pct = Math.round(vp.zoom * 100);
-      if (pct !== zoom) onZoomChange(pct);
-    },
-    [zoom, onZoomChange, settled.settle],
-  );
 
   return (
     <div

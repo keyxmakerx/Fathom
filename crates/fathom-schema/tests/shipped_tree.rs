@@ -102,8 +102,9 @@ fn shipped_tree_declaration_counts_hold() {
     // `Hostname`, `DnsServer`, `DnsZone`), +9 edges (`HasWifiNetwork`, `Broadcasts`,
     // `HasHostname`, `ServedBy`, `RoutedVia`, `HasDnsServer`, `HasDnsZone`, `Serves`,
     // `Forwards`), +1 class (`DnsHost`), +17 keys (680-696).
-    assert_eq!(tree.kinds.len(), 102, "kind count");
-    assert_eq!(tree.edges.len(), 156, "edge count (108 + 8 derived)");
+    // ADR-0095 (schema 0.48): +1 kind (ArrangementPin), +1 edge (HasArrangementPin), +6 keys.
+    assert_eq!(tree.kinds.len(), 103, "kind count");
+    assert_eq!(tree.edges.len(), 157, "edge count (108 + 8 derived)");
     // Custom-field values (2026-10-02, schema 0.16): +1 kind (`FieldValue`), +1 edge
     // (`HasFieldValue`), +1 CLASS (`Fieldable`), +2 field keys (380 -> 382).
     assert_eq!(tree.scalars.len(), 61, "scalar count");
@@ -135,7 +136,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 583 -> 592: load balancers (649-657, schema 0.43).
     // 592 -> 597: shipments on spares, a spare's firmware and a doc's kind (770-773, 780).
     // 597 -> 614: Wi-Fi, hostnames and DNS (680-696, schema 0.47).
-    assert_eq!(fk.entries.len(), 614, "field-key registry entries");
+    // 614 -> 620: connection points and ArrangementPin (660-665, schema 0.48).
+    assert_eq!(fk.entries.len(), 620, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -243,7 +245,8 @@ fn shipped_tree_declaration_counts_hold() {
     // and a spare's firmware (INV-4): `StockItem.version` and `.platform` (772, 773).
     // 0.45 -> 0.46 is a doc's kind: one optional field, `Doc.kind` (780).
     // 0.46 -> 0.47 is Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10 to MOD-12).
-    assert_eq!(tree.version.as_deref(), Some("0.47"));
+    // 0.47 -> 0.48 is ADR-0095: three PhysicalPort fields, ArrangementPin, HasArrangementPin.
+    assert_eq!(tree.version.as_deref(), Some("0.48"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and
@@ -259,6 +262,7 @@ fn shipped_tree_declaration_counts_hold() {
 ///
 /// ADR-0083 (schema 0.36) is that later record: the `plan` layer's kinds are records
 /// of the IP plan store on the server, never nodes in a design, so nothing places one.
+/// ADR-0095 (schema 0.43) adds `ArrangementPin`, `LayoutPin`'s sibling, for the same reason.
 #[test]
 fn every_kind_but_the_pin_itself_is_placeable() {
     let (tree, _) = check(&schema_root()).expect("tree loads");
@@ -272,7 +276,7 @@ fn every_kind_but_the_pin_itself_is_placeable() {
         .iter()
         .filter(|k| k.layer.as_deref() != Some("plan"))
         .map(|k| k.name.as_str())
-        .filter(|n| *n != "LayoutPin")
+        .filter(|n| *n != "LayoutPin" && *n != "ArrangementPin")
         .collect();
     let mut have: Vec<&str> = class.members.iter().map(String::as_str).collect();
     want.sort_unstable();

@@ -826,6 +826,10 @@ export interface PhysicalPortFields {
   plateY?: number;
   /** Schema 0.21 — the hardware address seen on this port, canonical `aa:bb:cc:dd:ee:ff`. */
   mac?: string;
+  /** Schema 0.43 (ADR-0095 decision 8): what kind of connection point this port is, its circuit and carrier. */
+  connectionPoint?: string;
+  circuit?: string;
+  carrier?: string;
   /** Schema 0.33 — a console port's speed in bits per second (ADR-0080 decision 10). */
   consoleBaud?: number;
 }
@@ -840,6 +844,9 @@ export function readPhysicalPortFields(node: GraphNode): PhysicalPortFields {
     plateY: asNumber(fieldValue(node.fields, 'PhysicalPort.plate_y')),
     mac: asString(fieldValue(node.fields, 'PhysicalPort.mac')),
     consoleBaud: asNumber(fieldValue(node.fields, 'PhysicalPort.console_baud')),
+    connectionPoint: asString(fieldValue(node.fields, 'PhysicalPort.connection_point')),
+    circuit: asString(fieldValue(node.fields, 'PhysicalPort.circuit')),
+    carrier: asString(fieldValue(node.fields, 'PhysicalPort.carrier')),
   };
 }
 

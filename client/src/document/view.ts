@@ -149,6 +149,10 @@ export interface PortView {
   mac?: string;
   /** Schema 0.33 — a console port's speed in bits per second (ADR-0080 decision 10). */
   consoleBaud?: number;
+  /** Schema 0.43 (ADR-0095 decision 8): a connection point's kind, circuit and carrier. */
+  connectionPoint?: string;
+  circuit?: string;
+  carrier?: string;
   /** Its interface's configured speed (`Interface.speed`), in bits per second (sign-off r109). */
   speedBps?: number;
   /** Schema 0.28 — the card this port is on (`OnCard`), absent for a port fixed to the chassis. */
@@ -658,6 +662,9 @@ function portView(
         service: fields.service ?? null,
         ...(fields.mac !== undefined ? { mac: fields.mac } : {}),
     ...(fields.consoleBaud !== undefined ? { consoleBaud: fields.consoleBaud } : {}),
+    ...(fields.connectionPoint !== undefined ? { connectionPoint: fields.connectionPoint } : {}),
+    ...(fields.circuit !== undefined ? { circuit: fields.circuit } : {}),
+    ...(fields.carrier !== undefined ? { carrier: fields.carrier } : {}),
         ...extra,
       };
     }
@@ -679,6 +686,9 @@ function portView(
     ...(fields.plateX !== undefined && fields.plateY !== undefined ? { plate: { x: fields.plateX, y: fields.plateY } } : {}),
     ...(fields.mac !== undefined ? { mac: fields.mac } : {}),
     ...(fields.consoleBaud !== undefined ? { consoleBaud: fields.consoleBaud } : {}),
+    ...(fields.connectionPoint !== undefined ? { connectionPoint: fields.connectionPoint } : {}),
+    ...(fields.circuit !== undefined ? { circuit: fields.circuit } : {}),
+    ...(fields.carrier !== undefined ? { carrier: fields.carrier } : {}),
     ...extra,
   };
 }

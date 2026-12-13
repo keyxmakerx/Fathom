@@ -143,7 +143,7 @@ export function tombstone(b: Build, nodeIds: Set<string>, edgeIds: Set<string>):
   for (const element of [...nodeIds, ...edgeIds]) b.ops.push({ type: 'tombstone', element, at: b.now, by: b.actor });
 }
 
-function int32(n: number): number {
+export function int32(n: number): number {
   if (!Number.isInteger(n) || n < -(2 ** 31) || n > 2 ** 31 - 1) throw new RangeError(`i32: ${n} is out of range`);
   return n;
 }

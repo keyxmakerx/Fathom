@@ -39,12 +39,21 @@
     height: calc(100dvh - 52px - env(safe-area-inset-bottom, 0px));
   }
 
-  /* Desk-only parts of the drawing: the tool row, the side panels' strip and their panels. The
-     canvas still pans and zooms; on a phone it is to look at (the session is read-only there). */
-  :root:has(.phone-tabs) .shell-canvas-bar__group,
+  /* Desk-only parts of the drawing: the tool row's tools, the side panels' strip and their panels. The
+     canvas still pans and zooms; on a phone it is to look at (the session is read-only there). Of the tool
+     row only Rack | Diagram and the Diagram's By cable | By network stay (RacksPlace.tsx). */
+  :root:has(.phone-tabs) .shell-canvas-bar__group > :not([data-slot='canvas-tools']),
+  :root:has(.phone-tabs) .shell-canvas-bar__group .canvas-tools,
+  :root:has(.phone-tabs) .shell-canvas-bar__group:not(:has(.shell-bar__lenses)),
   :root:has(.phone-tabs) .canvas-minimap,
   :root:has(.phone-tabs) .dock-strip,
   :root:has(.phone-tabs) .dock-right {
+    display: none;
+  }
+  /* By network on a phone: the band titles are pinned to the screen's edge instead of the gutter, and the key
+     line would sit under the zoom pill. */
+  :root:has(.phone-tabs) .drawing-net__title,
+  :root:has(.phone-tabs) .drawing-net__key {
     display: none;
   }
   /* The bar keeps the brand and where you are; the views are the tabs at the bottom. */

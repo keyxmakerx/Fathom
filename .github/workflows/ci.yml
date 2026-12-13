@@ -674,8 +674,12 @@ jobs:
             echo "health never answered"; return 1
           }
           healthy
-          docker compose logs --no-log-prefix server | grep -q "vault.key does not exist and this server cannot create it" \
+          # Not grep -q: it stops at the first match, the log writer then dies of SIGPIPE, and
+          # pipefail turns a found line into a failure. Read the whole log, then count.
+          docker compose logs --no-log-prefix server > server.log
+          grep -q "vault.key does not exist and this server cannot create it" server.log \
             || { echo "the server started without vault.key but did not say so"; exit 1; }
+          rm -f server.log
           made_before=$(docker compose logs --no-log-prefix db | grep -c "fathom-keys: generated")
           loaded=$(docker compose logs --no-log-prefix server | grep -c "vault key loaded")
           docker compose restart db server

@@ -134,6 +134,7 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
                 addresses: Vec::new(),
                 ports: Vec::new(),
                 work: None,
+                point: None,
                 wifi: Some(Wifi {
                     vlan: text(get(WifiNetworkField::VlanId.key())),
                     bands,

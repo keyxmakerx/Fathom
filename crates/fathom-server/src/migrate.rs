@@ -599,6 +599,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0200_design_shared_views.sql",
         sql: include_str!("../migrations/0200_design_shared_views.sql"),
     },
+    // The estate overview: a folder's spot and serving hub, and connection points in the estate
+    // index (ADR-0095). Numbered 0210: the director gave this build 0210 to 0219.
+    Migration {
+        version: 210,
+        name: "0210_estate_overview.sql",
+        sql: include_str!("../migrations/0210_estate_overview.sql"),
+    },
     // 0190's chain entry types plus `design_engine_pinned` (0172's pins), run after 0190 so the
     // union does not drop it on a new server.
     Migration {

@@ -708,6 +708,13 @@ fields:
   LbPool.name: 655
   LbPoolMember.address: 656
   LbPoolMember.port: 657
+  # 0.48: connection points and arrangement pins (ADR-0095)
+  PhysicalPort.connection_point: 660
+  PhysicalPort.circuit: 661
+  PhysicalPort.carrier: 662
+  ArrangementPin.arrangement: 663
+  ArrangementPin.x: 664
+  ArrangementPin.y: 665
   # 0.47: Wi-Fi networks (MOD-10)
   WifiNetwork.ssid: 680
   WifiNetwork.bands: 681

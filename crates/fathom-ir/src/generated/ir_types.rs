@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.47";
+    pub const SCHEMA_VERSION: &str = "0.48";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -586,12 +586,19 @@ mod body {
         /// the Site through HasDnsZone; a Serves edge from each DnsServer that answers it. The
         /// records inside a zone are not modelled.
         DnsZone,
+        /// Where a person put a box in one arrangement of the Diagram view (ADR-0095): By network
+        /// today. LayoutPin's sibling and held to the same rules (ADR-0035): an override, never the
+        /// source of position, never drawn, Origin::Hand. Kept apart from LayoutPin so placing a
+        /// box in an arrangement moves nothing on the Canvas. Contained by the chassis it places,
+        /// at most one per arrangement; only the editor enforces that, as HasLayoutPin's 0..1 cannot
+        /// say "one per value". Layer config for LayoutPin's reason.
+        ArrangementPin,
     }
 
     impl NodeKind {
-        pub const COUNT: usize = 102;
+        pub const COUNT: usize = 103;
         /// Every kind, declaration order.
-        pub const ALL: [NodeKind; 102] = [
+        pub const ALL: [NodeKind; 103] = [
             NodeKind::Site,
             NodeKind::Device,
             NodeKind::Chassis,
@@ -694,6 +701,7 @@ mod body {
             NodeKind::Hostname,
             NodeKind::DnsServer,
             NodeKind::DnsZone,
+            NodeKind::ArrangementPin,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -802,6 +810,7 @@ mod body {
                 NodeKind::Hostname => "Hostname",
                 NodeKind::DnsServer => "DnsServer",
                 NodeKind::DnsZone => "DnsZone",
+                NodeKind::ArrangementPin => "ArrangementPin",
             }
         }
         pub fn from_name(name: &str) -> Option<NodeKind> {
@@ -908,6 +917,7 @@ mod body {
                 "Hostname" => Some(NodeKind::Hostname),
                 "DnsServer" => Some(NodeKind::DnsServer),
                 "DnsZone" => Some(NodeKind::DnsZone),
+                "ArrangementPin" => Some(NodeKind::ArrangementPin),
                 _ => None,
             }
         }
@@ -1020,6 +1030,7 @@ mod body {
                 NodeKind::Hostname => &[&["owner(Site)", "name"]],
                 NodeKind::DnsServer => &[&["owner(DnsHost)", "software"]],
                 NodeKind::DnsZone => &[&["owner(Site)", "name"]],
+                NodeKind::ArrangementPin => &[],
             }
         }
         /// The kind's layer (62 §4.2).
@@ -1127,6 +1138,7 @@ mod body {
                 NodeKind::Hostname => Layer::Config,
                 NodeKind::DnsServer => Layer::Config,
                 NodeKind::DnsZone => Layer::Config,
+                NodeKind::ArrangementPin => Layer::Config,
             }
         }
         /// Whether the kind participates in emit at all (62 §4.2); `false`
@@ -1235,6 +1247,7 @@ mod body {
                 NodeKind::Hostname => false,
                 NodeKind::DnsServer => false,
                 NodeKind::DnsZone => false,
+                NodeKind::ArrangementPin => false,
             }
         }
         /// The schema minor that first declared the kind (`since:`); `None`
@@ -1344,6 +1357,7 @@ mod body {
                 NodeKind::Hostname => Some(47),
                 NodeKind::DnsServer => Some(47),
                 NodeKind::DnsZone => Some(47),
+                NodeKind::ArrangementPin => Some(48),
             }
         }
         /// The kind's declared field keys, declaration order (62 §4.3). A key
@@ -1390,7 +1404,7 @@ mod body {
                 NodeKind::SystemSettings => &[crate::bag::FieldKey(198), crate::bag::FieldKey(199), crate::bag::FieldKey(200), crate::bag::FieldKey(646), crate::bag::FieldKey(647)],
                 NodeKind::NtpServer => &[crate::bag::FieldKey(201), crate::bag::FieldKey(202), crate::bag::FieldKey(203)],
                 NodeKind::SyslogTarget => &[crate::bag::FieldKey(204), crate::bag::FieldKey(205), crate::bag::FieldKey(206), crate::bag::FieldKey(207)],
-                NodeKind::PhysicalPort => &[crate::bag::FieldKey(208), crate::bag::FieldKey(209), crate::bag::FieldKey(210), crate::bag::FieldKey(211), crate::bag::FieldKey(325), crate::bag::FieldKey(412), crate::bag::FieldKey(413), crate::bag::FieldKey(462), crate::bag::FieldKey(553), crate::bag::FieldKey(212), crate::bag::FieldKey(213), crate::bag::FieldKey(214), crate::bag::FieldKey(215)],
+                NodeKind::PhysicalPort => &[crate::bag::FieldKey(208), crate::bag::FieldKey(209), crate::bag::FieldKey(210), crate::bag::FieldKey(211), crate::bag::FieldKey(325), crate::bag::FieldKey(412), crate::bag::FieldKey(413), crate::bag::FieldKey(462), crate::bag::FieldKey(553), crate::bag::FieldKey(660), crate::bag::FieldKey(661), crate::bag::FieldKey(662), crate::bag::FieldKey(212), crate::bag::FieldKey(213), crate::bag::FieldKey(214), crate::bag::FieldKey(215)],
                 NodeKind::Cable => &[crate::bag::FieldKey(216), crate::bag::FieldKey(217), crate::bag::FieldKey(218), crate::bag::FieldKey(219), crate::bag::FieldKey(220), crate::bag::FieldKey(221), crate::bag::FieldKey(222), crate::bag::FieldKey(223), crate::bag::FieldKey(224), crate::bag::FieldKey(312), crate::bag::FieldKey(478)],
                 NodeKind::PassiveNode => &[crate::bag::FieldKey(225), crate::bag::FieldKey(226), crate::bag::FieldKey(227), crate::bag::FieldKey(228), crate::bag::FieldKey(229), crate::bag::FieldKey(350)],
                 NodeKind::Premises => &[crate::bag::FieldKey(230), crate::bag::FieldKey(231), crate::bag::FieldKey(232), crate::bag::FieldKey(233), crate::bag::FieldKey(234), crate::bag::FieldKey(235), crate::bag::FieldKey(236)],
@@ -1453,6 +1467,7 @@ mod body {
                 NodeKind::Hostname => &[crate::bag::FieldKey(686), crate::bag::FieldKey(687), crate::bag::FieldKey(688)],
                 NodeKind::DnsServer => &[crate::bag::FieldKey(690), crate::bag::FieldKey(691), crate::bag::FieldKey(692), crate::bag::FieldKey(693)],
                 NodeKind::DnsZone => &[crate::bag::FieldKey(694), crate::bag::FieldKey(695)],
+                NodeKind::ArrangementPin => &[crate::bag::FieldKey(663), crate::bag::FieldKey(664), crate::bag::FieldKey(665)],
             }
         }
     }
@@ -1903,12 +1918,15 @@ mod body {
         /// This server sends queries it cannot answer to that one (MOD-12): "Unbound forwards to Ruby"
         /// is one edge. A forwarder outside the design is the `forwarders` field of the server.
         Forwards,
+        /// A chassis's place in an arrangement of the Diagram view, one per arrangement (the editor
+        /// enforces it). Containment for HasLayoutPin's reason: removing the chassis takes its pins.
+        HasArrangementPin,
     }
 
     impl EdgeKind {
-        pub const COUNT: usize = 148;
+        pub const COUNT: usize = 149;
         /// Every kind, declaration order.
-        pub const ALL: [EdgeKind; 148] = [
+        pub const ALL: [EdgeKind; 149] = [
             EdgeKind::HasDevice,
             EdgeKind::HasChassis,
             EdgeKind::HasRedundancyGroup,
@@ -2057,6 +2075,7 @@ mod body {
             EdgeKind::HasDnsZone,
             EdgeKind::Serves,
             EdgeKind::Forwards,
+            EdgeKind::HasArrangementPin,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -2211,6 +2230,7 @@ mod body {
                 EdgeKind::HasDnsZone => "HasDnsZone",
                 EdgeKind::Serves => "Serves",
                 EdgeKind::Forwards => "Forwards",
+                EdgeKind::HasArrangementPin => "HasArrangementPin",
             }
         }
         pub fn from_name(name: &str) -> Option<EdgeKind> {
@@ -2363,6 +2383,7 @@ mod body {
                 "HasDnsZone" => Some(EdgeKind::HasDnsZone),
                 "Serves" => Some(EdgeKind::Serves),
                 "Forwards" => Some(EdgeKind::Forwards),
+                "HasArrangementPin" => Some(EdgeKind::HasArrangementPin),
                 _ => None,
             }
         }
@@ -2517,6 +2538,7 @@ mod body {
                 EdgeKind::HasDnsZone => EdgeClass::Containment,
                 EdgeKind::Serves => EdgeClass::Reference,
                 EdgeKind::Forwards => EdgeClass::Reference,
+                EdgeKind::HasArrangementPin => EdgeClass::Containment,
             }
         }
     }
@@ -2761,6 +2783,7 @@ mod body {
                 EdgeKind::HasDnsZone => &[NodeKind::Site],
                 EdgeKind::Serves => &[NodeKind::DnsServer],
                 EdgeKind::Forwards => &[NodeKind::DnsServer],
+                EdgeKind::HasArrangementPin => &[NodeKind::Chassis],
             }
         }
         /// The declared `to:` kind set, class names expanded (62 §6.2).
@@ -2914,6 +2937,7 @@ mod body {
                 EdgeKind::HasDnsZone => &[NodeKind::DnsZone],
                 EdgeKind::Serves => &[NodeKind::DnsZone],
                 EdgeKind::Forwards => &[NodeKind::DnsServer],
+                EdgeKind::HasArrangementPin => &[NodeKind::ArrangementPin],
             }
         }
         /// The `out:` bound at L0 — edges leaving a `from` node (11 §7.1).
@@ -3067,6 +3091,7 @@ mod body {
                 EdgeKind::HasDnsZone => EdgeCardBound { min: 0, max: None },
                 EdgeKind::Serves => EdgeCardBound { min: 0, max: None },
                 EdgeKind::Forwards => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasArrangementPin => EdgeCardBound { min: 0, max: None },
             }
         }
         /// The `in:` bound at L0 — edges arriving at a `to` node (11 §7.1).
@@ -3220,6 +3245,7 @@ mod body {
                 EdgeKind::HasDnsZone => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::Serves => EdgeCardBound { min: 0, max: None },
                 EdgeKind::Forwards => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasArrangementPin => EdgeCardBound { min: 1, max: Some(1) },
             }
         }
         /// As `NodeKind::since_minor`.
@@ -3373,6 +3399,7 @@ mod body {
                 EdgeKind::HasDnsZone => Some(47),
                 EdgeKind::Serves => Some(47),
                 EdgeKind::Forwards => Some(47),
+                EdgeKind::HasArrangementPin => Some(48),
             }
         }
         /// `retired: true`: still read wherever history names it, but no new
@@ -3527,6 +3554,7 @@ mod body {
                 EdgeKind::HasDnsZone => false,
                 EdgeKind::Serves => false,
                 EdgeKind::Forwards => false,
+                EdgeKind::HasArrangementPin => false,
             }
         }
         /// `true` means `(a,b)` and `(b,a)` are the same edge: one stored
@@ -3681,6 +3709,7 @@ mod body {
                 EdgeKind::HasDnsZone => false,
                 EdgeKind::Serves => false,
                 EdgeKind::Forwards => false,
+                EdgeKind::HasArrangementPin => false,
             }
         }
         /// `from: [root]` — containment by the workspace root (11 §7.2).
@@ -3834,6 +3863,7 @@ mod body {
                 EdgeKind::HasDnsZone => false,
                 EdgeKind::Serves => false,
                 EdgeKind::Forwards => false,
+                EdgeKind::HasArrangementPin => false,
             }
         }
         /// The edge's declared field keys, declaration order (62 §6.2).
@@ -3987,6 +4017,7 @@ mod body {
                 EdgeKind::HasDnsZone => &[],
                 EdgeKind::Serves => &[],
                 EdgeKind::Forwards => &[crate::bag::FieldKey(696)],
+                EdgeKind::HasArrangementPin => &[],
             }
         }
     }
@@ -5323,6 +5354,53 @@ mod body {
                 PhysicalPortFace::Right => "right",
                 PhysicalPortFace::Top => "top",
                 PhysicalPortFace::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `PhysicalPort.connection_point` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum PhysicalPortConnectionPoint {
+        CustomerHandoff,
+        CarrierCircuit,
+        CrossConnect,
+        Splice,
+        OurSites,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl PhysicalPortConnectionPoint {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 5] = [
+            "customer_handoff",
+            "carrier_circuit",
+            "cross_connect",
+            "splice",
+            "our_sites",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> PhysicalPortConnectionPoint {
+            match token {
+                "customer_handoff" => PhysicalPortConnectionPoint::CustomerHandoff,
+                "carrier_circuit" => PhysicalPortConnectionPoint::CarrierCircuit,
+                "cross_connect" => PhysicalPortConnectionPoint::CrossConnect,
+                "splice" => PhysicalPortConnectionPoint::Splice,
+                "our_sites" => PhysicalPortConnectionPoint::OurSites,
+                other => PhysicalPortConnectionPoint::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                PhysicalPortConnectionPoint::CustomerHandoff => "customer_handoff",
+                PhysicalPortConnectionPoint::CarrierCircuit => "carrier_circuit",
+                PhysicalPortConnectionPoint::CrossConnect => "cross_connect",
+                PhysicalPortConnectionPoint::Splice => "splice",
+                PhysicalPortConnectionPoint::OurSites => "our_sites",
+                PhysicalPortConnectionPoint::Unknown(t) => t,
             }
         }
     }
@@ -7452,6 +7530,37 @@ mod body {
         }
     }
 
+    /// Inline enum on `ArrangementPin.arrangement` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ArrangementPinArrangement {
+        ByNetwork,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl ArrangementPinArrangement {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 1] = [
+            "by_network",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> ArrangementPinArrangement {
+            match token {
+                "by_network" => ArrangementPinArrangement::ByNetwork,
+                other => ArrangementPinArrangement::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                ArrangementPinArrangement::ByNetwork => "by_network",
+                ArrangementPinArrangement::Unknown(t) => t,
+            }
+        }
+    }
+
     /// Inline enum on `TunnelEndpoint.side` (62 §7 rule 4; codegen-named).
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum TunnelEndpointSide {
@@ -8050,6 +8159,18 @@ mod body {
         }
     }
 
+    impl crate::canon::CanonicalValue for PhysicalPortConnectionPoint {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(PhysicalPortConnectionPoint::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
     impl crate::canon::CanonicalValue for CableMedia {
         fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
             Ok(fathom_canon::Json::Str(self.token().to_owned()))
@@ -8609,6 +8730,18 @@ mod body {
         fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
             match j {
                 fathom_canon::Json::Str(t) => Ok(DnsServerRole::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for ArrangementPinArrangement {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(ArrangementPinArrangement::from_token(t)),
                 _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
             }
         }
@@ -10514,6 +10647,9 @@ mod body {
         PlateY,
         Mac,
         ConsoleBaud,
+        ConnectionPoint,
+        Circuit,
+        Carrier,
         SpeedMax,
         Transceiver,
         Notes,
@@ -10521,9 +10657,9 @@ mod body {
     }
 
     impl PhysicalPortField {
-        pub const COUNT: usize = 13;
+        pub const COUNT: usize = 16;
         /// Every field, declaration order.
-        pub const ALL: [PhysicalPortField; 13] = [
+        pub const ALL: [PhysicalPortField; 16] = [
             PhysicalPortField::Label,
             PhysicalPortField::Position,
             PhysicalPortField::Connector,
@@ -10533,6 +10669,9 @@ mod body {
             PhysicalPortField::PlateY,
             PhysicalPortField::Mac,
             PhysicalPortField::ConsoleBaud,
+            PhysicalPortField::ConnectionPoint,
+            PhysicalPortField::Circuit,
+            PhysicalPortField::Carrier,
             PhysicalPortField::SpeedMax,
             PhysicalPortField::Transceiver,
             PhysicalPortField::Notes,
@@ -10552,6 +10691,9 @@ mod body {
                 PhysicalPortField::PlateY => "plate_y",
                 PhysicalPortField::Mac => "mac",
                 PhysicalPortField::ConsoleBaud => "console_baud",
+                PhysicalPortField::ConnectionPoint => "connection_point",
+                PhysicalPortField::Circuit => "circuit",
+                PhysicalPortField::Carrier => "carrier",
                 PhysicalPortField::SpeedMax => "speed_max",
                 PhysicalPortField::Transceiver => "transceiver",
                 PhysicalPortField::Notes => "notes",
@@ -10570,6 +10712,9 @@ mod body {
                 PhysicalPortField::PlateY => crate::bag::FieldKey(413),
                 PhysicalPortField::Mac => crate::bag::FieldKey(462),
                 PhysicalPortField::ConsoleBaud => crate::bag::FieldKey(553),
+                PhysicalPortField::ConnectionPoint => crate::bag::FieldKey(660),
+                PhysicalPortField::Circuit => crate::bag::FieldKey(661),
+                PhysicalPortField::Carrier => crate::bag::FieldKey(662),
                 PhysicalPortField::SpeedMax => crate::bag::FieldKey(212),
                 PhysicalPortField::Transceiver => crate::bag::FieldKey(213),
                 PhysicalPortField::Notes => crate::bag::FieldKey(214),
@@ -13454,6 +13599,42 @@ mod body {
         }
     }
 
+    /// Fields of kind `ArrangementPin`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ArrangementPinField {
+        Arrangement,
+        X,
+        Y,
+    }
+
+    impl ArrangementPinField {
+        pub const COUNT: usize = 3;
+        /// Every field, declaration order.
+        pub const ALL: [ArrangementPinField; 3] = [
+            ArrangementPinField::Arrangement,
+            ArrangementPinField::X,
+            ArrangementPinField::Y,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                ArrangementPinField::Arrangement => "arrangement",
+                ArrangementPinField::X => "x",
+                ArrangementPinField::Y => "y",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                ArrangementPinField::Arrangement => crate::bag::FieldKey(663),
+                ArrangementPinField::X => crate::bag::FieldKey(664),
+                ArrangementPinField::Y => crate::bag::FieldKey(665),
+            }
+        }
+    }
+
     /// Fields of edge `UsesProposal`, declaration order, keyed by the wire registry.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum UsesProposalField {
@@ -14073,7 +14254,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 614] = [
+    pub const FIELD_KEYS: [(&str, u32); 620] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -14666,6 +14847,12 @@ mod body {
         ("LbPool.name", 655),
         ("LbPoolMember.address", 656),
         ("LbPoolMember.port", 657),
+        ("PhysicalPort.connection_point", 660),
+        ("PhysicalPort.circuit", 661),
+        ("PhysicalPort.carrier", 662),
+        ("ArrangementPin.arrangement", 663),
+        ("ArrangementPin.x", 664),
+        ("ArrangementPin.y", 665),
         ("WifiNetwork.ssid", 680),
         ("WifiNetwork.bands", 681),
         ("WifiNetwork.vlan_id", 682),
@@ -14699,7 +14886,7 @@ mod body {
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x13, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
-        0x01, 0x86, 0x01, 0x00, 0x00, 0x41, 0x4c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x86, 0x81, 0x03, 0x00, 0x41, 0x4c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00,
     ];
 
