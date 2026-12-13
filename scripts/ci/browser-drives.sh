@@ -36,6 +36,7 @@ DRIVES=(
   people@50         # whole-organisation Remove, Signed-in browsers, make a Steward, Share invite (#50)
   people@50b        # view links and AI and API (#50 part two)
   paste-real        # config pastes saved by the real server: every paste door, OPNsense config.xml through the after-gate backstop
+  node-identity     # a select or a drag redraws only the devices it changed (#72)
 )
 [ "$#" -gt 0 ] && DRIVES=("$@")
 

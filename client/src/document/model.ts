@@ -46,7 +46,15 @@ export class IdParseError extends Error {
   }
 }
 
-function splitId(s: string): [string, string] {
+/** Ids already split and found canonical. The check is a bigint decode and encode, and an edit at estate size parsed
+ * the same ids hundreds of thousands of times (#72). Only an id that passed is kept, so a bad one still throws each
+ * time; the map starts again past its bound rather than growing for ever. */
+const SPLIT_IDS = new Map<string, readonly [string, string]>();
+const SPLIT_IDS_MAX = 200_000;
+
+function splitId(s: string): readonly [string, string] {
+  const known = SPLIT_IDS.get(s);
+  if (known !== undefined) return known;
   const at = s.indexOf(':');
   if (at < 0) throw new IdParseError(`id "${s}": missing ":"`);
   const kebabPart = s.slice(0, at);
@@ -55,7 +63,10 @@ function splitId(s: string): [string, string] {
     throw new IdParseError(`id "${s}": wrong shape`);
   }
   canonicalUlid(ulidPart); // throws on a non-canonical spelling
-  return [kebabPart, ulidPart];
+  if (SPLIT_IDS.size >= SPLIT_IDS_MAX) SPLIT_IDS.clear();
+  const split = [kebabPart, ulidPart] as const;
+  SPLIT_IDS.set(s, split);
+  return split;
 }
 
 /** Is this element id a node's (not an edge's)? By the kind in its prefix. */

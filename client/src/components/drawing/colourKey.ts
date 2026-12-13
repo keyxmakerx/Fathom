@@ -98,6 +98,12 @@ export function vlanWords(listName: string): string {
   return m[2] != null && m[2] !== '' ? `${m[2]} VLAN ${m[1]}` : `VLAN ${m[1]}`;
 }
 
+/** How many rows the colour key has: one per colour drawn (a cable with none set counts as grey). Cheap, where the
+ * rows themselves read the design's VLANs (`shareablesOf`), so the bar can ask on every edit (#72). */
+export function colourKeyCount(view: ClosetView): number {
+  return new Set((view.cables ?? []).map((c) => c.sheath ?? 'grey')).size;
+}
+
 /** The colour key for this design. Without a document (still loading) it can only count. */
 export function colourKeyRows(doc: Document | null, view: ClosetView): KeyRow[] {
   const cables = view.cables ?? [];

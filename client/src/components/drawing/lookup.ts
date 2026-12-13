@@ -11,8 +11,29 @@ import { shelfNodeId, surfaceNodeId } from './nodeId';
  * invents a result: each returns `undefined` when the id names nothing in
  * this view, rather than guessing. */
 
+/** A view is never changed once built: each lookup kind is indexed the first time it is asked, and the index lives as
+ * long as its view. A scan per lookup made drawing a big design quadratic (#72). The first match wins, as a scan's. */
+const indexes = new WeakMap<ClosetView, Map<string, Map<string, unknown>>>();
+
+function indexed<T>(view: ClosetView, kind: string, build: (put: (id: string, value: T) => void) => void): Map<string, T> {
+  let kinds = indexes.get(view);
+  if (kinds == null) indexes.set(view, (kinds = new Map()));
+  let index = kinds.get(kind) as Map<string, T> | undefined;
+  if (index == null) {
+    const made = new Map<string, T>();
+    build((id, value) => {
+      if (!made.has(id)) made.set(id, value);
+    });
+    kinds.set(kind, made);
+    index = made;
+  }
+  return index;
+}
+
 export function findRack(view: ClosetView, rackId: string): RackView | undefined {
-  return view.racks.find((r) => r.id === rackId);
+  return indexed<RackView>(view, 'rack', (put) => {
+    for (const rack of view.racks) put(rack.id, rack);
+  }).get(rackId);
 }
 
 /** ADR-0051 §1, A shelf itself, found by
@@ -20,22 +41,18 @@ export function findRack(view: ClosetView, rackId: string): RackView | undefined
  * carries it alongside, the same shape `findChassis` gives a rack chassis.
  * `undefined` when this view carries no such shelf, never invented. */
 export function findShelf(view: ClosetView, shelfId: string): { rack: RackView; shelf: ShelfView } | undefined {
-  for (const rack of view.racks) {
-    const shelf = (rack.shelves ?? []).find((s) => s.id === shelfId);
-    if (shelf != null) return { rack, shelf };
-  }
-  return undefined;
+  return indexed<{ rack: RackView; shelf: ShelfView }>(view, 'shelf', (put) => {
+    for (const rack of view.racks) for (const shelf of rack.shelves ?? []) put(shelf.id, { rack, shelf });
+  }).get(shelfId);
 }
 
 export function findChassis(
   view: ClosetView,
   chassisId: string,
 ): { rack: RackView; chassis: ChassisView } | undefined {
-  for (const rack of view.racks) {
-    const chassis = rack.chassis.find((c) => c.id === chassisId);
-    if (chassis != null) return { rack, chassis };
-  }
-  return undefined;
+  return indexed<{ rack: RackView; chassis: ChassisView }>(view, 'chassis', (put) => {
+    for (const rack of view.racks) for (const chassis of rack.chassis) put(chassis.id, { rack, chassis });
+  }).get(chassisId);
 }
 
 /** A chassis with no live `MountedIn`/`SitsOn`/`FixedTo` at all
@@ -50,13 +67,9 @@ export function findPort(
   view: ClosetView,
   portId: string,
 ): { rack: RackView; chassis: ChassisView; port: PortView } | undefined {
-  for (const rack of view.racks) {
-    for (const chassis of rack.chassis) {
-      const port = chassis.ports.find((p) => p.id === portId);
-      if (port != null) return { rack, chassis, port };
-    }
-  }
-  return undefined;
+  return indexed<{ rack: RackView; chassis: ChassisView; port: PortView }>(view, 'port', (put) => {
+    for (const rack of view.racks) for (const chassis of rack.chassis) for (const port of chassis.ports) put(port.id, { rack, chassis, port });
+  }).get(portId);
 }
 
 /** Same lookup, widened to a chassis's `psuInlets` too — UI-SPEC "Power":
@@ -70,13 +83,9 @@ export function findAnyPort(
 ): { rack: RackView; chassis: ChassisView; port: PortView; isPsuInlet: boolean } | undefined {
   const onFaceplate = findPort(view, portId);
   if (onFaceplate) return { ...onFaceplate, isPsuInlet: false };
-  for (const rack of view.racks) {
-    for (const chassis of rack.chassis) {
-      const inlet = chassis.psuInlets.find((p) => p.id === portId);
-      if (inlet != null) return { rack, chassis, port: inlet, isPsuInlet: true };
-    }
-  }
-  return undefined;
+  return indexed<{ rack: RackView; chassis: ChassisView; port: PortView; isPsuInlet: boolean }>(view, 'inlet', (put) => {
+    for (const rack of view.racks) for (const chassis of rack.chassis) for (const inlet of chassis.psuInlets) put(inlet.id, { rack, chassis, port: inlet, isPsuInlet: true });
+  }).get(portId);
 }
 
 /** ADR-0051 §1 — a port on a shelf occupant (`RackView.shelves[].occupants[].ports`,
@@ -91,39 +100,23 @@ export function findShelfOccupantPort(
   view: ClosetView,
   portId: string,
 ): { rack: RackView; shelf: ShelfView; occupant: OccupantView; port: PortView } | undefined {
-  for (const rack of view.racks) {
-    for (const shelf of rack.shelves ?? []) {
-      for (const occupant of shelf.occupants) {
-        const port = occupant.ports.find((p) => p.id === portId);
-        if (port != null) return { rack, shelf, occupant, port };
-      }
-    }
-  }
-  return undefined;
+  return indexed<{ rack: RackView; shelf: ShelfView; occupant: OccupantView; port: PortView }>(view, 'occupant-port', (put) => {
+    for (const rack of view.racks)
+      for (const shelf of rack.shelves ?? []) for (const occupant of shelf.occupants) for (const port of occupant.ports) put(port.id, { rack, shelf, occupant, port });
+  }).get(portId);
 }
 
-/** One surface's own fixtures, searched depth first — a board's own ports
- * (a passthrough panel screwed straight to the board itself) before its
- * nested fixtures' (`FixtureView.fixtures`, "a board carries its own
- * fixtures," `SurfaceNode.tsx`'s own file header), and each fixture's
- * `psuInlets` (the same `InletView[]` shape a rack chassis's own carries)
- * alongside its ordinary `ports`. Not exported: `findSurfaceFixturePort`
- * below is the one entry point, the same shape `findPort`/`findAnyPort`
- * give a caller for a rack chassis. */
-function findInFixtures(
+/** Every port on a surface's fixtures, depth first: a fixture's ports, then its inlets, then its nested fixtures'. */
+function eachFixturePort(
   surface: SurfaceView,
   fixtures: readonly FixtureView[],
-  portId: string,
-): { surface: SurfaceView; fixture: FixtureView; port: PortView; isPsuInlet: boolean } | undefined {
+  put: (id: string, value: { surface: SurfaceView; fixture: FixtureView; port: PortView; isPsuInlet: boolean }) => void,
+): void {
   for (const fixture of fixtures) {
-    const onFaceplate = fixture.ports.find((p) => p.id === portId);
-    if (onFaceplate != null) return { surface, fixture, port: onFaceplate, isPsuInlet: false };
-    const inlet = fixture.psuInlets.find((p) => p.id === portId);
-    if (inlet != null) return { surface, fixture, port: inlet, isPsuInlet: true };
-    const nested = findInFixtures(surface, fixture.fixtures, portId);
-    if (nested) return nested;
+    for (const port of fixture.ports) put(port.id, { surface, fixture, port, isPsuInlet: false });
+    for (const inlet of fixture.psuInlets) put(inlet.id, { surface, fixture, port: inlet, isPsuInlet: true });
+    eachFixturePort(surface, fixture.fixtures, put);
   }
-  return undefined;
 }
 
 /** ADR-0051 §1 — a port on a surface fixture (a floor-standing UPS, an ONT
@@ -135,11 +128,9 @@ export function findSurfaceFixturePort(
   view: ClosetView,
   portId: string,
 ): { surface: SurfaceView; fixture: FixtureView; port: PortView; isPsuInlet: boolean } | undefined {
-  for (const surface of view.surfaces ?? []) {
-    const found = findInFixtures(surface, surface.fixtures, portId);
-    if (found) return found;
-  }
-  return undefined;
+  return indexed<{ surface: SurfaceView; fixture: FixtureView; port: PortView; isPsuInlet: boolean }>(view, 'fixture-port', (put) => {
+    for (const surface of view.surfaces ?? []) eachFixturePort(surface, surface.fixtures, put);
+  }).get(portId);
 }
 
 /** Where a port is, ANYWHERE this closet draws one — a rack chassis's own
@@ -198,13 +189,9 @@ export function findOccupant(
   view: ClosetView,
   occupantId: string,
 ): { rack: RackView; shelf: ShelfView; occupant: OccupantView } | undefined {
-  for (const rack of view.racks) {
-    for (const shelf of rack.shelves ?? []) {
-      const occupant = shelf.occupants.find((o) => o.id === occupantId);
-      if (occupant != null) return { rack, shelf, occupant };
-    }
-  }
-  return undefined;
+  return indexed<{ rack: RackView; shelf: ShelfView; occupant: OccupantView }>(view, 'occupant', (put) => {
+    for (const rack of view.racks) for (const shelf of rack.shelves ?? []) for (const occupant of shelf.occupants) put(occupant.id, { rack, shelf, occupant });
+  }).get(occupantId);
 }
 
 /** ADR-0051 §1 — a fixture (`FixedTo` a surface or a board), found by its OWN

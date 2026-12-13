@@ -77,8 +77,8 @@
 }
 
 /* Chips side by side share one line between them, not two with a gap. */
-.drawing-shelf__compact-occupants > * + *,
-.drawing-shelf__occupants > * + * {
+.drawing-shelf__compact-occupants > :where(:not(:first-child)),
+.drawing-shelf__occupants > :where(:not(:first-child)) {
   margin-left: -1px;
 }
 
