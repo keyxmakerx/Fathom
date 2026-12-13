@@ -67,7 +67,7 @@ try {
   const amber = await page.locator('.health-tile--attn').count();
   check('Health shows the key file and mail amber, the rest plain', amber === 2, `${amber} amber tiles`);
   const pill = (await page.locator('[data-testid="shell-admin-pill"]').innerText()).trim();
-  check('the Admin pill fills amber with the count (two tiles and one signature)', /3/.test(pill) && (await page.locator('.shell-admin-pill--attn').count()) === 1, pill);
+  check('the Admin pill stays outlined and carries the count (two tiles and one signature)', /3/.test(pill) && (await page.locator('[data-testid="shell-admin-pill"] .shell-admin-pill__count').count()) === 1, pill);
   const sign = page.locator('[data-testid^="sign-operator-"]').first();
   check('a colleague’s request waits for this admin’s signature on Health', (await sign.count()) === 1);
   check('Sign waits for the tick', await sign.getByRole('button', { name: 'Sign' }).isDisabled());
@@ -133,7 +133,7 @@ try {
   await calm.goto(`${base}/${files.page}?scene=calm`);
   await calm.waitForSelector('.health-tile', { timeout: 30_000 });
   await calm.waitForTimeout(600);
-  check('on a calm server nothing is amber and the pill is plain', (await calm.locator('.health-tile--attn').count()) === 0 && (await calm.locator('.shell-admin-pill--attn').count()) === 0);
+  check('on a calm server nothing is amber and the pill has no count', (await calm.locator('.health-tile--attn').count()) === 0 && (await calm.locator('.shell-admin-pill__count').count()) === 0);
   await calm.screenshot({ path: `${SHOTS}10-health-calm.png`, fullPage: true });
 
   check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 400));

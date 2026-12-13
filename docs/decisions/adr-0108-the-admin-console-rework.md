@@ -14,8 +14,8 @@ director on the recommended picks (A and A); the look waits on the owner's sign-
 2. **Health's six tiles:** Server (version, uptime, database answer time), Backups (the backup service's own
    status, `GET /admin/backups`), Key file, Database (its size: the server cannot measure the disk, so it says what
    it can), Save history (a links-only walk of the site chain, cached ten minutes) and Mail. A tile is amber when
-   it needs the admin; the rail's Health entry gets a dot and the bar's Admin pill fills amber with the count
-   (amber tiles plus signatures waiting). Outlined otherwise, as ui-r1-rules has it.
+   it needs the admin; the rail's Health entry gets a dot and the bar's Admin pill shows the count
+   (amber tiles plus signatures waiting). The pill stays outlined, never filled (ui-r1-rules; Sign-offs batch 3, A).
 3. **The key file is ticked off by hand.** Fathom cannot see where an operator keeps it, so "I checked the copy" is
    a sealed site entry (`admin_check_recorded`), and the tile turns amber after 90 days or when it never was.
 4. **A second admin signs from the console.** `GET /admin/pending` lists every operator request and settings

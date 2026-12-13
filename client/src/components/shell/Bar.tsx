@@ -126,7 +126,6 @@ export function Bar({
   const [aboutOpen, setAboutOpen] = useState(false);
   // ADR-0108: the pill fills amber, with a count, while Health has something for this server admin.
   const attention = useAdminAttention();
-  const pillClass = attention > 0 ? 'shell-admin-pill shell-admin-pill--attn' : 'shell-admin-pill';
   const pillCount = attention > 0 ? <span className="shell-admin-pill__count" aria-label={`${attention} need you`}> {attention}</span> : null;
   const foldRef = useRef(0);
   foldRef.current = fold;
@@ -380,11 +379,11 @@ export function Bar({
         )}
         {adminPill && !actionsFolded &&
           (adminPill.onSelect && !adminPill.current ? (
-            <button type="button" className={pillClass} data-testid="shell-admin-pill" onClick={adminPill.onSelect} {...hint('Admin', BAR_HINT.admin)}>
+            <button type="button" className="shell-admin-pill" data-testid="shell-admin-pill" onClick={adminPill.onSelect} {...hint('Admin', BAR_HINT.admin)}>
               Admin{pillCount}
             </button>
           ) : (
-            <span className={pillClass} data-testid="shell-admin-pill" aria-current={adminPill.current ? 'page' : undefined}>
+            <span className="shell-admin-pill" data-testid="shell-admin-pill" aria-current={adminPill.current ? 'page' : undefined}>
               Admin{pillCount}
             </span>
           ))}
