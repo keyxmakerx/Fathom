@@ -1,15 +1,15 @@
 // The room a column needs so its head is never cut short. Pure: no DOM, so the model can use it.
 //
-// A head is set in capitals at --t-micro (10px) with --track-label (1px after each character), in
+// A head is set in capitals at --t-micro (11px) with --track-label (0.1em after each character), in
 // --sans. That stack's first face is Liberation Sans, whose advances are Arial's; the table below
 // is Arial's, in thousandths of an em. Measured in a browser on 2026-11-20, Inter, FreeSans (for
 // Helvetica) and DejaVu Sans set every built-in head within 4.3% of it, which ALLOW and the spare
 // in AROUND cover.
 
-/** --t-micro, in px. */
-const EM = 10;
-/** --track-label at that size, in px after each character. */
-const TRACK = 1;
+/** --t-micro, in px (11 since the text floor of UI audit 7). */
+const EM = 11;
+/** --track-label at that size (0.1em), in px after each character. */
+const TRACK = EM / 10;
 
 const ADVANCE = new Map<string, number>([
   ...Object.entries({
