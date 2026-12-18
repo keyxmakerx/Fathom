@@ -72,14 +72,7 @@ pub struct AboutState {
     pub backup_dir: Option<std::path::PathBuf>,
 }
 
-impl crate::signed::SignedRoutes for AboutState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(AboutState, sessions: sessions, client_address: client_address);
 
 pub fn router(state: AboutState) -> Router {
     Router::new().route("/about", get(about)).with_state(state)

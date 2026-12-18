@@ -46,6 +46,7 @@ use crate::ids;
 use crate::keys::{self, DataKey, KeyRing, KeyStoreError};
 use crate::repo::{self, AccountId, OrganisationId, RepoError, ScopeId, TenantContext};
 use crate::sealed_list;
+use crate::wire::parse_scope;
 
 /// §3.5's delay on a sole steward appointing a second, in seconds.
 ///
@@ -3486,8 +3487,10 @@ impl AuthorityState {
 // Reading grants back
 // ---------------------------------------------------------------------------
 
-fn parse_scope(id: &str) -> Result<ScopeId, AuthorityError> {
-    id.parse().map_err(|_| AuthorityError::Corrupt("scope id"))
+impl From<crate::wire::BadScopeId> for AuthorityError {
+    fn from(_: crate::wire::BadScopeId) -> Self {
+        AuthorityError::Corrupt("scope id")
+    }
 }
 
 /// The column list every grant read uses, so that one read cannot drift from
