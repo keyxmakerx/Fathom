@@ -18,6 +18,7 @@ import {
   type LessonStep,
   type StepCheck,
 } from './lessonModel';
+import { usePhone } from '../phone/usePhone';
 import { bootLessonMirror, useLessonChecks, type BootMirror } from './useLessonChecks';
 import './lessons.css';
 
@@ -27,6 +28,15 @@ export interface LessonTraceAsk {
   flowText: string;
   /** Also start Step through on the answer (a trace step with `walk`). */
   walk?: boolean;
+}
+
+/** The hop controls of a walk the lesson asked for, driven by the trace controller (a phone has no trace panel). */
+export interface WalkControls {
+  /** 1-based place of the hop the walk is on, and how many hops there are. */
+  hop: number;
+  of: number;
+  back: () => void;
+  next: () => void;
 }
 
 export interface LessonPanelProps {
@@ -40,6 +50,8 @@ export interface LessonPanelProps {
   onTrace: (ask: LessonTraceAsk) => void;
   /** The learner has stepped to the last hop of the walk this step asked for. */
   walked?: boolean;
+  /** Where the walk stands, while one is running: shown on a phone, where the trace panel is not on screen. */
+  walk?: WalkControls | null;
   boot?: BootMirror;
   /** Inventory keeps its list of kinds on the left, so there the panel sits on the right. */
   side?: 'left' | 'right';
@@ -56,13 +68,14 @@ function Prose({ text }: { text: string }) {
   );
 }
 
-export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace, walked = false, boot = bootLessonMirror, side = 'left' }: LessonPanelProps) {
+export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace, walked = false, walk = null, boot = bootLessonMirror, side = 'left' }: LessonPanelProps) {
   const [folded, setFolded] = useState(false);
   const [showSources, setShowSources] = useState(false);
   const done = step >= lesson.steps.length;
   const current: LessonStep | null = done ? null : lesson.steps[step]!;
   const engine = useLessonChecks(doc, current?.kind === 'change', boot);
   const learn = useLearn();
+  const phone = usePhone();
 
   // A trace step's answer, once the learner has asked for it; it follows the design as it changes.
   const [traced, setTraced] = useState<{ step: number; result: TraceResult } | null>(null);
@@ -190,6 +203,19 @@ export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace,
                     </button>
                   )}
                 </span>
+              )}
+              {current.kind === 'trace' && current.walk === true && walk != null && phone && (
+                <div className="lesson-step__hops" data-testid="lesson-walk-hops">
+                  <span className="lesson-step__hopat">
+                    Hop {walk.hop} of {walk.of}
+                  </span>
+                  <button type="button" className="lesson-step__back" onClick={walk.back} disabled={walk.hop <= 1} data-testid="lesson-walk-back">
+                    Back
+                  </button>
+                  <button type="button" className="lesson-step__act lesson-step__act--main" onClick={walk.next} disabled={walk.hop >= walk.of} data-testid="lesson-walk-next">
+                    Next hop
+                  </button>
+                </div>
               )}
               {current.kind === 'trace' && current.walk === true && check.state === 'waiting' && traced?.step === step && (
                 <p className="lesson-step__status">Walk it to the last hop to pass this step.</p>

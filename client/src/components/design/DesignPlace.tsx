@@ -90,7 +90,7 @@ import { describeError, useDesignSession } from './useDesignSession';
 import { LearnContext } from '../learn/context';
 import { LearnOverlay } from '../learn/LearnOverlay';
 import { useLearnApi } from '../learn/useLearnApi';
-import { LessonPanel, type LessonTraceAsk } from '../lessons/LessonPanel';
+import { LessonPanel, type LessonTraceAsk, type WalkControls } from '../lessons/LessonPanel';
 import { fromDesignLesson, lesson as lessonById, loadRuns, runForDesign, saveRun, type LessonRun } from '../lessons/lessonModel';
 import { LessonBuilder, type PublishedLesson } from '../lessons/LessonBuilder';
 import { publishedCopy, publishedLesson } from '../../document/lessons';
@@ -631,6 +631,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   const [traceRequest, setTraceRequest] = useState<LessonTraceAsk | null>(null);
   // The lesson step whose walk has reached its last hop (a trace step with `walk`).
   const [walkedStep, setWalkedStep] = useState<number | null>(null);
+  const [walkControls, setWalkControls] = useState<WalkControls | null>(null);
   const lessonStepNow = lessonRun?.step ?? null;
   const onTraceWalked = useCallback(() => setWalkedStep(lessonStepNow), [lessonStepNow]);
   const advanceLesson = useCallback(
@@ -1384,6 +1385,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         initialIdeaPlan={ideaPlanRequest}
         traceRequest={traceRequest}
         onTraceWalked={onTraceWalked}
+        onTraceWalk={setWalkControls}
         onRequestsHandled={() => {
           setUpgradeRequest(null);
           setPlanRequest(null);
@@ -1481,6 +1483,7 @@ export function DesignPlace(props: DesignPlaceProps) {
             onAdvance={advanceLesson}
             onTrace={traceForLesson}
             walked={walkedStep === lessonRun.step}
+            walk={walkControls}
             side={props.place === 'racks' ? 'left' : 'right'}
           />
         </LearnContext.Provider>

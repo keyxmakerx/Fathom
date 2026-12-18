@@ -358,6 +358,8 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   traceRequest?: { from: TraceEnd; to: TraceEnd; flowText: string; walk?: boolean } | null;
   /** The learner stepped a requested walk to its last hop (a lesson's trace step with `walk`). */
   onTraceWalked?: () => void;
+  /** Where a lesson's walk stands, with its hop controls (null when none is running); the lesson card shows them on a phone. */
+  onTraceWalk?: (walk: { hop: number; of: number; back: () => void; next: () => void } | null) => void;
   onRequestsHandled?: () => void;
   /** "Open in inventory," rendered
    * beside the editor for a selected chassis. Omitted (no button at all)
@@ -448,6 +450,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     initialIdeaPlan,
     traceRequest,
     onTraceWalked,
+    onTraceWalk,
     onRequestsHandled,
     onOpenInventory,
     accountId,
@@ -1135,6 +1138,12 @@ export function RacksPlace(props: RacksPlaceProps) {
     trace.startSteps();
   }, [trace]);
   const walkedToEnd = trace.stepping != null && trace.stepping.at.position === trace.stepping.steps.length - 1;
+  const stepHop = trace.stepping != null && walkIsLessons.current ? trace.stepping.at.position + 1 : 0;
+  const stepCount = trace.stepping?.steps.length ?? 0;
+  const { nextStep: walkNext, backStep: walkBack } = trace;
+  useEffect(() => {
+    onTraceWalk?.(stepHop > 0 ? { hop: stepHop, of: stepCount, back: walkBack, next: walkNext } : null);
+  }, [stepHop, stepCount, walkBack, walkNext, onTraceWalk]);
   useEffect(() => {
     if (walkedToEnd && walkIsLessons.current) onTraceWalked?.();
   }, [walkedToEnd, onTraceWalked]);

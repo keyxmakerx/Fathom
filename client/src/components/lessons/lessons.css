@@ -242,6 +242,18 @@ body:has(.lesson-panel--right:not(.lesson-panel--folded)) .inventory-place {
   border-color: var(--ink);
 }
 
+.lesson-step__hops {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.lesson-step__hopat {
+  flex: 1 1 100%;
+  color: var(--muted);
+}
+
 .lesson-build__tick {
   display: flex;
   align-items: center;

@@ -272,23 +272,36 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.waitForTimeout(400);
   await shot(page, 'walk-learner-start-1440');
+  check('on a desktop the lesson card leaves the hop controls to the trace panel', (await page.locator('[data-testid=lesson-walk-hops]').count()) === 0);
+  const nextHop = page.locator('[data-testid=trace-step-next]');
+  await nextHop.click();
+  await page.waitForTimeout(250);
+  await nextHop.click();
+  await page.waitForTimeout(250);
+  check('the step stays open before the last hop', !/they share a subnet/.test(await pText()));
+  // On a phone the trace panel is not on screen: the lesson card carries Hop N of M with Back and Next, on the same walk.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(500);
+  const hops = page.locator('[data-testid=lesson-walk-hops]');
+  check('on a phone the lesson card shows the hop controls', await hops.isVisible(), (await pText()).slice(0, 300));
+  check('they carry on from hop 3, where the desktop panel left the walk', /Hop 3 of \d+/.test((await hops.textContent()) ?? ''), (await hops.textContent()) ?? '');
   await shot(page, 'walk-learner-start-390');
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.waitForTimeout(400);
-  const nextHop = page.locator('[data-testid=trace-step-next]');
-  for (let i = 0; i < 40 && /^Next/i.test(((await nextHop.textContent()) ?? '').trim()); i += 1) {
-    check('the step stays open before the last hop', !/they share a subnet/.test(await pText()));
-    await nextHop.click();
+  const hopNext = page.locator('[data-testid=lesson-walk-next]');
+  await page.locator('[data-testid=lesson-walk-back]').click();
+  await page.waitForTimeout(250);
+  check('Back goes to the hop before', /Hop 2 of \d+/.test((await hops.textContent()) ?? ''));
+  for (let i = 0; i < 40 && !(await hopNext.isDisabled()); i += 1) {
+    check('Finish is held before the last hop', await panel.getByRole('button', { name: 'Finish' }).isDisabled());
+    await hopNext.click();
     await page.waitForTimeout(250);
   }
-  await page.waitForTimeout(500);
-  check('reaching the last hop passes the step', /they share a subnet/.test(await pText()) && !(await panel.getByRole('button', { name: 'Finish' }).isDisabled()), (await pText()).slice(0, 300));
-  await shot(page, 'walk-learner-end-1440');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(500);
+  const hopText = (await hops.textContent()) ?? '';
+  check('the phone walk reaches the last hop', /Hop (\d+) of \1(?!\d)/.test(hopText), hopText);
+  check('and the step passes with Finish on', /they share a subnet/.test(await pText()) && !(await panel.getByRole('button', { name: 'Finish' }).isDisabled()), (await pText()).slice(0, 300));
   await shot(page, 'walk-learner-end-390');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(500);
+  await shot(page, 'walk-learner-end-1440');
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.waitForTimeout(400);
   await shot(page, 'LB-06-practice-trace');
