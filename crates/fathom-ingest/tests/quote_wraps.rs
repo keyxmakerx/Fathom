@@ -126,6 +126,27 @@ fn apostrophe_then_spaces() {
     );
 }
 
+/// The Vyatta lineage's `set` generator single-quotes every component and writes an
+/// embedded `'` as `'\''` (shell style): `danos/vyatta-cfg`, `lib/Vyatta/ConfigLoad.pm`
+/// `applySingleQuote`, read 2026-12-18. Whether Ubiquiti's EdgeOS fork does the same is
+/// still not shown by a source, so these only prove the gate destroys the secret either way.
+#[test]
+fn shell_style_escaped_apostrophe() {
+    assert_gone(
+        &format!("{HEAD} 'horse'\\''s  staple  battery'\n"),
+        &["horse", "staple", "battery"],
+    );
+}
+
+/// The same, with a backslash in the value and the escape at the very end.
+#[test]
+fn shell_style_escape_with_backslash() {
+    assert_gone(
+        &format!("{HEAD} 'horse\\back  staple'\\'''\n"),
+        &["horse", "staple"],
+    );
+}
+
 /// Item 3: the Junos form with a glued quote, which the note door's EdgeOS pass used
 /// to relabel before the Junos pass could see it.
 #[test]
