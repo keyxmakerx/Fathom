@@ -116,10 +116,29 @@ try {
   const SCENE = process.env.FATHOM_SCENE ?? 'estate';
   const WRITES = SCENE !== 'scale';
   const timings = {};
+  // FATHOM_PROFILE_STEPS=1 profiles each timed step after the first list and prints its top self time when it ran over 300 ms.
+  let stepCdp = null;
+  const profileStep = async (name, ms, profile) => {
+    if (ms < 300) return;
+    const self = new Map();
+    const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+    profile.samples.forEach((id, i) => {
+      const f = byId.get(id).callFrame;
+      const k = `${f.functionName || '(anon)'} ${f.url.split('/').slice(-2).join('/')}:${f.lineNumber}`;
+      self.set(k, (self.get(k) ?? 0) + (profile.timeDeltas[i] ?? 0));
+    });
+    console.log(`    step "${name}" ${ms} ms, top self time (ms):\n` + [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, v]) => `      ${Math.round(v / 1000)}  ${k}`).join('\n'));
+  };
   const timed = async (name, fn) => {
+    const profiling = stepCdp != null && timings['first list'] !== undefined;
+    if (profiling) {
+      await stepCdp.send('Profiler.setSamplingInterval', { interval: 500 });
+      await stepCdp.send('Profiler.start');
+    }
     const t = Date.now();
     const r = await fn();
     timings[name] = Date.now() - t;
+    if (profiling) await profileStep(name, timings[name], (await stepCdp.send('Profiler.stop')).profile);
     return r;
   };
   const hashOf = () => page.evaluate(() => window.location.hash);
@@ -131,6 +150,10 @@ try {
 
   // FATHOM_PROFILE=1 prints where the first seconds go (top self time), for finding what is slow to open.
   let cdp = null;
+  if (process.env.FATHOM_PROFILE_STEPS) {
+    stepCdp = await context.newCDPSession(page);
+    await stepCdp.send('Profiler.enable');
+  }
   if (process.env.FATHOM_PROFILE) {
     cdp = await context.newCDPSession(page);
     await cdp.send('Profiler.enable');
