@@ -24,7 +24,7 @@ export interface StubEnd {
   /** Where the stub leaves its port and which way, flow (`stubOut`); without it, the cable's own lead. */
   out?: StubOut;
   /** The far end this stub names, for a tag that names several (`mergePanelTags`). */
-  far?: { name: string; rack: string | null; count: number };
+  far?: { name: string; rack: string | null; count: number; on?: string | null; port?: string };
   /** No tag at this end: zoomed out below `TAGS_FROM_ZOOM`, or another stub from its device carries it. */
   noTag?: boolean;
   /** One of several stubs leaving its device the same way under one tag (`mergePanelTags`): drawn as a hairline, so
@@ -111,10 +111,10 @@ export function boxOffScreen(box: PortPoint, rect: Rect, zoom: number, wasStub: 
 }
 
 /** "→ sw-09 · in rack R7"; the rack part is left out when the far end sits in none. */
-export function stubTagText(hostname: string, rackLabel: string | null, count = 1): string {
+export function stubTagText(hostname: string, rackLabel: string | null, count = 1, on: string | null = null, port = ''): string {
   const name = hostname === '' ? 'unnamed device' : hostname;
-  const where = rackLabel != null && rackLabel !== '' ? ` · in rack ${rackLabel}` : '';
-  return `→ ${name}${where}${count > 1 ? ` · ×${count}` : ''}`;
+  const where = rackLabel != null && rackLabel !== '' ? ` · in rack ${rackLabel}` : on != null && on !== '' ? ` · ${on}` : '';
+  return `→ ${name}${port !== '' ? ` ${port}` : ''}${where}${count > 1 ? ` · ×${count}` : ''}`;
 }
 
 /** The zoom tags are drawn for: bucketed, so only a real zoom change re-renders them. */
@@ -191,7 +191,7 @@ export function mergePanelTags(spots: readonly TagSpot[]): TagSpot[] {
     const names = [...new Set(fars.map((f) => f.name))].sort();
     const racks = [...new Set(fars.map((f) => f.rack ?? ''))];
     if (names.length === 1) {
-      lead.end.text = stubTagText(names[0]!, fars[0]!.rack, count);
+      lead.end.text = stubTagText(names[0]!, fars[0]!.rack, count, fars[0]!.on ?? null, fars.length === 1 ? (fars[0]!.port ?? '') : '');
     } else {
       const where = racks.length === 1 ? ` · in rack ${racks[0]}` : names.length === racks.length ? '' : ` in ${racks.length} racks`;
       const what = racks.length > 1 && names.length === racks.length ? `${racks.length} racks` : `${names.length} devices`;

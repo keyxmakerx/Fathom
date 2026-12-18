@@ -136,6 +136,40 @@ try {
   await page.keyboard.press('Control+Shift+z');
   await page.waitForTimeout(900);
   check('redo puts it back where it was dropped', (await where()) !== before, await where());
+  // #486: with Space held a drag that starts on a rack moves the view and picks the rack up no more, even with Select.
+  {
+    const view = () => page.locator('.react-flow__viewport').evaluate((el) => el.style.transform);
+    const rackAt = await where();
+    const viewAt = await view();
+    const b = await r2.boundingBox();
+    await page.mouse.move(b.x + 30, b.y + 6);
+    await page.keyboard.down('Space');
+    await page.mouse.down();
+    await page.mouse.move(b.x + 120, b.y + 46, { steps: 8 });
+    await page.mouse.move(b.x + 200, b.y + 86, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(500);
+    check('Space-drag on a rack moves the view', (await view()) !== viewAt, `${viewAt} -> ${await view()}`);
+    check('Space-drag on a rack leaves the rack where it was', (await where()) === rackAt, `${rackAt} -> ${await where()}`);
+    // The Pan tool: a drag that starts on a shelf moves the view too.
+    // On the shelf scene.
+    await page.goto(`${BASE}/${HARNESS.page}?scene=shelf`);
+    await page.waitForSelector('.react-flow__node-rack', { timeout: 15_000 });
+    await page.waitForTimeout(800);
+    const shelf = page.locator('.drawing-shelf').first();
+    if ((await shelf.count()) > 0) {
+      await page.keyboard.press('h');
+      const sb = await shelf.boundingBox();
+      const v0 = await view();
+      await page.mouse.move(sb.x + 10, sb.y + sb.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(sb.x + 90, sb.y + sb.height / 2 + 40, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForTimeout(400);
+      check('a Pan-tool drag that starts on a shelf moves the view', (await view()) !== v0, `${v0} -> ${await view()}`);
+    } else console.log('    (this scene has no shelf; the shelf drag is not driven here)');
+  }
   check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
 
   await browser.close();

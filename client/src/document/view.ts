@@ -382,8 +382,17 @@ export interface RowView {
  * for a shelf occupant, the shelf's rack — and `null` for a surface/board
  * fixture, which has none. */
 export type CableEnd =
-  | { portId: string; chassisId: string; rackId: string | null }
+  | { portId: string; chassisId: string; rackId: string | null; named?: CableEndName }
   | { outside: true; label: string; far?: { design: string; element: string } };
+
+/** What a far-end tag says of an end the drawing does not show (#462): a floor not drawn, a rear port seen from the
+ * front. `on` is where it stands when that is not a rack ("BRS1 floor"); `rack` is its rack's label. */
+export interface CableEndName {
+  hostname: string;
+  port: string;
+  rack: string | null;
+  on: string | null;
+}
 
 export interface CableView {
   id: string;
@@ -1341,7 +1350,29 @@ function cableEnd(doc: Document, edge: GraphEdge): CableEnd | undefined {
   const placement = placementOf(doc, chassisId);
   // A free box (no rack, but a place on the canvas) is placed: step 8's open-device view cables to it.
   if (placement.kind === 'none' && pinOf(doc, chassisId) === null) return undefined;
-  return { portId, chassisId, rackId: rackIdOfPlacement(doc, placement) };
+  const rackId = rackIdOfPlacement(doc, placement);
+  // The words for a far-end tag are read only when a tag needs them (a view holds thousands of ends): a getter
+  // that leaves the end's own shape, and every comparison of it, as it was.
+  const end: CableEnd = { portId, chassisId, rackId };
+  let named: CableEndName | undefined;
+  Object.defineProperty(end, 'named', { get: () => (named ??= endName(doc, portNode, chassisId, placement, rackId)), enumerable: false });
+  return end;
+}
+
+/** The words a far-end tag uses for this end (`CableEndName`). */
+function endName(doc: Document, portNode: GraphNode, chassisId: string, placement: Placement, rackId: string | null): CableEndName {
+  const deviceId = edgesIn(doc, chassisId, 'HasChassis')[0]?.from;
+  const deviceNode = deviceId ? findNode(doc, deviceId) : undefined;
+  const rackNode = rackId != null ? findNode(doc, rackId) : undefined;
+  const placeId = rackId == null ? placeIdOfPlacement(doc, placement) : null;
+  const placeNode = placeId != null ? findNode(doc, placeId) : undefined;
+  const on = placeNode != null ? readSurfaceFields(placeNode).label || null : null;
+  return {
+    hostname: deviceNode ? (readDeviceFields(deviceNode).hostname ?? '') : '',
+    port: fieldString(portNode, 'PhysicalPort.label') ?? '',
+    rack: rackNode != null ? readRackFields(rackNode).label || null : null,
+    on,
+  };
 }
 
 /** One `Cable` node, reduced for the drawing — `kind` from `media`,
