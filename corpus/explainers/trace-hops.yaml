@@ -1,0 +1,225 @@
+# corpus/explainers/trace-hops.yaml — what each hop of a path trace means, for the five hops the
+# trace's Step through offered no Learn link for (issue #447, follow-up to #435; ADR-0066 item 1.2).
+# Written in the manner of corpus/explainers/network-basics.yaml.
+#
+# `reviewed_by`/`voice_reviewed_by: <named human>` are placeholders, not names (invariant 10,
+# OPEN-QUESTIONS E2): every entry here shows *Unreviewed* until a named human vouches for it.
+#
+# SOURCES — written 2026-12-18 with no web lookups (the brief for this work barred them). So no
+# entry here quotes a vendor page it read today. Each says what Fathom's own trace does, and that
+# is `grounding: derived`: the trace's behaviour is read off `crates/fathom-inventory/src/trace.rs`
+# and ADR-0093, and `sources_note` says so. The one vendor claim (the load balancer's pool) is
+# F5's, quoted as ADR-0093 recorded it on 2026-12-11 and not read again. The patch panel entry
+# claims nothing about vendors' panels beyond how Fathom draws one. Add a vendor page and its
+# read date before anyone moves these to `grounding: documented`.
+
+entries:
+
+- id: explain:concept:trace.start
+  class: concept
+  subject: { path: trace.start }
+  title: "Start: where a flow begins and which address it comes from"
+  entry_version: 1.0.0
+  status: active
+  platforms: ["*"]
+  versions: "*"
+  grounding: derived
+  reviewed_by: <named human>
+  reviewed_on: 2026-12-18
+  voice_reviewed_by: <named human>
+
+  terse: >
+    The device the flow leaves from, and the source address Fathom could name for it.
+
+  explained: >
+    Every trace begins on one device. The start line says which, and "from" followed by an address
+    when the trace knows which source address the flow carries. When it does not, it says "from
+    this device" and goes on.
+
+  teaching:
+    body: >
+      Fathom names a source address only when it can do so without guessing: you gave an address
+      as the start, or the start interface (or, failing that, the start device) holds exactly one
+      address of the same family as the destination. A device with several addresses leaves the
+      choice to you, because real devices pick by their own routing and settings that the design
+      may not record. Source matters later: firewall policies and NAT read it, and the reply has
+      to come back to it.
+
+    breaks_if_wrong: >
+      Tracing from a device with several addresses and reading a policy result as if one address
+      had been chosen. Give the address as the start to see what that source would meet.
+
+  sources:
+    - { publisher: "Fathom", doc: "crates/fathom-inventory/src/trace.rs (Walk::run: the start hop and the source address rule)", note: "read 2026-12-18; the repository's own behaviour, not a vendor page" }
+  sources_note: >
+    Describes how Fathom's trace behaves, read from its source on 2026-12-18. No vendor page
+    was read for this entry.
+
+  terminal: true
+
+- id: explain:concept:trace.end
+  class: concept
+  subject: { path: trace.end }
+  title: "End: a device that holds the address"
+  entry_version: 1.0.0
+  status: active
+  platforms: ["*"]
+  versions: "*"
+  grounding: derived
+  reviewed_by: <named human>
+  reviewed_on: 2026-12-18
+  voice_reviewed_by: <named human>
+
+  terse: >
+    The walk arrived on a device the design says holds the destination address.
+
+  explained: >
+    The trace ends on a device when the address being sought is one the design gives that device,
+    on an interface, as a tunnel address, or as an address it answers for. The end line shows
+    "holds" and the address, and, where NAT changed it on the way, the address the flow was
+    originally sent to.
+
+  teaching:
+    body: >
+      An end means the design connects the start to a device that holds the address and every
+      step between them was stated. It does not mean the flow works. Fathom does not say
+      permitted or denied; read the policies it listed on the way. Some things it cannot see:
+      whether the service on that device listens, and anything the design does not record.
+
+    breaks_if_wrong: >
+      Reading "end" as "success". A path can arrive and still be refused by a policy marked
+      "can't tell", or by a device the design says nothing about.
+
+  sources:
+    - { publisher: "Fathom", doc: "crates/fathom-inventory/src/trace.rs (Walk::run: the end hop, when a device holds the address)", note: "read 2026-12-18; the repository's own behaviour, not a vendor page" }
+  sources_note: >
+    Describes how Fathom's trace behaves, read from its source on 2026-12-18. No vendor page
+    was read for this entry.
+
+  terminal: true
+
+- id: explain:concept:trace.stop
+  class: concept
+  subject: { path: trace.stop }
+  title: "Stop: the design does not say what happens next"
+  entry_version: 1.0.0
+  status: active
+  platforms: ["*"]
+  versions: "*"
+  grounding: derived
+  reviewed_by: <named human>
+  reviewed_on: 2026-12-18
+  voice_reviewed_by: <named human>
+
+  terse: >
+    The trace stops at the first step the design does not state, and says which.
+
+  explained: >
+    "Could not establish" is the trace refusing to guess. It walks from fact to fact in the
+    design: cables, routes, VLANs, policies. At the first place where the next step is not
+    written down, it stops and gives the reason in one line.
+
+  teaching:
+    body: >
+      A stop is a gap in the design, not necessarily a fault in the network. The line under it
+      says what is missing: a port with no cable, no route to the address, a patch panel port
+      that passes through to more than one port, a disabled virtual server. Fix the gap by
+      drawing or importing what is true, then trace again. If the real network does work, the
+      design is missing a fact; if it does not, the stop may be pointing at the cause.
+
+    breaks_if_wrong: >
+      Treating a stop as proof the path is broken, or filling the gap with a guess just to get a
+      green trace. The first hides an incomplete drawing, the second hides a real fault.
+
+  sources:
+    - { publisher: "Fathom", doc: "crates/fathom-inventory/src/trace.rs (Walk::stop and the places that call it)", note: "read 2026-12-18; the repository's own behaviour, not a vendor page" }
+  sources_note: >
+    Describes how Fathom's trace behaves, read from its source on 2026-12-18. No vendor page
+    was read for this entry.
+
+  terminal: true
+
+- id: explain:concept:trace.lb-pool
+  class: concept
+  subject: { path: trace.lb-pool }
+  title: "Load balancer pool: one address, several servers"
+  entry_version: 1.0.0
+  status: active
+  platforms: ["*"]
+  versions: "*"
+  grounding: derived
+  reviewed_by: <named human>
+  reviewed_on: 2026-12-18
+  voice_reviewed_by: <named human>
+
+  terse: >
+    A virtual address hands each flow to one pool member; Fathom walks every member.
+
+  explained: >
+    A load balancer answers for a virtual address and passes each flow to one server from its
+    pool. The trace stops at the virtual address, shows the pool, then walks on from the load
+    balancer to each member in turn, each with its own hops and its return walk.
+
+  teaching:
+    body: >
+      Which member gets a given flow depends on health checks and balancing settings Fathom does
+      not record, so no member is ranked or called the answer; read every walk. The return walk
+      depends on source translation. With automap or a SNAT pool the load balancer rewrites the
+      source, so servers reply to it. With none, the server replies to the client directly, and
+      that reply must pass back through the load balancer or the client will drop it.
+
+    breaks_if_wrong: >
+      A server that sends replies around the load balancer. The forward walk looks fine and the
+      return walk says it could not establish.
+
+  sources:
+    - { publisher: "Fathom", doc: "docs/decisions/adr-0093-load-balancer-virtual-addresses.md, decisions 2 to 4", note: "read 2026-12-18; the ADR cites F5 pages it read on 2026-12-11 (tmsh reference v15 ltm virtual; BIG-IP LTM Concepts 11.5.1, SNATs). Those pages were not read again for this entry." }
+  sources_note: >
+    Describes how Fathom's trace behaves, per ADR-0093. The F5 facts behind it (a virtual server
+    hands to a pool; automap uses self IP addresses; without SNAT the BIG-IP must be the servers'
+    default gateway) are quoted in that ADR with F5's pages and their 2026-12-11 read date. The
+    SNAT chapter is an 11.x manual and the ADR marks it for checking against a current one.
+
+  terminal: true
+
+- id: explain:concept:trace.patch-panel
+  class: concept
+  subject: { path: trace.patch-panel }
+  title: "Patch panel: a port passed straight through to its pair"
+  entry_version: 1.0.0
+  status: active
+  platforms: ["*"]
+  versions: "*"
+  grounding: derived
+  reviewed_by: <named human>
+  reviewed_on: 2026-12-18
+  voice_reviewed_by: <named human>
+
+  terse: >
+    The cable continues through the panel to the port it is paired with.
+
+  explained: >
+    A patch panel does not switch or route. A port on its front is wired to a paired port, so a
+    cable arriving at one end carries on to the other. In the drawing, that pairing is a
+    pass-through, and the trace follows it to the next cable instead of ending at the panel.
+
+  teaching:
+    body: >
+      Patch panels sit between a device and the long run to another room, so a path often crosses
+      one or two before reaching the next device. The trace lists the panel as its own step so
+      you can see where the pairs are. If a port is drawn as passing through to more than one
+      port, the trace cannot tell which the cable takes and stops, unless the far device
+      narrows it. Draw one pair per port to avoid that.
+
+    breaks_if_wrong: >
+      A pass-through drawn to the wrong port sends the trace down the wrong cable, and a
+      mislabelled panel is hard to spot from the device end. Check the pair at the panel itself.
+
+  sources:
+    - { publisher: "Fathom", doc: "crates/fathom-inventory/src/trace.rs (Walk::pass_through and the cable walk)", note: "read 2026-12-18; the repository's own behaviour, not a vendor page" }
+  sources_note: >
+    Describes how Fathom draws and traces a patch panel, read from its source on 2026-12-18. No
+    vendor or standards page was read for this entry, so it makes no claim about how any maker's
+    panel is wired beyond a port being paired with another.
+
+  terminal: true
