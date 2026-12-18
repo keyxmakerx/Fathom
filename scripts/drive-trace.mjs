@@ -199,6 +199,29 @@ try {
     await context.close();
   }
 
+  // UI audit 2 fix: a task (a trace) makes the bar wider, so it folds the views into a menu; leaving it must bring the five
+  // tabs back. The bar once measured only when its contents changed, and stayed on the menu after Esc (found by drive-termix).
+  for (const w of [1250, 1150]) {
+    const context = await browser.newContext({ viewport: { width: w, height: 800 } });
+    const page = await context.newPage();
+    await page.goto(`${BASE}/${HARNESS.page}?scene=trace`);
+    await page.waitForSelector('.react-flow__pane', { timeout: 15_000 });
+    await page.waitForTimeout(1500);
+    const tabs = () => page.evaluate(() => ({ tabs: document.querySelectorAll('.shell-bar__tab').length, menu: document.querySelector('[data-testid=views-menu]') != null }));
+    const before = await tabs();
+    check(`[${w}] before the trace the bar shows its view tabs`, before.tabs === 5 && !before.menu, JSON.stringify(before));
+    await page.locator('.react-flow__node-chassis', { hasText: 'fw-01' }).click({ button: 'right', position: { x: 20, y: 10 } });
+    await page.locator('.drawing-context-menu__item', { hasText: 'Trace from here' }).click();
+    await page.waitForSelector('[data-testid=trace-panel]', { timeout: 5_000 });
+    await page.locator('[data-testid=trace-to]').fill('198.51.100.77');
+    await page.waitForTimeout(800);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(800);
+    const after = await tabs();
+    check(`[${w}] after the trace is left the five view tabs are back`, after.tabs === 5 && !after.menu, JSON.stringify(after));
+    await context.close();
+  }
+
   await browser.close();
   browser = null;
 } finally {
