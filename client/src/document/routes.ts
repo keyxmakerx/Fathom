@@ -7,7 +7,7 @@
 import { begin, finish, addNode, addEdge, tombstone } from './freeform';
 import type { CanonValue } from './canon';
 import { formatIpv4, parseCidr, rangeOf } from './ipam';
-import { edgesIn, edgesOut, findNode, identifier, ipAddr, ipPrefix, parseNodeId, token, type Document, type GraphNode } from './model';
+import { edgesIn, edgesOut, findNode, identifier, ipAddr, ipPrefix, parseNodeId, token, type Document, type GraphNode, fieldStr } from './model';
 
 interface Actor {
   actor?: string;
@@ -42,14 +42,9 @@ export interface InstanceView {
 
 const live = (n: GraphNode | undefined): n is GraphNode => n !== undefined && n.absentSince === undefined;
 
-function str(n: GraphNode, key: string): string {
-  const f = n.fields[key];
-  return f && f.presence === 'set' && typeof f.value === 'string' ? f.value : '';
-}
-
 export function hostnameOf(doc: Document, deviceId: string): string {
   const n = findNode(doc, deviceId);
-  const h = n ? str(n, 'Device.hostname') : '';
+  const h = n ? fieldStr(n, 'Device.hostname') : '';
   return h === '' ? 'unnamed device' : h;
 }
 
@@ -58,7 +53,7 @@ function unitName(doc: Document, unitId: string): string {
   if (!live(u)) return 'an interface no longer in the design';
   const owner = edgesIn(doc, unitId, 'HasUnit')[0]?.from;
   const iface = owner ? findNode(doc, owner) : undefined;
-  const name = iface ? str(iface, `${parseNodeId(iface.id).kind}.name`) : '';
+  const name = iface ? fieldStr(iface, `${parseNodeId(iface.id).kind}.name`) : '';
   const idx = u.fields['LogicalUnit.index'];
   const index = idx && idx.presence === 'set' ? String(idx.value) : '?';
   return name === '' ? `unit ${index}` : `${name}.${index}`;
@@ -91,7 +86,7 @@ export function instancesOf(doc: Document, deviceId: string): InstanceView[] {
     .filter((e) => e.absentSince === undefined)
     .map((e) => findNode(doc, e.to))
     .filter(live)
-    .map((n) => ({ id: n.id, name: str(n, 'RoutingInstance.name') || 'default' }))
+    .map((n) => ({ id: n.id, name: fieldStr(n, 'RoutingInstance.name') || 'default' }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -229,7 +224,7 @@ export interface TableView {
 function connectedOn(doc: Document, unitId: string): string {
   const owner = edgesIn(doc, unitId, 'HasUnit')[0]?.from;
   const iface = owner ? findNode(doc, owner) : undefined;
-  const name = iface ? str(iface, `${parseNodeId(iface.id).kind}.name`) : '';
+  const name = iface ? fieldStr(iface, `${parseNodeId(iface.id).kind}.name`) : '';
   const u = findNode(doc, unitId);
   const idx = u?.fields['LogicalUnit.index'];
   const index = idx && idx.presence === 'set' ? String(idx.value) : '0';

@@ -10,7 +10,6 @@ import { VERSION_PLATFORMS, versionOlder } from './firmwareVersion';
 import {
   archiveField,
   assertHand,
-  asString,
   edgesIn,
   edgesOut,
   fieldValue,
@@ -23,8 +22,7 @@ import {
   text,
   type Document,
   type FieldEntry,
-  type GraphNode,
-} from './model';
+  type GraphNode, fieldStr } from './model';
 
 interface Actor {
   actor?: string;
@@ -41,7 +39,6 @@ export class FirmwareRefusal extends Error {
 const DEVICE_PREFIX = `${kebab('Device')}:`;
 const TARGET_PREFIX = `${kebab('FirmwareTarget')}:`;
 
-const str = (n: GraphNode, key: string): string => asString(fieldValue(n.fields, key)) ?? '';
 const live = (n: GraphNode): boolean => n.absentSince === undefined;
 
 // ---------------------------------------------------------------------------
@@ -61,12 +58,12 @@ export interface FwTarget {
 function readTarget(n: GraphNode): FwTarget {
   return {
     id: n.id,
-    model: str(n, 'FirmwareTarget.model'),
-    version: str(n, 'FirmwareTarget.version'),
-    platform: str(n, 'FirmwareTarget.platform'),
-    image: str(n, 'FirmwareTarget.image'),
-    imageSha256: str(n, 'FirmwareTarget.image_sha256'),
-    note: str(n, 'FirmwareTarget.note'),
+    model: fieldStr(n, 'FirmwareTarget.model'),
+    version: fieldStr(n, 'FirmwareTarget.version'),
+    platform: fieldStr(n, 'FirmwareTarget.platform'),
+    image: fieldStr(n, 'FirmwareTarget.image'),
+    imageSha256: fieldStr(n, 'FirmwareTarget.image_sha256'),
+    note: fieldStr(n, 'FirmwareTarget.note'),
   };
 }
 
@@ -170,7 +167,7 @@ export function clearTarget(doc: Document, model: string, opts?: Actor): Documen
   if (!t) return doc;
   const b = begin(doc, opts);
   // A payload that holds the model twice loses every copy, so none comes back to speak for it.
-  const ids = doc.nodes.filter((n) => live(n) && n.id.startsWith(TARGET_PREFIX) && str(n, 'FirmwareTarget.model') === model).map((n) => n.id);
+  const ids = doc.nodes.filter((n) => live(n) && n.id.startsWith(TARGET_PREFIX) && fieldStr(n, 'FirmwareTarget.model') === model).map((n) => n.id);
   tombstone(b, new Set(ids), new Set());
   return finish(b, 'clear firmware version');
 }
@@ -201,20 +198,20 @@ function readDevice(doc: Document, n: GraphNode): FwDevice {
     const c = findNode(doc, e.to);
     if (!c || !live(c)) continue;
     chassisIds.push(c.id);
-    const m = str(c, 'Chassis.model');
+    const m = fieldStr(c, 'Chassis.model');
     if (m !== '' && !models.includes(m)) models.push(m);
   }
   const hold = fieldValue(n.fields, 'Device.firmware_hold');
   return {
     deviceId: n.id,
     chassisIds,
-    hostname: str(n, 'Device.hostname'),
+    hostname: fieldStr(n, 'Device.hostname'),
     models,
-    platform: str(n, 'Device.platform'),
-    osVersion: str(n, 'Device.os_version'),
+    platform: fieldStr(n, 'Device.platform'),
+    osVersion: fieldStr(n, 'Device.os_version'),
     hold: typeof hold === 'string' ? hold : null,
-    ownTarget: str(n, 'Device.firmware_target'),
-    managementAddress: str(n, 'Device.management_address'),
+    ownTarget: fieldStr(n, 'Device.firmware_target'),
+    managementAddress: fieldStr(n, 'Device.management_address'),
   };
 }
 
@@ -399,17 +396,17 @@ export function allSpares(doc: Document): FwSpare[] {
   const out: FwSpare[] = [];
   for (const n of doc.nodes) {
     if (!live(n) || !n.id.startsWith(STOCK_PREFIX)) continue;
-    const stockState = str(n, 'StockItem.state');
-    const model = str(n, 'StockItem.model');
+    const stockState = fieldStr(n, 'StockItem.state');
+    const model = fieldStr(n, 'StockItem.model');
     if (stockState === 'retired' || model === '') continue;
     out.push({
       itemId: n.id,
       model,
-      title: str(n, 'StockItem.name') || model,
-      serial: str(n, 'StockItem.serial'),
+      title: fieldStr(n, 'StockItem.name') || model,
+      serial: fieldStr(n, 'StockItem.serial'),
       stockState,
-      version: str(n, 'StockItem.version'),
-      platform: str(n, 'StockItem.platform'),
+      version: fieldStr(n, 'StockItem.version'),
+      platform: fieldStr(n, 'StockItem.platform'),
     });
   }
   return out;

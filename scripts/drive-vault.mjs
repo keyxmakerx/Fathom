@@ -25,7 +25,7 @@ import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl } from './drive-lib/db.mjs';
-import { check, fails, waitForHttp } from './drive-lib/kit.mjs';
+import { check, fails, waitForHttp, signIn as kitSignIn } from './drive-lib/kit.mjs';
 import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
@@ -162,13 +162,7 @@ async function startServer() {
   if (firstRun !== 0) throw new Error('first run did not complete');
 }
 
-async function signIn(page, who) {
-  await page.goto(URL_, { waitUntil: 'domcontentloaded' });
-  await page.locator('#signin-address').fill(who.address);
-  await page.locator('#signin-password').fill(who.password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.locator('.home, .drawing, .shell-bar').first().waitFor({ timeout: 20000 });
-}
+const signIn = (page, who) => kitSignIn(page, URL_, who.address, who.password);
 
 /** A member who is not an admin keeps their own vault under Home › Passwords. */
 async function openMyPasswords(page) {

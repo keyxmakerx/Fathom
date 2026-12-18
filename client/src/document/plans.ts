@@ -40,8 +40,7 @@ import {
   fieldValue,
   interfaceName,
   type Document,
-  type GraphNode,
-} from './model';
+  type GraphNode, fieldStr } from './model';
 import { memberInterfaces } from './portTies';
 import { reservedFor, swapFromStock, type OldPartTo } from './stock';
 import { truncateUtf8 } from './undo';
@@ -504,8 +503,6 @@ export interface Plan {
   releaseNotes: string;
 }
 
-const str = (n: GraphNode, key: string): string => asString(fieldValue(n.fields, key)) ?? '';
-
 function live(doc: Document, id: string, kind: 'MaintenancePlan' | 'PlanStep'): GraphNode {
   const n = findNode(doc, id);
   if (!n || n.absentSince !== undefined || parseNodeId(id).kind !== kind) {
@@ -523,28 +520,28 @@ function readCompared(line: string): PlanStep['compared'] {
 }
 
 function readStep(n: GraphNode): PlanStep {
-  const edit = decodeEdit(str(n, 'PlanStep.edit'));
-  const typed = str(n, 'PlanStep.targets');
+  const edit = decodeEdit(fieldStr(n, 'PlanStep.edit'));
+  const typed = fieldStr(n, 'PlanStep.targets');
   const ordinal = asNumber(fieldValue(n.fields, 'PlanStep.ordinal')) ?? 0;
   return {
     id: n.id,
     ordinal,
-    kind: (str(n, 'PlanStep.kind') || 'other') as StepKind,
-    change: str(n, 'PlanStep.change'),
-    before: str(n, 'PlanStep.before'),
-    after: str(n, 'PlanStep.after'),
+    kind: (fieldStr(n, 'PlanStep.kind') || 'other') as StepKind,
+    change: fieldStr(n, 'PlanStep.change'),
+    before: fieldStr(n, 'PlanStep.before'),
+    after: fieldStr(n, 'PlanStep.after'),
     targets: typed !== '' ? typed.split('\n') : targetsOf(edit),
     edit,
-    state: (str(n, 'PlanStep.state') || 'planned') as StepState,
-    note: str(n, 'PlanStep.note'),
-    doneAt: str(n, 'PlanStep.done_at'),
+    state: (fieldStr(n, 'PlanStep.state') || 'planned') as StepState,
+    note: fieldStr(n, 'PlanStep.note'),
+    doneAt: fieldStr(n, 'PlanStep.done_at'),
     label: String(ordinal + 1),
-    ifWhen: str(n, 'PlanStep.if_when'),
-    branchOf: str(n, 'PlanStep.branch_of'),
+    ifWhen: fieldStr(n, 'PlanStep.if_when'),
+    branchOf: fieldStr(n, 'PlanStep.branch_of'),
     ifTaken: fieldValue(n.fields, 'PlanStep.if_taken') === true,
-    issue: str(n, 'PlanStep.issue'),
-    seen: str(n, 'PlanStep.seen'),
-    compared: readCompared(str(n, 'PlanStep.compared')),
+    issue: fieldStr(n, 'PlanStep.issue'),
+    seen: fieldStr(n, 'PlanStep.seen'),
+    compared: readCompared(fieldStr(n, 'PlanStep.compared')),
   };
 }
 
@@ -608,21 +605,21 @@ export function encodeChecks(checks: readonly AfterCheck[]): string {
 
 export function readPlan(doc: Document, id: string): Plan {
   const n = live(doc, id, 'MaintenancePlan');
-  const outcome = str(n, 'MaintenancePlan.outcome');
+  const outcome = fieldStr(n, 'MaintenancePlan.outcome');
   const { main, paths } = lines(everyStep(doc, id));
   return {
     id,
-    title: str(n, 'MaintenancePlan.title'),
-    windowStart: str(n, 'MaintenancePlan.window_start'),
-    windowEnd: str(n, 'MaintenancePlan.window_end'),
-    author: str(n, 'MaintenancePlan.author'),
-    stage: (str(n, 'MaintenancePlan.stage') || 'planned') as PlanStage,
+    title: fieldStr(n, 'MaintenancePlan.title'),
+    windowStart: fieldStr(n, 'MaintenancePlan.window_start'),
+    windowEnd: fieldStr(n, 'MaintenancePlan.window_end'),
+    author: fieldStr(n, 'MaintenancePlan.author'),
+    stage: (fieldStr(n, 'MaintenancePlan.stage') || 'planned') as PlanStage,
     outcome: outcome === '' ? null : (outcome as PlanOutcome),
-    record: str(n, 'MaintenancePlan.record'),
+    record: fieldStr(n, 'MaintenancePlan.record'),
     steps: main.flatMap((s) => (s.ifTaken && paths[s.id] ? [s, ...paths[s.id]] : [s])),
     ifPaths: paths,
-    checks: decodeChecks(str(n, 'MaintenancePlan.checks')),
-    releaseNotes: str(n, 'MaintenancePlan.release_notes'),
+    checks: decodeChecks(fieldStr(n, 'MaintenancePlan.checks')),
+    releaseNotes: fieldStr(n, 'MaintenancePlan.release_notes'),
   };
 }
 
@@ -706,7 +703,7 @@ const CALLED_OFF = 'this plan is called off; plan it again to change it';
 
 function requirePlanning(doc: Document, planId: string): void {
   live(doc, planId, 'MaintenancePlan');
-  const stage = str(findNode(doc, planId)!, 'MaintenancePlan.stage');
+  const stage = fieldStr(findNode(doc, planId)!, 'MaintenancePlan.stage');
   if (stage === 'recorded') throw new PlanRefusal('recorded', 'this plan is recorded and cannot change');
   if (stage === 'called_off') throw new PlanRefusal('called-off', CALLED_OFF);
   if (stage !== 'planned' && stage !== '') throw new PlanRefusal('not-planning', 'steps can only change before work starts');

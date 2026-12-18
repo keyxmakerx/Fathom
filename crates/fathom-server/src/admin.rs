@@ -71,14 +71,7 @@ pub struct AdminState {
     pub client_address: crate::client_address::ClientAddress,
 }
 
-impl crate::signed::SignedRoutes for AdminState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &crate::client_address::ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(AdminState, sessions: sessions, client_address: client_address);
 
 /// The operator routes, ready to `merge` into the main router.
 ///

@@ -6,6 +6,7 @@ use fathom_canon::Json;
 
 use crate::api::Refusal;
 use crate::crypto;
+use crate::repo::ScopeId;
 use crate::sessions::SessionError;
 
 /// A JSON object from `(key, value)` pairs. A key given twice keeps the last value.
@@ -69,4 +70,14 @@ mod tests {
         assert_eq!(str_or_null(None), Json::Null);
         assert_eq!(int_or_null(Some(3)), Json::Int(3));
     }
+}
+
+/// A scope id that is not one. Each module's error type says what that means to it (a request
+/// that is malformed, a stored row that is corrupt) through its own `From<BadScopeId>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadScopeId;
+
+/// A scope id read from text: the one parse every route and read-back shares.
+pub fn parse_scope(text: &str) -> Result<ScopeId, BadScopeId> {
+    text.parse().map_err(|_| BadScopeId)
 }

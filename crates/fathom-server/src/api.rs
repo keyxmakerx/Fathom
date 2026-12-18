@@ -46,7 +46,6 @@ use crate::keys;
 use crate::operators::{OperatorError, OperatorStore};
 use crate::repo::{self, OrganisationId, ScopeId};
 use crate::sessions::{self, PrincipalKind, SessionError, SessionStore, VerifiedSession};
-use crate::signed::SignedRoutes;
 use crate::wire::{field_text, read_fields};
 
 /// Everything the session routes need.
@@ -88,14 +87,7 @@ pub fn router(state: ApiState) -> Router {
 /// session's headers (`crate::signed`).
 pub use crate::signed::Signed;
 
-impl SignedRoutes for ApiState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &crate::client_address::ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(ApiState, sessions: sessions, client_address: client_address);
 
 /// The five headers a signed request carries; one list for client library and
 /// server.
@@ -494,14 +486,7 @@ pub fn credential_router(state: CredentialApiState) -> Router {
         .with_state(state)
 }
 
-impl SignedRoutes for CredentialApiState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &crate::client_address::ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(CredentialApiState, sessions: sessions, client_address: client_address);
 
 /// Verify a credential route's session in a transaction of its own, committed whatever
 /// the outcome (`Signed::verify_alone`).
@@ -1852,14 +1837,7 @@ pub struct ClaimApiState {
     pub client_address: crate::client_address::ClientAddress,
 }
 
-impl SignedRoutes for ClaimApiState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &crate::client_address::ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(ClaimApiState, sessions: sessions, client_address: client_address);
 
 /// The claim route, to `merge` into the main router.
 pub fn claim_router(state: ClaimApiState) -> Router {

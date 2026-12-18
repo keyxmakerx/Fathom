@@ -61,6 +61,9 @@ pub struct Applied {
     /// The plans this change starts, as it leaves them (sign-off r102-plan-approval): the
     /// caller refuses the change when the folder asks for approval and one has none.
     pub starting: Vec<crate::plan_approval::PlanFacts>,
+    /// The keys of the tags this change renames (sign-off d86): the caller refuses a person's
+    /// rename of an organisation tag inside one design.
+    pub renamed_tags: std::collections::BTreeSet<String>,
     /// What a folder's stops judge those plans by (ADR-0107).
     pub stop_facts: Vec<crate::plan_stops::StartFacts>,
     /// What the change says, for a shipped trail entry (sign-off d49).
@@ -250,6 +253,7 @@ impl Shard {
             return Err(HeadError::Refused(why.to_string()));
         }
         let starting = crate::plan_approval::plans_starting(&head.graph, &next);
+        let renamed_tags = fathom_workspace::tags::tags_renamed(&head.graph, &next);
         let stop_facts = crate::plan_stops::start_facts(&next, &starting);
         let facts = crate::log_ship::facts::facts(&head.graph, &next, &doc);
         let mut cost = head.cost.saturating_add(change.len() * COST_FACTOR);
@@ -294,6 +298,7 @@ impl Shard {
             ticket,
             plain,
             starting,
+            renamed_tags,
             stop_facts,
             facts,
         })

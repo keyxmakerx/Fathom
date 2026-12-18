@@ -11,7 +11,7 @@ import { ConnectionPoints } from './ConnectionPoints';
 import { Diamond } from './Diamond';
 import { DIAMOND, bundleWords, overview, type OverviewFilter, type Pt } from './overview';
 import { Segmented } from '../shell/Segmented';
-import { PlaceBox } from './PlacesMap';
+import { PlaceBox } from './PlaceBox';
 import type { MapBox } from './placesMap';
 
 export interface OverviewData {

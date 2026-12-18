@@ -60,6 +60,51 @@ pub trait SignedRoutes: Send + Sync {
     }
 }
 
+/// Implements [`SignedRoutes`] for a router state whose requests all read at the default
+/// [`RouteShape`]. Both parts are required: a state that names no session store, or no address
+/// policy, does not compile, so a router cannot be added that skips either (the parts are fields
+/// of the state, a dotted path where they sit in a nested one).
+///
+/// A state that needs its own [`SignedRoutes::shape`] writes the `impl` by hand.
+///
+/// ```
+/// # use fathom_server::{client_address::ClientAddress, sessions::SessionStore};
+/// # use fathom_server::signed::SignedRoutes;
+/// struct State { sessions: SessionStore, address: ClientAddress }
+/// fathom_server::impl_signed_routes!(State, sessions: sessions, client_address: address);
+/// fn takes<S: SignedRoutes>() {}
+/// takes::<State>();
+/// ```
+///
+/// Leaving out the address policy is a compile error:
+///
+/// ```compile_fail
+/// # use fathom_server::{client_address::ClientAddress, sessions::SessionStore};
+/// struct State { sessions: SessionStore, address: ClientAddress }
+/// fathom_server::impl_signed_routes!(State, sessions: sessions);
+/// ```
+///
+/// So is leaving out the session store:
+///
+/// ```compile_fail
+/// # use fathom_server::{client_address::ClientAddress, sessions::SessionStore};
+/// struct State { sessions: SessionStore, address: ClientAddress }
+/// fathom_server::impl_signed_routes!(State, client_address: address);
+/// ```
+#[macro_export]
+macro_rules! impl_signed_routes {
+    ($state:ty, sessions: $($sessions:ident).+, client_address: $($address:ident).+ $(,)?) => {
+        impl $crate::signed::SignedRoutes for $state {
+            fn sessions(&self) -> &$crate::sessions::SessionStore {
+                &self.$($sessions).+
+            }
+            fn client_address(&self) -> &$crate::client_address::ClientAddress {
+                &self.$($address).+
+            }
+        }
+    };
+}
+
 /// A request whose signature, nonce and counter are checked and whose nonce is spent, waiting
 /// for the transaction that verifies its session ([`Signed::verify`]).
 pub struct Signed {

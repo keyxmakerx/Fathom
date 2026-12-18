@@ -50,6 +50,7 @@ use crate::heads::HeadStore;
 use crate::keys::{self, KeyRing, KeyStoreError};
 use crate::repo::{self, AccountId, DesignId, OrganisationId, RepoError, ScopeId};
 use crate::wire::int_or_null;
+use crate::wire::parse_scope;
 use crate::wire::str_or_null;
 
 /// In-signature tag of an AI request ([`request_bytes`]).
@@ -1049,8 +1050,10 @@ async fn is_steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<bool, 
         .map_err(AiError::Authority)
 }
 
-fn parse_scope(text: &str) -> Result<ScopeId, AiError> {
-    text.parse().map_err(|_| AiError::Unverifiable("scope id"))
+impl From<crate::wire::BadScopeId> for AiError {
+    fn from(_: crate::wire::BadScopeId) -> Self {
+        AiError::Unverifiable("scope id")
+    }
 }
 
 /// The design's scope and that scope's path, or `None` when there is no such design here.

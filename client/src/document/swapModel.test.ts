@@ -4,7 +4,7 @@ import type { CatalogueModel, CataloguePort } from '../api/catalogue';
 import { applyEditorChange } from '../components/design/applyChange';
 import { swapSummary } from '../components/drawing/Editor';
 import { addFreeBoxDoc } from '../components/racks/freeActions';
-import { createPremises } from '../components/racks/emptyDesign';
+import { createPremises } from './emptyDesign';
 import { connectOneEnd, connectPorts } from './cables';
 import { addSketchPortRange, createRack, placeChassis } from './commands';
 import { setChassisField } from './edit';

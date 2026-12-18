@@ -128,8 +128,6 @@ export interface RelFilter {
   group: GroupKey | null;
 }
 
-export const EMPTY_FILTER: RelFilter = { steps: [], group: null };
-
 /** One top-level unit of a line: a word, or a whole bracket group. Brackets are conditions only. */
 function lineUnits(line: string): string[] {
   const out: string[] = [];
@@ -173,7 +171,3 @@ export function writeFilter(f: RelFilter): string {
   return parts.join(' ');
 }
 
-/** True when a line holds any relation or grouping word, so a list knows to ask `relate.ts`. */
-export function hasRelationWords(line: string): boolean {
-  return lineUnits(line).some((u) => readRelationWord(u) !== null);
-}

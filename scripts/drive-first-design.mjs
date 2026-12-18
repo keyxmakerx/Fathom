@@ -57,7 +57,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
 import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
-import { check, fails, lieOver, settled, waitForHttp } from './drive-lib/kit.mjs';
+import { check, fails, lieOver, settled, waitForHttp, signIn as kitSignIn } from './drive-lib/kit.mjs';
 import { openTheTrail } from './drive-lib/trail.mjs';
 import { freePort } from './drive-lib/run.mjs';
 
@@ -557,14 +557,11 @@ async function main() {
 /** ADR-0056: the real, unmodified `SignIn.tsx` form — an address, a
  * password, and (skipped here: neither seeded account confirms an
  * authenticator, `sessions.rs` branch 2's "A0") no verification code. */
-async function signIn(page, address, password) {
-  await page.goto(CLIENT_URL, { waitUntil: 'domcontentloaded' });
-  await page.locator('#signin-address').fill(address);
-  await page.locator('#signin-password').fill(password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  // Home, or straight into the design when it is the only one (ADR-0046 §3).
-  await page.getByText('Your organisations').or(page.locator('.racks-place__loading, .drawing-chassis')).first().waitFor({ timeout: 15000 });
-}
+// Home, or straight into the design when it is the only one (ADR-0046 §3).
+const signIn = (page, address, password) =>
+  kitSignIn(page, CLIENT_URL, address, password, {
+    settled: page.getByText('Your organisations').or(page.locator('.racks-place__loading, .drawing-chassis')).first(),
+  });
 
 /** Simulates the palette's real native HTML5 drag onto the real drop
  * target — Chromium's `DataTransfer`/`DragEvent`, constructed once and

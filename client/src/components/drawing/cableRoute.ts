@@ -3,7 +3,6 @@
 
 import type { Leads, Lead } from './cableEnds';
 import type { CableKind } from './contract';
-import type { Cubic } from './geometry';
 
 export interface Pt {
   x: number;
@@ -218,24 +217,6 @@ export function planTies(cables: readonly TieInput[]): TiePlan {
   return { routes, ties };
 }
 
-/** A curve as a polyline, for hit testing and measuring. */
-export function cubicPoints(c: Cubic, segments = 20): Pt[] {
-  const out: Pt[] = [];
-  for (let i = 0; i <= segments; i++) {
-    const t = i / segments;
-    const u = 1 - t;
-    const k0 = u * u * u;
-    const k1 = 3 * u * u * t;
-    const k2 = 3 * u * t * t;
-    const k3 = t * t * t;
-    out.push({
-      x: k0 * c.p0.x + k1 * c.c1.x + k2 * c.c2.x + k3 * c.p3.x,
-      y: k0 * c.p0.y + k1 * c.c1.y + k2 * c.c2.y + k3 * c.p3.y,
-    });
-  }
-  return out;
-}
-
 export function polylineLength(points: readonly Pt[]): number {
   let total = 0;
   for (let i = 1; i < points.length; i++) total += Math.hypot(points[i]!.x - points[i - 1]!.x, points[i]!.y - points[i - 1]!.y);
@@ -286,16 +267,6 @@ export function swayAt(amp: Pt, ms: number): Pt {
 export function swayKick(current: Pt, moved: Pt, max = SWAY_MAX_PX): Pt {
   const clamp = (v: number) => Math.max(-max, Math.min(max, v));
   return { x: clamp(current.x - moved.x * 0.4), y: clamp(current.y - moved.y * 0.4) };
-}
-
-export function offsetCubic(c: Cubic, off: Pt): Cubic {
-  if (off.x === 0 && off.y === 0) return c;
-  return {
-    p0: c.p0,
-    c1: { x: c.c1.x + off.x, y: c.c1.y + off.y },
-    c2: { x: c.c2.x + off.x * 0.7, y: c.c2.y + off.y * 0.7 },
-    p3: c.p3,
-  };
 }
 
 /** A point a tied cable must pass through: a tie on a run, and which way that run goes. */

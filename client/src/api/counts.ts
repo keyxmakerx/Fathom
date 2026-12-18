@@ -4,6 +4,7 @@
 // the caller's own edit, made elsewhere. The client matches each scan against the design and says
 // which bucket it landed in; the server only checks shape. Bodies are canonical JSON.
 
+import { jsonBody } from './json';
 import { body } from './fieldDefinitions';
 import { signedFetch } from './signedFetch';
 
@@ -135,13 +136,7 @@ function parseVerified(raw: unknown): VerifiedView {
   return { node: o.node, at: o.at, by: o.by, byName: typeof o.byName === 'string' && o.byName !== '' ? o.byName : 'Someone' };
 }
 
-function parse(bytes: Uint8Array): unknown {
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    throw new Error('malformed count response: body is not JSON');
-  }
-}
+const parse = (bytes: Uint8Array): unknown => jsonBody(bytes, 'count');
 
 /** A draw reader gets every open and finished count (and recent decisions); a read-only one gets their own. */
 export async function fetchCounts(organisationId: string, designId: string): Promise<CountView[]> {

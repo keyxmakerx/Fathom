@@ -68,14 +68,7 @@ pub struct HealthState {
     walk: Arc<Mutex<Option<HistoryWalk>>>,
 }
 
-impl crate::signed::SignedRoutes for HealthState {
-    fn sessions(&self) -> &crate::sessions::SessionStore {
-        &self.console.sessions
-    }
-    fn client_address(&self) -> &crate::client_address::ClientAddress {
-        &self.console.client_address
-    }
-}
+crate::impl_signed_routes!(HealthState, sessions: console.sessions, client_address: console.client_address);
 
 pub fn router(console: AdminConsoleState) -> Router {
     let state = HealthState {

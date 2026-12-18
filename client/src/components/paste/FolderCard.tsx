@@ -7,6 +7,7 @@ import { useGhostRef } from '../shell/ghost';
 import { changed, type FolderChanges, type FolderRow } from './configFolder';
 import './paste.css';
 import '../suggest/suggest.css';
+import { plural } from '../../util/words.ts';
 
 export interface FolderCardProps {
   rows: readonly FolderRow[];
@@ -18,7 +19,6 @@ export interface FolderCardProps {
 
 export const FOLDER_LINE = 'Each file went through the gate on this page. Tick what to keep; nothing changes until you add it.';
 
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const names = (list: string[]): string => (list.length > 3 ? `${list.slice(0, 3).join(', ')} and ${list.length - 3} more` : list.join(', '));
 
 /** What changed since the drawing's copy, in words. */

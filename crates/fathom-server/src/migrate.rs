@@ -594,6 +594,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0150_log_shipping.sql",
         sql: include_str!("../migrations/0150_log_shipping.sql"),
     },
+    // Organisation-wide tags and each design's tags in the estate index (sign-off d86). Numbered
+    // 0160: the director gave this build 0160 to 0169.
+    Migration {
+        version: 160,
+        name: "0160_organisation_tags.sql",
+        sql: include_str!("../migrations/0160_organisation_tags.sql"),
+    },
     // Engines as signed data packs and the operator's trusted author keys (ADR-0044 Phase 5,
     // card research-engines-pastes). Numbered from the range 0170 to 0179 this work was given.
     Migration {
