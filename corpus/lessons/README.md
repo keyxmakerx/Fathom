@@ -13,6 +13,8 @@ copy of a sample network from `corpus/samples/`, so nothing a learner tries touc
     `{ "port": "hostname:label" }`, `to` is `{ "device": hostname }`, `flow` is optional (`TCP 554`).
     `expect` is `{ "reaches": true, "crosses": [hostnames] }`, `{ "reaches": false, "stopsAt": hostname }` or
     `{ "firstMatch": policy name }` (the first policy on the firewall hop whose state is "matches").
+    `walk: true` (optional) adds a "Walk it" button that starts Step through on the trace; the step then passes only
+    once the learner has stepped to the last hop (schema 0.52, written in the lesson builder as a tick box).
   - `change`: the learner changes the design and watches Checks. `expect` is `{ "rule": rule id, "now": "fires" | "clears" }`.
 - `client/src/engine/lessons.test.ts` runs every lesson's trace and change steps against its sample, so a lesson
   whose answer stops being true fails the build.

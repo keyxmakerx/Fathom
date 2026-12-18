@@ -170,6 +170,9 @@ function StepEditor({
           <button type="button" className="lesson-step__act" disabled={!draft.traceFrom || !draft.traceTo} onClick={() => void recordNow()}>
             Record what it shows now
           </button>
+          <label className="lesson-build__tick">
+            <input type="checkbox" checked={draft.walk === true} onChange={(e) => set({ walk: e.target.checked })} /> The learner walks it step by step
+          </label>
           {traceNote !== '' && <p className="lesson-step__status">{traceNote}</p>}
           {draft.expectTrace != null && (
             <fieldset className="lesson-build__choice">

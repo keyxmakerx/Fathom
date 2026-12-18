@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.51"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.52"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -2104,6 +2104,7 @@ kinds:
       - { name: expect_first_match, type: Text, card: "0..1", emit: "—", doc: "Name of the policy that should match first." }
       - { name: expect_rule, type: Text, card: "0..1", emit: "—", doc: "Id of the Checks rule a change step watches." }
       - { name: expect_now, type: "enum { fires, clears }", card: "0..1", emit: "—", doc: "Whether that rule should fire or clear once the change is made." }
+      - { name: walk, type: bool, card: "0..1", emit: "—", doc: "On a trace step: the learner also walks the path hop by hop (Step through). The step passes once the trace is as expected and the walk has reached its last hop. Absent reads as not walked." }
     identity: []
 
   # Cards and optics (ADR-0073, 2026-10-26). Appended at the tail (62 §13).

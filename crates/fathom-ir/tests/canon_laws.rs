@@ -254,9 +254,10 @@ fn schema_version_is_the_trees() {
     // 0.49 -> 0.50: drawn equipment faces (ADR-0101). One kind (FaceMark), one edge (HasMark),
     // two optional Chassis fields and `usb` on `PhysicalPort.connector`; field keys 790-799;
     // MINOR. (Built at 0.43, renumbered 0.50 in combined PR 7.)
+    // 0.51 -> 0.52: LessonStep.walk (870), an optional bool (#446); MINOR.
     // 0.50 -> 0.51: VlanMember.native (860) and MountedIn.position_u relaxed to 0..1 (#86,
     // #295); MINOR. (Built at 0.47, renumbered 0.51 in combined PR 7.)
-    assert_eq!(SCHEMA_VERSION, "0.51");
+    assert_eq!(SCHEMA_VERSION, "0.52");
 }
 
 #[test]
@@ -818,8 +819,8 @@ fn dispatch_names_every_registry_key() {
     // 614 -> 620: connection points and ArrangementPin (660-665, schema 0.48).
     // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
     // 630 -> 640: drawn equipment faces (790-799, schema 0.50).
-    // 640 -> 641: a trunk's native VLAN (`VlanMember.native`, 860, schema 0.51).
-    assert_eq!(FIELD_KEYS.len(), 641, "the registry grew or shrank");
+    // 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
+    assert_eq!(FIELD_KEYS.len(), 642, "the registry grew or shrank");
     // `()` is no slot type, so every key must reach an arm and refuse on the
     // type — which proves the arm exists. A missing arm would answer
     // `UnknownKey` instead.
