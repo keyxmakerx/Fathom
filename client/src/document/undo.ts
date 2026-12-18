@@ -46,12 +46,23 @@ const ACTOR_BY_PROV = new WeakMap<object, Map<string, string>>();
 function actorByProv(doc: Document): Map<string, string> {
   let m = ACTOR_BY_PROV.get(doc.provenance);
   if (!m) {
-    m = new Map();
-    for (const p of doc.provenance) if (!m.has(p.id)) m.set(p.id, p.assertedBy);
-    ACTOR_BY_PROV.set(doc.provenance, m);
+    // An edit appends to the list it started from: carry the map over and add the tail, not read every
+    // record again (#459). The earlier list's map gains the newer ids, which only an op naming one could ask for.
+    const prev = LAST_ACTORS;
+    const list = doc.provenance;
+    if (prev && prev.list.length <= list.length && prev.list.every((p, i) => p === list[i])) {
+      m = prev.map;
+      for (let i = prev.list.length; i < list.length; i += 1) if (!m.has(list[i]!.id)) m.set(list[i]!.id, list[i]!.assertedBy);
+    } else {
+      m = new Map();
+      for (const p of list) if (!m.has(p.id)) m.set(p.id, p.assertedBy);
+    }
+    ACTOR_BY_PROV.set(list, m);
+    LAST_ACTORS = { list, map: m };
   }
   return m;
 }
+let LAST_ACTORS: { list: readonly Document['provenance'][number][]; map: Map<string, string> } | undefined;
 
 function actorOfOp(doc: Document, op: Op): string | undefined {
   switch (op.type) {

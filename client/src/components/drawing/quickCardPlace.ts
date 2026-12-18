@@ -22,6 +22,9 @@ export interface Anchor {
   /** The edges the card keeps clear of: the thing's own, or those of the row it is drawn in. */
   left: number;
   right: number;
+  /** The thing's own top and bottom, so a card with room on neither side can hang above or below it. */
+  top?: number;
+  bottom?: number;
   /** Where the dotted line starts, when that is not the edge the card keeps clear of: a port's own edges. */
   from?: Row;
 }
@@ -39,6 +42,7 @@ export function cardAnchor(kind: 'device' | 'rack' | 'shelf' | 'cable' | 'port',
   const y = kind === 'rack' ? box.top + at.fy * box.height : box.top + box.height / 2;
   if (row != null && kind === 'device') return { y, left: row.left, right: row.right };
   if (row != null && kind === 'port') return { y, left: row.left, right: row.right, from: { left: box.left, right: box.right } };
+  if (kind === 'device') return { y, left: box.left, right: box.right, top: box.top, bottom: box.top + box.height };
   return { y, left: box.left, right: box.right };
 }
 
@@ -76,6 +80,21 @@ export function placeCard(a: Anchor, card: { w: number; h: number }, canvas: Bou
   const from = a.from ?? a;
   const clear = a.from != null && !roomRight(a.right) && !roomLeft(a.left) ? a.from : a;
   const right = roomRight(clear.right);
+  // A phone has room on neither side of a device: a card beside it would lie on it, and the second tap of a
+  // double-tap would land on the card, never opening the device (#481). Hang it below the thing, or above.
+  if (!right && !roomLeft(clear.left) && a.from == null && a.top != null && a.bottom != null) {
+    const h = card.h + EDGE;
+    const below = a.bottom + EDGE + card.h <= canvas.bottom - EDGE;
+    const above = a.top - h >= canvas.top + EDGE;
+    if (below || above) {
+      const cx = (a.left + a.right) / 2;
+      const left = Math.max(canvas.left + EDGE, Math.min(cx - card.w / 2, canvas.right - card.w - EDGE));
+      const top = below ? a.bottom + EDGE : a.top - h;
+      const ax = Math.max(a.left, Math.min(cx, a.right));
+      const hiddenHere = busy || a.y < canvas.top || a.y > canvas.bottom || ax < canvas.left || ax > canvas.right;
+      return { ax, ay: below ? a.bottom : a.top, bx: ax, left, top, hidden: hiddenHere };
+    }
+  }
   const left = right ? clear.right + LEADER_PX : Math.max(canvas.left + EDGE, clear.left - LEADER_PX - card.w);
   const top = Math.max(canvas.top + EDGE, Math.min(a.y - card.h / 2, canvas.bottom - card.h - EDGE));
   const ax = right ? from.right : from.left;

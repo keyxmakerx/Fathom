@@ -237,7 +237,9 @@ try {
     // A window around now, so the trail can read the work as this maintenance (sign-off d49).
     await page.getByRole('button', { name: 'Edit title and time' }).click();
     // From now, to the second: the scene's own drawing, made a moment ago, is not part of this maintenance.
-    const local = (ms) => page.evaluate((t) => { const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 19); }, ms);
+    // A time whose seconds are :00 is stored by the browser without them ("…T17:10"), and Playwright's fill then
+    // refuses it as malformed, about one run in sixty: such a time moves on one second, still to the second.
+    const local = (ms) => page.evaluate((t) => { const d = new Date(t); if (d.getSeconds() === 0) d.setSeconds(1); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 19); }, ms);
     await T(page, 'plans-edit').getByLabel('From', { exact: true }).fill(await local(Date.now()));
     await T(page, 'plans-edit').getByLabel('To', { exact: true }).fill(await local(Date.now() + 7_200_000));
     await T(page, 'plans-edit').getByRole('button', { name: 'Save' }).click();

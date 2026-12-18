@@ -154,3 +154,12 @@ describe('one tag per patch panel, leaving toward the nearer end of its rack (ca
     expect(counted.end.many!.map((f) => f.panTo)).toEqual(['a1', 'a2', 'a10']);
   });
 });
+
+describe('a far-end tag for an end the drawing does not show (#462)', () => {
+  it('names a rear port and the rack it is in', () => {
+    expect(stubTagText('lon1-a01-cpp5', 'LON1-A01', 1, null, 'rear 7')).toBe('→ lon1-a01-cpp5 rear 7 · in rack LON1-A01');
+  });
+  it('names a floor when the far end is in no rack', () => {
+    expect(stubTagText('brs1-pc054', null, 1, 'BRS1 floor')).toBe('→ brs1-pc054 · BRS1 floor');
+  });
+});

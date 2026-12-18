@@ -421,6 +421,11 @@ describe('view: PortView.cable and ClosetView.cables', () => {
     expect(cableView.ends).toHaveLength(2);
     expect(cableView.ends).toContainEqual({ portId: fromPort, chassisId: chassisA, rackId: view.racks[0].id });
     expect(cableView.ends).toContainEqual({ portId: toPort, chassisId: chassisB, rackId: view.racks[0].id });
+    // A far-end tag can name an end the drawing does not show (#462): its device, and the rack it stands in.
+    const named = (cableView.ends.find((e) => 'portId' in e && e.portId === toPort) as { named?: { hostname: string; rack: string | null; on: string | null } }).named!;
+    expect(named.hostname).toBe(chassisBView(view, chassisB).hostname);
+    expect(named.rack).toBe(view.racks[0].label);
+    expect(named.on).toBeNull();
   });
 
   it('marks an ExternalPeer end outsideCloset and records it in ClosetView.cables', () => {
@@ -787,3 +792,7 @@ describe('missing links: a cable with one end connected', () => {
     expect(readPlain(writePlain(marked))).toEqual(marked);
   });
 });
+
+function chassisBView(view: ReturnType<typeof viewOf>, id: string) {
+  return view.racks.flatMap((r) => r.chassis).find((c) => c.id === id)!;
+}
