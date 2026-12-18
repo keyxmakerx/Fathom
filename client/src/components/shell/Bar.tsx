@@ -136,7 +136,7 @@ export function Bar({
   // can ask for more room than the wide bar needs and leave Undo folded until the view changes. A bar that grows
   // starts again from nothing folded and folds what it must, as a change of content does.
   const availRef = useRef(0);
-  const contentKey = [place, path.map((p) => p.label).join('/'), presence.length, account.initials, viewOnly, onShare != null, onPrint != null, doing?.length ?? 0].join('|');
+  const contentKey = [place, path.map((p) => p.label).join('/'), presence.length, account.initials, viewOnly, onShare != null, onPrint != null, doing?.length ?? 0, task == null ? '' : `${task.tone}:${task.label}`].join('|');
   useLayoutEffect(() => {
     neededRef.current = [];
     setFold(0);
