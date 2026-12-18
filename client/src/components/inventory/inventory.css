@@ -2529,7 +2529,10 @@ button.inv-path__host {
 
 /* The field view's Find and a row's page (UI/UX audit 3, 4). Labelled pickers, kinds that scroll sideways, the Where
    sentence kept as a tooltip, and on a row's page only Back and the page: the search, lens, Where and pickers return with the list. */
-@media (max-width: 760px) {
+.inv-filter-pair__full-text {
+  display: none;
+}
+@media (max-width: 1000px) {
   .inventory-place__mobile-pick {
     flex: 1;
     min-width: 0;
@@ -2546,6 +2549,13 @@ button.inv-path__host {
   .inventory-place__mobile-pick select {
     width: 100%;
   }
+  .inv-filter-pair__full-text {
+    display: inline;
+    margin-left: var(--s1);
+  }
+}
+
+@media (max-width: 760px) {
   .inv-where__note {
     display: none;
   }
@@ -2561,22 +2571,5 @@ button.inv-path__host {
   .inventory-place--page .inv-where,
   .inventory-place--page .inventory-place__mobile-nav {
     display: none;
-  }
-}
-
-/* The icon beside Filter names itself where there is room to spare for a word: tablets and phones. */
-.inv-filter-pair__full-text {
-  display: none;
-}
-
-@media (max-width: 1000px) {
-  .inv-filter-pair__full {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--s1);
-    margin-left: var(--s2);
-  }
-  .inv-filter-pair__full-text {
-    display: inline;
   }
 }
