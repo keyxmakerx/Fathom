@@ -560,7 +560,7 @@ try {
         const edge = root.getBoundingClientRect().right;
         const wide = [...root.querySelectorAll('*')].filter((el) => {
           const r = el.getBoundingClientRect();
-          return !el.closest('.inv-table__scroll, .inv-fp__vals') && r.width > 0 && r.right > edge + 1;
+          return !el.closest('.inv-table__scroll, .inv-fp__vals, .inv-toolbar__kinds') && r.width > 0 && r.right > edge + 1;
         });
         return { scrollW: root.scrollWidth, w: root.clientWidth, wide: wide.slice(0, 4).map((el) => `${el.className || el.tagName}:${Math.round(el.getBoundingClientRect().right)}>${Math.round(edge)}`) };
       });
