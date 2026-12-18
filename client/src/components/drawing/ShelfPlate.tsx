@@ -448,8 +448,8 @@ export function ShelfPlate({ data }: NodeProps<ShelfPlateNodeType>) {
     return (
       <div
         className={
-          // `nopan`: React Flow's double-click zoom otherwise swallows the double-click that steps into the shelf.
-          selected ? 'drawing-shelf drawing-shelf--compact drawing-shelf--selected nopan' : 'drawing-shelf drawing-shelf--compact nopan'
+          // Not `nopan`: a drag that starts here moves the view; the double-click that steps in is kept by `ownDoubleClick.ts`.
+          selected ? 'drawing-shelf drawing-shelf--compact drawing-shelf--selected' : 'drawing-shelf drawing-shelf--compact'
         }
         style={{ height }}
         onClick={(event: MouseEvent) => {
@@ -525,7 +525,7 @@ export function ShelfPlate({ data }: NodeProps<ShelfPlateNodeType>) {
 
   return (
     <div
-      className={selected ? 'drawing-shelf drawing-shelf--selected nopan' : 'drawing-shelf nopan'}
+      className={selected ? 'drawing-shelf drawing-shelf--selected' : 'drawing-shelf'}
       style={{ height }}
       onClick={(event: MouseEvent) => {
         ownPress(event);

@@ -40,6 +40,8 @@ import {
   findNode,
   isNodeOfKind,
   parseNodeId,
+  readsHold,
+  trackReads,
   readChassisFields,
   readDeviceFields,
   readFixedToFields,
@@ -53,6 +55,7 @@ import {
   type Document,
   type GraphEdge,
   type GraphNode,
+  type ReadSet,
 } from './model';
 
 export type { CableKind, Sheath };
@@ -379,8 +382,17 @@ export interface RowView {
  * for a shelf occupant, the shelf's rack — and `null` for a surface/board
  * fixture, which has none. */
 export type CableEnd =
-  | { portId: string; chassisId: string; rackId: string | null }
+  | { portId: string; chassisId: string; rackId: string | null; named?: CableEndName }
   | { outside: true; label: string; far?: { design: string; element: string } };
+
+/** What a far-end tag says of an end the drawing does not show (#462): a floor not drawn, a rear port seen from the
+ * front. `on` is where it stands when that is not a rack ("BRS1 floor"); `rack` is its rack's label. */
+export interface CableEndName {
+  hostname: string;
+  port: string;
+  rack: string | null;
+  on: string | null;
+}
 
 export interface CableView {
   id: string;
@@ -1338,7 +1350,29 @@ function cableEnd(doc: Document, edge: GraphEdge): CableEnd | undefined {
   const placement = placementOf(doc, chassisId);
   // A free box (no rack, but a place on the canvas) is placed: step 8's open-device view cables to it.
   if (placement.kind === 'none' && pinOf(doc, chassisId) === null) return undefined;
-  return { portId, chassisId, rackId: rackIdOfPlacement(doc, placement) };
+  const rackId = rackIdOfPlacement(doc, placement);
+  // The words for a far-end tag are read only when a tag needs them (a view holds thousands of ends): a getter
+  // that leaves the end's own shape, and every comparison of it, as it was.
+  const end: CableEnd = { portId, chassisId, rackId };
+  let named: CableEndName | undefined;
+  Object.defineProperty(end, 'named', { get: () => (named ??= endName(doc, portNode, chassisId, placement, rackId)), enumerable: false });
+  return end;
+}
+
+/** The words a far-end tag uses for this end (`CableEndName`). */
+function endName(doc: Document, portNode: GraphNode, chassisId: string, placement: Placement, rackId: string | null): CableEndName {
+  const deviceId = edgesIn(doc, chassisId, 'HasChassis')[0]?.from;
+  const deviceNode = deviceId ? findNode(doc, deviceId) : undefined;
+  const rackNode = rackId != null ? findNode(doc, rackId) : undefined;
+  const placeId = rackId == null ? placeIdOfPlacement(doc, placement) : null;
+  const placeNode = placeId != null ? findNode(doc, placeId) : undefined;
+  const on = placeNode != null ? readSurfaceFields(placeNode).label || null : null;
+  return {
+    hostname: deviceNode ? (readDeviceFields(deviceNode).hostname ?? '') : '',
+    port: fieldString(portNode, 'PhysicalPort.label') ?? '',
+    rack: rackNode != null ? readRackFields(rackNode).label || null : null,
+    on,
+  };
 }
 
 /** One `Cable` node, reduced for the drawing — `kind` from `media`,
@@ -1373,6 +1407,54 @@ function cableView(doc: Document, node: GraphNode): CableView {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Incremental building (#459). A rack, a surface, a cable and an unplaced box each read a bounded
+// part of the document, and `trackReads` records which. A view kept from an earlier document is
+// handed back, the same object, while that document and this one give the same answers to every
+// read, so an edit rebuilds only what it touched and the screens above keep what they hold by identity.
+
+interface Kept {
+  /** What else the build depended on besides the document (the rooms the view names). */
+  context: string;
+  value: unknown;
+  reads: ReadSet;
+}
+const KEPT = new WeakMap<object, Map<string, Kept>>();
+
+function keptFor(scope: object): Map<string, Kept> {
+  let m = KEPT.get(scope);
+  if (!m) KEPT.set(scope, (m = new Map()));
+  return m;
+}
+
+/** `build`'s answer for `key`, kept from an earlier document when nothing it read has changed. */
+function kept<T>(scope: object, doc: Document, key: string, context: string, used: Set<string>, build: () => T): T {
+  used.add(key);
+  const store = keptFor(scope);
+  const was = store.get(key);
+  if (was && was.context === context) {
+    if (readsHold(doc, was.reads)) return was.value as T;
+  }
+  const { value, reads } = trackReads(build);
+  store.set(key, { context, value, reads });
+  return value;
+}
+
+/** How many views a store holds, for the test that it shrinks. */
+export function keptCount(scope: object): number {
+  return KEPT.get(scope)?.size ?? 0;
+}
+/** The store the cables' views live in (they need no catalogue). */
+export const CABLE_STORE: object = {};
+
+/** Lets go of what the last build did not ask for (a design closed, a cable or rack deleted). A second document built
+ * alternately (the proposed one) costs the other its kept views, which only slows it. */
+function tidy(scope: object, used: Set<string>): void {
+  const store = KEPT.get(scope);
+  if (!store) return;
+  for (const k of [...store.keys()]) if (!used.has(k)) store.delete(k);
+}
+
 /** The first live `Premises` this document carries, and every live `Rack`
  * `HasRack` hangs off it, and every live `Surface` `HasSurface` hangs off it
  * (ADR-0051 §1). A document with none is an empty closet, not a refusal —
@@ -1387,24 +1469,26 @@ export function viewOf(doc: Document, catalogue: CatalogueModel[]): ClosetView {
   const premises = doc.nodes.find(
     (n) => isLiveNode(n) && isNodeOfKind(n.id, 'Premises'),
   );
-  const cables = doc.nodes
-    .filter((n) => isLiveNode(n) && isNodeOfKind(n.id, 'Cable'))
-    .map((n) => cableView(doc, n));
+  const used = new Set<string>();
+  const cables = cableViews(doc, used);
   if (!premises) {
-    const unplaced = unplacedChassisViews(doc, catalogue, new Set());
+    const unplaced = unplacedChassisViews(doc, catalogue, new Set(), used);
+    tidy(catalogue, used);
     return { premisesId: '', racks: [], cables, rows: [], surfaces: [], unplaced, ...freeViews(doc, unplaced) };
   }
   const rackEdges = edgesOut(doc, premises.id, 'HasRack');
   const surfaceEdges = edgesOut(doc, premises.id, 'HasSurface');
   // Every place this view draws: a cable to a device in any of them names it, not "Leaves this room".
   const closetRackIds = new Set([...rackEdges, ...surfaceEdges].map((e) => e.to));
+  const context = [...closetRackIds].join(',');
   const racks = rackEdges
-    .map((e) => rackView(doc, e.to, catalogue, closetRackIds))
+    .map((e) => kept(catalogue, doc, `rack:${e.to}`, context, used, () => rackView(doc, e.to, catalogue, closetRackIds)))
     .filter((r): r is RackView => r !== undefined);
   const surfaces = surfaceEdges
-    .map((e) => surfaceView(doc, e.to, catalogue, closetRackIds))
+    .map((e) => kept(catalogue, doc, `surface:${e.to}`, context, used, () => surfaceView(doc, e.to, catalogue, closetRackIds)))
     .filter((s): s is SurfaceView => s !== undefined);
-  const unplaced = unplacedChassisViews(doc, catalogue, closetRackIds);
+  const unplaced = unplacedChassisViews(doc, catalogue, closetRackIds, used);
+  tidy(catalogue, used);
   return { premisesId: premises.id, racks, cables, rows: rowsOf(racks), surfaces, unplaced, ...freeViews(doc, unplaced) };
 }
 
@@ -1434,18 +1518,25 @@ export function viewOfAll(doc: Document, catalogue: CatalogueModel[]): AllPremis
   const closetRackIds = new Set<string>();
   const edges = all.map((p) => ({ p, racks: edgesOut(doc, p.id, 'HasRack'), surfaces: edgesOut(doc, p.id, 'HasSurface') }));
   for (const e of edges) for (const r of [...e.racks, ...e.surfaces]) closetRackIds.add(r.to);
+  const context = [...closetRackIds].join(',');
+  const used = new Set<string>();
   const racks: RackView[] = [];
   const surfaces: SurfaceView[] = [];
   const premises: PremisesIn[] = [];
   for (const e of edges) {
-    const mine = e.racks.map((r) => rackView(doc, r.to, catalogue, closetRackIds)).filter((r): r is RackView => r !== undefined);
-    const flat = e.surfaces.map((s) => surfaceView(doc, s.to, catalogue, closetRackIds)).filter((s): s is SurfaceView => s !== undefined);
+    const mine = e.racks
+      .map((r) => kept(catalogue, doc, `rack:${r.to}`, context, used, () => rackView(doc, r.to, catalogue, closetRackIds)))
+      .filter((r): r is RackView => r !== undefined);
+    const flat = e.surfaces
+      .map((s) => kept(catalogue, doc, `surface:${s.to}`, context, used, () => surfaceView(doc, s.to, catalogue, closetRackIds)))
+      .filter((s): s is SurfaceView => s !== undefined);
     racks.push(...mine);
     surfaces.push(...flat);
     premises.push({ id: e.p.id, rackIds: mine.map((r) => r.id), surfaceIds: flat.map((s) => s.id) });
   }
-  const cables = doc.nodes.filter((n) => isLiveNode(n) && isNodeOfKind(n.id, 'Cable')).map((n) => cableView(doc, n));
-  const unplaced = unplacedChassisViews(doc, catalogue, closetRackIds);
+  const cables = cableViews(doc, used);
+  const unplaced = unplacedChassisViews(doc, catalogue, closetRackIds, used);
+  tidy(catalogue, used);
   return { premisesId: all[0]!.id, racks, cables, rows: rowsOf(racks), surfaces, unplaced, ...freeViews(doc, unplaced), premises };
 }
 
@@ -1479,17 +1570,32 @@ function unplacedChassisViews(
   doc: Document,
   catalogue: readonly CatalogueModel[],
   closetRackIds: ReadonlySet<string>,
+  used: Set<string>,
 ): ChassisView[] {
   const out: ChassisView[] = [];
+  const context = [...closetRackIds].join(',');
   for (const node of doc.nodes) {
     if (!isLiveNode(node) || !isNodeOfKind(node.id, 'Chassis')) continue;
-    const placed =
-      edgesOut(doc, node.id, 'MountedIn').length > 0 ||
-      edgesOut(doc, node.id, 'SitsOn').length > 0 ||
-      edgesOut(doc, node.id, 'FixedTo').length > 0;
-    if (placed) continue;
-    const view = chassisView(doc, node.id, catalogue, closetRackIds);
+    const view = kept(catalogue, doc, `unplaced:${node.id}`, context, used, () => {
+      const placed =
+        edgesOut(doc, node.id, 'MountedIn').length > 0 ||
+        edgesOut(doc, node.id, 'SitsOn').length > 0 ||
+        edgesOut(doc, node.id, 'FixedTo').length > 0;
+      return placed ? undefined : chassisView(doc, node.id, catalogue, closetRackIds);
+    });
     if (view !== undefined) out.push(view);
   }
+  return out;
+}
+
+/** Every live cable's view, each kept while nothing it read has changed. */
+function cableViews(doc: Document, used: Set<string>): CableView[] {
+  const out: CableView[] = [];
+  for (const n of doc.nodes) {
+    if (!isLiveNode(n) || !isNodeOfKind(n.id, 'Cable')) continue;
+    // `n` itself is a read: a cable's own fields change the view, and `cableView` is handed the node, not its id.
+    out.push(kept(CABLE_STORE, doc, `cable:${n.id}`, '', used, () => cableView(doc, findNode(doc, n.id) ?? n)));
+  }
+  tidy(CABLE_STORE, used);
   return out;
 }

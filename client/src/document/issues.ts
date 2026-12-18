@@ -12,6 +12,7 @@ import {
   edgesOut,
   fieldValue,
   findNode,
+  isNodeOfKind,
   parseNodeId,
   text,
   token,
@@ -123,7 +124,7 @@ export function readIssue(doc: Document, id: string): Issue {
 /** Every live issue, newest first. */
 export function listIssues(doc: Document): Issue[] {
   return doc.nodes
-    .filter((n) => n.absentSince === undefined && parseNodeId(n.id).kind === 'Issue')
+    .filter((n) => n.absentSince === undefined && isNodeOfKind(n.id, 'Issue'))
     .map((n) => readIssue(doc, n.id))
     .reverse();
 }

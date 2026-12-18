@@ -78,3 +78,22 @@ Inventory step is at or below the INV-0 commit's same-day number except the two 
 (23 ms), measured when the untouched canvas was 21 % slower; one run each, so that is noise, not a finding.
 INV-6 changed CSS and one empty-row element. The two phone defects listed above are fixed: the INV-6 runs pass
 the phone part (a page 390 px wide, Find full width, Filter offered on the toolbar).
+
+## Re-run on a production build (2026-12-18, #427)
+
+`node scripts/bench-inventory.mjs` times the same steps on the production build the drawing bench uses, median of
+three, on a 4 vCPU cloud container whose speed drifts between runs. The dev-server drive above adds React's
+development checks to every step (its profile shows them as `addValueToProperties` and the like), so it cannot say
+whether a step is under 300 ms in the product. On the estate scene (1,992 devices):
+
+| Step | Dev drive (2026-12-18) | Production build |
+|---|---:|---:|
+| First list (Cables to Devices) | 726 | 108 |
+| Open a row (a device page) | 770 | 216 to 499 (median 331 to 379 over two runs) |
+| Back to the list | 212 | 68 to 103 |
+| Find: device and port | 474 | 83 to 215 (median 97) |
+| Sort cables by length | 781 | 264 to 287 |
+
+Left over 300 ms: opening a row, in some runs. Its JS was `historyOf`, `listIssues` and `listPlans` (each rescanned
+the whole design on every render); those are fixed here, and the canvas now opens in about 24 s, not 99 s. The sort is
+under budget by less than the container's noise.

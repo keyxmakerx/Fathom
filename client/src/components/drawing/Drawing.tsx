@@ -167,7 +167,7 @@ import { looseRect, LOOSE_NODE_W, LOOSE_RUN_PX } from './looseEnd';
 import { isLoosePort } from './missingLinks';
 import { BackButton } from '../ui/NavButtons';
 import { isPhoneNow, isTabletNow } from '../phone/usePhone';
-import { rackDevices } from '../../document/view';
+import { rackDevices, type CableEndName } from '../../document/view';
 
 /** No cables: one array, so a view without any reads the same each render. */
 const NO_CABLES: readonly CableView[] = [];
@@ -614,6 +614,48 @@ function DrawingInner({
   // What a plain left-drag on empty canvas does. Pan by default; Shift+drag draws a selection box either way.
   const [tool, setTool] = useState<CanvasTool>('pan');
   const panNote = usePanRackNote(tool);
+  // Space held: a drag moves the view wherever it starts, on a rack or a device too, and picks nothing up (#486).
+  // React Flow's own Space already pans; a node it would drag takes the press first, so while Space is down every
+  // node is one a drag is refused on (`noDragClassName`).
+  const [spaceHeld, setSpaceHeldState] = useState(false);
+  const held = useRef(false);
+  const setSpaceHeld = (on: boolean) => {
+    held.current = on;
+    setSpaceHeldState(on);
+  };
+  useEffect(() => {
+    const typing = (e: KeyboardEvent) => e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+    const down = (e: KeyboardEvent) => e.code === 'Space' && !typing(e) && setSpaceHeld(true);
+    const up = (e: KeyboardEvent) => e.code === 'Space' && setSpaceHeld(false);
+    const off = () => setSpaceHeld(false);
+    // A node that can be dragged carries `nopan`, which React Flow's pan refuses; with Space down the press takes it
+    // off the thing it landed on, for the length of the drag, so the view moves instead.
+    let freed: { el: Element; restore: () => void } | null = null;
+    const freeNode = (e: MouseEvent) => {
+      if (!held.current || !(e.target instanceof Element)) return;
+      const node = e.target.closest('.react-flow__node.nopan');
+      if (node == null) return;
+      node.classList.remove('nopan');
+      freed = { el: node, restore: () => node.classList.add('nopan') };
+    };
+    const restore = () => {
+      freed?.restore();
+      freed = null;
+    };
+    document.addEventListener('mousedown', freeNode, true);
+    document.addEventListener('mouseup', restore, true);
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', off);
+    return () => {
+      document.removeEventListener('mousedown', freeNode, true);
+      document.removeEventListener('mouseup', restore, true);
+      restore();
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', off);
+    };
+  }, []);
   const [wheel, setWheel] = useWheelMode('scroll');
   // The same object while the handlers are the same, so the free layer's nodes are not rebuilt on every render.
   const freeActions = useMemo(
@@ -1572,7 +1614,11 @@ function DrawingInner({
     const box = faceplateLayoutFor(items, data.chassis.heightU, data.chassis.hostname || UNNAMED_HOSTNAME).byId.get(end.portId);
     return box == null ? null : { x: plate.x + box.x, y: plate.y + box.y, w: box.w, h: box.h, row: box.row };
   }
-  type RealEnd = { portId: string; chassisId: string; rackId: string | null };
+  type RealEnd = { portId: string; chassisId: string; rackId: string | null; named?: CableEndName };
+  /** An end a cable cannot reach: its device is not drawn ('gone', a floor not shown), or the port has no handle on
+   * the face drawn ('rear'). It ends in a stub with a far-end tag instead (#462). */
+  type CantEnds = readonly [('gone' | 'rear') | null, ('gone' | 'rear') | null];
+  const NO_CANT: CantEnds = [null, null];
   // Where a planned cable's end lands: the node and handle a real cable to that port would use.
   const resolvePlanPort = (portId: string): PortTarget | null => {
     const at = locatePort(view, portId);
@@ -1600,16 +1646,22 @@ function DrawingInner({
    * Each tag drawn is noted in `tagSpots`, to be spaced from the others once every edge is built. */
   const tagSpots: TagSpot[] = [];
   const shownZoom = tagZoom(settled.zoom);
-  function stubFor(key: string, a: RealEnd, b: RealEnd, pa: PortPoint | null, pb: PortPoint | null, count = 1, note = true): Stubbed | undefined {
-    const boxA = pa ?? deviceBox(a.chassisId);
-    const boxB = pb ?? deviceBox(b.chassisId);
+  function stubFor(key: string, a: RealEnd, b: RealEnd, pa: PortPoint | null, pb: PortPoint | null, count = 1, note = true, cant: CantEnds = NO_CANT): Stubbed | undefined {
+    let boxA = pa ?? deviceBox(a.chassisId);
+    let boxB = pb ?? deviceBox(b.chassisId);
+    // An end whose device is not drawn at all has no box: the stub at the other end carries the cable (#462).
+    if (cant[0] === 'gone') boxA = boxB;
+    if (cant[1] === 'gone') boxB = boxA;
     if (boxA == null || boxB == null) return undefined;
     const was = stubbed.has(key);
     // Drawing only what is on screen, an end is on screen as React Flow sees its device (`boxOffScreen`).
     const offOf = (box: PortPoint) => (large ? boxOffScreen(box, settled.rect, settled.zoom, was) : endOffScreen(centreOf(box), settled.rect, settled.zoom, was));
     const off = [offOf(boxA), offOf(boxB)] as const;
     const far = a.rackId != null && b.rackId != null && farApart(rackAt.get(a.rackId), rackAt.get(b.rackId), RACK_NODE_WIDTH + RACK_GAP_PX);
-    const which = stubEnds(far, off, a.rackId != null && a.rackId === b.rackId);
+    // An end that cannot take the line (a floor not drawn, a rear port seen from the front) never draws it whole:
+    // the end that can ends in a stub naming it, while on screen (#462).
+    const forced = cant[0] != null || cant[1] != null;
+    const which = forced ? ([cant[0] !== 'gone' && !off[0], cant[1] !== 'gone' && !off[1]] as const) : stubEnds(far, off, a.rackId != null && a.rackId === b.rackId);
     if (off[0] || off[1]) stubbed.add(key);
     else stubbed.delete(key);
     if (which == null) return undefined;
@@ -1618,13 +1670,16 @@ function DrawingInner({
     const tag = (i: 0 | 1, farEnd: RealEnd, own: RealEnd): StubEnd | null => {
       if (!which[i]) return null;
       const info = chassisInfo.get(farEnd.chassisId);
+      const named = farEnd.named;
+      const farCant = cant[1 - i];
       const rack = own.rackId != null ? rf.getInternalNode(rackNodeId(own.rackId)) : undefined;
       const y = rack?.internals.positionAbsolute.y;
       const frame = y != null && rack?.measured.height != null ? { top: y, bottom: y + rack.measured.height } : undefined;
       // It leaves toward the nearer end of its rack (`stubOut`); zoomed far out it draws no tag (`TAGS_FROM_ZOOM`).
       const out = stubOut(i === 0 ? boxA : boxB, frame, i === 0 ? leads.a : leads.b);
-      const far = { name: info?.hostname ?? '', rack: info?.rackLabel ?? null, count };
-      const end: StubEnd = { text: stubTagText(far.name, far.rack, count), panTo: farEnd.chassisId, frame, out, far, noTag: settled.zoom < TAGS_FROM_ZOOM };
+      const port = farCant != null && named != null && named.port !== '' ? `${farCant === 'rear' ? 'rear ' : ''}${named.port}` : '';
+      const far = { name: info?.hostname ?? named?.hostname ?? '', rack: info?.rackLabel ?? named?.rack ?? null, count, on: named?.on ?? null, port };
+      const end: StubEnd = { text: stubTagText(far.name, far.rack, count, far.on, far.port), panTo: farEnd.chassisId, frame, out, far, noTag: settled.zoom < TAGS_FROM_ZOOM };
       if (note && end.noTag !== true) tagSpots.push({ key: `${key}:${i}`, own: own.chassisId, tip: stubRunFor(out, { dx: 0, dy: out.dir }, frame, shownZoom).end, dir: out.dir, end });
       return end;
     };
@@ -1729,26 +1784,34 @@ function DrawingInner({
     clipTie: (p: { x: number; y: number }, cableIds: readonly string[]): boolean => handleClipTie?.(p, cableIds) ?? false,
   });
 
+  function cantOf(end: RealEnd): 'gone' | 'rear' | null {
+    if (resolveEnd(end) == null) return 'gone';
+    const found = findAnyPort(view, end.portId);
+    return found != null && !found.isPsuInlet && plates.has(end.chassisId) && portBox(end) == null ? 'rear' : null;
+  }
+
   function buildCableEdge(cable: CableView, portPairLabel?: string): CableEdgeType | null {
-    const real = cable.ends.filter((e): e is { portId: string; chassisId: string; rackId: string | null } => 'portId' in e);
+    const real = cable.ends.filter((e): e is RealEnd => 'portId' in e);
+    const cant: CantEnds = real.length === 2 ? [cantOf(real[0]!), cantOf(real[1]!)] : NO_CANT;
+    if (cant[0] === 'gone' && cant[1] === 'gone') return null; // neither end is drawn: nothing to anchor a stub on
     const outside = cable.ends.find((e): e is { outside: true; label: string } => 'outside' in e && e.outside);
 
     let target: { nodeId: string; handleId: string } | null = null;
     if (real.length === 2) {
-      target = resolveEnd(real[1]);
+      target = resolveEnd(cant[1] === 'gone' ? real[0]! : real[1]);
     } else if (outside) {
       const group = portalGroups.find((g) => g.cables.some((c) => c.cableId === cable.id));
       if (group) target = { nodeId: trayNodeId(group.key), handleId: 'tray' };
     }
     if (real.length === 0 || target == null) return null; // no real near end to draw from
 
-    const source = resolveEnd(real[0]);
+    const source = resolveEnd(cant[0] === 'gone' ? real[1]! : real[0]);
     if (source == null) return null;
 
     const boxes: [PortPoint | null, PortPoint | null] = [portBox(real[0]!), real.length === 2 ? portBox(real[1]!) : null];
     const l0 = endLabels.get(`${cable.id}:0`);
     const l1 = endLabels.get(`${cable.id}:1`);
-    const stubbedHere = real.length === 2 ? stubFor(cable.id, real[0]!, real[1]!, boxes[0], boxes[1]) : undefined;
+    const stubbedHere = real.length === 2 ? stubFor(cable.id, real[0]!, real[1]!, boxes[0], boxes[1], 1, true, cant) : undefined;
     const edgeData: CableEdgeData = {
       cable,
       onSelect: edgeHandlers.selectCable,
@@ -2521,6 +2584,7 @@ function DrawingInner({
         // Left-drag on empty canvas pans (Shift+drag is the marquee); the middle button, Space+drag, the wheel or a trackpad pan too (pinch zooms).
         panOnDrag={tool === 'pan' ? PAN_BUTTONS : MIDDLE_ONLY}
         panActivationKeyCode="Space"
+        noDragClassName={spaceHeld ? 'react-flow__node' : 'nodrag'}
         panOnScroll={wheel === 'scroll'}
         zoomOnScroll={wheel === 'zoom'}
         zoomOnPinch

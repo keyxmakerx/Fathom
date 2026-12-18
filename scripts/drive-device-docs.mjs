@@ -192,7 +192,15 @@ try {
       await box.press('Enter');
       await page.waitForTimeout(200);
       const typed = await box.inputValue();
-      check('light: the link is stored by id', /\[\[device:[0-9A-HJKMNP-TV-Z]{26}\]\]$/.test(typed.trim()), typed.slice(-60));
+      await shot('d59-07b-names-in-editor.png');
+      // #460: the text box shows the name in one token; the id is what is stored (the saved page below reads it back).
+      check('light: the text box shows the link as its name, not its id', /«fw-01»$/.test(typed.trim()) && !/device:[0-9A-HJKMNP-TV-Z]{26}/.test(typed), typed.slice(-60));
+      await box.press('Backspace');
+      check('light: Backspace takes the whole token', !/«fw-01»/.test(await box.inputValue()), await box.inputValue());
+      await box.type('[[fw');
+      await page.waitForTimeout(300);
+      await box.press('Enter');
+      await page.waitForTimeout(200);
       await docsPanel(page).getByRole('button', { name: 'Save', exact: true }).click();
       await page.waitForTimeout(400);
       check('light: the saved page reads fw-01 as a chip', (await docsPanel(page).getByRole('button', { name: 'fw-01', exact: true }).count()) >= 1);

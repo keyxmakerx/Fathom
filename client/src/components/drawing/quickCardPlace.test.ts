@@ -7,9 +7,10 @@ const at = { fx: 0.25, fy: 0.75 };
 
 describe('where the quick card hangs', () => {
   it('hangs off the right edge of a device, a shelf or a port, half way down it', () => {
-    for (const kind of ['device', 'shelf', 'port'] as const) {
+    for (const kind of ['shelf', 'port'] as const) {
       expect(cardAnchor(kind, at, box)).toEqual({ y: 60, left: 100, right: 300 });
     }
+    expect(cardAnchor('device', at, box)).toEqual({ y: 60, left: 100, right: 300, top: 50, bottom: 70 });
   });
 
   it('hangs off a rack at the height it was clicked, a rack being tall', () => {
@@ -40,6 +41,17 @@ describe('where the quick card hangs', () => {
 });
 
 describe('where the quick card is put', () => {
+  it('hangs below a device when a phone has room on neither side, never over it (#481)', () => {
+    const phone = { left: 0, right: 390, top: 60, bottom: 800 };
+    const a = cardAnchor('device', { fx: 0.5, fy: 0.5 }, { left: 40, right: 200, top: 400, width: 160, height: 60 });
+    const placed = placeCard(a, { w: 300, h: 170 }, phone);
+    expect(placed.top).toBeGreaterThanOrEqual(460);
+    expect(placed.left + 300).toBeLessThanOrEqual(390);
+    // No room below: above it instead.
+    const low = cardAnchor('device', { fx: 0.5, fy: 0.5 }, { left: 40, right: 200, top: 700, width: 160, height: 60 });
+    expect(placeCard(low, { w: 300, h: 170 }, phone).top + 170).toBeLessThanOrEqual(700);
+  });
+
   const canvas = { left: 0, right: 1400, top: 60, bottom: 900 };
   const card = { w: 240, h: 200 };
   const thing = (left: number, right: number, y = 400) => ({ y, left, right });
