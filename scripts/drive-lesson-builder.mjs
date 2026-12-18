@@ -191,7 +191,18 @@ try {
   check('recording the trace says it reaches, crossing the two switches', /it reaches, crossing (switch-2, switch-1|switch-1, switch-2) it stops/.test(eText), eText.slice(0, 400));
   check('"it reaches" is chosen', await editor.getByRole('radio').first().isChecked());
   await fill('Said once it passes', 'Two switches, no router: they share a subnet.');
+  const walkTick = editor.getByLabel('The learner walks it step by step');
+  check('a trace step offers the walk tick, off to begin with', (await walkTick.count()) === 1 && !(await walkTick.isChecked()));
+  await walkTick.check();
   await shot(page, 'LB-02-trace-recorded');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(400);
+  await shot(page, 'walk-builder-tick-1440');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(400);
+  await shot(page, 'walk-builder-tick-390');
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.waitForTimeout(400);
   await add();
   // A change step, left unfinished, then removed.
   await b.getByRole('button', { name: 'Change it and watch' }).click();
@@ -252,9 +263,34 @@ try {
   check('the right pick passes with the author\'s words', /router-1 joins the house to the internet/.test(await pText()));
   await page.keyboard.press('Escape');
   await panel.getByRole('button', { name: 'Next' }).click();
-  await panel.getByRole('button', { name: 'Trace it' }).click();
-  await page.waitForTimeout(2500);
-  check('the trace step passes in the copy', /they share a subnet/.test(await pText()), (await pText()).slice(0, 300));
+  check('the trace step offers Walk it beside Trace it', (await panel.getByRole('button', { name: 'Walk it' }).count()) === 1 && (await panel.getByRole('button', { name: 'Trace it' }).count()) === 1);
+  await panel.getByRole('button', { name: 'Walk it' }).click();
+  await page.waitForSelector('[data-testid=trace-steps]', { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  check('Walk it starts Step through on the first hop', (await page.locator('[data-testid=trace-step-back]').isDisabled()));
+  check('the trace is right but the step waits for the walk', /Walk it to the last hop/.test(await pText()) && (await panel.getByRole('button', { name: 'Finish' }).isDisabled()), (await pText()).slice(0, 300));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(400);
+  await shot(page, 'walk-learner-start-1440');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(500);
+  await shot(page, 'walk-learner-start-390');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(400);
+  const nextHop = page.locator('[data-testid=trace-step-next]');
+  for (let i = 0; i < 40 && /^Next/i.test(((await nextHop.textContent()) ?? '').trim()); i += 1) {
+    check('the step stays open before the last hop', !/they share a subnet/.test(await pText()));
+    await nextHop.click();
+    await page.waitForTimeout(250);
+  }
+  await page.waitForTimeout(500);
+  check('reaching the last hop passes the step', /they share a subnet/.test(await pText()) && !(await panel.getByRole('button', { name: 'Finish' }).isDisabled()), (await pText()).slice(0, 300));
+  await shot(page, 'walk-learner-end-1440');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(500);
+  await shot(page, 'walk-learner-end-390');
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.waitForTimeout(400);
   await shot(page, 'LB-06-practice-trace');
   await panel.getByRole('button', { name: 'Finish' }).click();
   check('the lesson is done', /Lesson done/.test(await pText()));

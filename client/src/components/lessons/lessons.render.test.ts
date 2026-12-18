@@ -202,3 +202,27 @@ describe('published lessons on Home', () => {
     expect(list([{ lessonId: 'design:p1', designId: 'c1', step: 1, of: 4 }])).toContain('Continue · 2 of 4');
   });
 });
+
+describe('a trace step the learner walks', () => {
+  const WALK: Lesson = {
+    ...LESSON,
+    steps: [
+      { kind: 'trace', title: 'Follow it', prompt: 'Trace fw-1 to desktop-1.', from: { device: 'fw-1' }, to: { device: 'desktop-1' }, walk: true, expect: { reaches: true, crosses: [] }, after: 'Done.' },
+      { kind: 'trace', title: 'Just show it', prompt: 'Trace fw-1 to desktop-1.', from: { device: 'fw-1' }, to: { device: 'desktop-1' }, expect: { reaches: true, crosses: [] }, after: 'Done.' },
+    ],
+  };
+  const { doc } = twoDevices();
+  const html = (step: number): string =>
+    renderToStaticMarkup(createElement(LessonPanel, { lesson: WALK, step, doc, selectedId: null, onAdvance: () => {}, onTrace: () => {}, boot: () => new Promise<never>(() => {}) }));
+
+  it('offers Walk it beside Trace it, and only on a step that asks for it', () => {
+    expect(html(0)).toContain('>Trace it<');
+    expect(html(0)).toContain('>Walk it<');
+    expect(html(1)).toContain('>Trace it<');
+    expect(html(1)).not.toContain('Walk it');
+  });
+
+  it('keeps Next off until the walk is done', () => {
+    expect(html(0)).toMatch(/lesson-step__next" disabled/);
+  });
+});

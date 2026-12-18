@@ -230,6 +230,24 @@ body:has(.lesson-panel--right:not(.lesson-panel--folded)) .inventory-place {
   align-self: flex-start;
 }
 
+.lesson-step__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.lesson-step__act--main {
+  background: var(--ink);
+  color: var(--page);
+  border-color: var(--ink);
+}
+
+.lesson-build__tick {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
 .lesson-step__foot {
   display: flex;
   justify-content: flex-end;

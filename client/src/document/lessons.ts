@@ -11,6 +11,7 @@ import {
   asNumber,
   asString,
   assertHand,
+  boolField,
   edgesIn,
   edgesOut,
   fieldValue,
@@ -74,14 +75,17 @@ export interface LessonStepInput {
   expectFirstMatch?: string;
   expectRule?: string;
   expectNow?: ExpectNow;
+  /** On a trace step: the learner also steps through the path (schema 0.52). */
+  walk?: boolean;
 }
 
-export interface DesignLessonStep extends Required<Omit<LessonStepInput, 'expectTrace' | 'expectNow' | 'expectCrosses'>> {
+export interface DesignLessonStep extends Required<Omit<LessonStepInput, 'expectTrace' | 'expectNow' | 'expectCrosses' | 'walk'>> {
   id: string;
   ordinal: number;
   expectTrace: ExpectTrace | '';
   expectCrosses: string[];
   expectNow: ExpectNow | '';
+  walk: boolean;
 }
 
 export interface DesignLesson {
@@ -130,6 +134,7 @@ function readStep(n: GraphNode): DesignLessonStep {
     expectTrace: str(n, 'LessonStep.expect_trace') as ExpectTrace | '',
     expectCrosses: crosses === '' ? [] : crosses.split('\n'),
     expectNow: str(n, 'LessonStep.expect_now') as ExpectNow | '',
+    walk: fieldValue(n.fields, 'LessonStep.walk') === true,
   } as DesignLessonStep;
   for (const [prop, key] of STEP_TEXT) (out as unknown as Record<string, string>)[prop] = str(n, key);
   return out;
@@ -243,6 +248,8 @@ function stepFields(step: LessonStepInput, gate: TextGate): Record<string, Retur
   f['LessonStep.expect_crosses'] = crosses.length > 0 ? text(crosses.join('\n')) : undefined;
   f['LessonStep.expect_trace'] = step.expectTrace != null ? token(step.expectTrace) : undefined;
   f['LessonStep.expect_now'] = step.expectNow != null ? token(step.expectNow) : undefined;
+  // Only a trace step walks; the field is absent otherwise, and absent reads as not walked.
+  f['LessonStep.walk'] = step.kind === 'trace' && step.walk === true ? boolField(true) : undefined;
   return f;
 }
 

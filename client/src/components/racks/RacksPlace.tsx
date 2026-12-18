@@ -136,6 +136,7 @@ import { InSideSlot, type SideTab } from '../shell/sideSlot';
 import { SaveBanner, type SaveBannerProps } from '../history/SaveBanner';
 import { focusToAnswer } from './focusRequest';
 import { TraceContext } from '../trace/traceStore';
+import { canStep } from '../trace/traceSteps';
 import { useTraceController, type TraceEnd } from '../trace/useTraceController';
 import { recordFirstSteps, sampleOfDesign } from '../home/firstSteps';
 import { sample as sampleSpec } from '../home/sampleNetwork';
@@ -354,7 +355,9 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   /** A draft plan to make from an AI idea on arrival; `onPlanned` runs once it is made. */
   initialIdeaPlan?: { idea: IdeaForPlan; onPlanned: () => void } | null;
   /** A trace to show, already filled in (a lesson's trace step); a fresh object per ask. */
-  traceRequest?: { from: TraceEnd; to: TraceEnd; flowText: string } | null;
+  traceRequest?: { from: TraceEnd; to: TraceEnd; flowText: string; walk?: boolean } | null;
+  /** The learner stepped a requested walk to its last hop (a lesson's trace step with `walk`). */
+  onTraceWalked?: () => void;
   onRequestsHandled?: () => void;
   /** "Open in inventory," rendered
    * beside the editor for a selected chassis. Omitted (no button at all)
@@ -444,6 +447,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     initialPlan,
     initialIdeaPlan,
     traceRequest,
+    onTraceWalked,
     onRequestsHandled,
     onOpenInventory,
     accountId,
@@ -1113,12 +1117,27 @@ export function RacksPlace(props: RacksPlaceProps) {
   // An address this design does not hold: which other sites do (r96 round 2, the estate index).
   const traceElsewhere = useTraceElsewhere(session.organisationId, session.designId, trace.result);
   const traceHandled = useRef<unknown>(null);
+  const walkAsked = useRef(false);
+  // The trace on screen is a lesson's walk: only then does reaching its last hop tell the lesson.
+  const walkIsLessons = useRef(false);
   useEffect(() => {
     if (traceRequest == null || traceHandled.current === traceRequest) return;
     traceHandled.current = traceRequest;
     trace.openWith(traceRequest.from, traceRequest.to, traceRequest.flowText);
+    walkAsked.current = traceRequest.walk === true;
+    walkIsLessons.current = traceRequest.walk === true;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per ask: the object's identity is the signal
   }, [traceRequest]);
+  // A walked lesson step: Step through starts once the answer is in, and the lesson hears when it reaches the last hop.
+  useEffect(() => {
+    if (!walkAsked.current || trace.pending || !canStep(trace.result)) return;
+    walkAsked.current = false;
+    trace.startSteps();
+  }, [trace]);
+  const walkedToEnd = trace.stepping != null && trace.stepping.at.position === trace.stepping.steps.length - 1;
+  useEffect(() => {
+    if (walkedToEnd && walkIsLessons.current) onTraceWalked?.();
+  }, [walkedToEnd, onTraceWalked]);
 
   // Getting started (r15-start): Home's five first steps tick from what the person does here.
   const traced = trace.result != null && trace.result.hops.length > 0;

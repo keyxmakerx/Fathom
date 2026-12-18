@@ -2442,6 +2442,11 @@ mod body {
         pub fn expect_now<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::LessonStepExpectNow, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(507))
         }
+        /// `LessonStep.walk` — `bool`, card `0..1`, emit `—`.
+        /// On a trace step: the learner also walks the path hop by hop (Step through). The step passes once the trace is as expected and the walk has reached its last hop. Absent reads as not walked.
+        pub fn walk<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(870))
+        }
     }
     /// Typed reads for `Card` fields.
     pub mod card {
@@ -3920,6 +3925,7 @@ mod body {
             798 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             799 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             860 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            870 => Some((core::any::TypeId::of::<bool>(), "bool")),
             _ => None,
         }
     }
@@ -4569,6 +4575,7 @@ mod body {
             798 => crate::canon::slot_to::<crate::scalar::Text>(798, "crate::scalar::Text", value),
             799 => crate::canon::slot_to::<crate::scalar::Text>(799, "crate::scalar::Text", value),
             860 => crate::canon::slot_to::<bool>(860, "bool", value),
+            870 => crate::canon::slot_to::<bool>(870, "bool", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -5216,6 +5223,7 @@ mod body {
             798 => crate::canon::slot_from::<crate::scalar::Text>(j),
             799 => crate::canon::slot_from::<crate::scalar::Text>(j),
             860 => crate::canon::slot_from::<bool>(j),
+            870 => crate::canon::slot_from::<bool>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
