@@ -2563,4 +2563,9 @@ button.inv-path__host {
     display: inline;
     margin-left: var(--s1);
   }
+  .inventory-place--page .inv-toolrow > :not(.inv-toolrow__back),
+  .inventory-place--page .inv-where,
+  .inventory-place--page .inventory-place__mobile-nav {
+    display: none;
+  }
 }
