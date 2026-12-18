@@ -46,6 +46,7 @@ import type { PortTarget } from './plansMarks';
 import { useSettledView } from './settledView';
 import { boxOffScreen, endOffScreen, mergePanelTags, packStubTags, stubOut, stubRunFor, stubTagText, tagZoom, TAGS_FROM_ZOOM, type StubEnd, type Stubbed, type TagSpot } from './stubs';
 import { farApart, stubEnds } from './farStubs';
+import { PanRackNote, usePanRackNote } from './PanRackNote';
 import { splitStubs } from './stubEdges';
 import { newReachHeld, onReach, reachNodesFor } from './rackReach';
 import { ReachNode } from './ReachNode';
@@ -612,6 +613,7 @@ function DrawingInner({
   useToDrawingKey(containerRef, selected);
   // What a plain left-drag on empty canvas does. Pan by default; Shift+drag draws a selection box either way.
   const [tool, setTool] = useState<CanvasTool>('pan');
+  const panNote = usePanRackNote(tool);
   const [wheel, setWheel] = useWheelMode('scroll');
   // The same object while the handlers are the same, so the free layer's nodes are not rebuilt on every render.
   const freeActions = useMemo(
@@ -2579,6 +2581,7 @@ function DrawingInner({
       <AiPreviewCanvasBridge />
       <CollabLayer />
       <TroubleCanvasBridge />
+      {panNote.shown ? <PanRackNote onDismiss={panNote.dismiss} /> : null}
       {emptyHint ? (
         <EmptyHint hint={emptyHint} onAddEquipment={onAddEquipment} />
       ) : null}
