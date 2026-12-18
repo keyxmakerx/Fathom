@@ -1,0 +1,48 @@
+/* UI/UX audit 5: on a touch screen (or any window up to a tablet) a control's hit area is at least 44px, with no
+   change to how it looks. The area is an invisible ::after centred on the control; a row of buttons grows
+   upward and downward only, so neighbours do not take each other's presses. The canvas's own tiny parts (a shelf's
+   devices, ports) are zoomed with the drawing and keep their size. */
+@media (pointer: coarse), (max-width: 1024px) {
+  :is(
+      .shell-bar button,
+      .shell-canvas-bar button,
+      .inv-toolrow button,
+      .inv-toolbar button,
+      .shell-chip,
+      .shell-lens,
+      .back-btn,
+      .btn-quiet,
+      .drawing-rack__face,
+      .shell-bar__path-rename
+    ):not(.drawing-stub__tag) {
+    position: relative;
+  }
+  :is(
+      .shell-bar button,
+      .shell-canvas-bar button,
+      .inv-toolrow button,
+      .inv-toolbar button,
+      .shell-chip,
+      .shell-lens,
+      .back-btn,
+      .btn-quiet,
+      .drawing-rack__face,
+      .drawing-stub__tag,
+      .shell-bar__path-rename
+    )::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+    height: max(100%, 44px);
+    transform: translateY(-50%);
+  }
+  /* Alone in its group, a small control also grows sideways. */
+  :is(.shell-bar__path-rename, .shell-shortcuts-btn, .shell-account)::after {
+    left: 50%;
+    right: auto;
+    width: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
