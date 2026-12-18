@@ -474,11 +474,6 @@ const EDGES: &[EdgeRow] = &[
         kind: EdgeKind::HasIssueStep,
         fields: NO_FIELDS,
     },
-    EdgeRow {
-        tier: Tier::Layout,
-        kind: EdgeKind::HasFirmwareTarget,
-        fields: NO_FIELDS,
-    },
     // ---- layout: containment, placement and cabling ----
     EdgeRow {
         tier: Tier::Layout,
@@ -867,7 +862,7 @@ pub fn tier_opens(tier: Tier) -> &'static str {
         Tier::Layout => {
             "places, racks, devices and their cards, power supplies and optics, ports, cables, \
              tags, interfaces by name, containers, a load balancer's virtual servers and pools \
-             without their addresses, maintenance plans, issues and spares"
+             without their addresses, maintenance plans, issues, spares and the firmware chosen for each model"
         }
         Tier::Addresses => {
             "VLANs and VLAN membership, interface addresses and logical units, management \
@@ -2125,50 +2120,79 @@ mod tests {
         assert!(!notes.contains("cost-centre-77"), "{notes}");
     }
 
-    /// The chosen firmware for a model reaches an AI with its version, never
-    /// the id of the file the server holds; a device's hold reason reads with it.
+    /// The chosen firmware for a model is listed as model, version, platform and note, and nothing
+    /// else. Listing the image id or its hash would not leak (the credential check withholds a
+    /// 64-hex digest, and the id is no secret) but would claim a reading the gate cannot deliver,
+    /// so this pins the allowlist itself, not what the detector happens to catch.
     #[test]
-    fn a_firmware_target_shows_its_version_but_not_its_image_id() {
+    fn a_firmware_target_lists_its_version_and_never_its_image_or_hash() {
+        let row = NODES
+            .iter()
+            .find(|r| r.kind == NodeKind::FirmwareTarget)
+            .expect("firmware targets are read");
+        let mut listed: Vec<u32> = row.fields.iter().map(|(k, _)| k.0).collect();
+        listed.sort_unstable();
+        let mut want: Vec<u32> = [
+            FirmwareTargetField::Model,
+            FirmwareTargetField::Version,
+            FirmwareTargetField::Platform,
+            FirmwareTargetField::Note,
+        ]
+        .iter()
+        .map(|f| f.key().0)
+        .collect();
+        want.sort_unstable();
+        assert_eq!(listed, want);
+    }
+
+    /// A device's hold reason and a target's note are typed sentences. An AI key reads them at
+    /// layout, like a cable's label; a view link carries them only when its maker ticks Notes.
+    #[test]
+    fn a_layout_only_view_link_carries_no_firmware_hold_or_target_note() {
         use fathom_graph::BatchId;
         use fathom_ir::scalar;
         let mut g = Graph::new();
-        g.begin_batch(BatchId(fathom_id::Ulid(90)), "ai_reading firmware")
+        g.begin_batch(BatchId(fathom_id::Ulid(950)), "view link firmware fixture")
             .expect("open batch");
-        let t = g
-            .insert_node(NodeKind::FirmwareTarget, fathom_id::Ulid(91), prov(9))
+        let device = g
+            .insert_node(NodeKind::Device, fathom_id::Ulid(951), prov(9))
+            .expect("device");
+        g.set_field(
+            device.into(),
+            DeviceField::FirmwareHold.key(),
+            scalar::Text("held for the audit".into()),
+            prov(9),
+        )
+        .expect("hold");
+        let target = g
+            .insert_node(NodeKind::FirmwareTarget, fathom_id::Ulid(952), prov(9))
             .expect("target");
         g.set_field(
-            t.into(),
-            FirmwareTargetField::Model.key(),
-            scalar::Identifier("C9300-48P".into()),
+            target.into(),
+            FirmwareTargetField::Note.key(),
+            scalar::Text("ship after the freeze".into()),
             prov(9),
         )
-        .expect("model");
-        g.set_field(
-            t.into(),
-            FirmwareTargetField::Version.key(),
-            scalar::OsVersion("17.9.5".into()),
-            prov(9),
-        )
-        .expect("version");
-        g.set_field(
-            t.into(),
-            FirmwareTargetField::Image.key(),
-            scalar::Identifier("01JIMAGEID0000000000000AA".into()),
-            prov(9),
-        )
-        .expect("image");
+        .expect("note");
         g.end_batch().expect("close batch");
-        let tiers: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
-        let out = String::from_utf8(
-            reading(&g, &tiers)
-                .expect("a reading")
-                .document
-                .to_canonical_bytes(),
-        )
-        .unwrap();
-        assert!(out.contains("17.9.5"), "{out}");
-        assert!(!out.contains("01JIMAGEID"), "{out}");
+
+        let canon = |out: &PublicSnapshot| {
+            String::from_utf8(fathom_workspace::write_plain(&out.graph).expect("plain")).unwrap()
+        };
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let text = canon(&public_snapshot(&g, &layout, 1).expect("a snapshot"));
+        for line in ["held for the audit", "ship after the freeze"] {
+            assert!(!text.contains(line), "{line} left at layout: {text}");
+        }
+        let notes: BTreeSet<Tier> = [Tier::Layout, Tier::Notes].into_iter().collect();
+        let text = canon(&public_snapshot(&g, &notes, 1).expect("a snapshot"));
+        for line in ["held for the audit", "ship after the freeze"] {
+            assert!(text.contains(line), "{line} missing with notes: {text}");
+        }
+        let read = reading(&g, &layout).expect("a reading");
+        let read = String::from_utf8(read.document.to_canonical_bytes()).unwrap();
+        assert!(read.contains("held for the audit"), "{read}");
+        assert!(read.contains("firmware_hold"), "{read}");
     }
 
     /// ADR-0096: a spare in transit reaches an AI by its state and when it is due, at every tier,
