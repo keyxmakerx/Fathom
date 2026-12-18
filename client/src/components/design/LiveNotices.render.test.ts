@@ -39,6 +39,18 @@ describe('LiveNotices', () => {
     expect(markup).toContain('Reconnecting; your changes are kept.');
   });
 
+  it('draws the connection as a strip with Retry, apart from the other notices', () => {
+    const live = { ...QUIET, connected: false, reconnecting: true, note: 'A note' };
+    const strip = renderToStaticMarkup(createElement(LiveNotices, { live, part: 'down', onRetry: noop, onKeepTheirs: noop, onPutMineBack: noop, onDismissNote: noop }));
+    expect(strip).toContain('live-strip');
+    expect(strip).toContain('Retry');
+    expect(strip).not.toContain('A note');
+    const rest = renderToStaticMarkup(createElement(LiveNotices, { live, part: 'rest', onKeepTheirs: noop, onPutMineBack: noop, onDismissNote: noop }));
+    expect(rest).toContain('A note');
+    expect(rest).not.toContain('Reconnecting');
+    expect(hasLiveNotices({ ...QUIET, reconnecting: true }, 'rest')).toBe(false);
+  });
+
   it('once reconnecting has gone on, says what it keeps running into', () => {
     const stuck = 'The server answered 429: too many live streams for this account';
     const markup = render({ ...QUIET, connected: false, reconnecting: true, stuck });

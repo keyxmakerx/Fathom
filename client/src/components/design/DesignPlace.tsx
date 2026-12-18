@@ -1096,8 +1096,12 @@ export function DesignPlace(props: DesignPlaceProps) {
     noticeField: session.live.overwrite?.anchor ?? null,
     noticeElement: session.live.overwrite?.element ?? null,
     announce: announcement(session.live),
-    notices: hasLiveNotices(session.live) ? (
+    offlineStrip: hasLiveNotices(session.live, 'down') ? (
+      <LiveNotices live={session.live} part="down" onRetry={session.retryNow} onKeepTheirs={session.dismissOverwrite} onPutMineBack={session.putMineBack} onDismissNote={session.dismissNote} />
+    ) : null,
+    notices: hasLiveNotices(session.live, 'rest') ? (
       <LiveNotices
+        part="rest"
         live={session.live}
         onKeepTheirs={session.dismissOverwrite}
         onPutMineBack={session.putMineBack}

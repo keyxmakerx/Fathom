@@ -81,6 +81,7 @@ export function Shell({
   viewOnlyWhy,
   barExtra,
   band,
+  offlineStrip,
   menu,
   adminPill,
   onHome,
@@ -312,6 +313,7 @@ export function Shell({
         doing={doing}
         task={task}
       />
+      {offlineStrip}
       {band}
       <div className="shell__body" ref={bodyRef} data-resizing={resizing ? '' : undefined}>
         <main className="shell__drawing" aria-label="Drawing">

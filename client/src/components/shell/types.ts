@@ -172,6 +172,8 @@ export interface ShellProps {
   /** A chip for the bar's trailing group, before Undo (the Checks count). */
   barExtra?: ReactNode;
 
+  /** The connection strip: full width under the bar, pushing the body down (UI/UX audit 1). */
+  offlineStrip?: ReactNode;
   /** A full-width band between the bar and the body (the open maintenance plan's). */
   band?: ReactNode;
 
