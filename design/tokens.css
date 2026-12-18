@@ -127,7 +127,7 @@
   --col:         480px;    /* [E] the card's 360pt column          */
   --measure:      68ch;    /* [C] prose line cap                   */
   --bp-cols:     860px;    /* [C] two columns → one                */
-  --gutter-num:   34px;    /* [D] 6 digits of --t-micro + --s2     */
+  --gutter-num:   38px;    /* [D] 6 digits of --t-micro (11px) + --s2 */
   --cfg-cols:       72;    /* [D] must equal WrapPolicy::Display cols */
   --row-min:      24px;    /* [C] WCAG 2.5.8. 20px in compact mode.   */
 
@@ -135,7 +135,7 @@
   --sans: "Liberation Sans", Inter, "Helvetica Neue", Arial, system-ui, sans-serif;
   --mono: "DejaVu Sans Mono", "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
 
-  --t-micro: 0.625rem;     /* 10px   */
+  --t-micro: 0.6875rem;    /* 11px, the floor outside the zoomed drawing (UI/UX audit 7); .react-flow keeps 10px */
   --t-tab:   0.6875rem;    /* 11px   */
   --t-small: 0.75rem;      /* 12px   */
   --t-mono:  0.78125rem;   /* 12.5px */

@@ -13,7 +13,7 @@ export interface WhereBarProps {
 export function WhereBar({ where, options, onChange, verify }: WhereBarProps) {
   const set = (patch: Partial<Where>) => onChange({ ...where, ...patch });
   return (
-    <div className="inv-where" role="group" aria-label="Where">
+    <div className="inv-where" role="group" aria-label="Where" title="Counts, lists and search all follow this.">
       <span className="inv-where__label">Where</span>
       <select aria-label="Site" value={where.site} onChange={(e) => onChange({ site: e.currentTarget.value, row: '', rack: '' })}>
         <option value="">All sites</option>

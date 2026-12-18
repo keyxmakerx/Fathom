@@ -95,6 +95,8 @@ export interface ShellProps {
   layers?: { value: import('../drawing/layers').LayerSet; onToggle: (id: import('../drawing/layers').LayerId) => void; style?: { value: import('../drawing/diagramStyle').DiagramStyle; onChange: (style: import('../drawing/diagramStyle').DiagramStyle) => void }; cables?: { value: import('../drawing/cableStyle').CableStyle; onChange: (style: import('../drawing/cableStyle').CableStyle) => void; colour?: { value: import('../drawing/cableStyle').CableColour; onChange: (colour: import('../drawing/cableStyle').CableColour) => void } }; aids?: ShowAids };
   /** The Views menu, drawn beside Show: named camera positions with their layers (Racks place only). */
   views?: ReactNode;
+  /** The saved views as one list, inside the single View menu of a narrow tool row. */
+  viewsFolded?: ReactNode;
   /** The Rack | Diagram switch (Racks place only); absent where the look does not apply. */
   look?: { value: import('../drawing/look').Look; onChange: (look: import('../drawing/look').Look) => void };
 
@@ -172,6 +174,8 @@ export interface ShellProps {
   /** A chip for the bar's trailing group, before Undo (the Checks count). */
   barExtra?: ReactNode;
 
+  /** The connection strip: full width under the bar, pushing the body down (UI/UX audit 1). */
+  offlineStrip?: ReactNode;
   /** A full-width band between the bar and the body (the open maintenance plan's). */
   band?: ReactNode;
 

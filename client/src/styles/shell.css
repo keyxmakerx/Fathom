@@ -1470,6 +1470,10 @@ button.shell-admin-pill {
   color: var(--task-tone);
   font-weight: 700;
 }
+.shell-bar[data-tone='trace'] .shell-task__stage {
+  /* UI/UX audit R-E: the blue was 3.05:1 on the dark bar at 10px; the dot, the border and the rule carry the colour. */
+  color: var(--ink);
+}
 .shell-task__exit {
   height: calc(var(--control-h) - 6px);
   padding: 0 var(--s2);
@@ -1510,4 +1514,18 @@ button.shell-admin-pill {
 .thing-name:hover,
 .thing-name:focus-visible {
   text-decoration-color: currentColor;
+}
+
+/* UI/UX audit 2: before Doing and Share fold into More, the design's name shortens. */
+.shell-bar--short-title .shell-bar__path-text {
+  max-width: 11ch;
+}
+
+/* The one View menu of a narrow tool row: the three panels in a column that scrolls rather than leave the screen. */
+.shell-viewmenu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  max-height: min(70vh, 640px);
+  overflow-y: auto;
 }

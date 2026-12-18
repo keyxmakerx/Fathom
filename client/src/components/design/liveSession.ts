@@ -307,6 +307,15 @@ export class LiveEditing {
     this.emit();
   }
 
+  /** Retry now: the feed starts again and anything waiting to be sent goes out, instead of waiting out the back-off. */
+  retryNow(): void {
+    if (this.disposed) return;
+    this.retries = 0;
+    clearTimeout(this.retryTimer);
+    if (!this.feed.restart()) void this.reopen();
+    void this.pump();
+  }
+
   /** Tells the person something in one sentence, in the same place as the rest. */
   tell(sentence: string): void {
     this.note = sentence;

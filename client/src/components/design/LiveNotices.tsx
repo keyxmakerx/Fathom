@@ -8,6 +8,9 @@ interface Props {
   onKeepTheirs: () => void;
   onPutMineBack: (id: string) => void;
   onDismissNote: () => void;
+  /** Which notices this draws: the connection's strip under the bar (`down`), everything else (`rest`), or both. */
+  part?: 'all' | 'down' | 'rest';
+  onRetry?: () => void;
 }
 
 /** "<b>Bob changed the serial on <nowrap>core-sw-01</nowrap></b> just after you" */
@@ -25,8 +28,10 @@ function Line({ part }: { part: OverwritePart }) {
 const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** Is there anything to show? */
-export function hasLiveNotices(live: LiveStatus): boolean {
-  return live.overwrite != null || live.merged != null || live.note != null || (live.mode !== 'legacy' && live.reconnecting);
+export function hasLiveNotices(live: LiveStatus, part: 'all' | 'down' | 'rest' = 'all'): boolean {
+  const down = live.mode !== 'legacy' && live.reconnecting;
+  const rest = live.overwrite != null || live.merged != null || live.note != null;
+  return part === 'down' ? down : part === 'rest' ? rest : rest || down;
 }
 
 /** What a screen reader is told, once, by the one status region the shell keeps mounted. */
@@ -43,10 +48,31 @@ export function announcement(live: LiveStatus): string {
 
 /** The live design's lines (ADR-0063), drawn where they belong: under the field, or the canvas's top right.
  * Not a live region: the shell's own hidden status region carries the announcement, so this can move. */
-export function LiveNotices({ live, onKeepTheirs, onPutMineBack, onDismissNote }: Props) {
-  if (!hasLiveNotices(live)) return null;
-  const down = live.mode !== 'legacy' && live.reconnecting;
-  const o = live.overwrite;
+export function LiveNotices({ live, onKeepTheirs, onPutMineBack, onDismissNote, part = 'all', onRetry }: Props) {
+  if (!hasLiveNotices(live, part)) return null;
+  const down = live.mode !== 'legacy' && live.reconnecting && part !== 'rest';
+  const o = part === 'down' ? null : live.overwrite;
+  if (part === 'down') {
+    // UI/UX audit 1: a slim strip under the bar that pushes the page down, never over a field. Ink, no colour.
+    return (
+      <div className="live-strip" data-testid="live-down">
+        <span className="live-strip__text">
+          Reconnecting; your changes are kept.
+          {live.stuck && (
+            <>
+              {' '}
+              <span data-testid="live-stuck">Still trying. {live.stuck}</span>
+            </>
+          )}
+        </span>
+        {onRetry != null && (
+          <button type="button" className="live-strip__retry" onClick={onRetry}>
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="live-notices">
       {o != null && (

@@ -12,6 +12,7 @@ import { LENS_HINT, LENS_HINT_INVENTORY, LENS_OFF_SHORT, LENS_OFF_WHY, TOOL_HINT
 import { LENSES, LENSES_IN, LENS_LABEL, type Lens } from './lens';
 import { Popover, PopoverRow, usePopoverClose } from './Popover';
 import { usePhone } from '../phone/usePhone';
+import { useWindowWidth } from './Dock';
 import { shortcutText } from './shortcuts';
 import type { Place, ShellProps } from './types';
 import { useShownZoom } from './liveZoom';
@@ -169,8 +170,8 @@ export function LayersPanel({ layers, look }: LayersMenuProps) {
         {layers.aids?.items.map((a) => (
           <TickRow key={a.id} id={a.id} label={a.label} on={a.on} note={a.note} onToggle={() => layers.aids!.onToggle(a.id)} />
         ))}
-        {/* UI review polish: on the Canvas this read as if the ticks did nothing here. */}
-        {look?.value === 'rack' && <p className="shell-show__hint">These layers draw in the Diagram view; your ticks wait here for it.</p>}
+        {/* UI review polish; UI/UX audit 10: one short line, only where the ticks cannot show. */}
+        {look?.value === 'rack' && <p className="shell-show__hint">Applies in the Diagram view.</p>}
         <p className="shell-show__hint">Each layer adds words in ink, placed so they never overlap. Kept in this browser, not in the design.</p>
       </div>
   );
@@ -308,10 +309,41 @@ export interface CanvasStripProps extends LensGroupProps {
   layersExtra?: ReactNode;
   /** The saved views menu. */
   views?: ReactNode;
+  /** The saved views as a list, for the one View menu a narrow tool row folds Layers, Look and Views into. */
+  viewsFolded?: ReactNode;
   hiddenCablesCount?: number;
   onShowAllHiddenCables?: () => void;
   /** Where the canvas's own Select and Pan, the one Back, and the note of what is on show are drawn into. */
   slotRef: (id: string) => (el: HTMLElement | null) => void;
+}
+
+/** View ▾: what a narrow tool row keeps of Layers, Look and Views, in one menu. */
+export function ViewMenu({ layers, look, extra, views }: { layers: NonNullable<ShellProps['layers']>; look?: ShellProps['look']; extra?: ReactNode; views?: ReactNode }) {
+  return (
+    <Popover
+      align="right"
+      renderTrigger={({ open, triggerProps, triggerRef }) => (
+        <button
+          type="button"
+          className={open ? 'shell-lens shell-lens--on' : 'shell-lens'}
+          data-testid="shell-view-menu"
+          ref={(el) => {
+            triggerRef.current = el;
+          }}
+          {...triggerProps}
+          {...hint('View', 'What is drawn, how it looks, and your saved views.')}
+        >
+          View ▾
+        </button>
+      )}
+    >
+      <div className="shell-viewmenu">
+        <LayersPanel layers={layers} look={look} />
+        <LookPanel layers={layers} extra={extra} />
+        {views}
+      </div>
+    </Popover>
+  );
 }
 
 /** The tool row as it is on the page now, or null: a fit of the drawing starts under it. */
@@ -320,7 +352,11 @@ export function canvasToolRow(): HTMLElement | null {
 }
 
 /** The tool row on the drawing, top left: Back, Select and Pan, the lens, Layers, Look and the saved views. */
-export function CanvasStrip({ layers, look, layersExtra, views, hiddenCablesCount, onShowAllHiddenCables, slotRef, ...lens }: CanvasStripProps) {
+/** Under this width the tool row has no room for three menus: Layers, Look and Views become one View menu (UI/UX audit 2). */
+export const VIEW_MENU_UNDER = 900;
+
+export function CanvasStrip({ layers, look, layersExtra, views, viewsFolded, hiddenCablesCount, onShowAllHiddenCables, slotRef, ...lens }: CanvasStripProps) {
+  const oneMenu = useWindowWidth() < VIEW_MENU_UNDER && layers != null;
   return (
     <div className="shell-canvas-bar" data-print-omit="">
       <div className="shell-canvas-bar__group" role="toolbar" aria-label="Drawing tools">
@@ -335,9 +371,10 @@ export function CanvasStrip({ layers, look, layersExtra, views, hiddenCablesCoun
             </button>
           </span>
         )}
-        {layers != null && <LayersMenu layers={layers} look={look} />}
-        {layers != null && <LookMenu layers={layers} extra={layersExtra} />}
-        {views}
+        {oneMenu && <ViewMenu layers={layers} look={look} extra={layersExtra} views={viewsFolded} />}
+        {!oneMenu && layers != null && <LayersMenu layers={layers} look={look} />}
+        {!oneMenu && layers != null && <LookMenu layers={layers} extra={layersExtra} />}
+        {!oneMenu && views}
       </div>
       {/* What the drawing shows when that is not the design as it is now: the save chosen in History. */}
       <div className="shell-canvas-bar__note" data-slot="canvas-note" ref={slotRef('canvas-note')} />

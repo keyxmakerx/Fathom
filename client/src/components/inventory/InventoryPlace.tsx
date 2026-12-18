@@ -1117,7 +1117,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
         <div className="inventory-place__loading">{loadError ?? <SkeletonRows label="Opening the design…" rows={9} />}</div>
       ) : (
         <PasteGateBoundary redact={redact}>
-        <div className={sheet ? 'inventory-place inventory-place--sheet' : 'inventory-place'}>
+        <div className={(sheet ? 'inventory-place inventory-place--sheet' : 'inventory-place') + (phone && framed ? ' inventory-place--page' : '')}>
           {/* r116: this view's tool row: Back (only from a page), Find, and the lens beside it. */}
           <ToolRow
             back={framed ? { word: backWord, onBack: closePage } : undefined}

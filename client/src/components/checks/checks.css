@@ -244,7 +244,7 @@
 .checks-cable-badge text {
   fill: var(--ink);
   font-family: var(--sans);
-  font-size: 10px;
+  font-size: var(--t-micro);
   text-anchor: middle;
   dominant-baseline: central;
 }

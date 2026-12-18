@@ -2525,3 +2525,47 @@ button.inv-path__host {
     padding: 0 4px;
   }
 }
+
+/* The field view's Find and a row's page (UI/UX audit 3, 4). Labelled pickers, kinds that scroll sideways, the Where
+   sentence kept as a tooltip, and on a row's page only Back and the page: the search, lens, Where and pickers return with the list. */
+.inv-filter-pair__full-text {
+  display: none;
+}
+@media (max-width: 760px) {
+  .inventory-place__mobile-pick {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .inventory-place__mobile-pick > span {
+    color: var(--muted);
+    font-size: var(--t-micro, 11px);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .inventory-place__mobile-pick select {
+    width: 100%;
+  }
+  .inv-where__note {
+    display: none;
+  }
+  .inv-toolbar__kinds {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .inv-toolbar__kinds > * {
+    flex: none;
+  }
+  .inv-filter-pair__full-text {
+    display: inline;
+    margin-left: var(--s1);
+  }
+  .inventory-place--page .inv-toolrow > :not(.inv-toolrow__back),
+  .inventory-place--page .inv-where,
+  .inventory-place--page .inventory-place__mobile-nav {
+    display: none;
+  }
+}

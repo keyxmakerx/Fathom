@@ -39,7 +39,7 @@
 
 .tags-panel__table th {
   text-align: left;
-  font-size: 10px;
+  font-size: var(--t-micro);
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--muted);

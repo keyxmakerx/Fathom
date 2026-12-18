@@ -102,6 +102,7 @@
 }
 
 .home__title {
+  margin: 0;
   font-size: var(--t-title);
   line-height: var(--lh-title);
   font-weight: 700;

@@ -80,3 +80,29 @@
 @media (prefers-reduced-motion: reduce) {
   .live-notice { animation: none; }
 }
+
+/* The connection strip (UI/UX audit 1): full width under the bar, pushing the page down, so it never lies over a field. */
+.live-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: var(--s1) var(--s3);
+  border-bottom: var(--rule-hair) solid var(--hairline);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--t-small);
+}
+
+.live-strip__text {
+  overflow-wrap: anywhere;
+}
+
+.live-strip__retry {
+  flex-shrink: 0;
+  min-height: 24px;
+  font: inherit;
+  font-size: var(--t-small);
+  padding: 2px var(--s3);
+  cursor: pointer;
+}

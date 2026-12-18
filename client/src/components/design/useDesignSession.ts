@@ -133,6 +133,8 @@ export interface DesignSession {
   putMineBack: (id: string) => void;
   dismissOverwrite: () => void;
   dismissNote: () => void;
+  /** Try the live connection again now (the offline strip's Retry). */
+  retryNow: () => void;
   /** One sentence in the live notice's place (e.g. what an undo left alone). */
   tell: (sentence: string) => void;
   /** The view this person is in ("canvas" or "inventory") and what they have selected, for presence. */
@@ -387,6 +389,7 @@ export function useDesignSession(organisationId: string, designId: string, capab
   const putMineBack = useCallback((id: string) => liveRef.current?.putBack(id), []);
   const dismissOverwrite = useCallback(() => liveRef.current?.dismissOverwrite(), []);
   const dismissNote = useCallback(() => liveRef.current?.dismissNote(), []);
+  const retryNow = useCallback(() => liveRef.current?.retryNow(), []);
   const tell = useCallback((sentence: string) => liveRef.current?.tell(sentence), []);
   const setPresence = useCallback((view: string, selected: string | null) => {
     viewRef.current = { view, selected };
@@ -436,6 +439,7 @@ export function useDesignSession(organisationId: string, designId: string, capab
     putMineBack,
     dismissOverwrite,
     dismissNote,
+    retryNow,
     tell,
     setPresence,
     setPointer,

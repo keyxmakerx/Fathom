@@ -13,6 +13,7 @@ import type { PathItem, PathPart } from './path';
 import { SearchBox } from './SearchBox';
 import { shortcutText } from './shortcuts';
 import { ThemeMenu } from './ThemeMenu';
+import { usePhone } from '../phone/usePhone';
 import { AboutSheet } from '../about/AboutSheet';
 import type { AccountInfo, EditsOff, MainView, Place, PresenceUser, ShellProps, ShellSearch } from './types';
 import { VaultBadge, VaultMenuRows } from '../vault/VaultBadge';
@@ -118,9 +119,9 @@ export function Bar({
   const leadingRef = useRef<HTMLDivElement>(null);
   const trailingRef = useRef<HTMLDivElement>(null);
 
-  // UI-SPEC "The bar": search folds to the magnifier before anything else gives; past that Doing, Share and the
-  // Admin pill fold into More, the path to its last parts, and Undo and Redo into More too. Measured, never a
-  // breakpoint.
+  // UI-SPEC "The bar": search folds to the magnifier before anything else gives; past that the path to its last parts
+  // and the views into one menu, then Doing, Share and the Admin pill into More, and Undo and Redo into More too.
+  // Measured, never a breakpoint.
   const [fold, setFold] = useState(0);
   // r135: "About this Fathom" opens from the account menu, wherever the bar is.
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -135,7 +136,7 @@ export function Bar({
   // can ask for more room than the wide bar needs and leave Undo folded until the view changes. A bar that grows
   // starts again from nothing folded and folds what it must, as a change of content does.
   const availRef = useRef(0);
-  const contentKey = [place, path.map((p) => p.label).join('/'), presence.length, account.initials, viewOnly, onShare != null, onPrint != null, doing?.length ?? 0].join('|');
+  const contentKey = [place, path.map((p) => p.label).join('/'), presence.length, account.initials, viewOnly, onShare != null, onPrint != null, doing?.length ?? 0, task == null ? '' : `${task.tone}:${task.label}`].join('|');
   useLayoutEffect(() => {
     neededRef.current = [];
     setFold(0);
@@ -169,12 +170,18 @@ export function Bar({
   }, [fold, contentKey]);
   // r31-motion: below 1440px search folds to its magnifier (Ctrl K still opens it).
   const windowWidth = useWindowWidth();
+  // UI/UX audit 8: on a phone the ? button gives its room to the design's name; its sheet opens from the account menu.
+  const phone = usePhone();
   const searchCollapsed = fold >= 1 || windowWidth < 1440;
-  const actionsFolded = fold >= 2;
-  const pathFolded = fold >= 3;
-  const editsFolded = fold >= 4;
-  // Last to give: the four views (and Work) become one menu naming the view you are on (a tablet, a phone).
-  const viewsMenu = fold >= 5;
+  // UI/UX audit 2 (ADR-0091: Undo, Redo, Doing and Share belong in the bar at every width): the path, the name and the four views
+  // give way first, so a tablet keeps the edits and the actions; only then do Doing, Share and the Admin pill fold into
+  // More, and last of all Undo and Redo.
+  const pathFolded = fold >= 2;
+  // The design's own name ends in an ellipsis first, so the four views stay as tabs as long as they can.
+  const shortTitle = fold >= 3;
+  const viewsMenu = fold >= 4;
+  const actionsFolded = fold >= 5;
+  const editsFolded = fold >= 6;
   const hasDoing = doing != null && doing.length > 0 && task == null;
   const hasEdits = place !== null;
   // A greyed Undo or Redo says why. Only while it is greyed: a reason left over on a button that can be pressed
@@ -192,7 +199,7 @@ export function Bar({
   const pathItems = pathFolded ? allPathItems.slice(switcherAt >= 0 ? switcherAt : Math.max(0, allPathItems.length - 2)) : allPathItems;
 
   return (
-    <div className={task != null ? 'shell-bar shell-bar--task' : 'shell-bar'} data-tone={task?.tone} ref={containerRef}>
+    <div className={(task != null ? 'shell-bar shell-bar--task' : 'shell-bar') + (shortTitle ? ' shell-bar--short-title' : '')} data-tone={task?.tone} ref={containerRef}>
       <div className="shell-bar__leading" ref={leadingRef}>
         {onHome ? (
           <button type="button" className="shell-bar__brand" onClick={onHome} {...hint('Home', BAR_HINT.home)}>
@@ -387,7 +394,7 @@ export function Bar({
               Admin{pillCount}
             </span>
           ))}
-        {onShortcuts && (
+        {onShortcuts && !phone && (
           <button
             type="button"
             className="shell-shortcuts-btn"
@@ -428,6 +435,11 @@ export function Bar({
           {adminPill && actionsFolded && (
             <PopoverRow onSelect={adminPill.onSelect ?? (() => {})} current={adminPill.current ?? false} testId="shell-admin-pill">
               Admin
+            </PopoverRow>
+          )}
+          {onShortcuts && phone && (
+            <PopoverRow onSelect={onShortcuts} testId="shell-shortcuts">
+              Help and shortcuts
             </PopoverRow>
           )}
           <VaultMenuRows />
