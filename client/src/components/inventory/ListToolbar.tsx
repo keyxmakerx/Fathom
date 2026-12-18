@@ -149,6 +149,7 @@ export function ListToolbar(props: ListToolbarProps) {
                 <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                   <path d="M7 1h4v4M11 1 7 5M5 11H1V7M1 11l4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
+                <span className="inv-filter-pair__full-text">Full screen</span>
               </button>
             ) : null}
           </span>
