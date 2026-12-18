@@ -170,8 +170,8 @@ export function LayersPanel({ layers, look }: LayersMenuProps) {
         {layers.aids?.items.map((a) => (
           <TickRow key={a.id} id={a.id} label={a.label} on={a.on} note={a.note} onToggle={() => layers.aids!.onToggle(a.id)} />
         ))}
-        {/* UI review polish: on the Canvas this read as if the ticks did nothing here. */}
-        {look?.value === 'rack' && <p className="shell-show__hint">These layers draw in the Diagram view; your ticks wait here for it.</p>}
+        {/* UI review polish; UI/UX audit 10: one short line, only where the ticks cannot show. */}
+        {look?.value === 'rack' && <p className="shell-show__hint">Applies in the Diagram view.</p>}
         <p className="shell-show__hint">Each layer adds words in ink, placed so they never overlap. Kept in this browser, not in the design.</p>
       </div>
   );
