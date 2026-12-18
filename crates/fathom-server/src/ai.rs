@@ -2989,6 +2989,56 @@ pub async fn ai_reading(
     Ok(Json::Obj(m))
 }
 
+/// The owner's assigned work across every design this key may read (ADR-0086 decision 1): the
+/// maintenance plans and issues whose `assigned_to` is the person the connection acts for, with
+/// their steps. `only` is one item's id (`read_work`). Checked against the live assignment at
+/// every call, never cached; who else is involved is never shown.
+pub async fn ai_my_work(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    heads: Option<&HeadStore>,
+    session: &AiSession,
+    design: Option<DesignId>,
+    only: Option<&str>,
+) -> Result<Json, AiError> {
+    let designs: Vec<DesignId> = match design {
+        Some(d) => vec![d],
+        None => match ai_designs(tx, auth, session, None).await? {
+            Json::Arr(rows) => rows
+                .iter()
+                .filter_map(|r| match r {
+                    Json::Obj(m) => match m.get("id") {
+                        Some(Json::Str(id)) => id.parse().ok(),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+    };
+    let tiers = tiers(&session.key, &session.policy);
+    let mut items = Vec::new();
+    for d in designs {
+        let (scope, _) = readable_place(tx, auth, session, d).await?;
+        let stored = designs::read_version_in_tx(tx, auth, heads, d, Some(scope), None).await?;
+        // One design that does not parse leaves its own work out, not everyone's.
+        let Ok(graph) = fathom_workspace::read_plain(&stored.payload) else {
+            continue;
+        };
+        let Ok(found) = ai_reading::assigned_work(&graph, &tiers, &session.key.owner, only) else {
+            continue;
+        };
+        for item in found {
+            let Json::Obj(mut m) = item else { continue };
+            m.insert("design".into(), Json::Str(d.to_string()));
+            m.insert("version".into(), Json::Int(stored.version));
+            items.push(Json::Obj(m));
+        }
+    }
+    Ok(Json::Arr(items))
+}
+
 // ---------------------------------------------------------------------------
 // Recommendations
 // ---------------------------------------------------------------------------
