@@ -1327,7 +1327,8 @@
   display: none;
 }
 
-@media (max-width: 760px) {
+/* Sign-off batch 5: below 1000px the counts rail folds into the two pickers above the list, as on a phone. */
+@media (max-width: 1000px) {
   .inventory-place__rail {
     display: none;
   }
@@ -1483,7 +1484,7 @@
   display: flex;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1000px) {
   .inventory-place__body {
     flex-direction: column;
   }
@@ -2523,5 +2524,22 @@ button.inv-path__host {
     flex: 1 1 0;
     min-width: 0;
     padding: 0 4px;
+  }
+}
+
+/* The icon beside Filter names itself where there is room to spare for a word: tablets and phones. */
+.inv-filter-pair__full-text {
+  display: none;
+}
+
+@media (max-width: 1000px) {
+  .inv-filter-pair__full {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    margin-left: var(--s2);
+  }
+  .inv-filter-pair__full-text {
+    display: inline;
   }
 }
