@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn a_network_is_a_row_with_its_vlan_bands_security_and_live_access_points() {
-        let rows = crate::estate::rows_of(&design()).unwrap();
+        let (rows, _) = crate::estate::rows_of(&design()).unwrap();
         let wifi: Vec<&Row> = rows.iter().filter(|r| r.kind == "wifi").collect();
         assert_eq!(wifi.len(), 2);
         let home = wifi.iter().find(|r| r.name == "HomeNet").unwrap();
@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn the_sealed_row_carries_no_note_and_is_found_by_ssid_and_access_point() {
-        let rows = crate::estate::rows_of(&design()).unwrap();
+        let (rows, _) = crate::estate::rows_of(&design()).unwrap();
         let home = rows.iter().find(|r| r.name == "HomeNet").unwrap();
         let json = String::from_utf8(home.to_json().to_canonical_bytes()).unwrap();
         assert!(json.contains("\"kind\":\"wifi\""), "{json}");

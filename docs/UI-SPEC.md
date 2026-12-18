@@ -465,7 +465,7 @@ the same few spots. ADR-0088 has the reasons; this is the list.
 |---|---|
 | The bar | **Work**, after the four views (#282). Nothing else new. UI review r1 (2026-12-11): in a design Work is the design's fifth view, listing that design's work with "Every site" for the rest; on Home it opens Home's Work tab. |
 | Home's tabs | Designs · **Work** · **Teams** · **Addresses** · Passwords · Steward · Admin, each only for someone who holds it |
-| Steward, grouped | People (People, **Teams**, Waiting for you) · Estate (Folders, Firmware, **Device reading**) · Work (**Order types**, **Mail**) · Passwords and AI (Passwords, AI, AI rules) |
+| Steward, grouped | People (People, **Teams**, Waiting for you) · Estate (Folders, Firmware, **Device reading**, **Tags**) · Work (**Order types**, **Mail**) · Passwords and AI (Passwords, AI, AI rules) |
 | Admin | a **Mail** tab; AI gains Waiting for approval, allowed apps and account domains; Settings shows device reading on or off |
 | The work page | one page for every W-number; orders add the stage track, approvals add Approve, IP adds Reserve |
 | The device panel | **Read now** in its header, and a **Readings** tab in its own tabs after Ports (card r100) |

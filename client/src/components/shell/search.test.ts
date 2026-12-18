@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { createSketchDevice } from '../../document/commands';
+import { emptyDocument, parseNodeId } from '../../document/model';
+import { tagObject } from '../../document/tags';
 import type { ClosetView } from '../../document/view';
 import { searchDesign } from './search';
 
@@ -71,5 +74,20 @@ describe('searchDesign — quick search over the open design', () => {
     expect(byLabel).toEqual([{ group: 'Cables', name: 'UPLINK-7', why: 'acc-01 ↔ core-01', selection: { kind: 'cable', id: 'k1' } }]);
     const byEnd = searchDesign(withCables, 'isp').filter((h) => h.group === 'Cables');
     expect(byEnd.map((h) => h.selection)).toEqual([{ kind: 'cable', id: 'k2' }]);
+  });
+});
+
+describe('tag: in quick search (sign-off d86)', () => {
+  it('finds what carries that one tag, by the tag fold, and nothing by its name', () => {
+    const bare = createSketchDevice(emptyDocument(), { now: 1 });
+    const deviceId = bare.nodes.find((n) => parseNodeId(n.id).kind === 'Device')!.id;
+    const doc = tagObject(bare, deviceId, 'PCI', { now: 2 });
+    const tagged = {
+      racks: [{ id: 'r9', label: 'pci-rack', heightU: 42, chassis: [{ id: 'ch9', deviceId, hostname: 'fw-leeds', model: 'SRX', serial: null, managementAddress: null, positionU: 1, ports: [] }] }],
+    } as unknown as Racks;
+    const hits = searchDesign(tagged, 'tag:pci', doc);
+    expect(hits.map((h) => [h.group, h.name, h.why])).toEqual([['Devices', 'fw-leeds', 'tag: PCI']]);
+    expect(searchDesign(tagged, 'TAG: pc', doc)).toEqual([]);
+    expect(searchDesign(tagged, 'pci', doc).map((h) => h.name)).toEqual(['fw-leeds', 'pci-rack']);
   });
 });

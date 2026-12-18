@@ -25,7 +25,7 @@
 // wants the stronger "refuse unless it already exists" reading; no separate
 // UI control calls them yet.
 
-import { useMemo, useState } from 'react';
+import { createContext, useContext, useMemo, useState } from 'react';
 
 import { UNNAMED_HOSTNAME } from '../drawing/contract';
 import { edgesIn, edgesOut, findNode, parseNodeId, readDeviceFields, readPhysicalPortFields, type Document } from '../../document/model';
@@ -67,7 +67,8 @@ import {
 // Docker network and a container, calling `document/tags.ts` directly and
 // handing the result to `applyDocChange`, the same door every other write
 // here already uses.
-import { listTags, renameTag, tagObject, tagVlanRow, tagsOf as tagsOfDoc, tagsOfVlanRow, untagObject, untagVlanRow } from '../../document/tags';
+import { listTags, renameTag, tagObject, tagVlanRow, tagsOf as tagsOfDoc, tagsOfVlanRow, untagObject, untagVlanRow, withOrganisationTags, type TagSummary } from '../../document/tags';
+import { useOrganisationTags } from '../useOrganisationTags';
 import { getSession } from '../../state/sessionState';
 import { TagChips } from '../TagChips';
 import { formatLastChange } from './rows';
@@ -135,6 +136,8 @@ export interface NetworksPanelProps {
   view: ClosetView;
   applyDocChange: (next: Document) => void;
   canDraw: boolean;
+  /** Sign-off d86: Add tag offers this organisation's tags first. */
+  organisationId?: string;
 }
 
 type Chip = 'all' | 'vlan' | 'subnet' | 'docker' | 'unattached';
@@ -594,6 +597,13 @@ function matchesFilter(text: string, filter: string): boolean {
   return filter.trim() === '' || text.toLowerCase().includes(filter.trim().toLowerCase());
 }
 
+/** Add tag's suggestions in this panel: the organisation's tags first (sign-off d86), then this design's. */
+const TagOffers = createContext<readonly TagSummary[] | null>(null);
+
+function useTagOffers(doc: Document): readonly TagSummary[] {
+  return useContext(TagOffers) ?? listTags(doc);
+}
+
 type NetworkRowOf = { kind: 'vlan'; row: VlanRow } | { kind: 'subnet'; row: SubnetRow } | { kind: 'docker'; row: DockerNetworkRow };
 
 /** Removes a whole network, as its row's "remove network" does. A Docker network's button shows only once it has no
@@ -631,11 +641,23 @@ export interface NetworkPageProps {
   applyDocChange: (next: Document) => void;
   canDraw: boolean;
   onClose: () => void;
+  /** Whose tag list Add tag offers first (sign-off d86); this design's own without it. */
+  organisationId?: string;
 }
 
 /** A network's page in the panel, opened by selecting its band in the Diagram's By network arrangement (ADR-0095
  * decision 5). Its body is the one Inventory › Networks opens under the network's row. */
-export function NetworkPage({ doc, derived, view, bandKey, applyDocChange, canDraw, onClose }: NetworkPageProps) {
+export function NetworkPage(props: NetworkPageProps) {
+  const orgTags = useOrganisationTags(props.organisationId);
+  const tagOffers = useMemo(() => withOrganisationTags(listTags(props.doc), orgTags), [props.doc, orgTags]);
+  return (
+    <TagOffers.Provider value={tagOffers}>
+      <NetworkPageBody {...props} />
+    </TagOffers.Provider>
+  );
+}
+
+function NetworkPageBody({ doc, derived, view, bandKey, applyDocChange, canDraw, onClose }: NetworkPageProps) {
   const net = networkOfBand(derived, bandKey);
   if (net == null) return null;
   const hostnameOf = (id: string) => deviceHostname(doc, id);
@@ -673,6 +695,8 @@ export function NetworkPage({ doc, derived, view, bandKey, applyDocChange, canDr
 
 export function NetworksPanel(props: NetworksPanelProps) {
   const { doc, derived, view, applyDocChange, canDraw } = props;
+  const orgTags = useOrganisationTags(props.organisationId);
+  const tagOffers = useMemo(() => withOrganisationTags(listTags(doc), orgTags), [doc, orgTags]);
   const [chip, setChip] = useState<Chip>('all');
   const [filter, setFilter] = useState('');
   const [open, setOpen] = useState<string | null>(null);
@@ -720,154 +744,156 @@ export function NetworksPanel(props: NetworksPanelProps) {
   }
 
   return (
-    <div className="networks-panel">
-      <div className="networks-panel__grid-area">
-        <div className="networks-panel__toolbar">
-          <span className="networks-panel__summary">
-            {plural(totalCount, 'network')} · {plural(derived.vlanRows.length, 'VLAN')} · {plural(derived.subnetRows.length, 'subnet')} ·{' '}
-            {plural(derived.dockerNetworkRows.length, 'Docker network')}
-          </span>
-          <input className="networks-panel__filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={`Filter ${plural(totalCount, 'network')}`} />
-          <span style={{ flexGrow: 1 }} />
-          {canDraw ? (
-            <button type="button" className="networks-panel__add" onClick={() => setAdding(true)}>
-              Add network
-            </button>
-          ) : null}
+    <TagOffers.Provider value={tagOffers}>
+      <div className="networks-panel">
+        <div className="networks-panel__grid-area">
+          <div className="networks-panel__toolbar">
+            <span className="networks-panel__summary">
+              {plural(totalCount, 'network')} · {plural(derived.vlanRows.length, 'VLAN')} · {plural(derived.subnetRows.length, 'subnet')} ·{' '}
+              {plural(derived.dockerNetworkRows.length, 'Docker network')}
+            </span>
+            <input className="networks-panel__filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={`Filter ${plural(totalCount, 'network')}`} />
+            <span style={{ flexGrow: 1 }} />
+            {canDraw ? (
+              <button type="button" className="networks-panel__add" onClick={() => setAdding(true)}>
+                Add network
+              </button>
+            ) : null}
+          </div>
+
+          <div className="networks-panel__chips">
+            {(['all', 'vlan', 'subnet', 'docker', 'unattached'] as const).map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={chip === c ? 'networks-panel__fchip' : 'networks-panel__fchip networks-panel__fchip--off'}
+                onClick={() => setChip(c)}
+              >
+                {c === 'all' ? 'All' : c === 'vlan' ? 'VLANs' : c === 'subnet' ? 'Subnets' : c === 'docker' ? 'Docker networks' : 'Unattached'}
+              </button>
+            ))}
+          </div>
+
+          <div className="networks-grid networks-grid--header">
+            <div />
+            <div>network</div>
+            <div>kind</div>
+            <div>id · cidr</div>
+            <div>on</div>
+            <div>members</div>
+            <div>last change</div>
+          </div>
+
+          <div className="networks-grid">
+            {vlanRows.length > 0 ? (
+              <>
+                <div className="networks-grid__group">VLANs{vlanDevices.length > 0 ? ` · ${vlanDevices.join(', ')}` : ''}</div>
+                {vlanRows.map((row) => (
+                  <VlanRowGroup
+                    key={row.key}
+                    row={row}
+                    open={open === row.key}
+                    onToggle={() => setOpen(open === row.key ? null : row.key)}
+                    onRemove={() => removeVlanRow(row)}
+                    onDetach={(edgeId) => applyDocChange(detachVlanMember(doc, edgeId, actorOpts()))}
+                    canDraw={canDraw}
+                    hostnameOf={hostnameOf}
+                    doc={doc}
+                    view={view}
+                    applyDocChange={applyDocChange}
+                  />
+                ))}
+              </>
+            ) : null}
+
+            {subnetRows.length > 0 ? (
+              <>
+                <div className="networks-grid__group">Subnets with no VLAN</div>
+                {subnetRows.map((row) => (
+                  <SubnetRowGroup
+                    key={row.key}
+                    row={row}
+                    open={open === row.key}
+                    onToggle={() => setOpen(open === row.key ? null : row.key)}
+                    onRemove={() => removeSubnetRow(row)}
+                    onDetach={(addrId) => applyDocChange(detachAddress(doc, addrId, actorOpts()))}
+                    canDraw={canDraw}
+                    hostnameOf={hostnameOf}
+                  />
+                ))}
+              </>
+            ) : null}
+
+            {dockerRows.length > 0 ? (
+              <>
+                <div className="networks-grid__group">Docker networks{dockerHosts.length > 0 ? ` · ${dockerHosts.join(', ')}` : ''}</div>
+                {dockerRows.map((row) => (
+                  <DockerNetworkRowGroup
+                    key={row.key}
+                    row={row}
+                    open={open === row.key}
+                    onToggle={() => setOpen(open === row.key ? null : row.key)}
+                    onRemove={() => removeDockerRow(row)}
+                    canDraw={canDraw}
+                    hostnameOf={hostnameOf}
+                    doc={doc}
+                    applyDocChange={applyDocChange}
+                  />
+                ))}
+              </>
+            ) : null}
+
+            {unattachedContainerRows.length > 0 ? (
+              <>
+                {dockerRows.length === 0 ? <div className="networks-grid__group">Docker networks</div> : null}
+                {unattachedContainerRows.map((row) => (
+                  <DockerUnattachedContainerRowGroup
+                    key={row.key}
+                    row={row}
+                    open={open === row.key}
+                    onToggle={() => setOpen(open === row.key ? null : row.key)}
+                    onRemove={() => {
+                      applyDocChange(removeContainer(doc, row.containerId, actorOpts()));
+                      setOpen(null);
+                    }}
+                    canDraw={canDraw}
+                    hostnameOf={hostnameOf}
+                    doc={doc}
+                    applyDocChange={applyDocChange}
+                  />
+                ))}
+              </>
+            ) : null}
+
+            {vlanRows.length === 0 && subnetRows.length === 0 && dockerRows.length === 0 && unattachedContainerRows.length === 0 ? (
+              totalCount + derived.dockerUnattachedContainers.length === 0 ? (
+                // None in the design at all: say so, and offer the way to add the first.
+                <EmptyState className="networks-panel__none" title="No networks yet." compact action={canDraw ? { label: 'Add network', onClick: () => setAdding(true) } : undefined}>
+                  {canDraw
+                    ? 'A network is a VLAN, a subnet or a Docker network. Add one and say which devices and ports are on it.'
+                    : 'A network is a VLAN, a subnet or a Docker network. Nobody has added one to this design yet.'}
+                </EmptyState>
+              ) : (
+                <div className="networks-panel__muted" style={{ gridColumn: '1 / -1' }}>
+                  No networks match this filter.
+                </div>
+              )
+            ) : null}
+          </div>
+
+          <VpnSection doc={doc} applyDocChange={applyDocChange} canDraw={canDraw} filter={filter} />
+
+          <RoutesSection doc={doc} applyDocChange={applyDocChange} canDraw={canDraw} filter={filter} />
+
+          <div className="networks-panel__footnote">
+            A network is a VLAN, a subnet or a Docker network. Its members are interfaces; a container is a member through its host. A member is an
+            interface — a switch port, an OPNsense unit and a host&rsquo;s bond are the same kind of row.
+          </div>
         </div>
 
-        <div className="networks-panel__chips">
-          {(['all', 'vlan', 'subnet', 'docker', 'unattached'] as const).map((c) => (
-            <button
-              key={c}
-              type="button"
-              className={chip === c ? 'networks-panel__fchip' : 'networks-panel__fchip networks-panel__fchip--off'}
-              onClick={() => setChip(c)}
-            >
-              {c === 'all' ? 'All' : c === 'vlan' ? 'VLANs' : c === 'subnet' ? 'Subnets' : c === 'docker' ? 'Docker networks' : 'Unattached'}
-            </button>
-          ))}
-        </div>
-
-        <div className="networks-grid networks-grid--header">
-          <div />
-          <div>network</div>
-          <div>kind</div>
-          <div>id · cidr</div>
-          <div>on</div>
-          <div>members</div>
-          <div>last change</div>
-        </div>
-
-        <div className="networks-grid">
-          {vlanRows.length > 0 ? (
-            <>
-              <div className="networks-grid__group">VLANs{vlanDevices.length > 0 ? ` · ${vlanDevices.join(', ')}` : ''}</div>
-              {vlanRows.map((row) => (
-                <VlanRowGroup
-                  key={row.key}
-                  row={row}
-                  open={open === row.key}
-                  onToggle={() => setOpen(open === row.key ? null : row.key)}
-                  onRemove={() => removeVlanRow(row)}
-                  onDetach={(edgeId) => applyDocChange(detachVlanMember(doc, edgeId, actorOpts()))}
-                  canDraw={canDraw}
-                  hostnameOf={hostnameOf}
-                  doc={doc}
-                  view={view}
-                  applyDocChange={applyDocChange}
-                />
-              ))}
-            </>
-          ) : null}
-
-          {subnetRows.length > 0 ? (
-            <>
-              <div className="networks-grid__group">Subnets with no VLAN</div>
-              {subnetRows.map((row) => (
-                <SubnetRowGroup
-                  key={row.key}
-                  row={row}
-                  open={open === row.key}
-                  onToggle={() => setOpen(open === row.key ? null : row.key)}
-                  onRemove={() => removeSubnetRow(row)}
-                  onDetach={(addrId) => applyDocChange(detachAddress(doc, addrId, actorOpts()))}
-                  canDraw={canDraw}
-                  hostnameOf={hostnameOf}
-                />
-              ))}
-            </>
-          ) : null}
-
-          {dockerRows.length > 0 ? (
-            <>
-              <div className="networks-grid__group">Docker networks{dockerHosts.length > 0 ? ` · ${dockerHosts.join(', ')}` : ''}</div>
-              {dockerRows.map((row) => (
-                <DockerNetworkRowGroup
-                  key={row.key}
-                  row={row}
-                  open={open === row.key}
-                  onToggle={() => setOpen(open === row.key ? null : row.key)}
-                  onRemove={() => removeDockerRow(row)}
-                  canDraw={canDraw}
-                  hostnameOf={hostnameOf}
-                  doc={doc}
-                  applyDocChange={applyDocChange}
-                />
-              ))}
-            </>
-          ) : null}
-
-          {unattachedContainerRows.length > 0 ? (
-            <>
-              {dockerRows.length === 0 ? <div className="networks-grid__group">Docker networks</div> : null}
-              {unattachedContainerRows.map((row) => (
-                <DockerUnattachedContainerRowGroup
-                  key={row.key}
-                  row={row}
-                  open={open === row.key}
-                  onToggle={() => setOpen(open === row.key ? null : row.key)}
-                  onRemove={() => {
-                    applyDocChange(removeContainer(doc, row.containerId, actorOpts()));
-                    setOpen(null);
-                  }}
-                  canDraw={canDraw}
-                  hostnameOf={hostnameOf}
-                  doc={doc}
-                  applyDocChange={applyDocChange}
-                />
-              ))}
-            </>
-          ) : null}
-
-          {vlanRows.length === 0 && subnetRows.length === 0 && dockerRows.length === 0 && unattachedContainerRows.length === 0 ? (
-            totalCount + derived.dockerUnattachedContainers.length === 0 ? (
-              // None in the design at all: say so, and offer the way to add the first.
-              <EmptyState className="networks-panel__none" title="No networks yet." compact action={canDraw ? { label: 'Add network', onClick: () => setAdding(true) } : undefined}>
-                {canDraw
-                  ? 'A network is a VLAN, a subnet or a Docker network. Add one and say which devices and ports are on it.'
-                  : 'A network is a VLAN, a subnet or a Docker network. Nobody has added one to this design yet.'}
-              </EmptyState>
-            ) : (
-              <div className="networks-panel__muted" style={{ gridColumn: '1 / -1' }}>
-                No networks match this filter.
-              </div>
-            )
-          ) : null}
-        </div>
-
-        <VpnSection doc={doc} applyDocChange={applyDocChange} canDraw={canDraw} filter={filter} />
-
-        <RoutesSection doc={doc} applyDocChange={applyDocChange} canDraw={canDraw} filter={filter} />
-
-        <div className="networks-panel__footnote">
-          A network is a VLAN, a subnet or a Docker network. Its members are interfaces; a container is a member through its host. A member is an
-          interface — a switch port, an OPNsense unit and a host&rsquo;s bond are the same kind of row.
-        </div>
+        {adding && canDraw ? <AddNetworkEditor doc={doc} applyDocChange={applyDocChange} onClose={() => setAdding(false)} /> : null}
       </div>
-
-      {adding && canDraw ? <AddNetworkEditor doc={doc} applyDocChange={applyDocChange} onClose={() => setAdding(false)} /> : null}
-    </div>
+    </TagOffers.Provider>
   );
 }
 
@@ -882,6 +908,7 @@ function conflictText(ownVlanId: number, c: VlanRow['conflicts'][number], hostna
  * in the Diagram's By network arrangement (ADR-0095 decision 5) are this one page. */
 function VlanOpen(props: { row: VlanRow; onRemove: () => void; onDetach: (vlanMemberEdgeId: string) => void; canDraw: boolean; hostnameOf: (id: string) => string; doc: Document; view: ClosetView; applyDocChange: (next: Document) => void }) {
   const { row, onRemove, onDetach, canDraw, hostnameOf, doc, view, applyDocChange } = props;
+  const tagOffers = useTagOffers(doc);
   return (
     <div className="networks-grid__open">
       {row.conflicts.map((c) => (
@@ -922,7 +949,7 @@ function VlanOpen(props: { row: VlanRow; onRemove: () => void; onDetach: (vlanMe
             name: t.name,
             coverage: t.carriedBy < t.total ? `${t.carriedBy} of ${t.total}` : undefined,
           }))}
-          suggestions={listTags(doc)}
+          suggestions={tagOffers}
           {...tagHandlers(
             applyDocChange,
             canDraw,
@@ -1271,6 +1298,7 @@ function DockerMemberRow(props: {
   canDraw: boolean;
 }) {
   const { container: c, hostnameOf, doc, applyDocChange, canDraw } = props;
+  const tagOffers = useTagOffers(doc);
   return (
     <div className="networks-grid__member">
       <div className="networks-grid__member-rail" />
@@ -1283,7 +1311,7 @@ function DockerMemberRow(props: {
         <TagChips
           key={c.containerId}
           tags={tagsOfDoc(doc, c.containerId).map((t) => ({ id: t.tagId, name: t.name }))}
-          suggestions={listTags(doc)}
+          suggestions={tagOffers}
           {...tagHandlers(
             applyDocChange,
             canDraw,
@@ -1300,6 +1328,7 @@ function DockerMemberRow(props: {
 /** A Docker network: its containers, tags and actions (the open row, and the By network panel). */
 function DockerOpen(props: { row: DockerNetworkRow; onRemove: () => void; canDraw: boolean; hostnameOf: (id: string) => string; doc: Document; applyDocChange: (next: Document) => void }) {
   const { row, onRemove, canDraw, hostnameOf, doc, applyDocChange } = props;
+  const tagOffers = useTagOffers(doc);
   const [addingContainer, setAddingContainer] = useState(false);
   const [addingPortFor, setAddingPortFor] = useState<string | null>(null);
   return (
@@ -1330,7 +1359,7 @@ function DockerOpen(props: { row: DockerNetworkRow; onRemove: () => void; canDra
         <TagChips
           key={row.containerNetworkId}
           tags={tagsOfDoc(doc, row.containerNetworkId).map((t) => ({ id: t.tagId, name: t.name }))}
-          suggestions={listTags(doc)}
+          suggestions={tagOffers}
           {...tagHandlers(
             applyDocChange,
             canDraw,

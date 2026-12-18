@@ -2270,7 +2270,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         </button>
       </div>
     ) : doc != null && selection == null && byNetwork && bandKey != null && netDerived != null && !bandKey.startsWith('vpn:') ? (
-      <NetworkPage doc={doc} derived={netDerived} view={displayView} bandKey={bandKey} applyDocChange={applyDocChange} canDraw={canDraw} onClose={() => setBandKey(null)} />
+      <NetworkPage doc={doc} derived={netDerived} view={displayView} bandKey={bandKey} applyDocChange={applyDocChange} canDraw={canDraw} onClose={() => setBandKey(null)} organisationId={session.organisationId} />
     ) : doc != null && selection == null && groupIds.length >= 2 ? (
       <MultiDevicePanel
         ids={groupIds}
@@ -2280,6 +2280,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         actor={actorOpts(accountId)}
         canDraw={canDraw}
         onClear={() => setGroupClear((n) => n + 1)}
+        allTags={tagsActions.allTags}
         onPullOut={() => handlePullOut({ kind: 'chassis', id: groupIds[0]! })}
       />
     ) : selectedPanel != null ? (

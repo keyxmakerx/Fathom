@@ -169,7 +169,7 @@ async fn rebuild(
             .await
             .map_err(|e| format!("{e:?}"))?;
     let payload = stored.payload;
-    let rows = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
+    let (rows, tags) = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
         .await
         .map_err(|e| e.to_string())??;
     let organisation = tenant.to_string();
@@ -183,6 +183,7 @@ async fn rebuild(
         &design_text,
         stored.version,
         &rows,
+        &tags,
     )
     .await?;
     // ADR-0106: what changed for each assignee since the last build. Never on a first build,
@@ -345,7 +346,7 @@ fn answer_fields(
 }
 
 /// Count the readable designs whose rows are older than the design, and queue a few.
-async fn catch_up(
+pub(super) async fn catch_up(
     state: &DesignApiState,
     tx: &deadpool_postgres::Transaction<'_>,
     tenant: OrganisationId,

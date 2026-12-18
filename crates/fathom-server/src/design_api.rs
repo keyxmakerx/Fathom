@@ -404,6 +404,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(ai_routes::routes())
         .merge(vault_routes::routes())
         .merge(estate_routes::routes())
+        .merge(tag_routes::routes())
         .merge(overview_routes::routes())
         .merge(work_clash_routes::routes())
         .merge(teams_routes::routes())
@@ -479,6 +480,8 @@ mod estate_routes;
 mod overview_routes;
 // Work that clashes across designs (r105 part 2, ADR-0107), from the estate index.
 mod work_clash_routes;
+// Organisation-wide tags (sign-off d86): the Steward's list, and edits that reach every design.
+mod tag_routes;
 
 // The IP plan store (ADR-0083): records beside the designs, and next free under a lock.
 mod ipam_routes;
@@ -745,6 +748,12 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         }
         DesignError::NoSuchTemplate => {
             (StatusCode::NOT_FOUND, "no such faceplate template\n").into_response()
+        }
+        DesignError::InvalidTag(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchTag => {
+            (StatusCode::NOT_FOUND, "no such organisation tag\n").into_response()
         }
         DesignError::InvalidSharedView(why) => {
             (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
