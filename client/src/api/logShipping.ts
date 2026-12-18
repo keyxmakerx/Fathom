@@ -167,11 +167,6 @@ export interface TrailReading {
 const trailPath = (organisation: string, scope: string) =>
   `/organisations/${encodeURIComponent(organisation)}/scopes/${encodeURIComponent(scope)}/trail-reading`;
 
-export async function fetchTrailReading(organisation: string, scope: string): Promise<TrailReading> {
-  const r = jsonObject(await signedFetch('GET', trailPath(organisation, scope)), 'trail reading');
-  return { drawAndUp: r.drawAndUp === true, fromAbove: r.fromAbove === true };
-}
-
 export async function saveTrailReading(organisation: string, scope: string, drawAndUp: boolean): Promise<boolean> {
   const bytes = await signedFetch('POST', trailPath(organisation, scope), canonicalBody({ drawAndUp }));
   return (JSON.parse(new TextDecoder().decode(bytes)) as { changed?: unknown }).changed === true;

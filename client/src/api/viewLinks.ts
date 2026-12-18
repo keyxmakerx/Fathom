@@ -92,10 +92,6 @@ function parseList(bytes: Uint8Array): ViewLinkList {
   return { ...parseSettings(r), links: arrayOf(r, 'links', W).map(parseViewLink) };
 }
 
-export async function fetchViewLinkSettings(organisationId: string): Promise<ViewLinkSettings> {
-  return parseSettings(jsonObject(await signedFetch('GET', `${org(organisationId)}/view-links/settings`), W));
-}
-
 export async function setViewLinksAllowed(organisationId: string, allowed: boolean): Promise<ViewLinkSettings> {
   return parseSettings(jsonObject(await signedFetch('POST', `${org(organisationId)}/view-links/settings`, body({ allowed })), W));
 }

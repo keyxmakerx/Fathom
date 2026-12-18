@@ -10,19 +10,6 @@ import { edgesIn, edgesOut, findNode, interfaceName, parseNodeId, token, Unknown
 import { FieldValueError } from './edit';
 import type { Actor } from './networks';
 
-/** The speeds offered by name, fastest first. */
-export const COMMON_SPEEDS: readonly { label: string; bps: number }[] = [
-  { label: '100G', bps: 100e9 },
-  { label: '40G', bps: 40e9 },
-  { label: '25G', bps: 25e9 },
-  { label: '10G', bps: 10e9 },
-  { label: '5G', bps: 5e9 },
-  { label: '2.5G', bps: 2.5e9 },
-  { label: '1G', bps: 1e9 },
-  { label: '100M', bps: 100e6 },
-  { label: '10M', bps: 10e6 },
-];
-
 /** `10G`, `2.5g`, `100M`, `1000000000`, `10 Gb/s` to bits per second; null when it isn't a speed. */
 export function parseSpeed(text: string): number | null {
   const t = text.trim().replace(/\s+/g, '').replace(/(b(ps|it\/s|\/s)?|bit)$/i, '');
