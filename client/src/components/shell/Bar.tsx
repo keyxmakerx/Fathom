@@ -118,9 +118,9 @@ export function Bar({
   const leadingRef = useRef<HTMLDivElement>(null);
   const trailingRef = useRef<HTMLDivElement>(null);
 
-  // UI-SPEC "The bar": search folds to the magnifier before anything else gives; past that Doing, Share and the
-  // Admin pill fold into More, the path to its last parts, and Undo and Redo into More too. Measured, never a
-  // breakpoint.
+  // UI-SPEC "The bar": search folds to the magnifier before anything else gives; past that the path to its last parts
+  // and the views into one menu, then Doing, Share and the Admin pill into More, and Undo and Redo into More too.
+  // Measured, never a breakpoint.
   const [fold, setFold] = useState(0);
   // r135: "About this Fathom" opens from the account menu, wherever the bar is.
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -170,11 +170,15 @@ export function Bar({
   // r31-motion: below 1440px search folds to its magnifier (Ctrl K still opens it).
   const windowWidth = useWindowWidth();
   const searchCollapsed = fold >= 1 || windowWidth < 1440;
-  const actionsFolded = fold >= 2;
-  const pathFolded = fold >= 3;
-  const editsFolded = fold >= 4;
-  // Last to give: the four views (and Work) become one menu naming the view you are on (a tablet, a phone).
-  const viewsMenu = fold >= 5;
+  // UI/UX audit 2 (ADR-0091: Undo, Redo, Doing and Share belong in the bar at every width): the path and the four views
+  // give way first, so a tablet keeps the edits and the actions; only then do Doing, Share and the Admin pill fold into
+  // More, and last of all Undo and Redo.
+  const pathFolded = fold >= 2;
+  const viewsMenu = fold >= 3;
+  // The design's own name ends in an ellipsis before anything with an action folds.
+  const shortTitle = fold >= 4;
+  const actionsFolded = fold >= 5;
+  const editsFolded = fold >= 6;
   const hasDoing = doing != null && doing.length > 0 && task == null;
   const hasEdits = place !== null;
   // A greyed Undo or Redo says why. Only while it is greyed: a reason left over on a button that can be pressed
@@ -192,7 +196,7 @@ export function Bar({
   const pathItems = pathFolded ? allPathItems.slice(switcherAt >= 0 ? switcherAt : Math.max(0, allPathItems.length - 2)) : allPathItems;
 
   return (
-    <div className={task != null ? 'shell-bar shell-bar--task' : 'shell-bar'} data-tone={task?.tone} ref={containerRef}>
+    <div className={(task != null ? 'shell-bar shell-bar--task' : 'shell-bar') + (shortTitle ? ' shell-bar--short-title' : '')} data-tone={task?.tone} ref={containerRef}>
       <div className="shell-bar__leading" ref={leadingRef}>
         {onHome ? (
           <button type="button" className="shell-bar__brand" onClick={onHome} {...hint('Home', BAR_HINT.home)}>

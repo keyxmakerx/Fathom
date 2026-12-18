@@ -45,6 +45,7 @@ export function Shell({
   look,
   layers,
   views,
+  viewsFolded,
   presence,
   zoom,
   onZoomIn,
@@ -347,6 +348,7 @@ export function Shell({
                 look={look}
                 layersExtra={layersExtra}
                 views={views}
+                viewsFolded={viewsFolded}
                 hiddenCablesCount={hiddenCablesCount}
                 onShowAllHiddenCables={onShowAllHiddenCables}
                 slotRef={sideRef}

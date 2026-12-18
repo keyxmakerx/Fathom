@@ -124,3 +124,14 @@ describe('the note of what is on show (the banner that names a save lay half und
     expect(stepBack).not.toMatch(/\.shell-canvas-bar(,|\s*$)/m);
   });
 });
+
+describe('the one View menu of a narrow tool row (UI/UX audit 2)', () => {
+  it('is a single trigger that holds Layers and Look and the saved views', async () => {
+    const { ViewMenu, VIEW_MENU_UNDER } = await import('./CanvasBar');
+    expect(VIEW_MENU_UNDER).toBe(900);
+    const markup = renderToStaticMarkup(createElement(ViewMenu, { layers, views: createElement('div', null, 'Saved views list') }));
+    expect(markup).toContain('data-testid="shell-view-menu"');
+    expect(markup).toContain('View ▾');
+    expect(markup).not.toContain('Layers ▾');
+  });
+});
