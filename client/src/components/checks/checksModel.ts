@@ -5,6 +5,7 @@ import type { CheckFinding, CheckSeverity, ChecksResult } from '../../engine/eng
 import { wholeLoadMsFor } from '../../engine/checksWorkerClient';
 import type { ClosetView } from '../drawing/contract';
 import { locatePort } from '../drawing/lookup';
+import { plural } from '../../util/words.ts';
 
 /** A word and a glyph per severity, never a colour (UI-SPEC "Look"). */
 export const SEVERITY: Record<CheckSeverity, { word: string; glyph: string }> = {
@@ -12,8 +13,6 @@ export const SEVERITY: Record<CheckSeverity, { word: string; glyph: string }> = 
   warn: { word: 'Warning', glyph: '▲' },
   idea: { word: 'Idea', glyph: '○' },
 };
-
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /** "2 warnings · 1 idea"; empty when there is nothing to count. */
 export function summaryText(r: Pick<ChecksResult, 'refuse' | 'warn' | 'idea'>): string {

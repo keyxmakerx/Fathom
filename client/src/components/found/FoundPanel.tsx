@@ -16,6 +16,7 @@ import { ago } from './status';
 import type { FoundLoad } from './useFound';
 import '../ai/ai.css';
 import './found.css';
+import { plural } from '../../util/words.ts';
 
 export interface FoundPanelProps {
   organisation: string;
@@ -29,8 +30,6 @@ export interface FoundPanelProps {
   /** Fixed time, for tests and screenshots. */
   now?: number;
 }
-
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 function words(e: unknown): string {
   return e instanceof Error ? e.message : 'That did not work.';

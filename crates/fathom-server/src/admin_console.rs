@@ -37,14 +37,7 @@ pub struct AdminConsoleState {
     pub client_address: ClientAddress,
 }
 
-impl crate::signed::SignedRoutes for AdminConsoleState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(AdminConsoleState, sessions: sessions, client_address: client_address);
 
 pub fn router(state: AdminConsoleState) -> Router {
     let health = crate::admin_health::router(state.clone());

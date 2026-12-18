@@ -11,6 +11,7 @@ import { SkeletonRows } from '../ui/Skeleton';
 import { useModal } from '../shell/useModal';
 import '../../styles/palette.css';
 import './readingEngines.css';
+import { plural } from '../../util/words.ts';
 
 export interface ReadingEnginesProps {
   organisationId: string;
@@ -27,10 +28,6 @@ function when(unix: number | null): string {
   return unix == null
     ? ''
     : new Date(unix * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-}
-
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
 }
 
 /** What one engine's row says about the version this design reads with. */

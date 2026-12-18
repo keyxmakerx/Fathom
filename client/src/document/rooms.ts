@@ -3,7 +3,7 @@
 // pixel); a room is a `Room` with its outline as `RoomCorner`s in millimetres, joined in `seq`
 // order. All of it hangs off the design's `Premises`. Pure, `Origin::Hand`, one batch per call.
 
-import { createPremises } from '../components/racks/emptyDesign';
+import { createPremises } from './emptyDesign';
 import { FieldValueError } from './edit';
 import {
   UnknownReferenceError,

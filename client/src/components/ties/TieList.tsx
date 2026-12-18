@@ -6,6 +6,7 @@ import { useId, useMemo, useState, type JSX } from 'react';
 import type { TiePair, TiePlan } from '../../document/portTies';
 import '../paste/paste.css';
 import './ties.css';
+import { plural } from '../../util/words.ts';
 
 export interface TieListProps {
   plan: TiePlan;
@@ -14,8 +15,6 @@ export interface TieListProps {
   onAddPorts: () => string | void;
   onSkip: () => void;
 }
-
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 export function TieList({ plan, onTie, onAddPorts, onSkip }: TieListProps): JSX.Element {
   const suggested = plan.rows.filter((r) => r.suggested !== null);

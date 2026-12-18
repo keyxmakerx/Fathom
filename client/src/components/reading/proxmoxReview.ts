@@ -23,6 +23,7 @@ import { asString, fieldValue, parseNodeId, readDeviceFields, type Document } fr
 import type { Actor } from '../../document/networks';
 import { viewOf } from '../../document/view';
 import { openCanvasSpots } from '../racks/canvasSpots';
+import { plural } from '../../util/words.ts';
 
 // ---------------------------------------------------------------------------
 // The reading, as the reader wrote it (helpers/reader/src/proxmox.rs, `walk`)
@@ -137,7 +138,6 @@ export interface ReviewRow {
   needs: string[];
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const lower = (s: string) => s.toLowerCase();
 
 function hostname(doc: Document, deviceId: string): string {

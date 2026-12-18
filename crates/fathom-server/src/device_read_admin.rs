@@ -33,14 +33,7 @@ pub struct DeviceReadAdminState {
     pub reader: Option<Arc<dyn Transport>>,
 }
 
-impl crate::signed::SignedRoutes for DeviceReadAdminState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(DeviceReadAdminState, sessions: sessions, client_address: client_address);
 
 pub fn router(state: DeviceReadAdminState) -> Router {
     Router::new()

@@ -5,7 +5,7 @@ import { addSketchPort, createRack, createShelf, createSketchDevice, createSurfa
 import { parseNodeId, type Document, type NodeKind } from '../../document/model';
 import { emptyDocument } from '../../document/model';
 import { viewOf, type ClosetView } from '../../document/view';
-import { createPremises } from '../racks/emptyDesign';
+import { createPremises } from '../../document/emptyDesign';
 import { benchSummary, bringInRows, pullOut, pushBack } from './benchItems';
 import { benchCables, benchLayout, benchPlates, portAt, portsFacing, U_COL } from './benchLayout';
 

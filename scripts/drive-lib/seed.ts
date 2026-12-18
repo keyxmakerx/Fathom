@@ -3,7 +3,7 @@
 
 import { setPortSpeed } from './document/portSpeed';
 import { parseCatalogueModel, type CatalogueModel } from './api/catalogue';
-import { createPremises } from './components/racks/emptyDesign';
+import { createPremises } from './document/emptyDesign';
 import { connectOneEnd, connectPorts, setCableField, type Sheath } from './document/cables';
 import {
   addSketchPort,

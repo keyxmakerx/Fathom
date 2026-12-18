@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { matchSuggestions } from './TagChips';
+import { matchSuggestions, organisationRenameRefusal } from './TagChips';
 
 const SUGGESTIONS = [
   { name: 'core', count: 3 },
@@ -52,5 +52,32 @@ describe('matchSuggestions', () => {
     const { filtered, showNewRow } = matchSuggestions('   ', SUGGESTIONS, new Set());
     expect(filtered).toEqual([]);
     expect(showNewRow).toBe(false);
+  });
+});
+
+describe('the organisation’s tags in Add tag (sign-off d86)', () => {
+  it('keeps the organisation’s tags first, as offered, then this design’s own', () => {
+    const offered = [
+      { name: 'pci', count: 0, organisation: { meaning: 'In scope for card payments' } },
+      { name: 'printers', count: 4 },
+    ];
+    const { filtered, showNewRow } = matchSuggestions('p', offered, new Set());
+    expect(filtered.map((s) => s.name)).toEqual(['pci', 'printers']);
+    expect(filtered[0]?.organisation?.meaning).toBe('In scope for card payments');
+    expect(showNewRow).toBe(true);
+  });
+});
+
+describe('renaming an organisation tag from a chip (sign-off d86)', () => {
+  const suggestions = [
+    { name: 'PCI', count: 2, organisation: { meaning: 'In scope for card payments' } },
+    { name: 'core', count: 1 },
+  ];
+  it('is refused, pointing to Steward › Tags, whatever the case', () => {
+    expect(organisationRenameRefusal('pci', 'pci-dss', suggestions)).toMatch(/Steward › Tags/);
+  });
+  it('lets this design’s own tags rename, and an unchanged name through', () => {
+    expect(organisationRenameRefusal('core', 'core-net', suggestions)).toBeNull();
+    expect(organisationRenameRefusal('PCI', 'PCI', suggestions)).toBeNull();
   });
 });

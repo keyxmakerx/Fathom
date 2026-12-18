@@ -6,11 +6,14 @@ it. Teaching and estate-of-record are co-equal goals.
 **Server product.** Data lives on the server; the browser is a window onto it. Multi-tenant, live
 multi-user editing, thousands of devices per design.
 
-**Status: built and green, not yet usable** (2026-12-11). Engine, server and client are in and every
-gate passes. Since the owner's walkthroughs (2026-09-22, 2026-09-27;
-ADR-0060, one canvas with detail added by degrees) work has followed the sign-off page's rounds as the
-owner answered them. Orders, the IP plan and Mail (part one) came in with the combined PR of 2026-12-11;
-nothing carries the "Not finished" mark. Decisions are in `docs/decisions/`; what exists is in `docs/STATE.md`.
+**Status: built and green, not yet usable** (2026-12-18). Engine, server and client are in and every
+gate passes. Main is at combined PR 7 (#480, 2026-12-13); migrations run through 0302; ADRs through 0108.
+Work follows the owner's sign-off page rounds (ADR-0060, one canvas with detail added by degrees).
+Decisions are in `docs/decisions/`; what exists is in `docs/STATE.md`.
+**Before beta:** close security gaps #104 and #120 and decide the PDF reader review; the owner reads the
+Checks rules and the vendor pages the trace cites; organisation-wide tags (#439) and F5 scope are open;
+estate-size speed (#459, #72); rehearse an upgrade and one restore (#382). The full list is
+`reviews/loose-ends-2026-12-18.md` in the project files.
 **"Usable" is the owner's word and means beta: polished, the app basically done, a few features allowed to be missing.** Green gates do not
 grant it; a walkthrough by the owner does. The backlog is in GitHub issues; `docs/NEXT.md` says how
 to work, and `docs/REBUILD-PLAN.md` holds the rebuild's reasoning.

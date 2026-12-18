@@ -78,6 +78,3 @@ export function useDrawnModels(organisationId: string | null): DrawnModels {
   return { loaded: entry.loaded, error: entry.error, steward: entry.list.steward, models: byModel(entry.list.versions), save, sign };
 }
 
-export function resetDrawnModelsForTests(): void {
-  entries.clear();
-}

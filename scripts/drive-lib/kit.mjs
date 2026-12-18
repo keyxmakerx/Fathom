@@ -4,6 +4,18 @@ import { webcrypto } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { listenerIsOurs, mustBeOurs } from './run.mjs';
 
+/**
+ * Sign in on the sign-in page at `url` and wait until the app has loaded. `settled` is what to wait
+ * for; the default is the Home screen, a drawing or the shell bar.
+ */
+export async function signIn(page, url, address, password, { settled: ready } = {}) {
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.locator('#signin-address').fill(address);
+  await page.locator('#signin-password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await (ready ?? page.locator('.home, .drawing, .shell-bar').first()).waitFor({ timeout: 20000 });
+}
+
 /** The names of the checks that failed, in order. A drive exits non-zero when this is not empty. */
 export const fails = [];
 

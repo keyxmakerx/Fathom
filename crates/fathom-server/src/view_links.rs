@@ -231,10 +231,10 @@ fn new_token() -> Result<(String, [u8; 32]), ViewLinkError> {
 /// Whether `token` has a link token's shape: `vl_` and 64 lowercase hex characters. Asked
 /// before anything touches the database.
 pub fn is_token_shaped(token: &str) -> bool {
-    token_hash(token).is_some()
+    parse_token(token).is_some()
 }
 
-fn token_hash(token: &str) -> Option<[u8; 32]> {
+fn parse_token(token: &str) -> Option<[u8; 32]> {
     let hex = token.strip_prefix(TOKEN_PREFIX)?;
     if hex.len() != 64
         || !hex
@@ -786,7 +786,7 @@ pub async fn open(
     watch: &EpochWatch,
     token: &str,
 ) -> Result<Opened, ViewLinkError> {
-    let hash = token_hash(token).ok_or(ViewLinkError::NotFound)?;
+    let hash = parse_token(token).ok_or(ViewLinkError::NotFound)?;
     tx.execute(
         "SELECT set_config('app.account_id', '', true), \
                 set_config('app.view_link_custody', 'yes', true)",
@@ -974,7 +974,7 @@ mod tests {
         let (token, hash) = new_token().unwrap();
         assert!(token.starts_with("vl_"));
         assert_eq!(token.len(), 3 + 64);
-        assert_eq!(token_hash(&token), Some(hash));
+        assert_eq!(parse_token(&token), Some(hash));
         let (other, _) = new_token().unwrap();
         assert_ne!(token, other);
         for bad in [
@@ -985,7 +985,7 @@ mod tests {
             &token.replacen("vl_", "inv_", 1),
             &format!("{token}0"),
         ] {
-            assert_eq!(token_hash(bad), None, "{bad}");
+            assert_eq!(parse_token(bad), None, "{bad}");
         }
     }
 }

@@ -108,11 +108,6 @@ export async function fetchPlanClashesElsewhere(organisationId: string, designId
   return parseClashes(await signedFetch('POST', path(organisationId), body({ design: designId, plan: planId })));
 }
 
-/** Open work in any design that meets things an order holds (ADR-0084 decision 18): [design, device, port or null]. */
-export async function fetchHeldClashes(organisationId: string, things: ReadonlyArray<readonly [string, string, string | null]>): Promise<ClashesAnswer> {
-  return parseClashes(await signedFetch('POST', path(organisationId), body({ things: things.map((t) => [...t]) })));
-}
-
 /** "W-41 Replace PSU" or the title alone before the work has a number. */
 export function clashName(c: Pick<ElsewhereClash, 'number' | 'title'>): string {
   return c.number != null ? `W-${c.number} ${c.title}` : c.title;

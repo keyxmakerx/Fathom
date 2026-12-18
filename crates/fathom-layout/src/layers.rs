@@ -474,11 +474,6 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
     }
 }
 
-/// The layers a kind is drawn at.
-pub fn layers_of(kind: NodeKind) -> LayerMask {
-    projection_of(kind).layers
-}
-
 /// `56` §4.1's four edge rows.
 ///
 /// Unlike [`projection_of`] this match **has a wildcard**, and the asymmetry is

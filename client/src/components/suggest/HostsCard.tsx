@@ -12,6 +12,7 @@ import { Reasons } from './Reasons';
 import { SuggestContext } from './suggestStore';
 import '../paste/paste.css';
 import './suggest.css';
+import { plural } from '../../util/words.ts';
 
 export interface HostsCardProps {
   doc: Document;
@@ -26,8 +27,6 @@ export interface HostsCardProps {
 }
 
 export const HOSTS_LINE = "Fathom read a MAC table: which hardware address each port has seen. A port that has seen one becomes a suggested device or cable; you accept them, all or one by one.";
-
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 function namedDevices(doc: Document): { id: string; name: string }[] {
   return doc.nodes

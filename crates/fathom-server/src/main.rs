@@ -18,6 +18,26 @@ use fathom_server::{db, keys, log_startup, migrate, rls, AppState};
 /// applied to configuration.
 const RETIRED_SINGLE_OPERATOR: &str = "FATHOM_SINGLE_OPERATOR is set, and it was retired by ADR-0055 decision 3. Remove it from the environment and start again. The second signature is now min(2, live independent operators), counted from the operator register: a deployment with one operator adds a colleague alone, after the 24-hour delay, and needs no switch to do it.";
 
+/// What the routers share: one session store, one epoch watch, one key ring, one address policy.
+struct Shared {
+    sessions: Arc<fathom_server::sessions::SessionStore>,
+    watch: Arc<fathom_server::grants::EpochWatch>,
+    operators: Arc<fathom_server::operators::OperatorStore>,
+    ring: Arc<keys::KeyRing>,
+    client_address: fathom_server::client_address::ClientAddress,
+    engine_ctx: Arc<fathom_server::engines::EngineContext>,
+    device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
+}
+
+/// The routers an account's requests reach, each built from its own state.
+struct Routers {
+    api: fathom_server::api::ApiState,
+    credential_api: fathom_server::api::CredentialApiState,
+    claim_api: fathom_server::api::ClaimApiState,
+    designs: fathom_server::design_api::DesignApiState,
+    ai_api: fathom_server::ai_api::AiApiState,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     // `43` §5.4: distroless has no shell or curl, so the binary is its own health
@@ -28,280 +48,30 @@ async fn main() -> ExitCode {
         return code;
     }
 
-    // Configuration BEFORE logging, so a bad configuration fails on stderr.
-    let config = match Config::from_env() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("fathom-server: {e}");
-            return ExitCode::from(2);
-        }
-    };
-
-    // ADR-0055 stream (b). Before the schema, logging or database: a deployment
-    // that believes a retired control is in force must not get a running server.
-    // See `RETIRED_SINGLE_OPERATOR`.
-    if config.single_operator {
-        eprintln!("fathom-server: {RETIRED_SINGLE_OPERATOR}");
-        return ExitCode::from(2);
+    match serve().await {
+        Ok(code) | Err(code) => code,
     }
+}
 
-    // The schema tree, like the config: read before logging, fail on stderr. A
-    // schema that fails to parse or fails its own gates (`engine::EngineState::load`)
-    // is as fundamental as a missing DATABASE_URL (`FATHOM_SCHEMA_ROOT`,
-    // `config.rs`).
-    let engine = match EngineState::load(std::path::Path::new(&config.schema_root)) {
-        Ok(e) => Arc::new(e),
-        Err(e) => {
-            eprintln!("fathom-server: {e}");
-            return ExitCode::from(7);
-        }
-    };
-
-    tracing_subscriber::fmt()
-        .with_max_level(config.log_level.to_tracing())
-        // No ANSI. RUSTSEC-2025-0055 is untrusted input logged with escape sequences
-        // intact; 0.3.23 escapes them and the `ansi` feature is off in the manifest.
-        // This line is the third layer.
-        .with_ansi(false)
-        .with_target(true)
-        .init();
-
-    // The redacted URL, never the real one. `Config::database_for_logging` fails
-    // safe: anything it cannot parse confidently is fully redacted. It lives in the
-    // library so G6's test drives this exact line.
-    log_startup(&config);
-
-    let pool = match open_database(&config).await {
-        Ok(p) => p,
-        Err(code) => return code,
-    };
+/// One start, in order. A step that cannot go on answers the exit code the process ends with;
+/// the order of these lines is the order of the start, and several steps depend on an earlier one.
+async fn serve() -> Result<ExitCode, ExitCode> {
+    let config = load_config()?;
+    let engine = load_schema(&config)?;
+    init_logging(&config);
+    let pool = open_database(&config).await?;
 
     // ---- The keys, and the check that must run before any read ----
     //
-    // ADR-0043 §4: *"a restore with the wrong key must report 'this database was
-    // encrypted under master key a41f...; the configured key is 9c02...' rather than
-    // surfacing as an AEAD tag failure that reads like corruption."*
-    //
-    // `Arc` because the shipper holds it too: `audit::spawn`'s threshold entries are
-    // sealed site-chain entries, so the background task needs the chain master.
-    let ring = match keys::KeyRing::load(&config.master_key, &config.chain_key, true) {
-        Ok(r) => Arc::new(r),
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                master_key = %config.master_key.describe(),
-                chain_key = %config.chain_key.describe(),
-                "refusing to start: the key material could not be loaded"
-            );
-            return ExitCode::from(10);
-        }
-    };
+    // ADR-0043 §4: a restore with the wrong key must say so, not surface as an AEAD tag failure.
+    // `Arc` because the shipper holds the ring too.
+    let ring = load_key_ring(&config)?;
+    let fathom_key = load_vault_key(&config, &ring)?;
+    let outside = outside_vaults(&config)?;
+    register_keys(&pool, &ring).await?;
 
-    // ADR-0071: the vault's own root, for Fathom's copies of the logins people let it use. A
-    // third key so that the database and the master key together still open no login; refused
-    // if it is either of the other two.
-    // A keys volume from before 2026-10-25 has no `vault.key`, and an install whose compose
-    // front end kept the old compose text never runs the key step that writes one (the `db`
-    // container's start since 2026-10-31, a one-shot `keys-init` before that). That
-    // server starts with the vault's Fathom copies and outside vaults off and says what to do,
-    // rather than crash-looping on an image update (`FathomKey::load_at_startup`).
-    let fathom_key = match fathom_server::vault_fathom::FathomKey::load_at_startup(
-        &config.vault_key,
-    ) {
-        Ok(Some(k)) if k.id() == ring.master_key_id() || k.id() == ring.chain_key_id() => {
-            tracing::error!(
-                vault_key = %config.vault_key.describe(),
-                "refusing to start: vault.key is the same 32 bytes as the master key or the chain key"
-            );
-            return ExitCode::from(10);
-        }
-        Ok(Some(k)) => {
-            tracing::info!(
-                vault_key_id = %k.id(),
-                vault_key_source = %k.describe_source(),
-                "vault key loaded"
-            );
-            Some(Arc::new(k))
-        }
-        Ok(None) => {
-            tracing::warn!(
-                vault_key = %config.vault_key.describe(),
-                "vault.key does not exist and this server cannot create it, so letting Fathom \
-                 use logins and outside vaults are off; everything else works. Update this \
-                 install's compose file to the current compose.yaml and redeploy: its db container \
-                 makes vault.key at start and leaves the other keys alone (docs/RUNNING-IT.md)"
-            );
-            None
-        }
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                vault_key = %config.vault_key.describe(),
-                "refusing to start: the vault key could not be loaded"
-            );
-            return ExitCode::from(10);
-        }
-    };
-    // ADR-0071 part four: the one outbound HTTPS client, for people's outside vaults.
-    let outside = match fathom_server::vault_outside::https::Https::new(
-        config.outside_vault_ca.as_deref(),
-        config.outside_vault_hosts.clone().unwrap_or_default(),
-    ) {
-        Ok(net) => Arc::new(fathom_server::vault_outside::Outside {
-            net: Box::new(net),
-            allowed_hosts: config.outside_vault_hosts.clone(),
-            pgp: config.passbolt_helper.clone().map(|path| {
-                Box::new(fathom_server::vault_outside::passbolt::SocketPgp { path })
-                    as Box<dyn fathom_server::vault_outside::passbolt::Pgp>
-            }),
-        }),
-        Err(e) => {
-            tracing::error!(error = %e, "refusing to start: the outside vault CA file could not be read");
-            return ExitCode::from(10);
-        }
-    };
-    {
-        let (master_source, chain_source) = ring.describe_sources();
-        // ADR-0043 §10: the key file gets its own named volume and a startup log line
-        // saying that volume must never be archived with the database. "Tar all the
-        // volumes" would otherwise put both halves in one archive.
-        tracing::info!(
-            master_key_id = %ring.master_key_id(),
-            master_key_source = %master_source,
-            chain_key_id = %ring.chain_key_id(),
-            chain_key_source = %chain_source,
-            "keys loaded. The key volume must never be archived with a database backup: \
-             together they are both halves. Copy it off the machine, somewhere the database \
-             backups are not, and test a restore with it."
-        );
-    }
-
-    match pool.get().await {
-        Ok(client) => {
-            if let Err(e) = keys::register_master_key(&client, &ring).await {
-                tracing::error!(error = %e, "refusing to start");
-                return ExitCode::from(11);
-            }
-            // The same stamp for the other root. Without it a lost chain key file (which
-            // `KeyRing::load(..., true)` silently recreates) makes every history report
-            // "broken at entry 1": an operator error rendered as an attack.
-            if let Err(e) = keys::register_chain_master_key(&client, &ring).await {
-                tracing::error!(error = %e, "refusing to start");
-                return ExitCode::from(11);
-            }
-        }
-        Err(e) => {
-            tracing::error!(kind = %summarise(&e), "could not reach the database at startup");
-            return ExitCode::from(5);
-        }
-    }
-
-    // ---- The site chain, and the deployment identity it is sealed under ----
-    //
-    // `docs/PHASE-2-ADMIN-AND-AUDIT-DESIGN.md` §7.1 derives the site chain key over
-    // a `deployment_id`, stamped on first start and never changed. §7.2's
-    // `deployment_started` is appended on every start, so an unauthorised restart
-    // is a row somebody can point at.
-    let deployment = match pool.get().await {
-        Ok(mut client) => {
-            let registered = match fathom_server::chains::register_deployment(&**client).await {
-                Ok(id) => id,
-                Err(e) => {
-                    tracing::error!(error = %e, "could not establish this deployment's identity");
-                    return ExitCode::from(12);
-                }
-            };
-            let tx = match client.transaction().await {
-                Ok(tx) => tx,
-                Err(e) => {
-                    tracing::error!(error = %e, "could not open a transaction for the site chain");
-                    return ExitCode::from(12);
-                }
-            };
-            let appended = fathom_server::chains::record_deployment_started(
-                &tx,
-                &ring,
-                &registered,
-                // The newest migration's number, not the count: numbers can have gaps while
-                // work that claimed them is still unmerged (0064 to 0067 against 0068).
-                migrate::MIGRATIONS.last().map_or(0, |m| m.version),
-            )
-            .await;
-            match appended {
-                Ok(entry) => {
-                    if let Err(e) = tx.commit().await {
-                        tracing::error!(error = %e, "could not commit the site chain entry");
-                        return ExitCode::from(12);
-                    }
-                    tracing::info!(
-                        deployment = %registered,
-                        site_chain_seq = entry.seq,
-                        "site chain appended: deployment_started"
-                    );
-                }
-                Err(e) => {
-                    // Refuse to start rather than serve with no site chain: an audit trail that
-                    // begins whenever it happened to work cannot be reasoned about.
-                    tracing::error!(error = %e, "could not append to the site chain");
-                    return ExitCode::from(12);
-                }
-            }
-            registered
-        }
-        Err(e) => {
-            tracing::error!(kind = %summarise(&e), "could not reach the database at startup");
-            return ExitCode::from(5);
-        }
-    };
-
-    // ---- Shipping the trail off the box (§9) ----
-    //
-    // **The absence of a destination is stated, not tolerated silently.** §9 permits
-    // no witness but requires it to be permanently marked; §7.4 forbids calling an
-    // un-countersigned target an anchor. Receipts are deferred (§15.6), so the
-    // deployment is `unwitnessed` either way and the line says so in both branches.
-    match &config.audit_syslog {
-        Some(target) => {
-            tracing::info!(
-                destination = %target,
-                deployment = %deployment,
-                "audit shipping enabled: one RFC 5424 line per sealed entry over TCP. Entries \
-                 spool in PostgreSQL when the destination is unreachable and drain in order when \
-                 it returns; nothing is dropped and shipping never blocks a write. This \
-                 deployment is UNWITNESSED: no countersigned receipt exists yet, so the \
-                 destination is a folder and not an anchor."
-            );
-            fathom_server::audit::spawn(
-                pool.clone(),
-                target.clone(),
-                fathom_server::audit::DEFAULT_INTERVAL,
-                config.audit_spool_bounds,
-                Arc::clone(&ring),
-                deployment.clone(),
-                fathom_server::db::listener_config(&config).ok(),
-            );
-        }
-        None => {
-            tracing::info!(
-                deployment = %deployment,
-                "FATHOM_AUDIT_SYSLOG is not set: audit entries are SPOOL-ONLY. Every sealed \
-                 entry is written and queued in PostgreSQL, and nothing ships anywhere. This \
-                 deployment is UNWITNESSED: nothing outside this machine holds a copy of the \
-                 audit trail, so a party who holds the machine holds all of it."
-            );
-        }
-    }
-
-    // ---- The access lines, to a log server too, when one is named ----
-    if let Some(target) = &config.access_syslog {
-        tracing::info!(
-            destination = %target,
-            "access lines for the operator console and sign-in are also sent to this log \
-             server, one RFC 5424 line each over TCP, best effort: a line that cannot be sent \
-             is dropped and counted, and this log keeps it."
-        );
-        fathom_server::access_ship::start(target.clone());
-    }
+    let deployment = start_site_chain(&pool, &ring).await?;
+    start_shippers(&config, &pool, &ring, &deployment);
 
     // ---- Sessions, and the first routes that need one ----
     //
@@ -309,29 +79,7 @@ async fn main() -> ExitCode {
     // chain master (for the site-scoped row key a session MAC uses), the deployment
     // identity (in every challenge) and §13 item 7's limits. `EpochWatch` is the one
     // per-process value §3.4 step 3 asks for.
-    // ADR-0100: passkeys are scoped to FATHOM_PUBLIC_URL's host, the one address people open
-    // Fathom at (the same setting mail links use). Unset, or an address that cannot be an RP ID
-    // (an IP address), turns passkeys off and says why; the app code is unaffected.
-    let passkey_rp = match config.public_url.as_deref() {
-        None => {
-            tracing::warn!(
-                "FATHOM_PUBLIC_URL is not set, so passkeys are off: people sign in with the code \
-                 from their authenticator app. Set it to the address people open Fathom at."
-            );
-            None
-        }
-        Some(url) => match fathom_server::webauthn::RelyingParty::from_public_url(url) {
-            Ok(rp) => Some(rp),
-            Err(why) => {
-                tracing::warn!(
-                    reason = why,
-                    "FATHOM_PUBLIC_URL cannot scope a passkey, so passkeys are off; a passkey \
-                     needs https:// and a domain name, or http://localhost"
-                );
-                None
-            }
-        },
-    };
+    let passkey_rp = passkey_relying_party(&config);
     let sessions = Arc::new(
         fathom_server::sessions::SessionStore::new(
             pool.clone(),
@@ -347,30 +95,7 @@ async fn main() -> ExitCode {
     // out when nobody is signed in. It reads only each order's plain next-due time, and opens an
     // order as the system account once that time has passed.
     fathom_server::orders::spawn_clock(pool.clone(), Arc::clone(&ring), Arc::clone(&watch));
-    // One address policy for every route that counts one
-    // (`src/client_address.rs`). Parsed from text the config already validated, so
-    // the `expect` cannot fire.
-    let client_address = fathom_server::client_address::ClientAddress::new(
-        config.trusted_client_ip_header.clone(),
-        fathom_server::client_address::parse_trusted_proxies(&config.trusted_proxies.join(","))
-            .expect("config refuses an unparseable FATHOM_TRUSTED_PROXIES"),
-    )
-    .with_hops(config.forwarded_hops);
-    match client_address.header_name() {
-        None => tracing::warn!(
-            "client addresses: the peer. Behind a reverse proxy that is the proxy, so every \
-             client shares one sign-in rate-limit bucket and one address in the audit trail, \
-             and ADR-0057 decision 7's session address binding compares the proxy with itself \
-             and never ends a session; \
-             set FATHOM_TRUSTED_PROXIES to the proxy's address or range to count clients apart"
-        ),
-        Some(header) => tracing::info!(
-            header,
-            trusted_proxies = ?config.trusted_proxies,
-            hops = client_address.hops(),
-            "client addresses: the forwarding header, believed only from the trusted proxies"
-        ),
-    }
+    let client_address = client_address_policy(&config);
     let api = fathom_server::api::ApiState {
         sessions: Arc::clone(&sessions),
         watch: Arc::clone(&watch),
@@ -386,83 +111,10 @@ async fn main() -> ExitCode {
     // read would let an authenticated caller force disk work. A catalogue that will
     // not load is a startup failure with file and line. `load_catalogue` wants the
     // directory holding both `corpus/` and `schema/`, `schema_root`'s parent.
-    let corpus_root = std::path::Path::new(&config.schema_root)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .to_path_buf();
-    let catalogue = match fathom_server::design_api::load_catalogue(&corpus_root) {
-        Ok(models) => {
-            tracing::info!(
-                models = models.len(),
-                root = %corpus_root.display(),
-                "equipment catalogue loaded"
-            );
-            Arc::new(models)
-        }
-        Err(e) => {
-            tracing::error!(
-                file = %e.file,
-                line = e.line,
-                gate = ?e.gate,
-                message = %e.message,
-                root = %corpus_root.display(),
-                "the equipment catalogue could not be loaded; refusing to start"
-            );
-            return ExitCode::from(8);
-        }
-    };
-    let explainers = match fathom_server::design_api::load_explainers(&corpus_root) {
-        Ok(entries) => {
-            tracing::info!(entries = entries.len(), "explainers loaded");
-            Arc::new(entries)
-        }
-        Err(e) => {
-            tracing::error!(
-                file = %e.file,
-                line = e.line,
-                message = %e.message,
-                root = %corpus_root.display(),
-                "the corpus could not be loaded; refusing to start"
-            );
-            return ExitCode::from(8);
-        }
-    };
-    // ADR-0044 Phase 5: the image's engines, built from the tree and checked once here. One the
-    // tree cannot build, or that fails its own check, would be an engine the image cannot serve,
-    // so it stops the start like a catalogue that will not load.
-    let engine_ctx = match fathom_server::engines::EngineContext::load(
-        &corpus_root,
-        engine.schema(),
-    ) {
-        Ok((ctx, warnings)) => {
-            for warning in warnings {
-                tracing::warn!(%warning, "an image engine's signature was left off");
-            }
-            Arc::new(ctx)
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "the image's engines could not be built; refusing to start");
-            return ExitCode::from(8);
-        }
-    };
-    let sessions_for_firmware = Arc::clone(&sessions);
-    let watch_for_firmware = Arc::clone(&watch);
-    let watch_for_credentials = Arc::clone(&watch);
+    let (catalogue, explainers, engine_ctx) = load_corpus(&config, &engine)?;
     // ADR-0063: the design heads and the stream hub, and the one connection that
     // listens for commits and authority changes made by any process.
-    let head_bytes = std::env::var("FATHOM_HEAD_CACHE_BYTES")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(fathom_server::live::DEFAULT_HEAD_BYTES);
-    let live =
-        fathom_server::live::Live::new(fathom_server::live::DEFAULT_HEAD_THREADS, head_bytes);
-    match fathom_server::db::listener_config(&config) {
-        Ok(listener) => live.listen(listener),
-        Err(e) => {
-            tracing::error!(error = %e, "the live listener could not be configured; refusing to start");
-            return ExitCode::from(8);
-        }
-    }
+    let live = start_live(&config)?;
     // ADR-0072 decision 13: the connector exists only when the operator named the address
     // AI apps reach this server at.
     let ai_connector = config.ai_connector.clone().map(Arc::new);
@@ -493,7 +145,7 @@ async fn main() -> ExitCode {
     let ship_fathom_key = fathom_key.clone();
     let designs = fathom_server::design_api::DesignApiState {
         sessions: Arc::clone(&sessions),
-        watch,
+        watch: Arc::clone(&watch),
         ring: Arc::clone(&ring),
         fathom_key,
         outside,
@@ -518,6 +170,620 @@ async fn main() -> ExitCode {
         deployment.clone(),
     ));
 
+    let mail = start_mail(&config, &pool, &ring, &operators)?;
+    start_log_shipping(&config, &pool, &ring, ship_fathom_key);
+    let (placement, placement_refresher) = start_placement(&pool, &ring, &deployment).await?;
+
+    // First start mints the first operator. ADR-0057 decision 1: no token file; the
+    // one-time setup secret is minted once below, after this block, for every
+    // shape (first start, adoption, any still-pending start).
+    //
+    // The first operator is named after the notice address, which the installer
+    // already knows and which the console shows beside their operator id.
+    let notice_address = config.operator_notice_address.clone().unwrap_or_default();
+    reseal_legacy_operators(&operators).await?;
+    seed_image_engines(&pool, &ring, &deployment, &engine_ctx).await?;
+    bootstrap_first_operator(&operators, &config, &notice_address).await?;
+    let (credentials_for_setup, setup_secret) = open_setup(
+        &config,
+        &pool,
+        &ring,
+        &deployment,
+        &operators,
+        &notice_address,
+    )
+    .await;
+    report_operator_register(&operators).await?;
+    let firmware = open_firmware(&config, &pool, &operators, &client_address)?;
+    let client_root = open_client_root(&config)?;
+
+    // ---- ADR-0055 stream (a): the credential routes ----
+    //
+    // Built before `AdminState` takes `sessions` and `operators` by value. Its own
+    // state, not a widened `ApiState` (see `api::CredentialApiState`).
+    let credential_api = fathom_server::api::CredentialApiState {
+        sessions: Arc::clone(&sessions),
+        // The same store the setup-secret check built: one pool, ring and deployment id.
+        credentials: Arc::new(credentials_for_setup.with_mail(Arc::clone(&mail))),
+        operators: Arc::clone(&operators),
+        setup_secret,
+        client_address: client_address.clone(),
+        watch: Arc::clone(&watch),
+        passkeys: Some(Arc::new(fathom_server::passkeys::PasskeyStore::new(
+            pool.clone(),
+            Arc::clone(&ring),
+            deployment.clone(),
+            passkey_rp,
+        ))),
+    };
+
+    // ---- ADR-0057 decision 5: the organisation claim ----
+    //
+    // Built before `AdminState` takes `operators` by value.
+    let claim_api = fathom_server::api::ClaimApiState {
+        sessions: Arc::clone(&sessions),
+        operators: Arc::clone(&operators),
+        client_address: client_address.clone(),
+    };
+
+    let admin = fathom_server::admin::AdminState {
+        // ADR-0055 stream (c): cloned, not moved; the placement router needs the same
+        // session store.
+        sessions: Arc::clone(&sessions),
+        operators: Arc::clone(&operators),
+        ring: Arc::clone(&ring),
+        client_address: client_address.clone(),
+    };
+    tracing::info!(
+        window_seconds = config.sign_in_limits.window.as_secs(),
+        max_per_account = config.sign_in_limits.max_per_account,
+        max_per_source = config.sign_in_limits.max_per_source,
+        "sign-in limits"
+    );
+
+    let health = Arc::new(HealthState {
+        pool,
+        timeout: config.health_timeout,
+    });
+
+    let listener = match tokio::net::TcpListener::bind(&config.bind).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::error!(error = %e, bind = %config.bind, "could not bind");
+            return Err(ExitCode::from(6));
+        }
+    };
+
+    tracing::info!(bind = %config.bind, "listening");
+
+    let exposure = console_exposure(&config, &client_address, &placement);
+    let shared = Shared {
+        sessions: Arc::clone(&sessions),
+        watch: Arc::clone(&watch),
+        operators: Arc::clone(&operators),
+        ring: Arc::clone(&ring),
+        client_address: client_address.clone(),
+        engine_ctx: Arc::clone(&engine_ctx),
+        device_reader: device_reader.clone(),
+    };
+    let admin_router = admin_router(&shared, admin, &placement, &exposure);
+    let routers = Routers {
+        api,
+        credential_api,
+        claim_api,
+        designs,
+        ai_api,
+    };
+    let app = assemble_app(
+        &shared,
+        &config,
+        health,
+        engine,
+        exposure,
+        routers,
+        admin_router,
+        firmware,
+        client_root,
+    );
+    let served = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await;
+
+    // Stopped here so a shutdown does not leave a task holding a pooled connection.
+    placement_refresher.abort();
+
+    match served {
+        Ok(()) => {
+            tracing::info!("stopped cleanly");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "stopped with an error");
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// The configuration, before logging, so a bad one fails on stderr.
+fn load_config() -> Result<Config, ExitCode> {
+    // Configuration BEFORE logging, so a bad configuration fails on stderr.
+    let config = match Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("fathom-server: {e}");
+            return Err(ExitCode::from(2));
+        }
+    };
+
+    // ADR-0055 stream (b). Before the schema, logging or database: a deployment
+    // that believes a retired control is in force must not get a running server.
+    // See `RETIRED_SINGLE_OPERATOR`.
+    if config.single_operator {
+        eprintln!("fathom-server: {RETIRED_SINGLE_OPERATOR}");
+        return Err(ExitCode::from(2));
+    }
+    Ok(config)
+}
+
+/// The schema tree, read before logging like the configuration.
+fn load_schema(config: &Config) -> Result<Arc<EngineState>, ExitCode> {
+    // The schema tree, like the config: read before logging, fail on stderr. A
+    // schema that fails to parse or fails its own gates (`engine::EngineState::load`)
+    // is as fundamental as a missing DATABASE_URL (`FATHOM_SCHEMA_ROOT`,
+    // `config.rs`).
+    let engine = match EngineState::load(std::path::Path::new(&config.schema_root)) {
+        Ok(e) => Arc::new(e),
+        Err(e) => {
+            eprintln!("fathom-server: {e}");
+            return Err(ExitCode::from(7));
+        }
+    };
+    Ok(engine)
+}
+
+/// The log subscriber, and the one line that says what is configured.
+fn init_logging(config: &Config) {
+    tracing_subscriber::fmt()
+        .with_max_level(config.log_level.to_tracing())
+        // No ANSI. RUSTSEC-2025-0055 is untrusted input logged with escape sequences
+        // intact; 0.3.23 escapes them and the `ansi` feature is off in the manifest.
+        // This line is the third layer.
+        .with_ansi(false)
+        .with_target(true)
+        .init();
+
+    // The redacted URL, never the real one. `Config::database_for_logging` fails
+    // safe: anything it cannot parse confidently is fully redacted. It lives in the
+    // library so G6's test drives this exact line.
+    log_startup(config);
+}
+
+/// The master and chain keys.
+fn load_key_ring(config: &Config) -> Result<Arc<keys::KeyRing>, ExitCode> {
+    // ---- The keys, and the check that must run before any read ----
+    //
+    // ADR-0043 §4: *"a restore with the wrong key must report 'this database was
+    // encrypted under master key a41f...; the configured key is 9c02...' rather than
+    // surfacing as an AEAD tag failure that reads like corruption."*
+    //
+    // `Arc` because the shipper holds it too: `audit::spawn`'s threshold entries are
+    // sealed site-chain entries, so the background task needs the chain master.
+    let ring = match keys::KeyRing::load(&config.master_key, &config.chain_key, true) {
+        Ok(r) => Arc::new(r),
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                master_key = %config.master_key.describe(),
+                chain_key = %config.chain_key.describe(),
+                "refusing to start: the key material could not be loaded"
+            );
+            return Err(ExitCode::from(10));
+        }
+    };
+    Ok(ring)
+}
+
+/// The vault key, which may be absent (the vault's copies are then off).
+fn load_vault_key(
+    config: &Config,
+    ring: &keys::KeyRing,
+) -> Result<Option<Arc<fathom_server::vault_fathom::FathomKey>>, ExitCode> {
+    // ADR-0071: the vault's own root, for Fathom's copies of the logins people let it use. A
+    // third key so that the database and the master key together still open no login; refused
+    // if it is either of the other two.
+    // A keys volume from before 2026-10-25 has no `vault.key`, and an install whose compose
+    // front end kept the old compose text never runs the key step that writes one (the `db`
+    // container's start since 2026-10-31, a one-shot `keys-init` before that). That
+    // server starts with the vault's Fathom copies and outside vaults off and says what to do,
+    // rather than crash-looping on an image update (`FathomKey::load_at_startup`).
+    let fathom_key = match fathom_server::vault_fathom::FathomKey::load_at_startup(
+        &config.vault_key,
+    ) {
+        Ok(Some(k)) if k.id() == ring.master_key_id() || k.id() == ring.chain_key_id() => {
+            tracing::error!(
+                vault_key = %config.vault_key.describe(),
+                "refusing to start: vault.key is the same 32 bytes as the master key or the chain key"
+            );
+            return Err(ExitCode::from(10));
+        }
+        Ok(Some(k)) => {
+            tracing::info!(
+                vault_key_id = %k.id(),
+                vault_key_source = %k.describe_source(),
+                "vault key loaded"
+            );
+            Some(Arc::new(k))
+        }
+        Ok(None) => {
+            tracing::warn!(
+                vault_key = %config.vault_key.describe(),
+                "vault.key does not exist and this server cannot create it, so letting Fathom \
+                 use logins and outside vaults are off; everything else works. Update this \
+                 install's compose file to the current compose.yaml and redeploy: its db container \
+                 makes vault.key at start and leaves the other keys alone (docs/RUNNING-IT.md)"
+            );
+            None
+        }
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                vault_key = %config.vault_key.describe(),
+                "refusing to start: the vault key could not be loaded"
+            );
+            return Err(ExitCode::from(10));
+        }
+    };
+    Ok(fathom_key)
+}
+
+/// The one outbound HTTPS client, for people's outside vaults.
+fn outside_vaults(config: &Config) -> Result<Arc<fathom_server::vault_outside::Outside>, ExitCode> {
+    // ADR-0071 part four: the one outbound HTTPS client, for people's outside vaults.
+    let outside = match fathom_server::vault_outside::https::Https::new(
+        config.outside_vault_ca.as_deref(),
+        config.outside_vault_hosts.clone().unwrap_or_default(),
+    ) {
+        Ok(net) => Arc::new(fathom_server::vault_outside::Outside {
+            net: Box::new(net),
+            allowed_hosts: config.outside_vault_hosts.clone(),
+            pgp: config.passbolt_helper.clone().map(|path| {
+                Box::new(fathom_server::vault_outside::passbolt::SocketPgp { path })
+                    as Box<dyn fathom_server::vault_outside::passbolt::Pgp>
+            }),
+        }),
+        Err(e) => {
+            tracing::error!(error = %e, "refusing to start: the outside vault CA file could not be read");
+            return Err(ExitCode::from(10));
+        }
+    };
+    Ok(outside)
+}
+
+/// Says where the keys came from, and stamps both with the database that holds their data.
+async fn register_keys(
+    pool: &deadpool_postgres::Pool,
+    ring: &keys::KeyRing,
+) -> Result<(), ExitCode> {
+    {
+        let (master_source, chain_source) = ring.describe_sources();
+        // ADR-0043 §10: the key file gets its own named volume and a startup log line
+        // saying that volume must never be archived with the database. "Tar all the
+        // volumes" would otherwise put both halves in one archive.
+        tracing::info!(
+            master_key_id = %ring.master_key_id(),
+            master_key_source = %master_source,
+            chain_key_id = %ring.chain_key_id(),
+            chain_key_source = %chain_source,
+            "keys loaded. The key volume must never be archived with a database backup: \
+             together they are both halves. Copy it off the machine, somewhere the database \
+             backups are not, and test a restore with it."
+        );
+    }
+
+    match pool.get().await {
+        Ok(client) => {
+            if let Err(e) = keys::register_master_key(&client, ring).await {
+                tracing::error!(error = %e, "refusing to start");
+                return Err(ExitCode::from(11));
+            }
+            // The same stamp for the other root. Without it a lost chain key file (which
+            // `KeyRing::load(..., true)` silently recreates) makes every history report
+            // "broken at entry 1": an operator error rendered as an attack.
+            if let Err(e) = keys::register_chain_master_key(&client, ring).await {
+                tracing::error!(error = %e, "refusing to start");
+                return Err(ExitCode::from(11));
+            }
+        }
+        Err(e) => {
+            tracing::error!(kind = %summarise(&e), "could not reach the database at startup");
+            return Err(ExitCode::from(5));
+        }
+    }
+    Ok(())
+}
+
+/// The deployment identity, and this start's entry on the site chain.
+async fn start_site_chain(
+    pool: &deadpool_postgres::Pool,
+    ring: &keys::KeyRing,
+) -> Result<String, ExitCode> {
+    // ---- The site chain, and the deployment identity it is sealed under ----
+    //
+    // `docs/PHASE-2-ADMIN-AND-AUDIT-DESIGN.md` §7.1 derives the site chain key over
+    // a `deployment_id`, stamped on first start and never changed. §7.2's
+    // `deployment_started` is appended on every start, so an unauthorised restart
+    // is a row somebody can point at.
+    let deployment = match pool.get().await {
+        Ok(mut client) => {
+            let registered = match fathom_server::chains::register_deployment(&**client).await {
+                Ok(id) => id,
+                Err(e) => {
+                    tracing::error!(error = %e, "could not establish this deployment's identity");
+                    return Err(ExitCode::from(12));
+                }
+            };
+            let tx = match client.transaction().await {
+                Ok(tx) => tx,
+                Err(e) => {
+                    tracing::error!(error = %e, "could not open a transaction for the site chain");
+                    return Err(ExitCode::from(12));
+                }
+            };
+            let appended = fathom_server::chains::record_deployment_started(
+                &tx,
+                ring,
+                &registered,
+                // The newest migration's number, not the count: numbers can have gaps while
+                // work that claimed them is still unmerged (0064 to 0067 against 0068).
+                migrate::MIGRATIONS.last().map_or(0, |m| m.version),
+            )
+            .await;
+            match appended {
+                Ok(entry) => {
+                    if let Err(e) = tx.commit().await {
+                        tracing::error!(error = %e, "could not commit the site chain entry");
+                        return Err(ExitCode::from(12));
+                    }
+                    tracing::info!(
+                        deployment = %registered,
+                        site_chain_seq = entry.seq,
+                        "site chain appended: deployment_started"
+                    );
+                }
+                Err(e) => {
+                    // Refuse to start rather than serve with no site chain: an audit trail that
+                    // begins whenever it happened to work cannot be reasoned about.
+                    tracing::error!(error = %e, "could not append to the site chain");
+                    return Err(ExitCode::from(12));
+                }
+            }
+            registered
+        }
+        Err(e) => {
+            tracing::error!(kind = %summarise(&e), "could not reach the database at startup");
+            return Err(ExitCode::from(5));
+        }
+    };
+    Ok(deployment)
+}
+
+/// Shipping the audit trail and the access lines off the box, when a destination is named.
+fn start_shippers(
+    config: &Config,
+    pool: &deadpool_postgres::Pool,
+    ring: &Arc<keys::KeyRing>,
+    deployment: &str,
+) {
+    // ---- Shipping the trail off the box (§9) ----
+    //
+    // **The absence of a destination is stated, not tolerated silently.** §9 permits
+    // no witness but requires it to be permanently marked; §7.4 forbids calling an
+    // un-countersigned target an anchor. Receipts are deferred (§15.6), so the
+    // deployment is `unwitnessed` either way and the line says so in both branches.
+    match &config.audit_syslog {
+        Some(target) => {
+            tracing::info!(
+                destination = %target,
+                deployment = %deployment,
+                "audit shipping enabled: one RFC 5424 line per sealed entry over TCP. Entries \
+                 spool in PostgreSQL when the destination is unreachable and drain in order when \
+                 it returns; nothing is dropped and shipping never blocks a write. This \
+                 deployment is UNWITNESSED: no countersigned receipt exists yet, so the \
+                 destination is a folder and not an anchor."
+            );
+            fathom_server::audit::spawn(
+                pool.clone(),
+                target.clone(),
+                fathom_server::audit::DEFAULT_INTERVAL,
+                config.audit_spool_bounds,
+                Arc::clone(ring),
+                deployment.to_owned(),
+                fathom_server::db::listener_config(config).ok(),
+            );
+        }
+        None => {
+            tracing::info!(
+                deployment = %deployment,
+                "FATHOM_AUDIT_SYSLOG is not set: audit entries are SPOOL-ONLY. Every sealed \
+                 entry is written and queued in PostgreSQL, and nothing ships anywhere. This \
+                 deployment is UNWITNESSED: nothing outside this machine holds a copy of the \
+                 audit trail, so a party who holds the machine holds all of it."
+            );
+        }
+    }
+
+    // ---- The access lines, to a log server too, when one is named ----
+    if let Some(target) = &config.access_syslog {
+        tracing::info!(
+            destination = %target,
+            "access lines for the operator console and sign-in are also sent to this log \
+             server, one RFC 5424 line each over TCP, best effort: a line that cannot be sent \
+             is dropped and counted, and this log keeps it."
+        );
+        fathom_server::access_ship::start(target.clone());
+    }
+}
+
+/// Passkeys are scoped to `FATHOM_PUBLIC_URL`'s host; without a usable one they are off.
+fn passkey_relying_party(config: &Config) -> Option<fathom_server::webauthn::RelyingParty> {
+    // ADR-0100: passkeys are scoped to FATHOM_PUBLIC_URL's host, the one address people open
+    // Fathom at (the same setting mail links use). Unset, or an address that cannot be an RP ID
+    // (an IP address), turns passkeys off and says why; the app code is unaffected.
+    match config.public_url.as_deref() {
+        None => {
+            tracing::warn!(
+                "FATHOM_PUBLIC_URL is not set, so passkeys are off: people sign in with the code \
+                 from their authenticator app. Set it to the address people open Fathom at."
+            );
+            None
+        }
+        Some(url) => match fathom_server::webauthn::RelyingParty::from_public_url(url) {
+            Ok(rp) => Some(rp),
+            Err(why) => {
+                tracing::warn!(
+                    reason = why,
+                    "FATHOM_PUBLIC_URL cannot scope a passkey, so passkeys are off; a passkey \
+                     needs https:// and a domain name, or http://localhost"
+                );
+                None
+            }
+        },
+    }
+}
+
+/// One address policy for every route that counts one.
+fn client_address_policy(config: &Config) -> fathom_server::client_address::ClientAddress {
+    // One address policy for every route that counts one
+    // (`src/client_address.rs`). Parsed from text the config already validated, so
+    // the `expect` cannot fire.
+    let client_address = fathom_server::client_address::ClientAddress::new(
+        config.trusted_client_ip_header.clone(),
+        fathom_server::client_address::parse_trusted_proxies(&config.trusted_proxies.join(","))
+            .expect("config refuses an unparseable FATHOM_TRUSTED_PROXIES"),
+    )
+    .with_hops(config.forwarded_hops);
+    match client_address.header_name() {
+        None => tracing::warn!(
+            "client addresses: the peer. Behind a reverse proxy that is the proxy, so every \
+             client shares one sign-in rate-limit bucket and one address in the audit trail, \
+             and ADR-0057 decision 7's session address binding compares the proxy with itself \
+             and never ends a session; \
+             set FATHOM_TRUSTED_PROXIES to the proxy's address or range to count clients apart"
+        ),
+        Some(header) => tracing::info!(
+            header,
+            trusted_proxies = ?config.trusted_proxies,
+            hops = client_address.hops(),
+            "client addresses: the forwarding header, believed only from the trusted proxies"
+        ),
+    }
+    client_address
+}
+
+/// The equipment catalogue, the explainers and the image's engines, each read once, here.
+#[allow(clippy::type_complexity)]
+fn load_corpus(
+    config: &Config,
+    engine: &EngineState,
+) -> Result<
+    (
+        Arc<Vec<fathom_corpus::catalogue::Model>>,
+        Arc<Vec<fathom_corpus::model::ExplainerEntry>>,
+        Arc<fathom_server::engines::EngineContext>,
+    ),
+    ExitCode,
+> {
+    let corpus_root = std::path::Path::new(&config.schema_root)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
+    let catalogue = match fathom_server::design_api::load_catalogue(&corpus_root) {
+        Ok(models) => {
+            tracing::info!(
+                models = models.len(),
+                root = %corpus_root.display(),
+                "equipment catalogue loaded"
+            );
+            Arc::new(models)
+        }
+        Err(e) => {
+            tracing::error!(
+                file = %e.file,
+                line = e.line,
+                gate = ?e.gate,
+                message = %e.message,
+                root = %corpus_root.display(),
+                "the equipment catalogue could not be loaded; refusing to start"
+            );
+            return Err(ExitCode::from(8));
+        }
+    };
+    let explainers = match fathom_server::design_api::load_explainers(&corpus_root) {
+        Ok(entries) => {
+            tracing::info!(entries = entries.len(), "explainers loaded");
+            Arc::new(entries)
+        }
+        Err(e) => {
+            tracing::error!(
+                file = %e.file,
+                line = e.line,
+                message = %e.message,
+                root = %corpus_root.display(),
+                "the corpus could not be loaded; refusing to start"
+            );
+            return Err(ExitCode::from(8));
+        }
+    };
+    // ADR-0044 Phase 5: the image's engines, built from the tree and checked once here. One the
+    // tree cannot build, or that fails its own check, would be an engine the image cannot serve,
+    // so it stops the start like a catalogue that will not load.
+    let engine_ctx = match fathom_server::engines::EngineContext::load(
+        &corpus_root,
+        engine.schema(),
+    ) {
+        Ok((ctx, warnings)) => {
+            for warning in warnings {
+                tracing::warn!(%warning, "an image engine's signature was left off");
+            }
+            Arc::new(ctx)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "the image's engines could not be built; refusing to start");
+            return Err(ExitCode::from(8));
+        }
+    };
+    Ok((catalogue, explainers, engine_ctx))
+}
+
+/// The design heads and the stream hub, and the one connection that listens for commits and
+/// authority changes made by any process.
+fn start_live(config: &Config) -> Result<Arc<fathom_server::live::Live>, ExitCode> {
+    let head_bytes = std::env::var("FATHOM_HEAD_CACHE_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(fathom_server::live::DEFAULT_HEAD_BYTES);
+    let live =
+        fathom_server::live::Live::new(fathom_server::live::DEFAULT_HEAD_THREADS, head_bytes);
+    match fathom_server::db::listener_config(config) {
+        Ok(listener) => live.listen(listener),
+        Err(e) => {
+            tracing::error!(error = %e, "the live listener could not be configured; refusing to start");
+            return Err(ExitCode::from(8));
+        }
+    }
+    Ok(live)
+}
+
+/// Mail: the relay's TLS settings, where links point, and the worker that empties the outbox.
+fn start_mail(
+    config: &Config,
+    pool: &deadpool_postgres::Pool,
+    ring: &Arc<keys::KeyRing>,
+    operators: &Arc<fathom_server::operators::OperatorStore>,
+) -> Result<Arc<fathom_server::mail::Mail>, ExitCode> {
     // ---- ADR-0085: mail ----
     //
     // The TLS settings for the relay (Mozilla's roots, plus `FATHOM_SMTP_CA`), where links
@@ -528,12 +794,12 @@ async fn main() -> ExitCode {
         Ok(t) => Arc::new(t),
         Err(e) => {
             tracing::error!(error = %e, "could not build the mail TLS settings; refusing to start");
-            return ExitCode::from(6);
+            return Err(ExitCode::from(6));
         }
     };
     let mail = Arc::new(
         fathom_server::mail::Mail::new(config.public_url.clone(), Arc::clone(&mail_tls))
-            .with_operators(Arc::clone(&operators)),
+            .with_operators(Arc::clone(operators)),
     );
     fathom_server::mail::install(Arc::clone(&mail));
     if config.public_url.is_none() {
@@ -544,13 +810,22 @@ async fn main() -> ExitCode {
     }
     tokio::spawn(fathom_server::mail::run(
         pool.clone(),
-        Arc::clone(&ring),
-        Arc::clone(&operators),
+        Arc::clone(ring),
+        Arc::clone(operators),
         mail_tls,
     ));
     // Decided cable corrections are kept a year (#126, migration 0145).
     tokio::spawn(fathom_server::corrections::run_sweeps(pool.clone()));
+    Ok(mail)
+}
 
+/// Each organisation's trail to its own log server, when the operator lists one.
+fn start_log_shipping(
+    config: &Config,
+    pool: &deadpool_postgres::Pool,
+    ring: &Arc<keys::KeyRing>,
+    ship_fathom_key: Option<Arc<fathom_server::vault_fathom::FathomKey>>,
+) {
     // Sign-off d49: each organisation's trail to its own log server, when the operator lists one.
     if config.log_ship.hosts.is_empty() {
         tracing::info!(
@@ -567,12 +842,25 @@ async fn main() -> ExitCode {
     // an organisation that had turned shipping on (attack round, finding 3).
     fathom_server::log_ship::worker::spawn(
         pool.clone(),
-        Arc::clone(&ring),
+        Arc::clone(ring),
         Arc::new(config.log_ship.clone()),
-        fathom_server::db::listener_config(&config).ok(),
+        fathom_server::db::listener_config(config).ok(),
         ship_fathom_key,
     );
+}
 
+/// Where the console answers, as the console set it, and the task that keeps that fresh.
+async fn start_placement(
+    pool: &deadpool_postgres::Pool,
+    ring: &Arc<keys::KeyRing>,
+    deployment: &str,
+) -> Result<
+    (
+        Arc<fathom_server::placement::PlacementStore>,
+        tokio::task::JoinHandle<()>,
+    ),
+    ExitCode,
+> {
     // ADR-0055 stream (c): where the console answers, as the console set it
     // (`src/placement.rs`). Loaded once; refreshed on every placement write, by the
     // sweep, and every `placement::SNAPSHOT_TTL` by the task below, so no query per
@@ -580,8 +868,8 @@ async fn main() -> ExitCode {
     // restart.
     let placement = Arc::new(fathom_server::placement::PlacementStore::new(
         pool.clone(),
-        Arc::clone(&ring),
-        deployment.clone(),
+        Arc::clone(ring),
+        deployment.to_owned(),
     ));
     match placement.refresh().await {
         Ok(_) => {}
@@ -591,7 +879,7 @@ async fn main() -> ExitCode {
                 "the console placement could not be read; refusing to start rather than \
                  answering the console on every host because a query failed"
             );
-            return ExitCode::from(14);
+            return Err(ExitCode::from(14));
         }
     }
     // The snapshot re-reads on a timer, so `fathom-server console-placement --reset`
@@ -605,15 +893,13 @@ async fn main() -> ExitCode {
          another process -- `console-placement --reset` on the host, or the other container -- \
          is honoured here without a restart"
     );
+    Ok((placement, placement_refresher))
+}
 
-    // First start mints the first operator. ADR-0057 decision 1: no token file; the
-    // one-time setup secret is minted once below, after this block, for every
-    // shape (first start, adoption, any still-pending start).
-    //
-    // The first operator is named after the notice address, which the installer
-    // already knows and which the console shows beside their operator id.
-    let notice_address = config.operator_notice_address.clone().unwrap_or_default();
-
+/// Brings every `operators` row sealed by an older build up to this build's seal.
+async fn reseal_legacy_operators(
+    operators: &fathom_server::operators::OperatorStore,
+) -> Result<(), ExitCode> {
     // **Before either of them**: every `operators` row sealed by a build older than
     // ADR-0055's fix round is brought up to this build's seal.
     //
@@ -638,16 +924,25 @@ async fn main() -> ExitCode {
                  permission error: the row named in the error was edited in the database, \
                  and the way back is a restore"
             );
-            return ExitCode::from(9);
+            return Err(ExitCode::from(9));
         }
     }
+    Ok(())
+}
 
+/// The image's engines, installed on a server that has never had them.
+async fn seed_image_engines(
+    pool: &deadpool_postgres::Pool,
+    ring: &Arc<keys::KeyRing>,
+    deployment: &str,
+    engine_ctx: &Arc<fathom_server::engines::EngineContext>,
+) -> Result<(), ExitCode> {
     // The image's engines, installed on a server that has never had them and kept in step while
     // the image is what installed them (`engines::seed_from_image`). Sealed on the site chain as
     // `image`. A failure here leaves the browser's gate without dictionaries, so it stops the start.
     {
         let seeded =
-            fathom_server::engines::seed_on_start(&pool, &ring, &deployment, &engine_ctx).await;
+            fathom_server::engines::seed_on_start(pool, ring, deployment, engine_ctx).await;
         match seeded {
             Ok(did) => {
                 for line in did {
@@ -656,13 +951,21 @@ async fn main() -> ExitCode {
             }
             Err(e) => {
                 tracing::error!(error = %e, "the image's engines could not be installed; refusing to start");
-                return ExitCode::from(8);
+                return Err(ExitCode::from(8));
             }
         }
     }
+    Ok(())
+}
 
+/// A first start mints the first operator; every later start finds it, and an upgrade adopts it.
+async fn bootstrap_first_operator(
+    operators: &fathom_server::operators::OperatorStore,
+    config: &Config,
+    notice_address: &str,
+) -> Result<(), ExitCode> {
     match operators
-        .bootstrap_first_operator(&notice_address, &notice_address)
+        .bootstrap_first_operator(notice_address, notice_address)
         .await
     {
         Ok(bootstrap) => {
@@ -798,7 +1101,7 @@ async fn main() -> ExitCode {
                          address; refusing to start rather than running a deployment nobody can \
                          sign in to"
                     );
-                    return ExitCode::from(9);
+                    return Err(ExitCode::from(9));
                 }
             }
         }
@@ -808,10 +1111,25 @@ async fn main() -> ExitCode {
                 notice_address_set = config.operator_notice_address.is_some(),
                 "could not bootstrap the first operator; refusing to start. On a first start, set FATHOM_OPERATOR_NOTICE_ADDRESS to the address that should receive operator notices."
             );
-            return ExitCode::from(9);
+            return Err(ExitCode::from(9));
         }
     }
+    Ok(())
+}
 
+/// ADR-0057 decision 1: the setup password. Answers the store it built, and the secret when
+/// setup is open.
+async fn open_setup(
+    config: &Config,
+    pool: &deadpool_postgres::Pool,
+    ring: &Arc<keys::KeyRing>,
+    deployment: &str,
+    operators: &fathom_server::operators::OperatorStore,
+    notice_address: &str,
+) -> (
+    fathom_server::credentials::CredentialStore,
+    Option<fathom_server::credentials::SetupSecret>,
+) {
     // ---- ADR-0057 decision 1: the setup password, replacing the token file ----
     //
     // Every start while setup is pending means the first operator has no stored
@@ -819,8 +1137,8 @@ async fn main() -> ExitCode {
     // One check covers all three: `credentials::CredentialStore::operator_pending_setup`.
     let credentials_for_setup = fathom_server::credentials::CredentialStore::new(
         pool.clone(),
-        Arc::clone(&ring),
-        deployment.clone(),
+        Arc::clone(ring),
+        deployment.to_owned(),
     );
     // A `docker compose restart` does NOT re-read `.env`; it keeps the container's
     // existing environment (docker/compose `docs/reference/compose_restart.md`).
@@ -838,7 +1156,7 @@ async fn main() -> ExitCode {
         }
         Some(setup_password) => match fathom_server::credentials::check_password(
             setup_password.expose(),
-            &notice_address,
+            notice_address,
         ) {
             Err(rule) => {
                 tracing::warn!(
@@ -901,7 +1219,13 @@ async fn main() -> ExitCode {
             },
         },
     };
+    (credentials_for_setup, setup_secret)
+}
 
+/// What this start says about the operator register, and the quorum it records.
+async fn report_operator_register(
+    operators: &fathom_server::operators::OperatorStore,
+) -> Result<(), ExitCode> {
     // ---- colleagues a pre-ADR-0055 build created ----
     //
     // The adoption above binds exactly one operator: the one with no `created_by`.
@@ -956,12 +1280,12 @@ async fn main() -> ExitCode {
             }
             Err(e) => {
                 tracing::error!(error = ?e, "could not count the operator register; refusing to start");
-                return ExitCode::from(9);
+                return Err(ExitCode::from(9));
             }
         },
         Err(e) => {
             tracing::error!(error = ?e, "could not record the operator quorum; refusing to start");
-            return ExitCode::from(9);
+            return Err(ExitCode::from(9));
         }
     };
 
@@ -999,7 +1323,16 @@ async fn main() -> ExitCode {
              treat it as an incident and read the site chain"
         ),
     }
+    Ok(())
+}
 
+/// Firmware staging (ADR-0045). Absent configuration means the routes are not mounted.
+fn open_firmware(
+    config: &Config,
+    pool: &deadpool_postgres::Pool,
+    operators: &fathom_server::operators::OperatorStore,
+    client_address: &fathom_server::client_address::ClientAddress,
+) -> Result<Option<Arc<fathom_server::firmware::FirmwareStore>>, ExitCode> {
     // Firmware staging (ADR-0045). Absent configuration means the routes are not
     // mounted: a route that answers is a route an attacker can probe. The directory
     // is proved writable HERE with a probe file, so a deployment that cannot stage
@@ -1070,12 +1403,18 @@ async fn main() -> ExitCode {
                         directory = %dir,
                         "the firmware staging directory is unusable; refusing to start"
                     );
-                    return ExitCode::from(11);
+                    return Err(ExitCode::from(11));
                 }
             }
         }
     };
+    Ok(firmware)
+}
 
+/// The web client, served by this binary.
+fn open_client_root(
+    config: &Config,
+) -> Result<Option<fathom_server::client::ClientRoot>, ExitCode> {
     // The web client, served by this binary (`src/client.rs`). A root with no
     // `index.html` is refused at startup, not found as a 404 on the first visit.
     let client_root = match &config.client_root {
@@ -1094,70 +1433,19 @@ async fn main() -> ExitCode {
                     directory = %dir,
                     "FATHOM_CLIENT_ROOT is not a built client; refusing to start"
                 );
-                return ExitCode::from(13);
+                return Err(ExitCode::from(13));
             }
         },
     };
+    Ok(client_root)
+}
 
-    // ---- ADR-0055 stream (a): the credential routes ----
-    //
-    // Built before `AdminState` takes `sessions` and `operators` by value. Its own
-    // state, not a widened `ApiState` (see `api::CredentialApiState`).
-    let credential_api = fathom_server::api::CredentialApiState {
-        sessions: Arc::clone(&sessions),
-        // The same store the setup-secret check built: one pool, ring and deployment id.
-        credentials: Arc::new(credentials_for_setup.with_mail(Arc::clone(&mail))),
-        operators: Arc::clone(&operators),
-        setup_secret,
-        client_address: client_address.clone(),
-        watch: watch_for_credentials,
-        passkeys: Some(Arc::new(fathom_server::passkeys::PasskeyStore::new(
-            pool.clone(),
-            Arc::clone(&ring),
-            deployment.clone(),
-            passkey_rp,
-        ))),
-    };
-
-    // ---- ADR-0057 decision 5: the organisation claim ----
-    //
-    // Built before `AdminState` takes `operators` by value.
-    let claim_api = fathom_server::api::ClaimApiState {
-        sessions: Arc::clone(&sessions),
-        operators: Arc::clone(&operators),
-        client_address: client_address.clone(),
-    };
-
-    let admin = fathom_server::admin::AdminState {
-        // ADR-0055 stream (c): cloned, not moved; the placement router needs the same
-        // session store.
-        sessions: Arc::clone(&sessions),
-        operators: Arc::clone(&operators),
-        ring: Arc::clone(&ring),
-        client_address: client_address.clone(),
-    };
-    tracing::info!(
-        window_seconds = config.sign_in_limits.window.as_secs(),
-        max_per_account = config.sign_in_limits.max_per_account,
-        max_per_source = config.sign_in_limits.max_per_source,
-        "sign-in limits"
-    );
-
-    let health = Arc::new(HealthState {
-        pool,
-        timeout: config.health_timeout,
-    });
-
-    let listener = match tokio::net::TcpListener::bind(&config.bind).await {
-        Ok(l) => l,
-        Err(e) => {
-            tracing::error!(error = %e, bind = %config.bind, "could not bind");
-            return ExitCode::from(6);
-        }
-    };
-
-    tracing::info!(bind = %config.bind, "listening");
-
+/// Where the operator console answers: confined to the configured hosts and sources, or open.
+fn console_exposure(
+    config: &Config,
+    client_address: &fathom_server::client_address::ClientAddress,
+    placement: &fathom_server::placement::PlacementStore,
+) -> fathom_server::admin_exposure::AdminExposure {
     // `into_make_service_with_connect_info`, not the router directly: §13 item 7's
     // source bucket needs the peer address, or every sign-in would count into one
     // bucket named "unknown".
@@ -1196,29 +1484,39 @@ async fn main() -> ExitCode {
              the console itself, to confine it"
         );
     }
-    let admin_router = fathom_server::admin::router(admin)
+    exposure
+}
+
+/// The operator console's routes, inside the exposure gate.
+fn admin_router(
+    shared: &Shared,
+    admin: fathom_server::admin::AdminState,
+    placement: &Arc<fathom_server::placement::PlacementStore>,
+    exposure: &fathom_server::admin_exposure::AdminExposure,
+) -> axum::Router {
+    fathom_server::admin::router(admin)
         // `POST /admin/placement`, INSIDE the same gate: moving the console is a console
         // act.
         .merge(fathom_server::placement::router(
             fathom_server::placement::PlacementState {
-                sessions: Arc::clone(&sessions),
-                placement: Arc::clone(&placement),
-                client_address: client_address.clone(),
+                sessions: Arc::clone(&shared.sessions),
+                placement: Arc::clone(placement),
+                client_address: shared.client_address.clone(),
             },
         ))
         // ADR-0070: `GET /admin/backups`, the Backups panel. It reads what the nightly
         // service wrote into the backups volume (`FATHOM_BACKUP_DIR`, mounted read-only).
         .merge(fathom_server::backup_status::router(
             fathom_server::backup_status::BackupStatusState {
-                sessions: Arc::clone(&sessions),
-                client_address: client_address.clone(),
+                sessions: Arc::clone(&shared.sessions),
+                client_address: shared.client_address.clone(),
                 dir: std::env::var("FATHOM_BACKUP_DIR")
                     .ok()
                     .filter(|d| !d.trim().is_empty())
                     .map(std::path::PathBuf::from),
                 current: fathom_server::backup_cli::current_ids(
-                    ring.master_key_id(),
-                    ring.chain_key_id(),
+                    shared.ring.master_key_id(),
+                    shared.ring.chain_key_id(),
                 ),
             },
         ))
@@ -1226,61 +1524,78 @@ async fn main() -> ExitCode {
         // never set: it is `FATHOM_DEVICE_READ`, an environment setting.
         .merge(fathom_server::device_read_admin::router(
             fathom_server::device_read_admin::DeviceReadAdminState {
-                sessions: Arc::clone(&sessions),
-                client_address: client_address.clone(),
-                reader: device_reader.clone(),
+                sessions: Arc::clone(&shared.sessions),
+                client_address: shared.client_address.clone(),
+                reader: shared.device_reader.clone(),
             },
         ))
         // ADR-0108: what waits for a second admin, cancel, and a new admin's setup code.
         .merge(fathom_server::admin_console::router(
             fathom_server::admin_console::AdminConsoleState {
-                sessions: Arc::clone(&sessions),
-                operators: Arc::clone(&operators),
-                client_address: client_address.clone(),
+                sessions: Arc::clone(&shared.sessions),
+                operators: Arc::clone(&shared.operators),
+                client_address: shared.client_address.clone(),
             },
         ))
         // ADR-0044 Phase 5: Admin › Engines, inside the same gate.
         .merge(fathom_server::engines::admin_router(
             fathom_server::engines::EnginesAdminState {
-                sessions: Arc::clone(&sessions),
-                operators: Arc::clone(&operators),
-                client_address: client_address.clone(),
-                ctx: Arc::clone(&engine_ctx),
+                sessions: Arc::clone(&shared.sessions),
+                operators: Arc::clone(&shared.operators),
+                client_address: shared.client_address.clone(),
+                ctx: Arc::clone(&shared.engine_ctx),
             },
         ))
         // The confirmation and the sweep: the first verified `/admin` request on the new
         // host inside the window confirms; an expired window writes its sealed revert.
         .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&placement),
+            Arc::clone(placement),
             fathom_server::placement::confirm_on_the_new_host,
         ))
         .layer(axum::middleware::from_fn_with_state(
             exposure.clone(),
             fathom_server::admin_exposure::gate,
-        ));
+        ))
+}
+
+/// Every router, merged, with the access log and the two security headers over all of it.
+#[allow(clippy::too_many_arguments)]
+fn assemble_app(
+    shared: &Shared,
+    config: &Config,
+    health: Arc<HealthState>,
+    engine: Arc<EngineState>,
+    exposure: fathom_server::admin_exposure::AdminExposure,
+    routers: Routers,
+    admin_router: axum::Router,
+    firmware: Option<Arc<fathom_server::firmware::FirmwareStore>>,
+    client_root: Option<fathom_server::client::ClientRoot>,
+) -> axum::Router {
     let mut app = fathom_server::router_with_placement(
         AppState { health, engine },
         // The same policy as the console's gate, so the flag and the 404 never disagree.
         exposure,
     )
-    .merge(fathom_server::api::router(api))
+    .merge(fathom_server::api::router(routers.api))
     // ADR-0055 stream (a). Account-plane, on every host like `/session`;
     // deliberately NOT inside `admin_router`, so not behind `admin_exposure`.
-    .merge(fathom_server::api::credential_router(credential_api))
+    .merge(fathom_server::api::credential_router(
+        routers.credential_api,
+    ))
     // ADR-0057 decision 5. Account-plane, on every host, like the credential routes.
-    .merge(fathom_server::api::claim_router(claim_api))
-    .merge(fathom_server::design_api::router(designs))
+    .merge(fathom_server::api::claim_router(routers.claim_api))
+    .merge(fathom_server::design_api::router(routers.designs))
     // ADR-0072 decision 2. Account-plane, on every host; a separate router so its surface
     // is one file.
-    .merge(fathom_server::ai_api::router(ai_api))
+    .merge(fathom_server::ai_api::router(routers.ai_api))
     // Cards r134 and r135: `GET /about`, the build and which outside connections are on.
     // Account-plane, on every host, so everyone signed in can see where their data may go.
     .merge(fathom_server::about::router(
         fathom_server::about::AboutState {
-            sessions: Arc::clone(&sessions),
-            client_address: client_address.clone(),
+            sessions: Arc::clone(&shared.sessions),
+            client_address: shared.client_address.clone(),
             connections: fathom_server::about::Connections {
-                device_read: device_reader.is_some(),
+                device_read: shared.device_reader.is_some(),
                 outside_vaults: config
                     .outside_vault_hosts
                     .as_ref()
@@ -1291,7 +1606,7 @@ async fn main() -> ExitCode {
                 access_syslog: config.access_syslog.is_some(),
                 termix: config.termix.is_some(),
             },
-            reader: device_reader.clone(),
+            reader: shared.device_reader.clone(),
             backup_dir: std::env::var("FATHOM_BACKUP_DIR")
                 .ok()
                 .filter(|d| !d.trim().is_empty())
@@ -1302,19 +1617,19 @@ async fn main() -> ExitCode {
     // Account-plane, on every host, like `/about`.
     .merge(fathom_server::engines::router(
         fathom_server::engines::EnginesState {
-            sessions: Arc::clone(&sessions),
-            client_address: client_address.clone(),
-            ring: Arc::clone(&ring),
-            ctx: Arc::clone(&engine_ctx),
+            sessions: Arc::clone(&shared.sessions),
+            client_address: shared.client_address.clone(),
+            ring: Arc::clone(&shared.ring),
+            ctx: Arc::clone(&shared.engine_ctx),
         },
     ))
     .merge(admin_router);
     if let Some(store) = firmware {
         app = app.merge(fathom_server::firmware::router(
             fathom_server::firmware::FirmwareState {
-                sessions: Arc::clone(&sessions_for_firmware),
-                watch: Arc::clone(&watch_for_firmware),
-                ring: Arc::clone(&ring),
+                sessions: Arc::clone(&shared.sessions),
+                watch: Arc::clone(&shared.watch),
+                ring: Arc::clone(&shared.ring),
                 store,
             },
         ));
@@ -1327,36 +1642,16 @@ async fn main() -> ExitCode {
     // beside the proxy's (`access_log.rs`). Outside the console's gate, so the 404s
     // it answers off the console's hosts are logged too.
     let app = app.layer(axum::middleware::from_fn_with_state(
-        client_address.clone(),
+        shared.client_address.clone(),
         fathom_server::access_log::log,
     ));
     // ADR-0055 stream (c), decision 12's two headers, over EVERYTHING including the
     // fallback serving the client's files.
-    let app = fathom_server::client::with_security_headers(
+    fathom_server::client::with_security_headers(
         app,
-        fathom_server::client::SecurityHeaders::new(client_address.clone())
+        fathom_server::client::SecurityHeaders::new(shared.client_address.clone())
             .with_termix(config.termix.as_ref()),
-    );
-    let served = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
-    .await;
-
-    // Stopped here so a shutdown does not leave a task holding a pooled connection.
-    placement_refresher.abort();
-
-    match served {
-        Ok(()) => {
-            tracing::info!("stopped cleanly");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "stopped with an error");
-            ExitCode::FAILURE
-        }
-    }
 }
 
 /// The subcommands, or `None` to run the server. Each one exits the process with its own code.

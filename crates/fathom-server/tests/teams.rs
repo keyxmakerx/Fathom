@@ -891,11 +891,12 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
     // The Steward list's organisation-only pages (`stewardRail.ts`), each with the server check
     // this test proves refuses a Steward of one folder. A page marked there and not proved here,
     // or proved here and not marked there, fails: the rail hides exactly what the server refuses.
-    const ORGANISATION_ONLY: [&str; 8] = [
+    const ORGANISATION_ONLY: [&str; 9] = [
         "browsers",
         "view-links",
         "firmware",
         "device-reading",
+        "tags",
         "log-shipping",
         "order-types",
         "mail",
@@ -1065,6 +1066,18 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
         "order types: {:?}",
         order_type.err()
     );
+    // The organisation's tag list (sign-off d86): read by every member, kept by its Steward.
+    let tag = fathom_server::org_tags::create(&tx, &auth, "pci", None).await;
+    assert!(
+        matches!(
+            tag,
+            Err(fathom_server::designs::DesignError::Authority(
+                AuthorityError::NotAuthorised
+            ))
+        ),
+        "organisation tags: {:?}",
+        tag.err()
+    );
     // People tells the client which they are, so it hides the pages above.
     let people = invitations::people(&tx, &ring, &auth)
         .await
@@ -1090,6 +1103,9 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
     grants::authorise_account(&tx, &auth, None, Capability::Steward)
         .await
         .expect("the organisation's Steward sets firmware, mail and AI rules");
+    fathom_server::org_tags::create(&tx, &auth, "pci", None)
+        .await
+        .expect("the organisation's Steward keeps the tag list");
     let people = invitations::people(&tx, &ring, &auth).await.unwrap();
     assert!(organisation_steward_flag(&people) == Some(true));
     tx.rollback().await.unwrap();

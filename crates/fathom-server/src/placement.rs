@@ -1171,14 +1171,7 @@ pub struct PlacementState {
     pub client_address: ClientAddress,
 }
 
-impl crate::signed::SignedRoutes for PlacementState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(PlacementState, sessions: sessions, client_address: client_address);
 
 /// `POST /admin/placement`, merged **inside** `admin_exposure`'s gate: moving the
 /// console is a console act.
