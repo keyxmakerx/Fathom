@@ -1051,6 +1051,14 @@
   pointer-events: none;
 }
 
+/* A tray above its rack: the cable leaves from its right end, not its middle, so the run down to the rack's port
+   falls past the end of the rack's "Rack 1 · 12U · 3 used" label and not across it. */
+.drawing-tray__handle--right.react-flow__handle-bottom {
+  left: auto !important;
+  right: 20%;
+  transform: translate(0, 50%) !important;
+}
+
 /* UI-SPEC "Portals": "When the lit path continues through it the tray's
    outline goes solid with the continuation named above it." */
 .drawing-tray--lit {

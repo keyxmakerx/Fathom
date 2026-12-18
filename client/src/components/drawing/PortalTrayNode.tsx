@@ -69,7 +69,7 @@ export function PortalTrayNode({ data }: NodeProps<PortalTrayNodeType>) {
         type="source"
         position={side === 'above' ? Position.Bottom : Position.Top}
         id="tray"
-        className="drawing-tray__handle"
+        className={side === 'above' ? 'drawing-tray__handle drawing-tray__handle--right' : 'drawing-tray__handle'}
       />
     </div>
   );

@@ -875,8 +875,12 @@ export function Home({
         <section className="home__section">
           <div className="home__section-head">
             <div className="home__label">Designs you may open</div>
-            {/* With no designs yet, the empty state's own New design is the one button (r30-small). */}
-            {selectedOrganisation && canMakeDesigns && !(designs.status === 'ready' && designs.value.length === 0) && (
+            {/* With no designs yet, the empty state's own New design is the one button (r30-small). With one place to
+                draw, its row below carries the button, so this one would only repeat it (PR 10 follow-up). */}
+            {selectedOrganisation &&
+              canMakeDesigns &&
+              !(designs.status === 'ready' && designs.value.length === 0) &&
+              !(scopes.status === 'ready' && hasOnlyOnePlaceToDraw(scopes.value)) && (
               <button
                 type="button"
                 className="btn btn-small"
@@ -1034,6 +1038,11 @@ interface HomeDesignsProps {
  * itself capability-blind; the `canDrawFor` filter here is what actually
  * decides which of them get a "Start a design" row.
  */
+/** One place to draw: its own row already offers New design, so the section's and the empty state's would repeat it. */
+function hasOnlyOnePlaceToDraw(scopes: readonly Scope[]): boolean {
+  return scopes.filter((scope) => canDrawFor(scope.capability)).length === 1;
+}
+
 function HomeDesigns({
   designs,
   scopes,
@@ -1047,6 +1056,7 @@ function HomeDesigns({
   onNewDesign,
 }: HomeDesignsProps) {
   const { groups, elsewhere } = groupDesignsByScope(designs, scopes);
+  const onlyPlaceToDraw = hasOnlyOnePlaceToDraw(scopes);
   const startable = scopesWithNoDesigns(scopes, designs).filter((scope) => canDrawFor(scope.capability));
 
   return (
@@ -1105,7 +1115,7 @@ function HomeDesigns({
         <EmptyState
           title="No designs in this organisation yet."
           compact
-          action={onNewDesign ? { label: 'New design', onClick: onNewDesign, disabled: busyScopeId !== null } : undefined}
+          action={onNewDesign && !onlyPlaceToDraw ? { label: 'New design', onClick: onNewDesign, disabled: busyScopeId !== null } : undefined}
         >
           {onNewDesign
             ? 'A design holds your racks, devices and cables. Start one and draw into it.'
