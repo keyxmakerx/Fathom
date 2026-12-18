@@ -13,6 +13,7 @@ import type { PathItem, PathPart } from './path';
 import { SearchBox } from './SearchBox';
 import { shortcutText } from './shortcuts';
 import { ThemeMenu } from './ThemeMenu';
+import { usePhone } from '../phone/usePhone';
 import { AboutSheet } from '../about/AboutSheet';
 import type { AccountInfo, EditsOff, MainView, Place, PresenceUser, ShellProps, ShellSearch } from './types';
 import { VaultBadge, VaultMenuRows } from '../vault/VaultBadge';
@@ -169,6 +170,8 @@ export function Bar({
   }, [fold, contentKey]);
   // r31-motion: below 1440px search folds to its magnifier (Ctrl K still opens it).
   const windowWidth = useWindowWidth();
+  // UI/UX audit 8: on a phone the ? button gives its room to the design's name; its sheet opens from the account menu.
+  const phone = usePhone();
   const searchCollapsed = fold >= 1 || windowWidth < 1440;
   // UI/UX audit 2 (ADR-0091: Undo, Redo, Doing and Share belong in the bar at every width): the path and the four views
   // give way first, so a tablet keeps the edits and the actions; only then do Doing, Share and the Admin pill fold into
@@ -391,7 +394,7 @@ export function Bar({
               Admin{pillCount}
             </span>
           ))}
-        {onShortcuts && (
+        {onShortcuts && !phone && (
           <button
             type="button"
             className="shell-shortcuts-btn"
@@ -432,6 +435,11 @@ export function Bar({
           {adminPill && actionsFolded && (
             <PopoverRow onSelect={adminPill.onSelect ?? (() => {})} current={adminPill.current ?? false} testId="shell-admin-pill">
               Admin
+            </PopoverRow>
+          )}
+          {onShortcuts && phone && (
+            <PopoverRow onSelect={onShortcuts} testId="shell-shortcuts">
+              Help and shortcuts
             </PopoverRow>
           )}
           <VaultMenuRows />
