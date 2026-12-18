@@ -6,10 +6,13 @@
 // Helvetica) and DejaVu Sans set every built-in head within 4.3% of it, which ALLOW and the spare
 // in AROUND cover.
 
-/** --t-micro, in px (11 since the text floor of UI audit 7). */
-const EM = 11;
+/** --t-micro, in px (11 since the text floor of UI audit 7). design/tokens.css is the source; headRoom.test.ts reads it
+ * and fails if this drifts from it. */
+export const HEAD_EM = 11;
+const EM = HEAD_EM;
 /** --track-label at that size (0.1em), in px after each character. */
-const TRACK = EM / 10;
+export const HEAD_TRACK_EM = 0.1;
+const TRACK = EM * HEAD_TRACK_EM;
 
 const ADVANCE = new Map<string, number>([
   ...Object.entries({

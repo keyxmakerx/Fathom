@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import type { FieldDefView } from '../../api/fieldDefinitions';
-import { HEAD_ROOM_MAX, headRoom, headTextWidth } from './headRoom';
+import { readFileSync } from 'node:fs';
+
+import { HEAD_EM, HEAD_ROOM_MAX, HEAD_TRACK_EM, headRoom, headTextWidth } from './headRoom';
 import { allColumns, KINDS } from './kinds';
 
 // What Chromium measured for each built-in head in the running app, in Liberation Sans, at the 11px floor of UI audit 7 (2026-12-18); the heads were measured at 10px on 2026-11-20 and 2026-12-11.
@@ -21,6 +23,19 @@ const MEASURED: ReadonlyArray<readonly [string, number]> = [
   // #59's Docs head, measured the same way on 2026-12-11 (Links measured 33.91 alongside it, as above).
   ['Links to', 58.53],
 ];
+
+describe('the head size the room is worked out for', () => {
+  // design/tokens.css is where --t-micro and --track-label are set; the table above is only right for them.
+  const tokens = readFileSync(decodeURIComponent(new URL('../../../../design/tokens.css', import.meta.url).pathname), 'utf8');
+  it('is --t-micro and --track-label from the design tokens', () => {
+    const micro = /--t-micro:\s*([\d.]+)rem/.exec(tokens);
+    const track = /--track-label:\s*([\d.]+)em/.exec(tokens);
+    expect(micro, 'no --t-micro in design/tokens.css').not.toBeNull();
+    expect(track, 'no --track-label in design/tokens.css').not.toBeNull();
+    expect(Number(micro?.[1]) * 16).toBe(HEAD_EM);
+    expect(Number(track?.[1])).toBe(HEAD_TRACK_EM);
+  });
+});
 
 describe('headTextWidth', () => {
   // The browser kerns a few pairs closer, so the sum of the advances is the measured width or a little over.
