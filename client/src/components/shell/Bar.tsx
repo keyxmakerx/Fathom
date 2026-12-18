@@ -173,13 +173,13 @@ export function Bar({
   // UI/UX audit 8: on a phone the ? button gives its room to the design's name; its sheet opens from the account menu.
   const phone = usePhone();
   const searchCollapsed = fold >= 1 || windowWidth < 1440;
-  // UI/UX audit 2 (ADR-0091: Undo, Redo, Doing and Share belong in the bar at every width): the path and the four views
+  // UI/UX audit 2 (ADR-0091: Undo, Redo, Doing and Share belong in the bar at every width): the path, the name and the four views
   // give way first, so a tablet keeps the edits and the actions; only then do Doing, Share and the Admin pill fold into
   // More, and last of all Undo and Redo.
   const pathFolded = fold >= 2;
-  const viewsMenu = fold >= 3;
-  // The design's own name ends in an ellipsis before anything with an action folds.
-  const shortTitle = fold >= 4;
+  // The design's own name ends in an ellipsis first, so the four views stay as tabs as long as they can.
+  const shortTitle = fold >= 3;
+  const viewsMenu = fold >= 4;
   const actionsFolded = fold >= 5;
   const editsFolded = fold >= 6;
   const hasDoing = doing != null && doing.length > 0 && task == null;

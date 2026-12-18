@@ -25,7 +25,7 @@ export function searchShouldCollapse({
 }
 
 /** How far the bar is folded: 0 is everything shown; each step folds one more
- * group (search, the path, the views as one menu, the design's name shortened, then the action chips, then undo and redo). */
+ * group (search, the path, the design's name shortened, the views as one menu, then the action chips, then undo and redo). */
 export const BAR_FOLD_MAX = 6;
 
 /** Pure: the next fold level. Fold one more while the row is wider than the
