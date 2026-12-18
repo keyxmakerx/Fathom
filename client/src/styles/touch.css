@@ -38,8 +38,9 @@
     height: max(100%, 44px);
     transform: translateY(-50%);
   }
-  /* Alone in its group, a small control also grows sideways. */
-  :is(.shell-bar__path-rename, .shell-shortcuts-btn, .shell-account)::after {
+  /* Alone in its group, a small control also grows sideways. Not at a bar's edge: the invisible area would run past it and
+     make the page scroll sideways (the account button, last in the bar, only grows up and down). */
+  .shell-bar__path-rename::after {
     left: 50%;
     right: auto;
     width: max(100%, 44px);
