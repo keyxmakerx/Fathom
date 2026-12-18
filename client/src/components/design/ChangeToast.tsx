@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from 're
 import type { Document } from '../../document/model';
 import { freshOwnChange, type FreshChange } from './changeToast';
 import '../../styles/toast.css';
+import { prefersReducedMotion as reducedMotion } from '../phone/media';
 
 /** How long the note stays, and how long its leaving takes. */
 export const TOAST_MS = 8_000;
@@ -10,9 +11,6 @@ const LEAVE_MS = 150;
 /** After the pointer leaves, it stays at least this long. */
 const MIN_AFTER_HOVER_MS = 1_500;
 
-function reducedMotion(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
 
 export interface ChangeToastProps {
   doc: Document | null;

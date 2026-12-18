@@ -3,14 +3,14 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import '../../styles/dock.css';
 import { hint } from './hints';
 import { DOCK_HINT } from './hintWords';
+import { prefersReducedMotion } from '../phone/media';
+
 import { clampWidth, keyedWidth, PANEL_MIN, type PanelId } from './panelSizing';
 
 /** How long a panel takes to slide shut before it is taken out of the page. Matches dock.css. */
 export const DOCK_EXIT_MS = 160;
 
-export function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
+export { prefersReducedMotion } from '../phone/media';
 
 /** The width of the row the panels and the canvas share, followed as the window changes. */
 export function useElementWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {

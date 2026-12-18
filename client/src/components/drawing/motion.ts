@@ -1,10 +1,9 @@
 // Camera and canvas motion helpers, shared by the drawing and its edges.
 // Everything here honours the person's "reduce motion" setting.
 
-/** True when the person has asked the system for less motion. */
-export function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
+import { prefersReducedMotion } from '../phone/media';
+
+export { prefersReducedMotion };
 
 /** Ease-out (cubic): quick start, soft stop. */
 export function easeOut(t: number): number {
