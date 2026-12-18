@@ -19,9 +19,9 @@ import { SortPanel, sortWords, type SortChoice } from './SortPanel';
 import { sortInto } from './sort';
 import type { UnsortedStore } from './useUnsorted';
 import './receive.css';
+import { plural } from '../../util/words.ts';
 
 const when = (ms: number): string => new Date(ms).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 /** What a person calls the place an entry was received in. */
 export function placeLabel(doc: Document, place: string | null): string | null {

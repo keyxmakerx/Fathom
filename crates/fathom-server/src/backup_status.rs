@@ -41,14 +41,7 @@ pub struct BackupStatusState {
     pub current: Label,
 }
 
-impl crate::signed::SignedRoutes for BackupStatusState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(BackupStatusState, sessions: sessions, client_address: client_address);
 
 pub fn router(state: BackupStatusState) -> Router {
     Router::new()

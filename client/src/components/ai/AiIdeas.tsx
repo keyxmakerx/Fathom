@@ -15,6 +15,7 @@ import type { SideTab } from '../shell/sideSlot';
 import { ago } from '../../time';
 import { aiError, Info } from './parts';
 import { PanelHead } from '../shell/PanelHead';
+import { plural } from '../../util/words.ts';
 
 /** How often a design that is open asks for new ideas. An idea is not urgent. */
 const REFRESH_MS = 120_000;
@@ -110,8 +111,6 @@ export interface AiIdeasPanelProps {
   /** Show an idea's proposed change on the canvas, or null to stop showing it. */
   onPreview?: (idea: AiIdea | null) => void;
 }
-
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /** What Accept and apply would do, in words, for beside the canvas marks. */
 export function previewSummary(p: IdeaPreview): string {

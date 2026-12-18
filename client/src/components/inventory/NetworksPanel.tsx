@@ -78,6 +78,7 @@ import { CloseButton } from '../ui/NavButtons';
 import { PageHeader } from '../ui/PageHeader';
 import { RoutesSection } from './RoutesSection';
 import { VpnSection } from './VpnSection';
+import { plural } from '../../util/words.ts';
 
 /** `TagChips`'s own `onAdd`/`onRemove` contract, built once per row from
  * whichever of `tagObject`/`tagVlanRow` (and their untag reverse) the
@@ -224,10 +225,6 @@ function portsOfDevice(doc: Document, deviceId: string): PortOption[] {
     .map((e) => findNode(doc, e.to))
     .filter((n): n is NonNullable<typeof n> => n !== undefined && n.absentSince === undefined)
     .map((n) => ({ id: n.id, label: readPhysicalPortFields(n).label ?? n.id }));
-}
-
-function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
 // ---------------------------------------------------------------------------

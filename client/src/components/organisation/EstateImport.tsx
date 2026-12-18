@@ -8,6 +8,7 @@ import { buildRacksDocument, estatePlan, hasSites, planCounts, type EstatePlan }
 import { gateTable } from '../../import/gate';
 import { readFile } from '../../import/read';
 import { getSession } from '../../state/sessionState';
+import { plural } from '../../util/words.ts';
 
 export interface EstateImportProps {
   organisationId: string;
@@ -30,8 +31,6 @@ const redact = async (text: string) => {
   engine ??= Engine.init();
   return (await engine).redactText(text).text;
 };
-
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
  * ADR-0074 §8: drop a NetBox rack or device export, see the sites, buildings and racks it names as

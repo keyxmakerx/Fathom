@@ -106,6 +106,7 @@ use crate::live::{self, Live};
 use crate::repo::{self, DesignId, OrganisationId, ScopeId, TenantContext};
 use crate::sessions::{self, SessionError, SessionStore, VerifiedSession};
 use crate::teaching;
+use crate::wire::parse_scope;
 
 // ---- State ----
 
@@ -643,6 +644,12 @@ impl From<SessionError> for RouteError {
     }
 }
 
+impl From<crate::wire::BadScopeId> for RouteError {
+    fn from(e: crate::wire::BadScopeId) -> Self {
+        Self::Session(e.into())
+    }
+}
+
 impl From<DesignError> for RouteError {
     fn from(e: DesignError) -> Self {
         Self::Design(e)
@@ -1079,9 +1086,10 @@ fn parse_design(text: &str) -> Result<DesignId, SessionError> {
         .map_err(|_| SessionError::Malformed("design id"))
 }
 
-fn parse_scope(text: &str) -> Result<ScopeId, SessionError> {
-    text.parse()
-        .map_err(|_| SessionError::Malformed("scope id"))
+impl From<crate::wire::BadScopeId> for SessionError {
+    fn from(_: crate::wire::BadScopeId) -> Self {
+        SessionError::Malformed("scope id")
+    }
 }
 
 // ---- Organisations ----
@@ -1923,7 +1931,7 @@ fn optional_scope(text: &str) -> Result<Option<ScopeId>, SessionError> {
     if text.is_empty() {
         Ok(None)
     } else {
-        parse_scope(text).map(Some)
+        Ok(Some(parse_scope(text)?))
     }
 }
 

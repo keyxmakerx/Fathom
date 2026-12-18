@@ -39,7 +39,7 @@ import { compatible, PORT_CONNECTOR_VALUES } from './compat';
 import { setDeviceField, setPortMac } from './edit';
 import { BOX_W, createFreeBox } from './freeform';
 import { asString, edgesIn, edgesOut, fieldValue, findNode, isCanonicalIpv4, macAddress, parseNodeId, readPhysicalPortFields, type Document, type GraphNode } from './model';
-import { portNamed } from './neighbours';
+import { hostnameOf, portNamed } from './neighbours';
 import { deviceOf } from './portTies';
 
 export type MacFormat = 'cisco' | 'junos';
@@ -242,11 +242,6 @@ export function readAddresses(text: string): ArpRow[] {
 const live = (doc: Document, id: string): GraphNode | undefined => {
   const n = findNode(doc, id);
   return n && n.absentSince === undefined ? n : undefined;
-};
-
-const hostnameOf = (doc: Document, deviceId: string): string => {
-  const n = live(doc, deviceId);
-  return (n && asString(fieldValue(n.fields, 'Device.hostname'))) ?? '';
 };
 
 /** The device a port belongs to, through its chassis. */

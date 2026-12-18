@@ -5,6 +5,7 @@
 // Some things leave no copy and close at once: see `GHOST_NEVER` and `GHOST_MOST`.
 
 import { useCallback } from 'react';
+import { reducedMotion } from '../../util/motion.ts';
 
 /** How long the copy takes to go. Matches `--m-hover`: a thing leaves a little faster than it arrives. */
 export const GHOST_MS = 120;
@@ -66,10 +67,6 @@ export function ghostLife(duration: string): number {
     return text.endsWith('ms') ? n : n * 1000;
   });
   return Math.max(GHOST_MS, ...times);
-}
-
-function reducedMotion(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 /** A copy of `el` and all inside it, less the parts marked to be left out. `reals` and `copies` are given each

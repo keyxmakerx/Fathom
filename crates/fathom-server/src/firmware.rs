@@ -100,6 +100,7 @@ use crate::grants::{self, Authority, EpochWatch};
 use crate::keys::{self, KeyRing, KeyStoreError};
 use crate::repo::{self, FirmwareImageId, OrganisationId, RepoError, ScopeId};
 use crate::sessions::{self, SessionError, SessionStore, VerifiedSession};
+use crate::wire::parse_scope;
 
 // ---- Constants that are this module's own ----
 
@@ -939,9 +940,10 @@ fn parse_organisation(text: &str) -> Result<OrganisationId, FirmwareError> {
         .map_err(|_| FirmwareError::Malformed("organisation id"))
 }
 
-fn parse_scope(text: &str) -> Result<ScopeId, FirmwareError> {
-    text.parse()
-        .map_err(|_| FirmwareError::Malformed("scope id"))
+impl From<crate::wire::BadScopeId> for FirmwareError {
+    fn from(_: crate::wire::BadScopeId) -> Self {
+        FirmwareError::Malformed("scope id")
+    }
 }
 
 fn parse_image(text: &str) -> Result<FirmwareImageId, FirmwareError> {

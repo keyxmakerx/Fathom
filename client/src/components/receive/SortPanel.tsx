@@ -10,6 +10,7 @@ import type { Document } from '../../document/model';
 import { listStores, PART_LABEL } from '../../document/stock';
 import { orderLabel, orderStoreId } from './receiveOrder';
 import type { SortKind, SortTargets } from './sortPlan';
+import { plural } from '../../util/words.ts';
 
 const PARTS = ['card', 'optic', 'power_supply', 'cable', 'other'] as const;
 type PartKind = (typeof PARTS)[number];
@@ -34,8 +35,6 @@ export interface SortPanelProps {
   onSort(choice: SortChoice): void;
   onCancel(): void;
 }
-
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 /** "Make 1 device and add 2 spares": what the button does, in the order they are made. */
 export function sortWords(kinds: Iterable<SortKind>): string {

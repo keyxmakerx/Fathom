@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ensureRackToPlaceInto } from '../components/racks/emptyDesign';
+import { ensureRackToPlaceInto } from './emptyDesign';
 import { rackHeightBlocker } from '../components/drawing/Editor';
 import { createSketchDevice, movePlacement } from './commands';
 import { FieldValueError, setRackHeight } from './edit';

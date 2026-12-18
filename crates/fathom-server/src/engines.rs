@@ -60,7 +60,6 @@ use crate::engine_pack::{self, Checked, InstallKind, PackRefused, SchemaFacts, T
 use crate::grants::{self, AuthorityError};
 use crate::keys::KeyRing;
 use crate::sessions::{SessionError, SessionStore};
-use crate::signed::SignedRoutes;
 
 /// Who installed an engine the image brought.
 pub const BY_IMAGE: &str = "image";
@@ -1718,14 +1717,7 @@ pub struct EnginesState {
     pub ctx: Arc<EngineContext>,
 }
 
-impl SignedRoutes for EnginesState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(EnginesState, sessions: sessions, client_address: client_address);
 
 /// `GET /engines/dictionaries`, anyone signed in (an account or an operator).
 pub fn router(state: EnginesState) -> Router {
@@ -1788,14 +1780,7 @@ pub struct EnginesAdminState {
     pub ctx: Arc<EngineContext>,
 }
 
-impl SignedRoutes for EnginesAdminState {
-    fn sessions(&self) -> &SessionStore {
-        &self.sessions
-    }
-    fn client_address(&self) -> &ClientAddress {
-        &self.client_address
-    }
-}
+crate::impl_signed_routes!(EnginesAdminState, sessions: sessions, client_address: client_address);
 
 /// The console's engine routes, merged inside the console's exposure gate in `main.rs`:
 ///

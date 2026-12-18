@@ -10,7 +10,7 @@ import { edgesIn, emptyDocument, formatNodeId, type Batch, type Document } from 
 import { addNote } from '../../document/notes';
 import { newUlid } from '../../document/ulid';
 import { redo, undo } from '../../document/undo';
-import { createPremises } from '../racks/emptyDesign';
+import { createPremises } from '../../document/emptyDesign';
 import { ChangeToast, TOAST_MS } from './ChangeToast';
 import { freshOwnChange, historyWordsOf, toastWords } from './changeToast';
 

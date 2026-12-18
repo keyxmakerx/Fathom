@@ -15,6 +15,7 @@ import { HostsCard } from './HostsCard';
 import { SuggestContext } from './suggestStore';
 import '../paste/paste.css';
 import './suggest.css';
+import { plural } from '../../util/words.ts';
 
 export interface SuggestCardProps {
   doc: Document;
@@ -31,8 +32,6 @@ export interface SuggestCardProps {
 }
 
 export const SUGGEST_LINE = "Paste a switch's neighbour list (LLDP). Fathom suggests each cable as a dashed line; you accept them, all or one by one.";
-
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /** Named devices to pick from, by name. */
 function namedDevices(doc: Document): { id: string; name: string }[] {
