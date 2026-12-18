@@ -25,6 +25,20 @@ export function usePhone(): boolean {
  * drawing, as a camera left on a wide screen shows little or nothing here. */
 export const TABLET_QUERY = '(max-width: 1024px)';
 
+/** True while the window is tablet-narrow or less; follows rotation and a resized desktop window. */
+export function useTablet(): boolean {
+  const [tablet, setTablet] = useState(isTabletNow);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia(TABLET_QUERY);
+    const read = () => setTablet(mq.matches);
+    read();
+    mq.addEventListener('change', read);
+    return () => mq.removeEventListener('change', read);
+  }, []);
+  return tablet;
+}
+
 export function isTabletNow(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(TABLET_QUERY).matches;
 }

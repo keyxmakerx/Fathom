@@ -40,7 +40,7 @@ export function SampleCard({ summary, busy, disabled, error, onOpen, opensIn = n
             <p className="home-sample__body">
               <strong>Practice home lab.</strong> {practice.summary}
             </p>
-            <button type="button" className="btn btn-small" onClick={practice.onOpen} disabled={busy || disabled}>
+            <button type="button" className="btn" onClick={practice.onOpen} disabled={busy || disabled}>
               Open practice lab
             </button>
           </div>
