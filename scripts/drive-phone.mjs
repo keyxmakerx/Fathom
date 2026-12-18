@@ -159,7 +159,9 @@ try {
   await page.locator('.phone-tabs button', { hasText: /canvas/i }).click();
   await page.waitForSelector('.drawing', { timeout: 60_000 });
   await page.waitForTimeout(800);
-  check('canvas: the drawing tools are folded away', !(await shown('.shell-canvas-bar__group')));
+  // Key Maker picked B on card d42-d44-build (2026-12-12): a phone keeps Rack | Diagram and the arrangement switch in the
+  // tool row and folds the rest, so the row is there but holds only the look.
+  check('canvas: the tool row holds only the look (Rack | Diagram); the drawing tools are folded away', (await shown('.shell-canvas-bar__group .shell-bar__lenses')) && !(await shown('.shell-canvas-bar__group .canvas-tools')) && !(await shown('.shell-canvas-bar__group > :not([data-slot="canvas-tools"]):not(:has(.shell-bar__lenses))')));
   // r116: Undo is in the bar on every view (the bottom pill is the camera only); a narrow bar folds it into More.
   // Greyed, it says why: in the bar as its tip, in More beside its name.
   const undoOff = async () => {
@@ -273,7 +275,11 @@ try {
       const c2 = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2 });
       const tp = await c2.newPage();
       tp.on('pageerror', (e) => pageErrors.push(e.message));
-      await tp.goto(`${BASE}/${HARNESS.page}?scene=estate&scale=0.15&capability=steward`);
+      // The sample, which Checks finds things in ("Checks 8"). The estate scene this once used opens with no Checks
+      // since the i72 scene fix, so there was nothing to wait on.
+      await tp.goto(`${BASE}/${HARNESS.page}?scene=home&capability=steward`);
+      await tp.waitForSelector('.home-sample', { timeout: 240_000 });
+      await tp.locator('.home-sample button', { hasText: /Open sample/i }).click();
       await tp.waitForSelector('.drawing', { timeout: 240_000 });
       await tp.waitForTimeout(800);
       f = await fitsBar(tp);
