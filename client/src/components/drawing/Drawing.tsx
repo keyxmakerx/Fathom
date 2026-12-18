@@ -165,7 +165,7 @@ import { LooseCableNode, looseCableNodeId, type LooseCableNodeData, type LooseCa
 import { looseRect, LOOSE_NODE_W, LOOSE_RUN_PX } from './looseEnd';
 import { isLoosePort } from './missingLinks';
 import { BackButton } from '../ui/NavButtons';
-import { isTabletNow } from '../phone/usePhone';
+import { isPhoneNow, isTabletNow } from '../phone/usePhone';
 import { rackDevices } from '../../document/view';
 
 /** No cables: one array, so a view without any reads the same each render. */
@@ -991,12 +991,14 @@ function DrawingInner({
     // An empty design's note sits above the zoom buttons: a fit keeps the rack's foot clear of it too (UI review polish).
     const hintBox = boxOf(over.hint ?? null);
     const footTop = Math.min(zoomButtons?.top ?? Infinity, hintBox?.top ?? Infinity);
+    const cardAtFoot = card != null && card.top > paneBox.top + paneBox.height / 2;
     return {
       pane: { width: pane.clientWidth, height: pane.clientHeight },
       reach: {
         top: tools != null ? tools.bottom - paneBox.top : 0,
-        bottom: Number.isFinite(footTop) ? paneBox.bottom - footTop : 0,
-        corner: card != null && card.right > paneBox.left && card.bottom > paneBox.top ? { width: card.right - paneBox.left, height: card.bottom - paneBox.top } : null,
+        // A card docked in the lower half of the pane (a phone's) is foot reach; one at the top left is a corner.
+        bottom: Math.max(Number.isFinite(footTop) ? paneBox.bottom - footTop : 0, cardAtFoot && card != null ? paneBox.bottom - card.top : 0),
+        corner: card != null && !cardAtFoot && card.right > paneBox.left && card.bottom > paneBox.top ? { width: card.right - paneBox.left, height: card.bottom - paneBox.top } : null,
       },
     };
   };
@@ -1064,7 +1066,10 @@ function DrawingInner({
       }
       restoredCameraRef.current = false;
     }
-    const whole = isFirstRun && (fitWholeOnOpen || narrowOpen);
+    // Sign-off batch 5 (A): a phone opens at a readable zoom on the first rack, not the whole drawing at 20%. A
+    // tablet's width still fits the whole.
+    const phoneOpen = narrowOpen && isPhoneNow();
+    const whole = isFirstRun && (fitWholeOnOpen || narrowOpen) && !phoneOpen;
     const raf = requestAnimationFrame(() => {
       const wholeOptions = clearOfCovers(closetFitViewOptions(view.racks, view.surfaces ?? [], alsoFramed()));
       const pane = containerRef.current;
@@ -1080,7 +1085,7 @@ function DrawingInner({
       const note = pane?.querySelector<HTMLElement>('.drawing-empty-hint')?.getBoundingClientRect();
       const paneBox = pane?.getBoundingClientRect();
       const noteReach = note != null && paneBox != null && note.height > 0 && note.top > paneBox.top ? Math.max(0, paneBox.bottom - note.top) : 0;
-      void rf.fitView(useWhole ? wholeOptions : clearOfCovers(rackFitViewOptions(view.racks, alsoFramed()), noteReach));
+      void rf.fitView(useWhole ? wholeOptions : clearOfCovers(rackFitViewOptions(phoneOpen ? view.racks.slice(0, 1) : view.racks, phoneOpen ? [] : alsoFramed()), noteReach));
     });
     return () => cancelAnimationFrame(raf);
     // `view.racks` itself is deliberately not a dependency: `rackIdsKey` is

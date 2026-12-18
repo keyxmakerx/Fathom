@@ -16,7 +16,7 @@ import type { CableStyle } from './cableStyle';
 import type { CableKind } from './contract';
 import { CABLE_SLACK, cableSwings, hangCable } from './cablePhysics';
 import { RACK_INNER_PX } from './geometry';
-import { prefersReducedMotion } from './motion';
+import { reducedMotion } from '../../util/motion';
 
 const ZERO: Pt = { x: 0, y: 0 };
 
@@ -28,7 +28,7 @@ export function useCableSway(id: string, enabled: boolean, ax: number, ay: numbe
   const [, setTick] = useState(0);
   useEffect(() => {
     const now = performance.now();
-    const moving = enabled && !prefersReducedMotion() && typeof requestAnimationFrame === 'function';
+    const moving = enabled && !reducedMotion() && typeof requestAnimationFrame === 'function';
     cableSwings.see(id, { ax, ay, bx, by }, now, moving);
     if (!moving || !cableSwings.swinging(id, now) || frame.current != null) return;
     const loop = () => {

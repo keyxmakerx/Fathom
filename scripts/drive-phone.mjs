@@ -398,7 +398,19 @@ try {
       const out = nodes.filter((n) => { const r = n.getBoundingClientRect(); return r.left < pane.left - 1 || r.right > pane.right + 1 || r.top < pane.top - 1 || r.bottom > pane.bottom + 1; }).map((n) => n.dataset.id);
       return { count: nodes.length, out };
     });
-    check(`${width}px: the sample's racks, walls and desk are all on screen as it opens`, fit.count >= 4 && fit.out.length === 0, JSON.stringify(fit));
+    if (width < 761) {
+      // Sign-off batch 5 (A): a phone opens at a readable zoom on the first rack, clear of the zoom bar and the docked card.
+      const open = await cp.evaluate(() => {
+        const pane = document.querySelector('.drawing .react-flow').getBoundingClientRect();
+        const rack = document.querySelector('.drawing .react-flow__node[data-id^="rack:"]')?.getBoundingClientRect();
+        const bar = document.querySelector('[aria-label="Zoom"], .zoom-buttons, [data-testid="zoom-buttons"]')?.getBoundingClientRect();
+        const card = document.querySelector('[data-testid="ready-questions"]')?.getBoundingClientRect();
+        const inPane = rack != null && rack.left >= pane.left - 1 && rack.right <= pane.right + 1 && rack.top >= pane.top - 1 && rack.bottom <= pane.bottom + 1;
+        const clear = (b) => b == null || rack == null || b.top >= rack.bottom || b.bottom <= rack.top;
+        return { inPane, width: rack?.width, clearOfBar: clear(bar), clearOfCard: clear(card), card: card != null };
+      });
+      check('390px: the first rack opens whole at a readable size, clear of the zoom bar and the question card', open.inPane && open.width > 200 && open.clearOfBar && open.clearOfCard, JSON.stringify(open));
+    } else check(`${width}px: the sample's racks, walls and desk are all on screen as it opens`, fit.count >= 4 && fit.out.length === 0, JSON.stringify(fit));
     await cp.screenshot({ path: SHOTS + (width < 761 ? 'phone-10-canvas-fits.png' : `tablet-02-canvas-fits-${width}.png`) });
     await cc.close();
   }

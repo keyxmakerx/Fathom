@@ -1327,7 +1327,8 @@
   display: none;
 }
 
-@media (max-width: 760px) {
+/* Sign-off batch 5: below 1000px the counts rail folds into the two pickers above the list, as on a phone. */
+@media (max-width: 1000px) {
   .inventory-place__rail {
     display: none;
   }
@@ -1483,7 +1484,7 @@
   display: flex;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1000px) {
   .inventory-place__body {
     flex-direction: column;
   }
@@ -2528,9 +2529,6 @@ button.inv-path__host {
 
 /* The field view's Find and a row's page (UI/UX audit 3, 4). Labelled pickers, kinds that scroll sideways, the Where
    sentence kept as a tooltip, and on a row's page only Back and the page: the search, lens, Where and pickers return with the list. */
-.inv-filter-pair__full-text {
-  display: none;
-}
 @media (max-width: 760px) {
   .inventory-place__mobile-pick {
     flex: 1;
@@ -2559,13 +2557,26 @@ button.inv-path__host {
   .inv-toolbar__kinds > * {
     flex: none;
   }
-  .inv-filter-pair__full-text {
-    display: inline;
-    margin-left: var(--s1);
-  }
   .inventory-place--page .inv-toolrow > :not(.inv-toolrow__back),
   .inventory-place--page .inv-where,
   .inventory-place--page .inventory-place__mobile-nav {
     display: none;
+  }
+}
+
+/* The icon beside Filter names itself where there is room to spare for a word: tablets and phones. */
+.inv-filter-pair__full-text {
+  display: none;
+}
+
+@media (max-width: 1000px) {
+  .inv-filter-pair__full {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    margin-left: var(--s2);
+  }
+  .inv-filter-pair__full-text {
+    display: inline;
   }
 }
