@@ -1,6 +1,6 @@
 # ADR-0107: Work clashes across designs, a Steward's hard stop, and change freezes
 
-**Status:** proposed 2026-12-12. Builds sign-off r105 part 2 ("across designs and people", every pick
+**Status:** accepted 2026-12-18. Proposed 2026-12-12; built (#470) and its look approved on the Sign-offs page (director's note, 2026-12-18). Builds sign-off r105 part 2 ("across designs and people", every pick
 as recommended, answered 2026-11-03) and the two items r105 ticked for later: a Steward's hard stop
 (#315) and change freezes (#316). Approved for the feature-complete push on card r169.
 

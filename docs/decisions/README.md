@@ -129,16 +129,16 @@ question was not in the register. *R* is the reversal cost from `73` §1.2 — R
 | **[0090](adr-0090-staying-up-when-a-machine-fails.md)** | Staying up when a machine fails — high availability | Accepted, design only |  |  |
 | **[0091](adr-0091-one-home-for-every-control.md)** | One home for every control | Accepted |  |  |
 | **[0092](adr-0092-the-overdue-clock-on-a-timer.md)** | The overdue clock also runs on a timer | Accepted |  |  |
-| **[0093](adr-0093-load-balancer-virtual-addresses.md)** | Load balancers: virtual addresses and pools in the graph and the trace | Proposed |  |  |
+| **[0093](adr-0093-load-balancer-virtual-addresses.md)** | Load balancers: virtual addresses and pools in the graph and the trace | Accepted |  |  |
 | **[0094](adr-0094-verify-and-receive.md)** | Verify and Receive: counting what is there, and holding what is not sorted yet | Accepted |  |  |
 | **[0095](adr-0095-networks-as-an-arrangement-and-the-estate-overview.md)** | Networks drawn as an arrangement of the Diagram view, and the estate stop as the overview | Accepted |  |  |
-| **[0096](adr-0096-shipments-on-spares.md)** | Shipments on spares: on order, in transit, arrived | Proposed |  |  |
+| **[0096](adr-0096-shipments-on-spares.md)** | Shipments on spares: on order, in transit, arrived | Accepted |  |  |
 | **[0100](adr-0100-passkeys-beside-the-app-code.md)** | Passkeys beside the app code | Accepted |  |  |
 | **[0101](adr-0101-drawn-equipment-faces.md)** | Drawn equipment faces, kept as models in the organisation's catalogue | Accepted |  |  |
 | **[0102](adr-0102-the-bench.md)** | The bench: equipment pulled out together, cabled, and put back | Accepted |  |  |
 | **[0103](adr-0103-guests-on-a-hypervisor-and-proxmox-over-its-api.md)** | Guests on a hypervisor, and reading Proxmox over its API | Accepted |  |  |
 | **[0106](adr-0106-notices-by-mail.md)** | Notices by mail | Accepted |  |  |
-| **[0107](adr-0107-work-clashes-across-designs-hard-stops-and-freezes.md)** | Work clashes across designs, a Steward's hard stop, and change freezes | Proposed |  |  |
+| **[0107](adr-0107-work-clashes-across-designs-hard-stops-and-freezes.md)** | Work clashes across designs, a Steward's hard stop, and change freezes | Accepted |  |  |
 | **[0108](adr-0108-the-admin-console-rework.md)** | The Admin console rework: Health first, a section list, a second admin's signature, setup codes | Accepted |  |  |
 
 ## What is not reopened
