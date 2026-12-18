@@ -3335,3 +3335,35 @@
 .drawing--by-network .react-flow__node-diagramBox.draggable .drawing-diagram-box {
   cursor: grab;
 }
+
+/* UI/UX audit 7: text outside the zoomed drawing is 11px or more; the drawing's own labels keep the 10px they were drawn at. */
+.react-flow {
+  --t-micro: 0.625rem;
+}
+
+/* The one-time note for a rack dragged with the Pan tool (sign-off r167): low on the canvas, above the zoom pill,
+   and it takes its own clicks. */
+.drawing-pan-note {
+  position: absolute;
+  bottom: calc(var(--s3) + var(--control-h, 28px) + var(--s4));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 2 * var(--s3));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: var(--s2) var(--s3);
+  border: var(--rule-hair, 1px) solid var(--control-line);
+  background: var(--page);
+  font-size: var(--t-small);
+  z-index: 6;
+}
+
+.drawing-pan-note button {
+  height: var(--control-h, 28px);
+  padding: 0 var(--s3);
+  white-space: nowrap;
+  border-radius: var(--radius-control, 0);
+}

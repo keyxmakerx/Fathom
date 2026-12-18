@@ -55,6 +55,25 @@ describe('lessons written on a design', () => {
     expect(listLessons(back)).toHaveLength(1);
   });
 
+  it('keeps whether a trace step is walked through a save, and only on a trace step', () => {
+    const { doc, lesson, device } = draft();
+    const trace = { kind: 'trace' as const, title: 'Follow it', traceFrom: device, traceTo: device, expectTrace: 'reaches' as const };
+    let made = addLessonStep(doc, lesson, { ...trace, walk: true }, { gate });
+    made = { ...made, doc: addLessonStep(made.doc, lesson, { ...trace, title: 'Just show it' }, { gate }).doc };
+    made = { ...made, doc: addLessonStep(made.doc, lesson, { kind: 'read', title: 'Not a trace', body: 'x', walk: true }, { gate }).doc };
+    const steps = readLesson(readPlain(writePlain(made.doc)), lesson).steps;
+    expect(steps.map((s) => [s.title, s.walk])).toEqual([
+      ['Zones', false],
+      ['Pick it', false],
+      ['Follow it', true],
+      ['Just show it', false],
+      ['Not a trace', false],
+    ]);
+    // Unticking it clears the field: absent reads as not walked.
+    const cleared = updateLessonStep(made.doc, made.id, trace, { gate });
+    expect(readLesson(cleared, lesson).steps[2]!.walk).toBe(false);
+  });
+
   it('moves, edits and removes steps, keeping the order dense', () => {
     let { doc, lesson } = draft();
     const [read, click] = readLesson(doc, lesson).steps;

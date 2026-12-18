@@ -3,8 +3,8 @@
 // click anywhere, or Esc goes straight to the settled state. A pressed question's path is framed first: the hops
 // wait, none lit, until the canvas has moved to it.
 import type { TraceResult } from '../../engine/engine';
-import { prefersReducedMotion } from '../drawing/motion';
 import type { TraceStore } from './traceStore';
+import { reducedMotion } from '../../util/motion';
 
 /** The longest the whole playback may take, in milliseconds. */
 export const TRACE_TOTAL_MS = 1500;
@@ -49,7 +49,7 @@ export interface TracePlayer {
   cancel(): void;
 }
 
-export function createTracePlayer(store: TraceStore, reduced: () => boolean = prefersReducedMotion): TracePlayer {
+export function createTracePlayer(store: TraceStore, reduced: () => boolean = reducedMotion): TracePlayer {
   let timer: ReturnType<typeof setInterval> | null = null;
   let wait: ReturnType<typeof setTimeout> | null = null;
   let unwatch: (() => void) | null = null;

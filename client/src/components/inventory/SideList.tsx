@@ -68,6 +68,8 @@ export function SideList(props: SideListProps) {
         ) : null}
       </nav>
       <div className="inventory-place__mobile-nav">
+        <label className="inventory-place__mobile-pick">
+          <span>Kind</span>
         <select aria-label="Kind" value={kind} onChange={(e) => onKind(e.currentTarget.value as Kind)}>
           {KIND_GROUPS.flat().map((k) => (
             <option key={k.key} value={k.key}>
@@ -75,6 +77,9 @@ export function SideList(props: SideListProps) {
             </option>
           ))}
         </select>
+        </label>
+        <label className="inventory-place__mobile-pick">
+          <span>List</span>
         <select
           aria-label="Saved view"
           value={viewId}
@@ -91,6 +96,7 @@ export function SideList(props: SideListProps) {
             </option>
           ))}
         </select>
+        </label>
         {waiting && waiting.count > 0 ? (
           <button type="button" onClick={waiting.onOpen}>
             Corrections waiting · {fmt(waiting.count)}

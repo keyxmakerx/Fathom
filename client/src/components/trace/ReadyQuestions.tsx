@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import type { ReadyQuestion } from "../home/sampleQuestions";
+import { usePhone } from "../phone/usePhone";
 
 /** The card on the page now ("Try a question" or the practice note), or null. Both sit over the top left of the
  * drawing, so a fit of the drawing keeps clear of whichever is there. */
@@ -28,9 +29,11 @@ export function ReadyQuestions({
   away?: boolean;
 }): JSX.Element | null {
   const [hidden, setHidden] = useState(false);
-  const [open, setOpen] = useState(!folded);
+  // Sign-off batch 5: on a phone the card sits above the zoom bar, off the drawing, and starts folded to its title.
+  const phone = usePhone();
+  const [open, setOpen] = useState(!(folded || phone));
   const card = useRef<HTMLElement>(null);
-  useEffect(() => setOpen(!folded), [folded]);
+  useEffect(() => setOpen(!(folded || phone)), [folded, phone]);
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => {

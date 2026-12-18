@@ -9,7 +9,6 @@ import { Glossed } from '../learn/Glossed';
 import { endLine, hiddenCount, readingAs, untiedStop, visiblePolicies } from './traceModel';
 import { hopPhase } from './tracePlayback';
 import { useTraceRevealed } from './traceStore';
-import { prefersReducedMotion } from '../drawing/motion';
 import { openElsewhere } from '../../api/estate';
 import type { TraceController } from './useTraceController';
 import type { Elsewhere } from './traceElsewhere';
@@ -19,6 +18,7 @@ import { TraceSteps } from './TraceSteps';
 import { canStep } from './traceSteps';
 import { ThingName } from '../shell/ThingName';
 import './trace.css';
+import { reducedMotion } from '../../util/motion';
 
 const FLOW_HINT = 'Write it as TCP 445 or UDP 53.';
 
@@ -222,14 +222,14 @@ export function TracePanel({
           <label className="trace-only">
             <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} data-testid="trace-only" /> Only what could affect this
           </label>
-          {controller.stepping == null && (canStep(result) || (result.hops.length > 1 && !prefersReducedMotion())) && (
+          {controller.stepping == null && (canStep(result) || (result.hops.length > 1 && !reducedMotion())) && (
             <p className="trace-actions">
               {canStep(result) && (
                 <button type="button" className="trace-link" onClick={controller.startSteps} data-testid="trace-step-start">
                   Step through
                 </button>
               )}
-              {result.hops.length > 1 && !prefersReducedMotion() && (
+              {result.hops.length > 1 && !reducedMotion() && (
                 <button type="button" className="trace-link trace-replay" onClick={controller.replay} data-testid="trace-replay">
                   Play again
                 </button>

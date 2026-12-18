@@ -83,7 +83,7 @@
     min-width: 0;
   }
   :root:has(.phone-tabs) .shell-bar__path-text {
-    max-width: 7ch;
+    max-width: 14ch;
   }
   /* An open plan, trace or "It's down" keeps its coloured chip and Exit beside the design's name; the
      brand and the job's name give way (the band under the bar names the plan in full). */
@@ -115,6 +115,11 @@
     padding: 0 8px;
   }
   .shell-bar .shell-bar__path-text {
+    max-width: 14ch;
+  }
+  /* A job under way (a plan, a trace, It's down) keeps its chip and Exit beside the name: the name stays short. */
+  .shell-bar.shell-bar--task .shell-bar__path-text,
+  :root:has(.phone-tabs) .shell-bar.shell-bar--task .shell-bar__path-text {
     max-width: 7ch;
   }
   .shell-bar .shell-lens.shell-bar__fold {

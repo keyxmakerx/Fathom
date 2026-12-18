@@ -102,6 +102,7 @@
 }
 
 .home__title {
+  margin: 0;
   font-size: var(--t-title);
   line-height: var(--lh-title);
   font-weight: 700;
@@ -117,6 +118,12 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--s3);
+}
+
+/* The label's own hairline stops at its words when it shares a row with a button: a short stray rule. */
+.home__section-head > .home__label {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 
 .home__scope-actions {

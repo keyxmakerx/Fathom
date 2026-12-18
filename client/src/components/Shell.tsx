@@ -35,6 +35,12 @@ export { LENSES, LENS_LABEL, isLensLit, pathToItems } from './shell/types';
  * entirely by props: no sample data lives here. See `./shell/types.ts` for
  * the full contract.
  */
+/** The one heading a screen reader finds: the view the bar says is open. */
+export function pageHeading(place: 'racks' | 'inventory' | null, view: 'diagram' | 'canvas' | 'inventory' | 'sheet' | null): string {
+  if (view != null) return view === 'diagram' ? 'Diagram' : view === 'canvas' ? 'Canvas' : view === 'inventory' ? 'Inventory' : 'Sheet';
+  return place === 'inventory' ? 'Inventory' : 'Canvas';
+}
+
 export function Shell({
   place,
   onPlaceChange,
@@ -45,6 +51,7 @@ export function Shell({
   look,
   layers,
   views,
+  viewsFolded,
   presence,
   zoom,
   onZoomIn,
@@ -81,6 +88,7 @@ export function Shell({
   viewOnlyWhy,
   barExtra,
   band,
+  offlineStrip,
   menu,
   adminPill,
   onHome,
@@ -312,9 +320,12 @@ export function Shell({
         doing={doing}
         task={task}
       />
+      {offlineStrip}
       {band}
       <div className="shell__body" ref={bodyRef} data-resizing={resizing ? '' : undefined}>
         <main className="shell__drawing" aria-label="Drawing">
+          {/* UI/UX audit 9: every screen has one heading, for a screen reader's headings list. */}
+          <h1 className="shell__sr-only">{pageHeading(place, mainView?.value ?? null)}</h1>
           <DetailsOpenContext.Provider value={pick === 'details' && sideActive == null}>
             <SideSlots.Provider value={slots}>{children}</SideSlots.Provider>
           </DetailsOpenContext.Provider>
@@ -345,6 +356,7 @@ export function Shell({
                 look={look}
                 layersExtra={layersExtra}
                 views={views}
+                viewsFolded={viewsFolded}
                 hiddenCablesCount={hiddenCablesCount}
                 onShowAllHiddenCables={onShowAllHiddenCables}
                 slotRef={sideRef}

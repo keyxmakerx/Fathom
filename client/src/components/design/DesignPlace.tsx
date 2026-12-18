@@ -90,7 +90,7 @@ import { describeError, useDesignSession } from './useDesignSession';
 import { LearnContext } from '../learn/context';
 import { LearnOverlay } from '../learn/LearnOverlay';
 import { useLearnApi } from '../learn/useLearnApi';
-import { LessonPanel, type LessonTraceAsk } from '../lessons/LessonPanel';
+import { LessonPanel, type LessonTraceAsk, type WalkControls } from '../lessons/LessonPanel';
 import { fromDesignLesson, lesson as lessonById, loadRuns, runForDesign, saveRun, type LessonRun } from '../lessons/lessonModel';
 import { LessonBuilder, type PublishedLesson } from '../lessons/LessonBuilder';
 import { publishedCopy, publishedLesson } from '../../document/lessons';
@@ -629,6 +629,11 @@ export function DesignPlace(props: DesignPlaceProps) {
     [session.doc, designId, accountId, organisationId, scopeId],
   );
   const [traceRequest, setTraceRequest] = useState<LessonTraceAsk | null>(null);
+  // The lesson step whose walk has reached its last hop (a trace step with `walk`).
+  const [walkedStep, setWalkedStep] = useState<number | null>(null);
+  const [walkControls, setWalkControls] = useState<WalkControls | null>(null);
+  const lessonStepNow = lessonRun?.step ?? null;
+  const onTraceWalked = useCallback(() => setWalkedStep(lessonStepNow), [lessonStepNow]);
   const advanceLesson = useCallback(
     (step: number) => {
       if (lessonRun == null) return;
@@ -639,6 +644,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   const traceForLesson = useCallback(
     (ask: LessonTraceAsk) => {
       if (props.place !== 'racks') onPlaceChange('racks');
+      setWalkedStep(null);
       setTraceRequest({ ...ask });
     },
     [props.place, onPlaceChange],
@@ -1102,8 +1108,12 @@ export function DesignPlace(props: DesignPlaceProps) {
     noticeField: session.live.overwrite?.anchor ?? null,
     noticeElement: session.live.overwrite?.element ?? null,
     announce: announcement(session.live),
-    notices: hasLiveNotices(session.live) ? (
+    offlineStrip: hasLiveNotices(session.live, 'down') ? (
+      <LiveNotices live={session.live} part="down" onRetry={session.retryNow} onKeepTheirs={session.dismissOverwrite} onPutMineBack={session.putMineBack} onDismissNote={session.dismissNote} />
+    ) : null,
+    notices: hasLiveNotices(session.live, 'rest') ? (
       <LiveNotices
+        part="rest"
         live={session.live}
         onKeepTheirs={session.dismissOverwrite}
         onPutMineBack={session.putMineBack}
@@ -1378,6 +1388,8 @@ export function DesignPlace(props: DesignPlaceProps) {
         initialPlan={planRequest}
         initialIdeaPlan={ideaPlanRequest}
         traceRequest={traceRequest}
+        onTraceWalked={onTraceWalked}
+        onTraceWalk={setWalkControls}
         onRequestsHandled={() => {
           setUpgradeRequest(null);
           setPlanRequest(null);
@@ -1474,6 +1486,8 @@ export function DesignPlace(props: DesignPlaceProps) {
             selectedId={selectedId}
             onAdvance={advanceLesson}
             onTrace={traceForLesson}
+            walked={walkedStep === lessonRun.step}
+            walk={walkControls}
             side={props.place === 'racks' ? 'left' : 'right'}
           />
         </LearnContext.Provider>

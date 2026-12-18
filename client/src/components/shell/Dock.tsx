@@ -3,14 +3,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import '../../styles/dock.css';
 import { hint } from './hints';
 import { DOCK_HINT } from './hintWords';
+
 import { clampWidth, keyedWidth, PANEL_MIN, type PanelId } from './panelSizing';
+import { reducedMotion } from '../../util/motion';
 
 /** How long a panel takes to slide shut before it is taken out of the page. Matches dock.css. */
 export const DOCK_EXIT_MS = 160;
 
-export function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
 
 /** The width of the row the panels and the canvas share, followed as the window changes. */
 export function useElementWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
@@ -136,11 +135,11 @@ export function DockSlot({ side, open, width, name, panel, max, onResize, onRese
       setMounted(true);
       return undefined;
     }
-    const done = setTimeout(() => setMounted(false), prefersReducedMotion() ? 0 : DOCK_EXIT_MS);
+    const done = setTimeout(() => setMounted(false), reducedMotion() ? 0 : DOCK_EXIT_MS);
     return () => clearTimeout(done);
   }, [open]);
 
-  if (!open && (!mounted || prefersReducedMotion())) return null;
+  if (!open && (!mounted || reducedMotion())) return null;
   return (
     <div
       className={`dock-slot dock-slot--${side}`}

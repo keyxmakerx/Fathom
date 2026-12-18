@@ -136,6 +136,7 @@ import { InSideSlot, type SideTab } from '../shell/sideSlot';
 import { SaveBanner, type SaveBannerProps } from '../history/SaveBanner';
 import { focusToAnswer } from './focusRequest';
 import { TraceContext } from '../trace/traceStore';
+import { canStep, stepHeading } from '../trace/traceSteps';
 import { useTraceController, type TraceEnd } from '../trace/useTraceController';
 import { recordFirstSteps, sampleOfDesign } from '../home/firstSteps';
 import { sample as sampleSpec } from '../home/sampleNetwork';
@@ -354,7 +355,11 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   /** A draft plan to make from an AI idea on arrival; `onPlanned` runs once it is made. */
   initialIdeaPlan?: { idea: IdeaForPlan; onPlanned: () => void } | null;
   /** A trace to show, already filled in (a lesson's trace step); a fresh object per ask. */
-  traceRequest?: { from: TraceEnd; to: TraceEnd; flowText: string } | null;
+  traceRequest?: { from: TraceEnd; to: TraceEnd; flowText: string; walk?: boolean } | null;
+  /** The learner stepped a requested walk to its last hop (a lesson's trace step with `walk`). */
+  onTraceWalked?: () => void;
+  /** Where a lesson's walk stands, with its hop controls (null when none is running); the lesson card shows them on a phone. */
+  onTraceWalk?: (walk: { hop: number; of: number; heading: string; title: string; why: string; back: () => void; next: () => void } | null) => void;
   onRequestsHandled?: () => void;
   /** "Open in inventory," rendered
    * beside the editor for a selected chassis. Omitted (no button at all)
@@ -444,6 +449,8 @@ export function RacksPlace(props: RacksPlaceProps) {
     initialPlan,
     initialIdeaPlan,
     traceRequest,
+    onTraceWalked,
+    onTraceWalk,
     onRequestsHandled,
     onOpenInventory,
     accountId,
@@ -1113,12 +1120,38 @@ export function RacksPlace(props: RacksPlaceProps) {
   // An address this design does not hold: which other sites do (r96 round 2, the estate index).
   const traceElsewhere = useTraceElsewhere(session.organisationId, session.designId, trace.result);
   const traceHandled = useRef<unknown>(null);
+  const walkAsked = useRef(false);
+  // The trace on screen is a lesson's walk: only then does reaching its last hop tell the lesson.
+  const walkIsLessons = useRef(false);
   useEffect(() => {
     if (traceRequest == null || traceHandled.current === traceRequest) return;
     traceHandled.current = traceRequest;
     trace.openWith(traceRequest.from, traceRequest.to, traceRequest.flowText);
+    walkAsked.current = traceRequest.walk === true;
+    walkIsLessons.current = traceRequest.walk === true;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per ask: the object's identity is the signal
   }, [traceRequest]);
+  // A walked lesson step: Step through starts once the answer is in, and the lesson hears when it reaches the last hop.
+  useEffect(() => {
+    if (!walkAsked.current || trace.pending || !canStep(trace.result)) return;
+    walkAsked.current = false;
+    trace.startSteps();
+  }, [trace]);
+  const walkedToEnd = trace.stepping != null && trace.stepping.at.position === trace.stepping.steps.length - 1;
+  const stepHop = trace.stepping != null && walkIsLessons.current ? trace.stepping.at.position + 1 : 0;
+  const stepCount = trace.stepping?.steps.length ?? 0;
+  const { nextStep: walkNext, backStep: walkBack } = trace;
+  // The words are the trace panel's own: its step heading and the hop's title and why.
+  const walkStep = trace.stepping != null && trace.result != null && stepHop > 0 ? trace.stepping.step : null;
+  const walkHeading = walkStep != null && trace.result != null ? stepHeading(trace.result, walkStep) : '';
+  const walkTitle = walkStep?.hop.title ?? '';
+  const walkWhy = walkStep?.hop.why ?? '';
+  useEffect(() => {
+    onTraceWalk?.(stepHop > 0 ? { hop: stepHop, of: stepCount, heading: walkHeading, title: walkTitle, why: walkWhy, back: walkBack, next: walkNext } : null);
+  }, [stepHop, stepCount, walkHeading, walkTitle, walkWhy, walkBack, walkNext, onTraceWalk]);
+  useEffect(() => {
+    if (walkedToEnd && walkIsLessons.current) onTraceWalked?.();
+  }, [walkedToEnd, onTraceWalked]);
 
   // Getting started (r15-start): Home's five first steps tick from what the person does here.
   const traced = trace.result != null && trace.result.hops.length > 0;
@@ -2420,7 +2453,7 @@ export function RacksPlace(props: RacksPlaceProps) {
   return (
     <PowerLensContext.Provider value={powerKeys ?? filterLit?.keys ?? null}>
     <SelectThing.Provider value={selectThing}>
-    <Shell {...shellProps} path={withStartAgain(benchPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyCount > 0 ? <ColourKeyFor doc={keyDoc} view={keyView} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
+    <Shell {...shellProps} path={withStartAgain(benchPath, doc != null && isSample && canDraw && loadFirstSave != null ? resetSample : undefined)} look={{ value: look, onChange: changeLook }} views={viewsMenu.group} viewsFolded={viewsMenu.folded} layers={{ value: layers, onToggle: toggleLayer, style: { value: diagramStyle, onChange: changeDiagramStyle }, cables: look === 'diagram' ? undefined : { value: cableStyle, onChange: changeCableStyle, colour: { value: cableColour, onChange: changeCableColour } }, aids: { ...showAids, items: showAids.items.filter((a) => a.id !== 'colourKey') } }} layersExtra={doc != null && look === 'rack' && keyCount > 0 ? <ColourKeyFor doc={keyDoc} view={keyView} onHighlight={setKeyCableIds} /> : undefined} mainView={mainView} designExtra={doc != null && isSample ? <SampleChip canStartAgain={canDraw && loadFirstSave != null} /> : undefined} doing={doc != null ? doing : undefined} zoomStops={look === 'rack' ? zoomStops : undefined} onZoomFit={() => setFitRequest((n) => n + 1)} editor={editor == null ? editor : <RoutingContext.Provider value={routingApi}>{editor}</RoutingContext.Provider>} history={historyView?.panel} rail={rail} autoEquipment={autoOpenEquipment(doc != null, canDraw, realView)} equipmentRequest={equipmentRequest} viewOnly={!canDraw} cablesGroupsPopover={cablesGroupsPopover} cablesGroupsSummary={cablesGroupsSummary} hiddenCablesCount={hiddenCablesInClosetCount} onShowAllHiddenCables={handleShowAllHiddenCables} sideTabs={sideTabs} task={task} barExtra={
         doc != null ? (
           <MissingLinksChip found={missingLinks} onGo={handleGoToMissingLink} />
         ) : undefined

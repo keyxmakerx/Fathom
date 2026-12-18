@@ -16,11 +16,11 @@ import { PlanEdgeTag } from './PlanGhostEdge';
 import { TONE_COLOUR, type PlanEdgeMark } from './plansMarks';
 import { StubTags } from './StubTags';
 import type { StubPair } from './stubs';
-import { prefersReducedMotion } from './motion';
 import { ownPress } from './ownPress';
 import { needsHairlineOutline, SHEATH_VAR } from './sheath';
 import { EdgeLabels } from './EdgeLabels';
 import '../../styles/cable-motion.css';
+import { reducedMotion } from '../../util/motion';
 
 export interface CableEdgeData extends Record<string, unknown> {
   /** Set by Checks' Show on an edge it fades. */
@@ -137,7 +137,7 @@ export function CableEdge({ source, target, sourceHandleId, targetHandleId, sour
   // A bundle's tie being dragged toward a run: where it is now, and the cables it goes round.
   const [tieDrag, setTieDrag] = useState<{ p: Pt; cableIds: readonly string[] } | null>(null);
   const [playing, setPlaying] = useState(
-    () => data != null && !prefersReducedMotion() && isFreshCable(cableId, data.cable.ends.flatMap((e) => ('portId' in e ? [e.portId] : []))),
+    () => data != null && !reducedMotion() && isFreshCable(cableId, data.cable.ends.flatMap((e) => ('portId' in e ? [e.portId] : []))),
   );
   const leadA = data?.ends?.[0] ?? surfacePortBox(sourceNode, sourceHandleId);
   const leadB = data?.ends?.[1] ?? surfacePortBox(targetNode, targetHandleId);

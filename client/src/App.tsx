@@ -20,7 +20,7 @@ import { designTitle, fetchDesigns, renameDesign, sortDesignsByRecency, type Des
 import { fetchOrganisations, type Organisation } from './api/organisations';
 import { scanFromLocation, type ScanTarget } from './components/phone/scan';
 import { OPEN_ELSEWHERE_EVENT } from './api/estate';
-import { isPhoneNow } from './components/phone/usePhone';
+import { isPhoneNow, useTablet } from './components/phone/usePhone';
 import { PhoneHomeScan } from './components/phone/PhoneHomeScan';
 import { buildScopeForest, fetchScopes, pathTo, type Scope, type ScopeTreeNode } from './api/scopes';
 import { openDesign } from './api/payload';
@@ -281,6 +281,7 @@ export default function App() {
     if (!session && door === 'enrol' && invitationToken !== null) enrolDoorShown.current = true;
   }, [session, door, invitationToken]);
   const [view, setView] = useState<View>({ kind: 'home' });
+  const tablet = useTablet();
   // The design last open, so Home and Admin can go straight back to it: the
   // bar's Canvas and Inventory are the way back rather than dead words.
   const [lastPlace, setLastPlace] = useState<Extract<View, { kind: 'place' }> | null>(null);
@@ -1106,7 +1107,8 @@ export default function App() {
   const adminPill =
     session.kind === 'operator'
       ? { current: true }
-      : admin !== undefined
+      : // Sign-off batch 5: Home at a tablet's width already shows the Admin tab, so the pill stays out of the bar.
+        admin !== undefined && !(view.kind === 'home' && tablet)
         ? {
             onSelect: () => {
               setHomeTab('admin');

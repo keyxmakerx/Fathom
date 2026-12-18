@@ -768,3 +768,5 @@ fields:
   FaceMark.text: 799
   # 0.51: native VLAN on a trunk (#86); keys 860-869 were set aside for this build
   VlanMember.native: 860
+  # 0.52: a lesson step the learner walks (#446); keys 870-879 were set aside for this build
+  LessonStep.walk: 870

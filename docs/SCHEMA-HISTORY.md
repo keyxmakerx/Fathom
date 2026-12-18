@@ -196,3 +196,7 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.51
 
 0.51 closes two small gaps (#86, #295). VlanMember.native, an optional bool (field key 860, from the block 860-869 set aside for this build): on a trunk, the member VLAN the port sends untagged; absent reads as tagged, so every older design means what it did. MountedIn.position_u goes "1" → "0..1": a chassis can be in a known rack at an unknown unit, drawn in the rack's "spot unknown" strip until someone drags it to a unit. 62 §16.2: a new optional field is minor, and a lowered lower bound is the 0.4 precedent (PhysicalPort.label), minor. Nothing removed, retyped or reordered. Whole change = MINOR. The reader still opens 0.10 to 0.50. (Built at 0.47 and renumbered to 0.51 in combined PR 7, after 0.47 to 0.50 landed.)
+
+## 0.52
+
+0.52 is "Walk it" on a lesson's trace step (#446): LessonStep.walk, an optional bool (field key 870, from the block 870-879 set aside for this build). On a trace step it asks the learner to also step through the path; absent reads as not walked, so every older lesson means what it did. No new step kind. 62 §16.2: a new optional field is minor. Nothing removed, retyped or reordered. Whole change = MINOR. The reader still opens 0.10 to 0.51.

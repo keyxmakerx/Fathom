@@ -490,8 +490,10 @@ person shows **Through teams**: each team they are in and what it gives, and any
   idea waits. A design opens on Find. One tab bar: Find is always the Inventory face on a phone, its
   kinds in the picker at the top, even with the Sheet chosen at a desk. Find's list shows the name and
   Where (or the next column); the rest is on the row's page.
-- Canvas on a phone is to look at: "View only", Undo off. It fits the whole drawing when it opens, on
-  a phone and at any width up to 1024px (sign-off ui-r1-narrow). At those widths Checks never opens by itself;
+- Canvas on a phone is to look at: "View only", Undo off. On a phone it opens at a readable zoom on the
+  first rack, clear of the zoom bar, and the "Try a question" card is docked above the tab bar, not over the drawing
+  (sign-off batch 5, A, which replaces fit-whole on phones). Between 761px and 1024px it still fits the whole
+  drawing when it opens (sign-off ui-r1-narrow). At those widths Checks never opens by itself;
   it waits on its tab with its count, so the canvas keeps its pane.
 - **Home narrower than 1200px**: Getting started, You and Help sit under the page, on the Designs tab
   only. **Narrower than 1000px**: the organisations are one picker above the page.

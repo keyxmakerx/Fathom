@@ -27,6 +27,10 @@ export const PATH_MAX_ZOOM = 1.25;
 /** And no smaller than this. A path is better seen whole than cut at both ends, so it may go a little under the
  * zoom a first view stops at (`READABLE_ZOOM`); its marks keep their size on the screen, and wait below this. */
 export const PATH_MIN_ZOOM = 0.5;
+/** UI/UX audit R-B: where the room beside the trace's panel is narrower than this (a tablet), a path goes as small as
+ * this to stay whole and clear of the panel rather than run under it; its marks keep their size on the screen. */
+export const PATH_NARROW_ROOM = 600;
+export const PATH_MIN_ZOOM_NARROW = 0.2;
 
 /** The smallest box round them all, or null for none. */
 export function around(boxes: readonly Box[]): Box | null {
@@ -45,7 +49,8 @@ export function pathCamera(path: Box, room: PathRoom): Viewport {
   const box = { ...path, width: Math.max(path.width, 1), height: Math.max(path.height, 1) };
   const pane = { width: room.width, height: room.height };
   const sides = paddingClearOf({ top: room.top, bottom: room.bottom, corner: null }, box, pane, PATH_MAX_ZOOM);
-  return getViewportForBounds(box, room.width, room.height, PATH_MIN_ZOOM, PATH_MAX_ZOOM, sides ?? FIT_PADDING);
+  const least = room.width < PATH_NARROW_ROOM ? PATH_MIN_ZOOM_NARROW : PATH_MIN_ZOOM;
+  return getViewportForBounds(box, room.width, room.height, least, PATH_MAX_ZOOM, sides ?? FIT_PADDING);
 }
 
 /** The same view, to the pixel: a camera nobody has moved since it was set. */

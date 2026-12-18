@@ -18,6 +18,7 @@ import {
   type LessonStep,
   type StepCheck,
 } from './lessonModel';
+import { usePhone } from '../phone/usePhone';
 import { bootLessonMirror, useLessonChecks, type BootMirror } from './useLessonChecks';
 import './lessons.css';
 
@@ -25,6 +26,21 @@ export interface LessonTraceAsk {
   from: TraceEnd;
   to: TraceEnd;
   flowText: string;
+  /** Also start Step through on the answer (a trace step with `walk`). */
+  walk?: boolean;
+}
+
+/** The hop controls of a walk the lesson asked for, driven by the trace controller (a phone has no trace panel). */
+export interface WalkControls {
+  /** 1-based place of the hop the walk is on, and how many hops there are. */
+  hop: number;
+  of: number;
+  /** The trace panel's own words for the hop: its heading, the device, and why the walk is there. */
+  heading: string;
+  title: string;
+  why: string;
+  back: () => void;
+  next: () => void;
 }
 
 export interface LessonPanelProps {
@@ -36,6 +52,10 @@ export interface LessonPanelProps {
   onAdvance: (step: number) => void;
   /** Shows a trace on the canvas, the way the trace panel does. */
   onTrace: (ask: LessonTraceAsk) => void;
+  /** The learner has stepped to the last hop of the walk this step asked for. */
+  walked?: boolean;
+  /** Where the walk stands, while one is running: shown on a phone, where the trace panel is not on screen. */
+  walk?: WalkControls | null;
   boot?: BootMirror;
   /** Inventory keeps its list of kinds on the left, so there the panel sits on the right. */
   side?: 'left' | 'right';
@@ -52,13 +72,14 @@ function Prose({ text }: { text: string }) {
   );
 }
 
-export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace, boot = bootLessonMirror, side = 'left' }: LessonPanelProps) {
+export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace, walked = false, walk = null, boot = bootLessonMirror, side = 'left' }: LessonPanelProps) {
   const [folded, setFolded] = useState(false);
   const [showSources, setShowSources] = useState(false);
   const done = step >= lesson.steps.length;
   const current: LessonStep | null = done ? null : lesson.steps[step]!;
   const engine = useLessonChecks(doc, current?.kind === 'change', boot);
   const learn = useLearn();
+  const phone = usePhone();
 
   // A trace step's answer, once the learner has asked for it; it follows the design as it changes.
   const [traced, setTraced] = useState<{ step: number; result: TraceResult } | null>(null);
@@ -98,11 +119,16 @@ export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace,
       case 'click':
         return checkClick(doc, current, selectedId);
       case 'trace':
-        return traced?.step === step ? checkTrace(current.expect, traced.result) : { state: 'waiting' };
+        if (traced?.step !== step) return { state: 'waiting' };
+        {
+          const answer = checkTrace(current.expect, traced.result);
+          // A walked step also needs the learner to have stepped to the last hop.
+          return answer.state === 'passed' && current.walk === true && !walked ? { state: 'waiting' } : answer;
+        }
       case 'change':
         return checkChange(current, engine.checks);
     }
-  }, [current, doc, selectedId, traced, step, engine.checks]);
+  }, [current, doc, selectedId, traced, step, engine.checks, walked]);
 
   // A pass stays passed until the learner moves on: deselecting the answer, say, does not take it back.
   const [passedAt, setPassedAt] = useState<number | null>(null);
@@ -111,7 +137,7 @@ export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace,
   }, [live.state, passedAt, step]);
   const check: StepCheck = passedAt === step ? { state: 'passed' } : live;
 
-  function askTrace() {
+  function askTrace(walk = false) {
     if (current?.kind !== 'trace' || doc == null) return;
     const args = traceArgs(doc, current);
     if (args == null) {
@@ -119,7 +145,7 @@ export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace,
       return;
     }
     setAsked(step);
-    onTrace({ from: { deviceId: args.from, label: args.fromLabel }, to: { deviceId: args.to, label: args.toLabel }, flowText: args.flowText });
+    onTrace({ from: { deviceId: args.from, label: args.fromLabel }, to: { deviceId: args.to, label: args.toLabel }, flowText: args.flowText, ...(walk ? { walk: true } : {}) });
   }
 
   return (
@@ -171,9 +197,34 @@ export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace,
               )}
               {current.kind === 'click' && check.state === 'waiting' && <p className="lesson-step__status">Pick it on the canvas.</p>}
               {current.kind === 'trace' && check.state !== 'passed' && (
-                <button type="button" className="lesson-step__act" onClick={askTrace}>
-                  Trace it
-                </button>
+                <span className="lesson-step__acts">
+                  <button type="button" className="lesson-step__act" onClick={() => askTrace()}>
+                    Trace it
+                  </button>
+                  {current.walk === true && (
+                    <button type="button" className="lesson-step__act lesson-step__act--main" onClick={() => askTrace(true)}>
+                      Walk it
+                    </button>
+                  )}
+                </span>
+              )}
+              {current.kind === 'trace' && current.walk === true && walk != null && phone && (
+                <div className="lesson-step__hops" data-testid="lesson-walk-hops">
+                  <span className="lesson-step__hopat">{walk.heading}</span>
+                  <span className="lesson-step__hopwhy" data-testid="lesson-walk-why">
+                    <b>{walk.title}</b>
+                    {walk.why !== '' ? ` · ${walk.why}` : ''}
+                  </span>
+                  <button type="button" className="lesson-step__back" onClick={walk.back} disabled={walk.hop <= 1} data-testid="lesson-walk-back">
+                    Previous hop
+                  </button>
+                  <button type="button" className="lesson-step__act lesson-step__act--main" onClick={walk.next} disabled={walk.hop >= walk.of} data-testid="lesson-walk-next">
+                    Next hop
+                  </button>
+                </div>
+              )}
+              {current.kind === 'trace' && current.walk === true && check.state === 'waiting' && traced?.step === step && (
+                <p className="lesson-step__status">Walk it to the last hop to pass this step.</p>
               )}
               {current.kind === 'trace' && traceError !== '' && <p className="lesson-step__status lesson-step__status--wrong">{traceError}</p>}
               {current.kind === 'change' && check.state === 'waiting' && (

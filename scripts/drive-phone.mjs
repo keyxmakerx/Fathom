@@ -379,7 +379,7 @@ try {
   }
 
   // ---- Sign-off ui-r1-narrow: the drawing fits when it opens on a phone and at a tablet's width ----
-  for (const width of [390, 768, 1024]) {
+  for (const width of [390, 768, 820, 1024]) {
     const cc = await browser.newContext(width < 761 ? PHONE : { viewport: { width, height: 844 }, deviceScaleFactor: 2 });
     const cp = await cc.newPage();
     cp.on('pageerror', (e) => pageErrors.push(e.message));
@@ -392,14 +392,36 @@ try {
     }
     await cp.waitForSelector('.drawing .react-flow__node', { timeout: 60_000 });
     await cp.waitForTimeout(1500);
-    const fit = await cp.evaluate(() => {
-      const pane = document.querySelector('.drawing .react-flow').getBoundingClientRect();
-      const nodes = [...document.querySelectorAll('.drawing .react-flow__node')].filter((n) => /^(rack|surface):/.test(n.dataset.id ?? ''));
-      const out = nodes.filter((n) => { const r = n.getBoundingClientRect(); return r.left < pane.left - 1 || r.right > pane.right + 1 || r.top < pane.top - 1 || r.bottom > pane.bottom + 1; }).map((n) => n.dataset.id);
-      return { count: nodes.length, out };
-    });
-    check(`${width}px: the sample's racks, walls and desk are all on screen as it opens`, fit.count >= 4 && fit.out.length === 0, JSON.stringify(fit));
+    // The opening camera, read twice: as it opens, and again once the offline strip has pushed the pane down.
+    const assertOpen = async (when) => {
+      const fit = await cp.evaluate(() => {
+        const pane = document.querySelector('.drawing .react-flow').getBoundingClientRect();
+        const nodes = [...document.querySelectorAll('.drawing .react-flow__node')].filter((n) => /^(rack|surface):/.test(n.dataset.id ?? ''));
+        const out = nodes.filter((n) => { const r = n.getBoundingClientRect(); return r.left < pane.left - 1 || r.right > pane.right + 1 || r.top < pane.top - 1 || r.bottom > pane.bottom + 1; }).map((n) => n.dataset.id);
+        return { count: nodes.length, out };
+      });
+      if (width < 761) {
+        // Sign-off batch 5 (A): a phone opens at a readable zoom on the first rack, clear of the zoom bar and the docked card.
+        const open = await cp.evaluate(() => {
+          const pane = document.querySelector('.drawing .react-flow').getBoundingClientRect();
+          const rack = document.querySelector('.drawing .react-flow__node[data-id^="rack:"]')?.getBoundingClientRect();
+          const bar = document.querySelector('[aria-label="Zoom"], .zoom-buttons, [data-testid="zoom-buttons"]')?.getBoundingClientRect();
+          const card = document.querySelector('[data-testid="ready-questions"]')?.getBoundingClientRect();
+          const inPane = rack != null && rack.left >= pane.left - 1 && rack.right <= pane.right + 1 && rack.top >= pane.top - 1 && rack.bottom <= pane.bottom + 1;
+          const clear = (b) => b == null || rack == null || b.top >= rack.bottom || b.bottom <= rack.top;
+          return { inPane, width: rack?.width, clearOfBar: clear(bar), clearOfCard: clear(card), card: card != null };
+        });
+        check(`390px, ${when}: the first rack is on screen at a readable size, clear of the zoom bar and the question card`, open.inPane && open.width > 200 && open.clearOfBar && open.clearOfCard, JSON.stringify(open));
+      } else check(`${width}px, ${when}: every rack, wall and desk box is inside the viewport`, fit.count >= 4 && fit.out.length === 0, JSON.stringify(fit));
+    };
+    await assertOpen('as it opens');
     await cp.screenshot({ path: SHOTS + (width < 761 ? 'phone-10-canvas-fits.png' : `tablet-02-canvas-fits-${width}.png`) });
+    if (width === 390 || width === 820) {
+      await cc.setOffline(true);
+      await cp.waitForSelector('[data-testid="live-down"]', { timeout: 20_000 }).catch(() => {});
+      await cp.waitForTimeout(1500);
+      await assertOpen('with the offline notice up');
+    }
     await cc.close();
   }
 

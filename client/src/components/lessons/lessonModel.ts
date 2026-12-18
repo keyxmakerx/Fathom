@@ -25,6 +25,8 @@ export type LessonStep =
       from: { device: string } | { port: string } | { id: string };
       to: { device: string } | { id: string };
       flow?: string;
+      /** The learner also steps through the path (Step through) and passes on reaching its last hop. */
+      walk?: boolean;
       expect: TraceExpect;
       after: string;
     }
@@ -163,7 +165,7 @@ export function fromDesignLesson(doc: Document, l: DesignLesson): Lesson {
             : s.expectTrace === 'stops'
             ? { reaches: false, stopsAt: nameOf(doc, s.expectStop) }
             : { reaches: true, crosses: s.expectCrosses.map((c) => nameOf(doc, c)).filter((c) => c !== '') };
-        return { kind: 'trace', title: s.title, prompt: s.body, from: { id: s.traceFrom }, to: { id: s.traceTo }, ...(s.flow !== '' ? { flow: s.flow } : {}), expect, after };
+        return { kind: 'trace', title: s.title, prompt: s.body, from: { id: s.traceFrom }, to: { id: s.traceTo }, ...(s.flow !== '' ? { flow: s.flow } : {}), ...(s.walk ? { walk: true } : {}), expect, after };
       }
       case 'change':
         return { kind: 'change', title: s.title, prompt: s.body, expect: { rule: s.expectRule, now: s.expectNow === 'clears' ? 'clears' : 'fires' }, after };

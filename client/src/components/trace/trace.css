@@ -245,6 +245,18 @@
   color: var(--ink);
 }
 
+/* On a phone the card is docked over the foot of the pane, above the zoom bar, so the drawing's top stays clear. */
+@media (max-width: 760px) {
+  .trace-questions {
+    top: auto;
+    bottom: 72px;
+    right: 8px;
+    width: auto;
+    max-height: 45%;
+    overflow-y: auto;
+  }
+}
+
 /* Above the closet the site or building is drawn over the canvas (ADR-0074). The card is the canvas's, so it
    waits underneath with it rather than sitting on the page above. */
 .shell__drawing:has(> .places-map) .trace-questions {

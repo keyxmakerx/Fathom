@@ -28,6 +28,7 @@ const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 
 const HARNESS = harnessFiles(CLIENT);
+const shot = async (page, name) => { await page.screenshot({ path: SHOTS + name + '.png' }); console.log('    wrote ' + SHOTS + name + '.png'); };
 const PREVIEW_HTML = HARNESS.html;
 const PREVIEW_TSX = HARNESS.tsx;
 const PREVIEW_SEED = HARNESS.seed;
@@ -113,6 +114,31 @@ try {
   const before = await where();
   const savesBefore = await page.evaluate(() => window.__saveCount__);
   const box = await r2.boundingBox();
+  // #486 item 3: the Pan tool, which the canvas opens with, moves the view on a drag from a rack, and says so once.
+  {
+    const note = page.getByTestId('pan-rack-note');
+    check('the Pan-tool note is not shown before a drag', (await note.count()) === 0);
+    await page.mouse.move(box.x + 30, box.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 90, box.y + 26, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    check('a rack dragged with Pan says why the view moved', (await note.count()) === 1 && /choose Select/.test(await note.innerText()));
+    await shot(page, 'pan-note-1440');
+    await page.getByTestId('pan-rack-note-ok').click();
+    check('Got it puts the note away', (await note.count()) === 0);
+    const again = await r2.boundingBox();
+    await page.mouse.move(again.x + 30, again.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(again.x + 90, again.y + 26, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    check('and it does not come back', (await note.count()) === 0);
+    await page.click('button[aria-label="Fit to view"]');
+    await page.waitForTimeout(500);
+  }
+  const box2 = await r2.boundingBox();
+  box.x = box2.x; box.y = box2.y; box.width = box2.width; box.height = box2.height;
   // Drag by the rack's header strip, clear of any device. With the Select tool: under the Pan tool, which the
   // canvas opens with, a drag that starts on a rack moves the view (sign-off r167).
   await page.keyboard.press('v');
@@ -171,6 +197,25 @@ try {
     } else console.log('    (this scene has no shelf; the shelf drag is not driven here)');
   }
   check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
+
+  // The note on a phone's width (a fresh browser profile, so it has not been seen).
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+    const ph = await ctx.newPage();
+    await ph.goto(`${BASE}/${HARNESS.page}?scene=look`);
+    await ph.getByRole('button', { name: /canvas/i }).last().click().catch(() => {});
+    await ph.waitForSelector('.react-flow__node-rack', { timeout: 15_000 });
+    await ph.waitForTimeout(800);
+    const rb = await ph.locator('.react-flow__node-rack').first().boundingBox();
+    await ph.mouse.move(rb.x + 20, rb.y + 6);
+    await ph.mouse.down();
+    await ph.mouse.move(rb.x + 60, rb.y + 30, { steps: 6 });
+    await ph.mouse.up();
+    await ph.waitForTimeout(300);
+    check('[phone] the Pan-tool note shows', (await ph.getByTestId('pan-rack-note').count()) === 1);
+    await shot(ph, 'pan-note-390');
+    await ctx.close();
+  }
 
   await browser.close();
   browser = null;
