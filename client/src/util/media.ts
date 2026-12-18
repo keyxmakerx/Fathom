@@ -18,8 +18,3 @@ export function useMediaQuery(query: string): boolean {
   }, [query]);
   return matches;
 }
-
-/** True when the person has asked the system for less motion. */
-export function prefersReducedMotion(): boolean {
-  return matchesNow('(prefers-reduced-motion: reduce)');
-}

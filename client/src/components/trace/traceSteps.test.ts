@@ -166,7 +166,7 @@ describe('the explainer a hop links', () => {
 
   it('follows what the device does at that hop', () => {
     const [start, cable, sw, fw, end] = walk().hops;
-    expect(stepSubject(start!, modes)).toBeNull();
+    expect(stepSubject(start!, modes)).toBe('trace.start');
     expect(stepSubject(cable!, modes)).toBe('basics.access-port');
     expect(stepSubject({ ...cable!, nodes: ['port:A', 'cable:T1', 'port:B'] }, modes)).toBe('basics.trunk');
     expect(stepSubject({ ...cable!, nodes: ['cable:none'] }, modes)).toBeNull();
@@ -174,8 +174,10 @@ describe('the explainer a hop links', () => {
     expect(stepSubject(fw!, modes)).toBe('basics.firewall-zones');
     expect(stepSubject({ ...fw!, scope: '' }, modes)).toBe('basics.router');
     expect(stepSubject(hop({ kind: 'tunnel' }), modes)).toBe('ipsec.phase-split');
-    expect(stepSubject(end!, modes)).toBeNull();
-    expect(stepSubject(hop({ kind: 'pool' }), modes)).toBeNull();
+    expect(stepSubject(end!, modes)).toBe('trace.end');
+    expect(stepSubject(hop({ kind: 'stop' }), modes)).toBe('trace.stop');
+    expect(stepSubject(hop({ kind: 'pool' }), modes)).toBe('trace.lb-pool');
+    expect(stepSubject({ ...cable!, title: 'patch panel', nodes: ['port:P1', 'port:P2'] }, modes)).toBe('trace.patch-panel');
   });
 
   it('is found among those loaded, or none', () => {

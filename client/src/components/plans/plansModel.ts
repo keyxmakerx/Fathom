@@ -32,6 +32,7 @@ import {
 } from '../../document/plans';
 import type { CheckFinding } from '../../engine/engine';
 import type { PlanMark } from './plansStore';
+import { plural } from '../../util/words.ts';
 
 /** The band's List view button: where focus lands when the list page closes. */
 export const LIST_TOGGLE_ID = 'plans-list-toggle';
@@ -136,8 +137,6 @@ export function progress(plan: Plan): { total: number; done: number; differently
   const cur = currentStep(plan);
   return { total: plan.steps.length, done, differently, at: cur ? plan.steps.indexOf(cur) + 1 : plan.steps.length };
 }
-
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

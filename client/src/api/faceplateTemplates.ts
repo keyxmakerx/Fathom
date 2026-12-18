@@ -2,6 +2,7 @@
 // organisation, each sealed under the organisation content key. Bodies are canonical JSON, as
 // every organisation route takes (`fieldDefinitions.ts`'s `body`).
 
+import { jsonBody } from './json';
 import type { TemplatePort } from '../document/plate';
 import { body } from './fieldDefinitions';
 import { signedFetch } from './signedFetch';
@@ -16,13 +17,7 @@ export interface ServerTemplate {
 
 const base = (organisationId: string): string => `/organisations/${encodeURIComponent(organisationId)}/faceplate-templates`;
 
-function parse(bytes: Uint8Array): unknown {
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    throw new Error('malformed faceplate-template response: body is not JSON');
-  }
-}
+const parse = (bytes: Uint8Array): unknown => jsonBody(bytes, 'faceplate-template');
 
 /** One template as the server sent it. The ports are re-read by the caller's own defensive parser. */
 function parseTemplate(raw: unknown): ServerTemplate {

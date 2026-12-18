@@ -2,6 +2,7 @@
 // UI-SPEC Motion 2: a wrong drop shakes the target once and the lead springs back to the port it came from;
 // so does a lead whose plate is pushed back while it is held. Nothing is recorded either way.
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { reducedMotion } from '../../util/motion.ts';
 
 export interface Pt {
   x: number;
@@ -25,10 +26,6 @@ const SHAKE_CLASS = 'jot-port--shake';
 export function springPoint(a: Pt, to: Pt, t: number): Pt {
   const k = 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;
   return { x: to.x + (a.x - to.x) * k, y: to.y + (a.y - to.y) * k };
-}
-
-function reducedMotion(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 }
 
 export interface LeadHand {

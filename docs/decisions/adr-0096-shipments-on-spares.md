@@ -1,6 +1,6 @@
 # ADR-0096: Shipments on spares: on order, in transit, arrived
 
-**Status:** proposed 2026-12-11. The owner answered the plan's questions on the Sign-offs page (card r164,
+**Status:** accepted 2026-12-18. Proposed 2026-12-11; built by INV-3 and its look approved on the Sign-offs page (director's note, 2026-12-18). The owner answered the plan's questions on the Sign-offs page (card r164,
 30 Nov: Q1 A, Q2 A, Q3 A, every recommended pick). The owner confirms this record on the Sign-offs page
 (card INV-3). Built by INV-3 (#376) in `docs/plans/INVENTORY.md`. The number may change when this work
 is combined with others.

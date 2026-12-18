@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import type { ClosetView } from './contract';
-import { prefersReducedMotion, SETTLE_MS } from './motion';
+import { SETTLE_MS } from './motion';
 import { chassisNodeId } from './nodeId';
 import '../../styles/settle.css';
+import { reducedMotion } from '../../util/motion';
 
 /** A device just placed, waiting for the document to show it. */
 interface PendingPlace {
@@ -39,7 +40,7 @@ export function useSettle(containerRef: RefObject<HTMLElement | null>, view: Pic
 
   const play = useCallback(
     (chassisId: string, triesLeft = 12) => {
-      if (prefersReducedMotion()) return;
+      if (reducedMotion()) return;
       const root = containerRef.current;
       if (root == null) return;
       const wrap = root.querySelector(`[data-id="${CSS.escape(chassisNodeId(chassisId))}"] .drawing-chassis-wrap`);

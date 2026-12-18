@@ -99,8 +99,8 @@ describe('a load balancer behind another', () => {
     expect(last.leg).toBe('to');
     expect(last.hop.kind).toBe('stop');
     expect(stepHeading(result, last)).toMatch(/the walk to it · where the walk stops$/);
-    // The inner load balancer's hop, if the walk shows it, links no explainer: none is written for a pool yet.
-    for (const s of steps.filter((x) => x.leg === 'to' && x.hop.kind === 'pool')) expect(stepSubject(s.hop, new Map())).toBeNull();
+    // The inner load balancer's hop, if the walk shows it, links the pool's explainer.
+    for (const s of steps.filter((x) => x.leg === 'to' && x.hop.kind === 'pool')) expect(stepSubject(s.hop, new Map())).toBe('trace.lb-pool');
 
     const out = renderToStaticMarkup(createElement(TracePanel, { controller: controller(result, 0, steps.length - 1) }));
     expect(out).toContain('where the walk stops');

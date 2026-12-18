@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { CatalogueModel } from '../api/catalogue';
-import { addRack } from '../components/racks/emptyDesign';
+import { addRack } from '../document/emptyDesign';
 import { createSketchDevice } from '../document/commands';
 import { setChassisField, setDeviceField } from '../document/edit';
 import { setFieldValue, type FieldDefView } from '../document/fields';

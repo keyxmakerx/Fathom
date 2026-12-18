@@ -19,9 +19,9 @@ means by "usable", and it has not had that walkthrough yet. Expect rough edges a
 being settled.
 
 **Mail** sends: a password reset to an account whose sign-in is an email address, an invitation link a
-Steward ticks to mail, and the console's test send, through the organisation's own mail server. Steward,
-Work, Mail lists each mail and what the mail server answered. Work and order notices by mail are not
-built yet.
+Steward ticks to mail, work and order notices each person chooses under Your account, Mail (ADR-0106),
+security notices, and the console's test send, through the organisation's own mail server. Steward,
+Work, Mail lists each mail and what the mail server answered.
 
 The **IP plan** (Steward, Work, IP plan) is finished for the alpha: the address tree with each block's use
 and free space, VLANs, AS numbers and VRFs, next free and reservations, and NetBox files both ways.
@@ -31,7 +31,7 @@ not drawn on it (marked on the canvas too), and an address drawn in two designs.
 
 Orders work end to end: order types (built by dragging the board or written in the file), opening an order, jobs and sign-offs, a job's overdue rules carried out by Fathom, and what an open order holds shown beside plans on the same devices.
 
-Also not in the alpha: work and order notices by mail, signed equipment packs, and the scale and high-availability
+Also not in the alpha: signed equipment packs, and the scale and high-availability
 design. `docs/STATE.md` has the full list. Use the images tagged for the alpha, not `latest`, once a release
 is tagged.
 
@@ -117,9 +117,9 @@ The large pieces ahead:
 | **Discovery** | Planned | Scan a network and approve what it finds before any of it enters a design ([#56](https://github.com/keyxmakerx/Fathom/issues/56)). Same rule change as SNMP. |
 | **Plans that branch** | Partly built | A step can carry one If path ("if the port is already in use, do this instead"), and release notes or a change log can be pasted into a plan, with the lines that name what it touches marked. Next: showing on the canvas what each path would change. |
 | **Plan, maintain, troubleshoot, check** | Built, by hand | One loop: a plan becomes the night's work, a step that goes differently opens Troubleshoot, and every plan ends with checks after the work before it can be recorded. Next: checks answered by Fathom reading the device, which waits on SNMP. |
-| **Import from Docker and Proxmox** | Planned | [#57](https://github.com/keyxmakerx/Fathom/issues/57). |
+| **Import from Docker and Proxmox** | Partly built | A pasted `docker ps` or compose file, and a Proxmox node read over its API, read-only (ADR-0103); the file importer takes Proxmox too ([#57](https://github.com/keyxmakerx/Fathom/issues/57)). |
 | **More platforms** | Ongoing | Arista EOS, Cisco, Calix, Nokia and others ([#47](https://github.com/keyxmakerx/Fathom/issues/47)). |
-| **Mail and passkeys** | Partly built | Password reset by mail and a passkey as the second sign-in step are built; work and order notices by mail are not ([#53](https://github.com/keyxmakerx/Fathom/issues/53)). |
+| **Mail and passkeys** | Partly built | Built: password reset and work, order and security notices by mail (ADR-0085, ADR-0106), and a passkey beside the app code (ADR-0100). Not built: passkeys at re-authentication and the console's Site step ([#53](https://github.com/keyxmakerx/Fathom/issues/53)). |
 
 ## Try it
 

@@ -12,6 +12,7 @@ import { BUCKET_WORDS, makeCounter, scopeOf, tally, type CounterContext } from '
 import { postRead, seenOf, tallyOf, type RunRow } from './run';
 import { isRefused, type CountsStore } from './useCounts';
 import './verify.css';
+import { plural } from '../../util/words.ts';
 
 export interface VerifySheetProps {
   doc: Document;
@@ -25,8 +26,6 @@ export interface VerifySheetProps {
   /** Open the finished count's page, for someone who can review it. */
   onReview?(countId: string): void;
 }
-
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 export function VerifySheet({ doc, ctx, store, count, canDraw, onClose, onReview }: VerifySheetProps) {
   const scope = scopeOf(count);

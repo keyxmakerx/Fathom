@@ -1,4 +1,4 @@
-import { matchesNow, useMediaQuery } from './media';
+import { matchesNow, useMediaQuery } from '../../util/media';
 
 /** The field view's width (ADR-0075): the same 760px Inventory already folds to one column at. */
 export const PHONE_QUERY = '(max-width: 760px)';

@@ -124,6 +124,7 @@ pub mod operators;
 pub mod order_holds;
 pub mod orders;
 pub mod org_sealed;
+pub mod org_tags;
 pub mod outbound_tls;
 pub mod passkeys;
 pub mod plan_approval;

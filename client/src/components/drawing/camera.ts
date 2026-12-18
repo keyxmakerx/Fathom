@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useOnViewportChange, useReactFlow, type Viewport } from '@xyflow/react';
-import { prefersReducedMotion } from '../phone/media';
+import { reducedMotion } from '../../util/motion';
 
 /** The camera as the bar's Views menu sees it: read it, and move it. */
 export interface CameraControl {
@@ -19,8 +19,6 @@ export interface CameraHub {
 }
 
 export const GLIDE_MS = 300;
-
-export const reducedMotion = prefersReducedMotion;
 
 /** Registers the surrounding React Flow's camera with the hub for as long as this is mounted. */
 export function useCameraHub(hub: CameraHub | undefined): void {

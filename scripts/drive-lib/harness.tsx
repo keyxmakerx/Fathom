@@ -236,6 +236,8 @@ declare global {
     __noSignal__?: boolean;
     /** A drive sets this to make every save answer 503, to prove what the client does then. */
     __failSaves__?: boolean;
+    /** The organisation's tag list (sign-off d86) `GET .../tags` answers; empty when unset. */
+    __orgTags__?: { id: string; name: string; meaning: string | null; createdBy: string; was: string[] }[];
     /** d62: versions saved from now on were drawn by someone else, so the drive's Steward may sign them. */
     __drawnByOther__?: boolean;
     /** The design's AI ideas, as the server lists them (ADR-0072); none unless a script sets some. */
@@ -484,6 +486,8 @@ async function main() {
       // INV-2's scene names the colleague its fw-01 upgrade is assigned to.
       return json({ numbers: {}, people: scene === 'docs' ? { [COLLEAGUE]: 'Sam Rivera', [ME]: 'Key Maker' } : scene === 'work' ? { [COLLEAGUE]: 'Sam Rivera' } : {} });
     }
+    // The organisation's tag list (migration 0160, sign-off d86): Add tag offers it first.
+    if (p === `${org}/tags` && method === 'GET') return json(window.__orgTags__ ?? []);
     // Faceplate templates ("Your models") live on the server, one list for the organisation (migration 0076).
     if (p === `${org}/faceplate-templates` && method === 'GET') return json(faceplateTemplates);
     if (p === `${org}/faceplate-templates` && method === 'POST') {

@@ -94,11 +94,19 @@ export function cableModes(doc: Document | null): Map<string, 'trunk' | 'access'
   return out;
 }
 
-/** The explainer subject that teaches what happens at a hop, or null where none is written yet (a start, an end,
- * a stop, a load balancer's pool, a patch panel). A device that reads policies is a firewall here; any other device
+/** The explainer subject that teaches what happens at a hop, or null where none applies (a cable with no VLAN
+ * mode drawn on it). A device that reads policies is a firewall here; any other device
  * on the walk is routing. */
 export function stepSubject(hop: TraceHop, modes: ReadonlyMap<string, 'trunk' | 'access'>): string | null {
   switch (hop.kind) {
+    case 'start':
+      return 'trace.start';
+    case 'end':
+      return 'trace.end';
+    case 'stop':
+      return 'trace.stop';
+    case 'pool':
+      return 'trace.lb-pool';
     case 'switch':
       return 'basics.switch';
     case 'device':
@@ -106,6 +114,8 @@ export function stepSubject(hop: TraceHop, modes: ReadonlyMap<string, 'trunk' | 
     case 'tunnel':
       return 'ipsec.phase-split';
     case 'cable': {
+      // The engine's own title for a pass-through hop; its nodes are the panel's ports, which carry no VLAN mode.
+      if (hop.title === 'patch panel') return 'trace.patch-panel';
       for (const id of hop.nodes) {
         const mode = modes.get(id);
         if (mode === 'trunk') return 'basics.trunk';

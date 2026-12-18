@@ -1626,7 +1626,7 @@ export function removeSketchPort(doc: Document, chassisId: string, portId: strin
 // entry" and "a board", the palette's own two new rows beside the
 // catalogue's models (`racks/palette.ts`). Both return a `Document` only,
 // like every other command in this file (this module's own header): the
-// caller finds the node it just minted the same way `racks/emptyDesign.ts`'s
+// caller finds the node it just minted the same way `document/emptyDesign.ts`'s
 // `ensureRackToPlaceInto` already finds a fresh `Rack` — diffing
 // `doc.nodes` against the ids it started with, never guessed from ulid
 // ordering.

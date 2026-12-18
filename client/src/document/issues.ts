@@ -8,7 +8,6 @@
 import { addEdge, addNode, begin, finish, setNodeField } from './freeform';
 import {
   asNumber,
-  asString,
   edgesIn,
   edgesOut,
   fieldValue,
@@ -18,8 +17,7 @@ import {
   token,
   uint,
   type Document,
-  type GraphNode,
-} from './model';
+  type GraphNode, fieldStr } from './model';
 import { TYPED_AS_WRITTEN, type TextGate } from './plans';
 import { truncateUtf8 } from './undo';
 
@@ -75,8 +73,6 @@ export interface Issue {
   steps: IssueStep[];
 }
 
-const str = (n: GraphNode, key: string): string => asString(fieldValue(n.fields, key)) ?? '';
-
 function live(doc: Document, id: string, kind: 'Issue' | 'IssueStep'): GraphNode {
   const n = findNode(doc, id);
   if (!n || n.absentSince !== undefined || parseNodeId(id).kind !== kind) {
@@ -86,17 +82,17 @@ function live(doc: Document, id: string, kind: 'Issue' | 'IssueStep'): GraphNode
 }
 
 function readStep(n: GraphNode): IssueStep {
-  const targets = str(n, 'IssueStep.targets');
+  const targets = fieldStr(n, 'IssueStep.targets');
   return {
     id: n.id,
     ordinal: asNumber(fieldValue(n.fields, 'IssueStep.ordinal')) ?? 0,
-    topic: (str(n, 'IssueStep.topic') || 'other') as StepTopic,
-    question: str(n, 'IssueStep.question'),
-    detail: str(n, 'IssueStep.detail'),
+    topic: (fieldStr(n, 'IssueStep.topic') || 'other') as StepTopic,
+    question: fieldStr(n, 'IssueStep.question'),
+    detail: fieldStr(n, 'IssueStep.detail'),
     targets: targets === '' ? [] : targets.split('\n'),
-    answer: (str(n, 'IssueStep.answer') || 'unanswered') as Answer,
-    note: str(n, 'IssueStep.note'),
-    answeredAt: str(n, 'IssueStep.answered_at'),
+    answer: (fieldStr(n, 'IssueStep.answer') || 'unanswered') as Answer,
+    note: fieldStr(n, 'IssueStep.note'),
+    answeredAt: fieldStr(n, 'IssueStep.answered_at'),
   };
 }
 
@@ -112,14 +108,14 @@ export function readIssue(doc: Document, id: string): Issue {
   const n = live(doc, id, 'Issue');
   return {
     id,
-    title: str(n, 'Issue.title'),
-    deviceId: str(n, 'Issue.device'),
-    author: str(n, 'Issue.author'),
-    openedAt: str(n, 'Issue.opened_at'),
-    stage: (str(n, 'Issue.stage') || 'open') as IssueStage,
-    outcome: str(n, 'Issue.outcome'),
-    planId: str(n, 'Issue.plan'),
-    stepId: str(n, 'Issue.step'),
+    title: fieldStr(n, 'Issue.title'),
+    deviceId: fieldStr(n, 'Issue.device'),
+    author: fieldStr(n, 'Issue.author'),
+    openedAt: fieldStr(n, 'Issue.opened_at'),
+    stage: (fieldStr(n, 'Issue.stage') || 'open') as IssueStage,
+    outcome: fieldStr(n, 'Issue.outcome'),
+    planId: fieldStr(n, 'Issue.plan'),
+    stepId: fieldStr(n, 'Issue.step'),
     steps: issueSteps(doc, id),
   };
 }
@@ -240,7 +236,7 @@ function issueOf(doc: Document, stepId: string): string {
 
 function requireOpen(doc: Document, issueId: string): GraphNode {
   const n = live(doc, issueId, 'Issue');
-  if (str(n, 'Issue.stage') === 'closed') throw new IssueRefusal('closed', 'this issue is closed and cannot change');
+  if (fieldStr(n, 'Issue.stage') === 'closed') throw new IssueRefusal('closed', 'this issue is closed and cannot change');
   return n;
 }
 
@@ -268,7 +264,7 @@ export function answerStep(doc: Document, stepId: string, opts: AnswerOptions): 
     if (opts.answer !== 'unanswered') setNodeField(b, stepId, 'IssueStep.answered_at', text(new Date(now).toISOString()));
   }
   if (note !== '') setNodeField(b, stepId, 'IssueStep.note', text(note));
-  if (outcome !== undefined && outcome !== '' && outcome !== str(issue, 'Issue.outcome')) setNodeField(b, issueId, 'Issue.outcome', text(outcome));
+  if (outcome !== undefined && outcome !== '' && outcome !== fieldStr(issue, 'Issue.outcome')) setNodeField(b, issueId, 'Issue.outcome', text(outcome));
   return finish(b, opts.answer === undefined ? 'note on step' : 'answer step');
 }
 
@@ -285,10 +281,10 @@ export function closeIssue(doc: Document, issueId: string, opts: CloseOptions): 
   const b = begin(doc, opts);
   setNodeField(b, issueId, 'Issue.stage', token('closed'));
   if (extra !== '') {
-    const before = str(n, 'Issue.outcome');
+    const before = fieldStr(n, 'Issue.outcome');
     setNodeField(b, issueId, 'Issue.outcome', text(before === '' ? extra : `${before}\n${extra}`));
   }
-  return finish(b, truncateUtf8(`Issue closed: ${str(n, 'Issue.title')}`));
+  return finish(b, truncateUtf8(`Issue closed: ${fieldStr(n, 'Issue.title')}`));
 }
 
 /** Links the maintenance plan made from an issue. The plan must be a live plan. */

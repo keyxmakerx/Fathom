@@ -37,6 +37,7 @@ import { LogShippingPage } from './LogShippingPage';
 import { MailPage } from './MailPage';
 import { isOrganisationOnly, shownRail, type StewardPage } from './stewardRail';
 import { SideRail } from '../ui/SideRail';
+import { OrgTagsPage } from './OrgTagsPage';
 import { ViewLinksPage } from './ViewLinksPage';
 import { NotFinishedMark } from '../ui/NotFinished';
 import { IpPlanPage } from './IpPlanPage';
@@ -62,6 +63,7 @@ type Page =
   // ADR-0088: reserved for the build threads; hidden in the rail until built, and until then they show People.
   | { kind: 'teams' }
   | { kind: 'device-reading' }
+  | { kind: 'tags' }
   | { kind: 'log-shipping' }
   | { kind: 'order-types' }
   | { kind: 'ip-plan' }
@@ -256,6 +258,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
     }
     if (page.kind === 'firmware') return <FirmwareSettingsPage organisationId={org} />;
     if (page.kind === 'device-reading') return <DeviceReadingPage organisationId={org} />;
+    if (page.kind === 'tags') return <OrgTagsPage organisationId={org} />;
     if (page.kind === 'log-shipping') return <LogShippingPage organisationId={org} />;
     if (page.kind === 'order-types') return <OrderTypesPage organisationId={org} />;
     if (page.kind === 'ip-plan') {

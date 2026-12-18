@@ -92,3 +92,10 @@
 .tags-panel__confirm > span {
   font-weight: 700;
 }
+
+/* Sign-off d86: a tag on the organisation's list. Words, never a colour. */
+.tags-panel__org {
+  margin-left: var(--s2);
+  color: var(--muted);
+  font-size: var(--t-micro);
+}

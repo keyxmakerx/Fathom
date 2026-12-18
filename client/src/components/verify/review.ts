@@ -62,8 +62,6 @@ export interface Review {
   repeats: number;
 }
 
-export const SCOPE_NODE_KIND = { rack: 'Rack', store: 'Store', site: 'Premises' } as const;
-
 /** The node a note about `id` can hang off. Notes belong to a Device, Rack, Cable, Port or stock item
  * (`Notable`): a chassis is noted on its Device, a card or supply on its chassis's Device, and a shelf
  * or panel on the rack it is in. Null where nothing can take one (a store, a thing on a wall). */

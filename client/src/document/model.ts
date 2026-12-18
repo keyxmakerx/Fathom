@@ -753,6 +753,11 @@ export function fieldValue(fields: Readonly<Record<string, FieldEntry>>, name: s
   return e && e.presence === 'set' ? e.value : undefined;
 }
 
+/** A node's string field, or '' when it is unset or not a string. */
+export function fieldStr(n: { readonly fields: Readonly<Record<string, FieldEntry>> }, key: string): string {
+  return asString(fieldValue(n.fields, key)) ?? '';
+}
+
 export function asString(v: CanonValue | undefined): string | undefined {
   return typeof v === 'string' ? v : undefined;
 }

@@ -256,7 +256,8 @@ const live = (doc: Document, id: string): GraphNode | undefined => {
   return n && n.absentSince === undefined ? n : undefined;
 };
 
-const hostnameOf = (doc: Document, deviceId: string): string => {
+/** A drawn device's hostname, or '' when it has none or is gone. */
+export const hostnameOf = (doc: Document, deviceId: string): string => {
   const n = live(doc, deviceId);
   return (n && asString(fieldValue(n.fields, 'Device.hostname'))) ?? '';
 };

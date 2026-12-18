@@ -13,9 +13,9 @@ import { elsewhereKey, elsewhereNote, missingKey, missingNote, reviewCount, type
 import { isRefused } from './useCounts';
 import type { VerifyApi } from './useVerify';
 import './verify.css';
+import { plural } from '../../util/words.ts';
 
 const when = (ms: number): string => new Date(ms).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 /** "rack R1", "store Spares", "site IDF-2": what a count was of. */
 export function countTitle(doc: Document, c: Pick<CountView, 'scope' | 'scopeKind'>): string {

@@ -16,11 +16,11 @@ import {
   stretchDashes,
   stretchRange,
 } from './looseEnd';
-import { prefersReducedMotion } from './motion';
 import { passToWallThing } from './cableYield';
 import { ownPress } from './ownPress';
 import { SHEATH_VAR } from './sheath';
 import '../../styles/missing-links.css';
+import { reducedMotion } from '../../util/motion';
 
 /** What hovering a loose end says. */
 export const FAR_END_UNKNOWN = 'Far end unknown';
@@ -57,7 +57,7 @@ export function LooseCableNode({ data }: NodeProps<LooseCableNodeType>) {
   const { cable, state, dir, selected, onSelect } = data;
   const col = looseColumn(dir);
   const needs = state === 'needs-finishing';
-  const still = prefersReducedMotion();
+  const still = reducedMotion();
   const colour = SHEATH_VAR[cable.sheath ?? 'grey'];
   const width = STROKE_WIDTH[cable.kind];
   const gid = `loose-fade-${cable.id}`;

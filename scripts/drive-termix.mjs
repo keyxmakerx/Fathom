@@ -30,7 +30,7 @@ import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl } from './drive-lib/db.mjs';
-import { check, fails, waitForHttp } from './drive-lib/kit.mjs';
+import { check, fails, waitForHttp, signIn as kitSignIn } from './drive-lib/kit.mjs';
 import { addHost, addOns, hosts, makeApiKey, revokeApiKey, setAddOn, termixAdmin, termixCall, waitForTermix } from './drive-lib/termix.mjs';
 import { freePort } from './drive-lib/run.mjs';
 
@@ -159,13 +159,7 @@ async function startServer() {
   if (firstRun !== 0) throw new Error('first run did not complete');
 }
 
-async function signIn(page, address, password) {
-  await page.goto(URL_, { waitUntil: 'domcontentloaded' });
-  await page.locator('#signin-address').fill(address);
-  await page.locator('#signin-password').fill(password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.locator('.home, .drawing, .shell-bar').first().waitFor({ timeout: 20000 });
-}
+const signIn = (page, address, password) => kitSignIn(page, URL_, address, password);
 
 async function editTextField(panel, labelText, value) {
   const field = panel.locator('.drawing-editor__field-label', { hasText: labelText }).first().locator('xpath=..');

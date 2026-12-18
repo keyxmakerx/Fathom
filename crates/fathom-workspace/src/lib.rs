@@ -41,11 +41,13 @@
 
 #![forbid(unsafe_code)]
 
+mod builder;
 mod change;
 mod compact;
 mod doc_text;
 mod guards;
 mod retire;
+pub mod tags;
 pub use change::*;
 pub use compact::*;
 pub use guards::{

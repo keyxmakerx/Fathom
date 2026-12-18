@@ -23,11 +23,13 @@ import {
   removeTag,
   renameTag,
   tagObject,
+  tagKey,
   tagVlanRow,
   tagsOf,
   tagsOfVlanRow,
   untagObject,
   untagVlanRow,
+  withOrganisationTags,
 } from './tags';
 import { undo } from './undo';
 import { newUlid } from './ulid';
@@ -623,5 +625,30 @@ describe('the tag index — one build, not one scan per object', () => {
     expect(secondMs).toBeLessThan(firstMs / 10 + 2);
 
     tagObject(doc, firstDeviceId, 'brand-new', { now: NOW });
+  });
+});
+
+describe('organisation tags (sign-off d86)', () => {
+  it('keys a name as the server does: case and spaces only', () => {
+    expect(tagKey('  PCI   Scope ')).toBe('pci scope');
+    expect(tagKey('Straße')).toBe(tagKey('STRASSE'));
+    expect(tagKey('ＰＣＩ')).not.toBe(tagKey('pci')); // full-width folds in the browser only
+  });
+
+  it('offers the organisation’s tags first, as this design spells them, then its own', () => {
+    const own = [
+      { id: 'a', name: 'PCI', count: 3 },
+      { id: 'b', name: 'printers', count: 1 },
+    ];
+    const offered = withOrganisationTags(own, [
+      { name: 'pci', meaning: 'In scope for card payments' },
+      { name: 'edge', meaning: null },
+    ]);
+    expect(offered).toEqual([
+      { id: '', name: 'edge', count: 0, organisation: { meaning: null } },
+      { id: 'a', name: 'PCI', count: 3, organisation: { meaning: 'In scope for card payments' } },
+      { id: 'b', name: 'printers', count: 1 },
+    ]);
+    expect(withOrganisationTags(own, [])).toEqual(own);
   });
 });
