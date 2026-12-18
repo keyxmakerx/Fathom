@@ -54,14 +54,14 @@ use fathom_ir::bag::FieldKey;
 use fathom_ir::generated::ir_types::{
     AddressField, AggregateInterfaceField, CableField, CableRunField, CableTieField, CardField,
     ChassisField, ContainerField, ContainerNetworkField, DeviceField, DnsServerField, DnsZoneField,
-    EdgeKind, ExternalPeerField, FieldValueField, FixedToField, ForwardsField, HostnameField,
-    InterfaceField, IssueField, IssueStepField, LabelField, LbPoolField, LbPoolMemberField,
-    LineEndField, LineField, LogicalUnitField, MaintenancePlanField, MountedInField, NodeKind,
-    NoteField, OccupiesField, OverlayMemberField, OverlayNetworkField, PassiveNodeField,
-    PhysicalPortField, PlanStepField, PowerSupplyField, PremisesField, PublishedPortField,
-    RackField, RoutedViaField, SiteField, SitsOnField, StockItemField, StockLevelField, StoreField,
-    SurfaceField, TagField, TerminatesField, VirtualServerField, VlanField, VlanMemberField,
-    WifiNetworkField,
+    EdgeKind, ExternalPeerField, FieldValueField, FirmwareTargetField, FixedToField, ForwardsField,
+    HostnameField, InterfaceField, IssueField, IssueStepField, LabelField, LbPoolField,
+    LbPoolMemberField, LineEndField, LineField, LogicalUnitField, MaintenancePlanField,
+    MountedInField, NodeKind, NoteField, OccupiesField, OverlayMemberField, OverlayNetworkField,
+    PassiveNodeField, PhysicalPortField, PlanStepField, PowerSupplyField, PremisesField,
+    PublishedPortField, RackField, RoutedViaField, SiteField, SitsOnField, StockItemField,
+    StockLevelField, StoreField, SurfaceField, TagField, TerminatesField, VirtualServerField,
+    VlanField, VlanMemberField, WifiNetworkField,
 };
 
 /// The three things a key may be allowed to see.
@@ -135,7 +135,7 @@ const NODES: &[NodeRow] = &[
     NodeRow {
         tier: Tier::Layout,
         kind: NodeKind::Device,
-        fields: fields!(DeviceField: Hostname, Platform, OsVersion, Role),
+        fields: fields!(DeviceField: Hostname, Platform, OsVersion, Role, FirmwareHold, FirmwareTarget),
     },
     NodeRow {
         tier: Tier::Layout,
@@ -166,6 +166,14 @@ const NODES: &[NodeRow] = &[
         fields: fields!(
             StockItemField: Part, Model, Name, Count, State, Bin, Optic, Due, CameFrom, Version, Platform
         ),
+    },
+    // The version chosen for a model (ADR-0045). `image` (an id of a file the server holds) and its
+    // SHA-256 are left out: the bare credential check withholds any 32-hex-or-longer token, so a
+    // digest would never arrive, and the gate is not loosened for it.
+    NodeRow {
+        tier: Tier::Layout,
+        kind: NodeKind::FirmwareTarget,
+        fields: fields!(FirmwareTargetField: Model, Version, Platform, Note),
     },
     NodeRow {
         tier: Tier::Layout,
@@ -854,7 +862,7 @@ pub fn tier_opens(tier: Tier) -> &'static str {
         Tier::Layout => {
             "places, racks, devices and their cards, power supplies and optics, ports, cables, \
              tags, interfaces by name, containers, a load balancer's virtual servers and pools \
-             without their addresses, maintenance plans, issues and spares"
+             without their addresses, maintenance plans, issues, spares and the firmware chosen for each model"
         }
         Tier::Addresses => {
             "VLANs and VLAN membership, interface addresses and logical units, management \
@@ -1376,6 +1384,8 @@ const WRITTEN_TEXT: &[(NodeKind, FieldKey)] = &[
     (NodeKind::IssueStep, IssueStepField::Answer.key()),
     (NodeKind::StockItem, StockItemField::Name.key()),
     (NodeKind::StockItem, StockItemField::CameFrom.key()),
+    (NodeKind::FirmwareTarget, FirmwareTargetField::Note.key()),
+    (NodeKind::Device, DeviceField::FirmwareHold.key()),
 ];
 
 /// Build a view link's snapshot of `graph` at `tiers` (`layout` always), stamped `at_ms`.
@@ -1697,6 +1707,8 @@ mod tests {
     fn no_serial_street_coordinate_contact_author_or_stored_edit_field_is_listed() {
         let banned = [
             ChassisField::Serial.key(),
+            FirmwareTargetField::Image.key(),
+            FirmwareTargetField::ImageSha256.key(),
             PassiveNodeField::Serial.key(),
             PowerSupplyField::Serial.key(),
             CardField::Serial.key(),
@@ -2106,6 +2118,81 @@ mod tests {
         assert!(notes.contains("41.50"), "{notes}");
         assert!(!notes.contains("AVP19230XYZ"), "{notes}");
         assert!(!notes.contains("cost-centre-77"), "{notes}");
+    }
+
+    /// The chosen firmware for a model is listed as model, version, platform and note, and nothing
+    /// else. Listing the image id or its hash would not leak (the credential check withholds a
+    /// 64-hex digest, and the id is no secret) but would claim a reading the gate cannot deliver,
+    /// so this pins the allowlist itself, not what the detector happens to catch.
+    #[test]
+    fn a_firmware_target_lists_its_version_and_never_its_image_or_hash() {
+        let row = NODES
+            .iter()
+            .find(|r| r.kind == NodeKind::FirmwareTarget)
+            .expect("firmware targets are read");
+        let mut listed: Vec<u32> = row.fields.iter().map(|(k, _)| k.0).collect();
+        listed.sort_unstable();
+        let mut want: Vec<u32> = [
+            FirmwareTargetField::Model,
+            FirmwareTargetField::Version,
+            FirmwareTargetField::Platform,
+            FirmwareTargetField::Note,
+        ]
+        .iter()
+        .map(|f| f.key().0)
+        .collect();
+        want.sort_unstable();
+        assert_eq!(listed, want);
+    }
+
+    /// A device's hold reason and a target's note are typed sentences. An AI key reads them at
+    /// layout, like a cable's label; a view link carries them only when its maker ticks Notes.
+    #[test]
+    fn a_layout_only_view_link_carries_no_firmware_hold_or_target_note() {
+        use fathom_graph::BatchId;
+        use fathom_ir::scalar;
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(950)), "view link firmware fixture")
+            .expect("open batch");
+        let device = g
+            .insert_node(NodeKind::Device, fathom_id::Ulid(951), prov(9))
+            .expect("device");
+        g.set_field(
+            device.into(),
+            DeviceField::FirmwareHold.key(),
+            scalar::Text("held for the audit".into()),
+            prov(9),
+        )
+        .expect("hold");
+        let target = g
+            .insert_node(NodeKind::FirmwareTarget, fathom_id::Ulid(952), prov(9))
+            .expect("target");
+        g.set_field(
+            target.into(),
+            FirmwareTargetField::Note.key(),
+            scalar::Text("ship after the freeze".into()),
+            prov(9),
+        )
+        .expect("note");
+        g.end_batch().expect("close batch");
+
+        let canon = |out: &PublicSnapshot| {
+            String::from_utf8(fathom_workspace::write_plain(&out.graph).expect("plain")).unwrap()
+        };
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let text = canon(&public_snapshot(&g, &layout, 1).expect("a snapshot"));
+        for line in ["held for the audit", "ship after the freeze"] {
+            assert!(!text.contains(line), "{line} left at layout: {text}");
+        }
+        let notes: BTreeSet<Tier> = [Tier::Layout, Tier::Notes].into_iter().collect();
+        let text = canon(&public_snapshot(&g, &notes, 1).expect("a snapshot"));
+        for line in ["held for the audit", "ship after the freeze"] {
+            assert!(text.contains(line), "{line} missing with notes: {text}");
+        }
+        let read = reading(&g, &layout).expect("a reading");
+        let read = String::from_utf8(read.document.to_canonical_bytes()).unwrap();
+        assert!(read.contains("held for the audit"), "{read}");
+        assert!(read.contains("firmware_hold"), "{read}");
     }
 
     /// ADR-0096: a spare in transit reaches an AI by its state and when it is due, at every tier,
