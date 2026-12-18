@@ -9,7 +9,6 @@ import { addEdge, addNode, begin, finish, setNodeField, tombstone, type Build } 
 import {
   archiveField,
   asNumber,
-  asString,
   assertHand,
   edgesIn,
   edgesOut,
@@ -22,8 +21,7 @@ import {
   token,
   uint,
   type Document,
-  type GraphNode,
-} from './model';
+  type GraphNode, fieldStr } from './model';
 import { TYPED_AS_WRITTEN, type TextGate } from './plans';
 import { truncateUtf8 } from './undo';
 
@@ -111,8 +109,6 @@ const STEP_TEXT: ReadonlyArray<readonly [keyof LessonStepInput, string]> = [
   ['expectRule', 'LessonStep.expect_rule'],
 ];
 
-const str = (n: GraphNode, key: string): string => asString(fieldValue(n.fields, key)) ?? '';
-
 function live(doc: Document, id: string, kind: 'Lesson' | 'LessonStep'): GraphNode {
   const n = findNode(doc, id);
   if (!n || n.absentSince !== undefined || parseNodeId(id).kind !== kind) {
@@ -122,16 +118,16 @@ function live(doc: Document, id: string, kind: 'Lesson' | 'LessonStep'): GraphNo
 }
 
 function readStep(n: GraphNode): DesignLessonStep {
-  const crosses = str(n, 'LessonStep.expect_crosses');
+  const crosses = fieldStr(n, 'LessonStep.expect_crosses');
   const out = {
     id: n.id,
     ordinal: asNumber(fieldValue(n.fields, 'LessonStep.ordinal')) ?? 0,
-    kind: (str(n, 'LessonStep.kind') || 'read') as LessonStepKind,
-    expectTrace: str(n, 'LessonStep.expect_trace') as ExpectTrace | '',
+    kind: (fieldStr(n, 'LessonStep.kind') || 'read') as LessonStepKind,
+    expectTrace: fieldStr(n, 'LessonStep.expect_trace') as ExpectTrace | '',
     expectCrosses: crosses === '' ? [] : crosses.split('\n'),
-    expectNow: str(n, 'LessonStep.expect_now') as ExpectNow | '',
+    expectNow: fieldStr(n, 'LessonStep.expect_now') as ExpectNow | '',
   } as DesignLessonStep;
-  for (const [prop, key] of STEP_TEXT) (out as unknown as Record<string, string>)[prop] = str(n, key);
+  for (const [prop, key] of STEP_TEXT) (out as unknown as Record<string, string>)[prop] = fieldStr(n, key);
   return out;
 }
 
@@ -148,11 +144,11 @@ export function readLesson(doc: Document, id: string): DesignLesson {
   const n = live(doc, id, 'Lesson');
   return {
     id,
-    title: str(n, 'Lesson.title'),
-    summary: str(n, 'Lesson.summary'),
-    author: str(n, 'Lesson.author'),
-    publishedAt: str(n, 'Lesson.published_at'),
-    sourceDesign: str(n, 'Lesson.source_design'),
+    title: fieldStr(n, 'Lesson.title'),
+    summary: fieldStr(n, 'Lesson.summary'),
+    author: fieldStr(n, 'Lesson.author'),
+    publishedAt: fieldStr(n, 'Lesson.published_at'),
+    sourceDesign: fieldStr(n, 'Lesson.source_design'),
     steps: lessonSteps(doc, id),
   };
 }
@@ -201,7 +197,7 @@ function gated(gate: TextGate, value: string | undefined, what: string): string 
 
 function requireDraft(doc: Document, lessonId: string): GraphNode {
   const n = live(doc, lessonId, 'Lesson');
-  if (str(n, 'Lesson.published_at') !== '') throw new LessonRefusal('published', 'a published lesson cannot change; edit the draft and publish again');
+  if (fieldStr(n, 'Lesson.published_at') !== '') throw new LessonRefusal('published', 'a published lesson cannot change; edit the draft and publish again');
   return n;
 }
 

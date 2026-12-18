@@ -16,6 +16,7 @@ import type { ReceivingOrder } from './receiveOrder';
 import type { UnsortedStore } from './useUnsorted';
 import '../verify/verify.css';
 import './receive.css';
+import { plural } from '../../util/words.ts';
 
 export interface ReceiveSheetProps {
   store: UnsortedStore;
@@ -25,8 +26,6 @@ export interface ReceiveSheetProps {
   order?: ReceivingOrder | null;
   onClose(): void;
 }
-
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 export function ReceiveSheet({ store, place, order = null, onClose }: ReceiveSheetProps) {
   const [rows, setRows] = useState<EntryView[]>([]);

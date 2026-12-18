@@ -3,6 +3,7 @@
 // decides every act; these only spare a person a refusal by not offering what it would refuse.
 
 import type { AnswerValue, Condition, Definition, JobDef, JobState, JobStatus, LaneState, Order, OrderField, OverdueRule, StageState, StageStatus, TeamNames } from '../../api/orders';
+import { plural } from '../../util/words.ts';
 
 // ---------------------------------------------------------------------------
 // Conditions and fields
@@ -105,7 +106,6 @@ export function answerWords(field: OrderField | undefined, v: AnswerValue | unde
 
 /** Pure: a length of time in words, as a person says it: "1 day", "4 hours", "1 week". */
 export function durationWords(minutes: number): string {
-  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
   if (minutes % (7 * 24 * 60) === 0 && minutes > 0) return plural(minutes / (7 * 24 * 60), 'week');
   if (minutes % (24 * 60) === 0 && minutes > 0) return plural(minutes / (24 * 60), 'day');
   if (minutes % 60 === 0 && minutes > 0) return plural(minutes / 60, 'hour');
