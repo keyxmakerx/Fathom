@@ -254,6 +254,10 @@ body:has(.lesson-panel--right:not(.lesson-panel--folded)) .inventory-place {
   color: var(--muted);
 }
 
+.lesson-step__hopwhy {
+  flex: 1 1 100%;
+}
+
 .lesson-build__tick {
   display: flex;
   align-items: center;

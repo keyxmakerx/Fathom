@@ -289,7 +289,12 @@ try {
   const hopNext = page.locator('[data-testid=lesson-walk-next]');
   await page.locator('[data-testid=lesson-walk-back]').click();
   await page.waitForTimeout(250);
-  check('Back goes to the hop before', /Hop 2 of \d+/.test((await hops.textContent()) ?? ''));
+  check('Previous hop goes to the hop before', /Hop 2 of \d+/.test((await hops.textContent()) ?? ''));
+  await page.locator('[data-testid=lesson-walk-back]').click();
+  await page.waitForTimeout(250);
+  const why1 = (await page.locator('[data-testid=lesson-walk-why]').textContent()) ?? '';
+  check('the first hop says its device and the trace panel\'s words', /desktop-1\s*·\s*Where the flow starts\./.test(why1), why1);
+  check('the two buttons are Previous hop and Next hop, and the card keeps one Back', (await page.locator('[data-testid=lesson-walk-back]').textContent()) === 'Previous hop' && (await panel.getByRole('button', { name: 'Back', exact: true }).count()) === 1);
   for (let i = 0; i < 40 && !(await hopNext.isDisabled()); i += 1) {
     check('Finish is held before the last hop', await panel.getByRole('button', { name: 'Finish' }).isDisabled());
     await hopNext.click();

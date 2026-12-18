@@ -136,7 +136,7 @@ import { InSideSlot, type SideTab } from '../shell/sideSlot';
 import { SaveBanner, type SaveBannerProps } from '../history/SaveBanner';
 import { focusToAnswer } from './focusRequest';
 import { TraceContext } from '../trace/traceStore';
-import { canStep } from '../trace/traceSteps';
+import { canStep, stepHeading } from '../trace/traceSteps';
 import { useTraceController, type TraceEnd } from '../trace/useTraceController';
 import { recordFirstSteps, sampleOfDesign } from '../home/firstSteps';
 import { sample as sampleSpec } from '../home/sampleNetwork';
@@ -359,7 +359,7 @@ export interface RacksPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'c
   /** The learner stepped a requested walk to its last hop (a lesson's trace step with `walk`). */
   onTraceWalked?: () => void;
   /** Where a lesson's walk stands, with its hop controls (null when none is running); the lesson card shows them on a phone. */
-  onTraceWalk?: (walk: { hop: number; of: number; back: () => void; next: () => void } | null) => void;
+  onTraceWalk?: (walk: { hop: number; of: number; heading: string; title: string; why: string; back: () => void; next: () => void } | null) => void;
   onRequestsHandled?: () => void;
   /** "Open in inventory," rendered
    * beside the editor for a selected chassis. Omitted (no button at all)
@@ -1141,9 +1141,14 @@ export function RacksPlace(props: RacksPlaceProps) {
   const stepHop = trace.stepping != null && walkIsLessons.current ? trace.stepping.at.position + 1 : 0;
   const stepCount = trace.stepping?.steps.length ?? 0;
   const { nextStep: walkNext, backStep: walkBack } = trace;
+  // The words are the trace panel's own: its step heading and the hop's title and why.
+  const walkStep = trace.stepping != null && trace.result != null && stepHop > 0 ? trace.stepping.step : null;
+  const walkHeading = walkStep != null && trace.result != null ? stepHeading(trace.result, walkStep) : '';
+  const walkTitle = walkStep?.hop.title ?? '';
+  const walkWhy = walkStep?.hop.why ?? '';
   useEffect(() => {
-    onTraceWalk?.(stepHop > 0 ? { hop: stepHop, of: stepCount, back: walkBack, next: walkNext } : null);
-  }, [stepHop, stepCount, walkBack, walkNext, onTraceWalk]);
+    onTraceWalk?.(stepHop > 0 ? { hop: stepHop, of: stepCount, heading: walkHeading, title: walkTitle, why: walkWhy, back: walkBack, next: walkNext } : null);
+  }, [stepHop, stepCount, walkHeading, walkTitle, walkWhy, walkBack, walkNext, onTraceWalk]);
   useEffect(() => {
     if (walkedToEnd && walkIsLessons.current) onTraceWalked?.();
   }, [walkedToEnd, onTraceWalked]);

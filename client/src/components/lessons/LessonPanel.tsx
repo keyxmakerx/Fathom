@@ -35,6 +35,10 @@ export interface WalkControls {
   /** 1-based place of the hop the walk is on, and how many hops there are. */
   hop: number;
   of: number;
+  /** The trace panel's own words for the hop: its heading, the device, and why the walk is there. */
+  heading: string;
+  title: string;
+  why: string;
   back: () => void;
   next: () => void;
 }
@@ -206,11 +210,13 @@ export function LessonPanel({ lesson, step, doc, selectedId, onAdvance, onTrace,
               )}
               {current.kind === 'trace' && current.walk === true && walk != null && phone && (
                 <div className="lesson-step__hops" data-testid="lesson-walk-hops">
-                  <span className="lesson-step__hopat">
-                    Hop {walk.hop} of {walk.of}
+                  <span className="lesson-step__hopat">{walk.heading}</span>
+                  <span className="lesson-step__hopwhy" data-testid="lesson-walk-why">
+                    <b>{walk.title}</b>
+                    {walk.why !== '' ? ` · ${walk.why}` : ''}
                   </span>
                   <button type="button" className="lesson-step__back" onClick={walk.back} disabled={walk.hop <= 1} data-testid="lesson-walk-back">
-                    Back
+                    Previous hop
                   </button>
                   <button type="button" className="lesson-step__act lesson-step__act--main" onClick={walk.next} disabled={walk.hop >= walk.of} data-testid="lesson-walk-next">
                     Next hop
