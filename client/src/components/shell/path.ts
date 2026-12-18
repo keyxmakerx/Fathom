@@ -13,6 +13,9 @@ export interface PathPart {
   /** The design's crumb, renamed in place: double-click it, its pencil, or
    * Rename… in its menu. Absent where the person may not draw. */
   rename?: { onRename: (name: string) => Promise<void> };
+  /** Sign-off ui-r1-sample A: on a copy of a sample, "Start again" in the design's menu puts it back as it came. One
+   * new save, so History keeps everything before it. Absent on a design of the person's own, or without Draw. */
+  startAgain?: () => Promise<void>;
 }
 
 export interface PathItem extends PathPart {
@@ -27,4 +30,10 @@ export interface PathItem extends PathPart {
 export function pathToItems(path: readonly PathPart[]): PathItem[] {
   const lastIndex = path.length - 1;
   return path.map((part, index) => ({ ...part, current: index === lastIndex }));
+}
+
+/** The path with "Start again" on the design's own crumb (the one that opens the menu), when `startAgain` is given. */
+export function withStartAgain(path: readonly PathPart[], startAgain: (() => Promise<void>) | undefined): PathPart[] {
+  if (startAgain === undefined) return [...path];
+  return path.map((part) => (part.opensTree === true ? { ...part, startAgain } : part));
 }

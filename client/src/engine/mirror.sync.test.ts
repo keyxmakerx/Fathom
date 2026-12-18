@@ -18,6 +18,7 @@ import { setDeviceField } from '../document/edit';
 import { emptyDocument, type Document } from '../document/model';
 import { readPlain, writePlain } from '../document/plain';
 import { undo } from '../document/undo';
+import { treeDictionaries } from './treeDictionaries';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../public/engine/fathom_wasm.wasm');
@@ -114,6 +115,18 @@ describe('Mirror.sync sequencing', () => {
     expect(a).not.toBe(b);
     expect(mirror.sync(b)).toBe('delta');
     expect(readDelta(engine.deltas[1]).batches).toHaveLength(b.batches.length - next.batches.length);
+  });
+
+  it('says beforehand whether a sync would start whole', () => {
+    const { engine, mirror } = rig();
+    const d = buildDesign(2);
+    expect(mirror.loadsWhole(d.doc)).toBe(true);
+    mirror.sync(d.doc);
+    expect(mirror.loadsWhole(d.doc)).toBe(false);
+    const next = edit('set a field', d);
+    expect(mirror.loadsWhole(next)).toBe(false);
+    expect(mirror.loadsWhole(buildDesign(1).doc)).toBe(true);
+    expect(engine.calls).toEqual(['load']);
   });
 
   it('an empty design is a base of none', () => {
@@ -264,8 +277,8 @@ let incremental: Engine;
 let oracle: Engine;
 
 beforeAll(async () => {
-  incremental = await Engine.init(fileLoader(WASM_PATH));
-  oracle = await Engine.init(fileLoader(WASM_PATH));
+  incremental = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
+  oracle = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
 describe('Mirror.sync against the real module', () => {

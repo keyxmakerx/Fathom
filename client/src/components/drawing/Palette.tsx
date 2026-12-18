@@ -1,3 +1,4 @@
+import { vendorName } from '../../document/vendorName';
 import { Fragment, useState, type DragEvent, type KeyboardEvent } from 'react';
 
 import '../../styles/drawing.css';
@@ -130,6 +131,7 @@ export function Palette({ palette, onPick, yours = [], onPickYours, onDescribe }
               {item.group !== undefined && item.group !== shown[i - 1]?.group ? (
                 <li className="drawing-palette__group" role="presentation">
                   {item.group}
+                  {item.group === 'Common' && <span className="drawing-palette__group-note">Named for you; choose a model or type its ports later.</span>}
                 </li>
               ) : null}
               <li
@@ -144,11 +146,11 @@ export function Palette({ palette, onPick, yours = [], onPickYours, onDescribe }
                 onKeyDown={onPick ? (event) => handleKeyDown(event, item) : undefined}
               >
                 <div className="drawing-palette__item-head">
-                  <span className="drawing-palette__vendor">{item.vendor}</span>
+                  <span className="drawing-palette__vendor">{item.vendor === '' ? '' : vendorName(item.vendor)}</span>
                   <span className="drawing-palette__model">{nameOf(item)}</span>
                   <span className="drawing-palette__units">{item.rackUnits}U</span>
                 </div>
-                <div className="drawing-palette__summary">{item.summary}</div>
+                {item.summary !== '' && <div className="drawing-palette__summary">{item.summary}</div>}
               </li>
             </Fragment>
           ))}

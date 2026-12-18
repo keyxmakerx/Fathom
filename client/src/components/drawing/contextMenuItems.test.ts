@@ -261,7 +261,7 @@ describe('the empty canvas menu (r116)', () => {
   it('is the eight rows in three groups', () => {
     const items = menuItemsFor({ kind: 'pane', at }, paneActions());
     expect(labels(items)).toHaveLength(8);
-    expect(shape(items)).toBe(`Add a device here / Add a rack… / Add a wall / | / Add a label / Add an area / Add a note / | / Paste config / ${PASTE_NEIGHBOURS}`);
+    expect(shape(items)).toBe(`Add a device here / Add a rack… / Add a wall surface / | / Add a label / Add an area / Add a note / | / Paste config / ${PASTE_NEIGHBOURS}`);
     expect(PASTE_NEIGHBOURS).toBe('Paste a neighbour list (LLDP)');
   });
 
@@ -284,7 +284,7 @@ describe('the empty canvas menu (r116)', () => {
     expect(a.onAddLabelHere).toHaveBeenLastCalledWith('area', at.flow);
     run('Add a label');
     expect(a.onAddLabelHere).toHaveBeenLastCalledWith('text', at.flow);
-    run('Add a wall');
+    run('Add a wall surface');
     expect(a.onAddWall).toHaveBeenCalled();
     run('Paste config');
     expect(a.onPasteConfig).toHaveBeenCalled();

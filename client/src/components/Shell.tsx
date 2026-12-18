@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import '../styles/shell.css';
 import { Bar } from './shell/Bar';
@@ -177,14 +177,16 @@ export function Shell({
     equipmentRequest,
   });
   // r30-panels: a side tab that opens takes the panel; one that closes gives it back.
+  // Worked out while drawing, not in an effect: a tab's content focuses itself in its own effect (useModal), which
+  // runs before this component's, so the slot must already be shown in the first commit that holds it.
   const [sideActive, setSideActive] = useState<string | null>(null);
-  const sideWasOpen = useRef<Record<string, boolean>>({});
-  useEffect(() => {
-    const tabs = sideTabs ?? [];
-    const next = nextActive(sideActive, sideWasOpen.current, tabs);
-    sideWasOpen.current = Object.fromEntries(tabs.map((t) => [t.id, t.open]));
+  const [sideWasOpen, setSideWasOpen] = useState<Record<string, boolean>>({});
+  const sideTabsNow = sideTabs ?? [];
+  if (sideTabsNow.length !== Object.keys(sideWasOpen).length || sideTabsNow.some((t) => sideWasOpen[t.id] !== t.open)) {
+    setSideWasOpen(Object.fromEntries(sideTabsNow.map((t) => [t.id, t.open])));
+    const next = nextActive(sideActive, sideWasOpen, sideTabsNow);
     if (next !== sideActive) setSideActive(next);
-  });
+  }
   // The quick card's Details asks for the selection's panel: a side tab holding the panel (a plan, Checks, Docs)
   // gives it back, or the Details tab is chosen underneath and nothing is seen to happen.
   useEffect(() => {
@@ -203,7 +205,14 @@ export function Shell({
     return ref;
   }, []);
   const slotIds = [...(sideTabs ?? []).map((t) => t.id), ...(toolsOnCanvas ? ['canvas-tools', 'jump-trail', 'canvas-note'] : [])];
-  const slots = sideTabs == null && !toolsOnCanvas ? null : Object.fromEntries(slotIds.map((id) => [id, sideEls[id] ?? null]));
+  // One object while the slots and their elements hold: it is a context over the whole canvas, and a new one each
+  // render made React visit every node on it at each zoom (#72).
+  const hasSlots = sideTabs != null || toolsOnCanvas;
+  const slotKey = slotIds.join('\n');
+  const slots = useMemo(
+    () => (hasSlots ? Object.fromEntries((slotKey === '' ? [] : slotKey.split('\n')).map((id) => [id, sideEls[id] ?? null])) : null),
+    [hasSlots, slotKey, sideEls],
+  );
   const chooseRight = useCallback(
     (t: RightTab) => {
       setSideActive(null);
@@ -320,6 +329,7 @@ export function Shell({
               onOpenScope={places.onOpenScope}
               onBack={() => setAbove(null)}
               floorPlan={places.floorPlan}
+              overview={places.overview}
             />
           )}
           {toolsOnCanvas && (

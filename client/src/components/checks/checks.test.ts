@@ -16,6 +16,7 @@ import {
   escTarget,
   findingKey,
   firstRefusal,
+  mayLoadHere,
   guardMayReload,
   isTypingTarget,
   placeCard,
@@ -400,6 +401,17 @@ describe('how long the standing checks wait, and when the guard may reload', () 
     expect(guardMayReload(801)).toBe(false);
     expect(guardMayReload(2500)).toBe(false);
   });
+  it('does not load a design whole on the page just to be ready when the checks worker measured that as dear', () => {
+    const doc = emptyDocument();
+    const whole = { loadsWhole: () => true };
+    const delta = { loadsWhole: () => false };
+    expect(mayLoadHere(whole, doc, null, () => null)).toBe(true);
+    expect(mayLoadHere(whole, doc, null, () => 300)).toBe(true);
+    expect(mayLoadHere(whole, doc, 40, () => 4700)).toBe(false);
+    // A delta is cheap whatever the whole load cost.
+    expect(mayLoadHere(delta, doc, 40, () => 4700)).toBe(true);
+    expect(mayLoadHere(delta, doc, 2500, () => null)).toBe(false);
+  });
 });
 
 describe('the panel starts folded on a narrow canvas, and for ideas alone', () => {
@@ -412,6 +424,9 @@ describe('the panel starts folded on a narrow canvas, and for ideas alone', () =
     expect(defaultOpen(result(), 1600)).toBe(false);
     expect(defaultOpen(null, 1600)).toBe(false);
     expect(defaultOpen(result({ warn: 1 }), null)).toBe(false);
+    // ui-r1-narrow: at a tablet's width the canvas keeps its pane; the count waits on the tab.
+    expect(defaultOpen(result({ refuse: 80 }), 740, true)).toBe(false);
+    expect(defaultOpen(result({ refuse: 80 }), 1600, true)).toBe(false);
   });
 });
 

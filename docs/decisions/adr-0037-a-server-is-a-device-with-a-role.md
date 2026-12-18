@@ -1,6 +1,7 @@
 # ADR-0037 — A server is a `Device` with a role, and the role enum grows by two
 
-> **Status:** **Proposed** — the schema half is executed and gated; the platform gap in §5 is named
+> **Status:** **Accepted** 2026-12-11, with Sign-offs card d57 (ADR-0103 builds guests on a hypervisor
+> `Device`). Was Proposed: the schema half is executed and gated; the platform gap in §5 is named
 > and deliberately not closed. Binding under `CLAUDE.md` rule 3 once Accepted; reopenable on merit
 > under `75` §2, never on sunk cost.
 > **Date:** 2026-08-16

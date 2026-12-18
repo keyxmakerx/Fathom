@@ -113,7 +113,6 @@ export interface OpenVaultKey {
   publicKey: Uint8Array;
 }
 
-
 function pointToJwk(publicKey: Uint8Array): JsonWebKey {
   if (publicKey.length !== 65 || publicKey[0] !== 4) throw new Error('a vault public key is a 65-byte uncompressed point');
   return { kty: 'EC', crv: 'P-256', x: toBase64Url(publicKey.slice(1, 33)), y: toBase64Url(publicKey.slice(33)) };

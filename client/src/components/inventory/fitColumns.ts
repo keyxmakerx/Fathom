@@ -23,3 +23,19 @@ export function fitColumns(columns: readonly Column[], available: number): Colum
   }
   return out;
 }
+
+/** Sign-off ui-r1-narrow: what Find draws on a phone. The first column (the name) and one more: Where, when the
+ * person's columns include it, else the next column. Two columns share the width, the first taking no more than
+ * its own width or half; one column takes it all. The person's own column choice is untouched. */
+export function phoneColumns(columns: readonly Column[], available: number): Column[] {
+  const first = columns[0];
+  if (first === undefined) return [];
+  const second = columns.find((c) => c.key === 'where') ?? columns[1];
+  const width = Math.max(0, available);
+  if (second === undefined) return [{ ...first, width }];
+  const firstWidth = Math.min(first.width, Math.floor(width / 2));
+  return [
+    { ...first, width: firstWidth },
+    { ...second, width: width - firstWidth },
+  ];
+}

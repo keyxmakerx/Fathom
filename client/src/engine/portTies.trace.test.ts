@@ -14,6 +14,7 @@ import { tiePlan, tiePorts } from '../document/portTies';
 import { Engine } from './engine';
 import { Mirror } from './mirror';
 import { fileLoader } from './wasm';
+import { treeDictionaries } from './treeDictionaries';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../public/engine/fathom_wasm.wasm');
@@ -24,7 +25,7 @@ const B = 'set interfaces ge-0/0/0 unit 0 family inet address 203.0.113.1/30';
 
 let engine: Engine;
 beforeAll(async () => {
-  engine = await Engine.init(fileLoader(WASM_PATH));
+  engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
 function addDevice(doc: Document): { doc: Document; deviceId: string; portId: string } {

@@ -1,0 +1,9 @@
+# The MikroTik RouterOS engine as the image ships it (ADR-0044). The dictionaries are corpus/dict/<platform>/;
+# fathom-server engine bundle builds the pack from them. Bump version when they change.
+engine: mikrotik
+name: MikroTik RouterOS
+vendor: mikrotik
+version: 1
+platforms: [routeros]
+author: Fathom
+licence: CC-BY-SA-4.0

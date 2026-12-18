@@ -10,6 +10,7 @@ import { labelItems, type LabelItem } from '../../print/labels';
 import type { ClosetView } from './contract';
 import { ADD_PORT_EVENT, SHOW_TERMIX_EVENT, SWAP_MODEL_EVENT } from './Editor';
 import { DUPLICATE_NEEDS_RACK, PORTS_FROM_MODEL, TERMIX_NEEDS_ADDRESS, type MenuActions } from './contextMenuItems';
+import { rackDevices } from '../../document/view';
 
 export interface DeviceMenuPlace {
   doc: Document | null;
@@ -42,7 +43,7 @@ export function deviceMenuActions(place: DeviceMenuPlace): Partial<MenuActions> 
     addPortRefusal: (id) => (model(id) !== '' ? PORTS_FROM_MODEL : null),
     onOpenInTermix: termixUrl != null ? (id) => showInPanel(id, SHOW_TERMIX_EVENT) : undefined,
     termixRefusal: (id) => ((deviceChassis(view, id)?.managementAddress ?? '').trim() === '' ? TERMIX_NEEDS_ADDRESS : null),
-    duplicateRefusal: (id) => (view.racks.some((r) => r.chassis.some((c) => c.id === id)) ? null : DUPLICATE_NEEDS_RACK),
+    duplicateRefusal: (id) => (view.racks.some((r) => rackDevices(r).some((c) => c.id === id)) ? null : DUPLICATE_NEEDS_RACK),
     onCopyLink:
       designId != null
         ? (id) => {

@@ -1,0 +1,56 @@
+# corpus/catalogue/f5/r2000.yaml — read by fathom-corpus's `catalogue` module
+# (crates/fathom-corpus/src/catalogue.rs), which see for the format's rules.
+# F5-5 (#392, plan docs/plans/F5-BIGIP.md). `reviewed_by: <named human>` is a
+# placeholder, not a name (invariant 10).
+#
+# WHERE EVERY FACT BELOW CAME FROM (CLAUDE.md rule 1), both read 2026-12-11:
+#
+#   F5, "F5 r2000/r4000 Series Platform Guide", chapter "Platform Overview"
+#   (techdocs.f5.com/en-us/hardware/platform-guide-r2000r4000-series/
+#   title--platform-overview.html). Front panel callouts, the same for the
+#   r2000 and the r4000: a 1000-BaseT management port, a USB 3.0 port, a
+#   serial console port, a serial failover port, four 10G/1G RJ45 ports, a
+#   removable M.2 SSD, four 25G/10G/1G SFP+/SFP28/SFP ports, LEDs and an LCD.
+#   Ports are numbered "1.0-4.0" (RJ45) and "5.0-8.0" (SFP28); the management
+#   port is "mgmt". The back panel holds power input panel 1 and a power
+#   blank (a second supply goes in the blank's bay).
+#
+#   Same guide, chapter "Platform Specifications": 1U, 1 x 1000Base-T mgmt,
+#   1 x RJ45 serial console, 1 to 2 x 250W AC supplies (650W DC), hot
+#   swappable in a dual-supply system.
+#
+# WHAT IS NOT CONFIRMED, AND THE CONSERVATIVE READING USED:
+#
+#   The guide names the series only, never one model of it, so this file
+#   is the series. The guide gives no rows or pairs for the
+#   ports, so the two banks use this catalogue's usual paired_columns layout.
+#   A load balancer has no uplink side, so both banks are `role: access`.
+#   The ports are `names` because F5 prints "1.0", not "1": a tmsh config
+#   (F5-4) names interfaces the same way. The SFP28 cages are recorded as
+#   this reader's nearest kind, `SFP+` (it has no SFP28 member; the same
+#   nearest-kind reasoning arista/7050sx3-48yc8.yaml states). The serial
+#   failover port is left out: F5OS-A does not support it (same chapter), and
+#   it carries no network. USB and the M.2 bay are not ports this reader has.
+vendor: f5
+model: r2000
+rack_units: 1
+reviewed_by: <named human>
+source:
+  cite: >
+    F5, "F5 r2000/r4000 Series Platform Guide" (techdocs.f5.com), chapters
+    "Platform Overview" for the front panel, port numbering 1.0-8.0, the mgmt
+    name and the rear power bays, and "Platform Specifications" for 1U, the
+    console, and one to two hot-swap supplies. Layout and port role are this
+    catalogue's conservative convention; see the file header.
+  read_on: "2026-12-11"
+faceplates:
+  - face: front
+    port_count: 10
+    port_groups:
+      - { kind: "RJ45", role: access, layout: paired_columns, names: ["1.0", "2.0", "3.0", "4.0"] }
+      - { kind: "SFP+", role: access, layout: paired_columns, names: ["5.0", "6.0", "7.0", "8.0"] }
+      - { kind: "RJ45", role: management, layout: single_row, names: [mgmt] }
+      - { kind: "RJ45", role: console, layout: single_row, names: [console] }
+psu_slots:
+  - { name: "PSU1", hot_swap: true, face: rear, position: { row: single, column: 0 } }
+  - { name: "PSU2", hot_swap: true, face: rear, position: { row: single, column: 1 } }

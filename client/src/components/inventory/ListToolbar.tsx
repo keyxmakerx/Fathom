@@ -37,7 +37,7 @@ export interface ListToolbarProps {
   /** Shown beside the notice after a bulk change. */
   undo?: { run: () => void } | null;
   /** The filter line is folded until asked for (r30-small): Find is the one box on show. */
-  filter?: { shown: boolean; onToggle: () => void };
+  filter?: { shown: boolean; onToggle: () => void; /** Filter ⤢: the full-screen relational filter (d48). */ onFullScreen?: () => void };
   /** Labels with a QR code for the ticked rows (ADR-0075); absent for kinds that take none. */
   onPrintLabels?: () => void;
   /** Termix's "Send to Termix" for the ticked devices (ADR-0078); absent for other kinds. */
@@ -140,9 +140,18 @@ export function ListToolbar(props: ListToolbarProps) {
           </button>
         ) : null}
         {filter ? (
-          <button type="button" className="btn-quiet" aria-expanded={filter.shown} onClick={filter.onToggle}>
-            Filter
-          </button>
+          <span className="inv-filter-pair inv-toolbar__filter">
+            <button type="button" className="btn-quiet" aria-expanded={filter.shown} onClick={filter.onToggle}>
+              Filter
+            </button>
+            {filter.onFullScreen ? (
+              <button type="button" className="btn-quiet inv-filter-pair__full" aria-label="Filter, full screen" title="Filter, full screen: relations, steps and groups" onClick={filter.onFullScreen}>
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M7 1h4v4M11 1 7 5M5 11H1V7M1 11l4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            ) : null}
+          </span>
         ) : null}
         <button type="button" className="btn-quiet" aria-expanded={open === 'columns'} onClick={() => setOpen(open === 'columns' ? null : 'columns')}>
           Columns

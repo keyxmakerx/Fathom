@@ -6,8 +6,9 @@
 //!
 //! Headers (decision 8): `Message-ID` under the from address's domain, `Auto-Submitted:
 //! auto-generated` (RFC 3834 §5), and a `Subject` that is RFC 2047 encoded when it is not plain
-//! ASCII. The `List-Unsubscribe` pair belongs to the work and order mails, which do not exist
-//! yet; the two kinds sent today (password reset and an invitation link) are not subscriptions.
+//! ASCII. Work and order notices add `List-Unsubscribe` with one HTTPS URL and
+//! `List-Unsubscribe-Post` (RFC 8058 §3.1), and `References` so mails about one thing thread.
+//! Security mails, resets and invitations are not subscriptions and carry neither.
 //!
 //! **What may reach a header is checked, not trusted.** An address goes through
 //! [`plausible_address`]; a subject has every control character removed before it is encoded.
@@ -28,6 +29,27 @@ pub struct Message {
     /// The part of the `Message-ID` before the `@`.
     pub id: String,
     pub date_unix: i64,
+    /// The thread a mail belongs to: letters, digits, `.` and `-`, sent as `References`.
+    pub thread: Option<String>,
+    /// The one-click unsubscribe URL (RFC 8058): `https://` or `http://`, printable ASCII, no
+    /// `<`, `>` or space.
+    pub unsubscribe: Option<String>,
+}
+
+/// A thread name a header may carry.
+fn plausible_thread(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 120
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+/// A URL a header may carry between `<` and `>`.
+fn plausible_url(u: &str) -> bool {
+    (u.starts_with("https://") || u.starts_with("http://"))
+        && u.len() <= 400
+        && u.bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'<' && b != b'>')
 }
 
 /// One `@`, something either side, no whitespace, no control characters and none of the
@@ -65,6 +87,16 @@ impl Message {
         if self.id.is_empty() || !self.id.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err("the message id");
         }
+        if self.thread.as_deref().is_some_and(|t| !plausible_thread(t)) {
+            return Err("the thread");
+        }
+        if self
+            .unsubscribe
+            .as_deref()
+            .is_some_and(|u| !plausible_url(u))
+        {
+            return Err("the unsubscribe link");
+        }
         let boundary = {
             let mut b = [0u8; 12];
             getrandom::fill(&mut b).map_err(|_| "random source")?;
@@ -86,6 +118,16 @@ impl Message {
             &format!("<{}@{}>", self.id, domain_of(&self.from)),
         );
         header("Auto-Submitted", "auto-generated");
+        if let Some(thread) = &self.thread {
+            header(
+                "References",
+                &format!("<{thread}@{}>", domain_of(&self.from)),
+            );
+        }
+        if let Some(url) = &self.unsubscribe {
+            header("List-Unsubscribe", &format!("<{url}>"));
+            header("List-Unsubscribe-Post", "List-Unsubscribe=One-Click");
+        }
         header("MIME-Version", "1.0");
         header(
             "Content-Type",
@@ -113,7 +155,7 @@ impl Message {
 pub fn encode_subject(subject: &str) -> String {
     let clean: String = subject
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !crate::field_defs::is_unsafe_char(*c))
         .take(SUBJECT_MAX)
         .collect();
     if clean.bytes().all(|b| (0x20..0x7f).contains(&b)) && !clean.contains("=?") {
@@ -211,7 +253,7 @@ pub fn rfc5322_date(unix: i64) -> String {
 }
 
 /// Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's algorithm).
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -237,6 +279,51 @@ mod tests {
             html: "<p>Hello</p>".into(),
             id: "01ABC".into(),
             date_unix: 1_794_679_445,
+            thread: None,
+            unsubscribe: None,
+        }
+    }
+
+    fn header_block(m: &Message) -> String {
+        let bytes = m.render().unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        text.split("\r\n\r\n").next().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_notice_threads_and_offers_one_click_off() {
+        let mut m = sample();
+        m.thread = Some("w-42.org1".into());
+        m.unsubscribe = Some("https://f.example/mail/off/a/work_done/00ff".into());
+        let h = header_block(&m);
+        assert!(
+            h.contains("\r\nReferences: <w-42.org1@example.net>\r\n"),
+            "{h}"
+        );
+        assert!(
+            h.contains("\r\nList-Unsubscribe: <https://f.example/mail/off/a/work_done/00ff>\r\n")
+        );
+        assert!(h.contains("\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"));
+        let plain = header_block(&sample());
+        assert!(!plain.contains("List-Unsubscribe") && !plain.contains("References"));
+    }
+
+    #[test]
+    fn a_thread_or_link_that_could_carry_a_header_is_refused() {
+        for bad in ["w-42\r\nBcc: x@y.z", "w 42", "<w>", ""] {
+            let mut m = sample();
+            m.thread = Some(bad.into());
+            assert!(m.render().is_err(), "{bad:?}");
+        }
+        for bad in [
+            "https://f.example/x\r\nBcc: x@y.z",
+            "https://f.example/>x",
+            "javascript:alert(1)",
+            "https://f.example/ x",
+        ] {
+            let mut m = sample();
+            m.unsubscribe = Some(bad.into());
+            assert!(m.render().is_err(), "{bad:?}");
         }
     }
 

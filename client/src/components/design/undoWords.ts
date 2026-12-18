@@ -14,8 +14,8 @@ function lowerFirst(text: string): string {
 
 /** One sentence for a refusal: what stood in the way, and whose change it was. `nameOf` gives a person's name as
  * histories write it ("a colleague" when none has been heard), never a piece of an account id. */
-export function refusedSentence(doc: Document, c: UndoConflict, press: 'undo' | 'redo', nameOf: (account: string) => string): string {
-  const nothing = `Nothing was ${press === 'undo' ? 'undone' : 'redone'}`;
+export function refusedSentence(doc: Document, c: UndoConflict, press: 'undo' | 'redo' | 'put back', nameOf: (account: string) => string): string {
+  const nothing = `Nothing was ${press === 'undo' ? 'undone' : press === 'redo' ? 'redone' : 'put back'}`;
   switch (c.kind) {
     case 'later-change': {
       const name = elementName(doc, c.element);

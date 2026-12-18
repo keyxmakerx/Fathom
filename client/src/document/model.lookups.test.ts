@@ -9,6 +9,7 @@ import {
   formatEdgeId,
   formatNodeId,
   parseEdgeId,
+  parseNodeId,
   replaceEdge,
   withEdge,
   withNode,
@@ -75,5 +76,16 @@ describe('lookups by id and by end', () => {
     expect(edgesOut(after, chassis.id, 'HasPort').map((e) => e.to)).toEqual([port.id]);
     expect(edgesIn(after, port.id, 'HasPort').map((e) => e.from)).toEqual([chassis.id]);
     expect(edgesOut(before, chassis.id, 'HasPort')).toEqual([]);
+  });
+});
+
+describe('parsing an id checks its ulid every time it could be wrong', () => {
+  const good = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  it('parses a canonical id twice, and refuses a non-canonical spelling each time', () => {
+    expect(parseNodeId(`device:${good}`).ulid).toBe(good);
+    expect(parseNodeId(`device:${good}`).ulid).toBe(good);
+    // Lower case decodes to the same value but is not the canonical spelling.
+    expect(() => parseNodeId(`device:${good.toLowerCase()}`)).toThrow();
+    expect(() => parseNodeId(`device:${good.toLowerCase()}`)).toThrow();
   });
 });

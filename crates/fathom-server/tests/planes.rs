@@ -80,7 +80,8 @@ const OPERATOR_MAY_SELECT: &[&str] = &[
     "team_role_defs",
     // Plan approvals (0072): a folder's rule and each signed approval are part of the
     // authority head an operator verifies. An approval's reason is ciphertext under the
-    // organisation content key, which the operator plane never holds; no key, no payload.
+    // organisation content key, which the operator plane never holds; no key, no payload. A
+    // freeze's reason (0139) is sealed the same way.
     "plan_rules",
     "plan_approvals",
 ];

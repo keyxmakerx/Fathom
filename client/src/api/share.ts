@@ -3,7 +3,7 @@
 // here, with this browser's enrolled key: the server fixes the bytes first and
 // re-derives every field of them when the signature comes back.
 
-import { concatBytes, fromHex, lp, toHex, u64LE, utf8 } from '../crypto/bytes';
+import { concatBytes, fromHex, lp, toHex, u32LE, u64LE, utf8 } from '../crypto/bytes';
 import { exportPublicKeyRaw, getEnrolledKeyPair, signMessage } from '../crypto/keys';
 import { getSession } from '../state/sessionState';
 import { keySlot } from './constants';
@@ -136,6 +136,111 @@ export function shareGrantBytes(f: {
   });
 }
 
+/** A proposal must name this browser's own key as the granter's, or nothing is signed. */
+function requireOwnGranterKey(proposal: Record<string, unknown>, granterKeyFpr: Uint8Array): void {
+  if (text(proposal, 'granter_key_fpr') !== toHex(granterKeyFpr)) {
+    throw new Error('The server proposed a grant signed by a key that is not this browser’s, so it was not signed.');
+  }
+}
+
+/** How long a Steward grant may last (`grants::STEWARD_GRANT_LIFETIME_SECONDS`) and the
+ * sole-steward delay it must outlast (`grants::SOLE_STEWARD_DELAY_SECONDS`). */
+export const STEWARD_LIFETIME_SECONDS = 365 * 24 * 60 * 60;
+const SOLE_STEWARD_DELAY_SECONDS = 24 * 60 * 60;
+/** How far the server's clock may be from this browser's for a time it asks us to sign. */
+const SKEW_SECONDS = 300;
+
+/** What making someone a Steward came to. */
+export interface StewardMade {
+  /** Another Steward must second it before it counts (Waiting for you). */
+  needsSecond: boolean;
+  /** When it starts: a day from now when you are the only Steward. */
+  effectiveFromUnix: number;
+}
+
+/**
+ * Make an existing member a Steward of `scope`, or of the whole organisation with `scope`
+ * null (#50). The server picks the expiry (a year) and whether this is the sole-steward path
+ * (a day's wait); the bytes are rebuilt here from the person, the place and those two
+ * values, each checked, and nothing is signed unless they match.
+ */
+export async function makeSteward(
+  organisation: string,
+  scope: string | null,
+  person: string,
+  expectSole: boolean | null = null,
+  nowUnix: number = Math.floor(Date.now() / 1000),
+): Promise<StewardMade> {
+  const key = await signingKey();
+  const granter = getSession()?.accountId;
+  if (!granter) throw new NoSigningKeyHere();
+  const granterKeyFpr = await ownKeyFingerprint();
+  const org = `/organisations/${encodeURIComponent(organisation)}`;
+  const proposal = parseJson(
+    await signedFetch('POST', `${org}/stewards/propose`, concatBytes(lp(utf8(toHex(granterKeyFpr))), lp(utf8(person)), lp(utf8(scope ?? '')))),
+    'proposal',
+  );
+  requireOwnGranterKey(proposal, granterKeyFpr);
+  const effectiveFromUnix = Number(text(proposal, 'effective_from_unix'));
+  const authEpoch = Number(text(proposal, 'auth_epoch'));
+  const expiresAtUnix = Number(text(proposal, 'expires_at_unix'));
+  const sole = proposal.sole_steward_appointment === true;
+  const refuse = (why: string): never => {
+    throw new Error(`The server proposed a Steward grant that is not the one you chose (${why}), so it was not signed.`);
+  };
+  if (text(proposal, 'subject') !== person) refuse('another person');
+  if (text(proposal, 'capability') !== 'steward') refuse('not a Steward');
+  if (![effectiveFromUnix, authEpoch, expiresAtUnix].every(Number.isSafeInteger)) refuse('unreadable numbers');
+  if (expiresAtUnix > nowUnix + STEWARD_LIFETIME_SECONDS + SKEW_SECONDS || expiresAtUnix <= nowUnix + SOLE_STEWARD_DELAY_SECONDS) refuse('an expiry outside a year');
+  // The wait is what stands in for a second Steward, so its start is checked as closely as the
+  // flag: a sole appointment starts a day from now, any other now. Without this a server could
+  // propose a sole appointment that starts at once, and one signature would make a Steward.
+  const startsIn = effectiveFromUnix - nowUnix;
+  if (sole ? Math.abs(startsIn - SOLE_STEWARD_DELAY_SECONDS) > SKEW_SECONDS : Math.abs(startsIn) > SKEW_SECONDS) refuse('a start that skips the wait');
+  // What the page told the person before they pressed sign: a day's wait, or a second Steward.
+  if (expectSole !== null && expectSole !== sole) {
+    throw new Error(
+      sole
+        ? 'The Stewards here changed since this page loaded: this now waits 24 hours instead of a second Steward. Nothing was signed; open the page again.'
+        : 'The Stewards here changed since this page loaded: this now needs a second Steward instead of waiting 24 hours. Nothing was signed; open the page again.',
+    );
+  }
+  const local = grantBytes({
+    organisation,
+    rootPubkeyFpr: fromHex(text(proposal, 'root_pubkey_fpr')),
+    scope: scope ?? '',
+    subject: person,
+    subjectKeyFpr: fromHex(text(proposal, 'subject_key_fpr')),
+    capability: 'steward',
+    granter,
+    granterKeyFpr,
+    effectiveFromUnix,
+    expiresAtUnix,
+    soleSteward: sole,
+    authEpoch,
+  });
+  if (!sameBytes(local, fromHex(text(proposal, 'bytes')))) refuse('different bytes');
+  const signature = await signMessage(key, local);
+  const answer = parseJson(
+    await signedFetch(
+      'POST',
+      `${org}/stewards/sign`,
+      concatBytes(
+        lp(utf8(person)),
+        lp(utf8(scope ?? '')),
+        lp(utf8(String(effectiveFromUnix))),
+        lp(utf8(String(authEpoch))),
+        ...['granter_key_fpr', 'subject_key_fpr', 'root_pubkey_fpr'].map((f) => lp(utf8(text(proposal, f)))),
+        lp(utf8(String(expiresAtUnix))),
+        lp(utf8(sole ? '1' : '0')),
+        lp(utf8(toHex(signature))),
+      ),
+    ),
+    'steward',
+  );
+  return { needsSecond: answer.needs_second === true, effectiveFromUnix };
+}
+
 /** Give `person` View (`read`) or Draw at the scope: propose, sign, send. The
  * bytes signed are rebuilt here from the steward's own choice; a proposal whose
  * bytes differ is refused. */
@@ -159,9 +264,7 @@ export async function shareWith(
     ),
     'proposal',
   );
-  if (text(proposal, 'granter_key_fpr') !== toHex(granterKeyFpr)) {
-    throw new Error('The server proposed a grant signed by a key that is not this browser’s, so it was not signed.');
-  }
+  requireOwnGranterKey(proposal, granterKeyFpr);
   const effectiveFromUnix = Number(text(proposal, 'effective_from_unix'));
   const authEpoch = Number(text(proposal, 'auth_epoch'));
   const local = shareGrantBytes({
@@ -194,23 +297,29 @@ export async function shareWith(
   );
 }
 
-/** Take back one View/Draw grant made at this scope. The bytes to sign must be a
- * revocation of this grant, in this organisation, at the time being sent. */
+/** Take back one grant made at this scope, or with `scope` null one made to the whole
+ * organisation (#50). The bytes to sign must be a revocation of this grant, in this
+ * organisation, at the time being sent. */
 export async function stopSharing(
   organisation: string,
-  scope: string,
+  scope: string | null,
   grant: string,
 ): Promise<{ takesEffectAtUnix: number | null; delayed: boolean }> {
   const key = await signingKey();
-  const path = `${base(organisation, scope)}/grants/${encodeURIComponent(grant)}/revoke`;
+  const where = scope === null ? `/organisations/${encodeURIComponent(organisation)}` : base(organisation, scope);
+  const path = `${where}/grants/${encodeURIComponent(grant)}/revoke`;
   const prepared = parseJson(await signedFetch('GET', path), 'revoke');
   const at = Number(text(prepared, 'at'));
   const bytes = fromHex(text(prepared, 'bytes'));
-  const head = concatBytes(lp(utf8('fathom/grant/revoke/v1')), lp(utf8(organisation)), lp(utf8(grant)));
+  // LP(tag) ‖ LP(organisation) ‖ LP(grant) ‖ LP(H(grant bytes), 32 bytes) ‖ u64(at): only the
+  // hash is the server's to fill in, and `at` must be now, so a revocation cannot be backdated.
+  const head = concatBytes(lp(utf8('fathom/grant/revoke/v1')), lp(utf8(organisation)), lp(utf8(grant)), u32LE(32));
   const tail = u64LE(at);
+  const nowUnix = Math.floor(Date.now() / 1000);
   if (
     !Number.isSafeInteger(at) ||
-    bytes.length < head.length + tail.length ||
+    Math.abs(at - nowUnix) > SKEW_SECONDS ||
+    bytes.length !== head.length + 32 + tail.length ||
     !sameBytes(bytes.subarray(0, head.length), head) ||
     !sameBytes(bytes.subarray(bytes.length - tail.length), tail)
   ) {

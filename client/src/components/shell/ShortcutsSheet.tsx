@@ -4,6 +4,7 @@ import { useGhostRef } from './ghost';
 import { SHORTCUTS, SHORTCUT_GROUPS, capsFor, isMac } from './shortcuts';
 import '../../styles/palette.css';
 import { useModal } from './useModal';
+import { CloseButton } from '../ui/NavButtons';
 
 /** "Keyboard shortcuts": every shortcut in the one table, grouped. Esc or a click outside closes it. */
 export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
@@ -26,9 +27,7 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
       >
         <div className="float-sheet__head">
           <h2 className="float-sheet__title">Keyboard shortcuts</h2>
-          <button type="button" className="float-sheet__close" onClick={onClose}>
-            Close
-          </button>
+          <CloseButton className="float-sheet__close" what="Keyboard shortcuts" onClick={onClose} />
         </div>
         <div className="shortcuts-sheet__body">
           {SHORTCUT_GROUPS.map((group) => (

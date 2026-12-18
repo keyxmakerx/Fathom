@@ -1,25 +1,26 @@
-// The page beside the list (ADR-0062, ADR-0046): the canvas details panel's own editor under a
-// title and tabs. Overview is `EditorFor` itself, so an edit here is the edit the canvas makes.
+// The page beside the list (ADR-0062, ADR-0046). UI review r1 (ui-r1-editor-lens): for a device it is the canvas
+// details panel itself at the page's width, the same five tabs (Details · Ports · Logins · Notes · History), so an
+// edit here is the edit the canvas makes; what the device is plugged into heads its Ports tab. Anything else keeps
+// the panel's editor under Details, with Notes and History beside it.
 
 import { useState, type ReactNode } from 'react';
 
 import type { Document } from '../../document/model';
 import { addPortsFromConfig, tiePlan, tiePorts, tiedPairs, untie } from '../../document/portTies';
 import { type ClosetView, type EditorActions, type PaletteItem, type PortView, type Selection } from '../drawing/contract';
-import { EditorFor, NotesSection, PanelTabsMode, TypedNoteMode } from '../drawing/Editor';
+import { EditorFor, NotesSection, PanelPortsSlot, PanelTabsControl, PanelTabsMode, TypedNoteMode } from '../drawing/Editor';
+import { ElementHistoryContext, HistoryList } from '../drawing/HistoryList';
 import type { MenuItem } from '../drawing/contextMenuItems';
-import { findChassis, findFixture, findOccupant } from '../drawing/lookup';
+import { findChassis, findDevice, findFixture, findOccupant } from '../drawing/lookup';
 import { CableCorrections, type CorrectionsApi } from './CableCorrections';
 import { dismissedLabel } from './corrections';
-import { historyOf } from './kinds';
 import { PanelMap, PathStrip, PluggedInto, RackContents } from './PageParts';
 import type { PlaceIndex, Where } from './placeIndex';
 import { PortsList } from './PortsList';
 import { tieAttempt } from '../ties/TieCard';
 import { TieList } from '../ties/TieList';
-import { whoWord } from '../collab/changesSince';
 
-type TabKey = 'overview' | 'ports' | 'notes' | 'history';
+type TabKey = 'details' | 'ports' | 'notes' | 'history';
 
 export interface ItemPageProps {
   doc: Document;
@@ -38,7 +39,7 @@ export interface ItemPageProps {
   idx: PlaceIndex;
   /** A rack page's "Set Where to this rack". */
   onSetWhere?: (w: Where) => void;
-  /** The open tab, as the address holds it ('' is Overview), so Back lands on the same tab. */
+  /** The open tab, as the address holds it ('' is Details), so Back lands on the same tab. */
   tab: string;
   onTab: (tab: string) => void;
   /** Corrections from the floor (a cable page sends or settles them). Absent: none shown. */
@@ -112,28 +113,77 @@ function portsOf(view: ClosetView, selection: Selection): PortView[] {
 
 export function ItemPage(props: ItemPageProps) {
   const { doc, view, selection, ownerId, title, actions, palette, accountId, designId, onShowOnCanvas, tab: tabText, onTab, idx, onSetWhere, corrections, onApply, actor, deviceMenu, onVerify, verifyMessage } = props;
-  const tab: TabKey = tabText === 'ports' || tabText === 'notes' || tabText === 'history' ? tabText : 'overview';
-  const setTab = (t: TabKey) => onTab(t === 'overview' ? '' : t);
   const isDevice = selection.kind === 'chassis' || selection.kind === 'occupant' || selection.kind === 'fixture';
   const ports = isDevice ? portsOf(view, selection) : [];
   const notes = ownerId && actions.notesOf ? actions.notesOf(ownerId).length : 0;
+  // A device, racked, on a shelf or on a wall, opens the canvas's own tabbed panel; a passive thing does not.
+  const panel = isDevice && findDevice(view, selection.id) != null;
 
+  const head = (
+    <>
+      <div className="inv-page__head">
+        <span className="inv-page__title">{title}</span>
+        {onVerify ? (
+          <button type="button" onClick={onVerify}>
+            Verify this rack
+          </button>
+        ) : null}
+        <button type="button" onClick={onShowOnCanvas}>
+          Show on canvas
+        </button>
+      </div>
+      {verifyMessage ? (
+        <p className="inv-corr__refused" role="alert">
+          {verifyMessage}
+        </p>
+      ) : null}
+    </>
+  );
+
+  const history = { doc, accountId, designId };
+
+  if (panel) {
+    const portsTop = (
+      <div className="inv-page__ports-top">
+        <PluggedInto view={view} idx={idx} hostId={selection.id} actions={actions} />
+        {onApply ? <TieSection doc={doc} hostId={selection.id} onApply={onApply} actor={actor} /> : null}
+        {ports.some((p) => p.passThroughId) ? <PanelMap view={view} ports={ports} actions={actions} /> : null}
+        <PortsList view={view} ports={ports} actions={actions} />
+      </div>
+    );
+    return (
+      <aside className="shell-editor inv-page inv-page--panel" aria-label={`${title} page`}>
+        {head}
+        <div className="inv-page__body">
+          <ElementHistoryContext.Provider value={history}>
+            <PanelTabsControl.Provider value={{ tab: tabText === '' ? 'details' : tabText, onTab: (id) => onTab(id === 'details' ? '' : id) }}>
+              <PanelPortsSlot.Provider value={portsTop}>
+                <TypedNoteMode.Provider value="once">{EditorFor(selection, view, actions, palette, undefined, deviceMenu?.(selection))}</TypedNoteMode.Provider>
+              </PanelPortsSlot.Provider>
+            </PanelTabsControl.Provider>
+          </ElementHistoryContext.Provider>
+        </div>
+      </aside>
+    );
+  }
+
+  const tab: TabKey = tabText === 'ports' || tabText === 'notes' || tabText === 'history' ? tabText : 'details';
+  const setTab = (t: TabKey) => onTab(t === 'details' ? '' : t);
   const tabs: Array<{ key: TabKey; label: string; count?: number }> = [
-    { key: 'overview', label: 'Overview' },
+    { key: 'details', label: 'Details' },
     ...(isDevice ? [{ key: 'ports' as const, label: 'Ports', count: ports.length }] : []),
     { key: 'notes', label: 'Notes', count: notes },
     { key: 'history', label: 'History' },
   ];
-  const active = tabs.some((t) => t.key === tab) ? tab : 'overview';
+  const active = tabs.some((t) => t.key === tab) ? tab : 'details';
 
   let body: ReactNode = null;
-  if (active === 'overview') {
+  if (active === 'details') {
     body = (
       <div className="inv-page__overview">
         {selection.kind === 'cable' ? <PathStrip doc={doc} view={view} idx={idx} cableId={selection.id} actions={actions} /> : null}
         {selection.kind === 'cable' && corrections ? <CableCorrections cableId={selection.id} api={corrections} accountId={accountId} /> : null}
         {selection.kind === 'rack' ? <RackContents view={view} idx={idx} rackId={selection.id} actions={actions} onSetWhere={onSetWhere} /> : null}
-        {isDevice ? <PluggedInto view={view} idx={idx} hostId={selection.id} actions={actions} /> : null}
         <TypedNoteMode.Provider value="once">
           <PanelTabsMode.Provider value="flat">{EditorFor(selection, view, actions, palette, undefined, deviceMenu?.(selection))}</PanelTabsMode.Provider>
         </TypedNoteMode.Provider>
@@ -150,6 +200,7 @@ export function ItemPage(props: ItemPageProps) {
   } else if (active === 'ports') {
     body = (
       <>
+        <PluggedInto view={view} idx={idx} hostId={selection.id} actions={actions} />
         {onApply ? <TieSection doc={doc} hostId={selection.id} onApply={onApply} actor={actor} /> : null}
         {ports.some((p) => p.passThroughId) ? <PanelMap view={view} ports={ports} actions={actions} /> : null}
         <PortsList view={view} ports={ports} actions={actions} />
@@ -172,40 +223,12 @@ export function ItemPage(props: ItemPageProps) {
             .filter((c) => c.cable === selection.id && c.state === 'dismissed' && c.decidedAt != null)
             .map((c) => ({ label: dismissedLabel(c), who: c.decidedBy ?? '', when: c.decidedAt! }))
         : [];
-    const lines = [...historyOf(doc, ids), ...dismissed].sort((a, b) => b.when - a.when);
-    body = (
-      <ul className="inv-page__list">
-        {lines.length === 0 ? <li className="inv-page__muted">No changes recorded.</li> : null}
-        {lines.map((l, i) => (
-          <li key={i}>
-            <span>{plainLabel(l.label)}</span>
-            <span className="inv-page__muted">
-              {l.who ? whoWord(l.who, accountId, designId) : ''} · {l.when ? new Date(l.when).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}
-            </span>
-          </li>
-        ))}
-      </ul>
-    );
+    body = <HistoryList ids={ids} extra={dismissed} />;
   }
 
   return (
     <aside className="shell-editor inv-page" aria-label={`${title} page`}>
-      <div className="inv-page__head">
-        <span className="inv-page__title">{title}</span>
-        {onVerify ? (
-          <button type="button" onClick={onVerify}>
-            Verify this rack
-          </button>
-        ) : null}
-        <button type="button" onClick={onShowOnCanvas}>
-          Show on canvas
-        </button>
-      </div>
-      {verifyMessage ? (
-        <p className="inv-corr__refused" role="alert">
-          {verifyMessage}
-        </p>
-      ) : null}
+      {head}
       <div className="inv-page__tabs" role="tablist">
         {tabs.map((t) => (
           <button
@@ -221,26 +244,9 @@ export function ItemPage(props: ItemPageProps) {
           </button>
         ))}
       </div>
-      <div className="inv-page__body">{body}</div>
+      <div className="inv-page__body">
+        <ElementHistoryContext.Provider value={history}>{body}</ElementHistoryContext.Provider>
+      </div>
     </aside>
   );
-}
-
-/** A batch label turned into words: "set Device.management_address" becomes "Changed management address". */
-function plainLabel(label: string): string {
-  const set = /^set (?:\w+\.)?(\w+)$/.exec(label);
-  if (set) return `Changed ${set[1]!.replace(/_/g, ' ')}`;
-  const fixed: Record<string, string> = {
-    'set field': 'Changed a field value',
-    'add field': 'Added a field',
-    'rename field': 'Renamed a field',
-    'remove field': 'Removed a field',
-    tag: 'Tagged',
-    untag: 'Removed a tag',
-    'add note': 'Added a note',
-    'remove note': 'Removed a note',
-  };
-  if (fixed[label]) return fixed[label]!;
-  if (/^create /.test(label)) return 'Created';
-  return label.charAt(0).toUpperCase() + label.slice(1);
 }

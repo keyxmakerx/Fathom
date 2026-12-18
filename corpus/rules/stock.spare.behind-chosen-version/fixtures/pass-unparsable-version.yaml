@@ -1,0 +1,6 @@
+# A version the scheme cannot read is not flagged.
+nodes:
+  - { id: s1, kind: StockItem, set: { part: device, model: ex4300-48t, serial: NX0109, state: spare, version: "unknown", platform: junos-ex } }
+  - { id: t1, kind: FirmwareTarget, set: { model: ex4300-48t, version: "21.4R3-S5" } }
+edges: []
+anchor: s1

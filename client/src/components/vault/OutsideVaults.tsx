@@ -363,10 +363,10 @@ export function ConnectOutsideDialog({
             </p>
           )}
           <div className="vault-actions">
-            <button type="button" className="vault-btn" onClick={onClose}>
+            <button type="button" className="btn" onClick={onClose}>
               Cancel
             </button>
-            <button type="button" className="vault-btn btn-main" disabled={!ready || busy != null} onClick={() => void connect()} data-testid="outside-connect-go">
+            <button type="button" className="btn btn-main" disabled={!ready || busy != null} onClick={() => void connect()} data-testid="outside-connect-go">
               {busy ?? (pb ? (serverFp ? 'Set up Fathom’s account' : 'Read the invitation') : 'Connect')}
             </button>
           </div>
@@ -456,12 +456,12 @@ function ConnectionCard({ organisation, overview, conn, onChanged }: { organisat
                 {i.state === 'removed' && <span className="vault-caution"> · removed by {i.removedByName ?? 'someone'}</span>}
               </span>
               {can && i.state === 'on' && (
-                <button type="button" className="vault-btn btn-quiet" disabled={busy} onClick={() => void run(() => outsideRemove(organisation, i.id), `${i.name} is removed; Fathom no longer reads it.`)} data-testid="outside-remove">
+                <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => void run(() => outsideRemove(organisation, i.id), `${i.name} is removed; Fathom no longer reads it.`)} data-testid="outside-remove">
                   Remove
                 </button>
               )}
               {i.state === 'removed' && (overview.steward || (mine && i.removedBy === overview.me)) && (
-                <button type="button" className="vault-btn btn-quiet" disabled={busy} onClick={() => void run(() => outsideRestore(organisation, i.id))} data-testid="outside-restore">
+                <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => void run(() => outsideRestore(organisation, i.id))} data-testid="outside-restore">
                   Restore
                 </button>
               )}
@@ -495,7 +495,7 @@ function ConnectionCard({ organisation, overview, conn, onChanged }: { organisat
                     </select>
                     <button
                       type="button"
-                      className="vault-btn"
+                      className="btn"
                       disabled={busy || !l.hasPassword}
                       onClick={() => void run(() => outsidePull(organisation, conn.id, { cipherId: l.cipherId, kind: kinds[l.cipherId] ?? 'login', usedOn: [] }), `${l.name} is in Fathom. Mark the devices it is used on from a device’s Logins tab.`)}
                       data-testid="outside-pull"
@@ -518,7 +518,7 @@ function ConnectionCard({ organisation, overview, conn, onChanged }: { organisat
         <div className="vault-card__acts">
           <button
             type="button"
-            className="vault-btn"
+            className="btn"
             disabled={busy}
             onClick={() =>
               void run(async () => {
@@ -538,7 +538,7 @@ function ConnectionCard({ organisation, overview, conn, onChanged }: { organisat
           </button>
           <button
             type="button"
-            className="vault-btn btn-quiet"
+            className="btn btn-quiet"
             disabled={busy}
             onClick={() => {
               if (window.confirm('Disconnect this vault? Fathom forgets its API key and stops reading it. The key itself still works in the vault until someone makes a new one there.'))
@@ -564,7 +564,7 @@ export function OutsideVaults({ organisation, overview, mode, onChanged }: { org
       <div className="vault-page__head">
         <h3 className="vault-h">{mode === 'admin' ? 'Outside vaults, everyone’s' : 'Outside vaults'}</h3>
         {mode === 'mine' && (
-          <button type="button" className="vault-btn" onClick={() => setConnecting(true)} data-testid="outside-connect-open">
+          <button type="button" className="btn" onClick={() => setConnecting(true)} data-testid="outside-connect-open">
             + Connect an outside vault
           </button>
         )}
@@ -641,7 +641,7 @@ export function OutsideOnDevice({ organisation, overview, here, onChanged }: { o
             <strong>{i.name}</strong> <span className="vault-tag vault-tag--fathom">{PROVIDER_LABELS[c.provider]} · {c.collectionName}</span>
           </span>
           {c.owner === overview.me && (
-            <button type="button" className="vault-btn btn-quiet" disabled={busy} onClick={() => void set(c, i, i.usedOn.filter((u) => !(u.design === here.design && u.element === here.element)))}>
+            <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => void set(c, i, i.usedOn.filter((u) => !(u.design === here.design && u.element === here.element)))}>
               Not on this device
             </button>
           )}
@@ -659,7 +659,7 @@ export function OutsideOnDevice({ organisation, overview, here, onChanged }: { o
           </select>
           <button
             type="button"
-            className="vault-btn"
+            className="btn"
             disabled={busy || !pick}
             onClick={() => {
               const found = markable.find(({ i }) => i.id === pick);

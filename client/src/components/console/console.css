@@ -17,17 +17,23 @@
   font-family: var(--mono, ui-monospace, monospace);
 }
 
+.console__id--named {
+  font-family: inherit;
+}
+
 .console__section {
   max-width: 64rem;
   border-top: var(--rule-hair) solid var(--hairline);
   padding: var(--s5) 0;
 }
 
+/* Each Admin page's title is the one page header of Steward and Admin (ui-r1-rules; base.css .page-head__title). */
 .console__h2 {
-  font-size: var(--t-body);
-  letter-spacing: var(--track-label);
-  text-transform: uppercase;
-  margin: 0 0 var(--s3) 0;
+  font-size: var(--t-mast);
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+  margin: 0 0 var(--s4) 0;
 }
 
 .console__note,
@@ -71,6 +77,22 @@
   font-weight: normal;
   letter-spacing: var(--track-label);
   text-transform: uppercase;
+}
+
+/* UI review r1: Activity takes the page's width, so a date is one line and the columns are not squeezed. */
+.console__activity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0 0 var(--s5) 0;
+}
+
+.console__table--wide {
+  width: 100%;
+}
+
+.console__when {
+  white-space: nowrap;
 }
 
 .console__row--disabled {
@@ -117,7 +139,7 @@
   gap: var(--s2);
 }
 
-.console__btn {
+.console .btn {
   align-self: flex-start;
 }
 
@@ -249,4 +271,65 @@
   gap: var(--s2);
   border-left: var(--rule-accent) solid var(--danger);
   padding-left: var(--s3);
+}
+
+/* Admin › Engines (ADR-0044 Phase 5). */
+.engines__table td {
+  vertical-align: top;
+}
+
+.engines__mono {
+  font-family: var(--mono, ui-monospace, monospace);
+}
+
+.engines__unproven,
+.engines__unvouched {
+  font-weight: 600;
+}
+
+.engines__actions {
+  flex-wrap: wrap;
+}
+
+.engines__check {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  font-size: var(--t-small);
+  margin: var(--s2) 0;
+}
+
+.engines__h3 {
+  margin-top: var(--s5);
+}
+
+.engines__history {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: var(--t-small);
+}
+
+.engines__history li {
+  padding: var(--s1) 0;
+}
+
+.engines__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.engines__key {
+  width: 100%;
+  max-width: 48rem;
+}
+
+/* On a phone the tables scroll sideways inside the page rather than pushing it wider. */
+.engines__scroll {
+  overflow-x: auto;
+  max-width: 100%;
 }

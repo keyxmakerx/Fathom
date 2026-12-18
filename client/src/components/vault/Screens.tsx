@@ -22,6 +22,7 @@ import { useVault, VaultPlaceContext, type Vault, type VaultPlace } from './useV
 import { isSshKey, parseOpenSshKey } from '../../vault/sshKey';
 
 import './vault.css';
+import { PageHeader } from '../ui/PageHeader';
 
 type Dialog =
   | { kind: 'setup' }
@@ -135,7 +136,7 @@ function useVaultActs(vault: Vault, organisationName: string, place: VaultPlace 
           </p>
           <KitSheet kind="sheet" organisationName={organisationName} code={dialog.code} fingerprint={overview.recovery?.fpr} />
           <div className="vault-actions">
-            <button type="button" className="vault-btn btn-main" onClick={() => setDialog(null)} data-testid="vault-sheet-done">
+            <button type="button" className="btn btn-main" onClick={() => setDialog(null)} data-testid="vault-sheet-done">
               I have printed it
             </button>
           </div>
@@ -199,7 +200,7 @@ function VaultStrip({ vault, overview, onSetup, onUnlock }: { vault: Vault; over
     return (
       <div className="vault-strip" data-testid="vault-strip-setup">
         <span>Set up your vault to store and read logins. It takes a minute: an Emergency Kit to save, and a passphrase.</span>
-        <button type="button" className="vault-btn btn-main" onClick={onSetup} data-testid="vault-setup-open">
+        <button type="button" className="btn btn-main" onClick={onSetup} data-testid="vault-setup-open">
           Set up your vault
         </button>
       </div>
@@ -210,7 +211,7 @@ function VaultStrip({ vault, overview, onSetup, onUnlock }: { vault: Vault; over
     return (
       <div className={due ? 'vault-strip vault-strip--caution' : 'vault-strip'} data-testid="vault-strip-locked">
         <span>{due ? 'Check you still have your passphrase: unlock once, now, while forgetting it costs nothing.' : 'Locked. Passwords show once you unlock.'}</span>
-        <button type="button" className="vault-btn btn-main" onClick={onUnlock} data-testid="vault-unlock-open">
+        <button type="button" className="btn btn-main" onClick={onUnlock} data-testid="vault-unlock-open">
           Unlock
         </button>
       </div>
@@ -255,12 +256,12 @@ function SecretLine({ vault, entry, onChange }: { vault: Vault; entry: VaultEntr
       ) : (
         <span className="vault-mask">••••••••••••••</span>
       )}
-      <button type="button" className="vault-btn btn-quiet" onClick={() => (secret ? setSecret(null) : void open())} data-testid="vault-show">
+      <button type="button" className="btn btn-quiet" onClick={() => (secret ? setSecret(null) : void open())} data-testid="vault-show">
         {secret ? 'Hide' : 'Show'}
       </button>
       <button
         type="button"
-        className="vault-btn btn-quiet"
+        className="btn btn-quiet"
         onClick={() =>
           void open().then((s) => {
             if (!s) return;
@@ -275,7 +276,7 @@ function SecretLine({ vault, entry, onChange }: { vault: Vault; entry: VaultEntr
         {copied ? 'Copied' : 'Copy'}
       </button>
       {onChange && (
-        <button type="button" className="vault-btn btn-quiet" onClick={() => void open().then((s) => s && onChange(s))} data-testid="vault-change">
+        <button type="button" className="btn btn-quiet" onClick={() => void open().then((s) => s && onChange(s))} data-testid="vault-change">
           Change
         </button>
       )}
@@ -401,7 +402,7 @@ function LoginCard({
       {fathomActs.length > 0 && (
         <div className="vault-card__acts">
           {fathomActs.map((a) => (
-            <button key={a.act} type="button" className="vault-btn btn-quiet" onClick={() => onFathom?.(a.act)} data-testid={a.testId}>
+            <button key={a.act} type="button" className="btn btn-quiet" onClick={() => onFathom?.(a.act)} data-testid={a.testId}>
               {a.label}
             </button>
           ))}
@@ -443,7 +444,13 @@ export function LoginsTabLabel({ deviceId }: { deviceId: string }) {
       : 0;
   return (
     <>
-      Logins{n > 0 ? <span className="vault-count"> {n}</span> : null}
+      Logins
+      {n > 0 ? (
+        <>
+          {' '}
+          <span className="vault-count drawing-tabs__count">{n}</span>
+        </>
+      ) : null}
     </>
   );
 }
@@ -472,7 +479,13 @@ function LoginsTabBody({ place, deviceId, organisationName }: { place: VaultPlac
         />
       ))}
       <div className="vault-actions">
-        <button type="button" className="vault-btn" onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))} data-testid="vault-add">
+        {/* UI review r1 (polish): until the vault is set up the strip above carries the main action, so this one is quiet. */}
+        <button
+          type="button"
+          className={vaultReady(overview) ? 'btn' : 'btn btn-quiet'}
+          onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))}
+          data-testid="vault-add"
+        >
           + Add a login
         </button>
       </div>
@@ -521,17 +534,22 @@ export function PasswordsPage({ organisation, organisationName, mode: asked }: {
 
   return (
     <div className="vault-page" data-testid={mode === 'admin' ? 'vault-admin' : 'vault-passwords'}>
-      <div className="vault-page__head">
-        <h2 className="vault-page__title">{mode === 'admin' ? 'Every password in the organisation' : 'Passwords'}</h2>
-        {mode === 'mine' && (
-          <button type="button" className="vault-btn" onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))} data-testid="vault-add">
-            + Add a password
-          </button>
-        )}
-      </div>
-      {mode === 'admin' && (
-        <p className="vault-muted">You see that each one exists, who holds it and how old it is. You read only the ones shared with you, the same as anyone.</p>
-      )}
+      <PageHeader
+        title="Passwords"
+        actions={
+          mode === 'mine' ? (
+            // Quiet while the vault is not set up, so the strip's Set up your vault is the one call to action.
+            <button type="button" className={vaultReady(overview) && vault.unlocked ? 'btn btn-main' : 'btn'} onClick={() => acts.whenUnlocked(() => acts.setDialog({ kind: 'add' }))} data-testid="vault-add">
+              + Add a login
+            </button>
+          ) : undefined
+        }
+        lede={
+          mode === 'admin'
+            ? 'Every login in the organisation. You see that each one exists, who holds it and how old it is; you read only the ones shared with you, the same as anyone.'
+            : undefined
+        }
+      />
       <VaultStrip vault={vault} overview={overview} onSetup={() => acts.setDialog({ kind: 'setup' })} onUnlock={() => acts.setDialog({ kind: 'unlock' })} />
       {acts.notice && <p className="vault-note">{acts.notice}</p>}
       {error && (
@@ -540,7 +558,7 @@ export function PasswordsPage({ organisation, organisationName, mode: asked }: {
         </p>
       )}
       {rows.length === 0 ? (
-        <p className="vault-muted">{mode === 'admin' ? 'No passwords are stored in this organisation yet.' : 'No passwords are shared with you yet.'}</p>
+        <p className="vault-muted">{mode === 'admin' ? 'No logins are stored in this organisation yet.' : 'No logins are shared with you yet.'}</p>
       ) : (
         <table className="vault-table">
           <thead>
@@ -599,7 +617,7 @@ export function PasswordsPage({ organisation, organisationName, mode: asked }: {
                 .map((h) => (
                   <div key={h.keyId} className="vault-holder">
                     <span>{h.name}</span> <Fingerprint fpr={h.fpr} />
-                    <button type="button" className="vault-btn btn-quiet" onClick={() => void act(() => takeAwayCopy(organisation, open.id, open.version, h.keyId))}>
+                    <button type="button" className="btn btn-quiet" onClick={() => void act(() => takeAwayCopy(organisation, open.id, open.version, h.keyId))}>
                       Remove
                     </button>
                   </div>
@@ -608,7 +626,7 @@ export function PasswordsPage({ organisation, organisationName, mode: asked }: {
             </div>
           )}
           {mode === 'admin' && !canRead(open) && overview.recovery && open.holders.some((h) => h.kind === 'recovery' && !h.revoked) && (
-            <button type="button" className="vault-btn" onClick={() => acts.setDialog({ kind: 'recover', entry: open })} data-testid="vault-recover-open">
+            <button type="button" className="btn" onClick={() => acts.setDialog({ kind: 'recover', entry: open })} data-testid="vault-recover-open">
               Open with the recovery sheet…
             </button>
           )}
@@ -656,7 +674,7 @@ function RecoveryCard({ overview, onMake }: { overview: VaultOverview; onMake: (
           ) : (
             <p className="vault-small">Never used.</p>
           )}
-          <button type="button" className="vault-btn btn-quiet" onClick={onMake}>
+          <button type="button" className="btn btn-quiet" onClick={onMake}>
             Replace the sheet…
           </button>
         </>
@@ -666,7 +684,7 @@ function RecoveryCard({ overview, onMake }: { overview: VaultOverview; onMake: (
             Without one, a login whose holders all forget their passphrase, or leave, is gone for good. Make one, print it, and keep it
             in the safe. Using it needs the sheet and an admin signed in, and every use is written to the organisation’s history.
           </p>
-          <button type="button" className="vault-btn btn-main" onClick={onMake} data-testid="vault-make-sheet">
+          <button type="button" className="btn btn-main" onClick={onMake} data-testid="vault-make-sheet">
             Make the recovery sheet
           </button>
         </>
@@ -707,7 +725,7 @@ function RecoverDialog({ vault, overview, entry, onClose, onDone }: { vault: Vau
       <div className="vault-actions">
         <button
           type="button"
-          className="vault-btn btn-main"
+          className="btn btn-main"
           disabled={busy || code.trim() === '' || to.length === 0}
           onClick={() => {
             setBusy(true);
@@ -721,7 +739,7 @@ function RecoverDialog({ vault, overview, entry, onClose, onDone }: { vault: Vau
         >
           {busy ? 'Opening…' : 'Open and share'}
         </button>
-        <button type="button" className="vault-btn" onClick={onClose}>
+        <button type="button" className="btn" onClick={onClose}>
           Cancel
         </button>
       </div>

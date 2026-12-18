@@ -1,4 +1,4 @@
-// Test harness for the drawing drives, copied into client/src/ as drive.tsx
+// Test harness for the drawing drives, copied into client/src/ under this run's name (`run.mjs`)
 // only while a drive runs. Mounts the real App signed in, with fetch answered
 // here; the redaction gate is the real wasm, never reimplemented.
 import { StrictMode } from 'react';
@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App';
 import { Hints } from './components/shell/Hints';
+import { drawOnScreen } from './components/drawing/virtualise';
 import { concatBytes, lp, u64LE } from './crypto/bytes';
 import { generateKeyPair } from './crypto/keys';
 import { readPlain, SCHEMA_VERSION, writePlain } from './document/plain';
@@ -14,6 +15,9 @@ import { viewOf } from './document/view';
 import { newUlid } from './document/ulid';
 import { notesOf } from './document/notes';
 import { Engine } from './engine/engine';
+// The tree's dictionaries stand in for `GET /engines/dictionaries` (ADR-0044 Phase 5): what a new
+// server serves. This file is copied into the client only while a drive runs.
+import { treeDictionaries } from './engine/treeDictionaries';
 import { Mirror } from './engine/mirror';
 import { setSession } from './state/sessionState';
 import {
@@ -21,14 +25,20 @@ import {
   seedCanvasScene,
   seedSuggestScene,
   seedHostsScene,
+  seedDockerPasteScene,
   seedFolderScene,
   seedLookScene,
+  seedWorkScene,
+  seedShipmentsScene,
+  seedDocsScene,
   seedCableGroupsScene,
   seedCableGroupsSpeedScene,
   seedShowScene,
   seedRoutingScene,
   seedPowerScene,
+  seedLbScene,
   seedLinksScene,
+  seedByNetworkScene,
   seedStripScene,
   seedRoutingVrfScene,
   seedRoutingNatScene,
@@ -40,7 +50,10 @@ import {
   seedDockerScene,
   seedEmptyDesign,
   seedFreestanding,
+  seedFacesScene,
+  seedBenchScene,
   seedFirmwareScene,
+  seedSpareFirmwareScene,
   COST_CENTRE,
   seedInventoryScene,
   seedIpamScene,
@@ -53,14 +66,17 @@ import {
   seedShelfScene,
   seedShelfRoomScene,
   seedShelfCableScene,
+  seedShelfFarScene,
   seedSweetchScene,
   seedSweetchCrossScene,
   seedBulkEstate,
   seedSingleDevice,
   seedTagsScene,
+  seedSpotUnknownScene,
   seedUnplacedDevice,
   seedVerifyScene,
 } from './drive-seed';
+import { buildSample, sample } from './components/home/sampleNetwork';
 
 const ORG_ID = 'org-drive';
 const SCOPE_ID = 'scope-drive';
@@ -99,6 +115,65 @@ function bytesToLatin1(bytes: Uint8Array): string {
   let s = '';
   for (let i = 0; i < bytes.length; i += 1) s += String.fromCharCode(bytes[i]);
   return s;
+}
+
+/** The overview scene's folders: HQ (where the open design's closet is), DC-1 and POP-North are hubs, Branch-Leeds a
+ * branch; eleven customer sites, nine served by POP-North by hand, two by HQ through their links. The person is a
+ * steward of HQ and DC-1 only: elsewhere a move lasts until they leave. */
+type OverviewScope = { scope_id: string; parent_scope_id: string | null; kind: string; display_name: string; depth: number; path: string; capability: string; place_form?: string; place_role?: string; map_at?: [number, number] | null; served_by?: string | null };
+const overviewScopes: OverviewScope[] = [
+  { scope_id: 'site-hq', parent_scope_id: null, kind: 'network', display_name: 'HQ', depth: 0, path: 'hq', capability: 'steward', place_form: 'central_office', place_role: 'hub' },
+  { scope_id: 'bld-hq', parent_scope_id: 'site-hq', kind: 'building', display_name: 'HQ tower', depth: 1, path: 'hq.t', capability: 'steward' },
+  { scope_id: SCOPE_ID, parent_scope_id: 'bld-hq', kind: 'rack', display_name: 'MDF', depth: 2, path: 'hq.t.mdf', capability: 'steward' },
+  { scope_id: 'site-dc1', parent_scope_id: null, kind: 'network', display_name: 'DC-1', depth: 0, path: 'dc1', capability: 'steward', place_form: 'data_centre', place_role: 'hub' },
+  { scope_id: 'site-pop', parent_scope_id: null, kind: 'network', display_name: 'POP-North', depth: 0, path: 'pop', capability: 'read', place_form: 'headend', place_role: 'hub' },
+  { scope_id: 'site-leeds', parent_scope_id: null, kind: 'network', display_name: 'Branch-Leeds', depth: 0, path: 'leeds', capability: 'read', place_form: 'central_office', place_role: 'branch' },
+  ...['Acme Bakery', 'Bluebell Dental', 'Corner Books', 'Dovetail Joinery', 'Elm Street Vets', 'Fernhill School', 'Granary Cafe', 'Harbour Lofts', 'Ivy Florists'].map((name, i) => ({ scope_id: `cust-${i}`, parent_scope_id: null, kind: 'network', display_name: name, depth: 0, path: `c${i}`, capability: 'read', place_role: 'customer', served_by: 'site-pop' })),
+  ...['Juniper Gym', 'Kestrel Print'].map((name, i) => ({ scope_id: `cust-hq-${i}`, parent_scope_id: null, kind: 'network', display_name: name, depth: 0, path: `ch${i}`, capability: 'read', place_role: 'customer' })),
+];
+const overviewDesigns: [string, string, string][] = [
+  ['design-dc1', 'site-dc1', 'DC-1 core'],
+  ['design-pop', 'site-pop', 'POP-North'],
+  ['design-leeds', 'site-leeds', 'Branch-Leeds'],
+  ['design-acme', 'cust-0', 'Acme Bakery'],
+  ['design-juniper', 'cust-hq-0', 'Juniper Gym'],
+  ['design-kestrel', 'cust-hq-1', 'Kestrel Print'],
+];
+function overviewPoint(design: string, designName: string, element: string, port: string, device: string, meets: string, extra: Record<string, unknown> = {}) {
+  return { design, designName, element, kind: 'connection', open: element, name: port, model: '', serial: '', device, place: '', addresses: [], point: { meets, circuit: '', carrier: '', their: '', ...((extra.point as object) ?? {}) }, ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'point')) };
+}
+function overviewLink(a: [string, string, string, string, string], b: [string, string, string, string, string], meets: string, circuit: string, carrier: string) {
+  const end = (x: typeof a, y: typeof a) => overviewPoint(x[0], x[1], x[2], x[3], x[4], meets, { point: { circuit, carrier, their: `${y[4]} · ${y[3]}`, farDesign: y[0], farElement: y[2] }, farDesignName: y[1], farDevice: y[4], farPort: y[3] });
+  return [end(a, b), end(b, a)];
+}
+const overviewPoints = [
+  ...overviewLink([DESIGN_ID, 'HQ core', 'physical-port:hq-1', 'xe-0/0/1', 'rtr-edge-1'], ['design-dc1', 'DC-1 core', 'physical-port:dc-1', 'Et1', 'core-1'], 'carrier_circuit', 'NW-4471', 'FibreCo'),
+  ...overviewLink([DESIGN_ID, 'HQ core', 'physical-port:hq-2', 'xe-0/0/2', 'rtr-edge-1'], ['design-dc1', 'DC-1 core', 'physical-port:dc-2', 'Et2', 'core-1'], 'carrier_circuit', 'NW-4472', 'FibreCo'),
+  ...overviewLink(['design-dc1', 'DC-1 core', 'physical-port:dc-3', 'Et3', 'core-1'], ['design-pop', 'POP-North', 'physical-port:pop-1', 'xe-1/0/0', 'olt-2'], 'cross_connect', 'XC-88213', 'dark fibre'),
+  ...overviewLink(['design-dc1', 'DC-1 core', 'physical-port:dc-4', 'Et12', 'core-1'], ['design-leeds', 'Branch-Leeds', 'physical-port:leeds-1', 'wan0', 'fw-leeds'], 'our_sites', 'MPLS-221', 'MPLS'),
+  ...overviewLink(['design-pop', 'POP-North', 'physical-port:pop-2', 'PON 1/4', 'olt-2'], ['design-acme', 'Acme Bakery', 'physical-port:acme-1', 'ont-0193', 'ont'], 'customer_handoff', 'CUST-0193', ''),
+  ...overviewLink([DESIGN_ID, 'HQ core', 'physical-port:hq-3', 'ge-0/0/5', 'rtr-edge-1'], ['design-juniper', 'Juniper Gym', 'physical-port:jun-1', 'wan', 'cpe'], 'customer_handoff', 'CUST-0201', ''),
+  ...overviewLink([DESIGN_ID, 'HQ core', 'physical-port:hq-4', 'ge-0/0/6', 'rtr-edge-1'], ['design-kestrel', 'Kestrel Print', 'physical-port:kes-1', 'wan', 'cpe'], 'customer_handoff', 'CUST-0202', ''),
+  // A splice with no far design, and a handoff into a design this person cannot read: only its name shows.
+  overviewPoint('design-pop', 'POP-North', 'physical-port:pop-9', 'splice tray 3, fibre 7', 'splice-1', 'splice', { point: { their: 'Street cabinet 14' } }),
+  overviewPoint('design-pop', 'POP-North', 'physical-port:pop-10', 'PON 2/1', 'olt-2', 'customer_handoff', { point: { circuit: 'CUST-0377', their: 'Lantern Studio', farDesign: 'design-closed', farElement: 'physical-port:closed-1' } }),
+];
+function overviewAnswer(p: string, method: string, requestBody: Uint8Array): Response | null {
+  const org = `/organisations/${ORG_ID}`;
+  if (method === 'GET' && p === `${org}/scopes`) return json(overviewScopes);
+  if (method === 'POST' && p === `${org}/estate/connections`) return json({ hits: overviewPoints, designs: overviewDesigns.length + 1, behind: 0, more: false });
+  const m = /^\/organisations\/[^/]+\/scopes\/([^/]+)\/overview$/.exec(p);
+  if (method === 'POST' && m) {
+    const scope = overviewScopes.find((x) => x.scope_id === decodeURIComponent(m[1]));
+    if (scope == null) return new Response('no such folder\n', { status: 404 });
+    if (scope.capability !== 'steward') return new Response('only a steward of the folder may do that\n', { status: 403 });
+    const sent = JSON.parse(new TextDecoder().decode(requestBody)) as { at?: [number, number] | null; servedBy?: string | null };
+    if (sent.at !== undefined) scope.map_at = sent.at;
+    if (sent.servedBy !== undefined) scope.served_by = sent.servedBy;
+    window.__overviewSaves__ = (window.__overviewSaves__ ?? 0) + 1;
+    return json(scope);
+  }
+  return null;
 }
 
 function json(value: unknown, status = 200): Response {
@@ -143,6 +218,7 @@ declare global {
      * script can tell a scene that never wrote anything apart from one whose
      * writes all happened to load fine. */
     __saveCount__: number;
+    __overviewSaves__?: number;
     /** Every body this backend stored as a doc file, as Latin-1 text. */
     __uploads__: string[];
     __deleted__: string[];
@@ -162,6 +238,8 @@ declare global {
     __failSaves__?: boolean;
     /** The organisation's tag list (sign-off d86) `GET .../tags` answers; empty when unset. */
     __orgTags__?: { id: string; name: string; meaning: string | null; createdBy: string; was: string[] }[];
+    /** d62: versions saved from now on were drawn by someone else, so the drive's Steward may sign them. */
+    __drawnByOther__?: boolean;
     /** The design's AI ideas, as the server lists them (ADR-0072); none unless a script sets some. */
     __aiIdeas__?: unknown[];
   }
@@ -186,7 +264,7 @@ set security policies from-zone trust to-zone untrust policy allow-web then perm
 async function seedTraceScene(catalogue: ReturnType<typeof catalogueFrom>) {
   const base = seedCanvasScene(catalogue, ME);
   const fw = viewOf(base, catalogue).racks.flatMap((r) => r.chassis).find((c) => c.hostname === 'fw-01')!;
-  const mirror = new Mirror(await Engine.init());
+  const mirror = new Mirror(await Engine.init(undefined, treeDictionaries()));
   mirror.load(base);
   return mirror.pasteInto(fw.deviceId, TRACE_CONFIG).doc;
 }
@@ -195,6 +273,8 @@ async function main() {
   window.__driveActors__ = { me: ME, colleague: COLLEAGUE };
   const params = new URLSearchParams(window.location.search);
   const scene = params.get('scene') ?? 'empty';
+  // `onScreenFrom`: how many nodes before the canvas draws only what is on screen (drive-estate.mjs draws all).
+  if (params.get('onScreenFrom') != null) drawOnScreen.from = Number(params.get('onScreenFrom'));
   const capability = params.get('capability') === 'read' ? 'read' : 'steward';
 
   const cat = await (await fetch('/drive-catalogue.json')).json();
@@ -205,12 +285,20 @@ async function main() {
   else if (scene === 'canvas') doc = seedCanvasScene(catalogue, ME);
   else if (scene === 'suggest') doc = seedSuggestScene(ME);
   else if (scene === 'hosts') doc = seedHostsScene(ME);
+  else if (scene === 'docker-paste') doc = seedDockerPasteScene(ME);
   else if (scene === 'folder') doc = seedFolderScene(ME);
   else if (scene === 'look') doc = seedLookScene(catalogue, ME);
+  else if (scene === 'work') doc = seedWorkScene(catalogue, ME, COLLEAGUE);
+  else if (scene === 'shipments') doc = seedShipmentsScene(catalogue, ME);
+  else if (scene === 'docs') doc = seedDocsScene(catalogue, ME, COLLEAGUE);
   else if (scene === 'show') doc = seedShowScene(catalogue, ME);
   else if (scene === 'routing') doc = seedRoutingScene(catalogue, ME);
   else if (scene === 'power') doc = seedPowerScene(catalogue, ME);
+  else if (scene === 'lb') doc = seedLbScene(catalogue, ME);
+  else if (scene === 'bench') doc = seedBenchScene(catalogue, ME);
   else if (scene === 'links') doc = seedLinksScene(catalogue, ME);
+  else if (scene === 'by-network') doc = seedByNetworkScene(catalogue, ME);
+  else if (scene === 'overview') doc = seedLinksScene(catalogue, ME);
   else if (scene === 'strip') doc = seedStripScene(catalogue, ME);
   else if (scene === 'routing-vrf') doc = seedRoutingVrfScene(catalogue, ME);
   else if (scene === 'routing-nat') doc = seedRoutingNatScene(catalogue, ME);
@@ -220,10 +308,15 @@ async function main() {
   else if (scene === 'beside') doc = seedBesideChange(catalogue, ME, COLLEAGUE);
   else if (scene === 'note' || scene === 'typed') doc = seedSingleDevice(catalogue, ME);
   else if (scene === 'freestanding') doc = seedFreestanding(catalogue, ME);
+  else if (scene === 'faces') doc = seedFacesScene(catalogue, ME);
   else if (scene === 'firmware') doc = seedFirmwareScene(catalogue, ME);
+  else if (scene === 'spare-firmware') doc = seedSpareFirmwareScene(catalogue, ME);
   else if (scene === 'networks' || scene === 'networks-010') doc = seedNetworksScene(catalogue, ME);
   else if (scene === 'tags') doc = seedTagsScene(catalogue, ME);
+  else if (scene === 'spot-unknown') doc = seedSpotUnknownScene(catalogue, ME);
   else if (scene === 'inventory') doc = seedInventoryScene(catalogue, ME);
+  // The full-screen relational filter (d48): the home lab sample, with its VLANs, addresses and two switches.
+  else if (scene === 'relate') doc = buildSample(sample('home-lab'), new Map()).doc;
   else if (scene === 'ipam') doc = seedIpamScene(catalogue, ME);
   else if (scene === 'docker') doc = seedDockerScene(catalogue, ME);
   else if (scene === 'unplaced') doc = seedUnplacedDevice(ME);
@@ -233,18 +326,24 @@ async function main() {
   else if (scene === 'node-identity') doc = seedManyDevicesScene(catalogue, ME);
   else if (scene === 'shelf') doc = seedShelfScene(catalogue, ME);
   else if (scene === 'shelf-room') doc = seedShelfRoomScene(catalogue, ME);
+  else if (scene === 'shelf-room-far') doc = seedShelfFarScene(catalogue, ME);
   else if (scene === 'shelf-cable') doc = seedShelfCableScene(catalogue, ME);
   else if (scene === 'sweetch') doc = seedSweetchScene(catalogue, ME);
   else if (scene === 'sweetch-cross') doc = seedSweetchCrossScene(catalogue, ME);
   else if (scene === 'trace') doc = await seedTraceScene(catalogue);
   else if (scene === 'verify') doc = seedVerifyScene(ME);
   else if (scene === 'estate') doc = seedBulkEstate(ME, 0.15);
-  else if (scene === 'scale') doc = seedBulkEstate(ME, Number(params.get('scale') ?? '1'));
+  else if (scene === 'scale') doc = seedBulkEstate(ME, Number(params.get('scale') ?? '1'), params.get('sites')?.split(','));
   else if (scene === 'cable-groups') doc = seedCableGroupsScene(catalogue, ME);
   else if (scene === 'cable-groups-speed') doc = seedCableGroupsSpeedScene(catalogue, ME, Number(params.get('count') ?? '2100'));
   else doc = seedEmptyDesign();
 
   const faceplateTemplates: Array<{ id: string; name: string; role: string | null; ports: unknown[]; createdBy: string }> = [];
+  // Shared Inventory views (INV-1, migration 0105): one a colleague shared, which this person may open but not change.
+  type MockView = { id: string; name: string; kind: string; q: string; sorts: Array<{ key: string; dir: string }>; createdBy: string; design?: string };
+  const sharedViews: MockView[] = [{ id: '01JVIEW0000000000000000001', name: 'Servers', kind: 'devices', q: 'role:server', sorts: [], createdBy: COLLEAGUE }];
+  const viewJson = (v: MockView) => ({ ...v, mayChange: v.createdBy === ME });
+  const drawnModels: Array<{ id: string; version: number; createdBy: string; createdAt: number; drawing: unknown; signedBy: string | null }> = [];
   // Every saved version of DESIGN_ID, for the History panel: `log[v - 1]`.
   const nowUnix = Math.floor(Date.now() / 1000);
   const log: { bytes: Uint8Array; atUnix: number; actor: string }[] = [];
@@ -293,7 +392,7 @@ async function main() {
   const driveFiles: Record<string, Uint8Array> = {};
   let verifyEngine: Engine | null = null;
   try {
-    verifyEngine = await Engine.init();
+    verifyEngine = await Engine.init(undefined, treeDictionaries());
   } catch (e) {
     window.__saveLoadFailures__.push(`the verifying engine itself failed to boot: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -384,7 +483,8 @@ async function main() {
     // The work fields (a plan's Fathom number, who can be assigned, its team) ask for these; empty answers keep their
     // "Could not get ..." alerts off the page, so a drive that counts alerts counts only its own.
     if (method === 'POST' && p.startsWith(`${org}/designs/`) && p.endsWith('/work')) {
-      return json({ numbers: {}, people: {} });
+      // INV-2's scene names the colleague its fw-01 upgrade is assigned to.
+      return json({ numbers: {}, people: scene === 'docs' ? { [COLLEAGUE]: 'Sam Rivera', [ME]: 'Key Maker' } : scene === 'work' ? { [COLLEAGUE]: 'Sam Rivera' } : {} });
     }
     // The organisation's tag list (migration 0160, sign-off d86): Add tag offers it first.
     if (p === `${org}/tags` && method === 'GET') return json(window.__orgTags__ ?? []);
@@ -402,11 +502,90 @@ async function main() {
       for (let i = faceplateTemplates.length - 1; i >= 0; i -= 1) if (faceplateTemplates[i].id === id) faceplateTemplates.splice(i, 1);
       return new Response(null, { status: 204 });
     }
+    // A view shared with one design (d48): listed only on that design, as the server's 0200 rows are.
+    const designViews = p.match(new RegExp(`^${org}/designs/([^/]+)/shared-views$`));
+    if (p === `${org}/shared-views` && method === 'GET') return json(sharedViews.filter((v) => !v.design).map(viewJson));
+    if (designViews && method === 'GET') return json(sharedViews.filter((v) => v.design === decodeURIComponent(designViews[1]!)).map(viewJson));
+    if ((p === `${org}/shared-views` || designViews) && method === 'POST') {
+      const sent = JSON.parse(new TextDecoder().decode(requestBody)) as Omit<MockView, 'id' | 'createdBy'>;
+      const made: MockView = { id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name, kind: sent.kind, q: sent.q ?? '', sorts: sent.sorts ?? [], createdBy: ME, ...(designViews ? { design: decodeURIComponent(designViews[1]!) } : {}) };
+      sharedViews.push(made);
+      return json(viewJson(made));
+    }
+    if (p.startsWith(`${org}/shared-views/`)) {
+      const [id, act] = p.slice(`${org}/shared-views/`.length).split('/').map(decodeURIComponent);
+      const at = sharedViews.findIndex((v) => v.id === id);
+      if (at < 0) return new Response('no such shared view\n', { status: 404 });
+      if (sharedViews[at]!.createdBy !== ME) return new Response('not authorised\n', { status: 403 });
+      if (method === 'DELETE') {
+        sharedViews.splice(at, 1);
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'POST' && act === 'rename') {
+        const sent = JSON.parse(new TextDecoder().decode(requestBody)) as { name: string };
+        const next = { ...sharedViews[at]!, id: `01JVIEW${String(Date.now()).padStart(19, '0')}`, name: sent.name };
+        sharedViews.splice(at, 1, next);
+        return json(viewJson(next));
+      }
+    }
+    // d62: the organisation's drawn models (migration 0240), every version kept, the caller a Steward.
+    if (p === `${org}/drawn-models` && method === 'GET') return json({ steward: true, versions: drawnModels });
+    if (p === `${org}/drawn-models` && method === 'POST') {
+      const sent = JSON.parse(new TextDecoder().decode(requestBody)) as { drawing: unknown; model?: string; base?: number };
+      const id = sent.model ?? `01JMODEL${String(new Set(drawnModels.map((m) => m.id)).size + 1).padStart(18, '0')}`;
+      const have = drawnModels.filter((m) => m.id === id).length;
+      if (sent.model !== undefined && sent.base !== have) return json({ error: 'conflict', current: have }, 409);
+      const made = { id, version: have + 1, createdBy: window.__drawnByOther__ ? 'another-account' : ME, createdAt: Math.floor(Date.now() / 1000), drawing: sent.drawing, signedBy: null };
+      drawnModels.push(made);
+      return json(made);
+    }
+    const signing = /^(.*)\/drawn-models\/([^/]+)\/versions\/(\d+)\/sign$/.exec(p);
+    if (signing && signing[1] === org && method === 'POST') {
+      const v = drawnModels.find((m) => m.id === decodeURIComponent(signing[2]!) && m.version === Number(signing[3]));
+      if (!v) return json({ error: 'not found' }, 404);
+      if (v.createdBy === ME) return json({ error: 'the maker cannot sign' }, 403);
+      v.signedBy = ME;
+      return new Response(null, { status: 204 });
+    }
     if (method === 'GET' && p === `${org}/teams`) {
       return json({ steward: false, teams: [] });
     }
+    // `unproven=eos`: that platform served without its `secrets.yaml`, as an engine that names no
+    // secrets would be (ADR-0044 Rule 2), so the paste card's refusal can be seen.
+    const served = () => {
+      const unproven = params.get('unproven');
+      return treeDictionaries().map((d) =>
+        d.platform === unproven ? { ...d, files: d.files.filter((f) => f.name !== 'secrets.yaml') } : d,
+      );
+    };
+    if (method === 'GET' && p === '/engines/dictionaries') {
+      return json({ engines: [], dictionaries: served().map((d) => ({ ...d, engine: 'tree', floor: false })) });
+    }
+    // The same for an open design (ADR-0044 Rule 4): the tree is the image's own dictionary, so nothing is pinned.
+    if (method === 'GET' && /^\/organisations\/[^/]+\/designs\/[^/]+\/engines$/.test(p)) {
+      return json({ engines: [], dictionaries: served().map((d) => ({ ...d, engine: 'tree', floor: true })), steward: false, stamp: 'tree' });
+    }
+    // The tab checks this before each paste; the tree never changes under it.
+    if (method === 'GET' && /^\/organisations\/[^/]+\/designs\/[^/]+\/engines\/stamp$/.test(p)) {
+      return json({ stamp: 'tree' });
+    }
     if (method === 'GET' && p === '/organisations') {
+      // `orgs=many` (sign-off ui-r1-narrow): two more organisations and a practice space, for Home's list and picker.
+      if (params.get('orgs') === 'many') {
+        return json([
+          { organisation_id: ORG_ID, display_name: 'Drive Org' },
+          { organisation_id: 'org-drive-2', display_name: 'Riverside clinic' },
+          { organisation_id: 'org-drive-3', display_name: 'Harbour office' },
+          { organisation_id: 'org-drive-practice', display_name: 'Practice space', practice: true },
+        ]);
+      }
       return json([{ organisation_id: ORG_ID, display_name: 'Drive Org' }]);
+    }
+    // The overview scene (ADR-0095, card d44): our sites, a branch, customer sites, designs in each, and the links
+    // and connection points the estate index would answer for them.
+    if (scene === 'overview') {
+      const answer = overviewAnswer(p, method, requestBody);
+      if (answer != null) return answer;
     }
     if (method === 'GET' && p === `${org}/scopes`) {
       return json([
@@ -431,7 +610,11 @@ async function main() {
           capability,
           latest_version: entry.version,
           name: entry.name ?? null,
-        })),
+        })).concat(
+          scene === 'overview'
+            ? overviewDesigns.map(([design_id, scope_id, name]) => ({ design_id, scope_id, created_at_unix: Math.floor(Date.now() / 1000), created_by: ME, capability: 'read', latest_version: 1, name }))
+            : [],
+        ),
       );
     }
     if (method === 'GET' && p === `${org}/designs/${DESIGN_ID}/history`) {

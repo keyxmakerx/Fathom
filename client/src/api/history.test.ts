@@ -25,6 +25,9 @@ describe('parseHistory', () => {
     expect(e).toMatchObject({ seq: 1, designVersion: 1, atUnix: 1_700_000_000, actor: 'ACC', viaAi: null });
     const [ai] = parseHistory(bytes([{ seq: 2, entry_type: 'change', design_version: 2, at_unix: 6, actor: 'ACC', via_ai: 'Claude' }]));
     expect(ai.viaAi).toBe('Claude');
+    expect(e!.batchTail).toBeNull();
+    const [tailed] = parseHistory(bytes([{ seq: 3, entry_type: 'update', design_version: 3, at_unix: 7, actor: 'ACC', batch_tail: '01HF7YAT000000000000000000' }]));
+    expect(tailed!.batchTail).toBe('01HF7YAT000000000000000000');
   });
 
   it('reads an unknown actor as null and refuses a row with no time', () => {

@@ -93,6 +93,8 @@ function plainWords(label: string): string {
   if (field !== null) return FIELD_WORDS[field[1]!] ?? 'Changed';
   const ports = /^add (\d+) ports$/.exec(label);
   if (ports !== null) return ports[1] === '1' ? 'Port added' : `${ports[1]} ports added`;
+  const restored = /^restore doc version (\d+)$/.exec(label);
+  if (restored !== null) return `Doc version ${restored[1]} restored`;
   const container = /^add container (.+)$/.exec(label);
   if (container !== null) return `Container ${container[1]} added`;
   if (/^(add|attach to) (subnet|VLAN)/.test(label)) return sentence(label.replace(/^attach to /, 'added to '));
@@ -196,7 +198,8 @@ export function namedWords(doc: Document, batch: Batch): string {
   }
 }
 
-const REVERSAL = /^(undo|redo) of /;
+const REVERSAL = /^(undo|redo|put back) of /;
+const REVERSAL_WORD = { undo: 'Undone', redo: 'Redone', 'put back': 'Put back' } as const;
 
 /** The change an undo or redo goes back to, behind however many undos and redos of it. `null` when the document
  * no longer holds it. */
@@ -298,7 +301,7 @@ export function historyPartsOf(doc: Document): (batch: Batch) => HistoryWords {
       byId ??= new Map(doc.batches.map((b) => [b.id, b]));
       const change = changeBehind(batch, byId);
       const behind = change === null ? null : plain(change);
-      parts = behind === null ? { said: toastWords(batch.label), to: null } : { said: `${reversal[1] === 'undo' ? 'Undone' : 'Redone'}: ${lowerFirst(behind.said)}`, to: behind.to };
+      parts = behind === null ? { said: toastWords(batch.label), to: null } : { said: `${REVERSAL_WORD[reversal[1] as keyof typeof REVERSAL_WORD]}: ${lowerFirst(behind.said)}`, to: behind.to };
     }
     words.set(batch.id, parts);
     return parts;

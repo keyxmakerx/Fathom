@@ -4,7 +4,7 @@
 //! The message builder takes a PDU tag only from [`ReadPdu`], which has no variant for
 //! SetRequest-PDU, so nothing here can be made to send one (ADR-0082 §4.1).
 
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use crate::ber::{self, Malformed, Reader, Value};
@@ -323,31 +323,136 @@ fn message(
     ber::sequence(&[&ber::integer(3), &global, &ber::octets(&usm), data])
 }
 
-/// Learns the device's engine id, boots and time with an unauthenticated, empty request. No
-/// login is sent (RFC 3414 §4).
-pub fn discover(peer: SocketAddr, deadline: Instant) -> Result<Engine, ReadError> {
-    let sock = open(peer)?;
-    let id = (random_u64() as u32) & 0x7fff_ffff;
+/// The discovery message (RFC 3414 §4): an empty, unauthenticated request with message id `id`.
+fn discovery(id: u32) -> Vec<u8> {
     let empty = Engine {
         id: Vec::new(),
         boots: 0,
         time: 0,
     };
     let data = scoped(b"", &pdu(ReadPdu::Get, id, &[]));
-    let msg = message(id, REPORTABLE, &empty, b"", b"", b"", &data);
-    exchange(&sock, &msg, deadline, |bytes| {
-        let m = parse_message(bytes).ok()?;
-        if m.msg_id != id as i64 {
-            return None;
-        }
-        if m.engine.id.is_empty() || m.engine.id.len() > 32 {
-            return Some(Err(fail(
-                "malformed",
-                "the device sent no usable engine id",
-            )));
-        }
-        Some(Ok(m.engine))
+    message(id, REPORTABLE, &empty, b"", b"", b"", &data)
+}
+
+/// The engine an answer to discovery message `id` names; `None` when it answers something else.
+fn engine_in(bytes: &[u8], id: u32) -> Option<Result<Engine, ReadError>> {
+    let m = parse_message(bytes).ok()?;
+    if m.msg_id != id as i64 {
+        return None;
+    }
+    if m.engine.id.is_empty() || m.engine.id.len() > 32 {
+        return Some(Err(fail(
+            "malformed",
+            "the device sent no usable engine id",
+        )));
+    }
+    Some(Ok(m.engine))
+}
+
+/// Learns the device's engine id, boots and time with an unauthenticated, empty request. No
+/// login is sent (RFC 3414 §4).
+pub fn discover(peer: SocketAddr, deadline: Instant) -> Result<Engine, ReadError> {
+    let sock = open(peer)?;
+    let id = (random_u64() as u32) & 0x7fff_ffff;
+    exchange(&sock, &discovery(id), deadline, |bytes| {
+        engine_in(bytes, id)
     })
+}
+
+/// The most addresses one first-contact sweep asks.
+pub const SWEEP_MAX: usize = 256;
+/// The gap between two discovery messages in a sweep: 20 a second, so a /24 takes about 13
+/// seconds and no agent or firewall sees a burst (ADR-0089 §4.8, pacing).
+pub const SWEEP_GAP: Duration = Duration::from_millis(50);
+/// How long a sweep listens after its last message.
+pub const SWEEP_LISTEN: Duration = Duration::from_secs(3);
+
+/// First contact across many addresses (sign-off research-discovery-status, #56 A): the same
+/// discovery message [`discover`] sends, to each address once, paced, over one socket, and the
+/// engine ids of those that answered. No login is sent and nothing else is asked. Answers are
+/// matched by the address they came from and their message id. All addresses are one family.
+pub fn discover_many(
+    addresses: &[IpAddr],
+    port: u16,
+    deadline: Instant,
+) -> Result<Vec<(IpAddr, Vec<u8>)>, ReadError> {
+    use std::collections::BTreeMap;
+    let Some(first) = addresses.first() else {
+        return Ok(Vec::new());
+    };
+    if addresses.len() > SWEEP_MAX || addresses.iter().any(|a| a.is_ipv4() != first.is_ipv4()) {
+        return Err(fail(
+            "refused",
+            "a sweep asks at most 256 addresses of one family",
+        ));
+    }
+    let local: SocketAddr = if first.is_ipv4() {
+        "0.0.0.0:0".parse().expect("a literal address")
+    } else {
+        "[::]:0".parse().expect("a literal address")
+    };
+    let sock =
+        UdpSocket::bind(local).map_err(|e| fail("unreachable", format!("no socket: {e}")))?;
+    let base = (random_u64() as u32) & 0x7fff_0000;
+    let mut asked: BTreeMap<IpAddr, u32> = BTreeMap::new();
+    let mut found: BTreeMap<IpAddr, Vec<u8>> = BTreeMap::new();
+    let mut buf = vec![0u8; 65536];
+    let mut listen = |sock: &UdpSocket,
+                      until: Instant,
+                      asked: &BTreeMap<IpAddr, u32>,
+                      found: &mut BTreeMap<IpAddr, Vec<u8>>| {
+        loop {
+            let now = Instant::now();
+            if now >= until {
+                return;
+            }
+            let _ = sock.set_read_timeout(Some(until - now));
+            match sock.recv_from(&mut buf) {
+                Ok((n, from)) => {
+                    let ip = canonical(from.ip());
+                    if from.port() != port || found.contains_key(&ip) {
+                        continue;
+                    }
+                    if let Some(id) = asked.get(&ip) {
+                        if let Some(Ok(e)) = engine_in(&buf[..n], *id) {
+                            found.insert(ip, e.id);
+                        }
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    };
+    for (i, ip) in addresses.iter().enumerate() {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let id = base | (i as u32 & 0xffff);
+        let ip = canonical(*ip);
+        asked.insert(ip, id);
+        // One address that cannot be sent to (no route) is not the whole sweep's failure.
+        let _ = sock.send_to(&discovery(id), SocketAddr::new(ip, port));
+        listen(
+            &sock,
+            (Instant::now() + SWEEP_GAP).min(deadline),
+            &asked,
+            &mut found,
+        );
+    }
+    listen(
+        &sock,
+        (Instant::now() + SWEEP_LISTEN).min(deadline),
+        &asked,
+        &mut found,
+    );
+    Ok(found.into_iter().collect())
+}
+
+fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    }
 }
 
 impl Session {
@@ -628,6 +733,53 @@ fn open_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sweep sends only discovery (no user, no signature) and keeps the engine ids of those
+    /// that answered, matched by where the answer came from. Two stand-in agents on loopback: one
+    /// answers, one stays silent, and a third socket answers with the wrong message id.
+    #[test]
+    fn a_sweep_keeps_only_matching_answers() {
+        let agent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = agent.local_addr().unwrap().port();
+        let engine = Engine {
+            id: vec![0x80, 0, 0, 9, 3, 0xaa, 0xbb, 0xcc],
+            boots: 1,
+            time: 1,
+        };
+        let answering = std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            let (n, from) = agent.recv_from(&mut buf).unwrap();
+            let m = parse_message(&buf[..n]).unwrap();
+            // What came in is discovery: no user, no engine, no signature.
+            assert!(m.user.is_empty() && m.engine.id.is_empty() && m.auth_params.is_empty());
+            let id = m.msg_id as u32;
+            let data = scoped(b"", &pdu(ReadPdu::Get, id, &[]));
+            agent
+                .send_to(&message(id, 0, &engine, b"", b"", b"", &data), from)
+                .unwrap();
+        });
+        let silent: IpAddr = "127.0.0.2".parse().unwrap();
+        let found = discover_many(
+            &["127.0.0.1".parse().unwrap(), silent],
+            port,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        answering.join().unwrap();
+        assert_eq!(
+            found,
+            vec![(
+                "127.0.0.1".parse().unwrap(),
+                vec![0x80, 0, 0, 9, 3, 0xaa, 0xbb, 0xcc]
+            )]
+        );
+        let mixed = discover_many(
+            &["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()],
+            port,
+            Instant::now() + Duration::from_secs(1),
+        );
+        assert!(mixed.is_err());
+    }
 
     #[test]
     fn the_reader_can_never_build_a_set_request() {

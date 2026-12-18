@@ -20,7 +20,8 @@ use std::thread;
 use fathom_graph::{Actor, Graph, UserId};
 use fathom_id::Ulid;
 use fathom_workspace::{
-    apply_change_in_place, compact, read_change, read_plain, write_plain, KEEP_BATCHES,
+    apply_change_in_place_with, compact, read_change, read_plain, write_plain, Reversal,
+    KEEP_BATCHES,
 };
 use tokio::sync::oneshot;
 
@@ -63,6 +64,10 @@ pub struct Applied {
     /// The keys of the tags this change renames (sign-off d86): the caller refuses a person's
     /// rename of an organisation tag inside one design.
     pub renamed_tags: std::collections::BTreeSet<String>,
+    /// What a folder's stops judge those plans by (ADR-0107).
+    pub stop_facts: Vec<crate::plan_stops::StartFacts>,
+    /// What the change says, for a shipped trail entry (sign-off d49).
+    pub facts: crate::log_ship::facts::ChangeFacts,
 }
 
 /// In-memory bytes are several times the serialised size.
@@ -97,8 +102,14 @@ fn build(rebuild: &Rebuild) -> Result<(Graph, usize), String> {
     let mut cost = rebuild.base.len();
     for (doc, author) in &rebuild.changes {
         let change = read_change(doc).map_err(|e| format!("stored change: {e}"))?;
-        apply_change_in_place(&mut graph, &change, Actor::User(UserId(*author)))
-            .map_err(|e| format!("stored change: {e}"))?;
+        // A stored put-back was checked when it was written (sign-off d49).
+        apply_change_in_place_with(
+            &mut graph,
+            &change,
+            Actor::User(UserId(*author)),
+            Reversal::AnyAuthor,
+        )
+        .map_err(|e| format!("stored change: {e}"))?;
         cost += doc.len();
     }
     Ok((graph, cost.saturating_mul(COST_FACTOR)))
@@ -227,15 +238,24 @@ impl Shard {
         change: &[u8],
         actor: Ulid,
         want_plain: bool,
+        reversal: Reversal,
     ) -> Result<Applied, HeadError> {
         self.head_at(key, rebuild)?;
         let head = &self.heads[&key.design];
         let doc = read_change(change).map_err(|e| HeadError::Refused(e.to_string()))?;
+        crate::change_guards::refuse(&head.graph, &doc).map_err(HeadError::Refused)?;
         let mut next = head.graph.clone();
-        apply_change_in_place(&mut next, &doc, Actor::User(UserId(actor)))
+        apply_change_in_place_with(&mut next, &doc, Actor::User(UserId(actor)), reversal)
             .map_err(|e| HeadError::Refused(e.to_string()))?;
+        crate::doc_rules::check_change(&head.graph, &next, &doc).map_err(HeadError::Refused)?;
+        // A drawn face's marks are bounded and plain on the graph the change leaves (ADR-0101 §3).
+        if let Some(why) = crate::drawn_models::bad_marks_in(&next) {
+            return Err(HeadError::Refused(why.to_string()));
+        }
         let starting = crate::plan_approval::plans_starting(&head.graph, &next);
         let renamed_tags = fathom_workspace::tags::tags_renamed(&head.graph, &next);
+        let stop_facts = crate::plan_stops::start_facts(&next, &starting);
+        let facts = crate::log_ship::facts::facts(&head.graph, &next, &doc);
         let mut cost = head.cost.saturating_add(change.len() * COST_FACTOR);
         // A checkpoint is only worth having if it reads back; one that does
         // not is skipped (the change itself still stands) and logged. It is
@@ -279,6 +299,8 @@ impl Shard {
             plain,
             starting,
             renamed_tags,
+            stop_facts,
+            facts,
         })
     }
 }
@@ -372,10 +394,11 @@ impl HeadStore {
         change: Vec<u8>,
         actor: Ulid,
         want_plain: bool,
+        reversal: Reversal,
     ) -> Result<Applied, HeadError> {
         let key = key.clone();
         self.run(&key.design.clone(), move |shard| {
-            shard.apply(&key, rebuild.as_ref(), &change, actor, want_plain)
+            shard.apply(&key, rebuild.as_ref(), &change, actor, want_plain, reversal)
         })
         .await?
     }
@@ -492,6 +515,7 @@ mod tests {
                     &change,
                     Ulid::from_parts(1_700_000_000_000, 1).unwrap(),
                     false,
+                    Reversal::OwnOnly,
                 )
                 .expect("applies");
             let pending = shard.pending["d"].2;

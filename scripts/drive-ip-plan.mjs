@@ -4,8 +4,9 @@
 // reserves it under a key, asks again with the same key and gets the same block back; a VRF that
 // refuses the same network twice refuses it, with the store's sentence on screen; a VLAN group and
 // an ASN range hand out their next free; a reservation is released; the NetBox files download in
-// NetBox's columns; a reload reads it all back. Screenshots for the sign-off card, light, dark and
-// phone width.
+// NetBox's columns; a reload reads it all back; route targets, a VRF and a prefix load from NetBox
+// files and API JSON; the AI ideas panel opens on the page. Screenshots for the sign-off card,
+// light, dark and phone width.
 //
 //   node scripts/drive-ip-plan.mjs
 //
@@ -23,7 +24,8 @@ import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl } from './drive-lib/db.mjs';
-import { check, fails } from './drive-lib/kit.mjs';
+import { check, fails, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -37,7 +39,7 @@ const WORK = process.env.FATHOM_DRIVE_DIR ?? join(process.env.TMPDIR ?? '/tmp', 
 mkdirSync(SHOTS, { recursive: true });
 mkdirSync(WORK, { recursive: true });
 
-const PORT = 18197;
+const PORT = await freePort();
 const URL_ = `http://127.0.0.1:${PORT}`;
 const DB_NAME = 'fathom_test';
 const MIGRATE_URL = migrateUrl(DB_NAME);
@@ -54,18 +56,6 @@ const STEWARD_PASSWORD = 'people-steward-passphrase-kept-for-this-proof-only';
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', ...opts });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitForHttp(url, timeoutMs = 60000) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      return await fetch(url);
-    } catch (e) {
-      if (Date.now() > end) throw e;
-      await sleep(300);
-    }
-  }
-}
 
 function resetSchema() {
   sh('psql', [MIGRATE_URL, '-qc', 'DROP SCHEMA IF EXISTS vault CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;']);
@@ -311,7 +301,7 @@ async function runProof(browser, ctxA, seed) {
   await A.getByTestId('ip-plan-save').click();
   await panel().getByText('Saved.').waitFor({ timeout: 10000 });
   await tree.getByText(/Staff, floor 1/).waitFor({ timeout: 10000 }).catch(() => undefined);
-  check('E1. a change is saved and shown', /Staff, floor 1/.test(await tree.innerText()));
+  check('E1. a change is saved and shown', /Staff, floor 1/i.test(await tree.innerText()));
   await shot('ip5-block-panel');
 
   // A VRF that refuses the same network twice.
@@ -397,7 +387,7 @@ async function runProof(browser, ctxA, seed) {
   await A.locator('.org-rail__item', { hasText: 'IP plan' }).click();
   await A.getByTestId('ip-plan-tree').waitFor({ timeout: 10000 });
   const after = await A.getByTestId('ip-plan-tree').innerText();
-  check('R1. after a reload the tree is read back from the server', /10\.0\.0\.0\/8/.test(after) && /10\.20\.1\.1\/24/.test(after) && /Reserved for W-1042/.test(after) && /Northgate/.test(after), after);
+  check('R1. after a reload the tree is read back from the server', /10\.0\.0\.0\/8/.test(after) && /10\.20\.1\.1\/24/.test(after) && /Reserved for W-1042/i.test(after) && /Northgate/i.test(after), after);
   await A.getByTestId('ip-plan-tree').getByRole('button', { name: /^10\.20\.1\.0\/24/ }).click();
   await shot('ip11-light');
 
@@ -413,6 +403,47 @@ async function runProof(browser, ctxA, seed) {
   const overflow = await A.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   check('M1. at phone width the page does not scroll sideways', overflow <= 1, `overflow ${overflow}px`);
   await A.setViewportSize(VIEWPORT);
+
+  // The AI's ideas on this page (sign-off r-ipam-ideas). The list is a fixture served to the page:
+  // an AI key and a signed suggestion are proved by the server test
+  // an_ai_suggests_an_ip_plan_entry_and_a_person_accepts_or_dismisses_it; this shows the panel.
+  const idea = (n, kind, fields, why) => ({ id: `01KIDEA${String(n).padStart(19, '0')}`, key: 'k', owner: 'o', ownerName: 'Ann Alder', kind, folder: null, fields, why, state: 'open', decidedBy: null, record: null, createdAt: Date.now() - n * 60000, decidedAt: null, version: 1 });
+  const IDEAS = /\/ipam\/ideas$/;
+  await A.route(IDEAS, (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ideas: [
+          idea(3, 'prefix', { prefix: '192.168.70.0/24', status: 'active', role: 'Printers' }, 'The office floor has six printers on the users VLAN; a block of their own keeps them apart.'),
+          idea(9, 'reservation', { prefix: '192.168.80.0/29', reason: 'New WAN hand-off', ends: '2027-01-12' }, 'The DIA order needs a /29 before the router arrives.'),
+        ],
+      }),
+    }),
+  );
+  // Home keeps the page mounted, so a reload is what asks for the ideas again.
+  await A.reload({ waitUntil: 'domcontentloaded' });
+  await A.locator('.home, .drawing, .shell-bar').first().waitFor({ timeout: 20000 });
+  await A.getByRole('tab', { name: 'Steward' }).click();
+  await A.locator('.org-rail__item', { hasText: 'IP plan' }).click();
+  await A.getByTestId('ip-plan').waitFor({ timeout: 30000 });
+  await A.getByTestId('ip-plan-ideas').waitFor({ timeout: 30000 });
+  check('G1. the IP plan page says two AI ideas wait', /^AI ideas \(2\)$/i.test((await A.getByTestId('ip-plan-ideas').innerText()).trim()), await A.getByTestId('ip-plan-ideas').innerText());
+  await A.getByTestId('ip-plan-ideas').click();
+  const ideasPanel = A.getByTestId('ip-plan-ideas-panel');
+  await ideasPanel.getByTestId('ai-plan-idea').first().waitFor({ timeout: 10000 });
+  const ideasText = await ideasPanel.innerText();
+  check('G2. each idea says what it adds, why, and offers Add to IP plan and Dismiss', /Add the prefix 192\.168\.70\.0\/24/.test(ideasText) && /Reserve 192\.168\.80\.0\/29/.test(ideasText) && (await ideasPanel.getByRole('button', { name: 'Add to IP plan' }).count()) === 2, ideasText);
+  await shot('ip24-ai-ideas');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await A.waitForTimeout(600);
+  await shot('ip25-ai-ideas-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  await A.setViewportSize({ width: 390, height: 844 });
+  await ideasPanel.scrollIntoViewIfNeeded();
+  await A.waitForTimeout(300);
+  await shot('ip26-ai-ideas-phone');
+  await A.setViewportSize(VIEWPORT);
+  await A.unroute(IDEAS);
 
   // The difference checks (decision 2): a plan for the sample home lab's space, then the sample's Checks.
   await A.getByRole('button', { name: 'Add aggregate' }).click();
@@ -477,10 +508,18 @@ async function runProof(browser, ctxA, seed) {
   await checksPanel.locator('[data-rule="ip-plan.not-planned"]').waitFor({ state: 'detached', timeout: 15000 });
   check('K4. Adopt adds the drawn network to the plan, and the finding goes', (await ruleCount('ip-plan.not-planned')) === 0);
 
-  // A second copy of the sample draws every address again: in use twice, found through the estate index.
+  // Open sample asked whether Ann runs the server, to put the sample in a Practice space; she does not, so it opened
+  // in her organisation. That question is answered quietly: Home says nothing was refused and still offers Admin
+  // (ADR-0055 decision 9), since Ann never asked for it.
   await A.locator('.shell-bar__brand').click();
   await A.getByRole('tab', { name: 'Designs' }).click();
-  await A.getByRole('button', { name: 'Open sample' }).click();
+  await A.getByTestId('home-designs').waitFor({ timeout: 10000 });
+  const homeNotice = await A.locator('.home__centre > [role=alert]').allInnerTexts();
+  check('S1. after Open sample Home shows no refusal', homeNotice.length === 0, homeNotice.join(' | '));
+  check('S2. and still offers Admin', (await A.getByTestId('console-entry').count()) === 1);
+  // Open sample reopens the same copy (ui-r1-sample A), so the second design is the practice lab: the same network
+  // with mistakes planted, drawing the same addresses. In use twice, found through the estate index.
+  await A.getByRole('button', { name: 'Open practice lab' }).click();
   await A.locator('.drawing').waitFor({ timeout: 30000 });
   if ((await A.locator('[data-testid=checks-panel]').count()) === 0) await A.locator('[data-testid=dock-checks]').click();
   await checksPanel.locator('[data-rule="ip-plan.in-use-twice"]').first().waitFor({ timeout: 60000 });
@@ -511,7 +550,39 @@ async function runProof(browser, ctxA, seed) {
   await A.getByTestId('ip-plan-tree').getByText('192.168.40.0/24').first().evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await shot('ip21-import-done');
   await A.getByTestId('ip-plan-tab-vlans').click();
-  check('I4. the VLAN group and its two VLANs are in', /Home/.test(await plan().innerText()) && /cameras/.test(await plan().innerText()) && /iot/.test(await plan().innerText()), await plan().innerText());
+  check('I4. the VLAN group and its two VLANs are in', /Home/i.test(await plan().innerText()) && /cameras/i.test(await plan().innerText()) && /iot/i.test(await plan().innerText()), await plan().innerText());
+
+  // NetBox files in, part two (step 6): route targets, a VRF naming them, and JSON saved from NetBox's API.
+  writeFileSync(join(WORK, 'route-targets.csv'), 'name,tenant,description\n65010:100,,hub\n65010:200,,spokes\n');
+  const nested = (id, name) => ({ id, url: `https://netbox.example/api/ipam/x/${id}/`, display: name, name, description: '' });
+  writeFileSync(
+    join(WORK, 'vrfs.json'),
+    JSON.stringify({ count: 1, next: null, previous: null, results: [{ id: 7, url: 'u', display: 'CUSTOMER-B', name: 'CUSTOMER-B', rd: '65000:2', tenant: null, enforce_unique: true, description: 'from the API', comments: '', import_targets: [nested(1, '65010:100'), nested(2, '65010:200')], export_targets: [nested(1, '65010:100')], tags: [], custom_fields: {} }] }),
+  );
+  writeFileSync(
+    join(WORK, 'prefixes.json'),
+    JSON.stringify({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{ id: 9, url: 'u', display: '198.51.100.0/24', family: { value: 4, label: 'IPv4' }, prefix: '198.51.100.0/24', vrf: { ...nested(7, 'CUSTOMER-B'), rd: '65000:2' }, status: { value: 'active', label: 'Active' }, role: null, is_pool: false, mark_utilized: false, description: 'customer B LAN', tags: [], custom_fields: {}, _depth: 0 }],
+    }),
+  );
+  await A.getByTestId('ip-plan-import').click();
+  await A.getByTestId('ip-plan-import-file').setInputFiles([join(WORK, 'prefixes.json'), join(WORK, 'vrfs.json'), join(WORK, 'route-targets.csv')]);
+  await A.getByTestId('ip-plan-import-counts').waitFor({ timeout: 30000 });
+  const counts2 = await A.getByTestId('ip-plan-import-counts').innerText();
+  check('J1. route targets, a VRF from the API and a prefix in it are read as four new rows', /4 new · 0 already in the plan · 0 differ/.test(counts2), counts2);
+  await shot('ip22-import-json');
+  await A.getByTestId('ip-plan-import-add').click();
+  await A.getByTestId('ip-plan-import-done').waitFor({ timeout: 30000 });
+  const done2 = await A.getByTestId('ip-plan-import-done').innerText();
+  check('J2. Add makes all four, targets before the VRF that names them', /Added 4\./.test(done2) && !/refused/.test(done2), done2);
+  await A.getByTestId('ip-plan-tab-vrfs').click();
+  await plan().getByText('CUSTOMER-B').first().waitFor({ timeout: 15000 });
+  const vrfText = await plan().innerText();
+  check('J3. the VRF imports both targets and exports one', /CUSTOMER-B[\s\S]*65000:2[\s\S]*65010:100, 65010:200[\s\S]*65010:100/.test(vrfText), vrfText);
+  await shot('ip23-vrf-targets');
 
   check('F1. no page errors', errors.length === 0, errors.join(' | '));
 }

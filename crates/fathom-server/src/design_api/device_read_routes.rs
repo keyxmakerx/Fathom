@@ -6,7 +6,8 @@
 //!   confirm?, platform?}`, kind `device` or `macarp` (SNMPv3) or `config` (SSH, the platform's
 //!   fixed commands; `platform` only when the design names none, and only one the reader has a
 //!   list for). Answers one of:
-//!   `{"outcome": "confirm", protocol, engineId | hostKey and keyType, state, previous}` — what
+//!   Kind `proxmox` reads a Proxmox node and its cluster over the API (ADR-0103).
+//!   `{"outcome": "confirm", protocol, engineId | hostKey and keyType | certificate, state, previous}` — what
 //!   answers at the device's address is not confirmed yet, and nothing but "who are you" was sent
 //!   to it; the person types the last 8 characters of the engine id or host key and sends them
 //!   back as `confirm`.
@@ -35,12 +36,10 @@ use fathom_canon::Json;
 
 use super::body::malformed;
 use super::{begin_org, json_response, object_body, str_field, DesignApiState, RouteError, Signed};
-use crate::chain::EntryType;
-use crate::chains;
 use crate::device_reading::{self as reading, Protocol, ReadingKeys, Target};
 use crate::grants::Authority;
 use crate::sessions::SessionError;
-use crate::vault::{entry_metadata, VaultError};
+use crate::vault::VaultError;
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -66,35 +65,15 @@ pub(super) fn routes() -> Router<DesignApiState> {
         )
 }
 
-fn need(m: &mut BTreeMap<String, Json>, key: &'static str) -> Result<String, RouteError> {
+pub(super) fn need(
+    m: &mut BTreeMap<String, Json>,
+    key: &'static str,
+) -> Result<String, RouteError> {
     str_field(m, key)?.ok_or_else(|| malformed(key))
 }
 
 fn s(v: &str) -> Json {
     Json::Str(v.to_string())
-}
-
-macro_rules! in_org {
-    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident, $keys:ident| $body:expr) => {{
-        let mut client = $state
-            .sessions
-            .pool()
-            .get()
-            .await
-            .map_err(SessionError::Pool)?;
-        let ($tx, ctx, tenant_key) =
-            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
-        let $auth = Authority {
-            ring: &$state.ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &$state.watch,
-        };
-        let $keys = ReadingKeys::derive(&tenant_key, &ctx.tenant().to_string());
-        let out = $body;
-        $tx.commit().await.map_err(SessionError::Db)?;
-        out
-    }};
 }
 
 /// What the first transaction decided.
@@ -144,6 +123,10 @@ fn identity_in(protocol: Protocol, a: &BTreeMap<String, Json>) -> Option<(String
             )),
             _ => None,
         },
+        Protocol::Proxmox => match a.get("certificate") {
+            Some(Json::Str(fp)) if reading::certificate_ok(fp) => Some((fp.clone(), None)),
+            _ => None,
+        },
     }
 }
 
@@ -164,7 +147,7 @@ async fn read_handler(
     let purposes: &[&str] = match kind.as_str() {
         "device" => &reading::DEVICE_PURPOSES,
         "macarp" => &reading::MACARP_PURPOSES,
-        "config" => &[],
+        "config" | "proxmox" => &[],
         _ => return Err(malformed("kind")),
     };
     let protocol = Protocol::of_kind(&kind);
@@ -210,7 +193,7 @@ async fn read_handler(
         // A range's login goes over SSH only to a host key a Steward confirmed.
         let by_range = login.is_some() && target.range.login == login;
         let steward =
-            protocol == Protocol::Ssh && by_range && reading::is_steward(&tx, &auth).await?;
+            protocol.hands_over_the_secret() && by_range && reading::is_steward(&tx, &auth).await?;
         if let Some(typed) = &confirm {
             if reading::range_login_waits_for_a_steward(protocol, by_range, None) && !steward {
                 return Err(VaultError::NotAllowed(reading::RANGE_LOGIN_NEEDS_A_STEWARD).into());
@@ -272,11 +255,15 @@ async fn read_handler(
                     reading::ssh_job(&target, ssh_platform(&target)?, None),
                     None,
                 ),
+                Protocol::Proxmox => {
+                    reading::proxmox_request(reading::proxmox_job(&target, None), None)
+                }
             };
             let answer = reading::ask(transport.as_ref(), request).await?;
             let expected = match protocol {
                 Protocol::Snmp => "engine",
                 Protocol::Ssh => "host_key",
+                Protocol::Proxmox => "certificate",
             };
             let (value, key_type) = match &answer {
                 Json::Obj(a) if matches!(a.get("outcome"), Some(Json::Str(o)) if o == expected) => {
@@ -321,6 +308,10 @@ async fn read_handler(
                     reading::ssh_job(&target, ssh_platform(&target)?, Some(&identity)),
                     Some(&used),
                 ),
+                Protocol::Proxmox => reading::proxmox_request(
+                    reading::proxmox_job(&target, Some(&identity)),
+                    Some(&used),
+                ),
             };
             drop(used);
             let answer = reading::ask(transport.as_ref(), request).await?;
@@ -350,6 +341,7 @@ async fn read_handler(
             let changed_code = match protocol {
                 Protocol::Snmp => "engine_changed",
                 Protocol::Ssh => "host_key_changed",
+                Protocol::Proxmox => "certificate_changed",
             };
             let changed = match a.get("failure") {
                 Some(Json::Obj(f)) if matches!(f.get("code"), Some(Json::Str(c)) if c == changed_code) => {
@@ -362,7 +354,6 @@ async fn read_handler(
                 Some(Json::Obj(f)) if matches!(f.get("code"), Some(Json::Str(c)) if c == "login_refused")
             );
             let (seen, wait) = in_org!(state, signed, organisation, |tx, auth, keys| {
-                let actor = auth.ctx.actor().to_string();
                 let tenant = auth.ctx.tenant().to_string();
                 let wait = if refused_login {
                     Some(
@@ -372,35 +363,21 @@ async fn read_handler(
                 } else {
                     None
                 };
-                chains::append_org(
+                reading::file_failed(
                     &tx,
-                    auth.ring,
-                    auth.ctx,
-                    auth.tenant_key,
-                    EntryType::DeviceReadDone,
-                    &entry_metadata(
-                        EntryType::DeviceReadDone,
-                        &[
-                            ("actor", s(&actor)),
-                            ("design", s(&target.design)),
-                            ("element", s(&target.element)),
-                            ("kind", s(&kind)),
-                            ("login", s(&login)),
-                            ("outcome", s("failed")),
-                            (
-                                "code",
-                                a.get("failure")
-                                    .and_then(|f| match f {
-                                        Json::Obj(f) => f.get("code").cloned(),
-                                        _ => None,
-                                    })
-                                    .unwrap_or(Json::Null),
-                            ),
-                        ],
-                    ),
+                    &auth,
+                    &target.design,
+                    &target.element,
+                    &kind,
+                    &login,
+                    a.get("failure")
+                        .and_then(|f| match f {
+                            Json::Obj(f) => f.get("code").cloned(),
+                            _ => None,
+                        })
+                        .unwrap_or(Json::Null),
                 )
-                .await
-                .map_err(VaultError::from)?;
+                .await?;
                 let seen = match &changed {
                     Some((value, key_type)) => Some(
                         reading::record_seen(
@@ -456,6 +433,9 @@ fn identity_fields(e: &reading::Identity) -> Json {
                 "keyType".to_string(),
                 e.key_type.as_deref().map_or(Json::Null, s),
             );
+        }
+        Protocol::Proxmox => {
+            m.insert("certificate".to_string(), s(&e.value));
         }
     }
     Json::Obj(m)

@@ -222,7 +222,7 @@ export function CableGroupsPopover({ doc, view, state, rows, onStateChange, draw
           </button>
         </div>
       )}
-      <div className="cable-groups-pop__footer">Kept in this browser; never saved to the design.</div>
+      <div className="cable-groups-pop__footer">Kept in this browser, not in the design.</div>
     </div>
   );
 }

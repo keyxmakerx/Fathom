@@ -210,6 +210,326 @@ impl Dictionary {
     pub fn entry_id(&self, index: u16) -> Option<&str> {
         self.entries.get(usize::from(index)).map(|e| e.id.as_str())
     }
+
+    /// ADR-0044 Rule 2: a dictionary that names no secret is redaction-unproven, and a config
+    /// read as its platform is refused, by the browser's paste ([`Self::secret_shapes`] empty)
+    /// and by the server's write alike. The one rule both ask.
+    pub fn redaction_unproven(&self) -> bool {
+        self.secret_shapes().is_empty()
+    }
+
+    /// The secrets this dictionary destroys, one [`SecretShape`] per `secret:` entry, written
+    /// with [`SecretShape::text`]. ADR-0044 Rule 2 reads two things off this:
+    ///
+    /// - **Empty means the platform is redaction-unproven**: its engine names no secret, so
+    ///   only the core floor in `redact.rs` stands between a paste and storage.
+    /// - **An engine upgrade may not drop a secret** (`.context/conventions.md`, "the ingest
+    ///   gate only ever grows"): the server holds each new version to every shape the installed
+    ///   and the shipped ones name, by [`Dictionary::keeps_secret`], which asks the matcher
+    ///   itself rather than comparing these strings.
+    ///
+    /// Capture names are left out, so renaming `$pw` to `$secret` changes nothing. A
+    /// `secret_exempt` entry is not in the set: it names no secret.
+    pub fn secret_shapes(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .filter_map(|e| {
+                let label = e.secret?;
+                Some(
+                    SecretShape {
+                        path: e
+                            .path
+                            .iter()
+                            .map(|seg| match seg {
+                                PathSeg::Literal(text) => Some(text.clone()),
+                                PathSeg::Capture(_) => None,
+                            })
+                            .collect(),
+                        limits: e
+                            .constraints
+                            .iter()
+                            .map(|(at, tokens)| (*at, tokens.iter().cloned().collect()))
+                            .collect(),
+                        label: label.token().to_owned(),
+                    }
+                    .text(),
+                )
+            })
+            .collect()
+    }
+
+    /// Every statement this dictionary reads, as words: each entry's path with `$` for a
+    /// capture, one per entry, sorted. Two versions of a dictionary compare by this to say what
+    /// a newer one reads that an older one does not (ADR-0044 Rule 4's upgrade offer).
+    pub fn entry_paths(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .map(|e| {
+                e.path
+                    .iter()
+                    .map(|seg| match seg {
+                        PathSeg::Literal(text) => text.as_str(),
+                        PathSeg::Capture(_) => "$",
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
+    /// Whether every statement `shape` describes still has its secret destroyed here, decided
+    /// by this dictionary's own matcher ([`Dictionary::lookup`], visit budget and all), not by
+    /// comparing shapes. Every statement the shape describes is tried in each way this
+    /// dictionary could tell two apart: at a capture, every literal this dictionary spells at
+    /// that depth, every token any `where:` here names there, and one word it names nowhere; at
+    /// a limited capture, each token the limit allows. Each must land on a `secret:` entry of
+    /// the same length, with the same label, whose secret is the same position.
+    ///
+    /// That is what catches a pack that names the secret and never matches it: a narrowed
+    /// `where:`, a token list that reads as two, a duplicate `where:` key, or a more specific
+    /// entry with no `secret:` laid over the secret one (the literal edge is walked first and
+    /// the deeper or first terminal wins). `Err` says which statement and what happened to it.
+    pub fn keeps_secret(&self, shape: &SecretShape) -> Result<(), String> {
+        const MOST: usize = 4096;
+        // The stand-in for "a word this dictionary spells nowhere", made per dictionary so no
+        // pack can spell it: not a literal on any trie edge, not a `where:` token anywhere.
+        let unspelled = self.unspelled_word();
+        let elsewhere = unspelled.as_str();
+        let n = shape.path.len();
+        let at = shape
+            .path
+            .iter()
+            .rposition(Option::is_none)
+            .ok_or_else(|| format!("`{}` has no value to destroy", shape.text()))?;
+        // The words this dictionary can tell apart at each position, walking only the trie
+        // nodes a statement of this shape can reach: the literals spelled there, and every
+        // `where:` token of an entry ending on one of those nodes.
+        let mut spelled: Vec<BTreeSet<&str>> = vec![BTreeSet::new(); n];
+        let mut frontier = vec![0usize];
+        let mut reached = vec![0usize];
+        for (pos, seg) in shape.path.iter().enumerate() {
+            let mut next = Vec::new();
+            for node in frontier.iter().filter_map(|i| self.trie.get(*i)) {
+                for (word, child) in &node.literal {
+                    let fits = match (seg, shape.limits.get(&pos)) {
+                        (Some(w), _) => w == word,
+                        (None, Some(allowed)) => allowed.contains(word),
+                        (None, None) => true,
+                    };
+                    if fits {
+                        if let Some(words) = spelled.get_mut(pos) {
+                            words.insert(word.as_str());
+                        }
+                        next.push(*child);
+                    }
+                }
+                next.extend(node.capture);
+            }
+            next.sort_unstable();
+            next.dedup();
+            reached.extend(next.iter().copied());
+            frontier = next;
+        }
+        for e in reached
+            .iter()
+            .filter_map(|i| self.trie.get(*i))
+            .filter_map(|node| node.entry)
+            .filter_map(|e| self.entries.get(e))
+        {
+            for (pos, tokens) in &e.constraints {
+                if let Some(words) = spelled.get_mut(*pos) {
+                    words.extend(tokens.iter().map(String::as_str));
+                }
+            }
+        }
+        let mut choices: Vec<Vec<&str>> = Vec::with_capacity(n);
+        for (pos, seg) in shape.path.iter().enumerate() {
+            let words: Vec<&str> = match (seg, shape.limits.get(&pos)) {
+                (Some(word), _) => vec![word.as_str()],
+                (None, Some(allowed)) => allowed.iter().map(String::as_str).collect(),
+                (None, None) => {
+                    let mut w: Vec<&str> =
+                        spelled.get(pos).into_iter().flatten().copied().collect();
+                    w.push(elsewhere);
+                    w
+                }
+            };
+            choices.push(words);
+        }
+        let total = choices
+            .iter()
+            .try_fold(1usize, |acc, c| acc.checked_mul(c.len()))
+            .filter(|t| *t <= MOST)
+            .ok_or_else(|| {
+                format!(
+                    "`{}` describes more statements than can be checked here ({MOST}); its \
+                     dictionary spells too many words along it",
+                    shape.text()
+                )
+            })?;
+        let mut segs: Vec<&str> = Vec::with_capacity(n);
+        for k in 0..total {
+            segs.clear();
+            let mut rest = k;
+            for c in &choices {
+                segs.push(c.get(rest % c.len()).copied().unwrap_or(elsewhere));
+                rest /= c.len().max(1);
+            }
+            let (m, _) = self.lookup(&segs);
+            let landed = m.entry.and_then(|e| self.entries.get(e));
+            let ok = landed.is_some_and(|e| {
+                m.consumed == n
+                    && e.secret.is_some_and(|l| l.token() == shape.label)
+                    && e.secret_pos() == Some(at)
+            });
+            if !ok {
+                return Err(format!(
+                    "`{}` is kept: `{}` lands on {}",
+                    shape.text(),
+                    segs.join(" "),
+                    landed.map_or_else(
+                        || "no entry".to_owned(),
+                        |e| match e.secret {
+                            Some(l) =>
+                                format!("`{}`, which destroys a {} elsewhere", e.id, l.token()),
+                            None => format!("`{}`, which destroys nothing", e.id),
+                        }
+                    )
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A word that is no literal on any edge of this dictionary's trie and no `where:` token of
+    /// any entry, so a statement carrying it takes the capture edge wherever it can.
+    fn unspelled_word(&self) -> String {
+        let spelled: BTreeSet<&str> = self
+            .trie
+            .iter()
+            .flat_map(|n| n.literal.iter().map(|(w, _)| w.as_str()))
+            .chain(self.entries.iter().flat_map(|e| {
+                e.constraints
+                    .iter()
+                    .flat_map(|(_, t)| t.iter().map(String::as_str))
+            }))
+            .collect();
+        (0usize..)
+            .map(|n| format!("fathom-sample-word-{n}"))
+            .find(|w| !spelled.contains(w.as_str()))
+            .unwrap_or_default()
+    }
+
+    /// Words in this dictionary that [`SecretShape::text`] could not write back unambiguously,
+    /// and `where:` keys given twice: refused in a pack, so every shape the server records
+    /// reads back as exactly what was installed. [`Dictionary::keeps_secret`] is what decides
+    /// coverage; this keeps the record honest.
+    pub fn shape_hazards(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in &self.entries {
+            for seg in &e.path {
+                if let PathSeg::Literal(word) = seg {
+                    if !SecretShape::plain(word) {
+                        out.push(format!(
+                            "`{}`: the path word {word:?} is not one plain word",
+                            e.id
+                        ));
+                    }
+                }
+            }
+            let mut keys = BTreeSet::new();
+            for (pos, tokens) in &e.constraints {
+                if !keys.insert(*pos) {
+                    out.push(format!("`{}`: `where:` names one capture twice", e.id));
+                }
+                for t in tokens.iter().filter(|t| !SecretShape::plain(t)) {
+                    out.push(format!(
+                        "`{}`: the `where:` token {t:?} is not one plain word",
+                        e.id
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// One secret a dictionary destroys, as the server records it: the path (`None` at a capture),
+/// the `where:` limits by path index, and the label it is destroyed under. Written as
+/// `system tacplus-server $ secret $ |as tacacs-key`, or with limits
+/// `protocols $ authentication-key $ |where 1=bgp |as password`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SecretShape {
+    pub path: Vec<Option<String>>,
+    pub limits: BTreeMap<usize, BTreeSet<String>>,
+    pub label: String,
+}
+
+impl SecretShape {
+    /// A word the text form carries unambiguously: not empty, not `$`, and no whitespace,
+    /// comma, `=` or `|`.
+    pub fn plain(word: &str) -> bool {
+        !word.is_empty()
+            && word != "$"
+            && !word
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, ',' | '=' | '|'))
+    }
+
+    pub fn text(&self) -> String {
+        let mut out: Vec<String> = self
+            .path
+            .iter()
+            .map(|s| s.clone().unwrap_or_else(|| "$".to_owned()))
+            .collect();
+        if !self.limits.is_empty() {
+            out.push("|where".to_owned());
+            for (at, tokens) in &self.limits {
+                out.push(format!(
+                    "{at}={}",
+                    tokens.iter().cloned().collect::<Vec<_>>().join(",")
+                ));
+            }
+        }
+        out.push("|as".to_owned());
+        out.push(self.label.clone());
+        out.join(" ")
+    }
+
+    /// [`SecretShape::text`] read back; `None` for anything it would not have written.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (head, label) = text.rsplit_once(" |as ")?;
+        let (path, limits) = match head.split_once(" |where ") {
+            Some((p, l)) => (p, Some(l)),
+            None => (head, None),
+        };
+        let path: Vec<Option<String>> = path
+            .split(' ')
+            .map(|w| match w {
+                "$" => Some(None),
+                w if Self::plain(w) => Some(Some(w.to_owned())),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        let mut out = BTreeMap::new();
+        for limit in limits.into_iter().flat_map(|l| l.split(' ')) {
+            let (at, tokens) = limit.split_once('=')?;
+            let at: usize = at.parse().ok()?;
+            let tokens: BTreeSet<String> = tokens.split(',').map(str::to_owned).collect();
+            if tokens.iter().any(|t| !Self::plain(t))
+                || path.get(at).is_none_or(Option::is_some)
+                || out.insert(at, tokens).is_some()
+            {
+                return None;
+            }
+        }
+        let shape = Self {
+            path,
+            limits: out,
+            label: label.to_owned(),
+        };
+        (Self::plain(label) && shape.text() == text).then_some(shape)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -317,6 +637,15 @@ pub(crate) enum ValueTy {
     NatRuleSetNatType,
     /// `security nat source|destination pool`.
     NatPoolNatType,
+    // --- DNS servers (schema 0.47, MOD-12) ------------------------------------
+    /// `DnsServer.software`, from a token the entry states (`DnsServerSoftware.unbound`).
+    DnsServerSoftware,
+    /// `DnsServer.role` (`DnsServerRole.resolver`).
+    DnsServerRole,
+    /// A bare address read as the prefix of that one host (`192.168.1.10` is
+    /// `192.168.1.10/32`, `2001:db8::1` is `2001:db8::1/128`). An address
+    /// with a `/` in it is not one: it fails, and a network is read as one.
+    HostPrefix,
 }
 
 impl ValueTy {
@@ -357,6 +686,9 @@ impl ValueTy {
             "L4Port" => ValueTy::L4Port,
             "NatRuleSetNatType" => ValueTy::NatRuleSetNatType,
             "NatPoolNatType" => ValueTy::NatPoolNatType,
+            "DnsServerSoftware" => ValueTy::DnsServerSoftware,
+            "DnsServerRole" => ValueTy::DnsServerRole,
+            "HostPrefix" => ValueTy::HostPrefix,
             _ => return None,
         })
     }
@@ -374,6 +706,10 @@ impl ValueTy {
             ValueTy::RoutingProtocolProtocol => Some("RoutingProtocolProtocol"),
             ValueTy::ProtocolAdjacencyNetworkType => Some("ProtocolAdjacencyNetworkType"),
             ValueTy::PolicyAction => Some("PolicyAction"),
+            // OPNsense names a NAT section, not its kind: `snatrules` is source
+            // NAT, `onetoone` is static. Junos writes the type itself, so its
+            // dictionary defines no such map and the word is read as it is.
+            ValueTy::NatRuleSetNatType => Some("NatRuleSetNatType"),
             _ => None,
         }
     }
@@ -488,6 +824,14 @@ pub(crate) enum ValueSpec {
     AddressPrefix {
         from: String,
     },
+    /// `Address.value` from two captures of one statement: an address and its
+    /// prefix length, as OPNsense writes them in two elements (`ipaddr`,
+    /// `subnet`). Joined only here, in the binder, after each has been checked
+    /// on its own; the file's own text is never rewritten.
+    InterfaceAddressParts {
+        addr: String,
+        len: String,
+    },
     /// One `StaticRoute.next_hop` from a captured token: an address, or
     /// `name.unit` of an interface unit in the same paste. Appends.
     NextHopFrom {
@@ -522,6 +866,8 @@ pub(crate) enum ValueSpec {
 pub(crate) enum ListTy {
     IpPrefix,
     L4Port,
+    /// `DnsServer.forwarders`: addresses outside the design, in the order the paste says them.
+    IpAddr,
 }
 
 /// Which `NatScope` a capture names.
@@ -565,6 +911,10 @@ pub(crate) struct NodeSpec {
     /// never contain a NUL byte. `None` means the node has no key at all
     /// (e.g. a fieldless singleton `PolicySet` in the OPNsense dictionary).
     pub(crate) key: Option<Vec<String>>,
+    /// `key_const:` -- a word the entry itself states, as the node's key, for a node that is told
+    /// apart from its siblings by what it is and not by anything the paste names (`unbound` and
+    /// `dnsmasq`, two DnsServers on one device, MOD-12). Never both with `key`.
+    pub(crate) key_const: Option<String>,
     /// `true` when this entry should assign `<kind>.ordinal` the moment the
     /// node is FIRST created under its owner — see `load_key`'s neighbour
     /// `ordinal_from_position` on `EdgeSpec` for the edge-side sibling
@@ -1500,6 +1850,28 @@ fn load_node(
         })?),
     };
     let key = load_key(file, id, line, spec, path)?;
+    let key_const = match spec.get("key_const") {
+        None => None,
+        Some(node) => {
+            let word = node.as_str().filter(|w| !w.is_empty()).ok_or_else(|| {
+                err(
+                    file,
+                    line,
+                    DictGate::CaptureArity,
+                    format!("`{id}`: `key_const` is not a word"),
+                )
+            })?;
+            if key.is_some() {
+                return Err(err(
+                    file,
+                    line,
+                    DictGate::CaptureArity,
+                    format!("`{id}`: a node has `key` or `key_const`, not both"),
+                ));
+            }
+            Some(word.to_owned())
+        }
+    };
 
     let owners: Vec<String> = match kind {
         KindSpec::Fixed(k) => vec![k.name().to_owned()],
@@ -1536,6 +1908,7 @@ fn load_node(
             kind,
             owner,
             key,
+            key_const,
             ordinal_on_create,
             fields,
         },
@@ -1869,12 +2242,13 @@ fn load_field(
         let ty = match text {
             "IpPrefix" => ListTy::IpPrefix,
             "L4Port" => ListTy::L4Port,
+            "IpAddr" => ListTy::IpAddr,
             other => {
                 return Err(err(
                     file,
                     line,
                     DictGate::TypeUnknown,
-                    format!("`{id}`: `append_scalar: {other}` is not IpPrefix or L4Port"),
+                    format!("`{id}`: `append_scalar: {other}` is not IpPrefix, L4Port or IpAddr"),
                 ))
             }
         };
@@ -1944,6 +2318,22 @@ fn load_field(
             field,
             value: ValueSpec::NatAction { action },
         });
+    }
+    if let Some(parts) = spec.get("interface_address") {
+        let addr = capture_ref(file, id, line, parts, "addr", path)?;
+        let len = capture_ref(file, id, line, parts, "len", path)?;
+        return match (addr, len) {
+            (Some(addr), Some(len)) => Ok(FieldSpec {
+                field,
+                value: ValueSpec::InterfaceAddressParts { addr, len },
+            }),
+            _ => Err(err(
+                file,
+                line,
+                DictGate::CaptureArity,
+                format!("`{id}`: `interface_address` needs `addr` and `len`"),
+            )),
+        };
     }
     if let Some(from) = capture_ref(file, id, line, spec, "address_prefix", path)? {
         return Ok(FieldSpec {
@@ -2661,6 +3051,26 @@ mod tests {
         assert_eq!(d.token_map("DhGroup", "group999"), None);
     }
 
+    /// ADR-0044 Rule 2: a platform whose dictionary names no secret is redaction-unproven, and a
+    /// paste read as it is refused. Every dictionary the image ships names at least one, so the
+    /// refusal falls only on an engine an operator installed without them.
+    #[test]
+    fn every_shipped_platform_names_a_secret() {
+        let dir = repo_root().join("corpus").join("dict");
+        let mut platforms: Vec<String> = fs::read_dir(&dir)
+            .expect("corpus/dict")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        platforms.sort();
+        assert!(platforms.len() >= 10, "{platforms:?}");
+        for p in &platforms {
+            let d = Dictionary::load_platform(&repo_root(), p).expect("ships");
+            assert!(!d.secret_shapes().is_empty(), "{p} names no secret");
+        }
+    }
+
     /// #104 item 4: a paste is gated by ONE dictionary, the one it sniffed as. A secret
     /// another platform's dictionary names must still be destroyed by the generic
     /// backstop (the secret-word walk), or a paste misread as the wrong platform keeps
@@ -2680,13 +3090,20 @@ mod tests {
         for (owner, d) in platforms.iter().zip(&dicts) {
             for e in d.entries.iter().filter(|e| e.secret.is_some()) {
                 let Some(pos) = e.secret_pos() else { continue };
+                // An SA key as `ip xfrm state` prints it, at the shortest a host takes: one
+                // byte, an HMAC key (`redact::sa_key` cites the sources).
+                let secret = if e.id.starts_with("linux-host/xfrm.") {
+                    "0x5e"
+                } else {
+                    SECRET
+                };
                 let words: Vec<String> = e
                     .path
                     .iter()
                     .enumerate()
                     .map(|(at, seg)| match seg {
                         PathSeg::Literal(t) => t.clone(),
-                        PathSeg::Capture(_) if at == pos => SECRET.to_owned(),
+                        PathSeg::Capture(_) if at == pos => secret.to_owned(),
                         PathSeg::Capture(_) => "x1".to_owned(),
                     })
                     .collect();
@@ -2694,7 +3111,7 @@ mod tests {
                 for (other, g) in platforms.iter().zip(&dicts) {
                     let out = crate::redact_only(line.as_bytes(), g).expect("within caps");
                     assert!(
-                        !out.text.text().contains(SECRET),
+                        !out.text.text().contains(secret),
                         "`{}` ({owner}) survives {other}'s gate: {line}",
                         e.id
                     );
@@ -2703,6 +3120,122 @@ mod tests {
             }
         }
         assert!(checked > 0, "no secret entries were driven");
+    }
+
+    /// The block-config and `ip` packs (ADR-0044 Rule 2's four, engine version 2), written as
+    /// their own devices write them, inside a junos-srx paste: every `secret:` entry of each,
+    /// driven through every set-form gate and every block reader. Where the reader takes the rest
+    /// of the line as the value, the value is two words (`auth sha X priv aes Y` is one), and
+    /// both must go. The statements named one by one are the forms a single-word test missed.
+    /// Values are short passwords a device takes, which trip no shape detector.
+    #[test]
+    fn every_block_pack_secret_is_caught_by_every_gate() {
+        use crate::blockcfg::{ingest_blockcfg, ingest_eos, ingest_unifi};
+        use crate::iproute::ingest_iproute;
+        let load = |p: &str| Dictionary::load_platform(&repo_root(), p).expect("ships");
+        let set_form: Vec<Dictionary> = ["junos-srx", "junos-ex", "edgeos"]
+            .iter()
+            .map(|p| load(p))
+            .collect();
+        let (eos, omada, unifi, host) = (
+            load("eos"),
+            load("omada-sw"),
+            load("unifi-sw"),
+            load("linux-host"),
+        );
+        type Read = fn(&[u8], &Dictionary) -> Result<crate::IngestOutput, crate::IngestRefusal>;
+        let readers: [(&str, &Dictionary, Read); 4] = [
+            ("eos", &eos, ingest_eos),
+            ("omada-sw", &omada, ingest_blockcfg),
+            ("unifi-sw", &unifi, ingest_unifi),
+            ("linux-host", &host, ingest_iproute),
+        ];
+        let gated = |line: &str, secrets: &[&str]| {
+            let paste = format!(
+                "set system host-name r1\nset interfaces ge-0/0/0 unit 0 family inet address 192.0.2.1/24\n{line}\n"
+            );
+            let mut outs: Vec<(String, String)> = set_form
+                .iter()
+                .map(|d| {
+                    let out = crate::redact_only(paste.as_bytes(), d).expect("within caps");
+                    (d.platform().to_owned(), out.text.text().to_owned())
+                })
+                .collect();
+            for (name, d, read) in &readers {
+                let out = read(paste.as_bytes(), d).expect("within caps");
+                outs.push((format!("{name} reader"), out.capture.text().to_owned()));
+            }
+            for (gate, text) in outs {
+                for s in secrets {
+                    assert!(!text.contains(s), "`{s}` survives {gate}: {line}\n{text}");
+                }
+            }
+        };
+        let mut checked = 0;
+        for (_, d, _) in &readers {
+            for e in d.entries.iter().filter(|e| e.secret.is_some()) {
+                let Some(pos) = e.secret_pos() else { continue };
+                let before = match e.path.get(pos.wrapping_sub(1)) {
+                    Some(PathSeg::Literal(t)) => t.as_str(),
+                    _ => "",
+                };
+                // The value as the device writes it after its keyword: the whole rest of the
+                // line where the reader takes it so (the templates and references each
+                // `secrets.yaml` cites).
+                let value = match before {
+                    _ if e.id.starts_with("linux-host/xfrm.") => "0x5e",
+                    "auth" => "sha Ab12cd35 priv aes Pr12cd34",
+                    "auth-md5" | "auth-sha" => "Ab12cd35 priv-des Pr12cd34",
+                    "authentication" => "ietf-md5 key-string 7 Ab12cd35",
+                    "message-digest-key" | "authentication-key" if e.id.contains("ntp") => {
+                        "1 sha1 7 Ab12cd35"
+                    }
+                    "message-digest-key" => "1 md5 7 Ab12cd35",
+                    "authentication-key" => "7 Ab12cd35",
+                    "key" if e.id.contains("isis") => "0 Ab12cd35 level-1",
+                    "key" | "secret" => "7 Ab12cd35",
+                    "auth-port" => "1812 acct-port 1813 key Ab12cd35",
+                    _ => "Ab12cd35",
+                };
+                let words: Vec<String> = e
+                    .path
+                    .iter()
+                    .enumerate()
+                    .map(|(at, seg)| match seg {
+                        PathSeg::Literal(t) => t.clone(),
+                        PathSeg::Capture(_) if at == pos => value.to_owned(),
+                        PathSeg::Capture(_) => "x1".to_owned(),
+                    })
+                    .collect();
+                let secrets: Vec<&str> = value
+                    .split(' ')
+                    .filter(|w| w.starts_with("Ab") || w.starts_with("Pr") || w.starts_with("0x"))
+                    .collect();
+                gated(&words.join(" "), &secrets);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no secret entries were driven");
+        for (line, secrets) in [
+            (
+                "snmp-server user u1 g1 v3 auth sha Au7hpw01 priv aes Pr1vpw01",
+                &["Au7hpw01", "Pr1vpw01"][..],
+            ),
+            (
+                "interface Ethernet1\n   vrrp 1 peer authentication text Vr1t",
+                &["Vr1t"][..],
+            ),
+            (
+                "snmp-server user u1 smode v3 sec-mode authPriv umode read cpwd Ab12cd35",
+                &["Ab12cd35"][..],
+            ),
+            (
+                "snmp-server user u1 auth-sha Au12cd34 priv-des Pr12cd34",
+                &["Au12cd34", "Pr12cd34"][..],
+            ),
+        ] {
+            gated(line, secrets);
+        }
     }
 
     /// #104 item 4, for the dictionaries that came after it. RouterOS and pfSense have
@@ -2783,5 +3316,229 @@ mod tests {
             }
         }
         assert!(checked > 0, "no secret entries were driven");
+    }
+
+    /// Every shipped dictionary, with one extra file of `extra` entries laid over it.
+    fn shipped_with(platform: &str, extra: &str) -> Result<Dictionary, DictError> {
+        let dir = repo_root().join("corpus").join("dict").join(platform);
+        let mut files: Vec<_> = fs::read_dir(&dir)
+            .expect("ships")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "yaml"))
+            .collect();
+        files.sort();
+        let mut sources: Vec<(String, String)> = files
+            .iter()
+            .map(|p| {
+                (
+                    p.file_name().unwrap().to_string_lossy().into_owned(),
+                    fs::read_to_string(p).unwrap(),
+                )
+            })
+            .collect();
+        if !extra.is_empty() {
+            sources.push((
+                "zz-extra.yaml".to_owned(),
+                format!(
+                    "platform: {platform}\nsource: {{ cite: \"test fixture\", read_on: \"2026-12-12\" }}\n\
+                     reviewed_by: x\nentries:\n{extra}"
+                ),
+            ));
+        }
+        let schema = fathom_schema::SchemaTree::load(&repo_root().join("schema")).unwrap();
+        let field_keys = schema
+            .field_keys
+            .iter()
+            .flat_map(|k| k.entries.iter())
+            .map(|(name, key, _)| (name.clone(), *key as u32))
+            .collect();
+        Dictionary::from_sources(&sources, field_keys)
+    }
+
+    fn shapes_of(platform: &str) -> Vec<SecretShape> {
+        Dictionary::load_platform(&repo_root(), platform)
+            .unwrap()
+            .secret_shapes()
+            .iter()
+            .map(|t| SecretShape::parse(t).unwrap_or_else(|| panic!("{t} reads back")))
+            .collect()
+    }
+
+    /// ADR-0044 Rule 2, as the server checks it: every shipped dictionary destroys every
+    /// secret it names, by its own matcher, and writes every one so it reads back.
+    #[test]
+    fn every_shipped_dictionary_keeps_its_own_secrets() {
+        let dir = repo_root().join("corpus").join("dict");
+        let mut checked = 0;
+        for entry in fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()) {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let platform = entry.file_name().to_string_lossy().into_owned();
+            let d = Dictionary::load_platform(&repo_root(), &platform).unwrap();
+            assert_eq!(d.shape_hazards(), Vec::<String>::new(), "{platform}");
+            for shape in shapes_of(&platform) {
+                assert_eq!(d.keeps_secret(&shape), Ok(()), "{platform}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    /// The four ways round a comparison of shape strings, found by the fourth independent
+    /// check of the engines work (12 Dec 2026). Each must be caught by the matcher.
+    #[test]
+    fn a_pack_that_names_a_secret_and_never_matches_it_is_caught() {
+        // 1. Shadowing: a more specific entry with no `secret:` over the shipped LTE PIN.
+        let shadowed = shipped_with(
+            "routeros",
+            "  - { id: routeros/x.lte, path: [interface, lte, default-name, \"$i\", pin, \"$v\"], versions: \"*\", reviewed_by: x }\n",
+        )
+        .expect("compiles");
+        let pin = shapes_of("routeros")
+            .into_iter()
+            .find(|s| {
+                s.path.iter().flatten().any(|w| w == "pin")
+                    && s.path.iter().flatten().any(|w| w == "lte")
+            })
+            .expect("the shipped LTE PIN");
+        let err = shadowed.keeps_secret(&pin).unwrap_err();
+        assert!(
+            err.contains("default-name") && err.contains("destroys nothing"),
+            "{err}"
+        );
+        assert_eq!(
+            shipped_with("routeros", "").unwrap().keeps_secret(&pin),
+            Ok(())
+        );
+
+        // 2. Encoding: one token that reads as two, on the shipped BGP key.
+        let bgp = shapes_of("junos-srx")
+            .into_iter()
+            .find(|s| s.limits.values().any(|t| t.contains("bgp")) && s.path.len() == 4)
+            .expect("the shipped BGP key");
+        let comma = replace_in(
+            "junos-srx",
+            "protocols-bgp.yaml",
+            "where: { proto: [bgp] }\n    secret:",
+            "where: { proto: [\"bgp,ospf\"] }\n    secret:",
+        );
+        assert!(comma.keeps_secret(&bgp).is_err());
+        assert!(
+            !comma.shape_hazards().is_empty(),
+            "a token with a comma is a hazard"
+        );
+
+        // 3. A duplicate `where:` key: the entry can never match.
+        let twice = replace_in(
+            "junos-srx",
+            "protocols-bgp.yaml",
+            "where: { proto: [bgp] }\n    secret:",
+            "where: { proto: [nobody], proto: [bgp] }\n    secret:",
+        );
+        assert!(twice.keeps_secret(&bgp).is_err());
+        assert!(
+            twice.shape_hazards().iter().any(|h| h.contains("twice")),
+            "{:?}",
+            twice.shape_hazards()
+        );
+
+        // 4. A path word with a space in it reads back as two words.
+        let spaced = shipped_with(
+            "junos-srx",
+            "  - { id: junos-srx/x.spaced, path: [system, \"tacplus-server x\", \"$v\"], secret: { label: password }, versions: \"*\", reviewed_by: x }\n",
+        )
+        .expect("compiles");
+        assert!(spaced
+            .shape_hazards()
+            .iter()
+            .any(|h| h.contains("plain word")));
+    }
+
+    /// The fifth independent check (12 Dec 2026): a pack that spells the stand-in word itself, as
+    /// a path literal (a) or a `where:` token (b), must not take the stand-in's edge away from
+    /// real words. The stand-in is made per dictionary, so it never can.
+    #[test]
+    fn a_pack_cannot_spell_the_stand_in_word() {
+        let pin = shapes_of("routeros")
+            .into_iter()
+            .find(|s| {
+                s.path.iter().flatten().any(|w| w == "pin")
+                    && s.path.iter().flatten().any(|w| w == "lte")
+            })
+            .expect("the shipped LTE PIN");
+        let shipped = shipped_with("routeros", "").unwrap();
+        let words = [
+            "fathom-sample-word",
+            "fathom-sample-word-0",
+            "fathom-sample-word-1",
+        ];
+        for word in words {
+            let lit = replace_in(
+                "routeros",
+                "secrets.yaml",
+                "path: [interface, lte, \"$k\", \"$i\", pin, \"$v\"]",
+                &format!("path: [interface, lte, \"$k\", {word}, pin, \"$v\"]"),
+            );
+            assert!(lit.keeps_secret(&pin).is_err(), "(a) with {word}");
+            let limited = replace_in(
+                "routeros",
+                "secrets.yaml",
+                "path: [interface, lte, \"$k\", \"$i\", pin, \"$v\"]",
+                &format!("path: [interface, lte, \"$k\", \"$i\", pin, \"$v\"]\n    where: {{ i: [{word}] }}"),
+            );
+            assert!(limited.keeps_secret(&pin).is_err(), "(b) with {word}");
+        }
+        assert_eq!(shipped.keeps_secret(&pin), Ok(()));
+    }
+
+    /// `versions:` is read for presence only, and the matcher never reads it, so it cannot
+    /// narrow a secret: an entry saying it applies to no version still destroys its secret.
+    #[test]
+    fn versions_is_inert_and_cannot_narrow_a_secret() {
+        let bgp = shapes_of("junos-srx")
+            .into_iter()
+            .find(|s| s.limits.values().any(|t| t.contains("bgp")) && s.path.len() == 4)
+            .unwrap();
+        let none = replace_in(
+            "junos-srx",
+            "protocols-bgp.yaml",
+            "where: { proto: [bgp] }\n    secret: { label: password }\n    versions: \"*\"",
+            "where: { proto: [bgp] }\n    secret: { label: password }\n    versions: \"<0\"",
+        );
+        assert_eq!(none.keeps_secret(&bgp), Ok(()));
+    }
+
+    /// The shipped dictionary for `platform` with the first `from` in `file` replaced.
+    fn replace_in(platform: &str, file: &str, from: &str, to: &str) -> Dictionary {
+        let dir = repo_root().join("corpus").join("dict").join(platform);
+        let mut files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "yaml"))
+            .collect();
+        files.sort();
+        let sources: Vec<(String, String)> = files
+            .iter()
+            .map(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                let text = fs::read_to_string(p).unwrap();
+                let text = if name == file {
+                    assert!(text.contains(from), "{from} in {file}");
+                    text.replacen(from, to, 1)
+                } else {
+                    text
+                };
+                (name, text)
+            })
+            .collect();
+        let schema = fathom_schema::SchemaTree::load(&repo_root().join("schema")).unwrap();
+        let field_keys = schema
+            .field_keys
+            .iter()
+            .flat_map(|k| k.entries.iter())
+            .map(|(name, key, _)| (name.clone(), *key as u32))
+            .collect();
+        Dictionary::from_sources(&sources, field_keys).expect("compiles")
     }
 }

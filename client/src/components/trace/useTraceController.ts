@@ -4,13 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { Document } from '../../document/model';
 import { deviceOfChassis } from '../../document/firmware';
-import type { ChassisView, ClosetView, FixtureView } from '../../document/view';
+import { rackDevices, type ChassisView, type ClosetView, type FixtureView } from '../../document/view';
 import type { TraceResult } from '../../engine/engine';
 import type { Mirror } from '../../engine/mirror';
 import { searchDesign } from '../shell/search';
 import { parseFlow, readAddress } from './traceModel';
 import { createTracePlayer, traceKey } from './tracePlayback';
 import { createTraceStore, type TraceStore } from './traceStore';
+import { cableModes, canStep, clampStep, stepCanvas, stepsOf, type Step, type StepAt } from './traceSteps';
 
 export interface TraceEnd {
   deviceId: string;
@@ -46,12 +47,30 @@ export interface TraceController {
   setFlowText(text: string): void;
   /** Plays the hops again, one by one. */
   replay(): void;
+  /** While stepping through: every step, where it stands, the step the card is on, and each cable's VLAN mode (for
+   * the explainer a cable hop links). Null when not stepping. */
+  stepping: Stepping | null;
+  /** Starts stepping through from the first hop. */
+  startSteps(): void;
+  nextStep(): void;
+  backStep(): void;
+  /** Carries the stepping on into one pool member's walk and its reply (ADR-0093). */
+  walkMember(member: number): void;
+  /** Back to every hop at once. */
+  stopSteps(): void;
+}
+
+export interface Stepping {
+  steps: Step[];
+  at: StepAt;
+  step: Step;
+  modes: ReadonlyMap<string, 'trunk' | 'access'>;
 }
 
 /** The trace end for a device, found by its chassis id wherever it sits: a rack unit, a shelf slot, a wall,
  * desk or ceiling, or nowhere yet. A shelf or surface device's Device is read off the design itself. */
 function endFor(view: Pick<ClosetView, 'racks' | 'unplaced'> & Partial<Pick<ClosetView, 'surfaces'>>, doc: Document | null, chassisId: string): TraceEnd | null {
-  for (const rack of view.racks) for (const c of rack.chassis) if (c.id === chassisId) return endOf(c);
+  for (const rack of view.racks) for (const c of rackDevices(rack)) if (c.id === chassisId) return endOf(c);
   const loose = view.unplaced.find((c) => c.id === chassisId);
   if (loose != null) return endOf(loose);
   const label = offRackLabel(view, chassisId);
@@ -103,6 +122,9 @@ export function useTraceController({ doc, view, boot, mirrorNow, table }: Deps):
   const [result, setResult] = useState<TraceResult | null>(null);
   const [error, setError] = useState('');
   const runRef = useRef(0);
+  const [stepAt, setStepAt] = useState<StepAt | null>(null);
+  // The step the canvas last moved for, so a live edit under the card does not move the camera again.
+  const steppedKey = useRef('');
 
   const flow = parseFlow(flowText);
   const address = target == null ? readAddress(query) : null;
@@ -133,6 +155,9 @@ export function useTraceController({ doc, view, boot, mirrorNow, table }: Deps):
         if (key === playedKey.current) store.set({ ...store.get(), result: r });
         else {
           playedKey.current = key;
+          // A different walk: stepping through the last one ends without moving the camera back to it.
+          steppedKey.current = '';
+          setStepAt(null);
           if (wantFrame.current) player.play(r, (frames.current += 1));
           else player.play(r);
         }
@@ -231,6 +256,8 @@ export function useTraceController({ doc, view, boot, mirrorNow, table }: Deps):
     player.cancel();
     playedKey.current = '';
     wantFrame.current = false;
+    steppedKey.current = '';
+    setStepAt(null);
     store.set({ result: null });
   }, [store, player]);
 
@@ -248,6 +275,62 @@ export function useTraceController({ doc, view, boot, mirrorNow, table }: Deps):
     setTarget(end);
     setQueryText(end.label);
   }, []);
+
+  // Stepping through. Each cable's mode is read off the design only while stepping.
+  const stepOn = stepAt != null && result != null;
+  const modes = useMemo(() => (stepOn ? cableModes(doc) : new Map<string, 'trunk' | 'access'>()), [stepOn, doc]);
+  const stepping = useMemo<Stepping | null>(() => {
+    if (stepAt == null || result == null) return null;
+    const at = clampStep(result, stepAt);
+    const steps = stepsOf(result, at.member);
+    const step = steps[at.position];
+    return step == null ? null : { steps, at, step, modes };
+  }, [stepAt, result, modes]);
+
+  // The canvas follows the card: the step's walk, lit up to it, and the camera on its hop. Leaving the steps frames
+  // the whole path again.
+  useEffect(() => {
+    if (result == null) return;
+    if (stepping == null) {
+      if (steppedKey.current === '') return;
+      steppedKey.current = '';
+      store.set({ ...store.get(), result, revealed: null, focus: null, frame: (frames.current += 1) });
+      return;
+    }
+    const drawn = stepCanvas(result, stepping.step);
+    const key = `${stepping.at.member ?? ''}|${stepping.at.position}`;
+    const moved = key !== steppedKey.current;
+    steppedKey.current = key;
+    const s = store.get();
+    store.set({ ...s, result: drawn.result, revealed: drawn.revealed, focus: drawn.focus, frame: moved ? (frames.current += 1) : s.frame });
+  }, [stepping, result, store]);
+
+  const startSteps = useCallback(() => {
+    if (!canStep(result)) return;
+    player.cancel();
+    setStepAt({ member: null, position: 0 });
+  }, [result, player]);
+
+  const count = stepping?.steps.length ?? 0;
+  const nextStep = useCallback(() => setStepAt((at) => (at == null ? at : { ...at, position: Math.min(at.position + 1, Math.max(0, count - 1)) })), [count]);
+  const backStep = useCallback(
+    () =>
+      setStepAt((at) => {
+        if (at == null) return at;
+        // Back from a member's first hop returns to the pool, on the trace's own walk.
+        if (at.member != null && result != null && at.position <= result.hops.length) return { member: null, position: result.hops.length - 1 };
+        return { ...at, position: Math.max(0, at.position - 1) };
+      }),
+    [result],
+  );
+  const walkMember = useCallback(
+    (member: number) => {
+      if (result == null || result.members[member] == null) return;
+      setStepAt({ member, position: result.hops.length });
+    },
+    [result],
+  );
+  const stopSteps = useCallback(() => setStepAt(null), []);
 
   return {
     open: from != null,
@@ -270,5 +353,11 @@ export function useTraceController({ doc, view, boot, mirrorNow, table }: Deps):
     pick,
     setFlowText,
     replay,
+    stepping,
+    startSteps,
+    nextStep,
+    backStep,
+    walkMember,
+    stopSteps,
   };
 }

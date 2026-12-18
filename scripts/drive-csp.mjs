@@ -43,7 +43,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
-import { base32Decode, totpCode } from './drive-lib/kit.mjs';
+import { base32Decode, totpCode, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const ROOT = process.env.FATHOM_ROOT
   ?? fileURLToPath(new URL('..', import.meta.url));
@@ -51,7 +52,7 @@ const ROOT = process.env.FATHOM_ROOT
 // ground rule 3), so the binary is not always under ./target.
 const TARGET_DIR = process.env.CARGO_TARGET_DIR ?? join(ROOT, 'target');
 const SERVER_BIN = process.env.FATHOM_SERVER_BIN ?? join(TARGET_DIR, 'debug', 'fathom-server');
-const PORT = 18092;
+const PORT = await freePort();
 const SERVER_URL = `http://127.0.0.1:${PORT}`;
 const DB_NAME = 'fathom_place_csp';
 const RUNTIME_URL = runtimeUrl(DB_NAME);
@@ -86,18 +87,6 @@ function psql(sql, { allowFailure = false } = {}) {
   return sh('psql', ['-d', superuserUrl('postgres'), '-qc', sql], {
     allowFailure,
   });
-}
-
-async function waitForHttp(url, attempts = 100) {
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      const response = await fetch(url);
-      return response;
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error(`${url} never answered`);
 }
 
 let serverProc = null;
@@ -360,7 +349,7 @@ async function main() {
       check('an organisation exists but holds no design to open', true, `${organisations} organisation(s)`);
     } else {
       // The first button on a design row is Racks (`home/Home.tsx`).
-      await tab.locator('.home__design-row .home__btn').first().click();
+      await tab.locator('.home__design-row .btn').first().click();
       await tab.waitForTimeout(2500);
       check('a design opened in Racks', (await tab.locator('.home').count()) === 0);
       await sample("a design's rack view");
@@ -372,7 +361,7 @@ async function main() {
   // script could not reach before the first run had happened. ADR-0057
   // decision 4 persists this browser's account session on this origin, so
   // it is signed out first — otherwise a visit here would just restore Home.
-  await tab.click('.home__panel .home__btn');
+  await tab.click('.home__panel .btn');
   await tab.waitForSelector('#signin-password', { timeout: 15000 });
   await visit('the sign-in door', `${SERVER_URL}/`, async () => {
     await tab.waitForSelector('#signin-password', { timeout: 15000 });

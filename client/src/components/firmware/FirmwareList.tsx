@@ -9,10 +9,18 @@ import { STATE_WORD, ownTargetLines } from '../../document/firmware';
 import { listPlans } from '../../document/plans';
 import type { FirmwareApi } from './context';
 import { CopyButton } from './parts';
+import { SparesBehindLine } from './SpareRows';
 import { BADGE_WORD, VENDOR_TABS, behindByModel, behindQuery, filterImageRows, imageRows, runningQuery, type FwImageRow, type Vendor } from './images';
 import './firmware.css';
 
 export const FIRMWARE_OFF_WORDS = 'Firmware isn’t on for this server yet. It needs a writable folder at /var/lib/fathom/firmware: the compose.yaml in the repository mounts one, so update the stack to it (or add that mount to yours) and redeploy with the newest image. The server’s log says which is missing.';
+
+/** Why + Upload image is greyed (#245), or null when it can be used. Off wins: nobody can upload then. */
+export function uploadOffWhy(status: FirmwareApi['server']['status'], canStage: boolean): string | null {
+  if (status === 'off') return 'Upload is off until firmware is on for this server (the note above says how).';
+  if (!canStage) return 'Only someone with Firmware or Steward can upload images.';
+  return null;
+}
 
 export interface FirmwareListProps {
   api: FirmwareApi;
@@ -65,6 +73,7 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
   const behindTotal = behind.reduce((n, b) => n + b.deviceIds.length, 0);
   const own = useMemo(() => ownTargetLines(api.doc), [api.doc]);
   const { status } = api.server;
+  const uploadWhy = uploadOffWhy(status, api.canStage);
 
   return (
     <div className="fw-page" data-testid="firmware-list">
@@ -91,11 +100,14 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
           ))}
         </div>
         <span className="fw-toolbar__grow" />
-        {api.canStage && status !== 'off' ? (
-          <button type="button" className="fw-btn fw-shine" onClick={onUpload}>
-            + Upload image
-          </button>
+        {uploadWhy != null ? (
+          <span className="fw-toolbar__why" id="fw-upload-why">
+            {uploadWhy}
+          </span>
         ) : null}
+        <button type="button" className="btn fw-shine" onClick={onUpload} disabled={uploadWhy != null} aria-describedby={uploadWhy != null ? 'fw-upload-why' : undefined}>
+          + Upload image
+        </button>
       </div>
 
       <div className="fw-table" role="table" aria-label="Firmware images">
@@ -132,7 +144,7 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
             <span role="cell" className="fw-mono fw-muted" title={r.sha256 || undefined}>
               {r.sha256 ? (
                 <>
-                  {shortHash(r.sha256)} <CopyButton text={r.sha256} label="Copy" className="fw-btn btn-quiet" />
+                  {shortHash(r.sha256)} <CopyButton text={r.sha256} label="Copy" className="btn btn-quiet" />
                   {r.image?.changedAtUnix != null ? <span className="fw-error"> Changed on the server, won't be sent</span> : null}
                 </>
               ) : (
@@ -169,11 +181,9 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
           {all.length === 0
             ? status === 'loading'
               ? 'Reading what the server holds…'
-              : api.canStage && status !== 'off'
+              : uploadWhy == null
                 ? 'No images yet. Upload one, or choose a version on a model page.'
-                : api.canEdit
-                  ? 'No images yet. Choose a version on a model page.'
-                  : 'No images yet.'
+                : `No images yet. ${uploadWhy}${api.canEdit ? ' You can still choose a version on a model page.' : ''}`
             : 'Nothing matches.'}
         </p>
       ) : null}
@@ -201,7 +211,7 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
               </span>
               <span role="cell">
                 {api.canEdit && state === 'behind' ? (
-                  <button type="button" className="fw-btn btn-quiet" onClick={() => api.planUpgrade([device.deviceId])}>
+                  <button type="button" className="btn btn-quiet" onClick={() => api.planUpgrade([device.deviceId])}>
                     Plan an upgrade
                   </button>
                 ) : null}
@@ -217,7 +227,7 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
           <span style={{ position: 'relative' }}>
             <button
               type="button"
-              className="fw-btn"
+              className="btn"
               onClick={() => {
                 if (behind.length === 1) api.planUpgrade(behind[0]!.deviceIds);
                 else setPickModel(!pickModel);
@@ -239,6 +249,7 @@ export function FirmwareList({ api, onOpenImage, onOpenModel, onOpenDevices, onU
           </span>
         ) : null}
       </div>
+      <SparesBehindLine doc={api.doc} onOpenModel={onOpenModel} />
     </div>
   );
 }

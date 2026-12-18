@@ -280,6 +280,16 @@ span.shell-bar__tab {
   color: var(--ink);
 }
 
+/* UI review r1 (ui-r1-editor-lens): a lens that changes nothing in this view stays in its place, faded; its hover
+   says why. */
+.shell-lens.shell-lens--off,
+.shell-lens.shell-lens--off:hover {
+  color: var(--muted);
+  opacity: 0.45;
+  background: transparent;
+  cursor: default;
+}
+
 .shell-lens--on,
 .shell-lens--on:not(:disabled):hover {
   background: var(--control-on);
@@ -652,15 +662,19 @@ button.shell-search {
   cursor: pointer;
 }
 
+/* Outlined in the caution colour, never a solid fill (UI-SPEC "colour only where the eye should go";
+   sign-off ui-r1-rules). */
 .shell-admin-pill {
   margin-right: 8px;
-  padding: 2px 8px;
-  background: #b45309;
-  color: #fff;
+  padding: 1px 7px;
+  background: transparent;
+  color: var(--caution);
   border-radius: var(--radius-control);
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
   font-size: var(--t-micro);
   line-height: 14px;
-  border: none;
+  border: var(--rule-hair) solid var(--caution);
   font-family: inherit;
   box-shadow: none;
 }
@@ -672,7 +686,7 @@ button.shell-admin-pill {
 .shell-account {
   width: var(--control-h);
   height: var(--control-h);
-  border-radius: 50%;
+  border-radius: var(--radius-control);
   box-shadow: none;
   background: var(--ink);
   color: var(--page);
@@ -690,7 +704,7 @@ button.shell-admin-pill {
 .shell-shortcuts-btn {
   width: var(--control-h);
   height: var(--control-h);
-  border-radius: 50%;
+  border-radius: var(--radius-control);
   border: var(--rule-hair) solid var(--control-line);
   background: transparent;
   color: var(--muted);
@@ -792,6 +806,12 @@ button.shell-admin-pill {
 .shell-popover__row:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--control-on);
   box-shadow: none;
+}
+
+.shell-popover__rule {
+  height: 0;
+  margin: var(--s1) 0;
+  border-top: var(--rule-hair) solid var(--hairline);
 }
 
 .shell-popover__row--current {
@@ -1118,6 +1138,8 @@ button.shell-admin-pill {
 .sample-chip p {
   margin: 0;
   line-height: 1.4;
+  /* In the design's menu the rows do not wrap; a sentence here must. */
+  white-space: normal;
 }
 .sample-chip__confirm {
   display: flex;
@@ -1256,50 +1278,16 @@ button.shell-admin-pill {
 .shell-canvas-bar .jump-trail:empty {
   display: none;
 }
-/* Sign-off r147: Back makes room for itself. The row opens for it and closes up behind it, so the tools beside it
-   slide along instead of jumping. One column that grows from nothing to Back's own width; the gap the row keeps
-   after it grows with it. Its still copy (`shell/ghost.ts`) is what the row closes up behind. */
-.shell-canvas-bar .jump-trail {
-  display: grid;
-  grid-template-columns: 1fr;
-  animation: jump-trail-in var(--m-layout) var(--m-ease) backwards;
+/* Sign-off ui-r1-rules, "a stable tool row" (it replaces r147's growing column): Back always holds its place, faded
+   while there is nowhere to go back to, so nothing beside it moves. While a device's Inside is open, its own Back
+   (drawn into the same slot) is the one Back. */
+.shell-canvas-bar__slot[data-slot='jump-trail']:has(.inside-back) .jump-trail {
+  display: none;
 }
-.shell-canvas-bar .jump-trail .jump-trail__bar {
-  animation: jump-trail-clip var(--m-layout);
+.shell-canvas-bar .inside-back {
+  margin: 0;
 }
-.shell-canvas-bar .jump-trail[data-ghost] {
-  animation: jump-trail-out var(--m-pop) var(--m-ease) both !important;
-}
-.shell-canvas-bar .jump-trail[data-ghost] .jump-trail__bar {
-  overflow: hidden;
-}
-@keyframes jump-trail-in {
-  from {
-    grid-template-columns: 0fr;
-    margin-right: calc(-1 * var(--s2));
-    opacity: 0;
-  }
-}
-@keyframes jump-trail-out {
-  to {
-    grid-template-columns: 0fr;
-    margin-right: calc(-1 * var(--s2));
-    opacity: 0;
-  }
-}
-/* Only while the column grows are the buttons cut at its edge; after that their focus rings are whole again. */
-@keyframes jump-trail-clip {
-  from,
-  to {
-    overflow: hidden;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .shell-canvas-bar .jump-trail,
-  .shell-canvas-bar .jump-trail .jump-trail__bar {
-    animation: none;
-  }
-}
+
 .shell-canvas-bar__group:has(> .shell-canvas-bar__slot[data-slot='canvas-tools']:empty) {
   padding-left: var(--s2);
 }

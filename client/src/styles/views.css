@@ -8,7 +8,7 @@
   flex: none;
 }
 
-.vgroup > * + * {
+.vgroup > :where(:not(:first-child)) {
   margin-left: -1px;
 }
 

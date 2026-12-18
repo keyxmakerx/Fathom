@@ -16,7 +16,10 @@ import {
   mayWork,
   missingAtOpen,
   overdueRuleWords,
+  forYouWords,
   readyForYou,
+  sendBackTargets,
+  sentBackTo,
   setsUsed,
   signOff,
   whereItIs,
@@ -157,6 +160,40 @@ describe('where an order stands, and who may do what', () => {
     expect(waiting({ steward: true })).toEqual({ may: true });
     expect(waiting({})).toMatchObject({ may: false });
     expect(waiting({ teams: { 'T-net': { on: true, roles: [], powers: ['approve_plans'] } } })).toEqual({ may: true });
+  });
+
+  it('puts a sign-off waiting for you first in the "for you" line, and offers send-back targets nearest first', () => {
+    const waiting = (you: Record<string, unknown>) => {
+      const o = order({}, you);
+      o.lanes[0].stages[1] = { ...o.lanes[0].stages[1], status: 'awaiting_sign_off', jobs: [{ ...o.lanes[0].stages[1].jobs[0], status: 'done' }] };
+      return o;
+    };
+    expect(forYouWords(waiting({ steward: true }))).toBe('Sign off Design');
+    expect(forYouWords(waiting({}))).toBeNull();
+    expect(forYouWords(waiting({ account: 'A-opener', steward: true }))).toBeNull();
+    expect(forYouWords(order())).toBe('Pick the port');
+    expect(sendBackTargets(order(), 'design').map((s) => s.id)).toEqual(['design', 'order']);
+    expect(sendBackTargets(order(), 'nowhere')).toEqual([]);
+  });
+
+  it('shows the latest send-back on the stage it went back to, until that stage is done', () => {
+    const o = order({
+      history: [
+        { seq: 1, at: 10, by: 'A-opener', action: 'open', detail: {} },
+        { seq: 2, at: 20, by: 'A-boss', action: 'send_back', detail: { stage: 'design', to: 'order', reason: 'Old' } },
+        { seq: 3, at: 30, by: 'A-boss', action: 'send_back', detail: { stage: 'design', to: 'design', reason: 'Wrong block' } },
+      ],
+    });
+    expect(sentBackTo(o, 'design')).toEqual({ by: 'A-boss', at: 30, from: 'Design', reason: 'Wrong block' });
+    expect(sentBackTo(o, 'order')).toBeNull();
+    expect(sentBackTo(o, 'provision')).toBeNull();
+  });
+
+  it('says a stage sent back in place of its sign-off apart from a job’s send-back', () => {
+    const o = order();
+    expect(historyWords(o, 'send_back', { stage: 'design', to: 'design', reason: 'Wrong block' })).toBe('sent Design back instead of signing it off: “Wrong block”');
+    expect(historyWords(o, 'send_back', { stage: 'design', to: 'order', reason: 'No contract' })).toBe('sent Design back to Order Management instead of signing it off: “No contract”');
+    expect(historyWords(o, 'send_back', { job: 'port', reason: 'x' })).toBe('sent the order back from Pick the port: “x”');
   });
 
   it('lets a lead or a Steward cancel the order, nobody else', () => {

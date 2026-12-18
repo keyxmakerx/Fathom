@@ -21,6 +21,7 @@ import { edgesOut, findNode, type Document } from '../document/model';
 import { fitSupply, removeSupply } from '../document/supplies';
 import { listTags, removeTag, renameTag, tagObject, untagObject } from '../document/tags';
 import { redo, undo, undoSteps } from '../document/undo';
+import { treeDictionaries } from './treeDictionaries';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../public/engine/fathom_wasm.wasm');
@@ -32,8 +33,8 @@ if (!existsSync(WASM_PATH)) {
 let incremental: Engine;
 let oracle: Engine;
 beforeAll(async () => {
-  incremental = await Engine.init(fileLoader(WASM_PATH));
-  oracle = await Engine.init(fileLoader(WASM_PATH));
+  incremental = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
+  oracle = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
 });
 
 function rng(seed: number): () => number {

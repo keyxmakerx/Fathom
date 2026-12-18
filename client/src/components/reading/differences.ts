@@ -68,7 +68,7 @@ export function shortName(name: string): string {
   return dot > 0 && !/^\d+\.\d+\.\d+\.\d+$/.test(name) ? name.slice(0, dot) : name;
 }
 
-function sameName(a: string, b: string): boolean {
+export function sameName(a: string, b: string): boolean {
   return shortName(a).toLowerCase() === shortName(b).toLowerCase();
 }
 

@@ -57,6 +57,14 @@ use crate::keys::KeyRing;
 use crate::repo::{AccountId, OrganisationId, RepoError};
 use crate::sessions::{Assurance, PrincipalKind, VerifiedSession};
 
+mod health;
+mod requests;
+pub use health::{AdminCheck, HealthFacts, ADMIN_CHECKS, FLAG_DECISIONS};
+pub(crate) use requests::account_never_set_up;
+pub use requests::{
+    ConsolePending, PendingOperatorRequest, PendingSettingChange, SeatAwaitingSetup, SpentSetup,
+};
+
 // ---------------------------------------------------------------------------
 // The labels
 // ---------------------------------------------------------------------------
@@ -375,6 +383,24 @@ impl core::fmt::Display for OperatorError {
 
 impl std::error::Error for OperatorError {}
 
+impl OperatorError {
+    /// A session-plane failure met inside an operator act (ending a disabled account's
+    /// sessions, #50). Storage failures keep their own variant; anything else is a stored row
+    /// that did not verify, which is what every other variant of `SessionError` reachable from
+    /// `sessions::end_other_sessions` means.
+    fn from_session(e: crate::sessions::SessionError) -> Self {
+        use crate::sessions::SessionError as S;
+        match e {
+            S::Db(e) => OperatorError::Db(e),
+            S::Pool(e) => OperatorError::Pool(e),
+            S::Chain(e) => OperatorError::Chain(e),
+            S::Repo(e) => OperatorError::Repo(e),
+            S::Authority(e) => OperatorError::Authority(e),
+            _ => OperatorError::Unverifiable("session row"),
+        }
+    }
+}
+
 impl From<tokio_postgres::Error> for OperatorError {
     fn from(e: tokio_postgres::Error) -> Self {
         Self::Db(e)
@@ -650,6 +676,15 @@ pub struct Operator {
     pub address: Option<String>,
 }
 
+/// One account as Admin › Accounts lists it (`OperatorStore::list_accounts`).
+#[derive(Clone, Debug)]
+pub struct AccountListRow {
+    pub id: String,
+    pub address: String,
+    pub display_name: String,
+    pub disabled: bool,
+}
+
 impl Operator {
     /// §5.5's sentence for the console: *"created by X, never independently
     /// signed in"*, beside every operator until that stops being true.
@@ -688,11 +723,19 @@ impl Operator {
     /// could second THIS requester and asks for a second signature only if there
     /// is one. With nobody, the request stands alone **with the delay**, which
     /// decision 3 says quorum 1 never removes.
-    pub fn is_eligible_to_second(&self, requester: &str, now_unix: i64) -> bool {
-        self.id != requester
-            && self.created_by.as_deref() != Some(requester)
+    pub fn is_eligible_to_second(&self, requester: &Operator, now_unix: i64) -> bool {
+        self.id != requester.id
+            && !sponsor_pair(self, requester)
             && self.counts_towards_quorum(now_unix)
     }
+}
+
+/// ADR-0108: a requester and the seat they asked for are a sponsor pair, and neither may ever
+/// second the other's requests. Otherwise one person could ask for a seat, take its setup code
+/// themselves, and be both signatures. `0015` §G's trigger refuses one direction (a seconder the
+/// requester created); this is both, and every two-admin act checks it here.
+pub fn sponsor_pair(a: &Operator, b: &Operator) -> bool {
+    a.created_by.as_deref() == Some(b.id.as_str()) || b.created_by.as_deref() == Some(a.id.as_str())
 }
 
 /// One pending change — a setting or an operator — as §5.3 stores it.
@@ -941,6 +984,11 @@ impl OperatorStore {
 
     pub fn deployment(&self) -> &str {
         &self.deployment
+    }
+
+    /// The key ring, for an operator act another module writes (`engines.rs`).
+    pub(crate) fn ring(&self) -> &KeyRing {
+        &self.ring
     }
 
     pub fn pool(&self) -> &Pool {
@@ -1464,6 +1512,18 @@ impl OperatorStore {
             )
             .await?;
         }
+
+        // 4b. ADR-0100: passkeys stand beside the app code too, so they go with it, sealed
+        // against this recovery's entry. Under the session custody this transaction holds.
+        crate::passkeys::retire_all_for_recovery(
+            &tx,
+            &row_key,
+            &account,
+            recorded.seq,
+            recovered_at,
+        )
+        .await
+        .map_err(|_| OperatorError::Corrupt("passkeys"))?;
 
         // 5. The seat hold, cleared -- fix (f). See the count above.
         if hold_cleared {
@@ -2970,8 +3030,9 @@ impl OperatorStore {
 
     /// §1.1's "disable / re-enable an account".
     ///
-    /// A disabled account's live sessions stop at their next request, because
-    /// `sessions::verify_pending` re-reads the row in the authorising transaction.
+    /// A disabled account's sessions end here, recorded as sign-outs (ASVS 5.0.0 7.4.2, #50); before
+    /// that change they only stopped at their next request, because `sessions::verify_pending`
+    /// re-reads the row, and came back if the account was re-enabled.
     /// §1.1 also requires notifying every steward of every scope the account holds;
     /// **that notice is not built** (no mail path in this build).
     pub async fn set_account_disabled(
@@ -3004,7 +3065,7 @@ impl OperatorStore {
                 entry_type,
                 &[
                     ("account", Json::Str(account.to_string())),
-                    ("operator", Json::Str(acting)),
+                    ("operator", Json::Str(acting.clone())),
                     ("session", Json::Str(operator.id().to_string())),
                 ],
             ),
@@ -3021,9 +3082,23 @@ impl OperatorStore {
         if changed == 0 {
             return Err(OperatorError::NotFound("account"));
         }
-
         tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
             .await?;
+
+        // ASVS 5.0.0 7.4.2 (#50): disabling ends every session, recorded as sign-outs in this
+        // transaction, so re-enabling the account later brings none of them back.
+        if disabled {
+            crate::sessions::end_every_session_of_disabled_account(
+                &tx,
+                &self.ring,
+                &self.deployment,
+                account,
+                Some(&acting),
+            )
+            .await
+            .map_err(OperatorError::from_session)?;
+        }
+
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(())
@@ -3256,6 +3331,110 @@ impl OperatorStore {
         Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
     }
 
+    /// Every account on the server, by id, sign-in address, display name and
+    /// whether it is turned off: what Admin › Accounts needs to offer a picker
+    /// instead of a typed id (UI review r1, 2026-12-11). Recorded as an operator
+    /// read, as every register page is.
+    ///
+    /// **Nothing here an operator could not already reach.** Admin makes these
+    /// accounts at an address and a name, turns them off by id, and the register
+    /// (`list_operators`) and the AI page (ADR-0072 decision 24) already show a
+    /// name and an address read the same way: the account custody beside the
+    /// operator one, dropped again before commit. Only these four columns are
+    /// read; credentials stay where they are. The system account (`0074`) is
+    /// left out: it signs in nowhere and cannot be invited or turned off.
+    pub async fn list_accounts(
+        &self,
+        operator: &VerifiedSession,
+    ) -> Result<Vec<AccountListRow>, OperatorError> {
+        self.record_read(operator, "accounts").await?;
+        let acting = self.acting_operator(operator)?;
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_operator_custody(&tx).await?;
+        self.check_operator_live(&tx, &acting).await?;
+        tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
+            .await?;
+        let rows = tx
+            .query(
+                "SELECT id, email, display_name, disabled_at IS NOT NULL \
+                   FROM accounts WHERE id <> $1 ORDER BY created_at, id",
+                &[&crate::system_account::SYSTEM_ACCOUNT_ID],
+            )
+            .await?;
+        tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
+            .await?;
+        leave_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(rows
+            .iter()
+            .map(|row| AccountListRow {
+                id: row.get(0),
+                address: row.get(1),
+                display_name: row.get(2),
+                disabled: row.get(3),
+            })
+            .collect())
+    }
+
+    /// The names Admin › Activity shows in its Who column (UI review r1). An
+    /// entry names an `account`, or an `operator` for an act on the console;
+    /// an operator is shown as the account that holds the custody
+    /// (`operator_account_bindings`, ADR-0055 decision 1), so one person reads
+    /// as one name whichever hat they wore. An operator with no binding (made
+    /// before decision 1) keeps its own register name.
+    ///
+    /// Answers `id -> (account id, display name)`, for every id asked about
+    /// that resolves. Read as `list_operators` reads: operator and account
+    /// custody, dropped again before commit.
+    pub async fn activity_names(
+        &self,
+        accounts: &[String],
+        operators: &[String],
+    ) -> Result<BTreeMap<String, (String, String)>, OperatorError> {
+        let mut out = BTreeMap::new();
+        if accounts.is_empty() && operators.is_empty() {
+            return Ok(out);
+        }
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_operator_custody(&tx).await?;
+        tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
+            .await?;
+        if !accounts.is_empty() {
+            for row in tx
+                .query(
+                    "SELECT id, display_name FROM accounts WHERE id = ANY($1)",
+                    &[&accounts],
+                )
+                .await?
+            {
+                let id: String = row.get(0);
+                out.insert(id.clone(), (id, row.get(1)));
+            }
+        }
+        if !operators.is_empty() {
+            for row in tx
+                .query(
+                    "SELECT o.id, COALESCE(a.id, ''), COALESCE(a.display_name, o.display_name) \
+                       FROM operators o \
+                       LEFT JOIN operator_account_bindings b ON b.operator_id = o.id \
+                       LEFT JOIN accounts a ON a.id = b.account_id \
+                      WHERE o.id = ANY($1)",
+                    &[&operators],
+                )
+                .await?
+            {
+                out.insert(row.get(0), (row.get(1), row.get(2)));
+            }
+        }
+        tx.execute("SELECT set_config('app.account_custody', 'no', true)", &[])
+            .await?;
+        leave_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(out)
+    }
+
     // -----------------------------------------------------------------------
     // §5.3, §5.4, §5.5 — settings and the interlock
     // -----------------------------------------------------------------------
@@ -3422,6 +3601,8 @@ impl OperatorStore {
         if row.facts.requested_by == acting {
             return Err(OperatorError::SecondedByTheRequester);
         }
+        self.refuse_sponsor_pair(&tx, &acting, &row.facts.requested_by)
+            .await?;
         if row.facts.seconded_by.is_some()
             || row.facts.cancelled_at_unix != 0
             || row.facts.applied_at_unix != 0
@@ -4064,6 +4245,8 @@ impl OperatorStore {
         if row.requested_by == acting {
             return Err(OperatorError::SecondedByTheRequester);
         }
+        self.refuse_sponsor_pair(&tx, &acting, &row.requested_by)
+            .await?;
         if row.seconded_by.is_some() || row.cancelled_at_unix != 0 || row.applied_at_unix != 0 {
             return Err(OperatorError::NotYetEffective);
         }
@@ -4135,7 +4318,7 @@ impl OperatorStore {
     /// is no scheduler (`0014` §C).
     pub async fn apply_due_operator_requests(&self) -> Result<Vec<Invitation>, OperatorError> {
         let mut client = self.pool.get().await?;
-        let tx = client.transaction().await?;
+        let mut tx = client.transaction().await?;
         enter_operator_custody(&tx).await?;
         enter_enrolment_custody(&tx).await?;
 
@@ -4153,11 +4336,22 @@ impl OperatorStore {
             )
             .await?;
 
+        // ADR-0108: each request applies inside a savepoint of its own, so one that fails is
+        // rolled back alone and logged, and neither blocks the others nor the register that
+        // called this sweep.
         let mut issued = Vec::new();
         for row in &rows {
             let id: String = row.get(0);
-            if let Some(invitation) = self.apply_operator_request(&tx, &id).await? {
-                issued.push(invitation);
+            let one = tx.savepoint("apply_operator_request").await?;
+            match self.apply_operator_request(&one, &id).await {
+                Ok(invitation) => {
+                    one.commit().await?;
+                    issued.extend(invitation);
+                }
+                Err(e) => {
+                    tracing::error!(request = %id, error = %e, "a due operator request could not apply");
+                    one.rollback().await?;
+                }
             }
         }
 
@@ -4444,7 +4638,10 @@ impl OperatorStore {
     /// verb above starts here, takes a `&VerifiedSession` (which only
     /// `sessions::verify_pending` can make), and refuses anything that is not an
     /// operator session.
-    fn acting_operator(&self, session: &VerifiedSession) -> Result<String, OperatorError> {
+    pub(crate) fn acting_operator(
+        &self,
+        session: &VerifiedSession,
+    ) -> Result<String, OperatorError> {
         if session.kind() != PrincipalKind::Operator {
             return Err(OperatorError::NotAnOperator);
         }
@@ -4459,7 +4656,7 @@ impl OperatorStore {
     /// that check and this statement (a session verified a microsecond before the
     /// disabling commits must not go on to act). Same transaction as the act, so
     /// what it reads is what the act writes against (`0014` finding 3).
-    async fn check_operator_live(
+    pub(crate) async fn check_operator_live(
         &self,
         tx: &Transaction<'_>,
         operator: &str,
@@ -6118,12 +6315,14 @@ impl OperatorStore {
         &self,
         tx: &Transaction<'_>,
         token: &[u8],
-    ) -> Result<String, OperatorError> {
+    ) -> Result<SpentSetup, OperatorError> {
         let row = self.spend_token(tx, token, Purpose::Setup).await?;
         let operator = row
             .operator_id
             .clone()
             .ok_or(OperatorError::Corrupt("enrolment token subject"))?;
+        // ADR-0108: a code another admin issued only ever sets a first password.
+        let first_setup_only = row.issued_by != operator;
 
         let redeemed = chains::append_site(
             tx,
@@ -6141,7 +6340,10 @@ impl OperatorStore {
         )
         .await?;
         self.mark_redeemed(tx, &row, redeemed.seq).await?;
-        Ok(operator)
+        Ok(SpentSetup {
+            operator,
+            first_setup_only,
+        })
     }
 
     /// **Is this a live `purpose = 'setup'` token?** Says which operator it is for,
@@ -6580,15 +6782,18 @@ pub async fn eligible_seconders_for(
         .query("SELECT id FROM operators ORDER BY id", &[])
         .await?;
     let now = now_unix();
-    let mut count = 0i64;
+    let mut register = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: String = row.get(0);
-        let operator = verify_operator_row(tx, ring, &id).await?;
-        if operator.is_eligible_to_second(requester, now) {
-            count += 1;
-        }
+        register.push(verify_operator_row(tx, ring, &id).await?);
     }
-    Ok(count)
+    let Some(requester) = register.iter().find(|o| o.id == requester) else {
+        return Ok(0);
+    };
+    Ok(register
+        .iter()
+        .filter(|o| o.is_eligible_to_second(requester, now))
+        .count() as i64)
 }
 
 /// **The quorum for a request made by `requester`**: `min(2, 1 + eligible
@@ -6672,10 +6877,24 @@ impl OperatorStore {
         display_name: &str,
         created_by: &str,
     ) -> Result<String, OperatorError> {
-        if let Some(row) = tx
-            .query_opt("SELECT id FROM accounts WHERE email = $1", &[&address])
+        // `accounts` is read under `app.account_custody` (`0018` §E): without it the row that
+        // exists is invisible, and the INSERT below meets the unique address instead. The
+        // caller's setting is put back as it was.
+        let before: Option<String> = tx
+            .query_one("SELECT current_setting('app.account_custody', true)", &[])
             .await?
-        {
+            .get(0);
+        tx.execute("SELECT set_config('app.account_custody', 'yes', true)", &[])
+            .await?;
+        let existing = tx
+            .query_opt("SELECT id FROM accounts WHERE email = $1", &[&address])
+            .await?;
+        tx.execute(
+            "SELECT set_config('app.account_custody', $1, true)",
+            &[&before.unwrap_or_default()],
+        )
+        .await?;
+        if let Some(row) = existing {
             return Ok(row.get(0));
         }
 
@@ -7454,31 +7673,16 @@ impl OperatorStore {
             &crate::firmware_settings::OrgOwn::default(),
         );
         let organisations = crate::firmware_settings::operator_list(&tx, &self.ring).await?;
-        let recent =
-            chains::recent_site_entries(&tx, &self.ring, None, FIRMWARE_HISTORY_SCAN).await?;
+        let history = chains::site_history(
+            &tx,
+            &self.ring,
+            &FIRMWARE_HISTORY_TYPES,
+            FIRMWARE_HISTORY_SCAN,
+        )
+        .await?;
         leave_custody(&tx).await?;
         tx.commit().await?;
 
-        let mut history = Vec::new();
-        for entry in recent {
-            if !FIRMWARE_HISTORY_TYPES.contains(&entry.entry_type.as_str()) {
-                continue;
-            }
-            let mut m = match entry.metadata.as_deref().map(Json::parse_canonical) {
-                Some(Ok(Json::Obj(m))) => m,
-                _ => {
-                    let mut m = BTreeMap::new();
-                    m.insert("verifies".to_string(), Json::Bool(false));
-                    m
-                }
-            };
-            m.remove("entry_type");
-            m.remove("session");
-            m.insert("seq".to_string(), Json::Int(entry.seq));
-            m.insert("type".to_string(), Json::Str(entry.entry_type));
-            m.insert("at_unix".to_string(), Json::Int(entry.at_unix));
-            history.push(Json::Obj(m));
-        }
         let mut m = BTreeMap::new();
         m.insert("on".to_string(), Json::Bool(true));
         m.insert("file".to_string(), file.to_json());

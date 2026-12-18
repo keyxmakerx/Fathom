@@ -86,7 +86,7 @@
     { "hostname": "desktop-1", "role": "other", "place": { "surface": "desk", "x": 700, "y": 100 }, "ports": [{ "label": "eth0", "connector": "rj45" }], "face": "rear" },
     { "hostname": "printer-1", "role": "other", "place": { "surface": "desk", "x": 1300, "y": 100 }, "ports": [{ "label": "eth0", "connector": "rj45" }], "face": "rear" },
     { "hostname": "camera-1", "role": "other", "place": { "surface": "wall", "x": 300, "y": 2200 }, "ports": [{ "label": "eth0", "connector": "rj45" }], "face": "rear" },
-    { "hostname": "camera-2", "role": "other", "place": { "surface": "wall", "x": 1700, "y": 2200 }, "ports": [{ "label": "eth0", "connector": "rj45" }], "face": "rear" }
+    { "hostname": "camera-2", "role": "other", "place": { "surface": "wall", "x": 1450, "y": 2200 }, "ports": [{ "label": "eth0", "connector": "rj45" }], "face": "rear" }
   ],
   "cables": [
     { "a": "router-1:9", "outside": "ISP modem", "sheath": "black", "label": "WAN" },

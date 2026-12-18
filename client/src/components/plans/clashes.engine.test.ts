@@ -17,6 +17,7 @@ import { edgesOut, emptyDocument, type Document } from '../../document/model';
 import { addStep, createPlan, markDone, startPlan, TYPED_AS_WRITTEN, type StepEdit } from '../../document/plans';
 import { clashNote, heldOn, offerNote, runningFrom, windowWords, withOrders, type PlanClashes } from './clashes';
 import type { OrderHold } from '../../api/orders';
+import { treeDictionaries } from '../../engine/treeDictionaries';
 
 const WASM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../public/engine/fathom_wasm.wasm');
 
@@ -30,7 +31,7 @@ const allow = () => null;
 let mirror: Mirror;
 beforeAll(async () => {
   if (!existsSync(WASM)) throw new Error(`${WASM} is missing; run bash scripts/build-wasm.sh first. This suite does not fall back to a stub.`);
-  mirror = new Mirror(await Engine.init(fileLoader(WASM)));
+  mirror = new Mirror(await Engine.init(fileLoader(WASM), treeDictionaries()));
 });
 
 const clashesOf = (doc: Document, planId: string): PlanClashes => {
@@ -123,7 +124,7 @@ describe('the engine finds the clashes the page shows', () => {
     const a = plan(l.doc, 'Move uplinks', [{ t: 'cable', a: l.p2, b: l.p3 }], '2026-11-04T22:00', '2026-11-05T02:00');
     const hold = (over: Partial<OrderHold>): OrderHold => ({
       order: 'ord-1', number: 12, code: 'DIA', name: 'Dedicated internet', job: 'patch', jobName: 'Patch the port', team: 'team-9',
-      field: 'edge_port', design: 'here', device: l.sw1, port: l.p2, ...over,
+      field: 'edge_port', design: 'here', device: l.sw1, port: l.p2, meets: [], ...over,
     });
     const holds = [
       hold({}),

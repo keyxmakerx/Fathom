@@ -294,7 +294,7 @@ export function conflict(
   requestingActor?: string,
   /** Live sessions: another person's later field write does not refuse the undo; that field is skipped instead.
    * A field written on something the undo would remove still refuses. */
-  opts?: { skipChangedFields?: boolean },
+  opts?: { skipChangedFields?: boolean; anyLater?: boolean },
 ): UndoConflict | undefined {
   const batch = doc.batches.find((b) => b.id === batchId);
   if (!batch) throw new UnknownReferenceError(batchId, 'a batch');
@@ -321,7 +321,9 @@ export function conflict(
   const index = doc.batches.indexOf(batch);
   for (const later of doc.batches.slice(index + 1)) {
     const laterActor = batchActor(doc, later);
-    if (laterActor === undefined || laterActor === actor) continue;
+    // Undo passes over its author's own later work, which is theirs to lose. Putting back a colleague's change
+    // (sign-off d49) does not: their later work depends on it as much as anyone's does.
+    if (laterActor === undefined || (laterActor === actor && opts?.anyLater !== true)) continue;
     const hit = laterHit(doc, later, removed, direct, written, skipFields);
     if (hit !== undefined) {
       return {
@@ -364,26 +366,9 @@ export class UndoConflictError extends Error {
 // ---------------------------------------------------------------------------
 // Reversal
 
-/** `crates/fathom-graph/src/op.rs`'s `LABEL_MAX_BYTES`, mirrored rather than
- * imported (it is `pub(crate)`, not part of the schema or the wire): the
- * bound a batch label is refused past, so "undo of <label>"/"redo of
- * <label>" never mints a label the engine would refuse. */
-export const LABEL_MAX_BYTES = 60;
+import { LABEL_MAX_BYTES, truncateUtf8 } from './batchLabel';
 
-/** Cut `s` at `maxBytes` UTF-8 bytes, on a character boundary — never
- * mid-codepoint. */
-export function truncateUtf8(s: string, maxBytes: number = LABEL_MAX_BYTES): string {
-  const encoder = new TextEncoder();
-  // Every UTF-16 unit is at least one byte, so nothing past `maxBytes` units can fit.
-  let end = Math.min(s.length, maxBytes);
-  while (end > 0 && encoder.encode(s.slice(0, end)).length > maxBytes) {
-    end -= 1;
-  }
-  // Never leave half of a surrogate pair.
-  const last = end > 0 ? s.charCodeAt(end - 1) : 0;
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return s.slice(0, end);
-}
+export { LABEL_MAX_BYTES, truncateUtf8 };
 
 function markAbsent(doc: Document, elementId: string, at: number): Document {
   if (findNode(doc, elementId)) {
@@ -569,7 +554,7 @@ function reverseBatch(
   doc: Document,
   batchId: string,
   opts: { actor: string; now: number },
-  prefix: 'undo' | 'redo',
+  prefix: 'undo' | 'redo' | 'put back',
   skipped?: SkippedField[],
 ): Document {
   const target = doc.batches.find((b) => b.id === batchId);
@@ -577,7 +562,11 @@ function reverseBatch(
 
   const { actor, now } = opts;
 
-  const c = conflict(doc, batchId, actor, { skipChangedFields: skipped !== undefined });
+  // A put back is anyone's change, so whose it is is not asked; every later change to the same things refuses it.
+  const c =
+    prefix === 'put back'
+      ? conflict(doc, batchId, undefined, { anyLater: true })
+      : conflict(doc, batchId, actor, { skipChangedFields: skipped !== undefined });
   if (c) throw new UndoConflictError(c);
 
   let working = doc;
@@ -626,6 +615,14 @@ export function undo(doc: Document, batchId: string, opts: { actor: string; now:
 /** Redo: the undo of the undo — same mechanism, labelled "redo of <label>". */
 export function redo(doc: Document, undoBatchId: string, opts: { actor: string; now: number }): Document {
   return reverseBatch(doc, undoBatchId, opts, 'redo');
+}
+
+/** Sign-off d49: a Steward puts back a colleague's change, as a new change naming whose it reverses
+ * ("put back of <label>", `reverses` set). Refused, by name, where any later change touches the same things, and
+ * as Undo is for a recorded plan or a change no single account made. The server lets only a Steward of the
+ * design's folder save it. */
+export function putBack(doc: Document, batchId: string, opts: { actor: string; now: number }): Document {
+  return reverseBatch(doc, batchId, opts, 'put back');
 }
 
 /** `undo` for a live design: a field another person has written since is left

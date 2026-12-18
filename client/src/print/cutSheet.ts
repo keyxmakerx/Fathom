@@ -2,7 +2,7 @@
 // row per port, free ports included) — racked, shelved, surfaced or not placed.
 import { deriveNetworks, type VlanRow } from '../document/networks-derive';
 import type { Document } from '../document/model';
-import type { CableView, ChassisView, ClosetView, FixtureView, PortView, RackView } from '../document/view';
+import { rackDevices, rackSpot, type CableView, type ChassisView, type ClosetView, type FixtureView, type PortView, type RackView } from '../document/view';
 import { unitRangeLabel } from './units';
 
 const ABSENT = '—';
@@ -40,7 +40,7 @@ export function buildLookup(view: ClosetView): { owners: Map<string, PortOwner>;
   }
 
   for (const rack of view.racks) {
-    for (const c of rack.chassis) addPorts(c.id, c.hostname || ABSENT, [...c.ports, ...c.psuInlets]);
+    for (const c of rackDevices(rack)) addPorts(c.id, c.hostname || ABSENT, [...c.ports, ...c.psuInlets]);
     for (const shelf of rack.shelves) {
       for (const occ of shelf.occupants) addPorts(occ.id, occ.label || ABSENT, occ.ports);
     }
@@ -103,7 +103,7 @@ function portRowsOf(
 }
 
 function rackPlacementLabel(rack: Pick<RackView, 'label' | 'heightU' | 'unitNumbering'>, c: Pick<ChassisView, 'positionU' | 'heightU'>): string {
-  return `Rack ${rack.label} · U${unitRangeLabel(rack.heightU, rack.unitNumbering, c.positionU, c.heightU)}`;
+  return `Rack ${rack.label} · ${rackSpot(c, () => `U${unitRangeLabel(rack.heightU, rack.unitNumbering, c.positionU, c.heightU)}`)}`;
 }
 
 /** Every device in `view`, one block each — racked, then shelved, then
@@ -117,7 +117,7 @@ export function buildCutSheet(doc: Document, view: ClosetView): CutSheetDevice[]
   const rowsFor = (list: readonly PortView[]) => portRowsOf(list, cablesById, owners, ports, vlanRows);
 
   for (const rack of view.racks) {
-    const sorted = [...rack.chassis].sort((a, b) => b.positionU - a.positionU);
+    const sorted = [...rackDevices(rack)].sort((a, b) => b.positionU - a.positionU);
     for (const c of sorted) {
       devices.push({
         key: c.id,

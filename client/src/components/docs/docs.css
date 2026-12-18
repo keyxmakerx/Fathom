@@ -338,3 +338,323 @@
 .device-photo__confirm {
   margin-top: var(--s1);
 }
+
+/* UI review r1 (polish): "+ Add a doc" in a panel is the same quiet button as "+ Add a field", at the left. */
+.docs-section__add {
+  align-self: flex-start;
+  text-align: left;
+}
+
+/* #59 device docs and runbooks. */
+
+.doc-kind {
+  display: inline-block;
+  padding: 0 var(--s1);
+  border: var(--rule-hair) solid var(--ink);
+  font-size: var(--t-micro);
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* A link to a thing or a doc: a small boxed name that opens it. */
+.doc-chip {
+  display: inline;
+  padding: 0 var(--s1);
+  border: var(--rule-hair) solid var(--control-line);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--t-small);
+  line-height: 1.5;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.doc-chip:hover {
+  border-color: var(--ink);
+}
+
+.doc-chip--gone {
+  color: var(--muted);
+  border-style: dashed;
+  cursor: default;
+}
+
+/* Facts read off the design: marked by a black left edge, never a colour. */
+.doc-facts {
+  margin: var(--s3) 0;
+  padding: var(--s2) var(--s3);
+  border-left: 3px solid var(--ink);
+  background: var(--control-on);
+}
+
+.doc-facts__head {
+  margin-bottom: var(--s1);
+  font-size: var(--t-micro);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.doc-facts__rows {
+  margin: 0;
+}
+
+.doc-facts__row {
+  display: grid;
+  grid-template-columns: 6em 1fr;
+  gap: var(--s2);
+}
+
+.doc-facts__row dt {
+  color: var(--muted);
+}
+
+.doc-facts__row dd,
+.doc-facts__line {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.doc-facts__mono {
+  font-family: var(--mono);
+}
+
+.doc-facts__more,
+.doc-facts__missing {
+  margin: var(--s1) 0 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--t-small);
+}
+
+.docs-body-field {
+  position: relative;
+}
+
+.docs-picker {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  max-height: 16em;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--s1) 0;
+  list-style: none;
+  background: var(--pop-bg);
+  -webkit-backdrop-filter: var(--pop-blur);
+  backdrop-filter: var(--pop-blur);
+  box-shadow: var(--shadow-pop);
+  border: var(--rule-hair) solid var(--control-line);
+}
+
+.docs-picker__item {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: var(--s1) var(--s3);
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.docs-picker li[aria-selected='true'] .docs-picker__item,
+.docs-picker__item:hover {
+  background: var(--control-on);
+  box-shadow: inset var(--rule-sel) 0 0 var(--ink);
+}
+
+.docs-picker__what,
+.docs-picker__none {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.docs-picker__none {
+  padding: var(--s1) var(--s3);
+}
+
+.docs-insert {
+  margin-bottom: var(--s3);
+}
+
+.docs-field--kind {
+  max-width: 14em;
+}
+
+.docs-page__tools {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  margin-bottom: var(--s3);
+}
+
+.docs-mentions {
+  margin-top: var(--s4);
+}
+
+.docs-mentions h2 {
+  margin: 0 0 var(--s2);
+  font-size: var(--t-micro);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.docs-mentions__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+.docs-device-page {
+  margin-bottom: var(--s4);
+}
+
+.docs-device-page__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s2);
+}
+
+.docs-device-page__title {
+  font-weight: 700;
+}
+
+.docs-device-page--none .docs-note {
+  margin-top: var(--s2);
+}
+
+.doc-history__pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+}
+
+.doc-history__compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18em, 1fr));
+  gap: var(--s3);
+}
+
+.doc-history__compare > div {
+  border: var(--rule-hair) solid var(--hairline);
+  padding: var(--s2) var(--s3);
+  min-width: 0;
+}
+
+.doc-history__side {
+  font-size: var(--t-micro);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.doc-history__text {
+  margin: var(--s1) 0 0;
+  font-family: var(--mono);
+  font-size: var(--t-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Tracked changes, UI-SPEC: struck for what went, bold for what came. */
+.doc-history__text del {
+  color: var(--muted);
+}
+
+.doc-history__text ins {
+  text-decoration: none;
+  font-weight: 700;
+}
+
+.doc-history__restore {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s3);
+  margin: var(--s3) 0;
+}
+
+.doc-history__restore .docs-note {
+  margin: 0;
+}
+
+.doc-history__restore .btn-main {
+  white-space: nowrap;
+}
+
+/* Version and When take what they need on one line; Who and Comment share the rest. */
+.doc-history__list th:first-child,
+.doc-history__list th:nth-child(3),
+.doc-history__list td:nth-child(3) {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.doc-history__list tr {
+  cursor: pointer;
+}
+
+.doc-history__list tr.is-picked td:first-child {
+  box-shadow: inset var(--rule-sel) 0 0 var(--ink);
+}
+
+/* Printing a doc prints its page alone, facts drawn as they stand, in ink on white. */
+@media print {
+  body.docs-printing * {
+    visibility: hidden;
+  }
+
+  body.docs-printing .docs-print,
+  body.docs-printing .docs-print * {
+    visibility: visible;
+    color: black;
+  }
+
+  body.docs-printing .react-flow,
+  body.docs-printing .drawing {
+    display: none;
+  }
+
+  /* Every box holding the page lets it reach the paper's top left. */
+  body.docs-printing *:has(.docs-print) {
+    position: static !important;
+    transform: none !important;
+    overflow: visible !important;
+  }
+
+  body.docs-printing .docs-print {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    max-width: none;
+    overflow: visible;
+    background: white;
+  }
+
+  body.docs-printing .docs-print .no-print {
+    display: none;
+  }
+
+  body.docs-printing .doc-facts {
+    background: none;
+    border-left-color: black;
+    break-inside: avoid;
+  }
+
+  body.docs-printing .doc-chip {
+    border-color: #888;
+  }
+}

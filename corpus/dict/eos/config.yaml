@@ -135,7 +135,7 @@ entries:
         - { as: n0, kind: "@interface_like", key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }
         - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" }, { field: families, append_enum: Family.ethernet_switching } ] }
       edges:
-        - { kind: VlanMember, from: n1, to: { by_name: { kind: Vlan, from: "$v" } } }
+        - { kind: VlanMember, from: n1, to: { by_name: { kind: Vlan, from: "$v" } }, fields: [ { field: native, const_bool: true } ] }
     versions: "*"
     reviewed_by: <named human>
 

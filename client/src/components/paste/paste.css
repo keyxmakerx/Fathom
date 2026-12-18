@@ -119,3 +119,66 @@
   appearance: auto;
   margin: 0 var(--s2) 0 0;
 }
+
+/* MOD-8 — the Docker paste card: the same card, a list of ticks. */
+.paste-card--docker {
+  width: min(40rem, calc(100% - 2 * var(--s4)));
+}
+.paste-docker__host {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: var(--s2) 0;
+}
+.paste-docker__host select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--page);
+  border: var(--rule-hair) solid var(--hairline);
+  padding: var(--s1) var(--s2);
+}
+.paste-docker__list {
+  list-style: none;
+  margin: var(--s2) 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.paste-docker__list label {
+  display: grid;
+  grid-template-columns: auto max-content 1fr;
+  gap: var(--s2);
+  align-items: baseline;
+}
+.paste-docker__list input {
+  appearance: auto;
+  margin: 0;
+}
+.paste-docker__name {
+  font-family: var(--mono);
+}
+.paste-docker__meta {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.paste-docker__missing {
+  border: var(--rule-hair) solid var(--hairline);
+  margin: var(--s2) 0;
+  padding: var(--s1) var(--s3);
+}
+.paste-docker__missing legend {
+  color: var(--muted);
+  padding: 0 var(--s1);
+}
+.paste-docker__skipped {
+  margin: var(--s2) 0;
+}
+.paste-docker__skipped summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.paste-docker__skipped ul {
+  margin: var(--s1) 0 0;
+  padding-left: var(--s4);
+}

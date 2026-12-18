@@ -292,6 +292,11 @@ pub const SWEEP_BATCH: i64 = 256;
 /// its own variable when a deployment needs one.
 pub const SETUP_STATE_MAX_PER_SOURCE: i32 = 600;
 
+/// How many view links one source may open in a [`SignInLimits::window`] (#50). A link opens
+/// at most 60 times an hour on its own (`view_links::OPENS_PER_HOUR`); this bounds a source
+/// trying many tokens, or many links, the setup-state way.
+pub const VIEW_LINK_OPENS_MAX_PER_SOURCE: i32 = 600;
+
 /// §13 item 7's shape, which the design does not specify. See
 /// `migrations/0013_sessions.sql` §D for the argument and
 /// `migrations/0014_session_hardening.sql` §0 for the correction to it; this
@@ -815,6 +820,9 @@ pub struct VerifiedSession {
     kind: PrincipalKind,
     assurance: Assurance,
     expires_at_unix: i64,
+    /// When the session was issued, from its sealed row: what an organisation's sign-out
+    /// time is compared with ([`open_tenant_context`]).
+    issued_at_unix: i64,
 }
 
 impl VerifiedSession {
@@ -1090,6 +1098,20 @@ pub enum SessionError {
     /// sign-in costs **three** source units (challenge, probe, completion) and
     /// [`SignInLimits::defaults`] carries fifteen of them per window.
     SecondFactorNeeded,
+    /// [`SessionError::SecondFactorNeeded`], for an account that also holds live passkeys:
+    /// their credential ids, for the second step's `allowCredentials` (ADR-0100). Told only
+    /// after the password verified, and rolled back the same way.
+    SecondFactorNeededWithPasskeys(Vec<Vec<u8>>),
+}
+
+impl SessionError {
+    /// Either second-factor answer: the probe that rolls back.
+    pub fn is_second_factor_needed(&self) -> bool {
+        matches!(
+            self,
+            Self::SecondFactorNeeded | Self::SecondFactorNeededWithPasskeys(_)
+        )
+    }
 }
 
 impl core::fmt::Display for SessionError {
@@ -1171,6 +1193,12 @@ impl core::fmt::Display for SessionError {
                  verification code as well; no session is issued and the request costs its \
                  source one unit of the sign-in budget",
             ),
+            Self::SecondFactorNeededWithPasskeys(ids) => write!(
+                f,
+                "this account holds a confirmed authenticator and {} passkey(s), so its sign-in \
+                 needs a verification code or a passkey as well",
+                ids.len()
+            ),
         }
     }
 }
@@ -1232,6 +1260,9 @@ pub struct SessionStore {
     /// [`AddressCheckMode::Site`] so a deployment built before this keeps its
     /// operator plane bound without a config change.
     address_check: AddressCheckMode,
+    /// ADR-0100: where passkeys are scoped, from `FATHOM_PUBLIC_URL`. `None` refuses every
+    /// assertion and lists no passkeys at the second step.
+    passkey_rp: Option<crate::webauthn::RelyingParty>,
 }
 
 /// What [`SessionStore::verify_account_endorsement`] returns: enough for its
@@ -1266,7 +1297,14 @@ impl SessionStore {
             limits,
             lifetime,
             address_check: AddressCheckMode::default(),
+            passkey_rp: None,
         }
+    }
+
+    /// ADR-0100: the relying party passkeys are checked against, set once at startup.
+    pub fn with_passkeys(mut self, rp: Option<crate::webauthn::RelyingParty>) -> Self {
+        self.passkey_rp = rp;
+        self
     }
 
     /// `FATHOM_SESSION_ADDRESS_CHECK`, set once at startup (`main.rs`). A
@@ -1485,6 +1523,23 @@ impl SessionStore {
         &self,
         attempt: &SignInAttempt<'_>,
     ) -> Result<SignedIn, SessionError> {
+        self.sign_in_with_second_factor(attempt, b"").await
+    }
+
+    /// [`SessionStore::sign_in_with_credentials`] with a passkey assertion as the second factor
+    /// in place of `totp_code` (ADR-0100): `LP(credential_id) ‖ LP(clientDataJSON) ‖
+    /// LP(authenticatorData) ‖ LP(signature)`, or empty. The account plane only, and never
+    /// beside a code: one second factor per attempt.
+    pub async fn sign_in_with_second_factor(
+        &self,
+        attempt: &SignInAttempt<'_>,
+        passkey: &[u8],
+    ) -> Result<SignedIn, SessionError> {
+        if !passkey.is_empty()
+            && (attempt.kind != PrincipalKind::Account || !attempt.totp_code.is_empty())
+        {
+            return Err(SessionError::Malformed("passkey"));
+        }
         let SignInAttempt {
             kind,
             session_pubkey,
@@ -1538,7 +1593,7 @@ impl SessionStore {
             return Err(e);
         }
 
-        let outcome = self.attempt_sign_in(&tx, attempt).await;
+        let outcome = self.attempt_sign_in(&tx, attempt, passkey).await;
 
         // **ADR-0056 decision 3: the second-factor probe is a ROLLBACK, not a
         // refusal, and costs one source unit.**
@@ -1570,9 +1625,15 @@ impl SessionStore {
         // **A wrong credential on the same account is untouched**: it never
         // reaches this arm, and is still sealed, counted, generic, and consumes
         // the nonce.
-        if matches!(outcome, Err((_, _, SessionError::SecondFactorNeeded))) {
-            tx.rollback().await?;
-            return Err(SessionError::SecondFactorNeeded);
+        if let Err((_, _, e)) = &outcome {
+            if e.is_second_factor_needed() {
+                let e = match outcome {
+                    Err((_, _, e)) => e,
+                    Ok(_) => unreachable!("matched as an error above"),
+                };
+                tx.rollback().await?;
+                return Err(e);
+            }
         }
 
         let result = match outcome {
@@ -1697,20 +1758,42 @@ impl SessionStore {
     /// wants; a page reload is not, and an unauthenticated caller choosing how
     /// fast the sealed audit grows is the amplifier `0014` §B is written against.
     pub async fn check_setup_state_budget(&self, source: &str) -> Result<(), SessionError> {
+        self.check_page_budget("setup-state", SETUP_STATE_MAX_PER_SOURCE, source)
+            .await
+    }
+
+    /// `POST /view-links/open`'s per-source budget (#50): a page load by someone with no
+    /// account, so a bucket of its own for the reason [`Self::check_setup_state_budget`] gives,
+    /// at [`VIEW_LINK_OPENS_MAX_PER_SOURCE`]. Counted before the token is looked up, so a source
+    /// guessing tokens spends its budget whatever it guesses.
+    pub async fn check_view_link_budget(&self, source: &str) -> Result<(), SessionError> {
+        self.check_page_budget("view-link", VIEW_LINK_OPENS_MAX_PER_SOURCE, source)
+            .await
+    }
+
+    /// One page-load bucket: `bucket:` + the source under the `source` kind, in the sign-in
+    /// window and table, with no sealed entry. Also a signed-in act's own bucket, keyed by
+    /// account (`mail-confirm`, ADR-0106).
+    pub(crate) async fn check_page_budget(
+        &self,
+        bucket: &str,
+        max: i32,
+        source: &str,
+    ) -> Result<(), SessionError> {
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         enter_session_custody(&tx).await?;
-        let key = format!("setup-state:{source}");
+        let key = format!("{bucket}:{source}");
         let count = self.count_attempt(&tx, "source", &key).await?.unwrap_or(0);
         leave_session_custody(&tx).await?;
         tx.commit().await?;
 
-        if count > SETUP_STATE_MAX_PER_SOURCE {
+        if count > max {
             // The line names the bucket, not the person: a source address is what
             // an operator needs to see a flood by.
             tracing::info!(
                 bucket = %key,
-                "a source has spent its setup-state budget for this window"
+                "a source has spent a page-load budget for this window"
             );
             return Err(SessionError::RateLimited {
                 retry_after_seconds: seconds_left_in_window(self.limits.window),
@@ -1778,7 +1861,8 @@ impl SessionStore {
         leave_session_custody(&tx).await?;
         tx.commit().await?;
 
-        let within = count <= self.limits.max_per_account;
+        // A third of a sign-in's budget (3 at the default 10): each one mails a real person.
+        let within = count <= (self.limits.max_per_account / 3).max(1);
         if !within {
             // The log line says a bucket closed and names no address: the keyed
             // hash is not a name to anybody holding the log either.
@@ -1911,6 +1995,7 @@ impl SessionStore {
         &self,
         tx: &Transaction<'_>,
         attempt: &SignInAttempt<'_>,
+        passkey: &[u8],
     ) -> Result<(String, SignedIn), (Option<AccountBucket>, &'static str, SessionError)> {
         let SignInAttempt {
             kind,
@@ -2329,6 +2414,8 @@ impl SessionStore {
         // ADR-0057 decision 2: whether this sign-in itself verified a TOTP code,
         // for the row's `totp_verified_at`.
         let mut totp_verified_now = false;
+        // ADR-0100: the passkey that was the second factor, when one was.
+        let mut passkey_used: Option<crate::passkeys::PasskeyUse> = None;
 
         if by_password {
             let row = credentials
@@ -2347,6 +2434,20 @@ impl SessionStore {
                 ));
             }
 
+            // **The site chain's lock before the account row's** (2026-12-11). The second
+            // factor below writes `accounts` (the app code's last step) and so locks the row;
+            // a disable takes the chain lock first and then updates the same row. Taking the
+            // chain lock here, after the password's argon2id so sign-ins do not queue behind
+            // each other's hashing, gives both the same order, so they wait rather than
+            // deadlock. The lock is the one `append_site` takes below, held to commit.
+            chains::lock_site(tx, &self.deployment).await.map_err(|_| {
+                (
+                    Some(AccountBucket::Account(account.clone())),
+                    "database",
+                    SessionError::Corrupt("site chain lock"),
+                )
+            })?;
+
             // The app code, when one is enrolled. Six digits is a TOTP code;
             // anything else is tried as a backup code (resolution 3), so a lost
             // phone is recoverable without a second form field.
@@ -2361,26 +2462,78 @@ impl SessionStore {
                 //
                 // An account with NO confirmed authenticator falls through to the
                 // branch below and still gets its `A0` session on an empty code.
-                if totp_code.is_empty() {
+                if totp_code.is_empty() && passkey.is_empty() {
+                    // ADR-0100: an account with passkeys is told their ids here, after the
+                    // password, so the second step can offer them.
+                    let ids = crate::passkeys::live_credential_ids(tx, &account)
+                        .await
+                        .map_err(|_| {
+                            (
+                                Some(AccountBucket::Account(account.clone())),
+                                "database",
+                                SessionError::Corrupt("passkeys"),
+                            )
+                        })?;
+                    let needed = if ids.is_empty() || self.passkey_rp.is_none() {
+                        SessionError::SecondFactorNeeded
+                    } else {
+                        SessionError::SecondFactorNeededWithPasskeys(ids)
+                    };
                     return Err((
                         Some(AccountBucket::Account(account)),
                         "second_factor_needed",
-                        SessionError::SecondFactorNeeded,
+                        needed,
                     ));
                 }
-                let checked = self
-                    .check_second_factor(tx, &account, row, totp_code)
+                if !passkey.is_empty() {
+                    // ADR-0100. Refused exactly as a wrong code is, and counted the same.
+                    let checked = crate::passkeys::verify_at_sign_in(
+                        tx,
+                        &self.ring,
+                        self.passkey_rp.as_ref(),
+                        &account,
+                        &challenge,
+                        passkey,
+                    )
                     .await
-                    .map_err(|e| (Some(AccountBucket::Account(account.clone())), "totp", e))?;
-                if !checked {
-                    return Err((
-                        Some(AccountBucket::Account(account)),
-                        "totp_refused",
-                        SessionError::PasswordRefused,
-                    ));
+                    .map_err(|e| {
+                        let e = match e {
+                            crate::passkeys::PasskeyError::Unverifiable(what) => {
+                                SessionError::Unverifiable(what)
+                            }
+                            crate::passkeys::PasskeyError::Db(e) => SessionError::Db(e),
+                            _ => SessionError::Corrupt("passkey"),
+                        };
+                        (Some(AccountBucket::Account(account.clone())), "passkey", e)
+                    })?;
+                    match checked {
+                        Ok(used) => passkey_used = Some(used),
+                        Err(reason) => {
+                            return Err((
+                                Some(AccountBucket::Account(account)),
+                                reason,
+                                SessionError::PasswordRefused,
+                            ))
+                        }
+                    }
+                } else {
+                    let checked = self
+                        .check_second_factor(tx, &account, row, totp_code)
+                        .await
+                        .map_err(|e| (Some(AccountBucket::Account(account.clone())), "totp", e))?;
+                    if !checked {
+                        return Err((
+                            Some(AccountBucket::Account(account)),
+                            "totp_refused",
+                            SessionError::PasswordRefused,
+                        ));
+                    }
                 }
                 assurance = Assurance::A0T;
-                totp_verified_now = true;
+                // ADR-0100 decision 11: only a typed code mints the grace token and the
+                // freshness the console's Site step and the re-authentication routes accept. A
+                // passkey answers this sign-in's second step and nothing after it.
+                totp_verified_now = passkey_used.is_none();
             } else {
                 // No app code yet. A steward with no operator custody gets a full
                 // `A0` session (design §5.1) and reaches the screen that sets one
@@ -2399,6 +2552,15 @@ impl SessionStore {
             }
         }
 
+        // ADR-0100: a passkey that was not what this sign-in checked is refused, never ignored.
+        if !passkey.is_empty() && passkey_used.is_none() {
+            return Err((
+                Some(AccountBucket::Account(account)),
+                "passkey_not_expected",
+                SessionError::SignInRefused,
+            ));
+        }
+
         // The key is recorded on the row only when it is what established the
         // session. `0013`'s `CHECK ((assurance = 'A1') = (evidence_sig IS NOT
         // NULL))` still holds: `A0` and `A0T` carry neither.
@@ -2415,6 +2577,43 @@ impl SessionStore {
         let digest = key
             .as_ref()
             .map(|_| evidence_digest(&challenge, evidence_sig));
+        // **A disable that races this sign-in** (People's attack round, 2026-12-11). The
+        // `disabled_at` read above ran before the site chain's lock, so a disable that committed
+        // since would miss this session. Take that lock (already held after a password; taking
+        // it twice is harmless) and read it again: a disable appends its own entry first, so it
+        // has either committed, and is seen now, or waits for this commit and then ends this
+        // session. The row is held FOR SHARE so a disable's UPDATE waits for this transaction
+        // whatever order it locks in. Before this sign-in's own entry, so a refusal here leaves
+        // no `account_signin` beside its `account_signin_failed`.
+        if kind == PrincipalKind::Account {
+            chains::lock_site(tx, &self.deployment).await.map_err(|_| {
+                (
+                    Some(AccountBucket::Account(account.clone())),
+                    "database",
+                    SessionError::Corrupt("site chain lock"),
+                )
+            })?;
+            let still = tx
+                .query_opt(
+                    "SELECT disabled_at IS NULL FROM accounts WHERE id = $1 FOR SHARE",
+                    &[&account],
+                )
+                .await
+                .map_err(|e| {
+                    (
+                        Some(AccountBucket::Account(account.clone())),
+                        "database",
+                        SessionError::Db(e),
+                    )
+                })?;
+            if !matches!(still, Some(ref r) if r.get::<_, bool>(0)) {
+                return Err((
+                    Some(AccountBucket::Account(account.clone())),
+                    "account_disabled",
+                    SessionError::SignInRefused,
+                ));
+            }
+        }
         // §7.2 names both; which one this is is the one fact a reader of the site
         // chain can group by without the metadata key.
         let entry_type = match kind {
@@ -2447,7 +2646,20 @@ impl SessionStore {
                             None => Json::Null,
                         },
                     ),
-                ],
+                ]
+                .into_iter()
+                // ADR-0100: which passkey, only when one was the second factor, so every
+                // other sign-in's entry keeps the bytes it had.
+                .chain(passkey_used.iter().flat_map(|used| {
+                    [
+                        ("passkey", Json::Str(used.id.clone())),
+                        (
+                            "passkey_user_verified",
+                            Json::Str(used.user_verified.to_string()),
+                        ),
+                    ]
+                }))
+                .collect::<Vec<_>>(),
             ),
         )
         .await
@@ -2587,6 +2799,18 @@ impl SessionStore {
                 SessionError::Db(e),
             )
         })?;
+
+        // ADR-0085: a sign-in from a new browser and network is mailed. Never fails the sign-in.
+        if kind == PrincipalKind::Account {
+            crate::mail::notices::signed_in(
+                tx,
+                &self.ring,
+                &account,
+                row.bound_address_class.as_deref(),
+                row.browser_label.as_deref(),
+            )
+            .await;
+        }
 
         Ok((
             account.clone(),
@@ -3374,20 +3598,11 @@ impl SessionStore {
         // (4) The principal — on both planes.
         set_account_id(tx, &row.principal_id).await?;
         match row.principal_kind {
-            PrincipalKind::Account => {
-                let disabled: Option<bool> = tx
-                    .query_opt(
-                        "SELECT disabled_at IS NOT NULL FROM accounts WHERE id = $1",
-                        &[&row.principal_id],
-                    )
-                    .await?
-                    .map(|r| r.get(0));
-                match disabled {
-                    Some(false) => {}
-                    Some(true) => return Err(SessionError::AccountDisabled),
-                    None => return Err(SessionError::NoSuchSession),
-                }
-            }
+            PrincipalKind::Account => match repo::account_disabled(tx, &row.principal_id).await? {
+                Some(false) => {}
+                Some(true) => return Err(SessionError::AccountDisabled),
+                None => return Err(SessionError::NoSuchSession),
+            },
             // **A suspended operator stops at the next request**, as `0013` §A
             // says of a disabled account and by the same mechanism: a column
             // re-read inside the transaction that will also authorise, never a
@@ -3596,6 +3811,7 @@ impl SessionStore {
             kind: row.principal_kind,
             assurance: row.assurance,
             expires_at_unix: row.expires_at_unix,
+            issued_at_unix: row.issued_at_unix,
         })
     }
 
@@ -3767,13 +3983,116 @@ impl SessionStore {
         Ok(summaries)
     }
 
+    /// #50's Signed-in browsers for a whole organisation, or for one member of it: only
+    /// sessions that have opened `organisation` (#86). The caller has checked the asker
+    /// stewards it.
+    pub async fn list_in_organisation(
+        &self,
+        organisation: &str,
+        member: Option<&str>,
+    ) -> Result<(Vec<OrganisationSession>, bool), SessionError> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_organisation_sessions(&tx, organisation).await?;
+        let found = query_sessions_in_organisation(&tx, organisation, member).await?;
+        leave_session_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(found)
+    }
+
+    /// An administrator ends one of `member`'s sessions, **only if it has opened
+    /// `organisation`** (#86). Anything else, a session of someone else or one used only
+    /// elsewhere, is [`SessionError::NoSuchSession`], the same answer a made-up id gets.
+    pub async fn end_one_in_organisation(
+        &self,
+        organisation: &str,
+        member: &str,
+        session_id: &str,
+        by: &str,
+    ) -> Result<(), SessionError> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_organisation_sessions(&tx, organisation).await?;
+        let found = tx
+            .query_opt(
+                "SELECT 1 FROM sessions s \
+                   JOIN session_organisations so ON so.session_id = s.id \
+                  WHERE s.id = $1 AND s.principal_id = $2 AND s.principal_kind = $3 \
+                    AND so.organisation_id = $4",
+                &[
+                    &session_id,
+                    &member,
+                    &PrincipalKind::Account.as_str(),
+                    &organisation,
+                ],
+            )
+            .await?;
+        if found.is_none() {
+            leave_session_custody(&tx).await?;
+            tx.commit().await?;
+            return Err(SessionError::NoSuchSession);
+        }
+        revoke_one(
+            &tx,
+            &self.ring,
+            &self.deployment,
+            PrincipalKind::Account,
+            member,
+            session_id,
+            Some(by),
+        )
+        .await?;
+        leave_session_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// An administrator ends every session of `member` that has opened `organisation` (#86).
+    pub async fn end_member_in_organisation(
+        &self,
+        organisation: &str,
+        member: &str,
+        by: &str,
+    ) -> Result<(), SessionError> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        enter_organisation_sessions(&tx, organisation).await?;
+        record_organisation_sign_out(&tx, organisation, Some(member), None).await?;
+        let rows = tx
+            .query(
+                "SELECT s.id FROM sessions s \
+                   JOIN session_organisations so ON so.session_id = s.id \
+                  WHERE s.principal_id = $1 AND s.principal_kind = $2 \
+                    AND so.organisation_id = $3",
+                &[&member, &PrincipalKind::Account.as_str(), &organisation],
+            )
+            .await?;
+        for row in &rows {
+            let session_id: String = row.get(0);
+            revoke_one(
+                &tx,
+                &self.ring,
+                &self.deployment,
+                PrincipalKind::Account,
+                member,
+                &session_id,
+                Some(by),
+            )
+            .await?;
+        }
+        leave_session_custody(&tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Disable or re-enable an account, and record it on the site chain
     /// (§7.2's `account_disabled|enabled`).
     /// **Not reachable from any HTTP route in this build.** The operator surface
     /// that will call it (§5) is not built; what exists is the column, the
-    /// capability-gated write path, and the fact that a disabled account's live
-    /// sessions stop at their next request (`0013` §A has the policy that admits
-    /// the write).
+    /// capability-gated write path (`0013` §A has the policy that admits the
+    /// write), and, on disabling, every live session of the account ended
+    /// (#50, ASVS 5.0.0 7.4.2), so re-enabling revives none. The operator's
+    /// route is `OperatorStore::set_account_disabled`, which does the same.
     pub async fn set_account_disabled(
         &self,
         account: &str,
@@ -3807,6 +4126,11 @@ impl SessionStore {
             .await?;
         if changed == 0 {
             return Err(SessionError::NoSuchSession);
+        }
+        // ASVS 5.0.0 7.4.2 (#50), as `operators::set_account_disabled` does.
+        if disabled {
+            end_every_session_of_disabled_account(&tx, &self.ring, &self.deployment, account, None)
+                .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -3864,7 +4188,35 @@ pub async fn open_tenant_context(
     if session.kind != PrincipalKind::Account {
         return Err(SessionError::NotATenantPrincipal);
     }
-    Ok(repo::open_tenant_context(tx, tenant, session.actor).await?)
+    let ctx = repo::open_tenant_context(tx, tenant, session.actor).await?;
+    // #50 (`0090`): a Steward signed this person out of this organisation after this session
+    // was issued. Their sessions that had opened it were ended then; this one had not, and
+    // must not open it now. One answer with a signed-out session: sign in again.
+    let signed_out = tx
+        .query_opt(
+            "SELECT 1 FROM organisation_sign_outs \
+              WHERE organisation_id = $1 AND account_id = $2 AND signed_out_at_unix > $3",
+            &[
+                &tenant.to_string(),
+                &session.actor.to_string(),
+                &session.issued_at_unix,
+            ],
+        )
+        .await?;
+    if signed_out.is_some() {
+        return Err(SessionError::SessionRevoked);
+    }
+    // #86 (`0090`): the first time this session opens this organisation, say so, so the
+    // organisation's Stewards see and end only sessions that have been used here. After
+    // membership was checked, under the tenant and account the policy binds; a conflict
+    // writes nothing and takes no row lock on any later request.
+    tx.execute(
+        "INSERT INTO session_organisations (session_id, organisation_id, account_id) \
+         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        &[&session.id, &tenant.to_string(), &session.actor.to_string()],
+    )
+    .await?;
+    Ok(ctx)
 }
 
 impl SessionStore {
@@ -4216,6 +4568,9 @@ pub async fn end_other_sessions(
 /// ADR-0057 decision 8: ends every steward-plane session of `organisation` except those of
 /// `caller_account` (ASVS 5.0.0 7.4.5). Sets `app.tenant_id` itself, inside its own transaction:
 /// `sessions` has no organisation column, and the Steward check's transaction has committed.
+///
+/// **Only sessions that have opened this organisation** (`0090`, #86): a member's browser used
+/// only for another organisation is that organisation's business.
 pub async fn end_all_in_organisation_except(
     pool: &Pool,
     ring: &KeyRing,
@@ -4233,11 +4588,14 @@ pub async fn end_all_in_organisation_except(
     .await?;
     // Excluded by ACCOUNT, not by the one session this request happens to
     // be signed with — an admin's other open browsers are their own too.
+    record_organisation_sign_out(&tx, organisation, None, Some(caller_account)).await?;
     let rows = tx
         .query(
             "SELECT s.id, s.principal_id FROM sessions s \
+             JOIN session_organisations so ON so.session_id = s.id \
              JOIN memberships m ON m.account_id = s.principal_id \
-             WHERE m.organisation_id = $1 AND s.principal_kind = $2 AND s.principal_id <> $3",
+                               AND m.organisation_id = so.organisation_id \
+             WHERE so.organisation_id = $1 AND s.principal_kind = $2 AND s.principal_id <> $3",
             &[
                 &organisation,
                 &PrincipalKind::Account.as_str(),
@@ -4261,6 +4619,156 @@ pub async fn end_all_in_organisation_except(
     }
     leave_session_custody(&tx).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// Refuse, in `organisation`, every session issued up to now of `member` (or, with `None`, of
+/// every member but `except`): `0090`'s `organisation_sign_outs`, read by
+/// [`open_tenant_context`]. The ending that goes with it covers the sessions that had opened the
+/// organisation; this covers those that had not yet. The time is rounded UP to the second and a
+/// session's issue time is whole seconds rounded down, so one issued before it is always
+/// earlier; one issued in the same second just after is refused too, and signs in again. Needs
+/// `app.tenant_id` set to `organisation`.
+async fn record_organisation_sign_out(
+    tx: &Transaction<'_>,
+    organisation: &str,
+    member: Option<&str>,
+    except: Option<&str>,
+) -> Result<(), SessionError> {
+    tx.execute(
+        "INSERT INTO organisation_sign_outs (organisation_id, account_id, signed_out_at_unix) \
+         SELECT m.organisation_id, m.account_id, ceil(extract(epoch FROM now()))::bigint \
+           FROM memberships m \
+          WHERE m.organisation_id = $1 \
+            AND ($2::text IS NULL OR m.account_id = $2) \
+            AND ($3::text IS NULL OR m.account_id <> $3) \
+         ON CONFLICT (organisation_id, account_id) DO UPDATE \
+            SET signed_out_at_unix = GREATEST(organisation_sign_outs.signed_out_at_unix, \
+                                              EXCLUDED.signed_out_at_unix)",
+        &[&organisation, &member, &except],
+    )
+    .await?;
+    Ok(())
+}
+
+/// The most rows one organisation's Signed-in browsers list carries (#50). Past it the answer
+/// says so; an organisation with more live sessions than this ends them all at once instead.
+pub const ORGANISATION_SESSIONS_MAX: i64 = 5000;
+
+/// One row of an organisation's Signed-in browsers (#50, ASVS 5.0.0 7.4.5): whose session it is
+/// and what a Steward may see of it.
+#[derive(Clone, Debug)]
+pub struct OrganisationSession {
+    pub account: String,
+    pub summary: SessionSummary,
+}
+
+/// Session custody plus `app.tenant_id`, for the organisation-scoped reads and ends below. The
+/// caller has already decided, in a committed transaction, that the asker stewards
+/// `organisation` (the pattern [`end_all_in_organisation_except`] set).
+async fn enter_organisation_sessions(
+    tx: &Transaction<'_>,
+    organisation: &str,
+) -> Result<(), SessionError> {
+    enter_session_custody(tx).await?;
+    tx.execute(
+        "SELECT set_config('app.tenant_id', $1, true)",
+        &[&organisation],
+    )
+    .await?;
+    Ok(())
+}
+
+/// The live steward-plane sessions that have opened `organisation` (`0090`), of members still in
+/// it, optionally of one member, most recently active first. Expired and idle rows are left out
+/// as [`query_sessions_of`] does. At most [`ORGANISATION_SESSIONS_MAX`] rows; the flag says
+/// whether there were more.
+///
+/// **No address.** `bound_address_class` is left `None` and `address_changed` false: a Steward
+/// sees the browser and when it was last active, never where the person is (#86, pick A).
+async fn query_sessions_in_organisation(
+    tx: &Transaction<'_>,
+    organisation: &str,
+    member: Option<&str>,
+) -> Result<(Vec<OrganisationSession>, bool), SessionError> {
+    let rows = tx
+        .query(
+            "SELECT s.id, s.principal_id, s.browser_label, \
+                    EXTRACT(EPOCH FROM s.last_seen_at)::bigint, \
+                    EXTRACT(EPOCH FROM s.issued_at)::bigint, \
+                    s.expires_at > now(), \
+                    EXTRACT(EPOCH FROM (now() - s.last_seen_at))::bigint \
+               FROM sessions s \
+               JOIN session_organisations so ON so.session_id = s.id \
+               JOIN memberships m ON m.account_id = s.principal_id \
+                                 AND m.organisation_id = so.organisation_id \
+              WHERE so.organisation_id = $1 AND s.principal_kind = $2 \
+                AND ($3::text IS NULL OR s.principal_id = $3) \
+                AND s.expires_at > now() \
+              ORDER BY s.last_seen_at DESC, s.id \
+              LIMIT $4",
+            &[
+                &organisation,
+                &PrincipalKind::Account.as_str(),
+                &member,
+                &(ORGANISATION_SESSIONS_MAX + 1),
+            ],
+        )
+        .await?;
+    let idle_limit = idle_limit_seconds(PrincipalKind::Account);
+    let more = rows.len() as i64 > ORGANISATION_SESSIONS_MAX;
+    let list = rows
+        .iter()
+        .take(ORGANISATION_SESSIONS_MAX as usize)
+        .filter(|row| {
+            let not_expired: bool = row.get(5);
+            let idle_seconds: i64 = row.get(6);
+            not_expired && idle_seconds < idle_limit
+        })
+        .map(|row| OrganisationSession {
+            account: row.get(1),
+            summary: SessionSummary {
+                session_id: row.get(0),
+                browser_label: row.get(2),
+                bound_address_class: None,
+                address_changed: false,
+                last_active_unix: row.get(3),
+                issued_at_unix: row.get(4),
+            },
+        })
+        .collect();
+    Ok((list, more))
+}
+
+/// ASVS 5.0.0 7.4.2: **disabling an account ends every one of its sessions**, recorded as
+/// sign-outs (`0014` §D), not only refused at their next request. Before this a disabled
+/// account's rows stayed, so re-enabling it brought its old browsers back. Steward plane only:
+/// an operator bound to the account is the operator plane's, disabled there.
+///
+/// `by` is whoever disabled it, carried into each `account_signed_out` entry. The account's AI
+/// app connections end too: a token is a session an app holds; so do the view links it made.
+pub async fn end_every_session_of_disabled_account(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    deployment: &str,
+    account: &str,
+    by: Option<&str>,
+) -> Result<(), SessionError> {
+    end_other_sessions(
+        tx,
+        ring,
+        deployment,
+        PrincipalKind::Account,
+        account,
+        // No exception: no session id is the empty string.
+        "",
+        by,
+    )
+    .await?;
+    // And its AI app connections, by the same act (`ai::end_connections_of_disabled_account`).
+    crate::ai::end_connections_of_disabled_account(tx, account).await?;
+    // And the view links it made (`view_links::end_links_of_disabled_account`).
+    crate::view_links::end_links_of_disabled_account(tx, account).await?;
     Ok(())
 }
 
@@ -4905,6 +5413,8 @@ mod tests {
             // nothing so that every existing caller is byte-identical.
             "pub async fn sign_in(",
             "pub async fn sign_in_with_credentials",
+            // ADR-0100: the same act with a passkey assertion beside the password.
+            "pub async fn sign_in_with_second_factor",
             "async fn attempt_sign_in",
             "async fn check_second_factor",
             "pub struct SignInAttempt",

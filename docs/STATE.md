@@ -1,6 +1,6 @@
 # What is actually built
 
-**Last confirmed:** prose brought up to main (9fbbfd5) on 2026-11-09; the newest entries are from 2026-11-03. Test counts are not kept here: read them off a real run.
+**Last confirmed:** prose brought up to main (9fbbfd5) on 2026-11-09; the canvas section trimmed and the newest entries added 2026-12-12. Test counts are not kept here: read them off a real run.
 
 This page records what exists. It is not a changelog — history lives in `docs/archive/`.
 
@@ -142,7 +142,7 @@ makes it irrelevant.
   assignee or whoever asked. A holder of emergency start may start it with a reason; it stays flagged
   until approved after. A change, or a whole-version save, that moves a plan to doing or recorded is
   refused without one. Reasons and notes are sealed under the organisation content key. No email about
-  plans yet (ADR-0085's work notices); orders' stage approvals wait on ADR-0084.
+  plans yet (ADR-0085's work notices). Orders' stage sign-offs are ADR-0084's (decisions 17 and 20).
 - **0013: sessions** (`sessions.rs`, `api.rs`; admin §4). A signed message on every request that
   reaches design payload or vault ciphertext, single-use nonces, a browser-held session key, a MAC
   under a site-scoped row key.
@@ -273,13 +273,15 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   offering it a time after this one. It's down on a device with a plan under way puts the plan and its finished steps
   there at the top. The engine decides all of it: `fathom_inventory::work` (`plan_clashes`, `running_on`), asked
   through `OP_WORK_CLASHES` (faces 39 to 42), so the server's part 2 reads the same answer;
-  `components/plans/clashes.ts` only words it. Not built: across designs, one person on two things, work you can't
-  open (part 2, the server's work index). What open orders hold (ADR-0084 decision 18) is in: the plan panel asks
+  `components/plans/clashes.ts` only words it. Across designs (part 2, ADR-0107 §1): the estate index keeps each
+  open plan's and issue's reach (`open_reach`), sealed, found by keyed terms; `POST …/work/clashes` answers other
+  designs' work for a plan (or for what an order holds), and the Work tab marks each row's clashes, "Sam is on W-40
+  then", and a Clashes chip. A device is the same across designs by a link between sites or a serial; work in a
+  design you can't open is one line on your own devices, never found by serial alone; sites in different time zones
+  "may" clash within a day. What open orders hold (ADR-0084 decision 18) is in: the plan panel asks
   `GET /organisations/{o}/orders/holds` when a plan opens and passes this design's holds to `OP_WORK_CLASHES` mode 2,
   which answers an `order` row for each on the plan's devices (no window: like an open issue it meets any); the
-  line names the order and job and offers no note, since an order is not in the design. For part 2: `work.rs` compares
-  windows as wall time, so across sites compare them in each site's time zone; and an HA pair drawn as two devices is
-  missed by device-level matching. Later, per-folder opt-ins: a Steward's hard stop on a clash, and a change freeze.
+  line names the order and job and offers no note, since an order is not in the design. An HA pair drawn as two devices is still missed by device-level matching. Per-folder opt-ins (ADR-0107 §2, §3; migration 0139): a Steward signs a hard stop on clashing work (`clash_stop`) or a change freeze (instants, zone, a sealed reason) as `plan_rules` rows over `fathom/plan/stop/v1`; `plan_stops::refuse_starts` sits beside the approval gate on the one write path, and only a counting emergency start lifts either. Steward › Folders has the switch and the freezes; the plan panel holds a plan with its reason, and the plan panel and Work tab mark a planned window that falls in a freeze. Drive: `scripts/drive-stops.mjs`.
 - **Order types, read and checked (ADR-0084 piece 1 and decisions 14 to 17, sign-offs r103,
   2026-11-02).** `crates/fathom-orders` reads an order definition (`order-definition/1`) or a shared
   field set (`field-set/1`) through the YAML subset and returns every problem with its line: unknown
@@ -299,6 +301,12 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   most 200. `cable_views.rs`: each person's own Cables list per design, sealed, 64 KB at most, read
   only by its owner. Neither is a design field or writes a chain entry. The browser sends up what it
   kept before, once, and clears its copy; with no organisation it keeps them as before.
+- **Drawn equipment faces (ADR-0101; schema 0.43, migration 0240; 2026-12-12, draft).** Draw faces on a
+  hand-typed box in jot mode: one face at a time at scale, palette of connectors, bays, marks and outline
+  shapes, guides then a 1 mm grid, layout presets, the selection panel. `drawn_models.rs` keeps every
+  version of a model sealed under the organisation content key, signed by a root Steward who did not save
+  it; a box keeps the version it was drawn from and offers Update this box, Update all and See what changes.
+  A box says vouched only while its faces equal the signed version; face marks are bounded on every write.
 - **Orders on the server (ADR-0084 piece 2's server half; migration 0075; 2026-11-03).**
   `orders.rs` keeps order types (a Steward's, each save a new version, slugs matched to standing
   teams) and orders (any member opens one; W- numbers from the shared work counter). An order's
@@ -340,7 +348,12 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   finished by the engine, as a sealed event, once the estate index shows its plan recorded, when the
   order is next read or acted on. A job past its `due` is marked Overdue with its type's rules, each
   ticked "done by Fathom" once the clock has carried it out: shown to the lead, handed back to the
-  team's queue, handed to another team, or (an optional job) moved on. `scripts/drive-orders.mjs` walks it against the real server.
+  team's queue, handed to another team, or (an optional job) moved on. Whoever may sign a stage off
+  may send it back instead, with a reason, to itself or an earlier stage in its lane; a stage waiting
+  for your sign-off is in the Work tab's "For you" column; a Steward marks a stage as needing a
+  sign-off on the board (ADR-0084 decision 20). Two open orders holding the same port, or a device
+  one holds whole, are named on the order page, the Work tab's rows and the port picker, warned
+  and never stopped (decision 21, `order_holds.rs`). `scripts/drive-orders.mjs` walks it against the real server.
 - **The alpha network-model items, MOD-1 to MOD-7 (sign-off r-model-gaps, schema 0.42, 2026-12-09).**
   The connector's `whoami` lists each access level, whether the key has it and what it opens, and
   `keptFromAI` names the kinds no level opens; a reading's `hidden` counts what it left out by kind and
@@ -349,8 +362,16 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   read at addresses; addresses-level fields may be proposed. A port sent as a number or as `80/tcp`
   is read as the stored spelling. Device.role gains `ups` and `pdu`; the device panel's Power section
   follows power cables to the UPS and lists what a UPS or PDU feeds, and the Power lens on the canvas
-  greys what a selected UPS does not feed (`document/powerChain.ts`, `drive-power-lens.mjs`). Not yet:
-  an AI adding to the IP plan (the card asks).
+  greys what a selected UPS does not feed (`document/powerChain.ts`, `drive-power-lens.mjs`).
+- **An AI's ideas for the IP plan (MOD-3's writing half; sign-offs r-model-gaps-build and
+  r-ipam-ideas, 2026-12-11; migration 0133).** `suggest_ip_plan_entry` (and `POST /ai/v1/ip-plan/ideas`) sends one prefix,
+  range, address, reservation, VLAN or ASN from a connection with the addresses level that may
+  propose changes. It is made inside a savepoint that is always rolled back, so the store's own
+  refusals answer now; one that stands waits, sealed (`ai_ipam_ideas`, `ai_ipam_ideas.rs`). A
+  person accepts it (`…/ipam/ideas/accept`: the record is made in their name, every check run
+  again) or dismisses it (sealed over with nothing), in a "For the IP plan" part of the AI ideas
+  panel under every design, and behind AI ideas on Steward › IP plan. Never a holder, notes
+  only at the notes level, ids where ids belong and no other text that reads as a key.
 - **The IP plan store, server half (ADR-0083 decisions 1, 3, 4 and 5; schema 0.36, field keys
   562-636; migration 0065; 2026-11-02).** A fourth schema layer, `plan`, declares eleven kinds
   (`IpamVrf`, `IpamRouteTarget`, `IpamAggregate`, `IpamPrefix`, `IpamRange`, `IpamAddress`,
@@ -382,16 +403,21 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   an organisation with no plan gets none. *In use twice*: an address the plan holds in the global
   table (not one planned with a shared role such as VRRP) that the estate index finds on a device in
   another design the person may read (`api/estate.ts` search, at most 64 addresses, asked again while
-  a design is still being indexed; the index keeps no VRF, so the finding says so). **Adopt** makes
+  a design is still being indexed; the index keeps no VRF, so the finding says so). *Held by work*: a
+  reservation whose work is a plan or issue in this design (by its W-number) is quiet while the work
+  is open, a check once it is done with nothing drawn in it, and a warning once it is called off; both
+  offer Release, through the store. **Adopt** makes
   the plan record from what is drawn (a prefix under the block it would go in, a VRF, an AS number)
   through the store's own create; **Ignore** hides a finding in this browser only, with "Show again"
   in the panel. **The canvas mark** (decision 7, `checks/PlannedMark.tsx`): a planned-but-not-drawn
   address is a dashed plan-colour tag on its device, off with the Checks layer. **NetBox files in**
-  (decision 6, step 6; `import/ipPlanImport.ts`): Steward › IP plan › Read NetBox files takes CSVs
-  of aggregates, prefixes, IP ranges, IP addresses, VRFs, VLAN groups, VLANs, ASN ranges and ASNs,
-  passes every value through the redaction gate, previews each row as New, Match, Differs or Not
+  (decision 6, step 6; `import/ipPlanImport.ts`): Steward › IP plan › Read NetBox files takes CSVs,
+  or JSON saved from NetBox's API (4.7.7 serializers), of route targets, VRFs with their import and
+  export targets, aggregates, prefixes, IP ranges, IP addresses, VLAN groups, VLANs, ASN ranges and
+  ASNs, passes every value through the redaction gate, previews each row as New, Match, Differs or Not
   read, and adds them through the store in dependency order (Differs only when asked). Not yet:
-  reservations tied to finished work, route targets in, and NetBox JSON.
+  a drawn VRF's route distinguisher and targets compared with the plan (no paster or editor sets them
+  on a drawn routing instance yet), and reading a NetBox server over its API (decision 6 left it out).
 - **Who did what on the console, from where (sign-offs r52, 2026-10-27).** Every console and sign-in
   request writes an `access` line with the client's address and the proxy it came through
   (`access_log.rs`), also sent to `FATHOM_ACCESS_SYSLOG` when set, best effort (`access_ship.rs`).
@@ -405,12 +431,45 @@ unreachable, as it is from this environment. Read the crate count off `./scripts
   account whose sign-in is an email address, and an invitation link a Steward ticks to mail (link only,
   never the sign-in name). Links come from `FATHOM_PUBLIC_URL` only. The console's test send is real.
   Steward › Mail (`GET /organisations/{o}/mail`, `MailPage.tsx`) lists the organisation's mail with the
-  relay's reply. Not built: the other security mails, work and order notices, the digest, each person's
-  choices.
-- **Not built:** a passkey as the phishing-resistant
-  second factor NIST asks for; the console UI for a second operator's own signature on a request that
-  needs one; a way for the console to hand a requested colleague their setup token (it is minted and
-  discarded; finish from the host with `recover-operator` once their account exists).
+  relay's reply.
+- **Mail, part two: notices (ADR-0106, migration 0136, 2026-12-12).** Work notices to the assignee from
+  the estate rebuild (assigned, not to plan, started, done, due tomorrow; never about their own change),
+  order receipt and finished, and security mails (a new place signed in, an AI key stopped by someone
+  else, a changed notice address). Each person chooses per kind at once, daily digest or off, and may
+  add an address confirmed by link (Your account › Mail, `account/MailSettings.tsx`, `/mail/me`). Work
+  and order mails thread by `References` and carry one-click `List-Unsubscribe`. A root Steward turns
+  titles out of notices on Steward › Mail. `mail/people.rs`, `mail/notices.rs`, `design_api/mail_routes.rs`.
+  Reset by mail is refused for an account without a password and a confirmed app code. Not built:
+  device approval by mail, team and mention notices, the order's "IPs added".
+- **Passkeys (ADR-0100, migration 0100, 2026-12-11).** A passkey beside the app code, as the
+  phishing-resistant second factor NIST SP 800-63B-4 asks AAL2 to offer. WebAuthn is hand-written
+  (`src/webauthn.rs`: ES256 only, COSE key and DER parsed by hand and fuzzed, high-S normalised);
+  `src/passkeys.rs` keeps sealed rows and spends registration challenges once. Account › Passkeys adds
+  (code first, then the browser) and removes (code); the sign-in second step offers "Use your passkey"
+  when the account has one. Scoped by `FATHOM_PUBLIC_URL`; off when it is unset. `recover-operator`
+  retires them. Not built: passkeys at re-authentication and the console's Site step (app code only),
+  and passwordless sign-in.
+- **Shipping the trail to a log server (sign-off d49, migration 0150, 2026-12-11).** `src/log_ship/`: a Steward
+  turns it on in Steward › Estate › Log shipping (`GET/POST /organisations/{o}/log-shipping`, `.../look`,
+  `.../test`). Syslog over TLS (RFC 5425 framing, port 6514) or HTTPS JSON with a token login the Steward holds in
+  the vault (`vault_fathom::use_login_for_shipping`). The server's certificate is pinned by SHA-256
+  (`outbound_tls.rs`, rustls 0.23, no session resumption, no early data); the host must be on the operator's list
+  (`FATHOM_LOG_SHIPPING_HOSTS`, `host` or `ORG=host`, `config.rs`), checked again before every send. Each entry carries
+  who, when, which design, the kind of change and the thing's name; "names and values" adds layout and address
+  values only (`log_ship/facts.rs`, `ai_reading::layout_or_address_field`). Notes, documents, login fields and files
+  never leave. Entries spool sealed per organisation (`log_ship_spool`) and leave in order, narrowed at send to the
+  level chosen then; only pointing shipping at another host or turning it off drops what waits, counted and said. On, off and elsewhere are chain entries (`LogShippingSet`). Not built: a Fathom client
+  certificate; the console's view of the allow-list; IPv6 literal hosts (names only).
+- **Trail reading per folder and putting back a colleague's change (sign-off d49).** A folder's Steward can hide
+  the Trail panel of every design in it, and in the folders inside it, from view-only readers
+  (`trail_reading.rs`, `scope_trail_reading`, chain entry `TrailReadingSet`); a design open to someone who can
+  only view then carries `fathom-trail: hidden` and the client draws no Trail panel. The changes the drawing is
+  built from still reach the browser: this hides the trail, it does not keep authorship secret. A Steward on the
+  design's folder may put back anyone's change as a new change naming whose it reverses
+  (`fathom-workspace` `Reversal::AnyAuthor`); a drawer still puts back only their own.
+- **Second admin and setup code (ADR-0108):** a second admin signs open requests from Health or Accounts
+  (`GET /admin/pending`), a request can be cancelled, and the admin who asked hands a new admin their setup code,
+  shown once with its `/setup#op_…` address, never mailed. A code another admin issued sets a first password only.
 
 ---
 
@@ -472,8 +531,10 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   (· Issued once this session has minted a token): account shells and invitations, organisation shells and
   claims, operators, console placement and the SMTP setting. The organisation claim signs the genesis grant in the
   browser, shows the recovery key once, then forgets it (ADR-0057). Not on the console: the two-person
-  verbs (no assertion by the enrolled key yet), the site trail, an account list. ADR-0068's Admin rework
-  (Health first, a left-hand section list, Engines) is decided, not built.
+  verbs (no assertion by the enrolled key yet), the site trail, an account list. ADR-0108 reworked it: Health
+  first (six tiles, amber when it needs you, the Admin pill counts), a left-hand section list shared with Steward,
+  Security's four switchable signals, History with filters and folded bursts, Engines under What it runs
+  (`docs/ENGINES.md`).
 - **First Home for the person who set the server up** (ADR-0069; sign-off r123): with no organisation yet, two
   cards side by side, under Home's tabs. **Open sample** makes the practice space and opens the sample home lab
   (r147: the card says what it opens; "practice lab" names only the sample with mistakes). **Start your own
@@ -497,8 +558,18 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   folders the person may read as boxes over the canvas (which stays mounted): a building's closets, a
   site's buildings, every site, with counts, "You are here", a hub's double border, and more than eight
   branch or customer sites of one role folded into a counted stack. A box opens one level in; a closet
-  opens its latest design. Boxes are laid out in a grid for now, not placed by hand (ADR-0047), and
-  rooms come from the building's floor plan (below). **A steward of both folders moves a design** into another
+  opens its latest design. Rooms come from the building's floor plan (below). **Every site is the overview**
+  (ADR-0095 decisions 7 to 11, card d44, `components/places/overview.ts`, `EstateOverview.tsx`, migration 0210):
+  sites placed by hand (a steward's drag is kept on the folder, `POST …/scopes/{scope}/overview`; anyone else's
+  lasts until they leave), joined by bundles counted once per link between designs (ADR-0079) and labelled with
+  carrier and circuit, a diamond where each meets a site, routed round any box in the way. Customer sites fold
+  behind the hub that serves them (named by hand in Folders' Kind and role, else the hub with the most links);
+  many branches still fold. Filter: All, Our sites, Customers. **Connection points** opens the list
+  (`/estate/connections`, estate rows of kind `connection`): every port marked as one
+  (`PhysicalPort.connection_point`, `circuit`, `carrier`, schema 0.43, set in the port panel) or cabled to another
+  design, searchable by circuit, customer or port, each opening our side or theirs; a far end in a design the
+  person cannot read shows only its name. Proven by `scripts/drive-overview.mjs` and
+  `tests/design_api.rs` (the_connection_points_list_shows_only_what_each_person_may_read). **A steward of both folders moves a design** into another
   (Home's Move on a design row, `POST …/designs/{design}/folder`), filed on the organisation chain as
   `design_moved` (design, from, to, actor; migration 0051). **Import from NetBox** on Folders (ADR-0074 §8,
   `import/estate.ts`, `EstateImport.tsx`): a NetBox rack or device export passes the redaction gate, then
@@ -531,8 +602,18 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   key and a key-check code to read out, and the steward confirms everyone waiting with one signature action
   (up to 500, full list shown first, proposal checked against the rows before signing); steward requests one
   at a time, second-steward approval in the same screen, per-person page with Remove and Give more access.
-  Not built: removing access given to the whole organisation (the server's revoke route needs a folder),
-  making an existing member a Steward, the contact email after confirmation.
+  #50: Remove works on access given to the whole organisation, and Give more access makes an existing
+  member a Steward (a day's wait for a sole Steward, otherwise a second Steward). Steward › Signed-in
+  browsers (the organisation's Steward only) lists every browser that has opened the organisation, 50
+  at a time with a search, and signs out one, one person's or everyone else's (ADR-0057 amendment
+  2026-12-11, migration 0090). Disabling an account ends its sessions, AI app connections and view
+  links. Share › Invite someone new adds a person to that design's folder only. **View links** (#50,
+  pick A, migration 0091): once a Steward of the whole organisation allows them (Steward › View links),
+  a Steward of a design's folder makes a read-only snapshot link from Share › View link, layout always,
+  addresses and notes when ticked, 1, 7 or 30 days; someone with no account opens it at `/view#…`; every
+  open is on the history, 60 an hour at most; it stops when ended, expired, switched off, or its maker
+  stops being a Steward there. Steward › AI is now "AI and API", with a script example through the
+  helper's signed `get` and `post`. Not built: the contact email after confirmation.
 - **About Fathom** (You panel) lists every shipped library and licence; `scripts/licences-npm.mjs` fails
   CI when a package's licence is off `deny.toml`'s list or the list and lockfile disagree (`--write` fixes).
 - **What a pasted Junos SRX config now records for the path trace** (ADR-0061 item 9, schema 0.17).
@@ -554,6 +635,25 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   switch in one VLAN say "more than one path" instead of "none"; and VLANs are followed eight switches
   deep. Round 1 (r96): an SVI or irb is a gateway that leaves through its device's ports in its VLAN, and a LAG's links to one device are one way (to two devices, as in MLAG, still "more than one path"). Downstream through a splitter, the branch whose device holds the next hop is followed (a PON splitter lights every branch; the ONT it is for takes it). Round 2 (r96), VRFs: a flow uses the table of the unit it arrived on, sees only that table's connected and static routes, and a next hop resolves only in it, so two VRFs may hold the same network. A static route whose next hop is another table (Junos `next-table`) hands the flow across and the hop says so; a table not in the design, or more than three hand-offs, ends in "could not establish". A start with no interface on a device with VRFs asks for one. Route-based IPsec (r96 round 2): a route out of a tunnel interface (st0) crosses, as a `tunnel` hop, to the far end of the IPsec VPN bound to it, found from a Tunnel drawn in the design or from the two IKE gateways (this one's peer address is held by the far device, whose gateway names an address held here, or takes a dynamic peer). The hop says whether the tunnel is up is not read; the path between the gateways is a trace of its own. A peer nobody holds (NAT in front), an ExternalPeer, a dynamic peer seen from the hub, two candidates, or a policy-based far end end in "could not establish". An unnumbered st0 is not read (`corpus/dict/junos-srx/README-routing.md` §5). VPNs entered by hand (r96 round 2): on a device that is a member of an `OverlayNetwork` (Tailscale, WireGuard and the rest, Inventory › VPNs), another member's VPN address, or a subnet a member offers, is reached through the VPN as a `tunnel` hop, longest offer first, when the device's own table holds nothing more specific than a default route; when it does, the trace says which one is used is not in the design. A Tailscale subnet hop quotes Tailscale's own rule that Linux needs `--accept-routes` (tailscale.com/kb/1019, read 2026-11-02). An address in a VPN's range that no member holds, or two members offering one subnet, ends in "could not establish"; a trace may start from a VPN address. Not read: exit nodes (the design does not say a member uses one). NAT (r104, schema 0.39): the SRX reader binds `security nat source`, `destination` and `static` rule sets, rules and pools (`corpus/dict/junos-srx/security-nat.yaml`, Juniper's own examples, read 2026-11-02), and a firewall hop applies them in Juniper's order: static, then destination NAT before the route lookup (so the route and the policies see the translated address), reverse static and source NAT after the policies, each a line on the hop naming the rule; the end hop says "holds X (sent to Y)". An interface-scoped rule set outranks a zone-scoped one; two equal rules that translate differently, a rule whose match the design cannot settle, or a destination pool of several addresses end in "could not establish". NAT on traffic the start device sends itself is not read. On the rack canvas each hop has a numbered mark that keeps its size on the screen when the drawing is zoomed out: a rack row's stands at the row's left end, a cable's on the middle of its line, hops on one thing share a mark, and all are placed at once so none moves as the hops light (`trace/marks.ts`, read off the page by `trace/pathBoxes.ts`). A lit cable draws itself once (`drawing/restyledNodes.ts`), and a cable off the path is faded above the devices too (r149). Not built: learned routes, port right-click, the
   "Trace from here" offer from "It's down" (the Diagram look draws a trace since r101, below). `scripts/drive-trace.mjs` drives it.
+  **Step through** (research-floor-walk, approved 11 Dec 2026; ADR-0047's walkthrough as a surface of the trace):
+  the panel's "Step through" swaps the list of hops for one hop at a time. Next and Back (or the arrow keys) walk
+  it, the camera frames that hop alone, and its canvas mark is filled. The card shows the engine's lines for the
+  hop, its reason written out, and the explainer for what the device does there (`basics.switch`, `.router`,
+  `.firewall-zones`, `.access-port` or `.trunk` by the cable's VLAN mode, `ipsec.phase-split` for a tunnel), with
+  its Unreviewed mark; a start, an end, a stop, a pool and a patch panel have none yet. At a load balancer's pool
+  every member is offered in no order, and the steps go on into that member's walk and, when it gets there, its reply (a walk that stops short, such as at a load balancer behind another, ends the steps at its reason). The page adds
+  no words about the flow of its own (`trace/traceSteps.ts`, `trace/TraceSteps.tsx`). Escape leaves the steps
+  first, then the trace. Not built: a lesson step kind ("Walk this path"). `scripts/drive-step-through.mjs`
+  drives it.
+- **Load balancers: virtual addresses and pools** (ADR-0093, proposed; schema 0.43; F5-0 to F5-3 and F5-5 of #393).
+  `VirtualServer`, `LbPool` and `LbPoolMember` hang off a device; the device panel's Virtual addresses section
+  (`drawing/VirtualAddressesSection.tsx`, `document/loadBalancers.ts`) adds and edits them on any device with the
+  role load balancer, which draws as its own icon in the Diagram's Icons style. A trace to a virtual address stops
+  at the load balancer with a `pool` hop, then walks from it to each member and back (`trace/lb.rs`,
+  `Trace.members`, wire row 43); it never says which member gets the flow. Without source translation a reply that
+  goes round the load balancer stops the walk. F5 is a vendor with the r2000 and r4000 series in the catalogue.
+  Not built: pasting a BIG-IP config (F5-4, waits on a real config), HA pairs, route domains.
+  `scripts/drive-load-balancer.mjs` drives it.
 - **Sample home lab and the five first steps** (r15-start, round 10). Home's "Open the sample home lab" builds
   `corpus/samples/home-lab.json` (11 devices, 12 cables, VLANs 10 and 30) with the editor's own commands and saves
   it as the person's own design. A model the catalogue lacks is drawn as a sketch with the same port labels.
@@ -620,13 +720,19 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   spares without serials, their custom fields only at the notes tier. Parts-lab has a cupboard; the Cards
   and optics lesson and the explainer `basics.spares` teach it. Bin labels and the phone's Scan
   button came with ADR-0075 (below). Not built: the firmware check on spares.
-- **Inventory table with pages and shared custom fields** (schema 0.16, ADR-0062). Field definitions are an organisation-wide server store (migration 0035); a value is a `FieldValue` node in the design. Private fields are not built.
+- **Inventory table with pages and shared custom fields** (schema 0.16, ADR-0062). Field definitions are an organisation-wide server store (migration 0035); a value is a `FieldValue` node in the design. Private fields are not built. A saved view is kept for "Just me" in the browser, or shared with everyone in the organisation (INV-1, migration 0105, `shared_views.rs`): name, kind, filter line and sorts sealed under the organisation content key; anyone with Draw shares, its maker or a Steward renames or removes it from the view's ⋯ menu, where a view of mine is also shared later. `scripts/drive-shared-views.mjs` drives it.
+- **Docs and Maintenance in Inventory** (#375, INV-2). Two more kinds in the side list's third group, read from `document/docs.ts` and `document/plans.ts`, no new schema. Docs: title, what it is about (device, port, cable, rack, model or the design), files, links, last changed; a row opens the doc in the Docs panel. Maintenance: plan, state, window, steps done of all, assigned to (names from the design's work endpoint) and clashes (the engine's `workClashes`, counted only while the list is shown); a row opens the plan in its panel on the canvas, and Exit then the Inventory tab returns to the same list. `state:open window>2026-12-01` works; the Where bar hides a doc or plan whose things all stand elsewhere, and a design or model doc, or a plan touching nothing, stands everywhere. Drive: `scripts/drive-work-kinds.mjs`.
+- **Shipments on spares** (#376, INV-3, ADR-0096 proposed, schema 0.45). A spare on order is marked Shipped (carrier and tracking number, both optional and typed; Fathom never looks a number up) and arrives into a store and bin as a spare; each is one undo step. An ordered device can arrive as a device to place: a sketch device pinned on the canvas with its model and serial, the order ended, in one step. On hand lists In transit; the shortfall and the level line say what is on order and in transit. Paste and file import read `carrier` and `tracking` columns. The AI reading never lists the tracking number or carrier (test in `ai_reading.rs`). Drive: `scripts/drive-shipments.mjs`.
+- **Firmware on spares** (#377, INV-4, schema 0.45 shared with INV-3). A spare records the firmware it carries (`StockItem.version`) and the scheme it is read in (`StockItem.platform`, filled when the version is written from the model's chosen version or a device of that model). The On hand row says "Firmware 21.4R3-S5, behind 23.4R2", "up to date" or "not known"; a model's firmware page lists its spares under its devices, and the Firmware list's foot counts spares behind by model. Check `stock.spare.behind-chosen-version` (idea) flags the same spares; a retired spare, one with no version or no scheme is never flagged. Add to stock reads Firmware/Version columns, and Junos `show version` adds the box itself as a spare device with its version. Checks names a spare by its name and model, never its serial. Drive: `scripts/drive-spare-firmware.mjs`.
+- **Device docs and runbooks** (#59, sign-off d59; schema 0.46). A doc has a kind (`Doc.kind`: Device page, Runbook, Incident, Overview, Note; absent reads as a note). Its body names things by id: `[[<node id>]]` is a link drawn as a chip with the thing's name now, and a line `[[facts <id>]]` or `[[facts:ports <id>]]` is a live fact block (model, where, management address, power, logins by name and "in the vault"; or the ports in use) read from the design each time it is drawn (`document/docRefs.ts`, `docFacts.ts`). Typing `[[` in the editor opens a picker of devices, racks, patch panels, cables, VLANs and docs. A device's panel has a Docs tab: its page drawn with its facts, or "Start this device's page", which writes a first draft (`document/devicePage.ts`); every thing lists the docs that link to it under "Mentioned in". A doc's History lists its versions from the design's own field history (newest 16 and the first), compares any two, and Restore writes an old version as a new one (`document/docHistory.ts`). Print prints the doc alone. Inventory > Docs gains Kind and Links to; `kind:runbook` filters. Not built: an organisation-wide doc library on Home. Drive: `scripts/drive-device-docs.mjs`.
 - **IP and VLAN tables, file importer** (ADR-0067): Inventory Prefix and VLAN kinds derived from the drawing, and one importer (CSV, NetBox, Proxmox, nmap).
+- **Links from addresses** (card research-engines-pastes, pick A; ADR-0046: suggestions, never facts). Separately pasted configs each land on their own device; Checks says when two describe two ends of one thing, from addresses alone (`checks/addressLinks.ts`): two interfaces alone together in a /30 or /31 are probably cabled ("Add the cable", one undo step "Cable from addresses", through `connectPorts` and the same port-pair checks as neighbour suggestions), a static route's next hop or an IKE gateway's peer names the device that holds that address, and one address on two devices is a warning. A wider shared network is not offered as a cable. Not read: IPv6 /127.
 - **Suggestions from what a switch knows** (ADR-0046: suggestions, never facts; one undo step; the pasted text is never kept). A neighbour list (`show lldp neighbors` on Junos, Cisco, Arista; `lldpcli show neighbors`; Cisco `show cdp neighbors` and its `detail` form) suggests cables between drawn ports (`document/neighbours.ts`, round 15). A MAC table (`show mac address-table` on Cisco IOS and NX-OS, `show ethernet-switching table` on Junos non-ELS), with an optional ARP table (`show ip arp`, Junos `show arp`, `ip neigh`) or DHCP leases (ISC `dhcpd.leases`, `dnsmasq.leases`, Kea `kea-leases4.csv`) for addresses and names, suggests who is plugged in where: a port that learned one MAC is cabled to a drawn port carrying that MAC, or gets a new sketch device with that MAC and address; a port with several is left (`document/hosts.ts`, round 29, card r29-fill). A device's own report (`show version` on Junos, Cisco IOS and Arista; Cisco `show inventory`; Junos `show chassis hardware`) offers its serial and running version (`Device.os_version`) where the drawing has none, a difference unticked, and only says the model and hostname (`document/facts.ts`). Paste any of these onto the canvas, or right-click a switch. Not read: the Junos ELS table form. `scripts/drive-suggest.mjs` and `scripts/drive-hosts.mjs` drive them.
 - **A folder of configs dropped on the canvas** (round 29, card r29-pull A: what a backup playbook saves). Every file goes through the same gate and reader as a paste and is matched to a drawn device by the hostname it names, or by its file name when it names none (`components/paste/configFolder.ts`, `FolderCard.tsx`). A drawn device with no config gets its first one, a hostname not drawn becomes a new device, both ticked; a device that already carries a config is only compared (new, gone and readdressed interfaces, running version), because a second capture is still refused; neighbour lists, MAC tables, binary and oversize files are left with a reason. Add writes the ticked rows as one change. One dropped file is an ordinary paste. Not built: replacing a capture, "last backed up" per device. `scripts/drive-folder.mjs` drives it.
-- **Cable corrections from the floor.** Anyone with Read on a design's place sends "Traced ✓", "Label wrong" or "Not here" about a cable (`cable:` and a ULID); someone with Draw accepts or dismisses it. Corrections are their own server store (`cable_corrections`, migration 0036), sealed under the organisation content key, never graph nodes. Text is refused when the redaction gate's bare credential check fires (`enable secret cisco123` form), so ordinary prose with key or secret in it can be refused too. Accepting is the Draw user's ordinary edit as one undoable batch ("accepted <name>'s correction"; a not-here report becomes a note without the name); if the edit or its save fails the client reopens the correction (`POST .../reopen`, accepted only). Dismissing re-seals the body as empty text, so what was typed is not kept; a dismissed one cannot be reopened. The database binds sender and decider to the session account. A Read sender sees only their own; caps of 5 open per sender per cable, 20 per sender and 200 per design. Orphaned corrections (cable removed) list on the Corrections waiting page with Dismiss only. Known limits: no chain entry for a correction or decision (L2), no retention clean-up of decided rows.
+- **Cable corrections from the floor.** Anyone with Read on a design's place sends "Traced ✓", "Label wrong" or "Not here" about a cable (`cable:` and a ULID); someone with Draw accepts or dismisses it. Corrections are their own server store (`cable_corrections`, migration 0036), sealed under the organisation content key, never graph nodes. Text is refused when the redaction gate's bare credential check fires (`enable secret cisco123` form), so ordinary prose with key or secret in it can be refused too. Accepting is the Draw user's ordinary edit as one undoable batch ("accepted <name>'s correction"; a not-here report becomes a note without the name); if the edit or its save fails the client reopens the correction (`POST .../reopen`, accepted only). Dismissing re-seals the body as empty text, so what was typed is not kept; a dismissed one cannot be reopened. The database binds sender and decider to the session account. A Read sender sees only their own; caps of 5 open per sender per cable, 20 per sender and 200 per design. Orphaned corrections (cable removed) list on the Corrections waiting page with Dismiss only. A send and a dismissal go on the organisation's chain (`correction_sent`, `correction_dismissed`, migration 0302); decided rows are cleared 365 days after their decision by a daily sweep (`corrections::sweep`, migration 0145; the period is the owner's to change).
 - **Verify counts, the server store (ADR-0094; VER-1; server and client API; the screens are the next entry; migration 0082).** A count is one run of Verify over a room, rack, store or site (a site is its `premises:` node), with its scans: what a camera or a person read, the bucket the client put it in (found, elsewhere, unknown, repeat) and the node it matched. Two tables, `verify_counts` and `verify_scans`, sealed under the organisation content key like corrections and never graph nodes. Anyone with Read starts a count, adds scans (any reader may add to an open count, so two people can split a room, up to 2000 per count) and finishes their own; someone with Draw finishes any, and accepts or dismisses a finished one, their own included (r29 q2). A dismissal re-seals the note and every scan's text as empty. A Read starter lists and opens only their own counts; Draw sees every open and finished one and the newest 100 decided. `GET .../verified` gives, for each node, the newest found or elsewhere scan of an accepted count (when and who). Routes under `/organisations/{o}/designs/{d}/`: `counts` (GET, POST), `counts/{id}` (GET), `counts/{id}/scans`, `/finish`, `/accept`, `/dismiss` and `verified`; the client wrapper is `client/src/api/counts.ts`. The database binds starter, scanner and decider to the session account. Caps: 5 open per starter per design, 50 open and 200 open or finished per design. A scan's text is refused if it starts `WIFI:` or is a credential in device syntax, but it is NOT run through corrections' bare check, which refuses every Fathom label (`counts.rs`, `clean_read`): so a bare run of 24 or more letters and digits is accepted. Known limits: no chain entry for a count or decision, no retention clean-up of decided rows, no accepting of chosen rows yet.
 - **Verify screens (ADR-0094; VER-2 and VER-3; client only, no server change).** On a phone, the Scan sheet has a count mode (`components/verify/`): each read is matched in the browser, in the decision-8 order (a Fathom label for this origin and design, then a serial on a Chassis, Card, PowerSupply, PassiveNode or StockItem), put in found, somewhere else, not in Fathom or already counted by the pure `classifyScan`/`makeCounter`, and posted with its bucket; a failed post says so and keeps nothing. Finish lists what the scope expected and the count did not see; a store expects only stock items with a serial, since a counted pack ("37 blue leads") cannot be scanned (sign-off r30). A count starts from Inventory's Where bar ("Verify here": the chosen rack, else the site), a rack's page, a store's page, or an offer beside a scanned rack, bin or door label (a door is "Verify this closet": a `site` count of the closet's own design); a person with a count open gets "Count it in <scope>" for a label opened from the Camera app. Scopes are rack, store and site; `room` is not used, as a Room lives in the building's design, not the closet's. Inventory has a **Counts** entry (third group): counts waiting for review, the person's own open counts (Keep counting, Finish) and recent decisions; a count's page lists Found, Somewhere else (where the records put it now, with Open it), Not in Fathom (the read text, staying listed until Unsorted exists) and Not seen (expected minus found or elsewhere, worked out at the desk: the server has no "missing" bucket). Someone with Draw ticks rows and picks Accept ticked, Accept all or Dismiss; a reader sees their own count read-only. Accepting writes notes as ONE undo step called "accepted the count of <scope>" ("Seen in <scope> on <date> by <name>" for somewhere else, which does not move anything because that would mean guessing a U position; "Not seen in the count of <scope> on <date>, counted by <name>" for a missing mark, until "queued for removal" exists), saves it, and only then calls the server's accept at the count's version; a count someone else decided first is not applied again. Notes hang off the Device, Rack, Cable, Port or stock item, a card or supply on its chassis's Device, a shelf or panel on its rack, and a store or a passive thing on a wall takes none, so its row cannot be ticked. **Last verified (VER-4)** is a column on Devices and Racks (offered in the column menu, not shown by default) and on each stock item, and the filter fields `verified<2026-06-01` and `verified:never`, read from `GET .../verified` once per design and again after a count is accepted here (`inventory/lastVerified.ts`, laid over the lists, never written to the design); a date field in the query language now takes `< > <= >=` against a `YYYY-MM-DD` date, custom date columns included, and a person who cannot read the counts sees a blank cell, never "Never". The screens are proved by `scripts/drive-phone.mjs` against the harness's in-memory stand-in for the counts routes, and the whole flow against the REAL server and PostgreSQL by `scripts/drive-verify.mjs` (a rack and two devices with serials; a count at 390 px with one read found, one not in Fathom and one repeat; Finish; accepting the Not seen row at a desk; the note, one Undo, the count listed as decided after a reload; Last verified and `verified:never`). That drive does not cover Somewhere else, which `drive-phone.mjs` does.
+- **Receive and Unsorted (ADR-0094; VER-5; migration 0120; schema 0.44).** On a phone, Inventory's **Unsorted** entry (third group, after Counts) has "Receive into <the Where scope>", which opens the Scan sheet in receive mode (`components/receive/`): every read is kept at once as an Unsorted entry (what was read, where, who), and each row takes up to two photos and a note. Photos are redrawn in the browser through a canvas as a JPEG under 1 MB, so only the pixels are sent, not the camera's metadata, and the server takes only a JPEG and rewrites it without Exif, GPS, XMP, ICC, comments or anything after the image (`jpeg_clean.rs`, fuzzed), and the first one asks first: photos are sealed but not checked for passwords. "No label? Keep it by a photo" keeps an entry with no text. Accepting a count moves its Not in Fathom scans into Unsorted and re-seals the scan's text empty. At a desk, someone with Draw ticks entries and sorts them: all become one kind, or each row picks device to place, spare or part, with the serials filled from what was read; one undo step called "sort N from Unsorted" makes the devices (named, numbered if several, serial on the chassis, note, photos on a "Photo" doc, pinned on the canvas, no model yet) and the stock items (spare = part `device`, with model, store and bin), and only after the save does the server mark the entries sorted, empty their photos and record what each became. Discard re-seals what was read, the note and the photos empty. Server: `unsorted.rs`, two tables `unsorted_entries` and `unsorted_photos`, sealed under the organisation content key like counts, RLS forced, no DELETE, the database binding adder and decider to the session account; routes under `/organisations/{o}/designs/{d}/unsorted` (GET, POST), `/sort`, `/discard`, `/{entry}/note`, `/{entry}/photos` (POST raw bytes) and `/{entry}/photos/{slot}` (GET); client wrapper `client/src/api/unsorted.ts`. A Read user receives, adds photos and notes to their own entries and sees their own newest 200; Draw sees every waiting entry and the newest 100 decided. Caps: 500 waiting per design, 300 per person (an accepted count's Not in Fathom scans are not held to them, since its notes are already saved), 2 photos of 1 MB each, 200 MB of waiting photos per design, 100 per decision. Schema 0.44 lets a StockItem hold docs, so a spare keeps its photo. Proved against the real server by `scripts/drive-verify.mjs` R1 to R19. **An order arriving (VER-6, on INV-3's shipments):** an order on order or in transit offers "Scan serials as they come off", which opens Receive with the order (titled with it, "n of N scanned", into the order's store; `receive/useReceiving.ts`, `receive/receiveOrder.ts`); each entry keeps the order's `stock-item:` id inside its sealed body, and Sort takes a box from its order through `arriveAsDevice` (device to place, with the order's model) or `receiveStock` (spare or part, one off the order with its serial: `receiveStock` takes `count` and `serial`), all in the sort's one undo step; a box whose order has all arrived is made as any other. Proved by `drive-verify.mjs` O1 to O11. Known limits: no AI reading of a photo; Receive starts from the Unsorted page or an order, not the Where bar. **Scan on a phone with no barcode reader (VER-R, #400):** where the browser has no Barcode Detection API (Safari on iPhone), the Scan sheet, and so Receive, Verify's count and every Scan button beside a serial field, reads striped barcodes with Fathom's own reader: `crates/fathom-barcode` (no dependencies; Code 128, Code 39, EAN-13, UPC-A), compiled into the engine module as `OP_BARCODE` (about 21 KB of module), loaded without the dictionaries (`Engine.forReading`), fed the middle band of the camera frame at most 1280 wide (`components/phone/frameReader.ts`). A frame is untrusted: sizes are checked first, loops are bounded and one frame spends at most a fixed work budget; a read needs two lines to agree and passes each symbology's check, and refuses control and function characters, so GS1 box labels with several fields are typed. QR and Data Matrix are not read there; Fathom labels open from the Camera app. Proved by the crate's reference test (220 encodings from two independent encoders), its camera-like and fuzz tests (no wrong read), and `drive-verify.mjs` S1 to S4 (a canvas camera through the real video, frame grab and module).
 
 **The canvas** (one canvas, detail by degrees; ADR-0060)
 - **Racks and devices.** Opening a design reads the plain face (ADR-0049) and draws racks with rails,
@@ -660,6 +766,11 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   tells the settled view where the camera is, so the rack's own cables are not cut to stubs
   (`drive-sample.mjs` checks all three; before r149 the devices trailed the rack by up to 50px, and its
   cables blinked while it moved and were gone at the edge).
+- **Spot unknown** (#295, schema 0.51). A device can be in a known rack at an unknown unit (`MountedIn` with no
+  `position_u`; `commands.ts` `mountSpotUnknown`). It draws in a dashed "Spot unknown" strip under the frame
+  (`geometry.ts` `spotStripTops`), takes no unit, and is kept apart in `RackView.spotUnknown`; `view.ts`
+  `rackDevices` is everything in a rack and `rackSpot` says where. Dragging it into the frame sets its unit, one
+  undo step. Import puts a row with a known rack and a missing, taken or too-small unit there.
 - **Shelves, surfaces, sketches** (ADR-0051): shelves take units and slots; devices fix to a wall, floor,
   desk, ceiling or board. A closet's walls, desks and ceilings stand in columns beside its racks, tallest
   first, each at least as tall as the tallest rack there, or 42U with no rack (`drawing/rows.ts`
@@ -952,6 +1063,10 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   (`components/paste/`) and shows a card: hostname, platform, interfaces, what the gate destroyed by kind
   (never values), attach to the same-named device or add a new one. Nothing is stored until you choose.
   Not built: replacing a device's capture; a cable to a free box on the full canvas.
+- **The bench** (ADR-0102, `components/bench/`). Pull out a rack, shelf, wall, device or a picked group
+  and they open together; Bring in… adds more by name; Turn round shows rears, inlets and a free box's
+  sides; a cable drawn there is recorded as on the rack. Where things sit is never kept; Delete pushes a
+  plate back and a lead in hand from it springs back. Driven by `scripts/drive-bench.mjs`.
 - **Config drawer and inside stop** (ADR-0052): the gate runs in the browser; a driven run proves seven
   device-length credentials absent from every save body. The drawer shows the six rules, a black block
   where a value was destroyed and a lit port per built line. Readers see text only. Inside shows a
@@ -961,7 +1076,85 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
 - Two places over one document: Canvas and Inventory. Inventory has a rail of kinds, a device grid
   grouped per rack, the Gaps section, one page as the editor, and Show on rack. A column is at least as wide
   as its head needs, sort mark included, so no head is cut (`inventory/headRoom.ts`; r149). Networks kind: VLANs,
-  subnets, Docker networks with containers and published ports.
+  subnets, Docker networks with containers and published ports. A trunk's native VLAN (`VlanMember.native`,
+  schema 0.51; EOS `switchport trunk native vlan` sets it) sends that VLAN untagged; untagged hosts on one
+  VLAN-aware switch's plain trunks share one subnet row (`networks-derive.ts` `untaggedPlanes`). About 0.5 s to
+  derive at 500 switches of 24 ports (was 1.2 s).
+- **Docker from a paste** (MOD-8, #412). `docker ps --format json` lines or a compose file pasted on the canvas
+  open a card: which server, one tick per container with networks and ports, then Add in one undo step. The Rust
+  reader `fathom-ingest/src/docker.rs` (`OP_DOCKER_READ`) keeps names, ports and networks and destroys the rest
+  unread, counted; a name with a control, invisible or direction-changing character (`is_unsafe_char`) is
+  neither kept nor quoted, and a note quotes a network by the name kept, not its key; a second paste only adds. A host's panel lists its containers read-only. `scripts/drive-docker-paste.mjs`.
+- **Guards** (code-structure review M9). A guard refuses one write; one set of tables in `fathom-workspace/src/guards.rs`
+  (a row and a function each), run by the server where a change is applied (`heads.rs`, via `change_guards.rs`) and
+  on an AI idea's change when it is built, and by the browser through `OP_GUARD_CHECK` (40, face 48) and
+  `document/guards.ts`. Four kinds of row (the fourth, MOD-12, is a field of an edge). Field guards (a value set): a Wi-Fi ssid is 1 to 32 octets, not blank
+  and holds no control, invisible or direction-changing character (`is_unsafe_char`, the list every name is held
+  to, now in `fathom_ingest::redact` and re-exported by the server's `field_defs`); a hostname needs its domain.
+  Edge guards (an edge added): a DNS server may not forward to itself. Node guards (`NODE_GUARDS`, a node as the
+  design will hold it after the change): a hostname needs a live `ServedBy` or `RoutedVia` to a live thing, and a
+  Site holds one hostname of a name, compared ignoring capitals (the schema's `[owner(Site), name]`). The design after
+  a change is made by `guard_change` itself, on a copy of `before`, and only when the change reaches something a
+  node row watches (`Watch`), so callers pass the same two arguments as before. A refusal quotes nothing of what it
+  refuses beyond 40 characters with the unsafe ones filtered out; a refused hostname is not quoted at all. Only
+  what a change writes is judged, so a design saved before a guard existed still opens and saves: a node guard
+  judges a node only when the change or save creates or revives it, sets a field of it its row watches, or adds an
+  edge its row watches. Tombstoning a hostname's own anchor edge is judged only when the thing it pointed at is left
+  standing (a person unlinking); when that goes too, in the same change or before, as it does in the editor's
+  remove-a-device cascade, the hostname is not judged, so removing a container or a device is never blocked by the
+  names that pointed at it. A whole-design save (`versions?base=`, used by the floor plan and the live
+  fallback) is held to the same rows over what it writes that the head does not already hold (`guard_save`, in
+  `designs.rs`); the head is read only when the save holds a guarded kind. A new design created with a payload (an
+  import, a copy) is judged whole against an empty head. A tombstoned item is judged when its value is new, and
+  brought back (a change's revive, or a save that makes it live) it is judged as new; an edge whose ends change is
+  judged again. In the browser every command that writes a guarded kind goes
+  through `checkedDocument` (`document/guards.ts`); the Wi-Fi and hostname commands are the first two, and
+  `hostnames.ts` holds neither the duplicate nor the anchor rule. A guarded
+  field whose new value does not decode (a hostname with an accent, a label of 64) is refused as
+  `value-not-valid`, with the scalar's reason in plain words, so no rule is copied into TypeScript; a whole save
+  cannot hold one, for the design is read through the same decode before `guard_save` runs. A batch label made from
+  a person's text (`add hostname …`, `add container …`, `add Wi-Fi network …`) is cut with `truncateUtf8` to the
+  engine's 60 bytes. `docker.ts`'s and `networks.ts`'s rules are the next to move.
+- **Wi-Fi networks** (MOD-10, #414; schema 0.47). A network lives in the design on its Site (a design with none gets
+  one when the first network is added) and is linked from each access point that broadcasts it. A device's panel has
+  a Wi-Fi section (`WifiSection.tsx`; open for an access point, router or firewall or when it broadcasts one):
+  tick to broadcast, untick to stop, edit, add, remove from the design; each is one undo step
+  (`document/wifi.ts`, checked by the Rust guards through `document/guards.ts` before it is applied, wired by
+  `useWifiActions`). The IP plan's Wi-Fi tab (`WifiTab.tsx`, read-only) lists every readable design's networks
+  grouped by VLAN (number and the IP plan's name for it, as on the panel: sign-off r-mod10-wifi), from `wifi` rows of the estate index (`estate_wifi.rs`, migration 0125) through the existing
+  `estate/page` route with `kind: "wifi"`, so what a person sees is their readable designs. There is no passphrase
+  field and the note is not indexed. `scripts/drive-wifi.mjs`, on `scripts/drive-lib/realServer.mjs`.
+- **Public hostnames** (MOD-11, #415; schema 0.47). A hostname lives in the design on a Site (the device's, else the
+  first; one is made in the same batch when there is none), is answered by a container, a published port or a device
+  (`ServedBy`) and routed through a proxy container or device (`RoutedVia`, with TLS that ends there or passes
+  through). Under each container in the host's Containers section its names are listed (`photos.example.net · public
+  · via caddy, TLS ends there`), a proxy says `Routes 12 hostnames`, and an editor adds, edits and removes with one
+  small form; a device that answers or routes a name has a Hostnames fold (`HostnamesSection.tsx`), which appears
+  only then or when a person starts one. Each command is one undo step (`document/hostnames.ts`, Site and tombstone
+  helpers shared with Wi-Fi in `siteOwned.ts`; `useHostnameActions`). The name is kept lowercase, compared ignoring
+  case, and refused in Rust's words if it is one label or is not a name; it is never looked up. Docker labels are
+  still destroyed unread, and hostnames are not in the estate index or Ctrl K. `scripts/drive-hostnames.mjs`.
+- **DNS servers** (MOD-12, #416). A device or a container can run DNS servers (`DnsServer`: software, role, outside
+  forwarders, a note); one forwards to another in the design with a `Forwards` edge, for every name or one domain,
+  and serves zones (`DnsZone`, held by a Site, `Serves`). The panel's DNS fold (`components/drawing/DnsSection.tsx`)
+  lists a device's own servers, and a container's sits under it in the Containers section; each server shows
+  "Forwards to ruby (Pi-hole) for everything", "Forwards lab.internal to ...", "Forwards to 1.1.1.1, 9.9.9.9 · outside
+  the design", the zones it serves, and, on the target, a quiet "ruby answers forwards from painite". A person with
+  Draw adds, edits and removes them with small forms; a reader sees the lists without them. Writes are in
+  `document/dns.ts`, each one undo step, through `checkedDocument`. The rules are Rust rows in `guards.rs`: a server
+  may not forward to itself, one server of a software per device or container, no forward or served zone repeated, a
+  zone name once per Site (capitals ignored), and a forwarder must be an address (a fourth table, `EDGE_FIELD_GUARDS`,
+  holds the edge's `domain`). Removing a container or a device takes its servers. OPNsense's `config.xml` binds Unbound
+  and dnsmasq when they are on, and Unbound's forwarders for every name; a per-domain forward and the DoT hostname
+  are destroyed (`corpus/dict/opnsense/README-config-xml.md` §9). The AI reads DNS only at the addresses level.
+  Not built: a forwarding-loop check, removing a zone by itself, the other platforms' DNS. `scripts/drive-dns.mjs`;
+  the paste's servers are checked in `scripts/drive-opnsense-paste.mjs`.
+- **Fits a tablet and a phone** (INV-6). `scripts/drive-inventory-polish.mjs` opens every kind and its first
+  page at 1440, 768 and 390 px, light and dark, and fails on anything that runs off the side, a control with no
+  name, a label cut without an ellipsis, two controls over each other, or a sentence outside its box. On a phone
+  the tool row wraps (Find on its own line), Filter shows, and a prefix's addresses take two columns; an empty
+  list's sentence stays in view however wide the columns are. Timings at estate size are in
+  `docs/plans/inventory-baseline.md`.
 - **Coming back finds it as left** (owner, 2026-11-02). Leaving Inventory or the Sheet for the canvas and
   returning keeps the list, filter, sort, Where, scroll, the open page and its tab, and Parts' On hand. Only
   something newly picked on the canvas is carried back (r60), opened over the same list. The Work tab keeps
@@ -1003,6 +1196,13 @@ leaves out the hidden pass that counts its pages. A copy is never printed.
   and do not reach the drawing, which would move a selected device. A drag over a row still selects its words
   (`drive-undo-notes.mjs`). A save that drew nothing different is listed in those words, and one that edited one
   thing names it.
+- **Trail filters, plan view and Put this back (sign-off d49).** The Trail panel filters by who, when, what kind
+  (devices, cables, addresses, docs, plans, other), on which thing and under which maintenance plan
+  (`racks/trailFilter.ts`); "N of M changes · Show on canvas" marks the matching things in the plan colour.
+  A plan's view lists its steps with each step's window, the changes made under it, "Outside any step", and the
+  outcome only as the plan's owner wrote it. A Steward on the design's folder sees "Put this back…" on a
+  colleague's change, refused by name where later work depends on it (`document/undo.ts` `putBack`).
+  Steward › Folders has "Hide the Trail panel from view-only readers" per folder, inherited below.
 - **History trail follow-ups (r161).** A device with no name is told apart by where it stands, "an unnamed device
   in R1 U12" or "on Shelf A", in the trail, in Undo's sentences and on the "changed just after you" card
   (`document/liveDoc.ts` `ownName`; Undo's "taken by" leaves the place off, since the sentence says it). A refusal about a
@@ -1121,8 +1321,8 @@ step commands. It is a teaching aid, not a control: the page's text can still be
 **View sharing** (ADR-0061 round 9, #102). A steward's **Share** button in the bar opens a panel with
 PERSON / CAN rows: **View** (see everything, change nothing) or **Draw**. Only people already in the
 organisation can be added. The grant is signed in the steward's enrolled browser and the server
-re-derives every signed field. Shares do not expire and cover everything inside the scope. Not built:
-outside invites, a public link.
+re-derives every signed field. Shares do not expire and cover everything inside the scope. Outside
+invites and view links (a read-only snapshot for someone with no account) came with #50.
 
 **Print pack** (#39, round 10). Print lists pages with counts: This view (also a PNG drawn by the browser
 from the canvas), Rack elevations, Cable schedule, Port map; "Make PDF" opens the preview and the browser's
@@ -1131,7 +1331,10 @@ optional; black and white with colours as words; title block and page x of y. Po
 .xlsx. From Inventory the pack also prints the table as shown (its columns, filters and sort).
 
 **Phone field view and labels** (ADR-0075, card r39-phone). Under 760px wide: tabs Scan, Find (Inventory)
-and Canvas (read-only), plus Ideas while an AI idea waits; desk chrome folded away; a design opens on Find.
+Canvas (read-only) and Work (ADR-0088 §8), plus Ideas while an AI idea waits; desk chrome folded away; a
+design opens on Find. Sign-off ui-r1-narrow (2026-12-11): Find is never the Sheet on a phone (one tab bar)
+and shows Name and Where; Canvas fits whole on open up to 1024px; Home moves its side panel under the page
+below 1200px and turns the organisations into a picker below 1000px.
 A label's QR code is `/scan#<design>/<id>`; scanning it (phone Camera app, or Scan with `BarcodeDetector`
 or typing) opens the item's Inventory page after sign-in. Same-server links only; other text goes to Find.
 Add to Home Screen (manifest, no service worker). Inventory › tick rows › Print labels: devices, racks,
@@ -1209,6 +1412,16 @@ typed as `10G`, `2.5G`, `100M` or bits per second, stored as `Interface.speed` o
 it creates, named after the port, when a hand-drawn port has none. The Diagram look tags each set speed in
 small mono where the line meets the box, in every lens; a second line meeting the box at the same spot puts
 its tag on the other side.
+**By network** (ADR-0095 decisions 1 to 6, card d42, `components/drawing/networkLayout.ts`,
+`NetworkDrawing.tsx`): the Diagram's tool row has **By cable | By network**, kept in this browser. By network
+hangs the same boxes from a band per VLAN, subnet with no VLAN, VPN mesh, and (short, under its host) Docker
+network, one ink line per interface with a dot on each band it joins; a trunk is one line through several.
+Boxes are placed by hand there only (`ArrangementPin`, schema 0.43; undoable), a new one landing under the
+first band it is on. A band selected ticks, lights its members, fades the rest and opens its network's page in
+the panel, the body Inventory › Networks opens under its row. Every lens works; Links is lit on arriving.
+On a phone the Canvas tab keeps **Rack | Diagram** and the Diagram's switch at the top (the rest of the tool
+row folds away, `shell/Segmented.tsx`), and each band's title is pinned to the screen's left edge above its
+band. `scripts/drive-by-network.mjs` drives it, the line check and the phone included.
 A device whose role is switch shows its **port strip** in the Diagram look (r109 item 4;
 `components/drawing/portStrip.ts`): its data ports along the bottom of its box in faceplate order, two staggered
 rows past 16, a cabled one filled ink. Each of its lines leaves the box under its own port and drops below the
@@ -1257,7 +1470,10 @@ address and the proxy's (`access_log.rs`). How big a design goes, measured: `doc
 every save is intact", "Broken at save N"), lists saves newest first, shows any save read-only with its
 changes outlined, and **Restore this version** (Draw) makes a new save. It opens beside whichever view is on
 screen, Inventory included. A past save is drawn on the canvas only: choosing one from another view goes there,
-and leaving the canvas with one showing goes back to now. The banner that names the save sits in the canvas bar
+and leaving the canvas with one showing goes back to now. What each save changed is read off the open design's
+own log between two saves' last batches (`design_payload.batch_tail`, migration 0146; a change's own batch id),
+so a version is downloaded only when picked; versions saved before that, or a log that cannot say, are read the
+old way (#140, `historyDiff.ts` `describeBatches`). The banner that names the save sits in the canvas bar
 (`shell/CanvasBar.tsx`, the `canvas-note` slot): beside the tools where both fit on one line and under them where
 they do not, so the tools never lie over it, and it stays solid while the tools fade in a drag (`drive-history.mjs`
 checks it clear of the tools at two widths). The banner has its own **Back to now** beside its words
@@ -1363,6 +1579,37 @@ browser or an unencrypted Ed25519 or ECDSA key pasted (RSA and keys with a passp
 the login's sealed secret, with its public key shown to put on the device. The reader signs with it, so
 the device is never handed a secret.
 
+**Found and the monitor's up or down** (sign-off research-discovery-status, Discovery A and Status A; #56,
+#58; migration 0180; `crates/fathom-http1`, `helpers/reader/src/source.rs`, `src/discovery.rs`,
+`design_api/discovery_routes.rs`, `components/found/`; draft). Sources, the sweep and the Found tab
+are the organisation's Steward's alone (`grants::is_steward`, root grant; a folder's Steward is refused,
+proved in `tests/design_api.rs` and `tests/teams.rs`). The organisation's Steward lists a Zabbix 7.0+ source (address
+inside a listed range, read-only API token from the vault) and can sweep a /24 of a listed range with
+SNMPv3 first contact; the reader alone reaches either, and swept agents join the approval list. Each
+design's Found tab lists what the reads already taken saw that the design lacks: LLDP neighbours, MAC
+and ARP tables' new hosts, the source's hosts, swept agents; merged by address and MAC; Add (one undo
+step, sharing the MAC-table card's `addSketchHost`), Hide, Ignore. Status: a dot on each box the monitor
+knows, matched by management address then name, refreshed every three minutes while the design is in
+view, held two minutes in server memory, never stored; grey when old, never "up" from an old read. Not
+built: Prometheus and Uptime Kuma sources; matching by Zabbix `hostid` (no schema field yet, so a
+renamed and re-addressed host is not followed); the reader's rustls packages await the owner's tick.
+
+**Proxmox over its API** (ADR-0103, card d57; schema 0.49, field keys 710-719; migration 0220; draft).
+A third way to read: a Proxmox VE node's HTTPS API, with an API token kept in the vault as an `api` login
+ticked read-only. The reader (`helpers/reader/src/proxmox.rs`, rustls in the reader's own lockfile) learns
+the node's certificate first and sends nothing; a person confirms it by its last 16 hex digits, and from
+then on the reader refuses any other certificate before the token is sent. It sends only a fixed list of
+GETs, copies named fields only (cloud-init passwords, SSH keys, descriptions and the rest are never
+copied), gates every copied string, and holds every socket read to the deadline. One HTTP/1.1 crate
+(`crates/fathom-http1`) serves the reader and the vault's outside client. Schema 0.49 adds `Guest` and
+`GuestNic` owned by their node, the `bridge` interface form with `vlan_aware`, and `HasGuest`,
+`HasGuestNic`, `VNicOn` and `BridgePort`. The Readings tab's Proxmox part opens the review
+(`components/reading/proxmoxReview.ts`, `Proxmox.tsx`): New, Match, Differs, Moved and Gone, never ticked
+for Gone, nodes by name and guests by number then MAC, written by `document/guests.ts` as one undo step;
+another device the reading names is changed only through its own ticked row. A hypervisor's Inside stop
+(`components/inside/HypervisorInside.tsx`) draws its bonds, bridges and guests from the design. Guest agent
+reads are not built (ADR-0103 §2).
+
 **Termix in the work** (ADR-0080 decisions 2 to 11; schema 0.34, field keys 552-554; migration 0063;
 `components/termix/`, `components/plans/SeenBox.tsx`, `components/plans/checkSeen.ts`). Every part is
 optional and has its plain way beside it (OPERATING.md, "Termix's add-ons"). A plan lists its devices with
@@ -1453,8 +1700,29 @@ failures, staleness and an out-of-date keys file reach the console banner.
 **Carried**
 - The dependency-vulnerability gate needs egress to the advisory database (`scripts/osv-gate.sh`); the
   v0.1 tag waits on that run.
-- The server's credential check is the detector only; SNMPv3 auth and priv values are a known residual
-  (W7). Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
+- The server's credential check is the detector only. Since 2026-12-12 it reads SNMPv3 `auth`/`priv`
+  values (W7), first-hop text keys, typed `pw`/`pass:` notes, user/password pairs, a few tools'
+  password flags, and text through hidden and fullwidth characters (`redact.rs`,
+  `looks_like_credential_bare`). A second round the same day added short typed passwords (`pw Gw4k`,
+  `wifi:Wq3zKEY`), Omada `cpwd`/`epwd` and UniFi `auth-sha`/`priv-des`, and the ingest gate now reads
+  pfSense and OPNsense free-text values and lines with no statement (XML comments) with the bare
+  check. Look-alike letters from other scripts, a password beside no word that names it, a password of
+  digits or letters alone after `pw` (`pw 4821`), and a two-letter port name with a letter on the end
+  read as a password when it ends a note (`pass Te1a`) are known limits. The server's re-check of a
+  stored `Capture`, and the device reader, read the gate's markers (`<REDACTED:label>` for the gate's
+  own labels, and `<REDACTED>`) as filled values (`looks_like_credential_after_gate`), so a redacted
+  paste is no longer refused; every other field reads a marker as text. After a named marker only
+  what that statement's device writes there is passed over (an ACL after `snmp-server community …
+  RO`, an address after `crypto isakmp key … address`, a port after `tacacs-server host … port`),
+  and its argument is judged; anything else is read as the value. An unnamed marker is read both as
+  a filled slot and as absent, and refused if either reading is. A test puts every marker form at
+  every word of every refused line in the corpus and the ingest crate, and requires each to stay
+  refused unless the marker fills the value's own slot; another runs every fixture through the gate
+  and the check. Accepted limits: a domain-shaped password after `hostname` (`p4ss.word.io`), an
+  address-shaped one after `address`, an NTP key's one- or two-digit type, a letters-only ACL or view
+  name after `RO`/`view` (`RO Abcdefgh`), and, as without a marker, a word no name points at
+  (`<REDACTED> Pp4q`). A view or ACL name with a digit in it (`view V1`), and an `snmp-server host`
+  whose address the gate redacted, are refused (the safe way). Issue #104's narrow redaction leaks are closed: #135 took its server items (id-shaped
   secrets in plan text, batch comments, history under undeclared keys, canvas-editor paste), #145 the
   quoting and wrapped tails, and #104's own PR the RouterOS and pfSense secrets that reached the note
   box. How EdgeOS quotes a value holding a space or `'` is still not established from a source.
@@ -1469,13 +1737,13 @@ failures, staleness and an out-of-date keys file reach the console banner.
 - Wire shapes have no cross-language vector yet.
 - Unbuilt: saved filters and grids for racks, cables and ports; unreachable-policy hatching; the
   assistant panel; a Proxmox dictionary. (Optics are built: ADR-0073.)
-- The old Rust-assembled HTML client is retired, on disk under `crates/fathom-artifact/`, not served.
+- The old Rust-assembled HTML client is gone: `crates/fathom-artifact` was deleted (#86); its corpus and finder tests live in `fathom-wasm`'s `tests/corpus_frame.rs`.
 
 ---
 
 ## Never built
 
-Walkthrough view (the teaching half of the product; guided lessons are built, ADR-0066); Config view; a
+Walkthrough view as a place of its own (ADR-0047 made it a surface: guided lessons, ADR-0066, and the path trace's Step through are built); Config view; a
 room stop of its own (the building stop draws the floor plan and its rooms, ADR-0074); engine manager (how equipment types are registered and
 kept current); automatic correlation across separately-pasted configs; anything that discovers a
 network live (everything today comes from pasted text).
@@ -1527,10 +1795,24 @@ into the distroless runtime stage from the build stage. `FATHOM_SCHEMA_ROOT` ove
   and exported as written, with a warning mark. That is the decision, not a bug.
 - **A paste creates no cables or ports.** Ports are drawn, described or made from a pattern by hand;
   cables are drawn, or added from a neighbour-list suggestion a person ticks.
-- **Engines are files in the tree.** ADR-0044 describes signed data packs; none of its Phase 5
-  exists (no `engine.yaml`, signature, install, chain entry or pinning). The server reads
-  `corpus/catalogue/` from disk at start; the client compiles `corpus/dict/` into its bundle. Every
-  device fact is cited with its read date; every credential test uses the length the device accepts.
+- **Engines are signed packs the operator installs (ADR-0044 Phase 5 part one, card
+  research-engines-pastes, 2026-12-11).** One file per engine (`engine_pack.rs`, label
+  `fathom/engine/v1`, ES256 low-S), stored in `engines` (migration `0170`), every act a sealed site
+  chain entry. Admin › Engines installs, enables, disables, removes and exports, and keeps the trusted
+  author keys; anything signed by another key shows "unvouched" with its fingerprint. An older version
+  needs the Downgrade tick, a different signer than the last one (kept through Remove) the Different
+  signer tick; fewer secret shapes than any earlier version or the shipped one is refused outright, at
+  install, Enable and image updates alike, and a platform whose engine is off or falls short gets the
+  shipped dictionary, so the gate never drops below what shipped. The
+  browser's gate gets its dictionaries from `GET /engines/dictionaries`, no longer from its bundle. The
+  image's engines are built from `corpus/engines/` and `corpus/dict/` on start; they install unsigned
+  until Fathom's own key exists. `fathom-server engine` builds, signs and inspects packs
+  (`docs/ENGINES.md`). Pinned per design (2026-12-12): every version is kept, a design reads with
+  the version its first paste read with unless a newer one destroys more, and a Steward moves it under
+  Search › Reading engines, seeing what would change. The redaction-unproven refusal (2026-12-12): a paste read
+  as a platform whose dictionary names no secret is refused in the gate and again by the server at the write; every shipped dictionary names some. The catalogue
+  and teaching corpus are still read from `corpus/` at start. Every device fact is cited with its read
+  date; every credential test uses the length the device accepts.
   - **Home-lab catalogue** (2026-10-10): MikroTik, TP-Link, Netgear, Netgate, Protectli, QNAP, Synology,
     Raspberry Pi, Lenovo and Intel models, plus UPS and rack makers (APC, CyberPower, Tripp Lite, Panduit,
     ICC); `ls corpus/catalogue` is the list.
@@ -1555,8 +1837,7 @@ into the distroless runtime stage from the build stage. `FATHOM_SCHEMA_ROOT` ove
     (`crates/fathom-ingest/tests/arista_eos.rs`).
   - Every explainer carries `reviewed_by: <named human>`, which means unreviewed; the Learn screens
     say *Unreviewed* on each one (OPEN-QUESTIONS E2, ADR-0066).
-  - **Engine gaps:** ADR-0044 rule 2's redaction-unproven refusal is not built; the
-    core floor is the only fence. A credential typed into the free-text description cell of the
+  - **Engine gaps:** A credential typed into the free-text description cell of the
     OPNsense CSV is not caught (pinned in `opnsense_csv.rs`). The `<named human>` placeholder is a
     warning, not a build failure, because the shipping gate does not exist. A dictionary cannot bind
     `lacp_mode`, an interface form or a `NextHop` (`ValueTy` has no arm). The catalogue has a plain SFP

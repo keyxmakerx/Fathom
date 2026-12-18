@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -19,15 +20,16 @@ const CHROME = process.env.PW_CHROMIUM
   || '/opt/pw-browsers/chromium';
 const CLIENT = ROOT + '/client';
 const DRIVE_LIB = ROOT + '/scripts/drive-lib';
-const PORT = 5336;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 
-const PREVIEW_HTML = CLIENT + '/drive.html';
-const PREVIEW_TSX = CLIENT + '/src/drive.tsx';
-const PREVIEW_SEED = CLIENT + '/src/drive-seed.ts';
-const PREVIEW_CATALOGUE = CLIENT + '/public/drive-catalogue.json';
+const HARNESS = harnessFiles(CLIENT);
+const PREVIEW_HTML = HARNESS.html;
+const PREVIEW_TSX = HARNESS.tsx;
+const PREVIEW_SEED = HARNESS.seed;
+const PREVIEW_CATALOGUE = HARNESS.catalogue;
 
 // Step 0: the wasm artefact. `Engine.init()` boots it on a chassis
 // selection (`RacksPlace.tsx`) even though this drive never pastes.
@@ -57,13 +59,13 @@ writeFileSync(
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/drive.tsx"></script>
+    <script type="module" src="${HARNESS.script}"></script>
   </body>
 </html>
 `,
 );
 mkdirSync(CLIENT + '/public', { recursive: true });
-copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
+copyHarness(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX, HARNESS);
 copyFileSync(DRIVE_LIB + '/seed.ts', PREVIEW_SEED);
 copyFileSync(DRIVE_LIB + '/catalogue.json', PREVIEW_CATALOGUE);
 check('drive.html written', existsSync(PREVIEW_HTML));
@@ -86,7 +88,7 @@ try {
   viteProc.stdout.on('data', (d) => { viteLog += d.toString(); });
   viteProc.stderr.on('data', (d) => { viteLog += d.toString(); });
 
-  const up = await waitForServer(`${BASE}/drive.html`, 30_000);
+  const up = await waitForServer(`${BASE}/${HARNESS.page}`, 30_000);
   check('client dev server answers /drive.html', up, up ? '' : viteLog.slice(-2000));
   if (!up) throw new Error('dev server did not come up');
 
@@ -100,7 +102,7 @@ try {
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
 
-  await page.goto(`${BASE}/drive.html?scene=show`);
+  await page.goto(`${BASE}/${HARNESS.page}?scene=show`);
   await page.waitForSelector('.react-flow__node-chassis', { timeout: 15_000 }).catch((e) => { console.log('PAGEERR', pageErrors.join(' | ')); throw e; });
   // The Diagram view is a tab in the bar now; Look is a menu of how the drawing looks.
   await page.getByTestId('view-diagram').click();

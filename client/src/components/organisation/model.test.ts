@@ -73,7 +73,7 @@ describe('removing access', () => {
     expect(whyNotRemovable(access({ inherited: true }), false)).toMatch(/above/);
     expect(whyNotRemovable(access({ revocable: false }), false)).toMatch(/do not steward/);
     expect(whyNotRemovable(access(), true)).toMatch(/your own/);
-    expect(whyNotRemovable(access({ scopeId: null }), false)).toMatch(/whole organisation/);
+    expect(whyNotRemovable(access({ scopeId: null }), false)).toBeNull();
     expect(whyNotRemovable(access({ revokingAtUnix: 1_800_086_400 }), false)).toMatch(/Being removed/);
   });
 });

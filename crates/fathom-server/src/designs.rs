@@ -171,6 +171,14 @@ pub enum DesignError {
     InvalidTemplate(&'static str),
     /// No such faceplate template in this organisation.
     NoSuchTemplate,
+    /// A drawn model (migration `0240`, ADR-0101) that fails the name, face, port or mark rules.
+    InvalidModel(&'static str),
+    /// No such drawn model, or version of one, in this organisation.
+    NoSuchModel,
+    /// A drawn model gained a version since the caller read it.
+    ModelConflict {
+        current: i32,
+    },
     /// A Cables list (migration `0076`) of the wrong shape or size.
     InvalidCableView(&'static str),
     /// An organisation tag (migration `0160`) that fails the name or meaning rules, or whose
@@ -178,6 +186,10 @@ pub enum DesignError {
     InvalidTag(&'static str),
     /// No such organisation tag.
     NoSuchTag,
+    /// A shared Inventory view (migration `0105`) that fails the name, kind, line or sort rules.
+    InvalidSharedView(&'static str),
+    /// No such shared view in this organisation.
+    NoSuchSharedView,
     /// A cable correction that fails the kind, cable or text rules.
     InvalidCorrection(&'static str),
     /// Correction text the redaction gate's bare check reads as a credential.
@@ -202,6 +214,18 @@ pub enum DesignError {
     NoSuchCount,
     /// A count in another state than the call needs, or changed since the caller read it.
     CountConflict {
+        state: String,
+        version: i64,
+    },
+    /// An Unsorted entry or photo (migration `0120`) that fails the place, node, text or picture
+    /// rules.
+    InvalidUnsorted(&'static str),
+    /// Too much waiting in Unsorted, or too many photos.
+    UnsortedCap(&'static str),
+    /// No such Unsorted entry or photo on this design (or not one the caller may see).
+    NoSuchUnsorted,
+    /// An entry already sorted or discarded, or changed since the caller read it.
+    UnsortedConflict {
         state: String,
         version: i64,
     },
@@ -323,6 +347,13 @@ impl fmt::Display for DesignError {
             Self::NoSuchTemplate => f.write_str("no such faceplate template"),
             Self::InvalidTag(why) => f.write_str(why),
             Self::NoSuchTag => f.write_str("no such organisation tag"),
+            Self::InvalidSharedView(why) => f.write_str(why),
+            Self::NoSuchSharedView => f.write_str("no such shared view"),
+            Self::InvalidModel(why) => f.write_str(why),
+            Self::NoSuchModel => f.write_str("no such model in the organisation's catalogue"),
+            Self::ModelConflict { current } => {
+                write!(f, "that model is now at version {current}")
+            }
             Self::InvalidCorrection(why) | Self::CorrectionCap(why) => f.write_str(why),
             Self::CorrectionLooksSecret => f.write_str("correction text looks like a credential"),
             Self::NoSuchCorrection => f.write_str("no such correction"),
@@ -330,6 +361,11 @@ impl fmt::Display for DesignError {
                 f.write_str(why)
             }
             Self::NoSuchCount => f.write_str("no such count"),
+            Self::InvalidUnsorted(why) | Self::UnsortedCap(why) => f.write_str(why),
+            Self::NoSuchUnsorted => f.write_str("no such unsorted entry"),
+            Self::UnsortedConflict { state, version } => {
+                write!(f, "that entry is {state} at version {version}")
+            }
             Self::CountConflict { state, version } => {
                 write!(f, "that count is {state} at version {version}")
             }
@@ -435,6 +471,18 @@ impl From<KeyStoreError> for DesignError {
 impl From<crypto::CryptoError> for DesignError {
     fn from(e: crypto::CryptoError) -> Self {
         Self::Crypto(e)
+    }
+}
+impl From<crate::chains::ChainStoreError> for DesignError {
+    fn from(e: crate::chains::ChainStoreError) -> Self {
+        use crate::chains::ChainStoreError as C;
+        match e {
+            C::Db(e) => Self::Db(e),
+            C::Keys(e) => Self::Keys(e),
+            C::Crypto(e) => Self::Crypto(e),
+            C::Corrupt(what) => Self::Corrupt(what),
+            C::NoDeployment => Self::Corrupt("deployment identity"),
+        }
     }
 }
 
@@ -544,6 +592,7 @@ pub async fn create_design_with_first_version_in_tx(
     scope: ScopeId,
     payload: &[u8],
     payload_schema_version: i32,
+    batch_tail: Option<&str>,
     bounds: &audit::SpoolBounds,
 ) -> Result<(DesignId, i64, i64, Capability), DesignError> {
     if payload.len() > MAX_PAYLOAD_BYTES {
@@ -555,6 +604,9 @@ pub async fn create_design_with_first_version_in_tx(
     let answer = grants::authorise_account(tx, auth, Some(scope), Capability::Draw)
         .await
         .map_err(DesignError::Authority)?;
+    // A new design (an import, a copy built in the browser) has no head: everything it holds is
+    // new, and is held to the guards as a change would be.
+    refuse_guarded(None, payload)?;
 
     let ctx = auth.ctx;
     let tenant_text = ctx.tenant().to_string();
@@ -574,6 +626,9 @@ pub async fn create_design_with_first_version_in_tx(
         )
         .await?;
     let created_at_unix: i64 = row.ok_or(DesignError::NoSuchScope)?.get(0);
+    // A first version may start a plan too: the same gates as any save (ADR-0107), checked on
+    // the new row before anything is stored, so a refusal leaves no design behind.
+    refuse_starts_in_version(tx, auth, id, Some(scope), payload).await?;
 
     let version = write_version_locked(
         tx,
@@ -582,6 +637,7 @@ pub async fn create_design_with_first_version_in_tx(
         id,
         payload,
         payload_schema_version,
+        batch_tail,
         None,
     )
     .await?;
@@ -655,19 +711,45 @@ pub async fn rename_design_in_tx(
     if changed == 0 {
         return Err(DesignError::NoSuchDesign);
     }
+    // A rename writes no chain entry, but it is an act on the design: shipped like one.
+    crate::log_ship::spool_design_entry(
+        tx,
+        auth.ring,
+        auth.ctx,
+        &design_text,
+        None,
+        "rename",
+        None,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::invitations::InviteError::Db(d) => DesignError::Db(d),
+        other => {
+            tracing::error!(error = ?other, "a rename could not be spooled for log shipping");
+            DesignError::Corrupt("log shipping spool")
+        }
+    })?;
     Ok(())
 }
 
 /// Opens design names for one request, fetching each key epoch once.
 pub struct NameOpener<'a> {
-    auth: &'a Authority<'a>,
+    ctx: &'a TenantContext,
+    tenant_key: &'a DataKey,
     keys: BTreeMap<i32, crypto::Key32>,
 }
 
 impl<'a> NameOpener<'a> {
     pub fn new(auth: &'a Authority<'a>) -> Self {
+        Self::from_parts(auth.ctx, auth.tenant_key)
+    }
+
+    /// For a write path that holds the context and the tenant key but no [`Authority`]
+    /// (sign-off d49's log shipping, spooled from [`append_entry`]).
+    pub(crate) fn from_parts(ctx: &'a TenantContext, tenant_key: &'a DataKey) -> Self {
         Self {
-            auth,
+            ctx,
+            tenant_key,
             keys: BTreeMap::new(),
         }
     }
@@ -683,15 +765,13 @@ impl<'a> NameOpener<'a> {
             return Ok(None);
         };
         if !self.keys.contains_key(&epoch) {
-            let key =
-                keys::org_content_key_at_epoch(tx, self.auth.ctx, self.auth.tenant_key, epoch)
-                    .await?;
+            let key = keys::org_content_key_at_epoch(tx, self.ctx, self.tenant_key, epoch).await?;
             self.keys.insert(epoch, key);
         }
         let nonce: [u8; crypto::NONCE_LEN] = nonce
             .try_into()
             .map_err(|_| DesignError::Corrupt("design name nonce"))?;
-        let aad = name_aad(&self.auth.ctx.tenant().to_string(), design, epoch);
+        let aad = name_aad(&self.ctx.tenant().to_string(), design, epoch);
         let plain = crypto::open(&self.keys[&epoch], &nonce, &ciphertext, &aad)
             .map_err(|_| DesignError::Refused)?;
         String::from_utf8(plain)
@@ -812,6 +892,7 @@ pub async fn write_version_under(
         payload,
         payload_schema_version,
         None,
+        None,
     )
     .await?;
 
@@ -842,6 +923,7 @@ pub async fn write_version_in_tx(
     scope: Option<ScopeId>,
     payload: &[u8],
     payload_schema_version: i32,
+    batch_tail: Option<&str>,
     base: i64,
     bounds: &audit::SpoolBounds,
 ) -> Result<i64, DesignError> {
@@ -854,7 +936,8 @@ pub async fn write_version_in_tx(
     grants::authorise_account(tx, auth, scope, Capability::Draw)
         .await
         .map_err(DesignError::Authority)?;
-    refuse_unapproved_starts_in_version(tx, auth, design, scope, payload).await?;
+    refuse_starts_in_version(tx, auth, design, scope, payload).await?;
+    refuse_guarded_values_in_version(tx, auth, design, payload).await?;
     write_version_locked(
         tx,
         auth.ring,
@@ -862,15 +945,17 @@ pub async fn write_version_in_tx(
         design,
         payload,
         payload_schema_version,
+        batch_tail,
         Some(base),
     )
     .await
 }
 
-/// A whole version saved over the head must not start a plan its folder asks to be approved
-/// (sign-off r102-plan-approval), exactly as a change may not. Only read when some folder in
-/// the organisation asks, so a save elsewhere costs one query.
-async fn refuse_unapproved_starts_in_version(
+/// A whole version (a save over the head, or a new design's first) must not start a plan its
+/// folder asks to be approved (sign-off r102-plan-approval) or stops (a freeze or a hard stop on
+/// clashing work, ADR-0107), exactly as a change may not. Only read when some folder in the
+/// organisation has a rule on, so a save elsewhere costs one query.
+async fn refuse_starts_in_version(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     design: DesignId,
@@ -895,7 +980,7 @@ async fn refuse_unapproved_starts_in_version(
         Err(e) => return Err(e),
     };
     // A graph is not `Send`: both are built, compared and dropped before the next await.
-    let starting = {
+    let (starting, stop_facts) = {
         let after =
             fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
         let before = match &current {
@@ -903,21 +988,76 @@ async fn refuse_unapproved_starts_in_version(
                 .map_err(|_| DesignError::Corrupt("design head"))?,
             None => fathom_graph::Graph::new(),
         };
-        crate::plan_approval::plans_starting(&before, &after)
+        let starting = crate::plan_approval::plans_starting(&before, &after);
+        let facts = crate::plan_stops::start_facts(&after, &starting);
+        (starting, facts)
     };
     let scope_text = scope.map(|s| s.to_string());
-    match crate::plan_approval::refuse_unapproved_starts(
+    match crate::plan_stops::refuse_starts(
         tx,
         auth,
         &design_text,
         scope_text.as_deref(),
         &starting,
+        &stop_facts,
     )
     .await
     .map_err(DesignError::Authority)?
     {
         None => Ok(()),
         Some(why) => Err(DesignError::ChangeRefused(why.to_string())),
+    }
+}
+
+/// A whole version saved over the head is held to the guards (`fathom_workspace::guard_save`)
+/// on what it writes that the head does not already hold, as a change is (`change_guards`).
+/// A value the head already holds passes, so a design saved before a guard existed keeps
+/// saving. The head is read only when the payload holds a guarded kind at all.
+async fn refuse_guarded_values_in_version(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: DesignId,
+    payload: &[u8],
+) -> Result<(), DesignError> {
+    // A graph is not `Send`: each is built, used and dropped before the next await.
+    let applies = {
+        let after =
+            fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
+        fathom_workspace::guards_apply_to(&after)
+    };
+    if !applies {
+        return Ok(());
+    }
+    let tenant = auth.ctx.tenant().to_string();
+    lock_design(tx, &design.to_string(), &tenant).await?;
+    let current = match read_version_locked(tx, auth.ring, auth.ctx, design, None, None).await {
+        Ok(current) => Some(current.payload),
+        Err(DesignError::NoSuchVersion) => None,
+        Err(e) => return Err(e),
+    };
+    refuse_guarded(current.as_deref(), payload)
+}
+
+/// The guards over `payload` against `head` (`None`: a design with no version yet, so all of
+/// it is new). Not `async`: the graphs are not `Send`, and are built and dropped here.
+fn refuse_guarded(head: Option<&[u8]>, payload: &[u8]) -> Result<(), DesignError> {
+    let after = fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
+    if !fathom_workspace::guards_apply_to(&after) {
+        return Ok(());
+    }
+    let before = match head {
+        Some(bytes) => {
+            fathom_workspace::read_plain(bytes).map_err(|_| DesignError::Corrupt("design head"))?
+        }
+        None => fathom_graph::Graph::new(),
+    };
+    let refusals = fathom_workspace::guard_save(&before, &after);
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(DesignError::ChangeRefused(fathom_workspace::refusal_words(
+            &refusals,
+        )))
     }
 }
 
@@ -930,7 +1070,9 @@ async fn refuse_unapproved_starts_in_version(
 /// version is written unconditionally, exactly as it always was, so nothing
 /// that already calls [`write_version_under`] or
 /// [`create_design_with_first_version_in_tx`] had to change its own
-/// signature for this task.
+/// signature for this task. `batch_tail` is the payload's last batch id (#140), `None` where the
+/// caller did not read it.
+#[allow(clippy::too_many_arguments)]
 async fn write_version_locked(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -938,6 +1080,7 @@ async fn write_version_locked(
     design: DesignId,
     payload: &[u8],
     payload_schema_version: i32,
+    batch_tail: Option<&str>,
     expected_base: Option<i64>,
 ) -> Result<i64, DesignError> {
     let tenant_text = ctx.tenant().to_string();
@@ -968,8 +1111,8 @@ async fn write_version_locked(
     tx.execute(
         "INSERT INTO design_payload \
              (design_id, organisation_id, design_version, ciphertext, nonce, key_epoch, \
-              wrap_version, aead_alg_id, payload_schema_version, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+              wrap_version, aead_alg_id, payload_schema_version, created_by, batch_tail) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         &[
             &design_text,
             &tenant_text,
@@ -981,6 +1124,7 @@ async fn write_version_locked(
             &crypto::AEAD_ALG_CHACHA20POLY1305_IETF,
             &payload_schema_version,
             &ctx.actor().to_string(),
+            &batch_tail,
         ],
     )
     .await?;
@@ -1008,6 +1152,7 @@ async fn write_version_locked(
             ciphertext: &ciphertext,
             carried_plaintext_binding: None,
             metadata: &metadata,
+            change: None,
         },
     )
     .await?;
@@ -1351,6 +1496,7 @@ pub async fn rotate_design_under(
                 ciphertext: &ciphertext,
                 carried_plaintext_binding: Some(&previous.plaintext_binding),
                 metadata: &metadata,
+                change: None,
             },
         )
         .await?;
@@ -1552,6 +1698,7 @@ async fn rotate_sealed_rows(
                         ciphertext: &ciphertext,
                         carried_plaintext_binding: Some(&previous.plaintext_binding),
                         metadata: &metadata,
+                        change: None,
                     },
                 )
                 .await?;
@@ -2191,6 +2338,17 @@ async fn write_change_as(
 
     let parsed = fathom_workspace::read_change(doc)
         .map_err(|e| DesignError::ChangeRefused(e.to_string()))?;
+    // Sign-off d49: a Steward of the design's folder may put back a colleague's change. Anyone
+    // else reverses only their own, which the head checks.
+    let reversal = if parsed.batch.reverses.is_some() {
+        match grants::authorise_account(tx, auth, scope, Capability::Steward).await {
+            Ok(_) => fathom_workspace::Reversal::AnyAuthor,
+            Err(AuthorityError::NotAuthorised) => fathom_workspace::Reversal::OwnOnly,
+            Err(e) => return Err(DesignError::Authority(e)),
+        }
+    } else {
+        fathom_workspace::Reversal::OwnOnly
+    };
     // Only the server makes a change as the system account (`0074`). The head would
     // refuse one naming another account anyway; this says why, before any lookup.
     if !crate::system_account::is_system(&ctx.actor().to_string()) && names_system(&parsed) {
@@ -2252,6 +2410,7 @@ async fn write_change_as(
                 doc.to_vec(),
                 ctx.actor().0,
                 want_checkpoint,
+                reversal,
             )
             .await
         {
@@ -2277,12 +2436,13 @@ async fn write_change_as(
     // r102-plan-approval). Checked before anything is stored; refused, the copy is dropped.
     if !applied.starting.is_empty() {
         let scope_text = scope.map(|s| s.to_string());
-        match crate::plan_approval::refuse_unapproved_starts(
+        match crate::plan_stops::refuse_starts(
             tx,
             auth,
             &design_text,
             scope_text.as_deref(),
             &applied.starting,
+            &applied.stop_facts,
         )
         .await
         {
@@ -2311,7 +2471,16 @@ async fn write_change_as(
         }
     }
     let stored = store_change(
-        tx, auth.ring, ctx, design, version, &batch_id, &digest, doc, schema,
+        tx,
+        auth.ring,
+        ctx,
+        design,
+        version,
+        &batch_id,
+        &digest,
+        doc,
+        schema,
+        &applied.facts,
     )
     .await;
     let tip = match stored {
@@ -2349,6 +2518,7 @@ async fn store_change(
     digest: &[u8; 32],
     doc: &[u8],
     schema: i32,
+    change: &crate::log_ship::facts::ChangeFacts,
 ) -> Result<Vec<u8>, DesignError> {
     let tenant = ctx.tenant().to_string();
     let design_text = design.to_string();
@@ -2402,6 +2572,7 @@ async fn store_change(
             ciphertext: &ciphertext,
             carried_plaintext_binding: None,
             metadata: &metadata,
+            change: Some(change),
         },
     )
     .await
@@ -2618,6 +2789,8 @@ struct AppendFacts<'a> {
     /// plaintext in hand.
     carried_plaintext_binding: Option<&'a [u8]>,
     metadata: &'a [u8],
+    /// A change's facts for log shipping (sign-off d49); `None` for every other entry.
+    change: Option<&'a crate::log_ship::facts::ChangeFacts>,
 }
 
 async fn append_entry(
@@ -2745,6 +2918,26 @@ async fn append_entry(
         &seal,
     )
     .await?;
+
+    // Sign-off d49: every design chain entry is offered to the organisation's own log server,
+    // here, so no write path can leave one out (director's check, finding 2).
+    crate::log_ship::spool_design_entry(
+        tx,
+        ring,
+        ctx,
+        &design_text,
+        Some(facts.design_version),
+        facts.entry_type.as_str(),
+        facts.change,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::invitations::InviteError::Db(d) => DesignError::Db(d),
+        other => {
+            tracing::error!(error = ?other, "a trail entry could not be spooled for log shipping");
+            DesignError::Corrupt("log shipping spool")
+        }
+    })?;
 
     Ok(seal.to_vec())
 }

@@ -27,7 +27,8 @@ export function RowLabelNode({ data }: NodeProps<RowLabelNodeType>) {
   const { label, elevation, onFlip } = data;
   return (
     <div className="drawing-row-label nodrag">
-      <span className="drawing-row-label__text">{label ?? 'row'}</span>
+      {/* An unnamed row says nothing: a stray "row" beside the rack read as a leftover (UI review polish). */}
+      {label != null && <span className="drawing-row-label__text">{label}</span>}
       <span className="drawing-rack__flip">
         <button
           type="button"

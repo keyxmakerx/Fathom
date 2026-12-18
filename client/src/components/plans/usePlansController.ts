@@ -50,10 +50,13 @@ import type { Comparison } from './checkSeen';
 import type { Mirror } from '../../engine/mirror';
 import type { UpgradeTemplate } from '../firmware/upgradePlan';
 import { buildCanon, CHECKS_DEBOUNCE_MS, isTypingTarget, standingDelay, type Canon } from '../checks/checksModel';
-import { heldOn, NO_CLASHES, offerNote, withOrders, type PlanClashes, type WindowText, type WorkClash } from './clashes';
+import { fromElsewhere, heldOn, NO_CLASHES, offerNote, withOrders, type PlanClashes, type WindowText, type WorkClash } from './clashes';
 import type { OrderHold } from '../../api/orders';
+import type { ClashesAnswer, Unseen } from '../../api/workClashes';
+import { useElsewhereClashes } from './useElsewhereClashes';
 import { buildMarks, buildStep, changedMarks, EMPTY_FORM, focusKeys, planEscTarget, prefillFor, asksKind, stepCheck, titleFor, type StepForm } from './plansModel';
-import { createPlansStore, type PlansStore } from './plansStore';
+import type { TrailShow } from '../racks/trailFilter';
+import { createPlansStore, type PlanMark, type PlansStore } from './plansStore';
 
 const STORAGE_KEY = 'fathom.plans.panel';
 
@@ -168,6 +171,8 @@ export interface PlansController {
    * The engine decides it (`OP_WORK_CLASHES`), over the design as it is now. */
   clashes: WorkClash[];
   /** The first time from this plan's window, the same length, that no other open plan here takes; null when none clashes. */
+  /** Other work in designs this person can't open, on these devices then (r105 part 2); null when none. */
+  unseen: Unseen | null;
   mineFree: WindowText | null;
   /** Moves this plan's window to `mineFree` (r105: manage your own part). One undo step. */
   moveMine(): Promise<boolean>;
@@ -243,6 +248,10 @@ interface Inputs {
   loadHolds?: () => Promise<readonly OrderHold[]>;
   /** The design this page shows: a hold on another design is not this plan's. */
   designId?: string;
+  /** Open work in other designs on the plan's devices (sign-off r105 part 2); left out, only this design is checked. */
+  loadElsewhere?: (planId: string) => Promise<ClashesAnswer>;
+  /** Sign-off d49: the Trail's filtered changes, drawn as tracked changes while no plan is open. */
+  trailShow?: TrailShow | null;
 }
 
 export function usePlansController({
@@ -261,6 +270,8 @@ export function usePlansController({
   onOpenIssue,
   loadHolds,
   designId = '',
+  loadElsewhere,
+  trailShow = null,
 }: Inputs): PlansController {
   const [store] = useState(createPlansStore);
   const [openId, setOpenId] = useState<string | null>(initialOpen);
@@ -294,6 +305,8 @@ export function usePlansController({
   }, [doc, openId]);
   const stage = plan?.stage ?? null;
   const planId = plan?.id ?? null;
+  const elsewhere = useElsewhereClashes(loadElsewhere, planId, stage, doc);
+  const clashes = useMemo(() => [...work.clashes, ...elsewhere.clashes.map(fromElsewhere)], [work.clashes, elsewhere.clashes]);
   const touchedFindings = useMemo(() => {
     if (plan == null || findings == null) return null;
     const touched = new Set(couldTouch(plan).map(canon));
@@ -313,6 +326,19 @@ export function usePlansController({
   const focusToken = `${planId ?? ''}|${stage ?? ''}|${current?.id ?? ''}|${showChanges}`;
   const lastFocusToken = useRef('');
   useEffect(() => {
+    if (trailShow != null && trailShow.items.length > 0) {
+      // The Trail's Show on canvas, pressed: it wins over an open plan's marks until it is let go. Each change a mark,
+      // the things they touched lit, the rest faded.
+      const marks: PlanMark[] = trailShow.items.flatMap((item, i) => {
+        const keys = [...new Set(item.elements.map(canon))];
+        return keys.length === 0 ? [] : [{ stepId: item.batchId, ordinal: i + 1, kind: 'touch' as const, keys, word: item.word }];
+      });
+      const focus = new Set(marks.flatMap((m) => m.keys));
+      tokenRef.current += 1;
+      store.set({ stage: 'recorded', marks, focus: focus.size === 0 ? null : focus, token: tokenRef.current });
+      lastFocusToken.current = '';
+      return;
+    }
     if (plan == null) {
       if (store.get().stage != null) store.set({ stage: null, marks: [], focus: null });
       lastFocusToken.current = '';
@@ -324,7 +350,7 @@ export function usePlansController({
     lastFocusToken.current = focusToken;
     if (moved) tokenRef.current += 1;
     store.set({ stage: plan.stage, marks, focus, ...(moved ? { token: tokenRef.current } : {}) });
-  }, [plan, canon, doc, showChanges, store, focusToken]);
+  }, [plan, canon, doc, showChanges, store, focusToken, trailShow]);
   useEffect(() => () => store.set({ stage: null, marks: [], focus: null }), [store]);
 
   // Show these changes belongs to the plan it was asked of.
@@ -607,7 +633,8 @@ export function usePlansController({
         const started = startPlan(doc0, plan.id, stamp());
         return note ? foldFrom(addNote(started, plan.id, { text: note, how: 'typed', ...stamp() }), doc0.batches.length) : started;
       }),
-    clashes: work.clashes,
+    clashes,
+    unseen: elsewhere.unseen,
     mineFree: work.mineFree,
     moveMine: () =>
       run((doc0, gate, mirror) => {

@@ -1,4 +1,4 @@
-// Test harness for scripts/drive-import.mjs, copied into client/src/ as drive.tsx only while the
+// Test harness for scripts/drive-import.mjs, copied into client/src/ under this run's name (`run.mjs`) while the
 // drive runs. It mounts the importer's dialog on its own (no app, no server): the design is a
 // seeded document, the redaction gate is the real wasm, and the shared-field "server" is in memory.
 import { StrictMode, useState } from 'react';

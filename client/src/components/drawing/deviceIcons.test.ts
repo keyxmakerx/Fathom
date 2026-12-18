@@ -12,9 +12,10 @@ describe('device icons', () => {
     expect(iconForRole('firewall')).toBe('firewall');
     expect(iconForRole('server')).toBe('server');
     expect(iconForRole('access_point')).toBe('access_point');
+    expect(iconForRole('load_balancer')).toBe('load_balancer');
   });
   it('falls back to a box for other, unknown, inherited and unset roles', () => {
-    for (const r of ['other', 'load_balancer', 'toaster', 'constructor', '__proto__', '', null, undefined]) expect(iconForRole(r)).toBeNull();
+    for (const r of ['other', 'toaster', 'constructor', '__proto__', '', null, undefined]) expect(iconForRole(r)).toBeNull();
   });
   it('every role is either mapped to a known icon or deliberately a box', () => {
     for (const role of DEVICE_ROLES) {

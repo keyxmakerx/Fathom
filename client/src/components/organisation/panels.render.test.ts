@@ -476,4 +476,19 @@ describe('Folders (ADR-0074)', () => {
     const out = html(createElement(FoldersPanel, { organisationName: 'Northwind', scopes, onCreateScope: noop, scopeForm: null, estate }));
     expect(out).toContain('>Import from NetBox<');
   });
+
+  it('shows a folder\'s trail rule to its steward, and the folders inside it as following it (sign-off d49)', () => {
+    const trailReading = { narrowed: new Set(['S1']), onSet: async () => {} };
+    const out = html(createElement(FoldersPanel, { organisationName: 'Northwind', scopes, onCreateScope: noop, scopeForm: null, trailReading }));
+    // S1 and B1 are stewarded here; C1 is only drawn, so it has no switch.
+    expect(out.match(/data-testid="folder-trail-reading"/g)).toHaveLength(2);
+    expect(out).toContain('<input type="checkbox" data-testid="folder-trail-reading" checked=""/>');
+    expect(out).toContain('<input type="checkbox" disabled="" data-testid="folder-trail-reading" checked=""/>');
+    expect(out).toContain('(from Northgate)');
+  });
+
+  it('offers no trail switch until the rules have loaded', () => {
+    const out = html(createElement(FoldersPanel, { organisationName: 'Northwind', scopes, onCreateScope: noop, scopeForm: null, trailReading: { narrowed: null, onSet: async () => {} } }));
+    expect(out).not.toContain('folder-trail-reading');
+  });
 });

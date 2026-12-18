@@ -513,12 +513,175 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0082_verify_counts.sql",
         sql: include_str!("../migrations/0082_verify_counts.sql"),
     },
+    // Which organisations a session has opened, so a Steward sees and ends only those (#50, #86).
+    // Numbered 0090: the feature-complete threads were given 0090 to 0099.
+    Migration {
+        version: 90,
+        name: "0090_session_organisations.sql",
+        sql: include_str!("../migrations/0090_session_organisations.sql"),
+    },
+    Migration {
+        version: 91,
+        name: "0091_view_links.sql",
+        sql: include_str!("../migrations/0091_view_links.sql"),
+    },
+    Migration {
+        version: 100,
+        name: "0100_passkeys.sql",
+        sql: include_str!("../migrations/0100_passkeys.sql"),
+    },
+    // Inventory views shared with the organisation (INV-1), shaped like 0076's templates.
+    // Numbered 0105: 0083 to 0104 are left for the threads working beside this one.
+    Migration {
+        version: 105,
+        name: "0105_shared_views.sql",
+        sql: include_str!("../migrations/0105_shared_views.sql"),
+    },
+    // Receive and Unsorted: things taken in that the design does not hold yet, and up to two
+    // photos each, sealed (ADR-0094 decision 10; VER-5). 0120 to 0124 were given to Verify so
+    // parallel branches do not collide.
+    Migration {
+        version: 120,
+        name: "0120_unsorted.sql",
+        sql: include_str!("../migrations/0120_unsorted.sql"),
+    },
+    // Wi-Fi networks become rows of the estate index (MOD-10). Numbered 0125, the range MODEL-GAPS
+    // gives the model-gap work, so a parallel branch's migration never takes the same number.
+    Migration {
+        version: 125,
+        name: "0125_estate_wifi_rows.sql",
+        sql: include_str!("../migrations/0125_estate_wifi_rows.sql"),
+    },
+    // An AI's ideas for the IP plan (MOD-3; sign-off r-model-gaps-build, r-ipam-ideas). 0133 to
+    // 0135 were given to the IP plan thread.
+    Migration {
+        version: 133,
+        name: "0133_ai_ipam_ideas.sql",
+        sql: include_str!("../migrations/0133_ai_ipam_ideas.sql"),
+    },
+    // Notices by mail: a person's address and choices, the digest, new-place sign-ins, a
+    // Steward's titles switch (ADR-0085 part two, ADR-0106). 0136 to 0138 were given to this work
+    // by the director thread.
+    Migration {
+        version: 136,
+        name: "0136_mail_notices.sql",
+        sql: include_str!("../migrations/0136_mail_notices.sql"),
+    },
+    // A folder's hard stop on clashing work, and change freezes (ADR-0107; #315, #316). The
+    // director gave this work 0139 to 0141.
+    Migration {
+        version: 139,
+        name: "0139_plan_stops.sql",
+        sql: include_str!("../migrations/0139_plan_stops.sql"),
+    },
+    // Decided cable corrections are cleared a year after their decision (#126).
+    Migration {
+        version: 145,
+        name: "0145_correction_sweep.sql",
+        sql: include_str!("../migrations/0145_correction_sweep.sql"),
+    },
+    // Each saved version names the last batch it carries, so History reads a save's changes
+    // without downloading it (#140).
+    Migration {
+        version: 146,
+        name: "0146_payload_batch_tail.sql",
+        sql: include_str!("../migrations/0146_payload_batch_tail.sql"),
+    },
+    // The trail shipped to an organisation's own log server, and a folder's trail rule (sign-off
+    // d49). Numbered 0150: the director gave this build 0150 to 0159.
+    Migration {
+        version: 150,
+        name: "0150_log_shipping.sql",
+        sql: include_str!("../migrations/0150_log_shipping.sql"),
+    },
     // Organisation-wide tags and each design's tags in the estate index (sign-off d86). Numbered
     // 0160: the director gave this build 0160 to 0169.
     Migration {
         version: 160,
         name: "0160_organisation_tags.sql",
         sql: include_str!("../migrations/0160_organisation_tags.sql"),
+    },
+    // Engines as signed data packs and the operator's trusted author keys (ADR-0044 Phase 5,
+    // card research-engines-pastes). Numbered from the range 0170 to 0179 this work was given.
+    Migration {
+        version: 170,
+        name: "0170_engines.sql",
+        sql: include_str!("../migrations/0170_engines.sql"),
+    },
+    // Every version of an engine kept, and the version each design reads with (ADR-0044 Rule 4,
+    // second half).
+    Migration {
+        version: 171,
+        name: "0171_engine_versions.sql",
+        sql: include_str!("../migrations/0171_engine_versions.sql"),
+    },
+    Migration {
+        version: 172,
+        name: "0172_design_engine_pins.sql",
+        sql: include_str!("../migrations/0172_design_engine_pins.sql"),
+    },
+    // Discovery and live status: Zabbix sources, a source's host list as a reading, the Found
+    // list's choices per design (ADR-0089 §9.3; sign-off research-discovery-status). 0180 to
+    // 0189 were given to this work by the director thread.
+    Migration {
+        version: 180,
+        name: "0180_discovery_status.sql",
+        sql: include_str!("../migrations/0180_discovery_status.sql"),
+    },
+    // Every chain entry type in one list, applied after every migration that redefines it
+    // (combined PR 4): 0100 and 0180 each held 0075's list plus their own.
+    Migration {
+        version: 190,
+        name: "0190_entry_types_union.sql",
+        sql: include_str!("../migrations/0190_entry_types_union.sql"),
+    },
+    // A view shared with one design (d48): an index for its list. 0200 to 0209 are this build's.
+    Migration {
+        version: 200,
+        name: "0200_design_shared_views.sql",
+        sql: include_str!("../migrations/0200_design_shared_views.sql"),
+    },
+    // The estate overview: a folder's spot and serving hub, and connection points in the estate
+    // index (ADR-0095). Numbered 0210: the director gave this build 0210 to 0219.
+    Migration {
+        version: 210,
+        name: "0210_estate_overview.sql",
+        sql: include_str!("../migrations/0210_estate_overview.sql"),
+    },
+    // Proxmox over its API: certificates beside host keys, and a `proxmox` reading (ADR-0103).
+    // Numbered from 0220: the director gave this build 0220 to 0229.
+    Migration {
+        version: 220,
+        name: "0220_device_read_proxmox.sql",
+        sql: include_str!("../migrations/0220_device_read_proxmox.sql"),
+    },
+    // The organisation's drawn models and their signatures, sealed, insert only (d62, ADR-0101).
+    // Numbered 0240 from the director's block for this build thread.
+    Migration {
+        version: 240,
+        name: "0240_drawn_models.sql",
+        sql: include_str!("../migrations/0240_drawn_models.sql"),
+    },
+    // 0190's chain entry types plus `design_engine_pinned` (0172's pins), run after 0190 so the
+    // union does not drop it on a new server.
+    Migration {
+        version: 300,
+        name: "0300_entry_types_pins.sql",
+        sql: include_str!("../migrations/0300_entry_types_pins.sql"),
+    },
+    // The Admin console rework's three site entry types (ADR-0108), in the 0300 block where
+    // every entry-type redefinition now lives.
+    Migration {
+        version: 301,
+        name: "0301_admin_console_entry_types.sql",
+        sql: include_str!("../migrations/0301_admin_console_entry_types.sql"),
+    },
+    // Cable corrections: the entry types for a send and a dismissal (#126), as the union of
+    // every earlier list. Entry-type lists live in the 0300 block so they apply after 0190.
+    Migration {
+        version: 302,
+        name: "0302_correction_entry_types.sql",
+        sql: include_str!("../migrations/0302_correction_entry_types.sql"),
     },
 ];
 

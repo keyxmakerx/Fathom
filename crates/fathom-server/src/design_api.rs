@@ -70,7 +70,7 @@
 //! (`fathom_corpus::catalogue::Catalogue::load_platform`). Whatever builds a
 //! [`DesignApiState`] supplies the root, today `config.schema_root`'s parent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -95,6 +95,7 @@ use crate::counts;
 use crate::crypto;
 use crate::crypto::hex;
 use crate::crypto::unhex;
+use crate::design_payload::{read_u32_le, schema_version_as_u32, validate_payload};
 use crate::designs::{self, DesignError};
 use crate::faceplate_templates;
 use crate::field_defs;
@@ -144,6 +145,11 @@ pub struct DesignApiState {
     /// ADR-0082: the device reader, when the operator set `FATHOM_DEVICE_READ=on`; `None`
     /// means no organisation can turn reading on and nothing is sent to a reader.
     pub device_reader: Option<Arc<dyn crate::device_read::Transport>>,
+    /// ADR-0044: the installed engines' checks and the image's engines, for the version each
+    /// design reads with (`engine_pins.rs`). `None` answers those routes 503.
+    pub engines: Option<Arc<crate::engines::EngineContext>>,
+    /// Sign-off d49: the operator's log servers and the bounds on what waits for them.
+    pub log_ship: Arc<crate::log_ship::LogShipConfig>,
 }
 
 /// Read every vendor directory under `<root>/corpus/catalogue/` into one flat
@@ -217,10 +223,21 @@ pub fn router(state: DesignApiState) -> Router {
             get(second_view_handler).post(second_grant_handler),
         )
         .route(
+            "/organisations/{organisation}/stewards/propose",
+            post(propose_steward_handler),
+        )
+        .route(
+            "/organisations/{organisation}/stewards/sign",
+            post(sign_steward_handler),
+        )
+        .route(
+            "/organisations/{organisation}/grants/{grant}/revoke",
+            get(revoke_root_bytes_handler).post(revoke_root_handler),
+        )
+        .route(
             "/organisations/{organisation}/grants/{grant}/second",
             get(second_view_any_scope_handler).post(second_grant_any_scope_handler),
         )
-        .route("/organisations/{organisation}/mail", get(mail_page_handler))
         .route(
             "/organisations/{organisation}/invitations",
             get(list_invitations_handler).post(issue_invitation_handler),
@@ -388,19 +405,81 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(vault_routes::routes())
         .merge(estate_routes::routes())
         .merge(tag_routes::routes())
+        .merge(overview_routes::routes())
+        .merge(work_clash_routes::routes())
         .merge(teams_routes::routes())
+        .merge(log_ship_routes::routes())
         .merge(plan_approval_routes::routes())
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
+        .merge(discovery_routes::routes())
         .merge(orders_routes::routes())
+        .merge(drawn_model_routes::routes())
+        .merge(engine_pin_routes::routes())
+        .merge(mail_routes::routes())
+        .merge(shared_view_routes::routes())
+        .merge(unsorted_routes::routes())
+        .merge(view_link_routes::routes())
         .with_state(state)
+}
+
+/// Opens the organisation's transaction as the signed caller, binds `$tx` and `$auth` (and, in the
+/// third form, the device-reading keys as `$keys`), runs `$body`, and commits only if it got that
+/// far. The second form turns an `Err` from `$body` into a response with `$on_err` and does not
+/// commit. One copy for every child route module; the names it uses (`begin_org`, `Authority`,
+/// `SessionError`, `ReadingKeys`) are resolved where it is called.
+macro_rules! in_org {
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr) => {
+        in_org!(@open $state, $signed, $organisation, $tx, $auth, { $body })
+    };
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr, or $on_err:expr) => {
+        in_org!(@open $state, $signed, $organisation, $tx, $auth, {
+            match $body {
+                Ok(v) => v,
+                Err(e) => return Ok($on_err(e)),
+            }
+        })
+    };
+    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident, $keys:ident| $body:expr) => {
+        in_org!(@open $state, $signed, $organisation, $tx, $auth, {
+            let $keys = ReadingKeys::derive($auth.tenant_key, &$auth.ctx.tenant().to_string());
+            $body
+        })
+    };
+    (@open $state:expr, $signed:expr, $organisation:expr, $tx:ident, $auth:ident, $body:block) => {{
+        let mut client = $state
+            .sessions
+            .pool()
+            .get()
+            .await
+            .map_err(SessionError::Pool)?;
+        let ($tx, ctx, tenant_key) =
+            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
+        let $auth = Authority {
+            ring: &$state.ring,
+            ctx: &ctx,
+            tenant_key: &tenant_key,
+            watch: &$state.watch,
+        };
+        let out = $body;
+        $tx.commit().await.map_err(SessionError::Db)?;
+        out
+    }};
 }
 
 mod ai_routes;
 mod body;
 mod device_read_routes;
+// The engine version each design reads with (ADR-0044 Rule 4).
+mod discovery_routes;
+mod drawn_model_routes;
+mod engine_pin_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;
+// The estate overview's folder facts (ADR-0095): a folder's spot and the hub serving a customer.
+mod overview_routes;
+// Work that clashes across designs (r105 part 2, ADR-0107), from the estate index.
+mod work_clash_routes;
 // Organisation-wide tags (sign-off d86): the Steward's list, and edits that reach every design.
 mod tag_routes;
 
@@ -409,11 +488,20 @@ mod ipam_routes;
 // The password vault's routes (ADR-0071). A child module, so it shares this file's extractor,
 // transaction opening and body helpers without making any of them public.
 mod vault_routes;
+// Mail (ADR-0085, ADR-0106): Steward › Mail, a person's address and choices, one-click off.
+mod mail_routes;
 // Orders (ADR-0084 piece 2): order types, orders and acting on them.
 mod orders_routes;
+// Inventory views shared with the organisation (INV-1, migration 0105).
+mod shared_view_routes;
 // Teams (ADR-0081): propose, sign, list, rename, history.
+mod log_ship_routes;
 mod plan_approval_routes;
 mod teams_routes;
+// Receive and Unsorted (ADR-0094 decision 10): things taken in, waiting to be sorted.
+mod unsorted_routes;
+// View links (#50): a Steward's switch, making and ending links, and the open with no account.
+mod view_link_routes;
 
 // ---- The extractor: the one `crate::signed::Signed`, shaped for these routes ----
 
@@ -667,6 +755,25 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         DesignError::NoSuchTag => {
             (StatusCode::NOT_FOUND, "no such organisation tag\n").into_response()
         }
+        DesignError::InvalidSharedView(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchSharedView => {
+            (StatusCode::NOT_FOUND, "no such shared view\n").into_response()
+        }
+        DesignError::InvalidModel(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchModel => (
+            StatusCode::NOT_FOUND,
+            "no such model in the organisation's catalogue\n",
+        )
+            .into_response(),
+        DesignError::ModelConflict { current } => (
+            StatusCode::CONFLICT,
+            format!("that model is now at version {current}; reload and try again\n"),
+        )
+            .into_response(),
         DesignError::InvalidCorrection(why) => {
             (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
         }
@@ -707,6 +814,20 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         DesignError::CountConflict { state, version } => (
             StatusCode::CONFLICT,
             format!("that count is {state} (at version {version}); reload and try again\n"),
+        )
+            .into_response(),
+        DesignError::InvalidUnsorted(why) => {
+            (StatusCode::BAD_REQUEST, format!("{why}\n")).into_response()
+        }
+        DesignError::UnsortedCap(why) => {
+            (StatusCode::TOO_MANY_REQUESTS, format!("{why}\n")).into_response()
+        }
+        DesignError::NoSuchUnsorted => {
+            (StatusCode::NOT_FOUND, "no such unsorted entry\n").into_response()
+        }
+        DesignError::UnsortedConflict { state, version } => (
+            StatusCode::CONFLICT,
+            format!("that entry is {state} (at version {version}); reload and try again\n"),
         )
             .into_response(),
         DesignError::NoSuchFile => (StatusCode::NOT_FOUND, "no such file\n").into_response(),
@@ -1190,7 +1311,8 @@ async fn list_scopes_handler(
 
     let rows = tx
         .query(
-            "SELECT id, parent_scope_id, kind, display_name, path, depth, place_form, place_role \
+            "SELECT id, parent_scope_id, kind, display_name, path, depth, place_form, place_role, \
+                    map_x, map_y, served_by \
              FROM scopes \
              WHERE organisation_id = $1 \
              ORDER BY path",
@@ -1200,6 +1322,7 @@ async fn list_scopes_handler(
         .map_err(SessionError::Db)?;
 
     let mut out = Vec::new();
+    let mut readable = std::collections::HashSet::new();
     for row in rows {
         let id_text: String = row.get(0);
         let parent_text: Option<String> = row.get(1);
@@ -1209,6 +1332,7 @@ async fn list_scopes_handler(
         let depth: i16 = row.get(5);
         let place_form: Option<String> = row.get(6);
         let place_role: Option<String> = row.get(7);
+        let spot = overview_routes::Spot::from_columns(row.get(8), row.get(9), row.get(10));
 
         let scope: ScopeId = id_text
             .parse()
@@ -1230,7 +1354,7 @@ async fn list_scopes_handler(
             Err(other) => return Err(SessionError::Authority(other).into()),
         };
 
-        out.push(scope_json(
+        let json = scope_json(
             &repo::Scope {
                 id: scope,
                 organisation_id: tenant,
@@ -1246,8 +1370,26 @@ async fn list_scopes_handler(
                 place_role,
             },
             capability,
-        ));
+        );
+        readable.insert(scope.to_string());
+        out.push((json, spot));
     }
+    // A Customer folder's hub is named only to someone who may read the hub: to anyone else the list
+    // has no such folder, so naming it would say it exists.
+    let out = out
+        .into_iter()
+        .map(|(mut json, mut spot)| {
+            if spot
+                .served_by
+                .as_ref()
+                .is_some_and(|hub| !readable.contains(hub))
+            {
+                spot.served_by = None;
+            }
+            spot.add_to(&mut json);
+            json
+        })
+        .collect();
 
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(Json::Arr(out)))
@@ -1396,38 +1538,23 @@ async fn set_scope_place_handler(
 
     let row = tx
         .query_opt(
-            "SELECT parent_scope_id, kind, display_name, path, depth \
-             FROM scopes WHERE id = $1 AND organisation_id = $2",
+            "SELECT kind FROM scopes WHERE id = $1 AND organisation_id = $2",
             &[&scope_id.to_string(), &ctx.tenant().to_string()],
         )
         .await
         .map_err(SessionError::Db)?
         .ok_or(DesignError::NoSuchScope)?;
-    let parent_text: Option<String> = row.get(0);
-    let kind_text: String = row.get(1);
+    let kind_text: String = row.get(0);
     let kind = repo::ScopeKind::parse(&kind_text).ok_or(SessionError::Corrupt("scope kind"))?;
     check_place_fits(kind, form.as_deref(), role.as_deref())?;
 
     repo::set_scope_place_in_tx(&tx, tenant, scope_id, form.as_deref(), role.as_deref())
         .await
         .map_err(SessionError::from)?;
+    let json =
+        overview_routes::scope_answer(&tx, &auth, tenant, scope_id, answer.capability).await?;
     tx.commit().await.map_err(SessionError::Db)?;
-
-    let scope = repo::Scope {
-        id: scope_id,
-        organisation_id: tenant,
-        parent_scope_id: parent_text
-            .map(|p| p.parse())
-            .transpose()
-            .map_err(|_| SessionError::Corrupt("parent scope id"))?,
-        kind,
-        display_name: row.get(2),
-        path: row.get(3),
-        depth: row.get(4),
-        place_form: form,
-        place_role: role,
-    };
-    Ok(json_response(scope_json(&scope, answer.capability)))
+    Ok(json_response(json))
 }
 
 /// Reads the place kind and role (ADR-0074) as two length-prefixed fields, each empty
@@ -1544,7 +1671,7 @@ async fn create_design_handler(
     let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
 
-    let (schema_version, payload) = validate_payload(&signed.body)?;
+    let (schema_version, payload, platforms, batch_tail) = validate_payload(&signed.body)?;
 
     let mut client = state
         .sessions
@@ -1572,9 +1699,13 @@ async fn create_design_handler(
             scope_id,
             payload,
             schema_version as i32,
+            batch_tail.as_deref(),
             &audit::SpoolBounds::from_env(),
         )
         .await?;
+    if let Some(refused) = unproven_refusal(&state, &tx, &auth, None, &platforms).await? {
+        return Ok(refused);
+    }
 
     tx.commit().await.map_err(SessionError::Db)?;
 
@@ -1743,13 +1874,72 @@ async fn propose_share_handler(
     PathExtractor((organisation, scope)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
     let mut rest: &[u8] = &signed.body;
     let granter_key_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
     let subject = lp_text(&mut rest, "account id")?.to_string();
     let capability = shareable(lp_text(&mut rest, "capability")?)?;
+    propose_grant_to_member(
+        state,
+        &organisation,
+        Some(scope_id),
+        granter_key_fpr,
+        subject,
+        capability,
+        signed,
+    )
+    .await
+}
 
+/// `POST /organisations/{organisation}/stewards/propose`: make an existing member a Steward
+/// (#50). Body `LP(granter_key_fpr hex) ‖ LP(account) ‖ LP(scope id, or empty for the whole
+/// organisation)`. The answer is the share proposal's, with the server-chosen
+/// `expires_at_unix` (a year) and `sole_steward_appointment` (a day's delay when the caller is
+/// the only Steward) inside the bytes. While others steward, the grant is not usable until a
+/// second Steward seconds it, from Waiting for you as for an invited Steward.
+async fn propose_steward_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut rest: &[u8] = &signed.body;
+    let granter_key_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
+    let subject = lp_text(&mut rest, "account id")?.to_string();
+    let scope_id = optional_scope(lp_text(&mut rest, "scope")?)?;
+    propose_grant_to_member(
+        state,
+        &organisation,
+        scope_id,
+        granter_key_fpr,
+        subject,
+        Capability::Steward,
+        signed,
+    )
+    .await
+}
+
+/// A scope id, or the empty string for the organisation itself.
+fn optional_scope(text: &str) -> Result<Option<ScopeId>, SessionError> {
+    if text.is_empty() {
+        Ok(None)
+    } else {
+        parse_scope(text).map(Some)
+    }
+}
+
+/// The one body of both propose routes. The caller's Steward at `scope` comes first, so a
+/// non-steward learns nothing about who belongs to the organisation; the subject must be
+/// another member; every server choice is `grants::propose_grant_with_key`'s.
+async fn propose_grant_to_member(
+    state: DesignApiState,
+    organisation: &str,
+    scope_id: Option<ScopeId>,
+    granter_key_fpr: [u8; 32],
+    subject: String,
+    capability: Capability,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let tenant = parse_organisation(organisation)?;
     let mut client = state
         .sessions
         .pool()
@@ -1768,22 +1958,22 @@ async fn propose_share_handler(
         tenant_key: &tenant_key,
         watch: &state.watch,
     };
-    // The caller's own authority first, so a non-steward learns nothing about
-    // who belongs to the organisation.
-    grants::authorise_account(&tx, &auth, Some(scope_id), Capability::Steward)
+    grants::authorise_account(&tx, &auth, scope_id, Capability::Steward)
         .await
         .map_err(SessionError::Authority)?;
     let subject = require_other_member(&tx, &ctx, &subject).await?;
+    let expires_at_unix =
+        grants::grant_expiry(capability, None, unix_now()).map_err(SessionError::Authority)?;
     let proposal = grants::propose_grant_with_key(
         &tx,
         &auth,
         &grants::GrantRequest {
-            scope: Some(scope_id),
+            scope: scope_id,
             subject: subject
                 .parse()
                 .map_err(|_| SessionError::Malformed("account id"))?,
             capability,
-            expires_at_unix: 0,
+            expires_at_unix,
         },
         &granter_key_fpr,
     )
@@ -1817,8 +2007,48 @@ async fn propose_share_handler(
         "root_pubkey_fpr".to_string(),
         Json::Str(hex(&proposal.root_pubkey_fpr)),
     );
+    if capability == Capability::Steward {
+        map.insert(
+            "expires_at_unix".to_string(),
+            Json::Int(proposal.expires_at_unix),
+        );
+        map.insert(
+            "sole_steward_appointment".to_string(),
+            Json::Bool(proposal.sole_steward_appointment),
+        );
+    }
     map.insert("bytes".to_string(), Json::Str(hex(&proposal.bytes)));
     Ok(json_response(Json::Obj(map)))
+}
+
+/// The proposal's fields as a sign route reads them back.
+struct SignedFields {
+    subject: String,
+    effective_from_unix: i64,
+    auth_epoch: i32,
+    granter_key_fpr: [u8; 32],
+    subject_key_fpr: [u8; 32],
+    root_pubkey_fpr: [u8; 32],
+}
+
+fn read_signed_fields(rest: &mut &[u8], subject: String) -> Result<SignedFields, SessionError> {
+    let effective_from_unix = lp_number(rest, "effective-from")?;
+    let auth_epoch = i32::try_from(lp_number(rest, "authority epoch")?)
+        .map_err(|_| SessionError::Malformed("authority epoch"))?;
+    Ok(SignedFields {
+        subject,
+        effective_from_unix,
+        auth_epoch,
+        granter_key_fpr: fixed32(lp_text(rest, "key fingerprint")?, "key fingerprint")?,
+        subject_key_fpr: fixed32(lp_text(rest, "key fingerprint")?, "key fingerprint")?,
+        root_pubkey_fpr: fixed32(lp_text(rest, "key fingerprint")?, "key fingerprint")?,
+    })
+}
+
+fn read_signature(rest: &mut &[u8]) -> Result<Vec<u8>, SessionError> {
+    unhex(lp_text(rest, "signature")?)
+        .filter(|s| s.len() == 64)
+        .ok_or(SessionError::Malformed("signature"))
 }
 
 /// `POST .../scopes/{scope}/grants/sign`: body `LP(account) ‖ LP(capability) ‖
@@ -1831,21 +2061,80 @@ async fn sign_share_handler(
     PathExtractor((organisation, scope)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
     let mut rest: &[u8] = &signed.body;
     let subject = lp_text(&mut rest, "account id")?.to_string();
     let capability = shareable(lp_text(&mut rest, "capability")?)?;
-    let effective_from_unix = lp_number(&mut rest, "effective-from")?;
-    let auth_epoch = i32::try_from(lp_number(&mut rest, "authority epoch")?)
-        .map_err(|_| SessionError::Malformed("authority epoch"))?;
-    let granter_key_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
-    let subject_key_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
-    let root_pubkey_fpr = fixed32(lp_text(&mut rest, "key fingerprint")?, "key fingerprint")?;
-    let signature = unhex(lp_text(&mut rest, "signature")?)
-        .filter(|s| s.len() == 64)
-        .ok_or(SessionError::Malformed("signature"))?;
+    let fields = read_signed_fields(&mut rest, subject)?;
+    let signature = read_signature(&mut rest)?;
+    sign_grant_to_member(
+        state,
+        &organisation,
+        Some(scope_id),
+        capability,
+        fields,
+        0,
+        false,
+        signature,
+        signed,
+    )
+    .await
+}
 
+/// `POST /organisations/{organisation}/stewards/sign` (#50): body `LP(account) ‖ LP(scope id,
+/// or empty) ‖ LP(effective_from) ‖ LP(auth_epoch) ‖ LP(granter_key_fpr hex) ‖
+/// LP(subject_key_fpr hex) ‖ LP(root_pubkey_fpr hex) ‖ LP(expires_at) ‖
+/// LP(sole_steward_appointment: "1" or "0") ‖ LP(signature hex)`. The expiry must be inside
+/// the steward lifetime and the sole flag what the state says now; `grants::sign_grant`
+/// re-derives both and refuses a proposal the state has overtaken.
+async fn sign_steward_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut rest: &[u8] = &signed.body;
+    let subject = lp_text(&mut rest, "account id")?.to_string();
+    let scope_id = optional_scope(lp_text(&mut rest, "scope")?)?;
+    let fields = read_signed_fields(&mut rest, subject)?;
+    let expires_at_unix = lp_number(&mut rest, "expires at")?;
+    let sole = match lp_text(&mut rest, "sole steward")? {
+        "1" => true,
+        "0" => false,
+        _ => return Err(SessionError::Malformed("sole steward").into()),
+    };
+    let signature = read_signature(&mut rest)?;
+    grants::grant_expiry(Capability::Steward, Some(expires_at_unix), unix_now())
+        .map_err(|_| SessionError::Malformed("expires at"))?;
+    sign_grant_to_member(
+        state,
+        &organisation,
+        scope_id,
+        Capability::Steward,
+        fields,
+        expires_at_unix,
+        sole,
+        signature,
+        signed,
+    )
+    .await
+}
+
+/// The one body of both sign routes: the caller's Steward at `scope` again, another member as
+/// subject, then the proposal rebuilt from its fields and handed to `grants::sign_grant`, which
+/// re-derives every server choice, checks the epoch and verifies the signature.
+#[allow(clippy::too_many_arguments)]
+async fn sign_grant_to_member(
+    state: DesignApiState,
+    organisation: &str,
+    scope_id: Option<ScopeId>,
+    capability: Capability,
+    fields: SignedFields,
+    expires_at_unix: i64,
+    sole_steward_appointment: bool,
+    signature: Vec<u8>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let tenant = parse_organisation(organisation)?;
     let mut client = state
         .sessions
         .pool()
@@ -1864,23 +2153,23 @@ async fn sign_share_handler(
         tenant_key: &tenant_key,
         watch: &state.watch,
     };
-    grants::authorise_account(&tx, &auth, Some(scope_id), Capability::Steward)
+    grants::authorise_account(&tx, &auth, scope_id, Capability::Steward)
         .await
         .map_err(SessionError::Authority)?;
-    let subject = require_other_member(&tx, &ctx, &subject).await?;
+    let subject = require_other_member(&tx, &ctx, &fields.subject).await?;
     let proposal = grants::GrantProposal {
         organisation: ctx.tenant().to_string(),
-        scope: Some(scope_id.to_string()),
+        scope: scope_id.map(|s| s.to_string()),
         subject,
-        subject_key_fpr,
+        subject_key_fpr: fields.subject_key_fpr,
         capability,
         granter: ctx.actor().to_string(),
-        granter_key_fpr,
-        root_pubkey_fpr,
-        effective_from_unix,
-        expires_at_unix: 0,
-        auth_epoch,
-        sole_steward_appointment: false,
+        granter_key_fpr: fields.granter_key_fpr,
+        root_pubkey_fpr: fields.root_pubkey_fpr,
+        effective_from_unix: fields.effective_from_unix,
+        expires_at_unix,
+        auth_epoch: fields.auth_epoch,
+        sole_steward_appointment,
         bytes: Vec::new(),
     }
     .rebuilt();
@@ -1891,17 +2180,42 @@ async fn sign_share_handler(
 
     let mut map = BTreeMap::new();
     map.insert("grant".to_string(), Json::Str(grant_id));
+    map.insert(
+        "needs_second".to_string(),
+        Json::Bool(capability == Capability::Steward && !sole_steward_appointment),
+    );
     Ok(json_response(Json::Obj(map)))
 }
 
-/// `GET .../grants/{grant}/revoke`: the time and the bytes to sign to revoke it.
+/// `GET .../scopes/{scope}/grants/{grant}/revoke`: the time and the bytes to sign to revoke it.
 async fn revoke_bytes_handler(
     State(state): State<DesignApiState>,
     PathExtractor((organisation, scope, grant)): PathExtractor<(String, String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
+    revoke_bytes_at(state, &organisation, Some(scope_id), grant, signed).await
+}
+
+/// `GET /organisations/{organisation}/grants/{grant}/revoke`: the same for a grant made to the
+/// whole organisation (#50), for a Steward of its root.
+async fn revoke_root_bytes_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, grant)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    revoke_bytes_at(state, &organisation, None, grant, signed).await
+}
+
+/// The one body of both revoke-bytes routes; `grants::revoke_bytes_for_share` holds the gate.
+async fn revoke_bytes_at(
+    state: DesignApiState,
+    organisation: &str,
+    scope_id: Option<ScopeId>,
+    grant: String,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let tenant = parse_organisation(organisation)?;
     let at = unix_now();
     let mut client = state
         .sessions
@@ -1938,15 +2252,36 @@ async fn revoke_bytes_handler(
     Ok(json_response(Json::Obj(map)))
 }
 
-/// `POST .../grants/{grant}/revoke`: body `LP(at) ‖ LP(signature hex)`. Takes
+/// `POST .../scopes/{scope}/grants/{grant}/revoke`: body `LP(at) ‖ LP(signature hex)`. Takes
 /// effect on the next request: `authorise_account` reads the revocation each time.
 async fn revoke_share_handler(
     State(state): State<DesignApiState>,
     PathExtractor((organisation, scope, grant)): PathExtractor<(String, String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
     let scope_id = parse_scope(&scope)?;
+    revoke_at(state, &organisation, Some(scope_id), grant, signed).await
+}
+
+/// `POST /organisations/{organisation}/grants/{grant}/revoke`: the same for a grant made to
+/// the whole organisation (#50).
+async fn revoke_root_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, grant)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    revoke_at(state, &organisation, None, grant, signed).await
+}
+
+/// The one body of both revoke routes; `grants::revoke_shared_grant` holds the gate.
+async fn revoke_at(
+    state: DesignApiState,
+    organisation: &str,
+    scope_id: Option<ScopeId>,
+    grant: String,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let tenant = parse_organisation(organisation)?;
     let mut rest: &[u8] = &signed.body;
     let at = lp_number(&mut rest, "revoke time")?;
     let signature = unhex(lp_text(&mut rest, "signature")?)
@@ -2055,93 +2390,6 @@ async fn issue_invitation_handler(
         "expires_at_unix".to_string(),
         Json::Int(issued.expires_at_unix),
     );
-    Ok(json_response(Json::Obj(map)))
-}
-
-/// `GET /organisations/{organisation}/mail`: the Steward's Mail page (ADR-0085 decision 7's
-/// Admin › Mail, for one organisation). **Requires `steward` at the organisation's root.**
-///
-/// Answers whether mail can go out (`set_up`, `links`, `from_address`, `problem`) and the
-/// newest 100 mails of this organisation: what, to whom, sent, waiting or failed, with the mail
-/// server's own reply. Never a body, and never the mail settings' password or user.
-async fn mail_page_handler(
-    State(state): State<DesignApiState>,
-    PathExtractor(organisation): PathExtractor<String>,
-    signed: Signed,
-) -> Result<Response, RouteError> {
-    let tenant = parse_organisation(&organisation)?;
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(SessionError::Pool)?;
-    let tx = client.transaction().await.map_err(SessionError::Db)?;
-    let (session, tx) = signed.verify_and_commit(&state, tx).await?;
-    let ctx = sessions::open_tenant_context(&tx, tenant, &session).await?;
-    let tenant_key = crate::keys::tenant_key(&tx, &state.ring, &ctx)
-        .await
-        .map_err(SessionError::Keys)?;
-    let auth = Authority {
-        ring: &state.ring,
-        ctx: &ctx,
-        tenant_key: &tenant_key,
-        watch: &state.watch,
-    };
-    grants::authorise_account(&tx, &auth, None, Capability::Steward)
-        .await
-        .map_err(SessionError::Authority)?;
-    let rows = crate::mail::outbox::list_for_organisation(
-        &tx,
-        &state.ring,
-        &ctx.tenant().to_string(),
-        100,
-    )
-    .await
-    .map_err(|_| SessionError::Corrupt("mail outbox"))?;
-    tx.commit().await.map_err(SessionError::Db)?;
-
-    let status = match crate::mail::installed() {
-        Some(m) => m.status().await,
-        None => crate::mail::Status {
-            links: false,
-            from_address: None,
-            problem: Some(
-                "This server's mail is not set up. An operator sets it in the console.".to_string(),
-            ),
-        },
-    };
-    let opt_int = |v: Option<i64>| v.map(Json::Int).unwrap_or(Json::Null);
-    let opt_str = |v: Option<String>| v.map(Json::Str).unwrap_or(Json::Null);
-    let mail = rows
-        .into_iter()
-        .map(|r| {
-            let mut m = BTreeMap::new();
-            m.insert("id".to_string(), Json::Str(r.id));
-            m.insert("kind".to_string(), Json::Str(r.kind.as_str().to_string()));
-            m.insert("state".to_string(), Json::Str(r.state.to_string()));
-            m.insert("to".to_string(), Json::Str(r.to));
-            m.insert("what".to_string(), Json::Str(r.what));
-            m.insert("attempts".to_string(), Json::Int(r.attempts as i64));
-            m.insert("created_at_unix".to_string(), Json::Int(r.created_at_unix));
-            m.insert(
-                "next_attempt_at_unix".to_string(),
-                opt_int(r.next_attempt_at_unix),
-            );
-            m.insert("finished_at_unix".to_string(), opt_int(r.finished_at_unix));
-            m.insert("last_reply".to_string(), opt_str(r.last_reply));
-            Json::Obj(m)
-        })
-        .collect();
-    let mut map = BTreeMap::new();
-    map.insert(
-        "set_up".to_string(),
-        Json::Bool(status.problem.is_none() && status.links),
-    );
-    map.insert("links".to_string(), Json::Bool(status.links));
-    map.insert("from_address".to_string(), opt_str(status.from_address));
-    map.insert("problem".to_string(), opt_str(status.problem));
-    map.insert("mail".to_string(), Json::Arr(mail));
     Ok(json_response(Json::Obj(map)))
 }
 
@@ -2776,6 +3024,10 @@ async fn open_design_handler(
             converted = Some(written);
         }
     }
+    // Sign-off d49: whether this reader's Trail panel is hidden by a folder's rule.
+    let trail_hidden = crate::trail_reading::hidden_for(&tx, &auth, scope)
+        .await
+        .map_err(DesignError::Authority)?;
     let design_text = design_id.to_string();
     match tx.commit().await {
         Ok(()) => {
@@ -2813,6 +3065,14 @@ async fn open_design_handler(
             .parse()
             .expect("a decimal integer is a valid header value"),
     );
+    if trail_hidden {
+        headers.insert(
+            "fathom-trail",
+            "hidden"
+                .parse()
+                .expect("a static word is a valid header value"),
+        );
+    }
     headers.insert(
         axum::http::header::CONTENT_TYPE,
         "application/octet-stream"
@@ -3056,7 +3316,12 @@ async fn read_file_handler(
     };
     let bytes = designs::read_file_in_tx(&tx, &auth, design_id, scope, &file).await?;
     tx.commit().await.map_err(SessionError::Db)?;
+    Ok(download_response(bytes))
+}
 
+/// Stored bytes handed back as a download, never rendered: `application/octet-stream`,
+/// `attachment`, `nosniff`, `no-store`. Doc files and Unsorted photos both answer with it.
+fn download_response(bytes: Vec<u8>) -> Response {
     let mut headers = HeaderMap::new();
     for (name, value) in [
         (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
@@ -3066,7 +3331,7 @@ async fn read_file_handler(
     ] {
         headers.insert(name, value.parse().expect("a static header value is valid"));
     }
-    Ok((StatusCode::OK, headers, bytes).into_response())
+    (StatusCode::OK, headers, bytes).into_response()
 }
 
 // ---- Save ----
@@ -3094,7 +3359,7 @@ async fn save_design_handler(
     let tenant = parse_organisation(&organisation)?;
     let design_id = parse_design(&design)?;
 
-    let (schema_version, payload) = validate_payload(&signed.body)?;
+    let (schema_version, payload, platforms, batch_tail) = validate_payload(&signed.body)?;
 
     // ADR-0054 #1: required, a signed query parameter.
     let base: i64 = signed
@@ -3134,10 +3399,15 @@ async fn save_design_handler(
         scope,
         payload,
         schema_version as i32,
+        batch_tail.as_deref(),
         base,
         &audit::SpoolBounds::from_env(),
     )
     .await?;
+    if let Some(refused) = unproven_refusal(&state, &tx, &auth, Some(design_id), &platforms).await?
+    {
+        return Ok(refused);
+    }
 
     tx.commit().await.map_err(SessionError::Db)?;
     state.live.hub.wake_design(&design_id.to_string());
@@ -3151,102 +3421,25 @@ async fn save_design_handler(
         .into_response())
 }
 
-/// Everything ADR-0049 and the brief require of a wire payload before it is
-/// written, by a save or a design-creation route (shared, so they cannot drift).
-///
-/// # The server reads every payload back before storing it (ADR-0049 #2)
-///
-/// `payload` is parsed with [`fathom_workspace::read_plain`] before the database is
-/// touched. A design payload is a `fathom-plain 1` document (ADR-0049 #1), the one
-/// graph format the engine reads, so unreadable bytes are refused at the door, not
-/// stored opaque. This runs before the session is verified, like [`read_u32_le`]:
-/// a malformed request costs the database nothing.
-///
-/// ADR-0049 #4: the wire prefix and the payload's declared schema version (line 3)
-/// must agree. `read_plain` already refused a line 3 that is not this build's
-/// version, so [`declared_schema_version`] reads it back from the same bytes.
-/// [`schema_version_as_u32`] defines the wire number: strip the fixed `"0."` from
-/// `SCHEMA_VERSION` and parse the minor.
-///
-/// # The payload's own text fields, checked once more, at the door
-///
-/// The redaction gate runs client-side (`fathom-ingest`, compiled for the browser;
-/// CLAUDE.md rule 3), so every `Capture.text`, `Note.text` and the text of a `Doc` and its links here should already
-/// have had credential shapes destroyed. A hit means an old client that predates
-/// the gate or a hostile one that skipped it: the write is refused, naming field
-/// kind and line, before anything is stored.
-///
-/// [`fathom_workspace::find_credential`] uses `fathom_ingest::redact::looks_like_credential_bare` for
-/// `Capture.text`, not a second detector: the gate's `looks_like_credential` plus
-/// its `raw_walk`/`gate_unshaped` bare-adjacency rule, restated because this caller
-/// has no lexed token list. Plain `looks_like_credential` needs a `:`/`=` beside a
-/// secret word and misses most real device output (`keyword <secret>` with a bare
-/// space; CLAUDE.md rule 2). `Note.text` stays on the plain predicate, since a note
-/// may be hand-typed prose and bare adjacency flags "replaced the key switch"
-/// (ADR-0053 §5). Both are hints over unstructured text, not the dictionary-driven
-/// path, so a keyword missing from the static list (SNMPv3's `auth`/`priv`) is not
-/// caught: a residual gap, not claimed closed.
-fn validate_payload(body: &[u8]) -> Result<(u32, &[u8]), RouteError> {
-    let (schema_version, payload) =
-        read_u32_le(body).ok_or(SessionError::Malformed("design payload body"))?;
-
-    // ADR-0049 #2: refuse anything the engine cannot read, before the session is
-    // verified or the database touched. This function is not `async`, and
-    // `fathom_graph::Graph` boxes values as `dyn Any` with no `Send` bound, so the
-    // `Graph` is built, scanned and dropped before return; nothing crosses an
-    // `.await`.
-    let graph = fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
-
-    // ADR-0049 #4: the wire prefix and the payload's declared schema version must
-    // agree. `read_plain` already proved line 3 is a well-formed `schema <version>`
-    // line.
-    let declared = declared_schema_version(payload)
-        .expect("read_plain already validated a well-formed line 3");
-    if schema_version_as_u32(declared) != Some(schema_version) {
-        return Err(DesignError::SchemaVersionPrefixMismatch {
-            prefix: schema_version,
-            declared: declared.to_owned(),
-        }
-        .into());
+/// ADR-0044 Rule 2's server half ([`crate::engine_pins::refuse_unproven`]), run after a write's
+/// own grant check and before its commit, so a refusal rolls the write back and tells nobody
+/// more than the grant allowed. `Some` is the refusal to answer. With no engines loaded the
+/// image's dictionaries are served, and every one names secrets.
+async fn unproven_refusal(
+    state: &DesignApiState,
+    tx: &deadpool_postgres::Transaction<'_>,
+    auth: &Authority<'_>,
+    design: Option<repo::DesignId>,
+    platforms: &BTreeSet<String>,
+) -> Result<Option<Response>, RouteError> {
+    let Some(engines) = state.engines.as_deref() else {
+        return Ok(None);
+    };
+    match crate::engine_pins::refuse_unproven(tx, auth, engines, design, platforms).await {
+        Ok(()) => Ok(None),
+        Err(crate::engine_pins::PinError::Design(e)) => Err(RouteError::Design(e)),
+        Err(e) => Ok(Some(e.response())),
     }
-
-    if let Some((kind, line)) = fathom_workspace::find_credential(&graph) {
-        return Err(DesignError::CredentialInPayload { kind, line }.into());
-    }
-
-    Ok((schema_version, payload))
-}
-
-fn read_u32_le(bytes: &[u8]) -> Option<(u32, &[u8])> {
-    if bytes.len() < 4 {
-        return None;
-    }
-    let (head, rest) = bytes.split_at(4);
-    let arr: [u8; 4] = head.try_into().ok()?;
-    Some((u32::from_le_bytes(arr), rest))
-}
-
-/// Line 3 of a `fathom-plain` payload, read from the raw bytes (`fathom_workspace`
-/// has no policy of its own). Only called after `read_plain` accepted the same
-/// bytes, so line 3 is well-formed (`schema <version>`); `None` only if that
-/// breaks.
-fn declared_schema_version(payload: &[u8]) -> Option<&str> {
-    payload
-        .split(|&b| b == b'\n')
-        .nth(2)
-        .and_then(|line| core::str::from_utf8(line).ok())
-        .and_then(|line| line.strip_prefix("schema "))
-}
-
-/// ADR-0049 #4's wire number for `SCHEMA_VERSION` (`fathom-ir`'s `"0.N"` string).
-/// Nothing else in the tree has a numeric form, so this defines it: strip the
-/// fixed `"0."` (no major bump yet; `schema/schema.yaml`) and parse the minor.
-/// Any other shape, such as a future major bump, returns `None`, an unconditional
-/// refusal until the 1.x wire form is decided.
-fn schema_version_as_u32(declared: &str) -> Option<u32> {
-    declared
-        .strip_prefix("0.")
-        .and_then(|minor| minor.parse().ok())
 }
 
 // ---- Live co-editing (ADR-0063) ----
@@ -3329,8 +3522,19 @@ async fn post_change_handler(
         &audit::SpoolBounds::from_env(),
     )
     .await?;
-
     let design_text = design_id.to_string();
+    // The change was read once already by the write above, so it reads here.
+    let platforms = fathom_workspace::read_change(doc)
+        .map(|c| fathom_workspace::capture_platforms_written(&c))
+        .unwrap_or_default();
+    if let Some(refused) = unproven_refusal(&state, &tx, &auth, Some(design_id), &platforms).await?
+    {
+        if let Some(applied) = written.applied {
+            state.live.heads.abort(&design_text, applied.ticket);
+        }
+        return Ok(refused);
+    }
+
     match tx.commit().await {
         Ok(()) => {
             if let Some(applied) = written.applied {
@@ -3605,7 +3809,8 @@ async fn history_handler(
         .query(
             "SELECT e.seq, e.entry_type, e.chain_key_epoch, e.design_version, \
                     coalesce(c.created_by, p.created_by), \
-                    extract(epoch FROM e.created_at)::bigint, k.label \
+                    extract(epoch FROM e.created_at)::bigint, k.label, \
+                    coalesce(c.batch_id, p.batch_tail) \
              FROM chain_entries e \
              LEFT JOIN design_change c \
                ON c.design_id = e.design_id AND c.organisation_id = e.organisation_id \
@@ -3640,6 +3845,9 @@ async fn history_handler(
         let at_unix: i64 = row.get(5);
         // ADR-0077 decision 5: the connection an AI made this change through, by its label.
         let via_ai: Option<String> = row.get(6);
+        // #140: the last batch this version carries (a change's own batch), so History reads what
+        // a save changed off the open design instead of downloading two versions.
+        let batch_tail: Option<String> = row.get(7);
         let entry_type = chain::StoredEntryType::from_column(&entry_type_text);
 
         let mut map = BTreeMap::new();
@@ -3663,6 +3871,9 @@ async fn history_handler(
         map.insert("actor".to_string(), actor.map_or(Json::Null, Json::Str));
         if let Some(label) = via_ai {
             map.insert("via_ai".to_string(), Json::Str(label));
+        }
+        if let Some(tail) = batch_tail {
+            map.insert("batch_tail".to_string(), Json::Str(tail));
         }
         out.push(Json::Obj(map));
     }
@@ -4846,10 +5057,15 @@ async fn reopen_correction_handler(
 
 // ---- Verify: counts ----
 
-fn parse_count_id(text: &str) -> Result<String, SessionError> {
+/// A ULID path segment in its canonical form; `what` names it in the refusal.
+fn parse_ulid(text: &str, what: &'static str) -> Result<String, SessionError> {
     fathom_id::Ulid::decode(text)
         .map(|u| u.to_string())
-        .map_err(|_| SessionError::Malformed("count id"))
+        .map_err(|_| SessionError::Malformed(what))
+}
+
+fn parse_count_id(text: &str) -> Result<String, SessionError> {
+    parse_ulid(text, "count id")
 }
 
 /// `GET /organisations/{o}/designs/{d}/counts`: a `draw` caller sees every open and finished count
@@ -5513,6 +5729,83 @@ mod tests {
         }
         g.end_batch().unwrap();
         assert_eq!(fathom_workspace::find_credential(&g), Some(("Note", 1)));
+    }
+
+    /// A doc body naming things by id (#59): links and fact blocks to things in the design pass
+    /// the door, a template passes, and a password beside them is still refused, with or without
+    /// a `:`. The passwords are ones the commands take (Cisco IOS Security Command Reference,
+    /// Release 12.2, `enable password`/`username`: 1 to 25 alphanumeric characters, looked up
+    /// 2026-12-12) and a Cisco type 5 secret. The full set is in fathom-workspace's doc_text tests.
+    #[test]
+    fn doc_links_and_fact_blocks_pass_and_a_password_beside_them_does_not() {
+        use fathom_graph::{
+            Actor, BatchId, Confidence, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
+        };
+        use fathom_id::Ulid;
+        use fathom_ir::generated::ir_types::{DeviceField, DocField};
+        let prov = |n: u128| ProvenanceRecord {
+            id: ProvenanceId(Ulid(n)),
+            origin: Origin::Hand,
+            asserted_at: Timestamp(0),
+            asserted_by: Actor::User(UserId(Ulid(9_999))),
+            confidence: Confidence::Asserted,
+            supersedes: None,
+        };
+        let graph_with = |extra: &str| {
+            let mut g = Graph::new();
+            g.begin_batch(BatchId(Ulid(1)), "fixture").unwrap();
+            let sw = g.insert_node(NodeKind::Device, Ulid(2), prov(3)).unwrap();
+            g.set_field(
+                sw.into(),
+                DeviceField::Hostname.key(),
+                fathom_ir::scalar::Identifier("core-sw1".to_owned()),
+                prov(4),
+            )
+            .unwrap();
+            let fw = g.insert_node(NodeKind::Device, Ulid(5), prov(6)).unwrap();
+            let other = g.insert_node(NodeKind::Doc, Ulid(7), prov(8)).unwrap();
+            let text = format!(
+                "[[facts {sw}]]\n\n## What it does\n\
+                 The trunk to [[{fw}]] is Et49; see [[{other}]].\n\n\
+                 [[facts:ports {sw}]]\n{extra}"
+            );
+            let n = g.insert_node(NodeKind::Doc, Ulid(9), prov(10)).unwrap();
+            g.set_field(
+                n.into(),
+                DocField::Body.key(),
+                fathom_ir::scalar::Text(text),
+                prov(11),
+            )
+            .unwrap();
+            g.end_batch().unwrap();
+            g
+        };
+        for passes in [
+            "",
+            "enable secret <yours>",
+            "Rotate the admin password on core-sw1.",
+        ] {
+            assert_eq!(
+                fathom_workspace::find_credential(&graph_with(passes)),
+                None,
+                "{passes}"
+            );
+        }
+        for refused in [
+            "admin password: Hunter2!",
+            "enable password Hunter2!",
+            "username admin secret Hunter2!",
+            "snmp-server community Pub1icRW RW",
+            "log in as admin with password Hunter2!",
+            "enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0",
+            "password [[x:7K3MQ9ZT2W8RVBN4]]",
+        ] {
+            assert_eq!(
+                fathom_workspace::find_credential(&graph_with(refused)),
+                Some(("Doc", 7)),
+                "{refused}"
+            );
+        }
     }
 
     /// The "Why?" comment on a batch is stored with the change: a credential typed there is

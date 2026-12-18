@@ -10,13 +10,14 @@ import { describe, expect, it } from 'vitest';
 import { Engine } from '../../engine/engine';
 import { fileLoader } from '../../engine/wasm';
 import { runSelfTests } from './selfTests';
+import { treeDictionaries } from '../../engine/treeDictionaries';
 
 const WASM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../public/engine/fathom_wasm.wasm');
 
 describe('About this Fathom: the gate check uses the real gate', () => {
   it('passes with the real engine', async () => {
     if (!existsSync(WASM)) throw new Error(`${WASM} is missing; run bash scripts/build-wasm.sh first. This suite does not fall back to a stub.`);
-    const engine = await Engine.init(fileLoader(WASM));
+    const engine = await Engine.init(fileLoader(WASM), treeDictionaries());
     const { results } = await runSelfTests({
       health: () => Promise.resolve('ok'),
       about: () => Promise.reject(new Error('not asked here')),

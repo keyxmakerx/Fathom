@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.42"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.51"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -47,6 +47,15 @@ schema:
                     # 0.40  where a thing sits along a shelf
                     # 0.41  plaintext management services (telnet, plain HTTP); DHCP servers
                     # 0.42  Device.role ups and pdu (MOD-7)
+                    # 0.43  load balancers: virtual servers and pools (ADR-0093)
+                    # 0.44  a spare can hold docs and a photo (VER-5)
+                    # 0.45  shipments on spares and the firmware a spare carries (INV-3, INV-4)
+                    # 0.46  a doc's kind (device docs and runbooks, #59)
+                    # 0.47  Wi-Fi networks, public hostnames, DNS servers and zones (MOD-10, MOD-11, MOD-12)
+                    # 0.48  connection points on ports, arrangement pins (ADR-0095)
+                    # 0.49  guests on a hypervisor, bridges (ADR-0103)
+                    # 0.50  drawn equipment faces (ADR-0101)
+                    # 0.51  a trunk's native VLAN; a chassis in a known rack at an unknown unit (#86, #295)
   oldest_readable: "0.10"   # The oldest header a reader opens. Kinds and edges added later say `since:`;
                             # schemagen derives the accepted versions and the kinds each may hold.
 
@@ -307,10 +316,25 @@ classes:
       - FieldValue
       # DHCP servers (0.41, sign-off r145): DhcpRelay's sibling, drawn the same way.
       - DhcpServer
+      # Load balancers (0.43, ADR-0093): listed on the device panel; the client draws no box.
+      - VirtualServer
+      - LbPool
+      - LbPoolMember
+      # Wi-Fi networks, public hostnames, DNS servers and zones (0.47, MOD-10 to MOD-12): lists on
+      # a site, a device or a container; the client draws no box.
+      - WifiNetwork
+      - Hostname
+      - DnsServer
+      - DnsZone
+      # Guests on a hypervisor (0.49, ADR-0103): drawn on their node's Inside stop.
+      - Guest
+      - GuestNic
+      # Drawn faces (0.50, ADR-0101): Card's rule; drawn on its chassis's face, no box of its own.
+      - FaceMark
     doc: |
       Anything a person can put somewhere on the diagram. ADR-0035.
   - class: Notable
-    members: [Device, PhysicalPort, Rack, Cable, Vlan, ContainerNetwork, MaintenancePlan, Issue, StockItem]
+    members: [Device, PhysicalPort, Rack, Cable, Vlan, ContainerNetwork, MaintenancePlan, Issue, StockItem, Guest]
     doc: |
       The owners of Note (ADR-0053 §5). Device, not Chassis: the device has the page, the
       hostname and the capture, so a note about the box belongs where those already live.
@@ -318,10 +342,12 @@ classes:
       deliberate "no notes field" (ADR-0053 §5) stays true, because a note reached
       through Notable's containment edge is a node, never a field on Rack. 0.34: a plan,
       an issue and a stock item join, so the comments on a piece of work are its notes.
+      0.49: a guest (ADR-0103).
   - class: Taggable
-    members: [Device, PassiveNode, PhysicalPort, Cable, Rack, Premises, Vlan, ContainerNetwork, Container]
+    members: [Device, PassiveNode, PhysicalPort, Cable, Rack, Premises, Vlan, ContainerNetwork, Container, Guest]
     doc: |
-      The owners of TaggedWith (ADR-0059 decision 2). Widens later, as Placeable has.
+      The owners of TaggedWith (ADR-0059 decision 2). Widens later, as Placeable has. 0.49: a
+      guest, so a Proxmox tag lands as a Fathom tag (ADR-0103).
   - class: Fieldable
     members: [Device, PhysicalPort, Cable, Rack, Vlan, ContainerNetwork, StockItem]
     doc: |
@@ -329,10 +355,16 @@ classes:
       StockItem joined in 0.30 so a spare carries its price and supplier (ADR-0076).
 
   - class: Docable
-    members: [Device, PassiveNode, PhysicalPort, Cable, Rack]
+    members: [Device, PassiveNode, PhysicalPort, Cable, Rack, StockItem]
     doc: |
       The things a Doc can be about through DocOn (ADR-0061 round 7). A model's doc and a
-      design-wide doc have no DocOn edge.
+      design-wide doc have no DocOn edge. StockItem joined in 0.44 (VER-5, ADR-0094 decision 10)
+      so a spare sorted out of Unsorted keeps the photo of its box.
+  - class: DnsHost
+    members: [Device, Container]
+    doc: |
+      The owners of DnsServer (MOD-12, 0.47): a box or a container that runs a DNS server. A
+      class rather than two edges so a server's identity can say `owner(DnsHost)`.
 
 kinds:
   # Identity tuples are transcribed only where 11 §10.3 or 19 states them. Kinds for which no
@@ -499,6 +531,9 @@ kinds:
       - { name: model,  type: Identifier, card: "0..1", emit: "—", doc: SRX345. }
       - { name: serial, type: Identifier, card: "0..1", emit: "—", doc: Inventory. Sensitive-ish; never leaves the workspace. }
       - { name: slots,  type: u8, card: "0..1", emit: "—", doc: "FPC count, for interface-name validation." }
+      # Drawn faces (ADR-0101, schema 0.50). Appended at the tail (62 §13).
+      - { name: drawn_model,   type: Identifier, card: "0..1", emit: "—", doc: "0.50 — the organisation's drawn model this box was placed from or saved as: the id in the organisation's catalogue on the server. Only the id; the drawing itself is the box's own FaceMarks and ports. Absent for a box nobody drew." }
+      - { name: drawn_version, type: u16,        card: "0..1", emit: "—", doc: "0.50 — which version of drawn_model the box was placed with. A newer version never changes the box until a person updates it (ADR-0101 §4)." }
     identity: []    # VERIFY: no identity tuple stated in 11 §10.3 for Chassis.
 
   - kind: RedundancyGroup
@@ -548,7 +583,7 @@ kinds:
       not kinds (11 §6.1).
     fields:
       - { name: name, type: InterfaceName, card: "1", emit: R, comparator: parsed_then_raw, doc: "ge-0/0/0. parsed wins on comparison, raw wins on emit (11 §4.6)." }
-      - { name: form, type: "enum { ethernet, serial, loopback, management, irb }", card: "1", emit: "—", doc: "Discriminant, not a kind (11 §6.1)." }
+      - { name: form, type: "enum { ethernet, serial, loopback, management, irb, bridge }", card: "1", emit: "—", doc: "Discriminant, not a kind (11 §6.1). `bridge` (0.49, ADR-0103) is a Linux bridge on a hypervisor, such as Proxmox's vmbr0: the switch inside the box its guests' virtual NICs plug into." }
       - { name: description, type: Text, card: "0..1", emit: O }
       - { name: admin_up, type: bool, card: "0..1", emit: O, doc: Junos emits the negative (disable); the emitter owns that inversion. }
       - { name: mtu, type: Mtu, card: "0..1", emit: O, doc: L2Frame-layer by schema constraint (11 §4.4). }
@@ -557,6 +592,7 @@ kinds:
       - { name: flow_control, type: bool, card: "0..1", emit: O }
       - { name: vlan_tagging, type: bool, card: "0..1", emit: "R*", emit_required_when: { platforms: ["junos-*"] }, doc: Required on Junos before a unit may carry a VLAN id. }
           # VERIFY: the unit-carries-a-vlan half of the predicate is not stated in 62 §12.3 terms.
+      - { name: vlan_aware, type: bool, card: "0..1", emit: "—", doc: "A bridge's bridge-vlan-aware (0.49, ADR-0103): true when the bridge passes tagged frames and each guest NIC's tag picks its VLAN, so it draws as a small switch. Absent on anything that is not a bridge, and on a bridge whose reading did not say." }
     identity:
       - [ owner(Device), name.parsed ]
       - [ owner(Device), name.raw ]
@@ -1111,13 +1147,17 @@ kinds:
       # exactly as tier-1 already behaves when position (0..1 since birth) is absent.
       - { name: label, type: Text, card: "0..1", emit: "—", doc: "The silkscreen: \"1\", \"PON 0/1\". Not the interface name. Absent means: the port exists and nobody has read the faceplate yet." }
       - { name: position, type: PortPosition, card: "0..1", emit: "—", doc: "{ slot: Option<u8>, subslot: Option<u8>, index: u16 }." }
-      - { name: connector, type: "enum { rj45, sfp, sfp_plus, sfp28, qsfp, qsfp28, lc, sc, mpo, f, bnc, c13, c14, nema515r, nema515p, other }", card: "0..1", emit: "—", doc: "c13/c14 are the IEC 60320 power connectors — a PDU outlet is c13, a device PSU inlet is c14 (docs/UI-SPEC.md \"Power\"). ADR-0051 §1 adds nema515r and nema515p beside them: the North American household outlet and plug a tower UPS and many PDUs carry (NEMA 5-15), receptacle and plug the same pairing c13/c14 already model." }
+      - { name: connector, type: "enum { rj45, sfp, sfp_plus, sfp28, qsfp, qsfp28, lc, sc, mpo, f, bnc, c13, c14, nema515r, nema515p, usb, other }", card: "0..1", emit: "—", doc: "c13/c14 are the IEC 60320 power connectors — a PDU outlet is c13, a device PSU inlet is c14 (docs/UI-SPEC.md \"Power\"). ADR-0051 §1 adds nema515r and nema515p beside them: the North American household outlet and plug a tower UPS and many PDUs carry (NEMA 5-15), receptacle and plug the same pairing c13/c14 already model. 0.50 adds usb, declared before other: the face editor draws a USB port as what it is (ADR-0101)." }
       - { name: service, type: "enum { ethernet, pon, rf, serial, console, management, power, other }", card: "0..1", emit: "—", doc: "What the cage is for. power: a PDU outlet or a device PSU inlet, ports the same way as any other faceplate opening (docs/UI-SPEC.md \"Power\"); Cable.media already carries power for the run between them." }
       - { name: face, type: "enum { front, rear, left, right, top }", card: "0..1", emit: "—", doc: "ADR-0051 §1 — the faceplate the port sits on. Absent means front, or the catalogue's own answer when the model has one: an outlet's rear face is the punchdown, its front the jacks, and this is the field the view guessed at until now. 0.22 adds left, right and top, each as you face the front: a mini PC or NAS with ports on its sides or top." }
       - { name: plate_x, type: u16, card: "0..1", emit: "—", doc: "0.20 — where a hand-typed port sits across its faceplate: thousandths of the plate's width, left edge to the port's centre (0-1000). Absent means the computed layout places it. Layout only, never identity: position is tier 1." }
       - { name: plate_y, type: u16, card: "0..1", emit: "—", doc: "0.19 — plate_x's partner: thousandths of the plate's height, top edge to the port's centre (0-1000)." }
       - { name: mac, type: MacAddress, card: "0..1", emit: "—", doc: "0.21 — the hardware address seen on this port (a NAS's eth0), typed or pasted, so Find can answer a MAC with the port. Not identity: a NIC can be swapped." }
       - { name: console_baud, type: u32, card: "0..1", emit: "—", doc: "0.34 (ADR-0080 decision 10): a console port's speed in bits per second (9600, 115200). Absent means nobody has said; the vendor's documented default is offered where a source exists." }
+      # 0.48 (ADR-0095 decision 8): the connection-point mark, on a device's port or a passive's.
+      - { name: connection_point, type: "enum { customer_handoff, carrier_circuit, cross_connect, splice, our_sites }", card: "0..1", emit: "—", doc: "0.48 (ADR-0095 decision 8): where one network meets another at this port. Absent means unmarked; a port whose cable is a link to another design is a connection point all the same." }
+      - { name: circuit, type: Text, card: "0..1", emit: "—", doc: "0.48: the circuit's id at this connection point (NW-4471, CUST-0193), as the carrier or customer writes it. Text until Circuit exists (ADR-0068 point 7)." }
+      - { name: carrier, type: Text, card: "0..1", emit: "—", doc: "0.48: who provides the circuit at this connection point (FibreCo)." }
       - { name: speed_max, type: Bandwidth, card: "0..1", emit: "—", doc: The cage's ceiling — a different fact from Interface.speed. }
       - name: transceiver
         type: Transceiver
@@ -1803,6 +1843,7 @@ kinds:
       - { name: body, type: Text, card: "1", emit: "—", doc: "Markdown text. Rendered as a safe subset: no raw HTML, no remote images." }
       - { name: how, type: "enum { typed, pasted }", card: "1", emit: "—", doc: "How the body arrived; a pasted body passed the gate first." }
       - { name: model, type: Identifier, card: "0..1", emit: "—", doc: "A catalogue model id: the doc shows on every thing of that model." }
+      - { name: kind, type: "enum { device_page, runbook, incident, overview, note }", card: "0..1", emit: "—", doc: "What sort of doc it is (#59, 0.46): a device's own page, a runbook, an incident, an overview or a note. Absent reads as a note. The body may name things by id as [[<node id>]] and hold live fact blocks as [[facts <node id>]] or [[facts:ports <node id>]]; both are drawn from the graph when the doc opens." }
     identity: []
 
   - kind: DocLink
@@ -2180,7 +2221,7 @@ kinds:
       - { name: name, type: Text, card: "0..1", emit: "—", doc: "What it is, in words: \"Patch lead, Cat6, 2 m, blue\"." }
       - { name: serial, type: Identifier, card: "0..1", emit: "—", doc: Inventory. Sensitive-ish; never leaves the workspace -- Chassis.serial's own doc. }
       - { name: count, type: u32, card: "0..1", emit: "—", doc: "How many, for things without a serial. Absent means one." }
-      - { name: state, type: "enum { spare, reserved, on_order, in_repair, lent, retired }", card: "1", emit: "—", doc: "Where it stands. A reserved item names its step through ReservedFor." }
+      - { name: state, type: "enum { spare, reserved, on_order, in_transit, in_repair, lent, retired }", card: "1", emit: "—", doc: "Where it stands. A reserved item names its step through ReservedFor. in_transit (0.45): shipped, on its way; `due` is when it is expected." }
       - { name: bin, type: Text, card: "0..1", emit: "—", doc: "Where in its store: \"bin 3\", \"top drawer\"." }
       - { name: optic, type: Transceiver, card: "0..1", emit: "—", doc: "For an optic: what fitting it puts in the cage (PhysicalPort.transceiver's shape)." }
       - { name: due, type: Text, card: "0..1", emit: "—", doc: "When it is due: an order's delivery, a repair's return, a loan's end. An ISO date." }
@@ -2190,6 +2231,10 @@ kinds:
       - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
       - { name: assigned_to, type: Text, card: "0..1", emit: "—", doc: "0.34 — who is seeing to it while it is on order, away or lent: an account, by id." }
       - { name: ticket, type: Text, card: "0..1", emit: "—", doc: "0.34 — its order, repair or loan in an outside tool: a link or a number." }
+      - { name: carrier, type: Text, card: "0..1", emit: "—", doc: "0.45 — who is bringing it while it is in transit, as typed: \"DHL\". Never looked up." }
+      - { name: tracking, type: Text, card: "0..1", emit: "—", doc: "0.45 — the carrier's tracking number while it is in transit, as typed. Never looked up, never sent to an AI (ADR-0076 decision 10's rule for an RMA number)." }
+      - { name: version, type: OsVersion, card: "0..1", emit: "—", doc: "0.45 — the firmware it carries, as read or typed, so a spare behind its model's FirmwareTarget is flagged before it is fitted (INV-4)." }
+      - { name: platform, type: PlatformId, card: "0..1", emit: "—", doc: "0.45 — which version scheme `version` is read in. Filled when the version is written, from the model's FirmwareTarget or a device of that model; a version with no scheme is never ordered (INV-4)." }
     identity: []
 
   - kind: StockLevel
@@ -2414,6 +2459,205 @@ kinds:
     fields:
       - { name: group_name, type: Identifier, card: "0..1", emit: O, doc: "The Junos dhcp-local-server group. Absent on EOS, which turns the server on per interface." }
     identity: []
+  # ADR-0093 (0.43): a load balancer's virtual servers and pools. Out of scope on purpose:
+  # monitors, balancing method, persistence, iRules, route domains, HA pairs (the ADR's list).
+  - kind: VirtualServer
+    since: "0.43"
+    layer: config
+    emits: false
+    doc: |
+      An address a load balancer answers on and hands to a pool (ADR-0093). BIG-IP writes
+      `ltm virtual NAME { destination 10.1.1.10:443 ip-protocol tcp pool web }`; destination
+      defaults to any:any, ip-protocol to any, and a virtual server is enabled unless disabled
+      (F5, tmsh reference v15, ltm virtual, read 2026-12-11).
+    fields:
+      - { name: name, type: Identifier, card: "1", emit: "—" }
+      - { name: destination, type: IpAddr, card: "1", emit: "—", doc: "The virtual address." }
+      - { name: port, type: L4Port, card: "0..1", emit: "—", doc: "Absent means any port." }
+      - { name: protocol, type: IpProtocol, card: "0..1", emit: "—", doc: "6 (tcp) or 17 (udp). Absent means any." }
+      - { name: enabled, type: bool, card: "0..1", emit: "—", doc: "Absent means enabled, tmsh's default." }
+      - { name: source_translation, type: "enum { none, automap, snat_pool }", card: "0..1", emit: "—", doc: "tmsh `source-address-translation { type automap }`. Absent means none. snat_pool names its pool by SnatFrom." }
+    identity:
+      - [ owner(Device), name ]
+
+  - kind: LbPool
+    since: "0.43"
+    layer: config
+    emits: false
+    doc: The servers a virtual server hands flows to (ADR-0093). BIG-IP's `ltm pool NAME { members { ... } }`.
+    fields:
+      - { name: name, type: Identifier, card: "1", emit: "—" }
+    identity:
+      - [ owner(Device), name ]
+
+  - kind: LbPoolMember
+    since: "0.43"
+    layer: config
+    emits: false
+    doc: One server in a pool, by address (ADR-0093). The trace finds the device that holds it by address.
+    fields:
+      - { name: address, type: IpAddr, card: "1", emit: "—" }
+      - { name: port, type: L4Port, card: "0..1", emit: "—", doc: "Absent means the flow's own port." }
+    identity:
+      - [ owner(LbPool), address, port ]
+
+  # MOD-10, MOD-11 and MOD-12 (0.47, one bump, ADR-0058's precedent). Appended at the tail (62 §13).
+  - kind: WifiNetwork
+    since: "0.47"
+    layer: config
+    emits: false
+    doc: |
+      A Wi-Fi network (an SSID) a site offers, as the access points are configured to
+      broadcast it (MOD-10; ADR-0083 decision 2: the drawing holds what is configured). Owned
+      by the Site through HasWifiNetwork; the access points that broadcast it are Broadcasts
+      edges from Devices, so one network on ten access points is one node and ten edges.
+      NO PASSPHRASE FIELD, EVER. A pre-shared key, an enterprise password or a RADIUS secret
+      belongs in the vault (ADR-0042), never in the design (CLAUDE.md rule 4); nothing here
+      may gain one. NOTHING PARSES ONE YET: it is entered by hand.
+    fields:
+      - { name: ssid, type: Text, card: "1", emit: "—", doc: "The network name, 1 to 32 octets: IEEE 802.11-2016 section 9.4.2.2 as cited by Fuchsia's fuchsia.wlan.ieee80211 MAX_SSID_BYTE_LEN and Microsoft's DOT11_SSID, both read 2026-12-11. The schema type is Text; the command that writes it refuses a name outside that length." }
+      - { name: bands, type: "enum { ghz24, ghz5, ghz6 }", card: "0..n", emit: "—", doc: "The bands it is offered on: ghz24 (2.4 GHz), ghz5 (5 GHz), ghz6 (6 GHz). The tokens carry no underscore inside the number because the schema grammar's enum segments must start a-z (schemagen: `ghz_2_4` is refused). Absent means not stated, not every band." }
+      - { name: vlan_id, type: VlanId, card: "0..1", emit: "—", doc: "The VLAN its clients land on, where the access points tag it." }
+      - { name: security, type: "enum { open, owe, wpa2_personal, wpa3_personal, wpa2_wpa3_personal, wpa2_enterprise, wpa3_enterprise }", card: "0..1", emit: "—", doc: "How a client authenticates. The mode only: never the passphrase, never a password." }
+      - { name: hidden, type: bool, card: "0..1", emit: "—", doc: "True when the SSID is not announced in beacons." }
+      - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
+    identity:
+      - [ owner(Site), ssid ]
+
+  - kind: Hostname
+    since: "0.47"
+    layer: config
+    emits: false
+    doc: |
+      A name a service answers to (MOD-11): app.example.org, nas.home.arpa. Owned by the Site
+      through HasHostname. ServedBy points at what answers it (a Container, a PublishedPort or
+      a Device); RoutedVia at the reverse proxy in front (a Container or a Device). The name is
+      text the design keeps: Fathom never resolves it and never opens a connection to it
+      (invariant 2).
+    fields:
+      - { name: name, type: Fqdn, card: "1", emit: "—", doc: "The name, stored as text and never resolved (invariant 2)." }
+      - { name: public, type: bool, card: "0..1", emit: "—", doc: "True when it is reachable from the internet; false when only inside. Absent means not stated." }
+      - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
+    identity:
+      - [ owner(Site), name ]
+
+  - kind: DnsServer
+    since: "0.47"
+    layer: config
+    emits: false
+    doc: |
+      A DNS server a device or container runs (MOD-12): Unbound on the router, Pi-hole in a
+      container. Owned by that Device or Container through HasDnsServer. Serves says which
+      zones it answers; Forwards says where it sends the rest. What the config SAYS, never an
+      observation: Fathom does not query it.
+      Identity is the owner and the software: one Unbound on one box is one server, and the
+      second reading of the same box finds it again. Two servers of the SAME software on one
+      owner are not told apart by re-identification; a design that holds that shape adds the
+      second by hand.
+    fields:
+      - { name: software, type: "enum { unbound, dnsmasq, bind, pihole, adguard_home, coredns, powerdns, technitium, windows, other }", card: "1", emit: "—", doc: "What runs it." }
+      - { name: role, type: "enum { resolver, authoritative, both }", card: "1", emit: "—", doc: "A resolver answers for clients by asking others; an authoritative server holds zones; both does both." }
+      - { name: forwarders, type: IpAddr, card: "0..n", emit: "—", doc: "Forwarders outside the design (1.1.1.1), for every name. A forward to a server that is in the design is a Forwards edge, and a forward for one domain only is a Forwards edge's domain." }
+      - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
+    identity:
+      - [ owner(DnsHost), software ]
+
+  - kind: DnsZone
+    since: "0.47"
+    layer: config
+    emits: false
+    doc: |
+      A DNS zone the design's servers answer for (MOD-12): home.arpa, example.org. Owned by
+      the Site through HasDnsZone; a Serves edge from each DnsServer that answers it. The
+      records inside a zone are not modelled.
+    fields:
+      - { name: name, type: Fqdn, card: "1", emit: "—", doc: "The zone's name, stored as text and never resolved (invariant 2)." }
+      - { name: note, type: Text, card: "0..1", emit: "—", doc: Words for it. }
+    identity:
+      - [ owner(Site), name ]
+
+  # ADR-0095 decision 4 (sign-off d42, 2026-12-11; 0.48). Appended at the tail (62 §13).
+  - kind: ArrangementPin
+    since: "0.48"
+    layer: config
+    emits: false
+    doc: |
+      Where a person put a box in one arrangement of the Diagram view (ADR-0095): By network
+      today. LayoutPin's sibling and held to the same rules (ADR-0035): an override, never the
+      source of position, never drawn, Origin::Hand. Kept apart from LayoutPin so placing a
+      box in an arrangement moves nothing on the Canvas. Contained by the chassis it places,
+      at most one per arrangement; only the editor enforces that, as HasLayoutPin's 0..1 cannot
+      say "one per value". Layer config for LayoutPin's reason.
+    fields:
+      - { name: arrangement, type: "enum { by_network }", card: "1", emit: "—", doc: "Which arrangement of the Diagram view this place is in." }
+      - { name: x, type: i32, card: "1", emit: "—", doc: "Absolute scene x in that arrangement, on the 4 px grid." }
+      - { name: y, type: i32, card: "1", emit: "—", doc: "Absolute scene y in that arrangement, on the 4 px grid." }
+    identity: []
+
+  # ADR-0103 (guests on a hypervisor, sign-off d57, 2026-12-11). Appended at the tail because
+  # order is wire identity (62 §13).
+  - kind: Guest
+    since: "0.49"
+    layer: config
+    emits: false
+    doc: |
+      A virtual machine or container a hypervisor runs (ADR-0103): Proxmox's QEMU VM or LXC
+      container, owned by the node that runs it now. Not a Device: a guest moves between the
+      nodes of a cluster and is numbered by the cluster, so it has a lifecycle and an
+      identity a box in a rack does not (ADR-0037's three-limb test, answered in ADR-0103).
+      Name, number, kind and state only. No description, cloud-init or start-up fields: a
+      guest's config keeps passwords and keys there, and a credential is protected by never
+      arriving (CLAUDE.md rule 4).
+    fields:
+      - { name: name, type: Text, card: "1", emit: "—", doc: "The guest's name as the hypervisor lists it (Proxmox `name`, or `hostname` for a container)." }
+      - { name: vmid, type: u32, card: "1", emit: "—", doc: "The hypervisor's number for the guest. Proxmox numbers guests across the whole cluster, so the number follows a guest that moves." }
+      - { name: guest_type, type: "enum { vm, container }", card: "1", emit: "—", doc: "`vm` is a QEMU virtual machine, `container` an LXC container (Proxmox `qemu` and `lxc`)." }
+      - { name: state, type: "enum { running, stopped, paused, other }", card: "0..1", emit: "—", doc: "As of the last reading Accepted. Absent means nobody read it." }
+      - { name: template, type: bool, card: "0..1", emit: "—", doc: "True for a template a person clones guests from; a template never runs." }
+    identity:
+      - [ owner(Device), vmid ]
+
+  - kind: GuestNic
+    since: "0.49"
+    layer: config
+    emits: false
+    doc: |
+      One virtual NIC of a guest (ADR-0103): Proxmox's net0, net1. Its bridge is a VNicOn
+      edge to the host's Interface, its VLAN the tag the hypervisor puts on its frames.
+    fields:
+      - { name: name, type: Identifier, card: "1", emit: "—", doc: "net0, net1: the hypervisor's own slot name." }
+      - { name: mac, type: MacAddress, card: "0..1", emit: "—" }
+      - { name: vlan_tag, type: VlanId, card: "0..1", emit: "—", doc: "The tag the bridge puts on this NIC's frames. Absent means untagged." }
+      - { name: address, type: InterfaceAddress, card: "0..n", emit: "—", doc: "Only where the guest's config states one (a container's ip=, a VM's cloud-init ipconfig). A guest that takes DHCP has none here." }
+    identity:
+      - [ owner(Guest), name ]
+
+  # Drawn faces (ADR-0101; schema 0.50). Appended at the tail (62 §13).
+  - kind: FaceMark
+    since: "0.50"
+    layer: physical
+    emits: false
+    doc: |
+      One thing drawn on a box's face that is not a port (ADR-0101): an outline shape (a
+      rectangle, a rounded rectangle, a line or a polyline) for a box that is not a plate, a
+      mark (a status light, a fan grille, a label) or a bay (a PSU bay, a card slot or a drive
+      bay). Layout only, never identity: what the box IS stays in its ports, cards and
+      supplies. A bay is a place, not a part: a PSU bay is filled by FittedIn and a card or
+      drive bay by HasCard, each naming the slot by this mark's `text`, so a bay with nothing
+      seated stands empty.
+
+      Millimetres from the face's top-left corner, as you face that face. Contained by
+      Chassis through HasMark. Origin::Hand only: nothing parses a drawing.
+    fields:
+      - { name: face,   type: "enum { front, rear, left, right, top }", card: "1", emit: "—", doc: "The face it is drawn on, PhysicalPort.face's words." }
+      - { name: shape,  type: "enum { rect, rounded, line, polyline, light, fan, label, psu_bay, card_bay, drive_bay }", card: "1", emit: "—", doc: "What is drawn. rect, rounded, line and polyline are outline; light, fan and label are marks; the three bays take a part." }
+      - { name: x_mm,   type: u32, card: "1", emit: "—", doc: "Left edge, millimetres from the face's left. A line's first end." }
+      - { name: y_mm,   type: u32, card: "1", emit: "—", doc: "Top edge, millimetres from the face's top. A line's first end." }
+      - { name: w_mm,   type: u32, card: "0..1", emit: "—", doc: "Width, millimetres. A line's second end is (x_mm + w_mm, y_mm + h_mm). Absent for a status light." }
+      - { name: h_mm,   type: u32, card: "0..1", emit: "—", doc: "Height, millimetres. Absent for a status light." }
+      - { name: points, type: Text, card: "0..1", emit: "—", doc: "A polyline's corners after the first, as \"x,y x,y\" in millimetres from the face's top-left. At most 64 points; the server refuses more." }
+      - { name: text,   type: Text, card: "0..1", emit: "—", doc: "A label's words, or a bay's slot name (\"PSU 1\", \"Bay 3\") that FittedIn or HasCard names." }
+    identity: []    # layout only: a drawn mark has no physical coordinate of its own
 
 edges:
   # reverse_index is true throughout: 12's DepKey::Adjacency and 19 §8.3's increment scope
@@ -3212,6 +3456,7 @@ edges:
     fields:
       - { name: mode, type: "enum { access, trunk }", card: "0..1", emit: "—" }
         # VERIFY: card and emit unstated in 11 §7.3 ("mode: Access|Trunk").
+      - { name: native, type: bool, card: "0..1", emit: "—", doc: "0.51 — on a trunk, this VLAN is the one the port sends and takes untagged (EOS `switchport trunk native vlan`). Absent reads as tagged; a trunk with no native member carries untagged frames on the switch's default plane (#86)." }
     emit_dict: null
     doc: The owner's Membership (11 §7.3).
   - edge: L3Interface
@@ -3473,11 +3718,14 @@ edges:
     fields:
       - name: position_u
         type: u8
-        card: "1"
+        card: "0..1"
         emit: "—"
         constraints:
           range: { min: 1, max: 100, platforms: [] }
         doc: |
+          Absent (0.51) means the rack is known and the spot is not (#295): the chassis draws in the
+          rack's "spot unknown" strip until someone drags it to a unit.
+
           The LOWEST-NUMBERED unit this chassis occupies -- NetBox's rule, taken deliberately
           rather than invented: "this field indicates the base rack unit in which the device
           is mounted", and a multi-U device occupies its lowest-numbered unit
@@ -4274,6 +4522,272 @@ edges:
     doc: |
       The units whose clients this server answers (sign-off r145). The VLAN is reached on
       from the unit by L3Interface, so "which VLANs does a server answer" is two hops.
+  - edge: HasVirtualServer
+    since: "0.43"
+    class: containment
+    from: [Device]
+    to: [VirtualServer]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A load balancer's virtual servers (ADR-0093).
+  - edge: HasLbPool
+    since: "0.43"
+    class: containment
+    from: [Device]
+    to: [LbPool]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A load balancer's pools (ADR-0093).
+  - edge: HasPoolMember
+    since: "0.43"
+    class: containment
+    from: [LbPool]
+    to: [LbPoolMember]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A pool's members (ADR-0093).
+  - edge: UsesPool
+    since: "0.43"
+    class: reference
+    from: [VirtualServer]
+    to: [LbPool]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: tmsh `ltm virtual V { pool P }` (ADR-0093). None means the design does not say where it sends a flow.
+  - edge: SnatFrom
+    since: "0.43"
+    class: reference
+    from: [VirtualServer]
+    to: [NatPool]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The source NAT pool a virtual server translates from when source_translation is snat_pool (ADR-0093).
+
+  # MOD-10, MOD-11 and MOD-12 (0.47).
+  - edge: HasWifiNetwork
+    since: "0.47"
+    class: containment
+    from: [Site]
+    to: [WifiNetwork]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The site that offers the Wi-Fi network. HasDevice's shape.
+  - edge: Broadcasts
+    since: "0.47"
+    class: reference
+    from: [Device]
+    to: [WifiNetwork]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      An access point (any Device) broadcasts the network (MOD-10). A REFERENCE EDGE because the
+      network has its containment parent in the site. Removing the device drops it from the
+      network; the network stays.
+  - edge: HasHostname
+    since: "0.47"
+    class: containment
+    from: [Site]
+    to: [Hostname]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The site that owns the hostname. HasDevice's shape.
+  - edge: ServedBy
+    since: "0.47"
+    class: reference
+    from: [Hostname]
+    to: [Container, PublishedPort, Device]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      What answers the name (MOD-11): the container, the published port on its host, or the
+      device. At most one: a name with two answers is two names, or a load balancer that is
+      the answer.
+  - edge: RoutedVia
+    since: "0.47"
+    class: reference
+    from: [Hostname]
+    to: [Container, Device]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields:
+      - { name: tls, type: "enum { terminates, passes_through }", card: "0..1", emit: "—", doc: "Whether the proxy ends the TLS session (terminates) or hands it on unopened, routing on the SNI (passes_through). HAProxy, Caddy and Traefik do both." }
+    emit_dict: null
+    doc: |
+      The reverse proxy in front of the name (MOD-11): HAProxy, Caddy or Traefik, as a
+      container or as a device. ServedBy still says what answers behind it.
+  - edge: HasDnsServer
+    since: "0.47"
+    class: containment
+    from: [DnsHost]
+    to: [DnsServer]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The device or container that runs the DNS server. HasDhcpServer's shape; the class is expanded at codegen (62 §6.2).
+  - edge: HasDnsZone
+    since: "0.47"
+    class: containment
+    from: [Site]
+    to: [DnsZone]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The site that owns the zone. HasDevice's shape.
+  - edge: Serves
+    since: "0.47"
+    class: reference
+    from: [DnsServer]
+    to: [DnsZone]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The zones this server answers for (MOD-12).
+  - edge: Forwards
+    since: "0.47"
+    class: reference
+    from: [DnsServer]
+    to: [DnsServer]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields:
+      - { name: domain, type: Fqdn, card: "0..1", emit: "—", doc: "The domain forwarded. Absent means every name." }
+    emit_dict: null
+    doc: |
+      This server sends queries it cannot answer to that one (MOD-12): "Unbound forwards to Ruby"
+      is one edge. A forwarder outside the design is the `forwarders` field of the server.
+  # ADR-0095 decision 4 (0.48). Appended at the tail.
+  - edge: HasArrangementPin
+    since: "0.48"
+    class: containment
+    from: [Chassis]
+    to: [ArrangementPin]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      A chassis's place in an arrangement of the Diagram view, one per arrangement (the editor
+      enforces it). Containment for HasLayoutPin's reason: removing the chassis takes its pins.
+
+  # ADR-0103 (guests on a hypervisor, sign-off d57). Appended at the tail because order is
+  # wire identity (62 §13).
+  - edge: HasGuest
+    since: "0.49"
+    class: containment
+    from: [Device]
+    to: [Guest]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The node that runs the guest now. A guest that moves is re-owned, HasContainer's shape.
+  - edge: HasGuestNic
+    since: "0.49"
+    class: containment
+    from: [Guest]
+    to: [GuestNic]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: ADR-0103.
+  - edge: VNicOn
+    since: "0.49"
+    class: reference
+    from: [GuestNic]
+    to: [InterfaceLike]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      ADR-0103. The host interface a guest NIC plugs into, normally a bridge (vmbr0). A
+      virtual link: drawn on the Inside stop, never a cable, so it has no sheath.
+  - edge: BridgePort
+    since: "0.49"
+    class: reference
+    from: [InterfaceLike]
+    to: [Interface]
+    out: "0..1"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: |
+      ADR-0103. A host interface enslaved to a bridge (Linux bridge-ports): bond0 or a NIC to
+      vmbr0. The bridge is an Interface of form `bridge`.
+  - edge: HasMark
+    since: "0.50"
+    class: containment
+    from: [Chassis]
+    to: [FaceMark]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: ADR-0101. The box a drawn mark is on. HasPort's shape for a face's other things.
+
+  # ADR-0093 (0.43): load balancers.
 
 derived_edges:
   # Contract: separate arena, never serialised, never merged, never edited; rebuilt on load

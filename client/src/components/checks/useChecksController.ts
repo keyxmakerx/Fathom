@@ -2,6 +2,7 @@
 // panel's own state. The engine and mirror are the design's one pair (`useDesignEngine`, held in DesignPlace);
 // this boots nothing of its own.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isTabletNow } from '../phone/usePhone';
 
 import type { Document } from '../../document/model';
 import type { CheckAction, CheckFinding, ChecksResult } from '../../engine/engine';
@@ -13,12 +14,13 @@ import {
   escTarget,
   findingKey,
   firstRefusal,
-  guardMayReload,
+  mayLoadHere,
   involvedKeys,
   isTypingTarget,
   standingDelay,
 } from './checksModel';
 import { createChecksStore, type ChecksApi } from './checksStore';
+import { checksInWorker, WorkerUnavailable } from '../../engine/checksWorkerClient';
 import { withSiteLinkFindings } from './siteLinkChecks';
 
 const STORAGE_KEY = 'fathom.checks.panel';
@@ -125,6 +127,10 @@ export function useChecksController({ doc, boot, mirrorNow, loadCostMs, extra = 
   const whyTrigger = useRef<HTMLElement | null>(null);
   const latest = useRef({ boot, mirrorNow, loadCostMs });
   latest.current = { boot, mirrorNow, loadCostMs };
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  // Checks' own worker's last delta, ms: it sizes the wait, as the page's last sync does without a worker.
+  const workerDeltaMs = useRef<number | null>(null);
   const pointer = useRef({ x: 0, y: 0 });
   const tokenRef = useRef(0);
   // A pointer is down: a drag or a gesture is on, so the standing run waits.
@@ -174,34 +180,52 @@ export function useChecksController({ doc, boot, mirrorNow, loadCostMs, extra = 
         waiting = true;
         return;
       }
-      latest.current
-        .boot()
-        .then(() => {
+      const show = (next: ChecksResult) => {
+        if (cancelled) return;
+        const canon = buildCanon(doc);
+        store.set({ badges: buildBadgeMap(next.findings, canon), canon });
+        setResult(next);
+        setUnavailable(false);
+        const shown = store.get().show;
+        if (shown != null && !next.findings.some((f) => findingKey(f) === findingKey(shown.finding))) {
+          store.set({ show: null });
+          setShowKey(null);
+        }
+      };
+      const fail = () => {
+        if (!cancelled) setUnavailable(true);
+      };
+      // On the page's engine: what runs where a worker cannot.
+      const onPage = () =>
+        latest.current.boot().then(() => {
           if (cancelled) return;
           if (pressed.current) {
             waiting = true;
             return;
           }
           const mirror = latest.current.mirrorNow();
-          if (mirror == null) return;
-          const next = mirror.checks();
-          const canon = buildCanon(doc);
-          store.set({ badges: buildBadgeMap(next.findings, canon), canon });
-          setResult(next);
-          setUnavailable(false);
-          const show = store.get().show;
-          if (show != null && !next.findings.some((f) => findingKey(f) === findingKey(show.finding))) {
-            store.set({ show: null });
-            setShowKey(null);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setUnavailable(true);
+          if (mirror != null) show(mirror.checks());
         });
+      const worker = checksInWorker();
+      if (worker == null) {
+        onPage().catch(fail);
+        return;
+      }
+      // The page's engine still starts, for the gesture guard; the design goes into it only when something on
+      // the page needs it.
+      latest.current.boot().catch(() => undefined);
+      worker
+        .run(doc)
+        .then((r) => {
+          if (r.kind === 'delta') workerDeltaMs.current = r.loadMs;
+          show(r.result);
+        })
+        .catch((e: unknown) => (e instanceof WorkerUnavailable ? onPage() : Promise.reject(e)))
+        .catch(fail);
     };
     const arm = () => {
       clearTimeout(timer);
-      timer = setTimeout(run, standingDelay(latest.current.loadCostMs()));
+      timer = setTimeout(run, standingDelay(workerDeltaMs.current ?? latest.current.loadCostMs()));
     };
     const release = () => {
       if (waiting && !pressed.current) {
@@ -227,7 +251,7 @@ export function useChecksController({ doc, boot, mirrorNow, loadCostMs, extra = 
     try {
       // A sync measured as dear is not paid here (a safety net: a delta sync is cheap): use what the module holds
       // (unknown ports give no rows; it fails open).
-      mirror = latest.current.mirrorNow(guardMayReload(latest.current.loadCostMs()));
+      mirror = latest.current.mirrorNow(mayLoadHere(latest.current.mirrorNow(false), docRef.current, latest.current.loadCostMs()));
     } catch {
       // Not loadable now: go ahead.
     }
@@ -265,7 +289,14 @@ export function useChecksController({ doc, boot, mirrorNow, loadCostMs, extra = 
     });
   }, []);
 
-  const open = prefs.open ?? (foldedUntilChosen ? false : defaultOpen(result, canvasWidth));
+  // The default reads the canvas as it is with the panel folded. Read with the panel open it chased its own tail:
+  // opening narrowed the canvas under the threshold, which folded it, which widened the canvas again, and at 768
+  // the panel's room stood open and blank beside a 500px drawing (the director's INV-6 drive, 2026-12-12).
+  const foldedWidthRef = useRef<number | null>(null);
+  const wasOpenRef = useRef(false);
+  if (!wasOpenRef.current && canvasWidth != null) foldedWidthRef.current = canvasWidth;
+  const open = prefs.open ?? (foldedUntilChosen ? false : defaultOpen(result, foldedWidthRef.current, isTabletNow()));
+  wasOpenRef.current = open;
 
   // A Show belongs to the open panel: folding it ends the Show.
   useEffect(() => {

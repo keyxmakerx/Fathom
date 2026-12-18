@@ -50,6 +50,19 @@ entries:
   # elements, and an Address needs them as one value (README, "Not bound").
   - id: pfsense/interfaces.ipaddr
     path: [interfaces, "$role", if, "$i", ipaddr, "$a"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # The XML front end reads an address and its prefix length together when the
+  # first is an address (xml.rs, ADJACENT_PAIRS; added with OPNsense's MOD-9). That
+  # statement is shared with this platform, so it is kept readable here, as the two
+  # leaves were; nothing more is bound for pfSense.
+  - id: pfsense/interfaces.ipaddr.subnet
+    path: [interfaces, "$role", if, "$i", ipaddr, "$a", subnet, "$p"]
     binds:
       nodes:
         - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }

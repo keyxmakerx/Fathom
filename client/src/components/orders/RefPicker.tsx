@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 
 import { fetchFarEnds, searchEstate, type EstateHit } from '../../api/estate';
 import type { AnswerValue } from '../../api/orders';
+import { heldByWords, heldShort, useMeeting } from './holdClashes';
 
 export type Ref = { design: string; device: string; port?: string | null };
 
@@ -52,18 +53,33 @@ export function RefPicker({
   label,
   value,
   onChange,
+  orderId = null,
 }: {
   organisationId: string;
   kind: 'device' | 'port';
   label: string;
   value: Ref | null;
   onChange: (v: Ref | null) => void;
+  /** The order whose answer this is, so its own holds aren't warned about. */
+  orderId?: string | null;
 }) {
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<EstateHit[]>([]);
   const [chosen, setChosen] = useState<EstateHit | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
+  // Which open orders already hold what is on offer, or what was picked (decision 18): a warning, never a stop.
+  const offered: Ref[] = value
+    ? [value]
+    : chosen && kind === 'port'
+      ? chosen.ports.map((p) => ({ design: chosen.design, device: chosen.element, port: p.id }))
+      : hits.map((h) => ({ design: h.design, device: h.element }));
+  const { holds: meeting, failed: meetFailed } = useMeeting(organisationId, offered, orderId);
+  const unchecked = meetFailed ? (
+    <span className="order-ref__held" role="note" data-testid="ref-held-unchecked">
+      Could not check which open orders hold {kind === 'port' ? 'these ports' : 'these devices'}.
+    </span>
+  ) : null;
 
   useEffect(() => {
     if (q.trim().length < 2) {
@@ -91,6 +107,12 @@ export function RefPicker({
     return (
       <span className="order-ref">
         <span>{shown ?? (kind === 'port' ? 'A port is chosen' : 'A device is chosen')}</span>
+        {meeting?.[0]?.length ? (
+          <span className="order-ref__held" role="note" data-testid="ref-held">
+            Also held by {meeting[0].map(heldByWords).join('; ')}. Fathom warns and doesn’t stop you.
+          </span>
+        ) : null}
+        {unchecked}
         <button
           type="button"
           className="order-link"
@@ -124,15 +146,17 @@ export function RefPicker({
             }}
           >
             <option value="">Choose a port…</option>
-            {chosen.ports.map((p) => (
+            {chosen.ports.map((p, i) => (
               <option key={p.id} value={p.id}>
                 {p.name || 'Unnamed port'}
+                {heldShort(meeting?.[i])}
               </option>
             ))}
           </select>
           <button type="button" className="order-link" onClick={() => setChosen(null)}>
             Another device
           </button>
+          {unchecked}
         </>
       ) : (
         <>
@@ -153,11 +177,13 @@ export function RefPicker({
                 >
                   {h.name}
                   {h.designName ? ` · ${h.designName}` : ''}
+                  {kind === 'device' ? heldShort(meeting?.[hits.indexOf(h)]) : ''}
                 </button>
               ))}
             </span>
           ) : null}
           {note ? <span className="org-sub">{note}</span> : null}
+          {hits.length > 0 && kind === 'device' ? unchecked : null}
         </>
       )}
     </span>

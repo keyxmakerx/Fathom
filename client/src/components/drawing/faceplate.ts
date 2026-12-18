@@ -194,23 +194,43 @@ export function layoutFaceplate(ports: readonly PortView[], heightU: number, nam
   const blockH = rowCount * rowH + (rowCount - 1) * CELL_GAP;
   const top = (plateH - blockH) / 2;
 
+  // Schema 0.20 and 0.43 (ADR-0101): a place is thousandths of the port's own face, and this plate is the
+  // front, so only a front port sits where it was put; a port on another face flows with the rest.
+  const sitsAt = (c: Cell) => (c.port.plate != null && c.port.rowKind === undefined && c.port.face === 'front' ? c.port.plate : null);
+  // Placed glyphs are drawn no larger than leaves every pair of them apart, so a face drawn at scale
+  // never shows its ports on top of one another.
+  const placedCells = cells.filter((c) => sitsAt(c) !== null);
+  let placedScale = scale;
+  for (let i = 0; i < placedCells.length; i += 1) {
+    for (let j = i + 1; j < placedCells.length; j += 1) {
+      const a = placedCells[i]!;
+      const b = placedCells[j]!;
+      const pa = sitsAt(a)!;
+      const pb = sitsAt(b)!;
+      const dx = (Math.abs(pa.x - pb.x) / PLATE_SPAN) * RACK_INNER_PX;
+      const dy = (Math.abs(pa.y - pb.y) / PLATE_SPAN) * plateH;
+      const room = Math.max(dx / ((GLYPH_SIZE[a.kind].w + GLYPH_SIZE[b.kind].w) / 2), dy / ((GLYPH_SIZE[a.kind].h + GLYPH_SIZE[b.kind].h) / 2));
+      placedScale = Math.min(placedScale, Math.max(0.05, room * 0.92));
+    }
+  }
+
   const boxes: PortBox[] = cells.map((c) => {
     const size = GLYPH_SIZE[c.kind];
-    const w = size.w * scale;
-    const h = size.h * scale;
+    const at0 = sitsAt(c);
+    const w = size.w * (at0 ? placedScale : scale);
+    const h = size.h * (at0 ? placedScale : scale);
     const slotW = colTrue.get(c.col)! * scale;
     const rowTop = c.row === 1 ? top + rowH + CELL_GAP : top;
     const slotH = c.row === -1 ? blockH : rowH;
-    const plate = c.port.plate;
     // Schema 0.20: a hand-typed port someone dragged sits where they put it, kept on the plate.
-    if (plate != null && c.port.rowKind === undefined) {
-      const at = plateBoxAt(plate, w, h, plateH);
+    if (at0) {
+      const at = plateBoxAt(at0, w, h, plateH);
       return { id: c.port.id, x: at.x, y: at.y, w, h, kind: c.kind, row: c.row };
     }
     return { id: c.port.id, x: left + colX.get(c.col)! + (slotW - w) / 2, y: (c.row === -1 ? top : rowTop) + (slotH - h) / 2, w, h, kind: c.kind, row: c.row };
   });
 
-  const placedAny = cells.some((c) => c.port.plate != null && c.port.rowKind === undefined);
+  const placedAny = placedCells.length > 0;
   const leftmost = placedAny ? Math.min(...boxes.map((b) => b.x)) : left;
   const topmost = placedAny ? Math.min(...boxes.map((b) => b.y)) : top;
   let spot: NameSpot = { mode: 'tab' };
@@ -244,6 +264,7 @@ const CONNECTOR_NAMES: Record<string, string> = {
   sc: 'SC',
   c13: 'C13',
   c14: 'C14',
+  usb: 'USB',
 };
 
 export function connectorName(connector: string): string {

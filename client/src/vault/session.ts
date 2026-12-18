@@ -205,9 +205,10 @@ async function shareVerifies(organisation: string, entry: VaultEntry): Promise<b
 const nowUnix = () => Math.floor(Date.now() / 1000);
 
 let enginePromise: Promise<Engine> | null = null;
-/** One engine for the vault in this tab, booted the first time a passphrase is typed. */
+/** One engine for the vault in this tab, booted the first time a passphrase is typed. It derives
+ * keys and never pastes, so it loads no dictionary. */
 export function vaultEngine(): Promise<Engine> {
-  enginePromise ??= import('../engine/engine').then((m) => m.Engine.init());
+  enginePromise ??= import('../engine/engine').then((m) => m.Engine.init(undefined, 'none'));
   enginePromise.catch(() => {
     enginePromise = null;
   });

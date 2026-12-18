@@ -108,6 +108,12 @@ vendors:
                          # capture being seen, per the precedent above — the survey read
                          # manuals and pve-manager's source, not a config off a box.
 
+  f5:        {}          # Owner-named 2026-11-30 (sign-off r163, "F5 as a vendor and BIG-IP
+                         # as a platform"), for docs/plans/F5-BIGIP.md. Vendor only, Ciena's
+                         # precedent: no `bigip` row below until a real tmsh `list` config
+                         # has been seen; it lands with the paste reader (F5-4, #391).
+                         # corpus/catalogue/f5/ holds its hardware (F5-5, #392).
+
   linux:     {}          # Added 2026-09-19 for corpus/dict/linux-host/ and
                          # corpus/explainers/linux-*-basics.yaml. The platform row
                          # `linux-host` below followed on 2026-10-16, when

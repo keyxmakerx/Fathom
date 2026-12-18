@@ -10,6 +10,7 @@ import { DEVICE_ROLES } from '../../document/edit';
 import type { Document } from '../../document/model';
 import type { ClosetView } from '../../document/view';
 import { TagChips, type TagSuggestion } from '../TagChips';
+import { DEVICE_WORDS } from './contextMenuItems';
 import { deviceRows, planRackMove, selectionTitle, sharedValue } from './multiEdit';
 import '../../styles/multiPanel.css';
 
@@ -28,6 +29,8 @@ export interface MultiDevicePanelProps {
   onClear: () => void;
   /** Add tag's suggestions, the organisation's first (sign-off d86); this design's own without it. */
   allTags?: () => readonly TagSuggestion[];
+  /** Pulls them all out onto the bench together (ADR-0102). */
+  onPullOut?: () => void;
 }
 
 const MIXED = 'Mixed';
@@ -37,7 +40,7 @@ function message(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-export function MultiDevicePanel({ ids, view, doc, apply, actor, canDraw, onClear, allTags }: MultiDevicePanelProps): JSX.Element {
+export function MultiDevicePanel({ ids, view, doc, apply, actor, canDraw, onClear, allTags, onPullOut }: MultiDevicePanelProps): JSX.Element {
   const rows = useMemo(() => deviceRows(view, ids), [view, ids]);
   const [rackId, setRackId] = useState('');
   const [note, setNote] = useState<{ kind: 'refused' | 'done'; text: string } | null>(null);
@@ -71,6 +74,14 @@ export function MultiDevicePanel({ ids, view, doc, apply, actor, canDraw, onClea
         {names.join(', ')}
         {more > 0 ? ` and ${more} more` : ''}
       </div>
+
+      {onPullOut ? (
+        <div className="multi-panel__pull">
+          <button type="button" className="btn-main" onClick={onPullOut} data-testid="multi-pull-out" title="Open them together on a bench to cable between them; nothing moves">
+            {DEVICE_WORDS.pullOut}
+          </button>
+        </div>
+      ) : null}
 
       <div className="drawing-editor__group">Tags</div>
       <div className="drawing-editor__field">

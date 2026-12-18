@@ -56,6 +56,12 @@ export const OPCODES = {
   OP_VAULT_KDF: 37,
   /** Sign-off r105: other open work on a plan's devices (mode 0), or plans under way on a device (mode 1). */
   OP_WORK_CLASHES: 38,
+  /** MOD-8: a Docker paste (docker ps lines or a compose file) read into containers, networks and ports. */
+  OP_DOCKER_READ: 39,
+  /** The guards run on a proposed change (`fathom_workspace::guard_change`): every refusal, none when no guard objects. */
+  OP_GUARD_CHECK: 40,
+  /** VER-R (#400): read a striped barcode from one camera frame, where the browser has no reader. */
+  OP_BARCODE: 41,
 } as const;
 
 /** `protocol.rs`'s face role bytes — one `KIND_FACE_ROW` (5) record kind,
@@ -93,6 +99,8 @@ export const FACES = {
   FACE_TR_HEAD: 35,
   FACE_TR_HOP: 36,
   FACE_TR_POL: 37,
+  /** ADR-0093: one pool member's walk (or its reply) after a trace that ended on a virtual address. */
+  FACE_TR_MEMBER: 43,
   /** `OP_VAULT_KDF`'s one row: the derived key as hex. */
   FACE_VAULT_KEY: 38,
   FACE_INV_KEY: 29,
@@ -113,6 +121,18 @@ export const FACES = {
   FACE_CLASH_WHO: 41,
   /** `OP_WORK_CLASHES` on a device: a plan under way there and its finished steps. */
   FACE_RUNNING: 42,
+  /** `OP_DOCKER_READ` record 0: the source, then the counts the reader destroyed unread. */
+  FACE_DOCKER_HEAD: 44,
+  /** One Docker network: name, driver, assumed, subnets, gateways. */
+  FACE_DOCKER_NETWORK: 45,
+  /** One container: name, its networks, its published ports. */
+  FACE_DOCKER_CONTAINER: 46,
+  /** One thing left out or kept on an assumption: kind, what, why. */
+  FACE_DOCKER_NOTE: 47,
+  /** `OP_GUARD_CHECK`, one per refusal: code, element id, field name (empty for an edge), words. */
+  FACE_GUARD: 48,
+  /** `OP_BARCODE`'s one row: the format (`code_128`, `code_39`, `ean_13`, `upc_a`) and the text read. */
+  FACE_BARCODE: 49,
 } as const;
 
 /** `protocol.rs`'s `ERR_*` codes carried on a `KIND_ERROR` (0) reply. */
@@ -141,6 +161,8 @@ export const ERRORS = {
   /** OP_SYNC could not append; the module is unchanged and the page sends OP_LOAD_PLAIN. */
   ERR_RESYNC: 22,
   ERR_PLATFORM_CHOICE: 23,
+  /** The paste was read as a platform whose dictionary names no secret (ADR-0044 Rule 2); nothing is stored. */
+  ERR_REDACTION_UNPROVEN: 24,
 } as const;
 
 /** The FDLT reply header (`protocol.rs`'s `header()`, `HEADER_LEN`). */

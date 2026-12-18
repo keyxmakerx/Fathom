@@ -1,0 +1,148 @@
+/* Found (sign-off research-discovery-status). The side panel's list of finds, in ink: a find is a suggestion,
+   never a fact, so it carries no colour of its own. */
+.found {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+.dock-side > .found {
+  padding: var(--s3) var(--s4);
+}
+
+.found-source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding-bottom: var(--s3);
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.found-source__field {
+  display: grid;
+  grid-template-columns: 7.5em 1fr;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-small);
+}
+.found-source__read {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.found-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.found-row {
+  display: flex;
+  gap: var(--s2);
+  align-items: flex-start;
+  border: var(--rule-hair) solid var(--hairline);
+  padding: var(--s2) var(--s3);
+}
+.found input[type='checkbox'] {
+  appearance: auto;
+  width: 14px;
+  height: 14px;
+  margin: 3px 0 0;
+  flex-shrink: 0;
+}
+.found-row__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.found-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s2);
+}
+.found-row__name {
+  font-weight: 700;
+}
+.found-row__addr {
+  font-family: var(--mono);
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.found-row__from {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.found-chip {
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-head);
+  text-transform: uppercase;
+  border: var(--rule-hair) solid var(--hairline);
+  padding: 0 4px;
+  color: var(--muted);
+}
+.found-row__note,
+.found-row__what {
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.found-row__seen {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.found-row__actions {
+  display: flex;
+  gap: var(--s2);
+  margin-top: 2px;
+}
+.found-add {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+.found-folds {
+  display: flex;
+  gap: var(--s2);
+}
+.found-list--folded .found-row {
+  opacity: 0.75;
+}
+
+/* The status line in the device panel: the dot and its words. */
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.status-line__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink);
+  flex-shrink: 0;
+}
+.status-line__dot--up {
+  background: var(--ink);
+}
+.status-line__dot--down {
+  background: var(--page);
+}
+.status-line__dot--grey {
+  border-color: var(--muted);
+  border-style: dashed;
+}
+.status-line--down {
+  color: var(--ink);
+  font-weight: 700;
+}

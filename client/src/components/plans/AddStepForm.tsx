@@ -126,11 +126,11 @@ export function FirmwareStep({
         </p>
       )}
       {fw !== null && chosen === null && model !== null ? (
-        <button type="button" className="plans-btn" onClick={() => api.openModel(model)}>
+        <button type="button" className="btn" onClick={() => api.openModel(model)}>
           Open {model}&apos;s Firmware page
         </button>
       ) : null}
-      <button type="button" className="plans-btn btn-main" disabled={chosen === null} onClick={onAdd}>
+      <button type="button" className="btn btn-main" disabled={chosen === null} onClick={onAdd}>
         Add firmware upgrade
       </button>
     </>
@@ -215,7 +215,7 @@ export function AddStepForm({ controller, stepCount, branch }: { controller: Pla
         <button
           ref={opener}
           type="button"
-          className="plans-btn"
+          className="btn"
           aria-expanded={false}
           onClick={() => {
             moveFocus.current = 'in';
@@ -410,7 +410,7 @@ export function AddStepForm({ controller, stepCount, branch }: { controller: Pla
           )}
 
           <Field label={form.kind === 'route' || form.kind === 'other' ? 'What changes' : 'What changes (optional)'} value={form.change} onChange={(v) => set('change', v)} onPaste={paste.onPaste} />
-          <button type="submit" className="plans-btn btn-main" disabled={busy || !controller.canEdit}>
+          <button type="submit" className="btn btn-main" disabled={busy || !controller.canEdit}>
             Add step
           </button>
         </>
@@ -419,7 +419,7 @@ export function AddStepForm({ controller, stepCount, branch }: { controller: Pla
       <TypedSentence />
       <button
         type="button"
-        className="plans-btn"
+        className="btn"
         onClick={() => {
           moveFocus.current = 'out';
           setOpen(false);

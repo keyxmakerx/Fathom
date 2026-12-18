@@ -118,7 +118,7 @@ export function FirmwareSection({ deviceId, folded = false }: { deviceId: string
             {api.canEdit ? (
               <button
                 type="button"
-                className="fw-btn btn-quiet"
+                className="btn btn-quiet"
                 onClick={() => {
                   const r = api.setHold(deviceId, null);
                   setError(r ? r.refused : null);
@@ -129,7 +129,7 @@ export function FirmwareSection({ deviceId, folded = false }: { deviceId: string
             ) : null}
           </span>
         ) : api.canEdit && !holding ? (
-          <button type="button" className="fw-btn btn-quiet" onClick={() => setHolding(true)}>
+          <button type="button" className="btn btn-quiet" onClick={() => setHolding(true)}>
             Hold
           </button>
         ) : (
@@ -166,13 +166,13 @@ export function FirmwareSection({ deviceId, folded = false }: { deviceId: string
       ) : null}
       <div className="fw-section__actions">
         {api.canEdit ? (
-          <button type="button" className="fw-btn" disabled={chosen === null && model === null} onClick={() => api.planUpgrade([deviceId], how)}>
+          <button type="button" className="btn" disabled={chosen === null && model === null} onClick={() => api.planUpgrade([deviceId], how)}>
             {chosen ? 'Plan a firmware upgrade' : 'Choose a version first'}
           </button>
         ) : null}
         {api.canEdit && chosen !== null && open.length > 0 ? (
           <span style={{ position: 'relative' }}>
-            <button type="button" className="fw-btn btn-quiet" aria-expanded={into} onClick={() => setInto(!into)}>
+            <button type="button" className="btn btn-quiet" aria-expanded={into} onClick={() => setInto(!into)}>
               Add to an existing plan…
             </button>
             {into ? (
@@ -197,7 +197,7 @@ export function FirmwareSection({ deviceId, folded = false }: { deviceId: string
           </span>
         ) : null}
         {model !== null ? (
-          <button type="button" className="fw-btn btn-quiet" onClick={() => api.openModel(model)}>
+          <button type="button" className="btn btn-quiet" onClick={() => api.openModel(model)}>
             Firmware page
           </button>
         ) : null}

@@ -2242,10 +2242,9 @@ impl CredentialStore {
     /// (`api.rs`, `request_reset_handler`) therefore answers before it calls this,
     /// so a caller cannot time the difference.
     ///
-    /// **The token is not returned.** There is no mail path yet (ADR-0055 decision
-    /// 7's *"until SMTP is applied"*), so the only way to a token is the site chain
-    /// an operator reads. Returning it would make "forgot my password" a password
-    /// reset for anybody who knows an address.
+    /// **The token is not returned**: it goes only into the mail to the address of record
+    /// (ADR-0085). Returning it would make "forgot my password" a reset for anybody who
+    /// knows an address.
     pub async fn request_reset(&self, address: &str, source: &str) -> Result<(), CredentialError> {
         self.issue_reset_token(address, source).await?;
         Ok(())
@@ -2254,12 +2253,8 @@ impl CredentialStore {
     /// [`CredentialStore::request_reset`]'s whole body, handing back the token it
     /// drew, or `None` when the address belongs to no live account.
     ///
-    /// **This is where the mailed link's token comes from**, separate from
-    /// `request_reset` because there is no mail path in this build (ADR-0055
-    /// decision 7: *"the only recovery is `fathom-server recover-operator`"*), so
-    /// the ROUTE must discard the token: returning it would make "forgot my
-    /// password" a password reset for anybody who knows an address. A future mail
-    /// path calls this and posts what it gets; the route still discards.
+    /// **This is where the mailed link's token comes from.** The mail is written here, in
+    /// the same transaction; the route still discards what this answers.
     ///
     /// `pub` rather than `#[cfg(test)]` deliberately: a `cfg(test)`-only function
     /// is a second code path, and the test must drive the one the route does.
@@ -2283,8 +2278,12 @@ impl CredentialStore {
             .query_opt(
                 // The system account (`0074`) holds no password, so its address takes
                 // the unknown branch: same answer, and no token row it would refuse.
+                // A reset only replaces a password beside a confirmed app code (ADR-0055 d7,
+                // ADR-0085 "Keeps"): with no code, or no password to replace, the mailed link
+                // would be a way in by itself, so such an account takes the unknown branch.
                 "SELECT id FROM accounts WHERE email = $1 AND disabled_at IS NULL \
-                   AND id <> fathom_system_account_id()",
+                   AND id <> fathom_system_account_id() \
+                   AND password_hash IS NOT NULL AND totp_last_step IS NOT NULL",
                 &[&address],
             )
             .await?;
@@ -2529,6 +2528,28 @@ impl CredentialStore {
         if address.is_empty() {
             return Err(CredentialError::TokenRefused);
         }
+        // Checked again on the sealed row: the code may have gone since the link was mailed.
+        if row.password_hash.is_none() || !row.totp_confirmed() {
+            return Err(CredentialError::TokenRefused);
+        }
+        // A credential change after this link was issued (a new password, a finished reset, a
+        // new app code) retires it, so an older link left in a mailbox stops working.
+        if issued_seq < row.credential_seq {
+            return Err(CredentialError::TokenRefused);
+        }
+        // Issuing a link ends every older one: only the newest link mailed to an account works,
+        // so a link left in a mailbox stops working once another is asked for.
+        let newer: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM password_reset_tokens \
+                  WHERE account_id = $1 AND issued_seq > $2",
+                &[&account, &issued_seq],
+            )
+            .await?
+            .get(0);
+        if newer > 0 {
+            return Err(CredentialError::TokenRefused);
+        }
 
         // **Spent before the password is checked.** The token is single use whatever
         // happens next, so a live token with a refused password cannot be retried.
@@ -2698,13 +2719,17 @@ impl CredentialStore {
         tx.execute("SELECT set_config('app.reset_custody', 'yes', true)", &[])
             .await?;
 
-        let operator = match operators.spend_setup_token(&tx, token).await {
-            Ok(operator) => operator,
+        let spent = match operators.spend_setup_token(&tx, token).await {
+            Ok(spent) => spent,
             // The one real refusal. Anything else (a database error, a deadlock abort)
             // surfaces as an error rather than being told apart from a wrong token.
             Err(OperatorError::EnrolmentRefused) => return Err(CredentialError::TokenRefused),
             Err(e) => return Err(e.into()),
         };
+        let operator = spent.operator;
+        // ADR-0108: a code another admin handed over sets a first password and nothing more,
+        // so it can never take over an account whose owner already chose one.
+        let require_pending = require_pending || spent.first_setup_only;
         // Whichever token this was, no OTHER live `purpose = 'setup'` token
         // for this operator survives its spend — see the doc above.
         operators
@@ -2738,6 +2763,12 @@ impl CredentialStore {
         // The `UPDATE` alone would still be safe, but a caller who cannot win must
         // not pay argon2id's cost to be told so.
         if require_pending && row.password_hash.is_some() {
+            return Err(CredentialError::TokenRefused);
+        }
+        // ADR-0108 decision 6: a code another admin issued sets the first credential of an
+        // account nobody has set up, and nothing on a live one (a passkey or a browser key
+        // without a password is live). That person takes the seat by signing in.
+        if spent.first_setup_only && !operators::account_never_set_up(&tx, &account).await? {
             return Err(CredentialError::TokenRefused);
         }
 
@@ -3157,6 +3188,8 @@ impl CredentialStore {
             self.end_sessions_of_principal(tx, &operator, PrincipalKind::Operator, account)
                 .await?;
         }
+        // An AI app's connection is a session an app holds; a reset ends those too.
+        crate::ai::end_connections_of_disabled_account(tx, account).await?;
         Ok(())
     }
 
@@ -3439,7 +3472,7 @@ fn set_setup_secret_refusals_for_test(deployment: &str, count: u32) {
 /// is set beside it because `accounts_readable`'s first branch and
 /// `account_keys`' policy want it; the value is always one read off a verified
 /// session, never one a caller supplied.
-async fn enter_credential_custody(
+pub(crate) async fn enter_credential_custody(
     tx: &Transaction<'_>,
     account: &str,
 ) -> Result<(), CredentialError> {
@@ -3487,7 +3520,7 @@ async fn holds_operator_custody_here(
 
 /// Ends `account`'s other sessions, and its operator plane's, in the SAME
 /// transaction as the change: not bound is a no-op, any OTHER lookup failure fails the whole change.
-async fn end_other_sessions_after_credential_change(
+pub(crate) async fn end_other_sessions_after_credential_change(
     tx: &Transaction<'_>,
     ring: &KeyRing,
     deployment: &str,
@@ -3526,6 +3559,8 @@ async fn end_other_sessions_after_credential_change(
         Err(OperatorError::NotBoundToAnOperator) => {}
         Err(e) => return Err(e.into()),
     }
+    // And its AI app connections, as disabling the account ends them.
+    crate::ai::end_connections_of_disabled_account(tx, account).await?;
     Ok(())
 }
 
@@ -3545,7 +3580,7 @@ async fn enter_reset_custody(tx: &Transaction<'_>) -> Result<(), CredentialError
 
 /// Close every capability this module opens, before the transaction commits, so
 /// a connection handed back to the pool carries none of them.
-async fn leave_custody(tx: &Transaction<'_>) -> Result<(), CredentialError> {
+pub(crate) async fn leave_custody(tx: &Transaction<'_>) -> Result<(), CredentialError> {
     for setting in [
         "app.credential_custody",
         "app.reset_custody",

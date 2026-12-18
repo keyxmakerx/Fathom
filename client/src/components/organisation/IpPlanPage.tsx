@@ -24,6 +24,7 @@ import {
   type Want,
 } from '../../api/ipPlan';
 import { Engine } from '../../engine/engine';
+import { PlanIdeas, usePlanIdeas } from '../ai/AiIdeas';
 import { gateTable } from '../../import/gate';
 import { applyPlanImport, importCounts, outsideAggregates, planImport, type ApplyResult, type ImportFile } from '../../import/ipPlanImport';
 import { readFile } from '../../import/read';
@@ -48,13 +49,15 @@ import {
   vrfsInUse,
   type TreeRow,
 } from './ipPlanModel';
+import { WifiTab } from './WifiTab';
 
-export type PlanTab = 'addresses' | 'vlans' | 'asns' | 'vrfs';
+export type PlanTab = 'addresses' | 'vlans' | 'asns' | 'vrfs' | 'wifi';
 const TABS: readonly [PlanTab, string][] = [
   ['addresses', 'Addresses'],
   ['vlans', 'VLANs'],
   ['asns', 'AS numbers'],
   ['vrfs', 'VRFs and route targets'],
+  ['wifi', 'Wi-Fi'],
 ];
 
 export interface PlanFolder {
@@ -247,6 +250,7 @@ export function IpPlanPage({ organisationId, folders, names, you }: IpPlanPagePr
     setLoad({ status: 'loading' });
     reload();
   }, [reload]);
+  const ideas = usePlanIdeas(organisationId);
 
   if (load.status === 'loading') return <p className="home__muted">Loading…</p>;
   if (load.status === 'error') {
@@ -262,6 +266,7 @@ export function IpPlanPage({ organisationId, folders, names, you }: IpPlanPagePr
   const org = organisationId;
   return (
     <IpPlanView
+      wifiTab={<WifiTab organisationId={org} />}
       plan={load.value}
       folders={folders}
       names={names}
@@ -280,6 +285,10 @@ export function IpPlanPage({ organisationId, folders, names, you }: IpPlanPagePr
         const taken = await takeNext(org, parent.id, want, key, hold);
         reload();
         return taken;
+      }}
+      ideas={{
+        waiting: ideas.planOpen.length,
+        panel: <PlanIdeas organisationId={org} state={ideas} canDraw alwaysShow onDecided={reload} />,
       }}
       onDownload={(name, csv) => downloadBytes(name, new TextEncoder().encode(csv), 'text/csv')}
       onReadFiles={async (files) => {
@@ -318,24 +327,32 @@ export interface IpPlanViewProps {
   /** Read NetBox files through the redaction gate. Absent: the page offers no import. */
   onReadFiles?: (files: File[]) => Promise<GatedTable[]>;
   onApplyImport?: (files: readonly ImportFile[], alsoChange: boolean) => Promise<ApplyResult>;
+  /** The AI's waiting ideas for the plan (sign-off r-ipam-ideas): how many, and the panel that
+   * decides them. Absent: the page offers no AI ideas. */
+  ideas?: { waiting: number; panel: ReactNode };
   /** For a test or a screenshot: where the page opens. */
   initialTab?: PlanTab;
   initialSelected?: string | null;
   initialForm?: { kind: PlanKind; id: string | null } | null;
+  /** The Wi-Fi tab's body (`WifiTab`); absent, the page has no Wi-Fi tab. */
+  wifiTab?: ReactNode;
+  initialSide?: 'ideas' | 'import';
 }
 
-type Side = { mode: 'none' } | { mode: 'import' } | { mode: 'record'; id: string } | { mode: 'form'; kind: PlanKind; id: string | null; preset?: Draft };
+type Side = { mode: 'none' } | { mode: 'import' } | { mode: 'ideas' } | { mode: 'record'; id: string } | { mode: 'form'; kind: PlanKind; id: string | null; preset?: Draft };
 
 export function IpPlanView(props: IpPlanViewProps) {
-  const { plan, folders, names, you, initialTab = 'addresses', initialSelected = null, initialForm = null } = props;
+  const { plan, folders, names, you, initialTab = 'addresses', initialSelected = null, initialForm = null, initialSide } = props;
   const records = plan.records;
   const [tab, setTab] = useState<PlanTab>(initialTab);
-  const [side, setSide] = useState<Side>(initialForm ? { mode: 'form', ...initialForm } : initialSelected ? { mode: 'record', id: initialSelected } : { mode: 'none' });
+  const [side, setSide] = useState<Side>(
+    initialForm ? { mode: 'form', ...initialForm } : initialSelected ? { mode: 'record', id: initialSelected } : initialSide ? { mode: initialSide } : { mode: 'none' },
+  );
   const [vrf, setVrf] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   // Where the panel sits above the list, bring it into view when it opens or changes.
   const sideRef = useRef<HTMLElement | null>(null);
-  const sideKey = side.mode === 'none' ? '' : side.mode === 'import' ? 'import' : side.mode === 'record' ? side.id : `${side.kind}-${side.id ?? 'new'}`;
+  const sideKey = side.mode === 'none' ? '' : side.mode === 'import' || side.mode === 'ideas' ? side.mode : side.mode === 'record' ? side.id : `${side.kind}-${side.id ?? 'new'}`;
   useEffect(() => {
     if (sideKey !== '') sideRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [sideKey]);
@@ -381,7 +398,7 @@ export function IpPlanView(props: IpPlanViewProps) {
         )}
         <div className="org-actions">
           {(['aggregate', 'prefix', 'range', 'address', 'reservation'] as const).map((k) => (
-            <button key={k} type="button" className="org-btn btn-small" onClick={() => add(k, k === 'aggregate' || shownVrf === '' ? {} : { vrf: shownVrf })}>
+            <button key={k} type="button" className="btn btn-small" onClick={() => add(k, k === 'aggregate' || shownVrf === '' ? {} : { vrf: shownVrf })}>
               Add {KIND_WORDS[k].toLowerCase()}
             </button>
           ))}
@@ -436,10 +453,10 @@ export function IpPlanView(props: IpPlanViewProps) {
     <>
       <div className="ipplan__bar">
         <div className="org-actions">
-          <button type="button" className="org-btn btn-small" onClick={() => add('vlan_group')}>
+          <button type="button" className="btn btn-small" onClick={() => add('vlan_group')}>
             Add VLAN group
           </button>
-          <button type="button" className="org-btn btn-small" onClick={() => add('vlan')} disabled={groups.length === 0}>
+          <button type="button" className="btn btn-small" onClick={() => add('vlan')} disabled={groups.length === 0}>
             Add VLAN
           </button>
         </div>
@@ -523,10 +540,10 @@ export function IpPlanView(props: IpPlanViewProps) {
     <>
       <div className="ipplan__bar">
         <div className="org-actions">
-          <button type="button" className="org-btn btn-small" onClick={() => add('asn_range')}>
+          <button type="button" className="btn btn-small" onClick={() => add('asn_range')}>
             Add ASN range
           </button>
-          <button type="button" className="org-btn btn-small" onClick={() => add('asn')}>
+          <button type="button" className="btn btn-small" onClick={() => add('asn')}>
             Add ASN
           </button>
         </div>
@@ -563,10 +580,10 @@ export function IpPlanView(props: IpPlanViewProps) {
     <>
       <div className="ipplan__bar">
         <div className="org-actions">
-          <button type="button" className="org-btn btn-small" onClick={() => add('vrf')}>
+          <button type="button" className="btn btn-small" onClick={() => add('vrf')}>
             Add VRF
           </button>
-          <button type="button" className="org-btn btn-small" onClick={() => add('route_target')}>
+          <button type="button" className="btn btn-small" onClick={() => add('route_target')}>
             Add route target
           </button>
         </div>
@@ -632,11 +649,23 @@ export function IpPlanView(props: IpPlanViewProps) {
     </>
   );
 
-  const body = tab === 'addresses' ? addressesTab : tab === 'vlans' ? vlansTab : tab === 'asns' ? asnsTab : vrfsTab;
+  const body = tab === 'wifi' ? props.wifiTab : tab === 'addresses' ? addressesTab : tab === 'vlans' ? vlansTab : tab === 'asns' ? asnsTab : vrfsTab;
 
   let aside: ReactNode = null;
   if (side.mode === 'import' && props.onReadFiles && props.onApplyImport) {
     aside = <NetboxImport records={records} onRead={props.onReadFiles} onApply={props.onApplyImport} onClose={() => setSide({ mode: 'none' })} />;
+  } else if (side.mode === 'ideas' && props.ideas) {
+    aside = (
+      <div className="ipplan__panel" data-testid="ip-plan-ideas-panel">
+        <div className="ipplan__panel-head">
+          <div className="ipplan__panel-title">AI ideas</div>
+          <button type="button" className="org-link" onClick={() => setSide({ mode: 'none' })}>
+            Close
+          </button>
+        </div>
+        {props.ideas.panel}
+      </div>
+    );
   } else if (side.mode === 'form') {
     const record = side.id ? (byId.get(side.id) ?? null) : null;
     aside = (
@@ -692,8 +721,13 @@ export function IpPlanView(props: IpPlanViewProps) {
       <div className="ipplan__head">
         <div className="org-page__title">IP plan</div>
         <div className="ipplan__head-actions">
+          {props.ideas && (props.ideas.waiting > 0 || side.mode === 'ideas') && (
+            <button type="button" className="btn btn-small" aria-pressed={side.mode === 'ideas'} onClick={() => setSide({ mode: 'ideas' })} data-testid="ip-plan-ideas">
+              AI ideas{props.ideas.waiting > 0 ? ` (${props.ideas.waiting})` : ''}
+            </button>
+          )}
           {props.onReadFiles && (
-            <button type="button" className="org-btn btn-small" aria-pressed={side.mode === 'import'} onClick={() => setSide({ mode: 'import' })} data-testid="ip-plan-import">
+            <button type="button" className="btn btn-small" aria-pressed={side.mode === 'import'} onClick={() => setSide({ mode: 'import' })} data-testid="ip-plan-import">
               Read NetBox files
             </button>
           )}
@@ -705,7 +739,7 @@ export function IpPlanView(props: IpPlanViewProps) {
         design already uses.
       </p>
       <div className="org-tabs" role="tablist">
-        {TABS.map(([id, label]) => (
+        {TABS.filter(([id]) => id !== 'wifi' || props.wifiTab != null).map(([id, label]) => (
           <button key={id} type="button" role="tab" className="org-tab" aria-selected={tab === id} onClick={() => setTab(id)} data-testid={`ip-plan-tab-${id}`}>
             {label}
           </button>
@@ -745,7 +779,7 @@ function NetboxDownload({ records, onDownload }: { records: readonly PlanRecord[
   const gaps = netboxGaps(records);
   return (
     <details className="ipplan__netbox" data-testid="ip-plan-netbox">
-      <summary className="org-btn btn-small">Download for NetBox</summary>
+      <summary className="btn btn-small">Download for NetBox</summary>
       <div className="ipplan__netbox-pop">
         {files.length === 0 ? (
           <p className="org-sub">Nothing to download yet.</p>
@@ -841,12 +875,12 @@ function NetboxImport({
         </button>
       </div>
       <p className="org-sub">
-        Pick one or more CSV files exported from NetBox, or made by Download for NetBox: aggregates, prefixes, IP ranges, IP addresses, VRFs, VLAN groups, VLANs, ASN ranges and ASNs. Every
-        value passes the redaction gate first, and nothing is added until you press Add.
+        Pick one or more CSV files exported from NetBox or made by Download for NetBox, or JSON saved from NetBox’s API: route targets, VRFs, aggregates, prefixes, IP ranges, IP
+        addresses, VLAN groups, VLANs, ASN ranges and ASNs. Every value passes the redaction gate first, and nothing is added until you press Add.
       </p>
       <label className="org-field">
         <span className="org-field__label">Files</span>
-        <input type="file" multiple accept=".csv,.txt" onChange={(e) => void take(e.target.files)} data-testid="ip-plan-import-file" />
+        <input type="file" multiple accept=".csv,.txt,.json" onChange={(e) => void take(e.target.files)} data-testid="ip-plan-import-file" />
       </label>
       {busy && <p className="org-sub">{busy}</p>}
       {error && (
@@ -910,7 +944,7 @@ function NetboxImport({
             </label>
           )}
           <div className="org-actions">
-            <button type="button" className="org-btn btn-main btn-small" disabled={willAdd === 0 || busy !== null} onClick={add} data-testid="ip-plan-import-add">
+            <button type="button" className="btn btn-main btn-small" disabled={willAdd === 0 || busy !== null} onClick={add} data-testid="ip-plan-import-add">
               {willAdd > 0 ? `Add ${willAdd}` : 'Nothing to add'}
             </button>
           </div>
@@ -1024,16 +1058,16 @@ function RecordPanel({ record, row, records, today, names, you, folderName, noti
       </dl>
       {text(record.fields, 'note') && <p className="org-sub">{text(record.fields, 'note')}</p>}
       <div className="org-actions">
-        <button type="button" className="org-btn btn-small" onClick={onEdit} disabled={busy}>
+        <button type="button" className="btn btn-small" onClick={onEdit} disabled={busy}>
           Edit
         </button>
         {record.kind === 'prefix' && (
-          <button type="button" className="org-btn btn-small" onClick={() => onAddInside(addInsidePreset(record))} disabled={busy}>
+          <button type="button" className="btn btn-small" onClick={() => onAddInside(addInsidePreset(record))} disabled={busy}>
             Add an address in it
           </button>
         )}
         {!confirming && (
-          <button type="button" className="org-btn btn-small btn-danger" onClick={() => setConfirming(true)} disabled={busy} data-testid="ip-plan-delete">
+          <button type="button" className="btn btn-small btn-danger" onClick={() => setConfirming(true)} disabled={busy} data-testid="ip-plan-delete">
             {verb}
           </button>
         )}
@@ -1049,10 +1083,10 @@ function RecordPanel({ record, row, records, today, names, you, folderName, noti
                 : 'This cannot be undone, though the plan’s history keeps it.'}
           </p>
           <div className="org-actions">
-            <button type="button" className="org-btn btn-small btn-danger" onClick={() => void del()} disabled={busy} data-testid="ip-plan-delete-yes">
+            <button type="button" className="btn btn-small btn-danger" onClick={() => void del()} disabled={busy} data-testid="ip-plan-delete-yes">
               {verb}
             </button>
-            <button type="button" className="org-btn btn-small" onClick={() => setConfirming(false)} disabled={busy}>
+            <button type="button" className="btn btn-small" onClick={() => setConfirming(false)} disabled={busy}>
               Keep it
             </button>
           </div>
@@ -1210,7 +1244,7 @@ function NextFree({ record, today, onLook, onTake }: { record: PlanRecord; today
             </select>
           </label>
         )}
-        <button type="button" className="org-btn btn-small" onClick={look} disabled={busy} data-testid="ip-plan-look">
+        <button type="button" className="btn btn-small" onClick={look} disabled={busy} data-testid="ip-plan-look">
           Find {thing}
         </button>
       </div>
@@ -1255,7 +1289,7 @@ function NextFree({ record, today, onLook, onTake }: { record: PlanRecord; today
             </label>
           )}
           <div className="org-actions">
-            <button type="submit" className="org-btn btn-main btn-small" disabled={busy || !canTake} data-testid="ip-plan-take">
+            <button type="submit" className="btn btn-main btn-small" disabled={busy || !canTake} data-testid="ip-plan-take">
               {needsReason ? 'Reserve it' : 'Take it'}
             </button>
           </div>
@@ -1377,10 +1411,10 @@ function RecordForm({ kind, record, preset, records, folders, onCancel, onSave }
         </p>
       )}
       <div className="org-actions">
-        <button type="submit" className="org-btn btn-main btn-small" disabled={busy || missing.length > 0} data-testid="ip-plan-save">
+        <button type="submit" className="btn btn-main btn-small" disabled={busy || missing.length > 0} data-testid="ip-plan-save">
           {record ? 'Save' : 'Add'}
         </button>
-        <button type="button" className="org-btn btn-small" onClick={onCancel} disabled={busy}>
+        <button type="button" className="btn btn-small" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
       </div>

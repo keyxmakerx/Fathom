@@ -74,7 +74,7 @@ ALLOW="${CLAIMS_ALLOW:-docs/decisions/adr-0040-the-server-holds-the-keys-and-say
 # `src` and the entry page, never `client/` whole: `node_modules` lives there
 # and is not ours to police, and scanning it would make this gate slow and
 # noisy for no gain.
-SURFACES="${CLAIMS_SURFACES:-README.md crates/fathom-artifact/html design/prototype client/src client/index.html}"
+SURFACES="${CLAIMS_SURFACES:-README.md design/prototype client/src client/index.html}"
 
 # One pattern per forbidden sentence. Deliberately tight: `end-to-end` alone is
 # an ordinary phrase ("an end-to-end test", "one service record end-to-end") and

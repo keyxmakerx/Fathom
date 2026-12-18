@@ -2611,15 +2611,19 @@ async fn the_interlock_cannot_be_satisfied_by_one_operator_asserting_twice() {
         a_fresh_deployment(TAG, Duration::from_secs(1)).await;
     let operator = a_lone_operator(TAG, &operators_store, &sessions_store).await;
     let colleague = a_second_operator(TAG, &operators_store, &sessions_store, &operator).await;
+    // ADR-0108 decision 9: `operator` asked for the colleague's seat, so the two are a sponsor
+    // pair and neither seconds the other. A second colleague is the one outside the pair.
+    let other = a_second_operator(TAG, &operators_store, &sessions_store, &operator).await;
     counts_towards_quorum(&operators_store, &operator.id).await;
     counts_towards_quorum(&operators_store, &colleague.id).await;
+    counts_towards_quorum(&operators_store, &other.id).await;
     assert_eq!(
         operators_store
             .quorum_for(&colleague.id)
             .await
             .expect("the register answers"),
         2,
-        "the bootstrap did not create itself, so it can second the colleague it created"
+        "another colleague, outside the colleague's sponsor pair, can second it"
     );
 
     // A first version applies immediately (§5.3's first-version rule), so this
@@ -2929,6 +2933,8 @@ async fn a_request_stamped_under_quorum_one_is_refused_and_still_seconded_when_q
     // resolution 9: a quorum of two that demanded a seconder the trigger
     // refuses would be a deadlock with a number in front of it.
     let colleague = a_second_operator(TAG, &operators_store, &sessions_store, &operator).await;
+    // The seconder below: outside the colleague's sponsor pair (ADR-0108 decision 9).
+    let third = a_second_operator(TAG, &operators_store, &sessions_store, &operator).await;
     assert_eq!(
         operators_store
             .live_independent_operators()
@@ -2939,10 +2945,9 @@ async fn a_request_stamped_under_quorum_one_is_refused_and_still_seconded_when_q
          so neither can second and the quorum is 1"
     );
 
-    // The colleague REQUESTS and `operator` SECONDS, and not the other way
-    // round: `0015`'s `fathom_seconder_is_independent` refuses a seconder the
-    // requester created, and `operator` created this colleague. `operator` is
-    // this deployment's own bootstrap and has no creator to trip that check.
+    // The colleague REQUESTS and `third` SECONDS: `operator` created both and
+    // is in a sponsor pair with each (`0015` §G and ADR-0108 decision 9), while
+    // the two colleagues created nothing of each other's.
     let key = unique("cadence-live");
     request_and_expect_applied(&operators_store, &operator, &key, b"first").await;
 
@@ -2970,13 +2975,14 @@ async fn a_request_stamped_under_quorum_one_is_refused_and_still_seconded_when_q
     // what backdating stands in for here. The quorum is 2 from this line on.
     counts_towards_quorum(&operators_store, &operator.id).await;
     counts_towards_quorum(&operators_store, &colleague.id).await;
+    counts_towards_quorum(&operators_store, &third.id).await;
     assert_eq!(
         operators_store
-            .live_independent_operators()
+            .quorum_for(&colleague.id)
             .await
             .expect("the register answers"),
         2,
-        "two operators can now second, so the quorum is 2"
+        "a colleague outside the requester's pair can now second, so the quorum is 2"
     );
 
     tokio::time::sleep(Duration::from_millis(2200)).await;
@@ -3005,20 +3011,20 @@ async fn a_request_stamped_under_quorum_one_is_refused_and_still_seconded_when_q
         "still refused on a second sweep"
     );
 
-    // **And the row is not stranded.** `0022` §A. The seconder is `operator`,
-    // who did not request it and was not created by the requester.
-    let acting = operator
+    // **And the row is not stranded.** `0022` §A. The seconder is `third`,
+    // who did not request it and is in no sponsor pair with the requester.
+    let acting = third
         .session_for(&sessions_store, "POST", "/admin/settings/x/second", b"")
         .await;
     let second_message = operators::setting_second_bytes(
         operators_store.deployment(),
-        &operator.id,
+        &third.id,
         &pending.id,
         &key,
         &value_digest_of(&operators_store, &pending.id).await,
     );
     operators_store
-        .second_setting(&acting, &pending.id, &operator.key.sign(&second_message))
+        .second_setting(&acting, &pending.id, &third.key.sign(&second_message))
         .await
         .expect(
             "a row stamped single_operator = true at request time may still be seconded once \
@@ -4000,6 +4006,9 @@ fn exactly_one_route_in_this_server_has_a_field_a_password_could_arrive_in() {
         "async fn request_reset_handler",
         "async fn redeem_reset_handler",
         "async fn operator_setup_handler",
+        // ADR-0100: adding a passkey asks for the current password, as replacing the
+        // authenticator app does (ADR-0057 decision 3).
+        "async fn begin_passkey_handler",
         // The router that carries them: it names the paths.
         "pub fn credential_router",
         // `sessions.rs` — the sign-in path, which is ONE act spread over a
@@ -4011,6 +4020,8 @@ fn exactly_one_route_in_this_server_has_a_field_a_password_could_arrive_in() {
         "pub struct SignInAttempt",
         "pub async fn sign_in(",
         "pub async fn sign_in_with_credentials",
+        // ADR-0100: the same act with a passkey assertion beside the password.
+        "pub async fn sign_in_with_second_factor",
         "async fn attempt_sign_in",
         "async fn check_second_factor",
         // The setup-only gate's predicate (2026-09-21 fix round, S1): reads
@@ -5191,8 +5202,9 @@ async fn the_bootstrap_adds_a_third_operator_when_its_only_colleague_cannot_seco
             .quorum_for(&colleague.id)
             .await
             .expect("the register answers"),
-        2,
-        "the colleague, the other way round, has a seconder the trigger will accept"
+        1,
+        "nor the colleague: the bootstrap asked for its seat, so they are a sponsor pair \
+         (ADR-0108 decision 9)"
     );
 
     // The act the deadlock blocked: the bootstrap asks for a third operator.
@@ -5303,8 +5315,11 @@ async fn a_backdate_without_a_reseal_is_an_alarm_and_not_a_quorum_of_one() {
         a_fresh_deployment(TAG, Duration::from_secs(2)).await;
     let operator = a_lone_operator(TAG, &operators_store, &sessions_store).await;
     let colleague = a_second_operator(TAG, &operators_store, &sessions_store, &operator).await;
+    // The colleague's seconder, outside its sponsor pair (ADR-0108 decision 9).
+    let other = a_second_operator(TAG, &operators_store, &sessions_store, &operator).await;
     counts_towards_quorum(&operators_store, &operator.id).await;
     counts_towards_quorum(&operators_store, &colleague.id).await;
+    counts_towards_quorum(&operators_store, &other.id).await;
     assert_eq!(
         operators_store
             .quorum_for(&colleague.id)
@@ -5327,7 +5342,7 @@ async fn a_backdate_without_a_reseal_is_an_alarm_and_not_a_quorum_of_one() {
     let moved = tx
         .execute(
             "UPDATE operators SET first_independent_signin_at = NULL WHERE id = $1",
-            &[&operator.id],
+            &[&other.id],
         )
         .await
         .expect("0015:162 grants this column to fathom_app");
@@ -8667,6 +8682,26 @@ async fn an_operator_act_is_sealed_with_the_real_address_and_activity_shows_it()
     .await;
     assert_eq!(status, "200");
 
+    // UI review r1: Admin › Accounts lists every account, so it offers a picker
+    // instead of a typed id. The system account is never on it.
+    let (status, _, listed) =
+        get_signed_full(addr, "/admin/accounts", &operator, &sessions_store).await;
+    assert_eq!(status, "200");
+    let listed = String::from_utf8(listed).unwrap();
+    let row = listed
+        .lines()
+        .find(|l| l.ends_with(&format!("\t{display}")))
+        .unwrap_or_else(|| panic!("the new account is listed: {listed}"));
+    let cols: Vec<&str> = row.split('\t').collect();
+    assert_eq!(cols.len(), 4, "{row}");
+    assert_eq!(cols[0].len(), 26, "an account id: {row}");
+    assert!(cols[1].starts_with("seen@example.org"), "{row}");
+    assert_eq!(cols[2], "0", "not turned off: {row}");
+    assert!(
+        !listed.contains(fathom_server::system_account::SYSTEM_ACCOUNT_ID),
+        "{listed}"
+    );
+
     let (status, _, answer) =
         get_signed_full(addr, "/admin/activity", &operator, &sessions_store).await;
     assert_eq!(status, "200");
@@ -8688,7 +8723,20 @@ async fn an_operator_act_is_sealed_with_the_real_address_and_activity_shows_it()
         "the client, from the trusted proxy's header"
     );
     assert_eq!(fields[7], "127.0.0.1", "the proxy it came through");
-    assert_eq!(fields.len(), 9, "{created}");
+    assert_eq!(fields.len(), 10, "{created}");
+    // UI review r1: the Who column is a name, never only an id.
+    assert_eq!(fields[5], display, "the account's display name: {created}");
+    assert_eq!(fields[9], "", "an account's own entry is not an admin act");
+    // An act on the console (the read of the accounts list above) names the
+    // server admin who made it, marked so.
+    let read = lines
+        .iter()
+        .find(|l| l.split('\t').nth(2) == Some("operator_read"))
+        .unwrap_or_else(|| panic!("the operator's read is on the page: {lines:#?}"));
+    let fields: Vec<&str> = read.split('\t').collect();
+    assert_eq!(fields[9], "admin", "{read}");
+    assert!(!fields[4].is_empty(), "who made it: {read}");
+    assert!(!fields[5].is_empty(), "a name, not an id alone: {read}");
 }
 
 /// Sign-off r71: the admin sets the server's firmware values and one organisation's ceiling
@@ -8944,4 +8992,797 @@ async fn an_admin_sets_firmware_limits_and_locks_an_organisation() {
         .set_firmware_settings(&acting().await, Saved::default(), version(&page))
         .await
         .expect("back to the file");
+}
+
+/// **`recover-operator` takes the account's passkeys with its app code** (ADR-0100). A passkey
+/// is a second factor like the app code, so a recovery that left one live would leave a lost
+/// or stolen device able to answer the second step for whoever holds the password.
+#[tokio::test]
+async fn recover_operator_retires_the_accounts_passkeys() {
+    const TAG: &str = "ops_recover_passkeys";
+    let (_pool, operators_store, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(1)).await;
+    let operator = a_lone_operator(TAG, &operators_store, &sessions_store).await;
+    let account = account_of_operator(&operators_store, &operator.id).await;
+    let address = account_address(&sessions_store, &account).await;
+
+    let su = support::superuser_on_isolated(TAG).await;
+    let inserted = support::tamper(
+        &su,
+        "account_passkeys",
+        "INSERT INTO account_passkeys (id, account_id, credential_id, public_key, rp_id, name, \
+             backup_eligible, backup_state, user_verified, created_at, created_seq, row_seal) \
+         VALUES ('01JQZ00000000000000000PK01', $1, '\\x0102'::bytea, \
+             ('\\x04'::bytea || decode(repeat('11', 64), 'hex')), 'fathom.example', 'Laptop', \
+             false, false, true, now(), 1, decode(repeat('00', 32), 'hex'))",
+        &[&account],
+    )
+    .await;
+    assert_eq!(inserted, 1, "the fixture must actually plant a passkey");
+
+    operators_store
+        .recover_operator(&address)
+        .await
+        .expect("recovery runs");
+
+    let row = su
+        .query_one(
+            "SELECT retired_at IS NOT NULL, retired_seq, row_version FROM account_passkeys \
+              WHERE id = '01JQZ00000000000000000PK01'",
+            &[],
+        )
+        .await
+        .expect("the passkey row is still there: nothing deletes one");
+    let retired: bool = row.get(0);
+    let retired_seq: Option<i64> = row.get(1);
+    let version: i32 = row.get(2);
+    assert!(
+        retired,
+        "a recovery must retire every live passkey of the account"
+    );
+    assert!(
+        retired_seq.is_some(),
+        "sealed against the recovery's own entry"
+    );
+    assert_eq!(version, 2);
+}
+
+/// #50, ASVS 5.0.0 7.4.2 ("terminates all active sessions when a user account is disabled or
+/// deleted"; OWASP ASVS v5.0.0, 0x16-V7-Session-Management.md, read 2026-12-11), through the
+/// path an operator actually takes (`POST /admin/accounts/{account}/disabled`): every session
+/// of the account ends with its sign-out recorded, and turning the account back on brings none
+/// of them back.
+#[tokio::test]
+async fn an_operator_disabling_an_account_ends_its_sessions_and_re_enabling_revives_none() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions_store = sessions(&pool, Arc::clone(&ring)).await;
+    let operators_store = store(&pool, Arc::clone(&ring), Duration::from_secs(1)).await;
+    let operator = a_bootstrapped_operator(&operators_store, &sessions_store).await;
+
+    let address = unique("disabled-browsers@example.org");
+    let invitation = operators_store
+        .create_account_shell(&operator.session, &address, "Two browsers")
+        .await
+        .expect("shell");
+    let key = SoftwareKey::random().expect("a keypair");
+    operators_store
+        .redeem_account_enrolment(&invitation.token, &address, &key.public_key())
+        .await
+        .expect("redeem");
+    let account_id: String = superuser()
+        .await
+        .query_one("SELECT id FROM accounts WHERE email = $1", &[&address])
+        .await
+        .expect("the account")
+        .get(0);
+
+    let first = an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+    let second = an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+    for browser in [&first, &second] {
+        try_verify(
+            &sessions_store,
+            &browser.signed_in,
+            &browser.session_key,
+            "GET",
+            "/x",
+            b"",
+        )
+        .await
+        .expect("live before");
+    }
+
+    let acting = operator
+        .session_for(&sessions_store, "POST", "/admin/accounts/x/disabled", b"")
+        .await;
+    operators_store
+        .set_account_disabled(&acting, &account_id, true)
+        .await
+        .expect("disable");
+
+    let client = superuser().await;
+    let live: i64 = client
+        .query_one(
+            "SELECT count(*) FROM sessions WHERE principal_id = $1",
+            &[&account_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(live, 0, "every session of the disabled account is gone");
+    let revoked: i64 = client
+        .query_one(
+            "SELECT count(*) FROM session_revocations WHERE session_id = ANY($1)",
+            &[&vec![
+                first.signed_in.session_id.clone(),
+                second.signed_in.session_id.clone(),
+            ]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(revoked, 2, "both sign-outs are recorded");
+
+    let acting = operator
+        .session_for(&sessions_store, "POST", "/admin/accounts/x/disabled", b"")
+        .await;
+    operators_store
+        .set_account_disabled(&acting, &account_id, false)
+        .await
+        .expect("enable again");
+    for browser in [&first, &second] {
+        assert!(
+            try_verify(
+                &sessions_store,
+                &browser.signed_in,
+                &browser.session_key,
+                "GET",
+                "/x",
+                b""
+            )
+            .await
+            .is_err(),
+            "re-enabling the account revives no old browser"
+        );
+    }
+    an_account_key_sign_in(&sessions_store, &account_id, &key).await;
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0108: the console's pending list, cancel, and a new admin's setup code
+// ---------------------------------------------------------------------------
+
+/// Ask for a colleague as `by`, the way the console does.
+async fn ask_for_a_colleague(
+    operators: &OperatorStore,
+    sessions_store: &SessionStore,
+    by: &Operator,
+) -> (String, String, String) {
+    ask_for_a_colleague_at(
+        operators,
+        sessions_store,
+        by,
+        &unique("colleague@example.org"),
+    )
+    .await
+}
+
+async fn ask_for_a_colleague_at(
+    operators: &OperatorStore,
+    sessions_store: &SessionStore,
+    by: &Operator,
+    address: &str,
+) -> (String, String, String) {
+    let name = unique("Colleague");
+    let address = address.to_string();
+    let acting = by
+        .session_for(sessions_store, "POST", "/admin/operators", b"")
+        .await;
+    let message =
+        operators::operator_request_bytes(operators.deployment(), &by.id, &name, &address);
+    let pending = operators
+        .request_operator(&acting, &name, &address, &by.key.sign(&message))
+        .await
+        .expect("an admin may ask for a colleague");
+    (pending.id, name, address)
+}
+
+#[tokio::test]
+async fn a_request_is_listed_until_an_admin_cancels_it_and_then_never_applies() {
+    const TAG: &str = "ops_console_cancel";
+    let (_pool, operators, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    let (request, name, address) = ask_for_a_colleague(&operators, &sessions_store, &admin).await;
+
+    let listed = operators
+        .pending_for_console(
+            &admin
+                .session_for(&sessions_store, "GET", "/admin/pending", b"")
+                .await,
+        )
+        .await
+        .expect("the console reads what is pending");
+    let row = listed
+        .operators
+        .iter()
+        .find(|r| r.id == request)
+        .expect("the request is listed");
+    assert_eq!(
+        (row.display_name.as_str(), row.address.as_str()),
+        (name.as_str(), address.as_str())
+    );
+    assert!(
+        !row.needs_second,
+        "a sole admin's request needs no second signature"
+    );
+    assert!(
+        !row.caller_may_sign,
+        "and nobody may sign their own request"
+    );
+
+    operators
+        .cancel_operator_request(
+            &admin
+                .session_for(&sessions_store, "POST", "/admin/operators/x/cancel", b"")
+                .await,
+            &request,
+        )
+        .await
+        .expect("an admin may cancel a request during its delay");
+    let again = operators
+        .cancel_operator_request(
+            &admin
+                .session_for(&sessions_store, "POST", "/admin/operators/x/cancel", b"")
+                .await,
+            &request,
+        )
+        .await;
+    assert!(
+        matches!(again, Err(OperatorError::NotYetEffective)),
+        "a cancelled request cannot be cancelled twice: {again:?}"
+    );
+
+    let listed = operators
+        .pending_for_console(
+            &admin
+                .session_for(&sessions_store, "GET", "/admin/pending", b"")
+                .await,
+        )
+        .await
+        .expect("read again");
+    assert!(
+        listed.operators.iter().all(|r| r.id != request),
+        "gone from the list"
+    );
+
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let issued = operators
+        .apply_due_operator_requests()
+        .await
+        .expect("the sweep runs");
+    assert!(
+        issued.is_empty(),
+        "a cancelled request never makes an admin"
+    );
+    let su = support::superuser_on_isolated(TAG).await;
+    let cancelled: i64 = su
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE chain_kind = 'site' \
+               AND entry_type = 'operator_request_cancelled'",
+            &[],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(cancelled, 1, "one sealed entry records the cancel");
+}
+
+#[tokio::test]
+async fn the_admin_who_asked_hands_over_one_setup_code_and_it_sets_a_first_password_only() {
+    const TAG: &str = "ops_console_handover";
+    let (pool, operators, sessions_store, ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    let (_request, _name, _address) =
+        ask_for_a_colleague(&operators, &sessions_store, &admin).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let issued = operators
+        .apply_due_operator_requests()
+        .await
+        .expect("the delay elapsed");
+    let minted_at_apply = issued
+        .into_iter()
+        .find(|i| i.purpose == Purpose::Setup)
+        .expect("the apply mints a setup code, which nobody sees");
+    let seat = minted_at_apply.subject.clone();
+
+    let listed = operators
+        .pending_for_console(
+            &admin
+                .session_for(&sessions_store, "GET", "/admin/pending", b"")
+                .await,
+        )
+        .await
+        .expect("read");
+    let waiting = listed
+        .seats
+        .iter()
+        .find(|s| s.operator_id == seat)
+        .expect("the new seat waits for its setup code");
+    assert!(
+        waiting.caller_may_hand_over,
+        "the admin who asked may hand it over"
+    );
+
+    let handed = operators
+        .hand_over_setup_code(
+            &admin
+                .session_for(
+                    &sessions_store,
+                    "POST",
+                    "/admin/operators/x/setup-code",
+                    b"",
+                )
+                .await,
+            &seat,
+        )
+        .await
+        .expect("the admin who asked gets the code once");
+    assert_eq!(handed.purpose, Purpose::Setup);
+    assert_eq!(handed.subject, seat);
+
+    let creds = CredentialStore::new(
+        pool.clone(),
+        Arc::clone(&ring),
+        operators.deployment().to_string(),
+    );
+    let stale = creds
+        .redeem_setup(
+            &operators,
+            None,
+            &support::recovery_code_text(&minted_at_apply.token),
+            A_REAL_CREDENTIAL,
+            "198.51.100.1",
+        )
+        .await;
+    assert!(
+        matches!(stale, Err(CredentialError::TokenRefused)),
+        "handing over a code stops every earlier one: {stale:?}"
+    );
+    creds
+        .redeem_setup(
+            &operators,
+            None,
+            &support::recovery_code_text(&handed.token),
+            A_REAL_CREDENTIAL,
+            "198.51.100.1",
+        )
+        .await
+        .expect("the handed-over code sets the new admin's first password");
+
+    let after = operators
+        .hand_over_setup_code(
+            &admin
+                .session_for(
+                    &sessions_store,
+                    "POST",
+                    "/admin/operators/x/setup-code",
+                    b"",
+                )
+                .await,
+            &seat,
+        )
+        .await;
+    assert!(
+        matches!(after, Err(OperatorError::NotFound(_))),
+        "once a password is set there is nothing left to hand over: {after:?}"
+    );
+}
+
+/// The line that keeps a hand-over from being an account takeover: a code another admin
+/// issued never replaces a password the account's owner chose.
+#[tokio::test]
+async fn a_colleague_issued_code_never_replaces_a_password_already_set() {
+    const TAG: &str = "ops_console_first_only";
+    let (pool, operators, sessions_store, ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    ask_for_a_colleague(&operators, &sessions_store, &admin).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let minted = operators
+        .apply_due_operator_requests()
+        .await
+        .expect("the delay elapsed")
+        .into_iter()
+        .find(|i| i.purpose == Purpose::Setup)
+        .expect("a setup code");
+    let account = account_of_operator(&operators, &minted.subject).await;
+    write_fixture_password(&pool, &ring, &account, Some("owner-chose-this-passphrase")).await;
+
+    let creds = CredentialStore::new(
+        pool.clone(),
+        Arc::clone(&ring),
+        operators.deployment().to_string(),
+    );
+    let refused = creds
+        .redeem_setup(
+            &operators,
+            None,
+            &support::recovery_code_text(&minted.token),
+            A_REAL_CREDENTIAL,
+            "198.51.100.1",
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(CredentialError::TokenRefused)),
+        "a code from a colleague does not overwrite the owner's password: {refused:?}"
+    );
+
+    let handover = operators
+        .hand_over_setup_code(
+            &admin
+                .session_for(
+                    &sessions_store,
+                    "POST",
+                    "/admin/operators/x/setup-code",
+                    b"",
+                )
+                .await,
+            &minted.subject,
+        )
+        .await;
+    assert!(
+        matches!(handover, Err(OperatorError::NotFound(_))),
+        "and no code is handed over for an account that already has a password: {handover:?}"
+    );
+}
+
+/// Health's database facts: a key-file tick is sealed, read back with who made it, and the save
+/// history's walk says it is intact. Security reads the same entries and an admin's word on a
+/// flag goes into the history beside them.
+#[tokio::test]
+async fn health_reads_a_key_file_tick_back_and_the_save_history_walks_intact() {
+    const TAG: &str = "ops_console_health";
+    let (_pool, operators, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    let session = admin
+        .session_for(&sessions_store, "GET", "/admin/health", b"")
+        .await;
+
+    let before = operators
+        .health_facts(&session, true)
+        .await
+        .expect("health reads");
+    assert!(
+        before.key_file_checked.is_none(),
+        "nobody has ticked the key file yet"
+    );
+    assert!(before.database_bytes > 0);
+    let walked = before.history.expect("the walk was asked for");
+    assert!(
+        matches!(
+            walked.outcome,
+            fathom_server::chain::Outcome::Verified { .. }
+        ),
+        "{walked}"
+    );
+
+    assert!(
+        matches!(
+            operators
+                .record_admin_check(&session, "backups_everywhere")
+                .await,
+            Err(OperatorError::NotFound(_))
+        ),
+        "only a named check is recorded"
+    );
+    operators
+        .record_admin_check(&session, "key_file")
+        .await
+        .expect("an admin ticks the key file");
+    let after = operators
+        .health_facts(&session, false)
+        .await
+        .expect("health reads");
+    let tick = after.key_file_checked.expect("the tick is read back");
+    assert_eq!(tick.by, admin.id);
+    assert!(after.history.is_none(), "no walk unless asked");
+
+    operators
+        .decide_security_flag(&session, "new_admin:3", "new_admin", "looks_fine")
+        .await
+        .expect("an admin's word on a flag");
+    assert!(matches!(
+        operators
+            .decide_security_flag(&session, "new_admin:3", "new_admin", "ignore forever")
+            .await,
+        Err(OperatorError::NotFound(_))
+    ));
+    let entries = operators
+        .security_entries(&session, 2000)
+        .await
+        .expect("security reads the history");
+    let read: Vec<&str> = entries.iter().map(|e| e.entry_type.as_str()).collect();
+    assert!(read.contains(&"security_flag_decided") && read.contains(&"admin_check_recorded"));
+    assert!(
+        entries.iter().all(|e| e.metadata.is_some()),
+        "every entry verifies"
+    );
+}
+
+/// Hand-over refused, and the code the apply minted refused: what an existing account that is
+/// already set up gets when a seat lands on it. The person accepts the seat by signing in.
+async fn no_code_sets_a_credential_on(
+    pool: &Pool,
+    ring: &Arc<KeyRing>,
+    operators: &OperatorStore,
+    sessions_store: &SessionStore,
+    admin: &Operator,
+    minted: &fathom_server::operators::Invitation,
+) {
+    let listed = operators
+        .pending_for_console(
+            &admin
+                .session_for(sessions_store, "GET", "/admin/pending", b"")
+                .await,
+        )
+        .await
+        .expect("the console reads what is pending");
+    assert!(
+        listed.seats.iter().all(|s| s.operator_id != minted.subject),
+        "a seat on an account already set up does not wait for a code"
+    );
+    let handover = operators
+        .hand_over_setup_code(
+            &admin
+                .session_for(sessions_store, "POST", "/admin/operators/x/setup-code", b"")
+                .await,
+            &minted.subject,
+        )
+        .await;
+    assert!(
+        matches!(handover, Err(OperatorError::NotFound(_))),
+        "no code is handed over for it: {handover:?}"
+    );
+    let creds = CredentialStore::new(
+        pool.clone(),
+        Arc::clone(ring),
+        operators.deployment().to_string(),
+    );
+    let refused = creds
+        .redeem_setup(
+            operators,
+            None,
+            &support::recovery_code_text(&minted.token),
+            A_REAL_CREDENTIAL,
+            "198.51.100.1",
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(CredentialError::TokenRefused)),
+        "and the code the apply minted sets no password on it: {refused:?}"
+    );
+}
+
+/// A live account invited with a browser key has no password and was never "set up" by one, but
+/// it is someone's. A seat asked for at its address finds it (the apply reads the existing row
+/// rather than meeting the unique address), the register still reads, and no code sets a
+/// password over the key.
+#[tokio::test]
+async fn a_seat_on_a_key_only_account_gets_no_code_that_sets_a_password() {
+    const TAG: &str = "ops_console_key_only";
+    let (pool, operators, sessions_store, ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+
+    let address = unique("keyonly@example.org");
+    let invitation = operators
+        .create_account_shell(
+            &admin
+                .session_for(&sessions_store, "POST", "/admin/accounts", b"")
+                .await,
+            &address,
+            "Key Only",
+        )
+        .await
+        .expect("an admin invites a person");
+    let person_key = SoftwareKey::random().expect("a keypair");
+    operators
+        .redeem_account_enrolment(&invitation.token, &address, &person_key.public_key())
+        .await
+        .expect("the person enrols a browser key and sets no password");
+
+    ask_for_a_colleague_at(&operators, &sessions_store, &admin, &address).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let minted = operators
+        .apply_due_operator_requests()
+        .await
+        .expect("the sweep runs")
+        .into_iter()
+        .find(|i| i.purpose == Purpose::Setup)
+        .expect("the seat lands on the existing account");
+    assert_eq!(
+        account_of_operator(&operators, &minted.subject).await,
+        invitation.subject,
+        "one person, one account: the seat is bound to the account already there"
+    );
+    assert!(operators
+        .list_operators()
+        .await
+        .expect("the register reads with the new seat in it")
+        .iter()
+        .any(|o| o.id == minted.subject));
+    no_code_sets_a_credential_on(&pool, &ring, &operators, &sessions_store, &admin, &minted).await;
+}
+
+/// The same for an account whose only credential is a passkey: no password, but set up.
+#[tokio::test]
+async fn a_seat_on_a_passkey_only_account_gets_no_code_that_sets_a_password() {
+    const TAG: &str = "ops_console_passkey_only";
+    let (pool, operators, sessions_store, ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    ask_for_a_colleague(&operators, &sessions_store, &admin).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let minted = operators
+        .apply_due_operator_requests()
+        .await
+        .expect("the sweep runs")
+        .into_iter()
+        .find(|i| i.purpose == Purpose::Setup)
+        .expect("a setup code");
+    let account = account_of_operator(&operators, &minted.subject).await;
+
+    // The passkey row as the registration ceremony leaves it; its seal is not what is tested.
+    support::superuser_on_isolated(TAG)
+        .await
+        .execute(
+            "INSERT INTO account_passkeys (id, account_id, credential_id, public_key, rp_id, \
+                 name, backup_eligible, backup_state, user_verified, created_at, created_seq, \
+                 row_seal) \
+             VALUES ($1, $2, $3, $4, 'fathom.example', 'Laptop', false, false, true, now(), 1, $5)",
+            &[
+                &fathom_server::ids::new_ulid().to_string(),
+                &account,
+                &vec![7u8; 16],
+                &vec![4u8; 65],
+                &vec![0u8; 32],
+            ],
+        )
+        .await
+        .expect("a passkey on the account");
+    no_code_sets_a_credential_on(&pool, &ring, &operators, &sessions_store, &admin, &minted).await;
+}
+
+/// One request that cannot apply (here, a seat at an address whose account already holds one)
+/// is rolled back on its own; the sweep still applies the rest.
+#[tokio::test]
+async fn one_request_that_cannot_apply_does_not_stall_the_others() {
+    const TAG: &str = "ops_console_sweep";
+    let (_pool, operators, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(2)).await;
+    let admin = a_lone_operator(TAG, &operators, &sessions_store).await;
+    let own = account_address(
+        &sessions_store,
+        &account_of_operator(&operators, &admin.id).await,
+    )
+    .await;
+    let (stuck, _, _) = ask_for_a_colleague_at(&operators, &sessions_store, &admin, &own).await;
+    let (fine, _, _) = ask_for_a_colleague(&operators, &sessions_store, &admin).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let issued = operators
+        .apply_due_operator_requests()
+        .await
+        .expect("the sweep answers even though one request fails");
+    assert_eq!(issued.len(), 1, "the good request applied: {issued:?}");
+
+    let listed = operators
+        .pending_for_console(
+            &admin
+                .session_for(&sessions_store, "GET", "/admin/pending", b"")
+                .await,
+        )
+        .await
+        .expect("the console reads");
+    assert!(
+        listed.operators.iter().any(|r| r.id == stuck),
+        "the failed one is still pending, for an admin to cancel"
+    );
+    assert!(listed.operators.iter().all(|r| r.id != fine));
+}
+
+/// ADR-0108: an admin and the seat they asked for are a sponsor pair. The existing rule kept the
+/// seat from signing for its sponsor; this keeps the sponsor from signing for the seat, so one
+/// person holding both can never be both signatures.
+#[tokio::test]
+async fn a_sponsor_may_not_second_the_seat_they_asked_for() {
+    const TAG: &str = "ops_sponsor_pair";
+    let (pool, operators_store, sessions_store, ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(1)).await;
+    let first = a_lone_operator(TAG, &operators_store, &sessions_store).await;
+    let second = a_second_operator(TAG, &operators_store, &sessions_store, &first).await;
+    counts_towards_quorum(&operators_store, &first.id).await;
+    counts_towards_quorum(&operators_store, &second.id).await;
+
+    let slow = OperatorStore::with_delay(
+        pool,
+        ring,
+        operators_store.deployment().to_owned(),
+        Duration::from_secs(3600),
+    );
+    let key = unique("sponsor");
+    // A key's first version applies at once; the second is the one that waits for a signature.
+    request_and_expect_applied(&operators_store, &second, &key, b"first").await;
+    let value = b"from the seat";
+    let acting = second
+        .session_for(&sessions_store, "POST", "/admin/settings", b"")
+        .await;
+    let message = operators::setting_request_bytes(slow.deployment(), &second.id, &key, value);
+    let pending = slow
+        .request_setting(&acting, &key, value, &second.key.sign(&message))
+        .await
+        .expect("the seat asks for a change");
+
+    let acting = first
+        .session_for(&sessions_store, "POST", "/admin/settings/x/second", b"")
+        .await;
+    let second_message = operators::setting_second_bytes(
+        slow.deployment(),
+        &first.id,
+        &pending.id,
+        &key,
+        &value_digest_of(&slow, &pending.id).await,
+    );
+    let refused = slow
+        .second_setting(&acting, &pending.id, &first.key.sign(&second_message))
+        .await;
+    assert!(
+        matches!(refused, Err(OperatorError::SeconderNotIndependent)),
+        "the admin who asked for the seat may not second it: {refused:?}"
+    );
+    // And the database's fence refuses it too, as the superuser (0301), with the operator
+    // custody on so the fence can read the register and it is the pair clause that answers.
+    let mut su = support::superuser_on_isolated(TAG).await;
+    let tx = su.transaction().await.expect("begin");
+    tx.execute(
+        "SELECT set_config('app.operator_custody', 'yes', true)",
+        &[],
+    )
+    .await
+    .expect("operator custody");
+    let fenced = tx
+        .execute(
+            "UPDATE site_settings_versions SET seconded_by = $2 WHERE id = $1",
+            &[&pending.id, &first.id],
+        )
+        .await;
+    let message = fenced
+        .err()
+        .and_then(|e| e.as_db_error().map(|d| d.message().to_string()))
+        .unwrap_or_default();
+    assert!(
+        message.contains("ADR-0108 decision 9"),
+        "the trigger refuses the sponsor as seconder at every privilege level: {message}"
+    );
+
+    let listed = slow
+        .pending_for_console(
+            &first
+                .session_for(&sessions_store, "GET", "/admin/pending", b"")
+                .await,
+        )
+        .await
+        .expect("the console reads");
+    let row = listed
+        .settings
+        .iter()
+        .find(|r| r.id == pending.id)
+        .expect("listed");
+    assert!(
+        !row.caller_may_sign,
+        "and the console offers no Sign button"
+    );
 }

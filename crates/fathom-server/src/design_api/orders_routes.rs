@@ -19,8 +19,12 @@
 //!   type, type_version, opened_by, opened_at, status, updated_at}], "people": {id: name}}`,
 //!   newest first.
 //! - `GET  /organisations/{o}/orders/holds`: `{"holds": [{order, number, code, name, job,
-//!   job_name, team, field, design, device, port}]}`, what the open orders
-//!   hold (decision 18), for the work-clash check beside a plan.
+//!   job_name, team, field, design, device, port, meets}]}`, what the open orders
+//!   hold (decision 18), for the work-clash check beside a plan. `meets` lists, by place, the
+//!   other orders' holds on the same thing (`crate::order_holds`).
+//! - `POST /organisations/{o}/orders/holds/meet`: body `{"refs": [{design, device, port?}],
+//!   "except": order id | null}`. `{"holds": [..as above], "meets": [[place, ..] per ref]}`:
+//!   which holds a device or port about to be picked would meet. Saves nothing.
 //! - `POST /organisations/{o}/orders`: body `{"type", "answers"}`, answers keyed by field.
 //!   Answers the order as `GET` below does.
 //! - `GET  /organisations/{o}/orders/{id}`: the order as it stands: answers, lanes with their
@@ -28,7 +32,7 @@
 //!   teams (`you`), and the names of its people and teams. A `makes: plan` job whose plan is now
 //!   recorded is finished by the engine first.
 //! - `POST /organisations/{o}/orders/{id}/act`: body `{"action", ..}` with the action's own
-//!   keys (`job`, `step`, `done`, `field`, `value`, `reason`, `stage`, `design`, `plan`).
+//!   keys (`job`, `step`, `done`, `field`, `value`, `reason`, `stage`, `to`, `design`, `plan`).
 //!   Answers the order. The engine's refusal is `409 {"error": "refused", "message"}`.
 
 use std::collections::BTreeMap;
@@ -38,6 +42,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
+
+use crate::mail::notices;
+use crate::mail::people::NoticeKind;
 use fathom_canon::Json;
 
 use super::body::malformed;
@@ -46,9 +53,12 @@ use super::{
     DesignApiState, RouteError, Signed,
 };
 use crate::grants::{self, Authority};
+use crate::order_holds;
 use crate::orders::{self, OrderError, OrderType, TypeRequest};
 use crate::sessions::SessionError;
 use crate::wire::obj;
+use fathom_orders::engine::Value;
+use fathom_orders::FieldKind;
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -75,6 +85,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/orders/holds",
             get(holds_handler),
+        )
+        .route(
+            "/organisations/{organisation}/orders/holds/meet",
+            post(holds_meet_handler),
         )
         .route(
             "/organisations/{organisation}/orders/{id}",
@@ -207,32 +221,6 @@ fn type_json(t: &OrderType, with_source: bool) -> Json {
     obj(entries)
 }
 
-/// Opens the organisation's transaction and runs `f` in it, committing only on success.
-macro_rules! in_org {
-    ($state:expr, $signed:expr, $organisation:expr, |$tx:ident, $auth:ident| $body:expr) => {{
-        let mut client = $state
-            .sessions
-            .pool()
-            .get()
-            .await
-            .map_err(SessionError::Pool)?;
-        let ($tx, ctx, tenant_key) =
-            begin_org(&$state, &$signed, &mut client, &$organisation).await?;
-        let $auth = Authority {
-            ring: &$state.ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &$state.watch,
-        };
-        let out = match $body {
-            Ok(v) => v,
-            Err(e) => return Ok(order_error_response(e)),
-        };
-        $tx.commit().await.map_err(SessionError::Db)?;
-        out
-    }};
-}
-
 async fn types_handler(
     State(state): State<DesignApiState>,
     PathExtractor(organisation): PathExtractor<String>,
@@ -242,7 +230,7 @@ async fn types_handler(
         let steward = grants::is_steward(&tx, &auth).await?;
         Ok::<_, OrderError>((steward, orders::list_types(&tx, &auth).await?))
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(obj(vec![
         ("steward", Json::Bool(steward)),
         (
@@ -287,7 +275,7 @@ async fn save_type_handler(
     let saved = in_org!(state, signed, organisation, |tx, auth| orders::save_type(
         &tx, &auth, req
     )
-    .await);
+    .await, or order_error_response);
     Ok(json_response(type_json(&saved, true)))
 }
 
@@ -301,7 +289,7 @@ async fn type_handler(
         let teams = orders::live_teams(&tx, &auth).await?;
         Ok::<_, OrderError>((ty, teams))
     }
-    .await);
+    .await, or order_error_response);
     let Json::Obj(mut m) = type_json(&ty, true) else {
         unreachable!("an order type is an object")
     };
@@ -326,7 +314,7 @@ async fn check_type_handler(
         &source,
         &field_sets
     )
-    .await);
+    .await, or order_error_response);
     Ok(json_response(answer))
 }
 
@@ -341,7 +329,7 @@ async fn list(
         let names = orders::opener_names(&tx, &auth, &lines).await?;
         Ok::<_, OrderError>((lines, names))
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(obj(vec![
         (
             "people",
@@ -386,6 +374,35 @@ async fn finished_orders_handler(
     list(state, organisation, signed, true).await
 }
 
+fn holds_json(held: Vec<orders::HeldBy>, meets: Option<Vec<Vec<usize>>>) -> Json {
+    let opt = |v: Option<String>| v.map_or(Json::Null, Json::Str);
+    let places = |p: Vec<usize>| Json::Arr(p.into_iter().map(|i| Json::Int(i as i64)).collect());
+    let mut meets = meets.map(Vec::into_iter);
+    Json::Arr(
+        held.into_iter()
+            .map(|h| {
+                let mut fields = vec![
+                    ("order", Json::Str(h.order)),
+                    ("number", Json::Int(h.number)),
+                    ("code", opt(h.code)),
+                    ("name", Json::Str(h.name)),
+                    ("job", Json::Str(h.job)),
+                    ("job_name", Json::Str(h.job_name)),
+                    ("team", Json::Str(h.team)),
+                    ("field", Json::Str(h.field)),
+                    ("design", Json::Str(h.design)),
+                    ("device", Json::Str(h.device)),
+                    ("port", opt(h.port)),
+                ];
+                if let Some(m) = meets.as_mut().and_then(Iterator::next) {
+                    fields.push(("meets", places(m)));
+                }
+                obj(fields)
+            })
+            .collect(),
+    )
+}
+
 async fn holds_handler(
     State(state): State<DesignApiState>,
     PathExtractor(organisation): PathExtractor<String>,
@@ -394,30 +411,50 @@ async fn holds_handler(
     let held = in_org!(state, signed, organisation, |tx, auth| orders::held(
         &tx, &auth
     )
-    .await);
-    let opt = |v: Option<String>| v.map_or(Json::Null, Json::Str);
+    .await, or order_error_response);
+    let meets = order_holds::meets(&held);
     Ok(json_response(obj(vec![(
         "holds",
-        Json::Arr(
-            held.into_iter()
-                .map(|h| {
-                    obj(vec![
-                        ("order", Json::Str(h.order)),
-                        ("number", Json::Int(h.number)),
-                        ("code", opt(h.code)),
-                        ("name", Json::Str(h.name)),
-                        ("job", Json::Str(h.job)),
-                        ("job_name", Json::Str(h.job_name)),
-                        ("team", Json::Str(h.team)),
-                        ("field", Json::Str(h.field)),
-                        ("design", Json::Str(h.design)),
-                        ("device", Json::Str(h.device)),
-                        ("port", opt(h.port)),
-                    ])
-                })
-                .collect(),
-        ),
+        holds_json(held, Some(meets)),
     )])))
+}
+
+async fn holds_meet_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut m = object_body(&signed.body, &["refs", "except"])?;
+    let Some(Json::Arr(items)) = m.remove("refs") else {
+        return Err(malformed("refs must be a list"));
+    };
+    if items.len() > order_holds::MAX_ASKED {
+        return Err(malformed("too many refs"));
+    }
+    let except = match m.remove("except") {
+        None | Some(Json::Null) => None,
+        Some(Json::Str(s)) => Some(s),
+        Some(_) => return Err(malformed("except must be an order id")),
+    };
+    let mut asked = Vec::with_capacity(items.len());
+    for item in items {
+        let v = orders::value_from_json(FieldKind::Port, item)
+            .and_then(|v| orders::check_value(&v).map(|()| v));
+        match v {
+            Ok(Value::Ref(r)) => asked.push(r),
+            _ => return Err(malformed("a ref is {design, device, port?}")),
+        }
+    }
+    let held = in_org!(state, signed, organisation, |tx, auth| orders::held(
+        &tx, &auth
+    )
+    .await, or order_error_response);
+    let meets = order_holds::meeting(&held, &asked, except.as_deref());
+    let places = |p: Vec<usize>| Json::Arr(p.into_iter().map(|i| Json::Int(i as i64)).collect());
+    Ok(json_response(obj(vec![
+        ("holds", holds_json(held, None)),
+        ("meets", Json::Arr(meets.into_iter().map(places).collect())),
+    ])))
 }
 
 async fn open_order_handler(
@@ -436,10 +473,43 @@ async fn open_order_handler(
     };
     let view = in_org!(state, signed, organisation, |tx, auth| async {
         let view = orders::open_order(&tx, &auth, &type_id, answers).await?;
+        // ADR-0085: the receipt, to the person who placed it.
+        order_notice(&tx, &auth, &view, NoticeKind::OrderPlaced).await;
         orders::describe(&tx, &auth, &view).await
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(view))
+}
+
+/// An order notice to the person who placed the order: the receipt, or that it finished. Not
+/// when they finished it themselves.
+async fn order_notice(
+    tx: &deadpool_postgres::Transaction<'_>,
+    auth: &crate::grants::Authority<'_>,
+    view: &orders::OrderView,
+    kind: NoticeKind,
+) {
+    let actor = auth.ctx.actor().to_string();
+    let opener = view.order.opened_by().to_string();
+    if kind == NoticeKind::OrderDone && opener == actor {
+        return;
+    }
+    let by = match tx
+        .query_opt("SELECT display_name FROM accounts WHERE id = $1", &[&actor])
+        .await
+    {
+        Ok(Some(r)) if kind == NoticeKind::OrderDone => Some(r.get::<_, String>(0)),
+        _ => None,
+    };
+    let notice = notices::Notice {
+        account: opener,
+        organisation: auth.ctx.tenant().to_string(),
+        kind,
+        number: view.number,
+        title: view.order.definition().name.clone(),
+        by,
+    };
+    notices::guarded(tx, "order notice", notices::send(tx, auth.ring, &notice)).await;
 }
 
 async fn order_handler(
@@ -451,7 +521,7 @@ async fn order_handler(
         let view = orders::get_order(&tx, &auth, &id).await?;
         orders::describe(&tx, &auth, &view).await
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(view))
 }
 
@@ -463,16 +533,27 @@ async fn act_handler(
     let mut m = object_body(
         &signed.body,
         &[
-            "action", "job", "step", "done", "field", "value", "reason", "stage", "design", "plan",
+            "action", "job", "step", "done", "field", "value", "reason", "stage", "to", "design",
+            "plan",
         ],
     )?;
     let Some(Json::Str(word)) = m.remove("action") else {
         return Err(malformed("request body"));
     };
     let view = in_org!(state, signed, organisation, |tx, auth| async {
+        let was_open = tx
+            .query_opt(
+                "SELECT 1 FROM orders WHERE organisation_id = $1 AND id = $2 AND status = 'open'",
+                &[&auth.ctx.tenant().to_string(), &id],
+            )
+            .await?
+            .is_some();
         let view = orders::act(&tx, &auth, &id, &word, m).await?;
+        if was_open && view.order.status() != fathom_orders::engine::OrderStatus::Open {
+            order_notice(&tx, &auth, &view, NoticeKind::OrderDone).await;
+        }
         orders::describe(&tx, &auth, &view).await
     }
-    .await);
+    .await, or order_error_response);
     Ok(json_response(view))
 }

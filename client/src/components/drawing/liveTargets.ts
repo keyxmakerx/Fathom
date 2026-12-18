@@ -12,7 +12,7 @@ import type { ClosetView, PortView } from './contract';
 // `document/view.ts`, the one place it is declared, for the same reason
 // `lookup.ts`'s own file header gives: `./contract.ts` (off limits this
 // session) has not widened its re-export list to carry it yet.
-import type { FixtureView } from '../../document/view';
+import { rackDevices, type FixtureView } from '../../document/view';
 import { locatePort } from './lookup';
 import { isLoosePort } from './missingLinks';
 
@@ -50,7 +50,7 @@ export function liveTargetPortIds(view: ClosetView, fromPortId: string, opts: { 
   }
 
   for (const rack of view.racks) {
-    for (const chassis of rack.chassis) chassis.ports.forEach(consider);
+    for (const chassis of rackDevices(rack)) chassis.ports.forEach(consider);
     for (const shelf of rack.shelves ?? []) {
       for (const occupant of shelf.occupants) occupant.ports.forEach(consider);
     }

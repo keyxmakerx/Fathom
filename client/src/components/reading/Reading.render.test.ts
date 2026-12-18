@@ -9,7 +9,7 @@ import { createIssue } from '../../document/issues';
 import { edgesOut, emptyDocument, type Document } from '../../document/model';
 import { TYPED_AS_WRITTEN, addStep, createPlan, startPlan } from '../../document/plans';
 import { addBox, eth, tick } from '../troubleshoot/fixtures';
-import { ReadLine, ReadNow, ReadingChip, ReadingsTab, usableLogins, when, whyOff } from './Reading';
+import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, usableLogins, when, whyOff } from './Reading';
 import { ReadingContext, resetReadingStore, seedReading, type ReadingPlace } from './store';
 
 const ORG = 'org1';
@@ -40,10 +40,11 @@ function chassisOf(doc: Document, device: string): string {
 function panel(over: Partial<ReadingPanel> = {}): ReadingPanel {
   return {
     readings: [
-      { id: 'r2', readBy: 'a', readByName: 'Key Maker', readAt: Date.now(), durationMs: 4200, incomplete: [], failed: [], macLeftOut: null, withheld: 0, hostKey: null, platform: null, reading },
-      { id: 'r1', readBy: 'b', readByName: 'Sam Ortiz', readAt: 1_790_000_000_000, durationMs: 3000, incomplete: [], failed: [], macLeftOut: null, withheld: 0, hostKey: null, platform: null, reading: null },
+      { id: 'r2', readBy: 'a', readByName: 'Key Maker', readAt: Date.now(), durationMs: 4200, incomplete: [], failed: [], macLeftOut: null, withheld: 0, hostKey: null, platform: null, certificate: null, reading },
+      { id: 'r1', readBy: 'b', readByName: 'Sam Ortiz', readAt: 1_790_000_000_000, durationMs: 3000, incomplete: [], failed: [], macLeftOut: null, withheld: 0, hostKey: null, platform: null, certificate: null, reading: null },
     ],
     configs: [],
+    proxmox: [],
     macArp: null,
     macArpChanges: null,
     dismissed: [],
@@ -145,6 +146,7 @@ describe('the configuration, read over SSH (ADR-0082 §4.1)', () => {
     macLeftOut: null,
     withheld: 0,
     hostKey: FP,
+    certificate: null,
     platform: 'junos-srx',
     reading: {
       outputs: [
@@ -316,5 +318,90 @@ describe('how an identity is shown for typing', () => {
     expect(typedEight('snmp', '3d4e 5f60')).toBe('3D4E5F60');
     const engine = identityGroups({ protocol: 'snmp', value: '8000000903001c2b3d4e5f60', keyType: null });
     expect(engine.slice(-4).join('')).toBe('3D4E5F60');
+  });
+});
+
+describe('a Proxmox host, read over its API (ADR-0103, card d57)', () => {
+  const CERT = '7B:22:0A:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:3C:D9:E1';
+  const kept = {
+    id: 'p1',
+    readBy: 'a',
+    readByName: 'Key Maker',
+    readAt: Date.now(),
+    durationMs: 1200,
+    incomplete: [],
+    failed: [],
+    macLeftOut: null,
+    withheld: 0,
+    hostKey: null,
+    platform: null,
+    certificate: CERT,
+    drops: 2,
+    unread: 14,
+    reading: {
+      version: '9.0.3',
+      cluster: { name: 'lab' },
+      nodes: [
+        { name: 'access-sw3', online: true, local: true, interfaces: [] },
+        { name: 'pve-02', online: true, local: false, interfaces: [] },
+      ],
+      guests: [{ vmid: 104, node: 'access-sw3', type: 'qemu', status: 'running', template: false, name: 'gitea', tags: [], nics: [] }],
+    },
+  };
+
+  it('says what the newest reading found, under which certificate, and what the reader dropped', () => {
+    const { doc, device } = estate();
+    seedReading(DESIGN, device, { panel: { status: 'ready', value: panel({ proxmox: [kept] }) } }, ORG, on);
+    const place: ReadingPlace = { organisation: ORG, design: DESIGN, doc, canDraw: true, onEdit: () => undefined };
+    const tab = render(place, createElement(ReadingsTab, { deviceId: device }));
+    expect(tab).toContain('over the Proxmox API <span class="read-ro">(read-only)</span>: cluster “lab”, 2 nodes, 1 guest');
+    expect(tab).toContain('certificate <span class="m">…66778899AA3CD9E1</span>');
+    expect(tab).toContain('2 values that looked like a password were dropped in the reader.');
+    expect(tab).toContain('Review what it found');
+    // A Proxmox host's tab is about Proxmox: no SNMP warning, and no MAC and ARP or Configuration part never read.
+    expect(tab).not.toContain('why-off');
+    expect(tab).not.toContain('MAC and ARP');
+    expect(tab).not.toContain('Configuration');
+    // A Proxmox read counts in the head's line when nothing else was ever read.
+    seedReading(DESIGN, device, { panel: { status: 'ready', value: panel({ readings: [], proxmox: [kept] }) } }, ORG, on);
+    const line = render(place, createElement(ReadLine, { deviceId: device }));
+    expect(line).not.toContain('Never read');
+    expect(line).toContain('by <b>Key Maker</b>');
+  });
+
+  it('asks to pin the certificate on first contact, with the three commands for a read-only token', () => {
+    const { doc, device } = estate();
+    seedReading(
+      DESIGN,
+      device,
+      {
+        dialog: 'proxmox',
+        halt: { kind: 'confirm', identity: { protocol: 'proxmox', value: CERT, keyType: null }, state: 'seen', previous: null },
+        panel: { status: 'ready', value: panel() },
+      },
+      ORG,
+      on,
+    );
+    const place: ReadingPlace = { organisation: ORG, design: DESIGN, doc, canDraw: true, onEdit: () => undefined };
+    const dialog = render(place, createElement(ReadDialogHost, { deviceId: device }));
+    expect(dialog).toContain('Read access-sw3 over the Proxmox API');
+    expect(dialog).toContain('https://10.20.0.14:8006');
+    expect(dialog).toContain('a certificate whose SHA-256 is');
+    expect(dialog).toContain('<mark>66 77 88 99 AA 3C D9 E1</mark>');
+    expect(dialog).toContain('Type its last 16 characters to confirm');
+    expect(dialog).toContain('No token was sent and nothing was read.');
+    expect(dialog).toContain('pveum user token add fathom@pve reader -privsep 1 -expire &lt;unix time&gt;');
+    expect(dialog).toContain("pveum acl modify / -token &#x27;fathom@pve!reader&#x27; -role PVEAuditor");
+    expect(dialog).toContain('the reader beside the server');
+  });
+
+  it('offers only read-only API logins for it', () => {
+    const entry = (over: Partial<VaultEntry>): VaultEntry =>
+      ({ id: 'T1', name: 'pve-reader', kind: 'api', readOnly: true, snmpAuth: null, fathom: { state: 'on' }, usedOn: [{ design: DESIGN, element: 'dev' }], ...over }) as VaultEntry;
+    const api = entry({});
+    const login = entry({ id: 'L1', kind: 'login' });
+    expect(usableLogins([api, login], DESIGN, 'dev', null, 'proxmox').map((l) => l.entry.kind)).toEqual(['api']);
+    expect(usableLogins([{ ...api, readOnly: false }], DESIGN, 'dev', null, 'proxmox')).toEqual([]);
+    expect(whyOff(on, '10.20.0.14', [], 'proxmox')?.todo).toContain('fathom@pve!reader');
   });
 });

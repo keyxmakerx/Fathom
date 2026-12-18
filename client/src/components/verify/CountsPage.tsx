@@ -345,8 +345,10 @@ export function CountBody(props: CountBodyProps) {
         {review.unknown.length === 0 ? <li className="inv-page__muted">Everything read was in Fathom.</li> : null}
         {review.unknown.map((r) => (
           <li key={r.id}>
-            <span className="inv-page__mono">{r.read || '(removed)'}</span>
-            <span className="inv-page__muted">Read by {r.by}. It stays listed here; sorting these into the design comes later.</span>
+            <span className="inv-page__mono">{r.read || (count.state === 'accepted' ? '(in Unsorted)' : '(removed)')}</span>
+            <span className="inv-page__muted">
+              Read by {r.by}. {count.state === 'accepted' ? 'Moved to Unsorted when the count was accepted.' : 'Accepting the count puts it in Unsorted, to sort into the design.'}
+            </span>
           </li>
         ))}
       </ul>

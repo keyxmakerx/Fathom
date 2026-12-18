@@ -66,7 +66,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
-import { base32Decode, totpCode } from './drive-lib/kit.mjs';
+import { base32Decode, totpCode, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 // The setup password the server is started with (ADR-0057); typed on the Welcome screen.
 const SETUP_PASSWORD = 'amber-kestrel-harbour-0057';
@@ -77,7 +78,7 @@ const ROOT = process.env.FATHOM_ROOT ?? fileURLToPath(new URL('..', import.meta.
 // built beside the client it is driving.
 const TARGET_DIR = process.env.CARGO_TARGET_DIR ?? join(ROOT, 'target');
 const SERVER_BIN = process.env.FATHOM_SERVER_BIN ?? join(TARGET_DIR, 'debug', 'fathom-server');
-const PORT = 18103;
+const PORT = await freePort();
 const OLD_HOST = `127.0.0.1:${PORT}`;
 const NEW_HOST = `localhost:${PORT}`;
 const OLD_URL = `http://${OLD_HOST}`;
@@ -115,17 +116,6 @@ function sh(cmd, args, options = {}) {
 
 const psql = (sql, o = {}) =>
   sh('psql', ['-d', superuserUrl('postgres'), '-qc', sql], o);
-
-async function waitForHttp(url, attempts = 200) {
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      return await fetch(url);
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error(`${url} never answered`);
-}
 
 let serverProc = null;
 function stopServer() {
@@ -414,7 +404,7 @@ async function arriveAtTheDoor(page, url) {
   await page.goto(`${url}/`, { waitUntil: 'networkidle' });
   await page.waitForSelector('.home, #signin-password', { timeout: 20000 });
   if ((await page.locator('.home').count()) > 0) {
-    await page.click('.home__panel .home__btn');
+    await page.click('.home__panel .btn');
     await page.waitForSelector('#signin-password', { timeout: 20000 });
   }
 }
@@ -559,7 +549,7 @@ async function main() {
     refusedOnEntry === 0 && (await page.locator('.console__id').count()) === 1,
     refusedOnEntry === 0 ? '' : (await page.locator('.home [role="alert"]').innerText()).slice(0, 90),
   );
-  const operatorId = (await page.locator('.console__id').innerText()).trim();
+  const operatorId = ((await page.locator('.console__id').getAttribute('data-operator-id')) ?? '').trim();
   check('and it names the operator id', /^[0-9A-HJKMNP-TV-Z]{26}$/.test(operatorId), operatorId);
   await shot('the-console');
 
@@ -585,7 +575,7 @@ async function main() {
   await page.waitForSelector('.console__section', { timeout: 20000 });
   check(
     'and back into the console, again with no sign-in',
-    (await page.locator('.console__id').innerText()).trim() === operatorId,
+    ((await page.locator('.console__id').getAttribute('data-operator-id')) ?? '').trim() === operatorId,
   );
   await shot('back-in-the-console');
 
@@ -611,7 +601,7 @@ async function main() {
   // field in it, its button by `type=submit`, and its outcome by the class the
   // pending change is drawn in with the change id in a `<code>` -- not by the
   // sentence around them, which is copy.
-  await page.click('[data-testid="console-tab-operators"]');
+  await page.click('[data-testid="console-tab-accounts"]');
   const colleagueForm = page.locator('form:has(#console-operator-name)');
   await page.fill('#console-operator-name', COLLEAGUE.name);
   await page.fill('#console-operator-address', COLLEAGUE.address);
@@ -644,7 +634,7 @@ async function main() {
   );
 
   // ---- 5. the SMTP form ---------------------------------------------------
-  await page.click('[data-testid="console-tab-settings"]');
+  await page.click('[data-testid="console-tab-mail"]');
   await page.fill('#smtp-host', 'smtp.example.test');
   await page.fill('#smtp-port', '587');
   await page.selectOption('#smtp-tls', 'starttls');
@@ -665,6 +655,7 @@ async function main() {
   await shot('the-smtp-form-saved');
 
   // ---- 6. the placement form ---------------------------------------------
+  await page.click('[data-testid="console-tab-server"]');
   await page.fill('#placement-hosts', 'localhost');
   await page.fill('#placement-window', '1');
   await page.locator('form:has(#placement-hosts) button[type=submit]').click();
@@ -756,7 +747,7 @@ async function main() {
     secondEntry === '',
     secondEntry.slice(0, 160),
   );
-  await page.click('[data-testid="console-tab-settings"]');
+  await page.click('[data-testid="console-tab-server"]');
   await page.waitForSelector('#placement-hosts', { timeout: 10000 }).catch(() => {});
   check(
     'and the console answers there again, with its placement form back',
@@ -767,7 +758,7 @@ async function main() {
   // The register, read after all of it: two rows once the colleague's
   // request has applied, one until then. Reported, not asserted either way --
   // the delay is 24 hours and this drive does not wait it out.
-  await page.click('[data-testid="console-tab-operators"]');
+  await page.click('[data-testid="console-tab-accounts"]');
   const register = await page.locator('.console__table').last().innerText();
   check("the register carries the operator's address of record", register.includes(ADDRESS));
   await shot('the-console-before-signing-out');

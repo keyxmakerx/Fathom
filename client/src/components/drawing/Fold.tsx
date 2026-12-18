@@ -3,9 +3,10 @@
 
 import type { ReactNode } from 'react';
 
-export function Fold({ title, summary, testId, children }: { title: string; summary?: ReactNode; testId?: string; children: ReactNode }) {
+/** `open` is where it starts; a click changes it from there. */
+export function Fold({ title, summary, testId, open, children }: { title: string; summary?: ReactNode; testId?: string; open?: boolean; children: ReactNode }) {
   return (
-    <details className="drawing-editor__fold" data-testid={testId}>
+    <details className="drawing-editor__fold" data-testid={testId} open={open}>
       <summary className="drawing-editor__fold-head">
         <span className="drawing-editor__fold-title">{title}</span>
         {summary != null ? <span className="drawing-editor__fold-summary">{summary}</span> : null}

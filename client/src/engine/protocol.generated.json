@@ -29,7 +29,10 @@
     "OP_PLAN_PREVIEW": 35,
     "OP_TRACE": 36,
     "OP_VAULT_KDF": 37,
-    "OP_WORK_CLASHES": 38
+    "OP_WORK_CLASHES": 38,
+    "OP_DOCKER_READ": 39,
+    "OP_GUARD_CHECK": 40,
+    "OP_BARCODE": 41
   },
   "faces": {
     "FACE_HEADER": 0,
@@ -64,6 +67,7 @@
     "FACE_TR_HEAD": 35,
     "FACE_TR_HOP": 36,
     "FACE_TR_POL": 37,
+    "FACE_TR_MEMBER": 43,
     "FACE_VAULT_KEY": 38,
     "FACE_INV_KEY": 29,
     "FACE_PASTE_LINE": 30,
@@ -74,7 +78,13 @@
     "FACE_CLASH_HEAD": 39,
     "FACE_CLASH": 40,
     "FACE_CLASH_WHO": 41,
-    "FACE_RUNNING": 42
+    "FACE_RUNNING": 42,
+    "FACE_DOCKER_HEAD": 44,
+    "FACE_DOCKER_NETWORK": 45,
+    "FACE_DOCKER_CONTAINER": 46,
+    "FACE_DOCKER_NOTE": 47,
+    "FACE_GUARD": 48,
+    "FACE_BARCODE": 49
   },
   "faceColumns": {
     "FACE_HEADER": ["kind_label", "column_1", "column_2", "column_3", "column_4", "column_5", "column_6", "opinions"],
@@ -109,6 +119,7 @@
     "FACE_TR_HEAD": ["from", "to", "flow", "stopped", "hop_count", "", "", ""],
     "FACE_TR_HOP": ["n", "kind", "title", "detail", "nodes", "why", "source", "scope"],
     "FACE_TR_POL": ["hop", "id", "ordinal", "name", "action", "state", "reason", "placed"],
+    "FACE_TR_MEMBER": ["member", "label", "part", "stopped", "note", "hop_count", "", ""],
     "FACE_VAULT_KEY": ["key_hex", "", "", "", "", "", "", ""],
     "FACE_INV_KEY": ["", "key_1", "key_2", "key_3", "key_4", "key_5", "key_6", ""],
     "FACE_PASTE_LINE": ["ordinal", "outcome", "byte_start", "byte_end", "node_id", "fields", "reason", ""],
@@ -119,7 +130,13 @@
     "FACE_CLASH_HEAD": ["free_start", "free_end", "", "", "", "", "", ""],
     "FACE_CLASH": ["kind", "id", "title", "stage", "devices", "ports", "window_start", "window_end"],
     "FACE_CLASH_WHO": ["team", "assigned_to", "author", "theirs_start", "theirs_end", "", "", ""],
-    "FACE_RUNNING": ["plan", "steps", "", "", "", "", "", ""]
+    "FACE_RUNNING": ["plan", "steps", "", "", "", "", "", ""],
+    "FACE_DOCKER_HEAD": ["source", "environment", "labels", "command", "other", "credential_names", "exposed_only", ""],
+    "FACE_DOCKER_NETWORK": ["name", "driver", "assumed", "subnets", "gateways", "", "", ""],
+    "FACE_DOCKER_CONTAINER": ["name", "networks", "ports", "", "", "", "", ""],
+    "FACE_DOCKER_NOTE": ["kind", "what", "why", "", "", "", "", ""],
+    "FACE_GUARD": ["code", "element", "field", "words", "", "", "", ""],
+    "FACE_BARCODE": ["format", "text", "", "", "", "", "", ""]
   },
   "errors": {
     "ERR_UNKNOWN_OP": 1,
@@ -144,6 +161,7 @@
     "ERR_NO_CABLE": 20,
     "ERR_PLAIN_REFUSED": 21,
     "ERR_RESYNC": 22,
-    "ERR_PLATFORM_CHOICE": 23
+    "ERR_PLATFORM_CHOICE": 23,
+    "ERR_REDACTION_UNPROVEN": 24
   }
 }

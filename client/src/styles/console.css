@@ -16,7 +16,12 @@
   background: var(--raised, transparent);
 }
 
-.console-banner--loud {
+.console-banner--caution {
+  border-color: var(--caution);
+  background: var(--caution-wash);
+}
+
+.console-banner--danger {
   border-left-color: var(--danger, #b00020);
 }
 

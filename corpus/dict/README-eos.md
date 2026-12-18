@@ -56,6 +56,16 @@ compares VLANs, and a routed port has none.
 
 ## Credentials
 
+`secrets.yaml` names each form below so it is dropped under its own label (ADR-0044 Rule 2; a platform
+that names none is refused). Every form there is one Arista's AVD writes, read 2026-12-12 in its
+`eos_cli_config_gen` templates (`github.com/aristanetworks/avd`, branch `devel`): `username … secret
+sha512`, `enable password`, `aaa root secret`, `snmp-server community` and `user … v3 [localized …] auth`,
+`tacacs-server host … key` (with `vrf` and `timeout`), `radius-server host … key`, `ntp
+authentication-key`, a BGP `neighbor … password`, and on an interface or SVI `ip ospf
+authentication-key`, `ip ospf message-digest-key`, `isis authentication key` and `vrrp … peer
+authentication text|ietf-md5 key-string`. A form not named (`enable secret`, a key chain's
+`key-string`) is still destroyed by the rule below, under `unknown`.
+
 Every line goes through the gate's sweep, and after a credential keyword the rest of the line is
 destroyed (the shared rule in `blockcfg.rs`). For EOS: `secret` (`username`, `enable`, `aaa root`),
 `password` (BGP neighbours), `key` (`tacacs-server`, `radius-server`, `isis authentication`, a key chain's

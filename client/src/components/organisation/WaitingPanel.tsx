@@ -1,3 +1,4 @@
+import { PageHeader } from '../ui/PageHeader';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -116,19 +117,19 @@ export function WaitingTable(p: WaitingTableProps) {
                 <div className="org-table__actions">
                 {p.refusing === i.id ? (
                   <>
-                    <button type="button" className="org-btn btn-main" disabled={p.busy} onClick={() => p.onRefuse(i.id)}>
+                    <button type="button" className="btn btn-main" disabled={p.busy} onClick={() => p.onRefuse(i.id)}>
                       Refuse {i.displayName}
                     </button>
-                    <button type="button" className="org-btn" onClick={() => p.onRefuseAsk(null)}>
+                    <button type="button" className="btn" onClick={() => p.onRefuseAsk(null)}>
                       Keep
                     </button>
                   </>
                 ) : (
                   <>
-                    <button type="button" className="org-btn" disabled={p.busy} onClick={() => p.onEditOpen(i.id)}>
+                    <button type="button" className="btn" disabled={p.busy} onClick={() => p.onEditOpen(i.id)}>
                       Change
                     </button>
-                    <button type="button" className="org-btn" disabled={p.busy} onClick={() => p.onRefuseAsk(i.id)}>
+                    <button type="button" className="btn" disabled={p.busy} onClick={() => p.onRefuseAsk(i.id)}>
                       Refuse
                     </button>
                   </>
@@ -171,7 +172,7 @@ export function RefuseConfirm({
 }) {
   if (!asking) {
     return (
-      <button type="button" className="org-btn" disabled={busy} onClick={onAsk}>
+      <button type="button" className="btn" disabled={busy} onClick={onAsk}>
         {ask}
       </button>
     );
@@ -179,10 +180,10 @@ export function RefuseConfirm({
   return (
     <>
       <span className="org-sub">{question}</span>
-      <button type="button" className="org-btn btn-main" disabled={busy} onClick={onRefuse}>
+      <button type="button" className="btn btn-main" disabled={busy} onClick={onRefuse}>
         {confirm}
       </button>
-      <button type="button" className="org-btn" onClick={onKeep}>
+      <button type="button" className="btn" onClick={onKeep}>
         Keep
       </button>
     </>
@@ -225,12 +226,12 @@ function EditAccess({
       </select>
       <button
         type="button"
-        className="org-btn btn-main"
+        className="btn btn-main"
         onClick={() => onSave({ capability, scopeId: scope === '' ? null : scope, scopeLabel: scope === '' ? organisationName : label(scope) })}
       >
         Use this
       </button>
-      <button type="button" className="org-btn" onClick={onCancel}>
+      <button type="button" className="btn" onClick={onCancel}>
         Cancel
       </button>
     </span>
@@ -284,10 +285,10 @@ export function ReviewList({ checked, names, labels, busy, steward, onSign, onBa
         {n > 50 ? ' This many can take a minute or more. Keep this page open.' : ''}
       </p>
       <div className="org-actions">
-        <button type="button" className="org-btn btn-main" disabled={busy || (steward !== null && !steward.acknowledged)} onClick={onSign}>
+        <button type="button" className="btn btn-main" disabled={busy || (steward !== null && !steward.acknowledged)} onClick={onSign}>
           {busy ? 'Signing…' : `Sign and confirm ${n} ${n === 1 ? 'person' : 'people'}`}
         </button>
-        <button type="button" className="org-btn" disabled={busy} onClick={onBack}>
+        <button type="button" className="btn" disabled={busy} onClick={onBack}>
           Back
         </button>
       </div>
@@ -339,7 +340,7 @@ export function StewardCards({ rows, nowMs, busy, days, onDays, onReview, refusi
                 />
                 days
               </label>
-              <button type="button" className="org-btn btn-main" disabled={busy || expiryFromDays(days, 0) === null} onClick={() => onReview(r)}>
+              <button type="button" className="btn btn-main" disabled={busy || expiryFromDays(days, 0) === null} onClick={() => onReview(r)}>
                 Review as Steward
               </button>
               <RefuseConfirm
@@ -384,7 +385,7 @@ export function SecondingList({ items, busy, nowMs, onApprove }: SecondingListPr
             <code className="org-code org-code--inline">{spacedCode(s.keyCode)}</code>. Ends {dateLabel(s.expiresAtUnix)}
             {nowMs > s.expiresAtUnix * 1000 ? ' (already past)' : ''}.
             <div className="org-actions">
-              <button type="button" className="org-btn btn-main" disabled={busy} onClick={() => onApprove(s)}>
+              <button type="button" className="btn btn-main" disabled={busy} onClick={() => onApprove(s)}>
                 Approve
               </button>
             </div>
@@ -518,7 +519,7 @@ export function WaitingPanel(props: WaitingPanelProps) {
 
   return (
     <section className="org-page">
-      <div className="org-page__title">Waiting for you</div>
+      <PageHeader title="Waiting for you" />
       <p className="home__muted">
         These people joined from your invitations. Ask each to read you the code on their screen: if it is not the one
         here, someone else may have used their link. Refuse that row.
@@ -581,7 +582,7 @@ export function WaitingPanel(props: WaitingPanelProps) {
               <div className="org-actions">
                 <button
                   type="button"
-                  className="org-btn btn-main"
+                  className="btn btn-main"
                   disabled={busy || button.disabled}
                   onClick={() => void startReview(chosen, false, null)}
                 >

@@ -59,7 +59,7 @@ each bucket, and the count reaches the server finished.
 - Inventory lists counts waiting for review. A count's page shows each bucket; Accept all, or tick rows.
 - Accepting is one undo step through the ordinary document functions: moves for "Somewhere else",
   a note for "missing" until "queued for removal" exists (ADR-0094 decision 4). Not in Fathom rows go
-  to Unsorted (VER-5); before VER-5 they stay listed on the count.
+  to Unsorted (VER-5) when the count is accepted, and the scan's text is re-sealed empty.
 - If the edit or its save fails, the count reopens, as a correction does.
 
 **Done when:** accepting a count moves the misplaced item, notes the missing one, and Undo puts both
@@ -87,10 +87,29 @@ back in one step.
 **Done when:** three boxes received on a phone become one device to place and two spares at a desk,
 in one undo step, with their serials and photos.
 
+**Built 2026-12-11, waiting on the owner's sign-off**, on `scripts/drive-verify.mjs` (checks R1 to
+R19, real server and PostgreSQL; screenshots `docs/80-review/evidence/2026-12-11-receive-*.png`).
+Two things differ from the bullets above. Receive is not a count: each read is an Unsorted entry of
+its own (`unsorted_entries`, migration 0120), because a count's scans can only be added by Read and a
+count's photos would have nowhere to live; an accepted count's Not in Fathom scans move into the
+same list. Photos are sealed in `unsorted_photos` (not design files, which need Draw) and copied into
+the design's files when a person with Draw sorts them, then emptied. No AI reads a photo yet; the
+first photo on a phone says photos are not checked for passwords. A device takes no model at sort
+time (pick it when placing, as Inventory's add does).
+
 ### VER-6 · Arrived opens Receive (S): after #376
 
 Shipments' "Arrived" opens Receive with the order filled in, so the serial is scanned as it comes off
 the truck.
+
+**Built 2026-12-11, waiting on the owner's sign-off**, on INV-3 (#450, ADR-0096), proved by
+`scripts/drive-verify.mjs` O1 to O11 (screenshots `docs/80-review/evidence/2026-12-11-order-*.png`). An
+order on order or in transit offers "Scan serials as they come off": Receive opens titled with the order
+("Receiving EX4300-48P ×3"), counts "n of 3 scanned" and receives into the order's store. Each entry keeps
+the order inside its sealed body. At a desk a box from an order comes off it through Shipments' own verbs:
+`arriveAsDevice` for a device to place (it takes the order's model), `receiveStock` for a spare or part,
+one at a time with its serial (`receiveStock` gained `count` and `serial` for this). A box whose order has
+all arrived is made as any other.
 
 ### VER-R · Research: a barcode reader for iPhones (S, research only)
 
@@ -98,6 +117,12 @@ Safari on iPhone has no in-page barcode reader. Compare a Rust crate compiled fo
 code written here: size, what it reads (Code 128, Code 39, Data Matrix, EAN-13, UPC-A, QR), whether
 it is maintained, its advisories, and the dependency gates' rules. Every claim looked up with source
 and date (CLAUDE.md rule 1). Output: a proposed decision record. No code.
+
+**Built 2026-12-12, after the research (`/mnt/project-files/briefs/research/400-iphone-barcode-reader.md`,
+option A, approved through the director):** a reader written here, with no new crate, in
+`crates/fathom-barcode`, compiled into the engine module as `OP_BARCODE`. The Scan sheet uses it where
+the browser has no reader of its own, so typing stays the path that always works. Proved by
+`scripts/drive-verify.mjs` S1 to S4. QR and Data Matrix are left out, as the research advised.
 
 ## Questions the owner answered (all as recommended, r29-verify)
 

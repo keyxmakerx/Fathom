@@ -15,6 +15,7 @@ import { gateTable, type Redact } from './gate';
 import { buildPlan } from './plan';
 import { readImport } from './read';
 import { ACTOR, CATALOGUE, NOW, docWithRack, fixture, fullMapping, miniXml, stubRedact } from './testkit';
+import { treeDictionaries } from '../engine/treeDictionaries';
 
 const PSK_80 = `Tz9${'kQ4vL2mXa7Pw'.repeat(6)}Rb`;
 // Distinct, real-length secrets: community strings, an IKE pre-shared key, an 80-character BGP key.
@@ -87,7 +88,7 @@ describe('every value passes the REAL gate (wasm engine)', () => {
   let engine: Engine;
   beforeAll(async () => {
     if (!existsSync(WASM_PATH)) throw new Error(`${WASM_PATH} is missing; run bash scripts/build-wasm.sh first. This suite does not fall back to a stub.`);
-    engine = await Engine.init(fileLoader(WASM_PATH));
+    engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
   });
   const real: Redact = async (t) => engine.redactText(t).text;
 

@@ -14,6 +14,7 @@ import { PanelHead } from '../shell/PanelHead';
 import { InSideSlot, InSlot } from '../shell/sideSlot';
 import { ThingName } from '../shell/ThingName';
 import './checks.css';
+import { CloseButton } from '../ui/NavButtons';
 
 /** The bar's "Checks 2": toggles the panel. */
 export function ChecksBarChip({ controller }: { controller: ChecksController }) {
@@ -83,9 +84,7 @@ export function WhyCard({ finding, onClose }: { finding: CheckFinding; onClose: 
         )}
         {src.note !== '' && <p className="checks-why__note">{src.note}</p>}
       </div>
-      <button type="button" className="checks-link" onClick={onClose}>
-        Close
-      </button>
+      <CloseButton className="checks-why__close" what="Why" onClick={onClose} />
     </section>
   );
 }

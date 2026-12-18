@@ -18,10 +18,13 @@ export type StewardPage =
   | 'people'
   | 'teams'
   | 'waiting'
+  | 'browsers'
+  | 'view-links'
   | 'folders'
   | 'firmware'
   | 'device-reading'
   | 'tags'
+  | 'log-shipping'
   | 'order-types'
   | 'ip-plan'
   | 'mail'
@@ -55,6 +58,8 @@ export const STEWARD_RAIL: readonly StewardGroup[] = [
       { page: 'people', label: 'People', built: true, owner: 'built' },
       { page: 'teams', label: 'Teams', built: true, owner: 'ADR-0081 teams' },
       { page: 'waiting', label: 'Waiting for you', built: true, owner: 'built' },
+      { page: 'browsers', label: 'Signed-in browsers', built: true, owner: '#50 people and permissions', organisationOnly: true },
+      { page: 'view-links', label: 'View links', built: true, owner: '#50 people and permissions', organisationOnly: true },
     ],
   },
   {
@@ -64,6 +69,7 @@ export const STEWARD_RAIL: readonly StewardGroup[] = [
       { page: 'firmware', label: 'Firmware', built: true, owner: 'built', organisationOnly: true },
       { page: 'device-reading', label: 'Device reading', built: true, owner: 'ADR-0082 device reading', organisationOnly: true },
       { page: 'tags', label: 'Tags', built: true, owner: 'sign-off d86 organisation tags', organisationOnly: true },
+      { page: 'log-shipping', label: 'Log shipping', built: true, owner: 'sign-off d49', organisationOnly: true },
     ],
   },
   {
@@ -78,7 +84,7 @@ export const STEWARD_RAIL: readonly StewardGroup[] = [
     heading: 'Passwords and AI',
     entries: [
       { page: 'passwords', label: 'Passwords', built: true, owner: 'built' },
-      { page: 'ai', label: 'AI', built: true, owner: 'built' },
+      { page: 'ai', label: 'AI and API', built: true, owner: 'built' },
       { page: 'ai-rules', label: 'AI rules', built: true, owner: 'built', organisationOnly: true },
     ],
   },

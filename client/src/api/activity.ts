@@ -24,9 +24,14 @@ export interface ActivityEntry {
   /** The address the connection came from: the proxy, behind one. */
   via: string;
   reason: string;
+  /** `admin` when the entry is an act on the console, made as a server admin;
+   * then `account` and `name` are the person who holds that custody. Empty
+   * otherwise, and on a server that sends nine fields. */
+  as: string;
 }
 
-/** One `LP(line)` per entry; a line is nine tab-separated fields. */
+/** One `LP(line)` per entry; a line is ten tab-separated fields (nine from a
+ * server older than UI review r1, which named no server admin). */
 export function parseActivity(bytes: Uint8Array): ActivityEntry[] {
   const decoder = new TextDecoder();
   const out: ActivityEntry[] = [];
@@ -35,7 +40,7 @@ export function parseActivity(bytes: Uint8Array): ActivityEntry[] {
     const read = readLp(rest);
     rest = read.rest;
     const f = decoder.decode(read.value).split('\t');
-    if (f.length !== 9) throw new Error(`malformed activity line: ${f.length} field(s)`);
+    if (f.length !== 9 && f.length !== 10) throw new Error(`malformed activity line: ${f.length} field(s)`);
     out.push({
       seq: Number(f[0]),
       at: Number(f[1]),
@@ -46,6 +51,7 @@ export function parseActivity(bytes: Uint8Array): ActivityEntry[] {
       client: f[6],
       via: f[7],
       reason: f[8],
+      as: f[9] ?? '',
     });
   }
   return out;

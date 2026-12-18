@@ -45,21 +45,17 @@ describe('the screen a reset link lands on', () => {
 
 describe('tokenFromLocation', () => {
   it('reads the fragment, which does not travel in the request line', () => {
-    expect(tokenFromLocation({ hash: '#reset=abc123', search: '' })).toBe('abc123');
+    expect(tokenFromLocation({ hash: '#reset=abc123' })).toBe('abc123');
   });
 
-  it('reads the query string too, since the mailed link’s shape is not settled', () => {
-    expect(tokenFromLocation({ search: '?reset=def456', hash: '' })).toBe('def456');
-  });
-
-  it('prefers the fragment when both are present', () => {
-    expect(tokenFromLocation({ hash: '#reset=fragment', search: '?reset=query' })).toBe('fragment');
+  it('never reads a query string, which travels in the request line and the logs', () => {
+    expect(tokenFromLocation({ search: '?reset=def456', hash: '' } as { hash: string })).toBeNull();
   });
 
   it('is null for an ordinary visit, an empty value, and another parameter', () => {
-    expect(tokenFromLocation({ hash: '', search: '' })).toBeNull();
-    expect(tokenFromLocation({ hash: '#reset=', search: '' })).toBeNull();
-    expect(tokenFromLocation({ search: '?other=1', hash: '' })).toBeNull();
+    expect(tokenFromLocation({ hash: '' })).toBeNull();
+    expect(tokenFromLocation({ hash: '#reset=' })).toBeNull();
+    expect(tokenFromLocation({ hash: '#other=1' })).toBeNull();
     expect(tokenFromLocation({})).toBeNull();
   });
 });

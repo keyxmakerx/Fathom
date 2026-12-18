@@ -11,6 +11,7 @@ import { FIRST_TAB, library, titleOf } from './explainers';
 import './learn.css';
 import { useGhostRef } from '../shell/ghost';
 import { useModal } from '../shell/useModal';
+import { CloseButton } from '../ui/NavButtons';
 
 export type LearnView = { kind: 'library' } | { kind: 'entry'; id: string; from: 'library' | 'direct' };
 
@@ -137,9 +138,7 @@ export function LearnOverlay({ view, onView, onClose }: { view: LearnView; onVie
         ) : (
           <span>Learn</span>
         )}
-        <button type="button" className="learn-overlay__close" aria-label="Close Learn" onClick={onClose}>
-          ×
-        </button>
+        <CloseButton className="learn-overlay__close" what="Learn" onClick={onClose} />
       </div>
       <div className="learn-overlay__body">
         {api.status === 'loading' ? <p className="learn-muted">Loading…</p> : null}

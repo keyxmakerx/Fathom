@@ -4,6 +4,7 @@
 
 import type { ClosetView, EditorActions, PortView, Selection } from '../drawing/contract';
 import type { Document } from '../../document/model';
+import { rackDevices, rackSpot } from '../../document/view';
 import { cablePath, lastTracedOf, pluggedInto, selectionOfHost, stationPlace, type Station } from './cablePath';
 import { placeText, type PlaceIndex, type Where } from './placeIndex';
 import { SheathWord } from './Swatch';
@@ -163,7 +164,7 @@ export function RackContents(props: { view: ClosetView; idx: PlaceIndex; rackId:
   const rack = view.racks.find((r) => r.id === rackId);
   const place = idx.racks.get(rackId);
   if (!rack || !place) return null;
-  const devices = [...rack.chassis].sort((a, b) => b.positionU - a.positionU);
+  const devices = [...rackDevices(rack)].sort((a, b) => b.positionU - a.positionU);
   const touching = new Map<string, { id: string; label: string | null; other: string }>();
   for (const p of idx.ports) {
     if (p.place?.rackId !== rackId || !p.cableId) continue;
@@ -190,7 +191,7 @@ export function RackContents(props: { view: ClosetView; idx: PlaceIndex; rackId:
         <ul className="inv-page__list inv-page__list--rack">
           {devices.map((c) => (
             <li key={c.id}>
-              <span className="inv-page__mono">U{c.positionU}</span>
+              <span className="inv-page__mono">{rackSpot(c)}</span>
               <button type="button" onClick={() => actions.onSelect?.({ kind: 'chassis', id: c.id })}>
                 {c.hostname || 'unnamed'}
               </button>

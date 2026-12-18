@@ -3,10 +3,10 @@ import type { FormEvent } from 'react';
 
 import { beginSignIn, completeSignIn, isSecondFactorNeeded, signOut, type SignInChallenge } from './api/auth';
 import { identityOfSlot, PRINCIPAL_KIND_OPERATOR } from './api/constants';
-import { appCodeEnrolmentRequired } from './api/credentials';
+import { appCodeEnrolmentRequired, fetchOwnName } from './api/credentials';
 import { ApiRefusal } from './api/errors';
 import { makePracticeSpace } from './components/home/practiceSpace';
-import { FIRST_SAMPLE_WORDS } from './components/home/PracticeWelcome';
+import { FIRST_SAMPLE_WORDS, type PracticeMade } from './components/home/PracticeWelcome';
 import { describeOwnNetworkFailure, makeOwnNetwork, OwnNetworkFailure, type OwnNetworkProgress, type PreparedOwnNetwork } from './components/home/ownNetwork';
 import {
   beginOperatorBootstrap,
@@ -30,9 +30,10 @@ import { doorScan, doorScanNotice } from './components/places/doorScan';
 import { TermixOrganisation } from './components/termix/useTermix';
 import { TypeItYourself } from './components/typing/typeItYourself';
 import { Enrol, invitationFromLocation } from './components/Enrol';
-import { FirstRun } from './components/FirstRun';
+import { FirstRun, setupCodeFromLocation } from './components/FirstRun';
 import { InviteWhileSignedIn } from './components/InviteWhileSignedIn';
 import { Reset, tokenFromLocation } from './components/Reset';
+import { useMailLink } from './components/account/mailLink';
 import type { HomeTab } from './components/home';
 import { initialPageLink } from './components/home/pageLink';
 
@@ -53,21 +54,12 @@ import { PopoverRow, usePopoverClose } from './components/shell/Popover';
 import type { PathPart } from './components/shell/types';
 import { SignIn } from './components/SignIn';
 import { generateKeyPair, listKeySlots } from './crypto/keys';
-import { initialsFromAddress } from './initials';
-import { selfMark } from './selfMark';
+import { ownInitials, useOwnInitials } from './ownName';
 import { installExpiryTimers } from './state/expiryTimers';
 import { takeSignedOutNotice } from './state/signedOutNotice';
-import {
-  ACCOUNT_PLANE,
-  getSession,
-  getSessionOn,
-  OPERATOR_PLANE,
-  setPlane,
-  setSession,
-  subscribe,
-  type ActiveSession,
-} from './state/sessionState';
+import { ACCOUNT_PLANE, getSession, getSessionOn, OPERATOR_PLANE, setPlane, setSession, subscribe, type ActiveSession } from './state/sessionState';
 import { claimThisTab, loadAccountSession, sweepStaleTabSessions } from './state/tabSessions';
+import { usePlaceHistory } from './state/whereHistory';
 
 // Split from the first screen: sign-in, enrolment and the Home list load at once; the design
 // canvas (React Flow and the engine's callers), the Admin console, Account settings, the AI
@@ -169,7 +161,7 @@ function AdminCodePromptForm({
         </div>
         <button
           type="submit"
-          className="home__btn btn-main"
+          className="btn btn-main"
           disabled={enteringConsole || operatorCode.trim().length === 0}
         >
           {enteringConsole ? 'Checking…' : 'Continue'}
@@ -185,6 +177,10 @@ function AdminCodePromptForm({
 
 export default function App() {
   const session = useSyncExternalStore(subscribe, getSession);
+  // UI review r1, H7: the bar's letters come from the account's own name (the server's rule, `initials.ts`), asked
+  // of the server once per address and remembered, so Home, Admin and the canvas show one mark.
+  const ownAddress = (getSessionOn(ACCOUNT_PLANE) ?? (session?.kind === 'operator' ? null : session))?.address ?? '';
+  useOwnInitials(ownAddress, ownAddress !== '' ? fetchOwnName : undefined);
 
   // ADR-0057 decision 4: restores the account session before first render,
   // so the sign-in door never flashes. Decision 6 excludes Site, which
@@ -224,6 +220,16 @@ export default function App() {
   const [invitationToken] = useState<string | null>(() =>
     typeof window === 'undefined' ? null : invitationFromLocation(window.location),
   );
+  // ADR-0108: a new admin opens the setup code a colleague handed them at `/setup#op_…`. Read
+  // once and cleared from the address bar, as the invitation is.
+  const [setupCode, setSetupCode] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : setupCodeFromLocation(window.location),
+  );
+  useEffect(() => {
+    if (setupCode !== null && typeof window !== 'undefined' && window.location.pathname.startsWith('/setup')) {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [setupCode]);
   // ADR-0072 decision 15: an AI app sends the person to `/oauth/authorize?…` to sign in
   // and choose what it may read. Read once, before sign-in can change the address; the
   // page shows after sign-in, in place of Home.
@@ -256,12 +262,12 @@ export default function App() {
 
   // The fragment is cleared from the address bar as soon as it has been
   // read, so a reload, a bookmark or a pasted URL does not carry a live
-  // invitation token any further. `replaceState` leaves no history entry to
+  // invitation or reset token any further. `replaceState` leaves no history entry to
   // go back to.
   useEffect(() => {
-    if (invitationToken === null || typeof window === 'undefined') return;
+    if ((invitationToken === null && resetToken === null) || typeof window === 'undefined') return;
     window.history.replaceState(null, '', window.location.pathname);
-  }, [invitationToken]);
+  }, [invitationToken, resetToken]);
   // An invitation link opened by somebody already signed in (owner,
   // 2026-10-12: "i got lost when i tried to accept her invite"). The enrol
   // door only draws with no session, so without this the link landed on Home
@@ -315,7 +321,7 @@ export default function App() {
   // ADR-0055 client (a): the account's own credential screen is open, and
   // the account menu's "Signed-in browsers" opens it at that section.
   const [accountOpen, setAccountOpen] = useState(false);
-  const [accountFocus, setAccountFocus] = useState<'browsers' | undefined>(undefined);
+  const [accountFocus, setAccountFocus] = useState<'browsers' | 'mail' | undefined>(undefined);
 
   // Home's tab (ADR-0060 decision 7), kept here so leaving Admin by a tab
   // lands on that tab, and the Admin pill can choose Admin.
@@ -339,6 +345,19 @@ export default function App() {
     setAccountOpen(false);
     setClaiming(null);
   }, [accountSessionId]);
+  usePlaceHistory({ view, homeTab, accountOpen }, { setView, setHomeTab, setAccountOpen }, accountSessionId);
+  // ADR-0106: a link from Fathom's mail opens its page once someone is signed in.
+  const mailLink = useMailLink(accountSessionId);
+  const [mailToken, setMailToken] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (mailLink?.kind === 'work') setHomeTab('work');
+    if (mailLink?.kind === 'account' || mailLink?.kind === 'confirm') {
+      setPlane(ACCOUNT_PLANE);
+      setAccountFocus(mailLink.kind === 'confirm' || mailLink.mail ? 'mail' : undefined);
+      setMailToken(mailLink.kind === 'confirm' ? mailLink.token : undefined);
+      setAccountOpen(true);
+    }
+  }, [mailLink]);
 
   // ADR-0057 decision 8: a tab whose session died elsewhere finds out here,
   // the next time it notices. A deliberate `signOut` never sets the flag
@@ -416,7 +435,10 @@ export default function App() {
   const [operatorCodePending, setOperatorCodePending] = useState<OperatorSignInPending | null>(null);
   const [operatorCode, setOperatorCode] = useState('');
 
-  async function enterConsole(close: () => void) {
+  /** Answers 'refused' when the server says this account holds no operator custody (or the host has no console).
+   * `quiet` is for a press that only asked on the way to something else (Open sample asking for a Practice space): the
+   * refusal is answered, not shown, and Admin stays on offer (ADR-0055 decision 9), as it was before the question. */
+  async function enterConsole(close: () => void, { quiet = false }: { quiet?: boolean } = {}): Promise<'refused' | undefined> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return;
     // Already picked up in this browser: this is a change of plane, not a
@@ -475,6 +497,11 @@ export default function App() {
         throw error;
       }
     } catch (error) {
+      const noCustody = error instanceof ApiRefusal && (error.status === 403 || error.status === 404);
+      if (quiet && noCustody) {
+        close();
+        return 'refused';
+      }
       console.error(error);
       const refusal = error instanceof ApiRefusal ? error.message : null;
       setConsoleRefusal(
@@ -485,10 +512,11 @@ export default function App() {
       // custody, and 404 is a host the console does not answer on. Neither
       // is worth a second press. The refusal shows on Home, behind this
       // popover, so this press closes it like any other.
-      if (error instanceof ApiRefusal && (error.status === 403 || error.status === 404)) {
-        setCustodyRefused(true);
-      }
       close();
+      if (noCustody) {
+        setCustodyRefused(true);
+        return 'refused';
+      }
     } finally {
       setEnteringConsole(false);
     }
@@ -566,7 +594,7 @@ export default function App() {
       if (!getSessionOn(OPERATOR_PLANE)) {
         await enterConsole(() => {});
         if (!getSessionOn(OPERATOR_PLANE)) {
-          setOwnError('Admin needs your verification code first. Type it above, then press Start drawing again.');
+          setOwnError('Admin needs your verification code first. Type it above, then press Continue again.');
           return false;
         }
       }
@@ -597,7 +625,9 @@ export default function App() {
   const [practiceBusy, setPracticeBusy] = useState(false);
   const [practiceError, setPracticeError] = useState<string | null>(null);
   const [practiceJustMade, setPracticeJustMade] = useState<string | null>(null);
-  async function makePractice(): Promise<string | null> {
+  // The server said this account does not run it, so has no Practice space to make; asked once, not at every press.
+  const [practiceRefused, setPracticeRefused] = useState(false);
+  async function makePractice(): Promise<PracticeMade> {
     const accountSession = getSessionOn(ACCOUNT_PLANE);
     if (!accountSession) return null;
     setCodeAskedBy('practice');
@@ -605,7 +635,12 @@ export default function App() {
     setPracticeError(null);
     try {
       if (!getSessionOn(OPERATOR_PLANE)) {
-        await enterConsole(() => {});
+        // Only someone who runs the server can make one (ADR-0069). The server is the one to say so: Home offers the
+        // space wherever Admin is offered, and the client cannot tell who runs the server until it asks.
+        if ((await enterConsole(() => {}, { quiet: true })) === 'refused') {
+          setPracticeRefused(true);
+          return 'refused';
+        }
         if (!getSessionOn(OPERATOR_PLANE)) {
           setPracticeError(`Admin needs your verification code first. Type it above, then press ${FIRST_SAMPLE_WORDS.open} again.`);
           return null;
@@ -813,12 +848,17 @@ export default function App() {
   // this branch and the server can agree about which screen a deployment is
   // on. The bit read at boot still says `pending` in this page's memory, so
   // something has to carry the newer answer, and this is it.
-  if (firstRun) {
+  if (firstRun || (setupCode !== null && !session)) {
     return (
       <FirstRun
-        onDone={() => setFirstRunDone(true)}
+        initialCode={setupCode ?? undefined}
+        onDone={() => {
+          setFirstRunDone(true);
+          setSetupCode(null);
+        }}
         onUseTheDoor={(address, notice) => {
           setFirstRunDone(true);
+          setSetupCode(null);
           setSignInAddress(address);
           setSignInNotice(notice);
           setDoor('sign-in');
@@ -922,33 +962,6 @@ export default function App() {
     );
   }
 
-  // ADR-0055 client (a): the account's own credential screen, opened from
-  // Home. **Placement is this stream's own call and the shell's owner may
-  // move it**: ADR-0055 gives every signed-in person a password and an app
-  // code to manage and `docs/UI-SPEC.md` has no place for them yet, so the
-  // way in is a text button above Home rather than a new region.
-  if (accountOpen && session.kind === 'steward') {
-    return (
-<Arriving>
-      <Account
-        address={session.address}
-        focus={accountFocus}
-        onClose={() => {
-          setAccountOpen(false);
-          setAccountFocus(undefined);
-        }}
-        onTypeItYourself={(organisationId) =>
-          setView((v) =>
-            v.kind === 'place' && v.organisation.organisationId === organisationId
-              ? { ...v, organisation: { ...v.organisation, typeItYourself: true } }
-              : v,
-          )
-        }
-      />
-</Arriving>
-    );
-  }
-
   // The organisation claim screen (ADR-0057 decision 5). Needs a steward
   // session to redeem against, so it never renders for the operator plane.
   if (claiming !== null && session.kind === 'steward') {
@@ -996,7 +1009,7 @@ export default function App() {
   const account =
     session.kind === 'operator' && accountSession === null
       ? { initials: 'OP', address: session.address }
-      : { initials: selfMark((accountSession ?? session).address) ?? initialsFromAddress((accountSession ?? session).address), address: (accountSession ?? session).address };
+      : { initials: ownInitials((accountSession ?? session).address), address: (accountSession ?? session).address };
   const backToHome = (tab: HomeTab = 'designs') => {
     setHomeTab(tab);
     setView({ kind: 'home' });
@@ -1030,7 +1043,7 @@ export default function App() {
     setClaiming({ token: claim.token, noticeAddress: claim.noticeAddress });
   };
   // The account's own screens, from Admin too: they are the account plane's.
-  const openAccount = (focus?: 'browsers') => {
+  const openAccount = (focus?: 'browsers' | 'mail') => {
     setPlane(ACCOUNT_PLANE);
     setAccountFocus(focus);
     setAccountOpen(true);
@@ -1074,7 +1087,7 @@ export default function App() {
           ) : (
             <>
               <p className="home__muted">The server's own console: accounts, organisations, operators and settings.</p>
-              <button type="button" className="home__btn" disabled={enteringConsole} onClick={() => void enterConsole(() => {})}>
+              <button type="button" className="btn" disabled={enteringConsole} onClick={() => void enterConsole(() => {})}>
                 {enteringConsole ? 'Opening Admin…' : 'Open Admin'}
               </button>
             </>
@@ -1117,7 +1130,7 @@ export default function App() {
     zoom,
     onZoomIn: () => setZoom((z) => Math.min(400, z + 10)),
     onZoomOut: () => setZoom((z) => Math.max(10, z - 10)),
-    // Sign-off r74: the Work tab is Home's, for the whole organisation; the bar reaches it from anywhere.
+    // Sign-off r74: Home's Work tab, every site's work. In a design, DesignPlace makes it the design's fifth view (ui-r1-work).
     work: accountSessionOpen ? { on: view.kind === 'home' && homeTab === 'work', onOpen: () => backToHome('work') } : undefined,
   };
 
@@ -1138,6 +1151,46 @@ export default function App() {
   // rail, one title and one tab row, whichever plane is in view. Requests are
   // signed by the plane their path belongs to (`sessionForPath`), so Home's
   // own reads stay the account's while the console's are the operator's.
+  // ADR-0055 client (a): the account's own credential screen, from the account menu. Sign-off ui-r1-rules: a page
+  // inside the app, under the same bar, not a card of its own; the brand and Back both leave it.
+  if (accountOpen && session.kind === 'steward') {
+    const closeAccount = () => {
+      setAccountOpen(false);
+      setAccountFocus(undefined);
+      setMailToken(undefined);
+    };
+    return (
+      <Shell
+        {...common}
+        place={null}
+        path={[{ label: 'Your account' }]}
+        tree={null}
+        onPlaceChange={() => {}}
+        mainView={backToDesign}
+        onHome={() => {
+          closeAccount();
+          backToHome();
+        }}
+      >
+        <Arriving>
+          <Account
+            address={session.address}
+            focus={accountFocus}
+            mailToken={mailToken}
+            onClose={closeAccount}
+            onTypeItYourself={(organisationId) =>
+              setView((v) =>
+                v.kind === 'place' && v.organisation.organisationId === organisationId
+                  ? { ...v, organisation: { ...v.organisation, typeItYourself: true } }
+                  : v,
+              )
+            }
+          />
+        </Arriving>
+      </Shell>
+    );
+  }
+
   if (view.kind === 'home' || session.kind === 'operator') {
     return (
       <Shell
@@ -1183,7 +1236,7 @@ export default function App() {
           onWaitingInviteeChange={setWaitingInvitee}
           admin={admin}
           practice={
-            admin !== undefined
+            admin !== undefined && !practiceRefused
               ? {
                   onMake: makePractice,
                   busy: practiceBusy || enteringConsole,
@@ -1281,6 +1334,11 @@ export default function App() {
         organisationId: view.organisation.organisationId,
         designs: orgDesigns,
         onDesignMade: (design: DesignSummary) => setOrgDesigns((current) => [...current, design]),
+      },
+      overview: {
+        organisationId: view.organisation.organisationId,
+        designs: orgDesigns,
+        onScopeChanged: (scope: Scope) => setScopes((current) => current.map((s) => (s.scopeId === scope.scopeId ? scope : s))),
       },
     },
   };

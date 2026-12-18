@@ -183,7 +183,7 @@ export function SmtpForm({ actingOperatorId }: SmtpFormProps) {
         disabled={busy}
         required
       />
-      <button type="submit" className="console__btn btn-main" disabled={busy || host.trim().length === 0}>
+      <button type="submit" className="btn btn-main" disabled={busy || host.trim().length === 0}>
         {busy ? 'Saving…' : 'Save the mail settings'}
       </button>
       {saved && (
@@ -192,7 +192,7 @@ export function SmtpForm({ actingOperatorId }: SmtpFormProps) {
             Saved. Takes effect at {new Date(saved.effectiveAtUnix * 1000).toLocaleString()} (change number{' '}
             <code>{saved.id}</code>).
           </p>
-          <button type="button" className="console__btn" disabled={busy} onClick={test}>
+          <button type="button" className="btn" disabled={busy} onClick={test}>
             {busy ? 'Asking…' : 'Send a test to my own address'}
           </button>
         </>

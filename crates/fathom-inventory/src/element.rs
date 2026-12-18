@@ -196,6 +196,26 @@ pub fn display_name(g: &Graph, id: NodeId) -> String {
         // `Address` has no name; its value *is* its name, and it is the thing
         // an operator reads (`10.255.0.1/30`).
         NodeKind::Address => value_cell(g, id, key("Address.value")),
+        // INV-4 (#377), 2026-12-11: a spare is flagged by `stock.spare.behind-chosen-version`, and
+        // Checks showed `stock-item:01M9…` for it, the defect the comments here record twice. Its
+        // name, else its model, with the model beside a name. Never the serial: this name can
+        // reach places the serial must not (ADR-0076).
+        NodeKind::StockItem => {
+            match (
+                bound(g, id, key("StockItem.name")),
+                bound(g, id, key("StockItem.model")),
+            ) {
+                (Some(name), Some(model)) => format!("{name} ({model})"),
+                (Some(name), None) => name,
+                (None, Some(model)) => format!("spare {model}"),
+                (None, None) => "spare".to_owned(),
+            }
+        }
+        // The level kept of a model, which `stock.level.below-minimum` anchors on.
+        NodeKind::StockLevel => match bound(g, id, key("StockLevel.model")) {
+            Some(model) => format!("spares of {model}"),
+            None => id.to_string(),
+        },
 
         // Added 2026-08-15, and it is the SECOND time this defect has been
         // fixed. The comment below records the first: seven security kinds

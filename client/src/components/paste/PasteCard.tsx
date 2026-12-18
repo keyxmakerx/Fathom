@@ -4,8 +4,9 @@
 // or add a new one. Cancelling stores nothing.
 import { useEffect, useRef, useState, type JSX } from 'react';
 
+import type { DockerRead } from '../../engine/engine';
 import type { PastePlatform } from '../../engine/frames';
-import { PLATFORM_WORDS, type PastePreview } from './pasteConfig';
+import { destroyedText, PLATFORM_WORDS, type PastePreview } from './pasteConfig';
 import { useGhostRef } from '../shell/ghost';
 import './paste.css';
 
@@ -13,8 +14,10 @@ export type PasteState =
   | { kind: 'ask' }
   | { kind: 'reading' }
   | { kind: 'which'; candidates: PastePlatform[] }
-  | { kind: 'card'; preview: PastePreview; base: unknown }
-  | { kind: 'refused'; message: string };
+  | { kind: 'card'; preview: PastePreview; base: unknown; /** The version it was read with, when there is something to say (`readingLine`). */ reading?: string | null }
+  | { kind: 'refused'; message: string }
+  /** MOD-8: Docker output, read; `DockerCard` draws this one, not `PasteCard`. */
+  | { kind: 'docker'; read: DockerRead };
 
 export interface PasteCardProps {
   state: PasteState;
@@ -121,13 +124,40 @@ export function PasteCard({ state, onText, onPlatform, onChoose, onCancel }: Pas
                 </ul>
               )}
             </dd>
+            {preview.reading.routes.length > 0 && (
+              <>
+                <dt>Static routes</dt>
+                <dd>
+                  <ul className="paste-card__ifaces" data-testid="paste-routes">
+                    {preview.reading.routes.slice(0, SHOWN).map((r) => (
+                      <li key={`${r.destination} ${r.via}`}>
+                        <span>{r.destination}</span> {r.via}
+                      </li>
+                    ))}
+                    {preview.reading.routes.length > SHOWN && <li>and {preview.reading.routes.length - SHOWN} more</li>}
+                  </ul>
+                </dd>
+              </>
+            )}
+            {preview.reading.counts.length > 0 && (
+              <>
+                <dt>Rules</dt>
+                <dd data-testid="paste-rules">{preview.reading.counts.map((c) => `${c.count} ${c.label}`).join(', ')}</dd>
+              </>
+            )}
           </dl>
 
           <p className="paste-card__gate" data-testid="paste-destroyed">
             {total === 0
               ? 'The gate found no credentials to destroy.'
-              : `The gate destroyed ${total} ${total === 1 ? 'value' : 'values'} before anything was stored: ${preview.destroyed.map((d) => `${d.label} ×${d.count}`).join(', ')}.`}
+              : `The gate destroyed ${total} ${total === 1 ? 'value' : 'values'} before anything was stored: ${preview.destroyed.map(destroyedText).join(', ')}.`}
           </p>
+
+          {state.kind === 'card' && state.reading != null && (
+            <p className="paste-card__note" data-testid="paste-reading">
+              {state.reading}
+            </p>
+          )}
 
           <fieldset className="paste-card__choice">
             {preview.match !== null && (

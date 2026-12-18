@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -24,15 +25,16 @@ const CHROME = process.env.PW_CHROMIUM
   || '/opt/pw-browsers/chromium';
 const CLIENT = ROOT + '/client';
 const DRIVE_LIB = ROOT + '/scripts/drive-lib';
-const PORT = 5347;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 
-const PREVIEW_HTML = CLIENT + '/drive.html';
-const PREVIEW_TSX = CLIENT + '/src/drive.tsx';
-const PREVIEW_SEED = CLIENT + '/src/drive-seed.ts';
-const PREVIEW_CATALOGUE = CLIENT + '/public/drive-catalogue.json';
+const HARNESS = harnessFiles(CLIENT);
+const PREVIEW_HTML = HARNESS.html;
+const PREVIEW_TSX = HARNESS.tsx;
+const PREVIEW_SEED = HARNESS.seed;
+const PREVIEW_CATALOGUE = HARNESS.catalogue;
 
 // ---------------------------------------------------------------------------------------------------------------
 // The stubbed server. Image ids and hashes match `seedFirmwareScene` in drive-lib/seed.ts.
@@ -212,13 +214,13 @@ writeFileSync(
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/drive.tsx"></script>
+    <script type="module" src="${HARNESS.script}"></script>
   </body>
 </html>
 `,
 );
 mkdirSync(CLIENT + '/public', { recursive: true });
-copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
+copyHarness(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX, HARNESS);
 copyFileSync(DRIVE_LIB + '/seed.ts', PREVIEW_SEED);
 {
   const cat = JSON.parse(readFileSync(DRIVE_LIB + '/catalogue.json', 'utf8'));
@@ -253,7 +255,7 @@ try {
   viteProc.stdout.on('data', (d) => { viteLog += d.toString(); });
   viteProc.stderr.on('data', (d) => { viteLog += d.toString(); });
 
-  const up = await waitForServer(`${BASE}/drive.html`, 30_000);
+  const up = await waitForServer(`${BASE}/${HARNESS.page}`, 30_000);
   check('client dev server answers /drive.html', up, up ? '' : viteLog.slice(-2000));
   if (!up) throw new Error('dev server did not come up');
 
@@ -269,15 +271,16 @@ try {
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
     const server = await stub(page, { mode, steward: steward && !read });
-    await page.goto(`${BASE}/drive.html?scene=${scene}${read ? '&capability=read' : ''}`);
-    await page.waitForSelector('.react-flow__pane', { timeout: 15_000 });
+    await page.goto(`${BASE}/${HARNESS.page}?scene=${scene}${read ? '&capability=read' : ''}`);
+    // A phone opens on Find (Inventory), not the canvas (sign-off ui-r1-narrow).
+    await page.waitForSelector('.react-flow__pane, .inventory-place', { timeout: 15_000 });
     await page.waitForTimeout(1500);
     return { context, page, pageErrors, server };
   }
   const T = (page, id) => page.locator(`[data-testid=${id}]`);
   const settle = (page, ms = 600) => page.waitForTimeout(ms);
   const goKind = async (page, kind) => {
-    if (!(await page.locator('.inventory-place').count())) await page.getByRole('button', { name: 'Inventory', exact: true }).click();
+    if (!(await page.locator('.inventory-place').count())) await page.getByRole('tab', { name: 'Inventory', exact: true }).click();
     await settle(page, 500);
     const btn = page.getByRole('button', { name: new RegExp(`^${kind}\\b`) }).first();
     if (await btn.isVisible().catch(() => false)) await btn.click();
@@ -456,6 +459,8 @@ try {
     // The device editor's firmware group.
     await node('switch-1').click();
     await settle(page, 300);
+    // The device panel opens from the dock's Details tab when a click alone leaves it shut.
+    if (!(await page.locator('[data-testid="firmware-fold"]').count())) await page.locator('[data-testid="dock-details"]').click();
     await page.locator('[data-testid="firmware-fold"]').waitFor({ timeout: 8_000 });
     await page.evaluate(() => document.querySelectorAll('details.drawing-editor__fold').forEach((d) => { d.open = true; })); // r30-device: the panel's lower sections start folded
     await T(page, 'firmware-section').waitFor({ timeout: 8_000 });
@@ -489,7 +494,7 @@ try {
     const kinds = T(page, 'plans-kinds');
     check('[kind] Plan a change on a switch opens on What kind of change?, naming it', (await kinds.count()) === 1 && /What kind of change\?[\s\S]*For switch-1/.test(await kinds.innerText()), (await kinds.innerText().catch(() => '')).slice(0, 200));
     const kindWords = await kinds.locator('.plans-kinds__word').allInnerTexts();
-    check('[kind] every kind is a choice, Firmware upgrade before Other', kindWords.join('|') === 'Address|Route|Cable|Move|LAG|Swap a part|Firmware upgrade|Other', kindWords.join('|'));
+    check('[kind] every kind is a choice, Firmware upgrade before Other', kindWords.join('|').toUpperCase() === 'ADDRESS|ROUTE|CABLE|MOVE|LAG|SWAP A PART|FIRMWARE UPGRADE|OTHER', kindWords.join('|'));
     check('[kind] focus is on the first choice', await page.evaluate(() => document.activeElement?.getAttribute('data-kind') === 'address'));
     await shot(page, '10b-what-kind');
     await kinds.locator('[data-kind=firmware]').click();
@@ -569,9 +574,10 @@ try {
     await goKind(page, 'Firmware');
     await settle(page, 700);
     const note = (await T(page, 'firmware-list').innerText()).replace(/\s+/g, ' ');
-    check('[off] the list says firmware is off and how to turn it on', /Firmware is off on this server\. Set FATHOM_FIRMWARE_FETCH_BASE_URL/.test(note), note.slice(0, 200));
+    check('[off] the list says firmware is off and how to turn it on', /Firmware isn.t on for this server yet\. It needs a writable folder/.test(note), note.slice(0, 200));
     check('[off] versions typed on a model page still show as rows', (await rowTexts(page)).length >= 1, (await rowTexts(page)).join(' | '));
-    check('[off] there is no Upload image button', (await page.getByRole('button', { name: /Upload image/ }).count()) === 0);
+    // #245: the button stays, greyed, with the reason beside it.
+    check('[off] Upload image is greyed and says why', (await page.getByRole('button', { name: /Upload image/ }).isDisabled()) && /Upload is off until firmware is on/.test(note), note.slice(0, 300));
     await shot(page, '16-off');
     check('[off] no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
@@ -583,7 +589,7 @@ try {
     await goKind(page, 'Firmware');
     await settle(page, 600);
     check('[read] the list shows its rows', (await rowTexts(page)).length === 5);
-    check('[read] no Upload image, no Plan an upgrade', (await page.getByRole('button', { name: /Upload image/ }).count()) === 0 && (await page.getByRole('button', { name: 'Plan an upgrade for them' }).count()) === 0);
+    check('[read] Upload image greyed with its reason, no Plan an upgrade', (await page.getByRole('button', { name: /Upload image/ }).isDisabled()) && (await page.getByText('Only someone with Firmware or Steward can upload images.').count()) >= 1 && (await page.getByRole('button', { name: 'Plan an upgrade for them' }).count()) === 0);
     await shot(page, '17-reader-list');
     await goKind(page, 'Models');
     await openModelRow(page, 'EX2300-24P');
@@ -592,7 +598,7 @@ try {
     check('[read] the model page has no select, no Hold, no Release, no Plan', (await page.locator('#fw-chosen').count()) === 0 && (await T(page, 'firmware-model').getByRole('button', { name: /^(Hold|Release|Plan)/ }).count()) === 0);
     check('[read] it still shows the chosen version as text', /23\.4R2/.test(await T(page, 'firmware-model').innerText()));
     await shot(page, '18-reader-model');
-    await page.getByRole('button', { name: 'Canvas', exact: true }).click();
+    await page.getByRole('tab', { name: 'Canvas', exact: true }).click();
     await settle(page, 800);
     const node = page.locator('.react-flow__node-chassis', { hasText: 'switch-1' });
     if (await node.count()) {
@@ -643,20 +649,21 @@ try {
     check(`[${tag}] no uncaught page errors`, pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
   }
-  // The plan panel and the editor, dark and phone.
+  // The plan panel, dark. (A phone has no right-click menu to open it from; its plan page is drive-plans.mjs's.)
   for (const opts of [
     { tag: 'dark', w: 1400, h: 900, dark: true },
-    { tag: 'phone', w: 390, h: 800, dark: false },
   ]) {
     const { tag } = opts;
     const { context, page, pageErrors } = await open(opts);
     const node = page.locator('.react-flow__node-chassis', { hasText: 'switch-1' });
+    await node.waitFor({ timeout: 10_000 });
     await node.click({ button: 'right', force: true });
-    await page.locator('.drawing-context-menu__item', { hasText: 'Plan a firmware upgrade' }).click();
+    await page.locator('.drawing-context-menu__item', { hasText: 'Plan a change' }).click();
     await page.waitForSelector('[data-testid=plans-panel]', { timeout: 10_000 });
+    await T(page, 'plans-kinds').locator('[data-kind=firmware]').click();
     await settle(page, 1000);
     check(`[${tag}] the plan panel does not overflow sideways`, (await noOverflow(page, '[data-testid=plans-panel]')) === '', await noOverflow(page, '[data-testid=plans-panel]'));
-    await T(page, 'plans-firmware').scrollIntoViewIfNeeded();
+    await T(page, 'plans-add-step').scrollIntoViewIfNeeded();
     await shot(page, `24-${tag}-plan`);
     check(`[${tag}] no uncaught page errors`, pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();

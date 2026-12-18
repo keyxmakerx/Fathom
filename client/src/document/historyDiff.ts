@@ -86,6 +86,104 @@ export function describeSave(before: Document | null, after: Document, wordsOf: 
   return { summary: labels.length > 2 ? `${shown}; +${labels.length - 2} more` : shown, changed };
 }
 
+/** The batches one save added, read off `doc`'s own log (#140): those after the save before's last batch
+ * (`fromTail`, `null` for the first save) up to and including this save's (`toTail`). `null` when the log
+ * cannot say (a tail it does not hold, or out of order), and History reads the two versions instead. */
+export function batchesBetween(doc: Document, fromTail: string | null, toTail: string): Batch[] | null {
+  const to = doc.batches.findIndex((b) => b.id === toTail);
+  if (to < 0) return null;
+  const from = fromTail === null ? -1 : doc.batches.findIndex((b) => b.id === fromTail);
+  if (fromTail !== null && (from < 0 || from > to)) return null;
+  return doc.batches.slice(from + 1, to + 1);
+}
+
+/** `describeSave`'s answer from a save's own batches and the design open now, which keeps every element and
+ * every field's past values (#140): no version is downloaded. */
+export function describeBatches(doc: Document, batches: readonly Batch[], wordsOf: (batch: Batch) => string = (batch) => batch.label): SaveChange {
+  const changed = [...new Set(batches.flatMap((b) => b.ops.flatMap(opElements)))];
+  const restored = batches.find((b) => b.label.startsWith('Restored the save'));
+  if (restored) return { summary: restored.label, changed };
+  const drawn = summaryOfOps(doc, batches);
+  if (drawn !== '') return { summary: drawn, changed };
+  if (batches.length === 0) return { summary: 'Saved with no drawn change', changed: [] };
+  const labels = batches.map(wordsOf);
+  const shown = labels.slice(0, 2).join('; ');
+  return { summary: labels.length > 2 ? `${shown}; +${labels.length - 2} more` : shown, changed };
+}
+
+/** `summaryOf`'s sentence, read off the ops instead of two versions. */
+function summaryOfOps(doc: Document, batches: readonly Batch[]): string {
+  const nodes = new Map(doc.nodes.map((n) => [n.id, n]));
+  const edges = new Map(doc.edges.map((e) => [e.id, e]));
+  const ops = batches.flatMap((b) => b.ops);
+  const added = new Set<string>();
+  const removed = new Set<string>();
+  for (const op of ops) {
+    if (op.type === 'add_node' || (op.type === 'revive' && nodes.has(op.element))) {
+      const id = op.type === 'add_node' ? op.node : op.element;
+      if (removed.has(id)) removed.delete(id);
+      else added.add(id);
+    } else if (op.type === 'tombstone' && nodes.has(op.element)) {
+      if (added.has(op.element)) added.delete(op.element);
+      else removed.add(op.element);
+    }
+  }
+  // A name as this save left it: its own last write of the hostname, else the name now.
+  const name = (id: string) => {
+    const write = ops.findLast((op) => op.type === 'set_field' && op.element === id && op.key === 'Device.hostname');
+    const named = write?.type === 'set_field' ? valuesAround(doc, id, 'Device.hostname', write.prov)[1] : readDeviceFields(nodes.get(id)!).hostname;
+    return named || 'unnamed';
+  };
+  const parts: string[] = [];
+  const nouns: [NodeKind, string, string?][] = [['Cable', 'cable'], ['Rack', 'rack'], ['Surface', 'board']];
+  for (const [verb, ids] of [['added', added], ['removed', removed]] as const) {
+    const items = [...ids].filter((id) => isNodeOfKind(id, 'Device')).map(name);
+    for (const [kind, noun, plural] of nouns) {
+      const n = [...ids].filter((id) => isNodeOfKind(id, kind)).length;
+      if (n > 0) items.push(count(n, noun, plural));
+    }
+    if (items.length > 0) parts.push(`${verb} ${fmtNames(items)}`);
+  }
+  const settled = (id: string) => nodes.has(id) && !added.has(id) && !removed.has(id);
+  const renames = new Map<string, string>();
+  const movedItems = new Set<string>();
+  const edited = new Set<string>();
+  for (const op of ops) {
+    if (op.type === 'add_edge' && op.edge.startsWith('mounted-in:') && settled(op.from)) movedItems.add(op.from);
+    if (op.type !== 'set_field') continue;
+    if (op.element.startsWith('mounted-in:')) {
+      const from = edges.get(op.element)?.from;
+      if (from !== undefined && settled(from)) movedItems.add(from);
+    } else if (settled(op.element)) {
+      if (op.key === 'Device.hostname' && isNodeOfKind(op.element, 'Device')) {
+        const [was, now] = valuesAround(doc, op.element, op.key, op.prov);
+        if (!renames.has(op.element)) renames.set(op.element, `${was || 'unnamed'} \u2192 ${now || 'unnamed'}`);
+        else renames.set(op.element, `${renames.get(op.element)!.split(' \u2192 ')[0]} \u2192 ${now || 'unnamed'}`);
+      } else {
+        edited.add(op.element);
+      }
+    }
+  }
+  if (renames.size > 0) parts.push(`renamed ${fmtNames([...renames.values()])}`);
+  for (const id of renames.keys()) edited.delete(id);
+  if (movedItems.size > 0) parts.push(`moved ${count(movedItems.size, 'device')}`);
+  if (edited.size > 0) parts.push(`edited ${edited.size === 1 ? editedOne(doc, [...edited][0]!) : count(edited.size, 'item')}`);
+  return parts.join(', ');
+}
+
+/** A text field's value just before and just after the write `prov` made, from its past values and its own. */
+function valuesAround(doc: Document, element: string, key: string, prov: string): [string, string] {
+  const past = doc.history.find((h) => h.element === element && h.field === key)?.entries ?? [];
+  const current = doc.nodes.find((n) => n.id === element)?.fields[key];
+  const all = current ? [...past, current] : [...past];
+  const at = all.findIndex((e) => e.prov === prov);
+  const text = (i: number) => {
+    const v = i >= 0 ? all[i]?.value : undefined;
+    return typeof v === 'string' ? v : '';
+  };
+  return [text(at - 1), text(at)];
+}
+
 function fieldKey(n: GraphNode): string {
   return fieldKeyOf(n.fields);
 }

@@ -16,7 +16,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
-import { base32Decode, totpCode } from './drive-lib/kit.mjs';
+import { base32Decode, totpCode, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const ROOT = process.env.FATHOM_ROOT ?? fileURLToPath(new URL('..', import.meta.url));
 // `CARGO_TARGET_DIR` is set per worktree in this project, so the binary is
@@ -24,7 +25,7 @@ const ROOT = process.env.FATHOM_ROOT ?? fileURLToPath(new URL('..', import.meta.
 // built beside the client it is driving.
 const TARGET_DIR = process.env.CARGO_TARGET_DIR ?? join(ROOT, 'target');
 const SERVER_BIN = process.env.FATHOM_SERVER_BIN ?? join(TARGET_DIR, 'debug', 'fathom-server');
-const PORT = 18137;
+const PORT = await freePort();
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const DB_NAME = 'fathom_add_equipment';
 const RUNTIME_URL = runtimeUrl(DB_NAME);
@@ -56,17 +57,6 @@ function sh(cmd, args, options = {}) {
 }
 
 const psql = (sql, o = {}) => sh('psql', ['-d', superuserUrl('postgres'), '-qc', sql], o);
-
-async function waitForHttp(url, attempts = 200) {
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      return await fetch(url);
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error(`${url} never answered`);
-}
 
 let serverProc = null;
 function stopServer() {
@@ -248,6 +238,14 @@ async function main() {
   pageA.on('response', (response) => {
     if (response.status() === 401) refused.push(`${response.request().method()} ${new URL(response.url()).pathname}`);
   });
+  // Checks' standing run has a worker of its own (#72): record that it starts from the built client, and any
+  // policy refusal on the way (the server's CSP names no worker-src, so script-src 'self' governs it).
+  const workers = [];
+  pageA.on('worker', (w) => workers.push(new URL(w.url()).pathname));
+  await pageA.addInitScript(() => {
+    window.__violations = [];
+    document.addEventListener('securitypolicyviolation', (e) => window.__violations.push(`${e.violatedDirective} ${e.blockedURI}`));
+  });
   const spent = new Set();
   await pageA.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
   const { secret } = await walkTheFirstRun(pageA, {
@@ -263,7 +261,7 @@ async function main() {
   await tab.waitForSelector('[data-testid="console-entry"]', { timeout: 10000 });
   await tab.click('[data-testid="console-entry"]');
   await tab.waitForSelector('.console__section', { timeout: 25000 });
-  await tab.click('[data-testid="console-tab-organisations"]');
+  await tab.click('[data-testid="console-tab-server"]');
   await tab.fill('#console-org-name', 'Owner Networks');
   await tab.getByRole('button', { name: 'Create the organisation and its setup link' }).click();
   await tab.waitForSelector('li.console__minted-row', { timeout: 15000 });
@@ -294,6 +292,19 @@ async function main() {
   check('no signed request was refused with a 401', refused.length === 0, refused.slice(0, 5).join(', '));
   check(`no more than 32 signed requests were ever in flight at once`, peak <= 32, `peak ${peak}`);
   console.log(`     peak signed requests in flight: ${peak}`);
+  console.log(`     workers: ${workers.join(', ') || 'none'}`);
+  check("Checks runs in its own worker, served by this server", workers.some((u) => u.startsWith('/assets/checksWorker')), workers.join(', '));
+  // The Checks tab: what the worker found is on the panel, not "Checking…" or "Checks are not running".
+  await pageA.locator('[data-testid="dock-checks"]').click();
+  await pageA.waitForSelector('[data-testid="checks-panel"]', { timeout: 10000 }).catch(() => {});
+  await pageA.waitForFunction(() => !/Checking…/.test(document.querySelector('[data-testid="checks-panel"]')?.textContent ?? 'Checking…'), null, { timeout: 30000 }).catch(() => {});
+  const panel = (await pageA.locator('[data-testid="checks-panel"]').first().textContent().catch(() => null)) ?? '';
+  const rows = await pageA.locator('[data-testid="checks-panel"] [data-testid="checks-row"]').count();
+  console.log(`     the Checks panel: ${rows} rows; ${panel.slice(0, 120)}`);
+  check('the Checks panel shows what the worker found', panel !== '' && !/Checking…|Checks are not running/.test(panel), panel.slice(0, 120));
+  await pageA.locator('[data-testid="dock-checks"]').click();
+  const violations = await pageA.evaluate(() => window.__violations);
+  check('no content security policy refusal while the design opened', violations.length === 0, violations.join('; '));
 
   // ---- 3b. the equipment list ----
   const dockEq = await pageA.locator('[data-testid="dock-equipment"]').count();

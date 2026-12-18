@@ -1,3 +1,5 @@
+import { CONNECTION_KINDS, CONNECTION_KIND_WORD, type ConnectionKind } from '../../api/estate';
+import { vendorName } from '../../document/vendorName';
 import { cloneElement, createContext, isValidElement, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 
 import { speedText } from './linksLens';
@@ -8,6 +10,7 @@ import '../../styles/drawing.css';
 import '../config/config.css';
 import { DEVICE_ROLES } from '../../document/edit';
 import { PowerSection } from './PowerSection';
+import { VirtualAddressesSection } from './VirtualAddressesSection';
 import { PORT_CONNECTOR_VALUES, PORT_FACE_VALUES, PORT_SERVICE_VALUES, faceWords, type PortFace } from '../../document/compat';
 import { expandPortPattern, previewLabels } from '../../document/portPattern';
 // `OWNERSHIP_VALUES` (`Cable.ownership`'s own enum) — the same "mirrored
@@ -23,13 +26,15 @@ import { SHEATH_VAR, needsHairlineOutline, sheathsFor } from './sheath';
 // can walk a board's nested fixtures and build the
 // right `Placement` literal. Type-only, the same as `DEVICE_ROLES` above —
 // this file still never reads or writes a `Document`.
-import type { FixtureView, Placement, RackView } from '../../document/view';
+import { rackDevices, rackSpot, type FixtureView, type Placement, type RackView } from '../../document/view';
 import { FIELD_TYPES, FIELD_TYPE_LABEL, type FieldType } from '../../document/fields';
 import { TagChips } from '../TagChips';
-import { DocsSection } from '../docs/DocsSection';
+import { DocsSection, DocsTabLabel } from '../docs/DocsSection';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { FirmwareChip, FirmwareSection } from '../firmware/FirmwareSection';
 import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, ReadingsTabLabel, useReadingShown } from '../reading/Reading';
+import { HistoryList, useHistoryShown } from './HistoryList';
+import { StatusLine } from '../found/StatusLine';
 import { AboutSection } from '../learn/AboutSection';
 import { TermixActions } from '../termix/TermixActions';
 import { ConnectLines } from '../termix/ConnectLines';
@@ -53,6 +58,10 @@ import {
 import { findDevice, findFixture, findOccupant, findRack, findShelf, locatePort } from './lookup';
 import { connectorName, describePorts, faceplateLayoutFor } from './faceplate';
 import { EmptyState } from '../ui/EmptyState';
+import { ContainersSection } from './ContainersSection';
+import { DnsSection } from './DnsSection';
+import { HostnamesSection } from './HostnamesSection';
+import { WifiSection } from './WifiSection';
 import { DeviceSections } from './DeviceSections';
 import { Fold } from './Fold';
 import { CardsSection, OpticSection } from './Parts';
@@ -335,6 +344,56 @@ function PortConsoleField({ port, actions }: { port: PortView; actions: EditorAc
   );
 }
 
+/** ADR-0095 decision 8: this port as a connection point, where one network meets another: its kind, and the circuit
+ * and carrier that meet here. It puts a diamond on the overview and a row in the Connection points list. */
+function PortConnectionPointField({ port, actions }: { port: PortView; actions: EditorActions }) {
+  const [refusal, setRefusal] = useState<string | null>(null);
+  if (port.service === 'console' || port.service === 'power') return null;
+  const edit = actions.onEdit;
+  const kind = port.connectionPoint ?? '';
+  return (
+    <div className="drawing-editor__section" data-testid="port-connection-point">
+      <div className="drawing-editor__field">
+        <div className="drawing-editor__field-label">Connection point</div>
+        {edit != null ? (
+          <select
+            className="drawing-editor__field-value"
+            aria-label="Connection point"
+            value={kind}
+            onChange={(e) => {
+              const result = edit({ kind: 'port', id: port.id, field: 'connection_point', value: e.target.value === '' ? null : e.target.value });
+              setRefusal(result?.refused ?? null);
+            }}
+            data-testid="port-connection-kind"
+          >
+            <option value="">Not one</option>
+            {CONNECTION_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {CONNECTION_KIND_WORD[k]}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="drawing-editor__field-value">{kind !== '' ? (CONNECTION_KIND_WORD[kind as ConnectionKind] ?? kind) : ABSENT}</span>
+        )}
+        {refusal != null ? <div style={CAUTION_STYLE}>{refusal}</div> : null}
+      </div>
+      {(kind !== '' || port.circuit !== undefined || port.carrier !== undefined) && (
+        <>
+          <div className="drawing-editor__field">
+            <div className="drawing-editor__field-label">Circuit</div>
+            <EditableValue value={port.circuit ?? ''} placeholder={ABSENT} editorKind="text" onCommit={edit ? (v) => edit({ kind: 'port', id: port.id, field: 'circuit', value: v }) : undefined} />
+          </div>
+          <div className="drawing-editor__field">
+            <div className="drawing-editor__field-label">Carrier</div>
+            <EditableValue value={port.carrier ?? ''} placeholder={ABSENT} editorKind="text" onCommit={edit ? (v) => edit({ kind: 'port', id: port.id, field: 'carrier', value: v }) : undefined} />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Sign-off r109: the speed the port is set to (10G, 2.5G, 1G). The Links lens weighs its line by it, and the
  * Diagram tags it where the cable meets the device. Not for console or power ports. */
 function PortSpeedField({ port, actions }: { port: PortView; actions: EditorActions }) {
@@ -590,12 +649,22 @@ function PortCableSection({ view, port, actions }: { view: ClosetView; port: Por
 /** 'each' marks every field (the canvas panel); 'once' leaves it to the page, which says it once (Inventory). */
 export const TypedNoteMode = createContext<'each' | 'once'>('each');
 
-/** `why` adds the reason. The first mark a panel shows gives it, so the two words are never met unexplained. */
-function TypedNote({ shown, why = false }: { shown: boolean; why?: boolean }) {
+/** The mode outside a device panel's tabs, which set 'once' for their own fields. The panel's single note reads this. */
+const PanelTypedMode = createContext<'each' | 'once'>('each');
+
+function KeepTypedMode({ children }: { children: ReactNode }) {
   const mode = useContext(TypedNoteMode);
-  if (!shown || mode === 'once') return null;
+  return <PanelTypedMode.Provider value={mode}>{children}</PanelTypedMode.Provider>;
+}
+
+/** `why` adds the reason. The first mark a panel shows gives it, so the two words are never met unexplained.
+ *  `panel` is the device panel's one note for all its fields: muted, at the foot of Details. */
+function TypedNote({ shown, why = false, panel = false }: { shown: boolean; why?: boolean; panel?: boolean }) {
+  const fieldMode = useContext(TypedNoteMode);
+  const panelMode = useContext(PanelTypedMode);
+  if (!shown || (panel ? panelMode : fieldMode) === 'once') return null;
   return (
-    <div style={TYPED_NOTE_STYLE}>
+    <div style={TYPED_NOTE_STYLE} className={panel ? 'drawing-editor__typed-foot' : undefined}>
       <strong style={{ color: 'var(--ink)', fontWeight: 700 }}>Stored as typed.</strong>
       {why ? ` ${TYPED_WHY}` : ''}
     </div>
@@ -847,7 +916,7 @@ function PlacedOnControl({ itemId, placement, view, actions }: PlacedOnControlPr
       <div className="drawing-editor__field">
         <div className="drawing-editor__field-label">Placed on</div>
         {placement.kind === 'none' ? <Field label="Placed" value={ABSENT} /> : null}
-        {placement.kind === 'rack' ? <Field label="Unit" value={`U${placement.positionU}`} /> : null}
+        {placement.kind === 'rack' ? <Field label="Unit" value={placement.spotUnknown ? 'not known yet' : `U${placement.positionU}`} /> : null}
         {placement.kind === 'shelf' ? <Field label="Slot" value={String(placement.slot)} /> : null}
         {(placement.kind === 'surface' || placement.kind === 'board') && placement.xMm != null && placement.yMm != null ? (
           <Field label="Position" value={`${placement.xMm}mm, ${placement.yMm}mm`} />
@@ -871,7 +940,7 @@ function PlacedOnControl({ itemId, placement, view, actions }: PlacedOnControlPr
     setAsking(kind);
     if (kind === 'rack') {
       setRackId(placement.kind === 'rack' ? placement.rackId : (racks[0]?.id ?? ''));
-      setPositionU(placement.kind === 'rack' ? String(placement.positionU) : '1');
+      setPositionU(placement.kind === 'rack' && !placement.spotUnknown ? String(placement.positionU) : '1');
     } else if (kind === 'shelf') {
       setShelfId(placement.kind === 'shelf' ? placement.shelfId : (shelves[0]?.id ?? ''));
       setSlot(placement.kind === 'shelf' ? String(placement.slot) : '0');
@@ -959,14 +1028,14 @@ function PlacedOnControl({ itemId, placement, view, actions }: PlacedOnControlPr
       </div>
 
       {placement.kind === 'none' ? <Field label="Placed" value={ABSENT} /> : null}
-      {placement.kind === 'rack' ? <Field label="Unit" value={`U${placement.positionU}`} /> : null}
+      {placement.kind === 'rack' ? <Field label="Unit" value={placement.spotUnknown ? 'not known yet' : `U${placement.positionU}`} /> : null}
       {placement.kind === 'shelf' ? <Field label="Slot" value={String(placement.slot)} /> : null}
       {(placement.kind === 'surface' || placement.kind === 'board') && placement.xMm != null && placement.yMm != null ? (
         <Field label="Position" value={`${placement.xMm}mm, ${placement.yMm}mm`} />
       ) : null}
       {/* r116: "Take it out" left the device menu and sits beside the placement it undoes. */}
       {placement.kind !== 'none' ? (
-        <button type="button" className="btn-quiet" onClick={() => commit(takeOutChange(itemId))}>
+        <button type="button" className="btn-quiet drawing-editor__side-action" onClick={() => commit(takeOutChange(itemId))}>
           {DEVICE_WORDS.takeOut}
         </button>
       ) : null}
@@ -1175,7 +1244,13 @@ function AddSketchPortForm({ chassisId, actions }: { chassisId: string; actions:
 
 /** The unit's ports in words, so the plate can stay clean: connector, count,
  * numbers, rows and where they sit. */
+/** The top of the Ports tab on Inventory's page (`PanelPortsSlot`); nothing in the canvas panel. */
+function PortsTop() {
+  return <>{useContext(PanelPortsSlot)}</>;
+}
+
 function PortsInWords({ chassis }: { chassis: ChassisView }) {
+  const slotted = useContext(PanelPortsSlot) != null;
   const lines = useMemo(() => {
     const out: string[] = [];
     for (const face of PORT_FACE_VALUES) {
@@ -1185,7 +1260,8 @@ function PortsInWords({ chassis }: { chassis: ChassisView }) {
     }
     return out;
   }, [chassis.ports, chassis.heightU, chassis.hostname]);
-  if (lines.length === 0) return null;
+  // On Inventory's page the table of ports says it all, row by row.
+  if (slotted || lines.length === 0) return null;
   return (
     <div className="drawing-editor__field">
       <div className="drawing-editor__field-label">Ports on this unit</div>
@@ -1259,12 +1335,36 @@ type PanelTab = {
   body: ReactNode;
   /** Shown only while this lens is lit. */
   lens?: 'routing';
-  /** Shown only where devices can be read (ADR-0082): a saved design on a server that reads them. */
-  needs?: 'reading';
+  /** Shown only where devices can be read (ADR-0082): a saved design on a server that reads them; or, for
+   * 'history', where a design is open to read the changes from. */
+  needs?: 'reading' | 'history';
 };
 
-/** 'flat' where the page around the panel already has tabs of its own (Inventory's item page). */
+/** 'flat' where the page around the panel already has tabs of its own (Inventory's page for a thing that is not a device). */
 export const PanelTabsMode = createContext<'tabs' | 'flat'>('tabs');
+
+/** UI review r1 (ui-r1-editor-lens): Inventory's page holds the open tab in its address, so Back lands on it. With
+ * this given the panel's tabs follow it instead of the tab last opened in this browser. */
+export const PanelTabsControl = createContext<{ tab: string | null; onTab: (id: string) => void } | null>(null);
+
+/** What Inventory's page, the panel at full width, puts at the top of the Ports tab in place of the ports in words:
+ * what the device is plugged into, its ties and the table of its ports. */
+export const PanelPortsSlot = createContext<ReactNode>(null);
+
+/** A tab's label with its count beside it, as Inventory's lists show theirs. No count, or none yet: the word alone. */
+function Counted({ word, count }: { word: string; count: number }) {
+  return (
+    <>
+      {word}
+      {count > 0 ? (
+        <>
+          {' '}
+          <span className="drawing-tabs__count">{count}</span>
+        </>
+      ) : null}
+    </>
+  );
+}
 
 /** Brings a details-panel tab forward: `detail.tab` is its id ("ports", "details"). */
 export const SHOW_PANEL_TAB = 'fathom:panel-tab';
@@ -1310,13 +1410,22 @@ let lastTab: string | null = loadJsonPref(PANEL_TAB_KEY, (raw) => (typeof raw ==
 
 function PanelTabs({ tabs: all, initial }: { tabs: readonly PanelTab[]; initial?: string }) {
   const mode = useContext(PanelTabsMode);
+  const control = useContext(PanelTabsControl);
   // A lens's own tab shows only while that lens is lit, and is the one shown first then (sign-off r101).
   const routingLit = useRoutingLit();
   const readingShown = useReadingShown();
-  const tabs = all.filter((t) => (t.lens == null || (t.lens === 'routing' && routingLit)) && (t.needs == null || readingShown));
+  const historyShown = useHistoryShown();
+  const tabs = all.filter(
+    (t) => (t.lens == null || (t.lens === 'routing' && routingLit)) && (t.needs == null || (t.needs === 'reading' ? readingShown : historyShown)),
+  );
   const lensTab = tabs.find((t) => t.lens != null)?.id;
-  const [picked, setPickedState] = useState(lensTab ?? initial ?? lastTab ?? tabs[0].id);
+  const [pickedHere, setPickedState] = useState(lensTab ?? initial ?? lastTab ?? tabs[0].id);
+  const picked = control != null ? (control.tab ?? lensTab ?? initial ?? tabs[0].id) : pickedHere;
   const setPicked = (id: string) => {
+    if (control != null) {
+      control.onTab(id);
+      return;
+    }
     lastTab = id;
     saveJsonPref(PANEL_TAB_KEY, id);
     setPickedState(id);
@@ -1565,7 +1674,7 @@ function SwapModelControl({ chassisId, current, catalogue, actions }: { chassisI
             </button>
           </div>
         ) : null}
-        <button type="button" className="btn-quiet" onClick={() => setIsOpen(true)}>
+        <button type="button" className="btn-quiet drawing-editor__side-action" onClick={() => setIsOpen(true)}>
           {current ? DEVICE_WORDS.swapModel : DEVICE_WORDS.giveModel}
         </button>
       </>
@@ -1816,7 +1925,7 @@ export function TagsSection({ ownerId, actions }: { ownerId: string; actions: Ed
   const suggestions = actions.allTags ? actions.allTags() : [];
 
   return (
-    <div className="drawing-editor__field">
+    <div className="drawing-editor__field drawing-editor__field--tags">
       <div className="drawing-editor__field-label">Tags</div>
       <TagChips
         key={ownerId}
@@ -1948,7 +2057,7 @@ export function FieldsSection({ ownerId, actions }: { ownerId: string; actions: 
           </div>
         ) : rows.length > 0 ? (
           // With no fields yet, the empty state above carries the button.
-          <button type="button" onClick={() => setAdding(true)}>
+          <button type="button" className="btn-quiet drawing-editor__side-action" onClick={() => setAdding(true)}>
             + Add a field
           </button>
         ) : null
@@ -1999,20 +2108,22 @@ function AddNoteForm({
         onPaste={() => setHadPaste(true)}
         onDrop={() => setHadPaste(true)}
         data-gate="self"
-        placeholder="add a note"
+        placeholder="Add a note"
         rows={2}
         disabled={busy}
       />
-      <div style={{ display: 'flex', gap: 'var(--s2)' }}>
-        <button type="button" disabled={busy} onClick={() => void commit('typed')}>
-          add typed
+      <div className="drawing-editor__note-actions">
+        {/* UI review r1 (polish): plain words for the two doors. Which door a draft takes is unchanged: a real paste
+            into the box (`hadPaste`) still sends it through the gate whichever button is pressed. */}
+        <button type="button" className="btn" disabled={busy} onClick={() => void commit('typed')}>
+          Add note
         </button>
         {/* ADR-0053 §6 — "pasted note text goes through the gate": this
             button confirms a paste that a real `onPaste` on the textarea
             above has already marked (`hadPaste`) — the button alone no
             longer decides which door the text goes through. */}
-        <button type="button" disabled={busy} onClick={() => void commit('pasted')}>
-          add pasted
+        <button type="button" className="btn-quiet" disabled={busy} onClick={() => void commit('pasted')}>
+          Add, with credentials removed
         </button>
       </div>
       {refusal != null ? <div style={CAUTION_STYLE}>{refusal}</div> : null}
@@ -2178,7 +2289,7 @@ function panelFor(
         <RackHeightControl rack={rack} actions={actions} />
         <Field label="Numbering" value={rack.unitNumbering} />
         <Field label="Used" value={`${usedU} of ${rack.heightU}U`} />
-        <Field label="Devices" value={String(rack.chassis.length)} />
+        <Field label="Devices" value={String(rackDevices(rack).length)} />
         <Field label="Shelves" value={String(rack.shelves.length)} />
 
         <div className="drawing-editor__field">
@@ -2374,7 +2485,7 @@ function panelFor(
   if (device != null) {
     const { chassis, rack, where } = device;
     const topU = chassis.positionU + chassis.heightU - 1;
-    const uRange = chassis.heightU === 1 ? `U${chassis.positionU}` : `U${chassis.positionU}–U${topU}`;
+    const uRange = rackSpot(chassis, (c) => (c.heightU === 1 ? `U${c.positionU}` : `U${c.positionU}–U${topU}`));
     // `chassis.sketch` (`document/view.ts`) only reads `true` once at least
     // one port exists — right for the box on the plate (nothing to mark
     // "typed" with zero ports), wrong for the editor: a device
@@ -2386,7 +2497,7 @@ function panelFor(
     // derives locally for its own `sketch` for the identical reason.
     const chassisSketch = chassis.model === '';
     const kindLine = [chassis.role, rack ? `${rack.label}, ${uRange}` : (where ?? 'not placed')].filter(Boolean).join(' · ');
-    const sub = [[chassis.vendor, chassis.model].filter(Boolean).join(' '), connectorCounts(chassis.ports)].filter(Boolean).join(' · ');
+    const sub = [[vendorName(chassis.vendor), chassis.model].filter(Boolean).join(' '), connectorCounts(chassis.ports)].filter(Boolean).join(' · ');
     return (
       <div className="drawing-editor__panel drawing-editor__panel--tabbed drawing-editor__panel--device">
         {/* r31 pictures: what and where in one small line, the name, what it is, then its state as chips. */}
@@ -2438,13 +2549,13 @@ function panelFor(
             {chassisSketch ? <span className="dev-tag">No catalogue model</span> : null}
           </div>
           <ReadLine deviceId={chassis.deviceId} />
+          <StatusLine chassisId={chassis.id} />
           <ReadDialogHost deviceId={chassis.deviceId} />
-          {/* r30-device: said once for the whole panel, not under every field. */}
-          <TypedNote shown={[chassis.hostname, chassis.role, chassis.serial, chassis.managementAddress].some((v) => (v ?? '').length > 0)} why />
         </div>
         <PanelFaceplate chassis={chassis} view={view} />
 
         {/* A new sketch has nothing to show but its ports, so it opens there. */}
+        <KeepTypedMode>
         <TypedNoteMode.Provider value="once">
         <PanelTabs
           key={chassis.id}
@@ -2500,6 +2611,11 @@ function panelFor(
                     sections={{
                       connections: <ConnectionsSection chassis={chassis} view={view} actions={actions} />,
                       power: <PowerSection id={chassis.deviceId} />,
+                      virtual: <VirtualAddressesSection deviceId={chassis.deviceId} role={chassis.role} />,
+                      containers: <ContainersSection deviceId={chassis.deviceId} actions={actions} />,
+                      hostnames: <HostnamesSection deviceId={chassis.deviceId} actions={actions} />,
+                      dns: <DnsSection deviceId={chassis.deviceId} actions={actions} />,
+                      wifi: <WifiSection deviceId={chassis.deviceId} actions={actions} />,
                       management: (
                         <Fold title="Management" summary={chassis.managementAddress || 'no address'} testId="management-fold">
                           <div className="drawing-editor__field">
@@ -2526,16 +2642,23 @@ function panelFor(
                       photo: <DevicePhoto ownerId={chassis.deviceId} name={chassis.hostname || UNNAMED_HOSTNAME} folded />,
                     }}
                   />
+                  {/* r30-device: said once for the whole panel. UI review r1 (polish): at the foot of Details, muted,
+                      rather than heading every device. */}
+                  <TypedNote
+                    panel
+                    shown={[chassis.hostname, chassis.role, chassis.serial, chassis.managementAddress].some((v) => (v ?? '').length > 0)}
+                    why
+                  />
 
                 </>
               ),
             },
             {
               id: 'ports',
-              label: 'Ports',
+              label: <Counted word="Ports" count={chassis.ports.length} />,
               body: (
                 <>
-                  <Field label="Ports" value={chassis.ports.length > 0 ? `${chassis.ports.filter((p) => p.cable != null).length} of ${chassis.ports.length} cabled` : 'None yet'} />
+                  <PortsTop />
                   {/* Sign-off r60: an empty tab says what to do next. */}
                   {chassis.ports.length === 0 ? (
                     <p className="drawing-editor__empty-next" data-testid="ports-empty">
@@ -2620,7 +2743,7 @@ function panelFor(
             },
             {
               id: 'notes',
-              label: 'Notes',
+              label: <Counted word="Notes" count={actions.notesOf ? actions.notesOf(chassis.deviceId).length : 0} />,
               body: (
                 <>
                   <FieldsSection ownerId={chassis.deviceId} actions={actions} />
@@ -2630,14 +2753,27 @@ function panelFor(
                       `chassis.deviceId`, not `chassis.id`. */}
                   <NotesSection ownerId={chassis.deviceId} actions={actions} />
                   <TagsSection ownerId={chassis.deviceId} actions={actions} />
-                  <DocsSection ownerId={chassis.deviceId} model={chassis.model} />
 
                 </>
               ),
             },
+            {
+              // #59: the device's own page and every doc on it or naming it.
+              id: 'docs',
+              label: <DocsTabLabel ownerId={chassis.deviceId} model={chassis.model} />,
+              body: <DocsSection ownerId={chassis.deviceId} model={chassis.model} />,
+            },
+            {
+              // UI review r1 (ui-r1-editor-lens): History here too, so the panel and Inventory's page have the same tabs.
+              id: 'history',
+              label: 'History',
+              needs: 'history',
+              body: <HistoryList ids={[chassis.deviceId, chassis.id, ...chassis.ports.map((p) => p.id)]} />,
+            },
           ]}
         />
         </TypedNoteMode.Provider>
+        </KeepTypedMode>
 
         {tail}
         {links ? <div className="drawing-editor__footer dev-panel__foot">{links}</div> : null}
@@ -2769,6 +2905,9 @@ function panelFor(
         ) : null}
 
         <PowerSection id={fixture.id} />
+        {fixture.kind === 'chassis' ? <HostnamesSection deviceId={fixture.id} actions={actions} /> : null}
+        {fixture.kind === 'chassis' ? <DnsSection deviceId={fixture.id} actions={actions} /> : null}
+        {fixture.kind === 'chassis' ? <WifiSection deviceId={fixture.id} actions={actions} /> : null}
 
         <PlacedOnControl itemId={fixture.id} placement={placement} view={view} actions={actions} />
 
@@ -2913,6 +3052,7 @@ function panelFor(
         <PortSpeedField port={port} actions={actions} />
         <PortMacField port={port} actions={actions} />
         <PortConsoleField port={port} actions={actions} />
+        <PortConnectionPointField port={port} actions={actions} />
         <FieldsSection ownerId={port.id} actions={actions} />
         <NotesSection ownerId={port.id} actions={actions} />
         <TagsSection ownerId={port.id} actions={actions} />
@@ -2936,6 +3076,7 @@ function panelFor(
         <PortSpeedField port={port} actions={actions} />
         <PortMacField port={port} actions={actions} />
         <PortConsoleField port={port} actions={actions} />
+        <PortConnectionPointField port={port} actions={actions} />
         <FieldsSection ownerId={port.id} actions={actions} />
         <NotesSection ownerId={port.id} actions={actions} />
         <TagsSection ownerId={port.id} actions={actions} />
@@ -2958,6 +3099,7 @@ function panelFor(
       <PortSpeedField port={port} actions={actions} />
         <PortMacField port={port} actions={actions} />
       <PortConsoleField port={port} actions={actions} />
+        <PortConnectionPointField port={port} actions={actions} />
       <FieldsSection ownerId={port.id} actions={actions} />
       <NotesSection ownerId={port.id} actions={actions} />
       <TagsSection ownerId={port.id} actions={actions} />

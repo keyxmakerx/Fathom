@@ -12,6 +12,7 @@ import { fileLoader } from '../../engine/wasm';
 import { gatedInsert, oneLine, spliceAt, type Redact } from '../paste/gatedPaste';
 import { gatePastedTable, parseTable, planPaste, splitRowNote, withoutUntickedSplitRows } from './paste';
 import type { Column } from './kinds';
+import { treeDictionaries } from '../../engine/treeDictionaries';
 
 const WASM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../public/engine/fathom_wasm.wasm');
 const SECRET = 'Sup3rS3cret!';
@@ -21,7 +22,7 @@ describe('pasted text passes the real gate', () => {
   let real: Redact;
   beforeAll(async () => {
     if (!existsSync(WASM)) throw new Error(`${WASM} is missing; run bash scripts/build-wasm.sh first. This suite does not fall back to a stub.`);
-    const engine = await Engine.init(fileLoader(WASM));
+    const engine = await Engine.init(fileLoader(WASM), treeDictionaries());
     real = async (t) => engine.redactText(t).text;
   });
 

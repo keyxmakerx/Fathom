@@ -8,6 +8,7 @@ import './index.css';
 import './components/organisation/organisation.css';
 import { OrgTagsView } from './components/organisation/OrgTagsPage';
 import { shownRail } from './components/organisation/stewardRail';
+import { SideRail } from './components/ui/SideRail';
 import type { TagEstate } from './api/orgTags';
 
 const data: TagEstate = {
@@ -30,18 +31,15 @@ const notice = new URLSearchParams(location.search).get('notice');
 function Page() {
   return (
     <div className="org">
-      <nav className="org-rail" aria-label="Steward">
-        {shownRail({ waitingReady: true, organisationSteward: true }).map((group) => (
-          <div className="org-rail__group" key={group.heading} role="group" aria-label={group.heading}>
-            <div className="org-rail__heading">{group.heading}</div>
-            {group.entries.map((entry) => (
-              <button key={entry.page} type="button" className={entry.page === 'tags' ? 'org-rail__item org-rail__item--on' : 'org-rail__item'}>
-                {entry.label}
-              </button>
-            ))}
-          </div>
-        ))}
-      </nav>
+      <SideRail
+        label="Steward"
+        current="tags"
+        onSelect={() => undefined}
+        groups={shownRail({ waitingReady: true, organisationSteward: true }).map((group) => ({
+          heading: group.heading,
+          items: group.entries.map((entry) => ({ key: entry.page, label: entry.label })),
+        }))}
+      />
       <div className="org__body">
         <OrgTagsView
           data={data}

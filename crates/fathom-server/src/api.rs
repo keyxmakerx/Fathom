@@ -151,7 +151,8 @@ async fn challenge_handler(
 
 /// `POST /session`: sign-in.
 ///
-/// Body, **nine fields** (ADR-0057 decision 6):
+/// Body, **nine fields** (ADR-0057 decision 6), or ten with a passkey assertion appended
+/// (ADR-0100, `passkeys::parse_assertion`):
 /// `LP(principal_kind) ‖ LP(session_pubkey) ‖ LP(nonce) ‖ LP(evidence_sig)
 ///  ‖ LP(password) ‖ LP(totp_code) ‖ LP(account_session_id)
 ///  ‖ LP(account_session_sig) ‖ LP(grace_token)`. The last three are empty on the
@@ -172,8 +173,8 @@ async fn challenge_handler(
 /// handler and `credentials.rs`'s routes and fails the build if a password-shaped
 /// field appears in any other handler in `api.rs`, `admin.rs` or `operators.rs`.
 ///
-/// **The count is exact**: `read_fields(&body, 9)` refuses eight or ten fields, so
-/// a client of the wrong shape is told so, not silently truncated.
+/// **The count is exact**: nine or ten, nothing else, so a client of the wrong shape is
+/// told so, not silently truncated.
 async fn sign_in_handler(
     State(state): State<ApiState>,
     request: Request,
@@ -190,7 +191,9 @@ async fn sign_in_handler(
     let body = axum::body::to_bytes(request.into_body(), MAX_SIGNED_BODY)
         .await
         .map_err(|_| Refusal::from(SessionError::Malformed("request body")))?;
-    let fields = read_fields(&body, 9)?;
+    // ADR-0100: a tenth field, the passkey assertion, is appended for a client that has one;
+    // nine is still exact for every client that does not.
+    let fields = read_fields(&body, 10).or_else(|_| read_fields(&body, 9))?;
     let kind = principal_kind(&fields[0])?;
     let nonce = thirty_two(&fields[2], "nonce")?;
     let password = field_text(&fields[4], "credential")?;
@@ -199,21 +202,25 @@ async fn sign_in_handler(
     let totp_code = field_text(&fields[5], "verification code")?;
     let account_session_id = field_text(&fields[6], "account session")?;
 
+    let passkey: &[u8] = fields.get(9).map(Vec::as_slice).unwrap_or(&[]);
     let signed_in = state
         .sessions
-        .sign_in_with_credentials(&sessions::SignInAttempt {
-            kind,
-            session_pubkey: &fields[1],
-            nonce: &nonce,
-            evidence_sig: &fields[3],
-            password: &password,
-            totp_code: &totp_code,
-            source: &source,
-            account_session_id: &account_session_id,
-            account_session_sig: &fields[7],
-            grace_token: &fields[8],
-            user_agent: &user_agent,
-        })
+        .sign_in_with_second_factor(
+            &sessions::SignInAttempt {
+                kind,
+                session_pubkey: &fields[1],
+                nonce: &nonce,
+                evidence_sig: &fields[3],
+                password: &password,
+                totp_code: &totp_code,
+                source: &source,
+                account_session_id: &account_session_id,
+                account_session_sig: &fields[7],
+                grace_token: &fields[8],
+                user_agent: &user_agent,
+            },
+            passkey,
+        )
         .await?;
 
     let mut out = Vec::with_capacity(96);
@@ -423,6 +430,8 @@ pub struct CredentialApiState {
     /// The server's one epoch watch, for the admin routes' Steward check
     /// ([`SessionStore::is_organisation_steward`]).
     pub watch: Arc<EpochWatch>,
+    /// ADR-0100. `None` answers every passkey route as unavailable.
+    pub passkeys: Option<Arc<crate::passkeys::PasskeyStore>>,
 }
 
 /// The credential routes, to `merge` into the main router.
@@ -440,6 +449,14 @@ pub fn credential_router(state: CredentialApiState) -> Router {
         .route("/credentials/key", post(register_key_handler))
         .route("/credentials/totp/enrol", post(enrol_totp_handler))
         .route("/credentials/totp/confirm", post(confirm_totp_handler))
+        // ADR-0100: passkeys beside the app code.
+        .route(
+            "/credentials/passkeys",
+            axum::routing::get(list_passkeys_handler),
+        )
+        .route("/credentials/passkeys/begin", post(begin_passkey_handler))
+        .route("/credentials/passkeys/finish", post(finish_passkey_handler))
+        .route("/credentials/passkeys/remove", post(remove_passkey_handler))
         .route("/credentials/reset", post(request_reset_handler))
         .route("/credentials/reset/redeem", post(redeem_reset_handler))
         .route("/enrolment/operator/setup", post(operator_setup_handler))
@@ -465,6 +482,10 @@ pub fn credential_router(state: CredentialApiState) -> Router {
         .route(
             "/organisations/{organisation}/members/{account}/sessions/end-all",
             post(admin_end_member_sessions_handler),
+        )
+        .route(
+            "/organisations/{organisation}/sessions",
+            axum::routing::get(admin_list_organisation_sessions_handler),
         )
         .route(
             "/organisations/{organisation}/sessions/end-all",
@@ -1104,10 +1125,58 @@ async fn admin_list_member_sessions_handler(
     let session = verified(&state, &signed).await?;
     let member = admin_over_member(&state, &session, &organisation, &account).await?;
     let _ = read_fields(&signed.body, 0)?;
-    let list = state.sessions.list_sessions_of(&member).await?;
+    // Only sessions that have opened this organisation, with no address (#86, `0090`).
+    let (found, _) = state
+        .sessions
+        .list_in_organisation(&organisation_text(&organisation)?, Some(&member))
+        .await?;
+    let list: Vec<sessions::SessionSummary> = found.into_iter().map(|s| s.summary).collect();
     // Never this admin's own session on someone else's account: `""` equals no real
     // session id.
     Ok(bytes_response(write_session_summaries(&list, "")))
+}
+
+/// The organisation id in its canonical text, from path text a Steward check has already
+/// parsed: the form `session_organisations` and `memberships` store.
+fn organisation_text(organisation: &str) -> Result<String, Refusal> {
+    let tenant: OrganisationId = organisation
+        .parse()
+        .map_err(|_| Refusal::from(SessionError::Malformed("organisation id")))?;
+    Ok(tenant.to_string())
+}
+
+/// `GET /organisations/{organisation}/sessions`: #50's Signed-in browsers for the whole
+/// organisation (ASVS 5.0.0 7.4.5), for a Steward of its root. Only sessions that have opened
+/// this organisation, of people still in it, with no address (#86). No body.
+///
+/// Answer: `u32(count) ‖ u8(more)` then per row `LP(account) ‖` one
+/// [`write_session_summary`] record (address class empty, address changed 0, current 1 for the
+/// asker's own session). `more` is 1 when the organisation has more live sessions than
+/// [`sessions::ORGANISATION_SESSIONS_MAX`].
+async fn admin_list_organisation_sessions_handler(
+    State(state): State<CredentialApiState>,
+    Path(organisation): Path<String>,
+    signed: Signed,
+) -> Result<Response, CredentialRefusal> {
+    let session = verified(&state, &signed).await?;
+    let tenant = require_organisation_steward(&state, &session, &organisation).await?;
+    let _ = read_fields(&signed.body, 0)?;
+    let (found, more) = state
+        .sessions
+        .list_in_organisation(&tenant.to_string(), None)
+        .await?;
+    let mut out = Vec::with_capacity(16 + 128 * found.len());
+    crypto::u32_le(&mut out, found.len() as u32);
+    out.push(u8::from(more));
+    for row in &found {
+        crypto::lp(&mut out, row.account.as_bytes());
+        write_session_summary(
+            &mut out,
+            &row.summary,
+            row.summary.session_id == session.id(),
+        );
+    }
+    Ok(bytes_response(out))
 }
 
 /// Refuses an admin ending route whose `member` is the caller: ending one's own
@@ -1124,9 +1193,205 @@ fn refuse_administering_self(session: &VerifiedSession, member: &str) -> Option<
     }
 }
 
-/// The admin's own current authenticator code (ASVS 5.0.0 7.4.5), charged,
-/// checked and refunded as `end_own_session_handler` does, but keyed to the
-/// ADMIN's account, never the member's.
+// ---- ADR-0100: passkeys ----
+
+/// A passkey route's refusal: a sentence the Account page shows, never a WebAuthn detail.
+fn passkey_refusal(e: crate::passkeys::PasskeyError) -> Response {
+    use crate::passkeys::PasskeyError as E;
+    match e {
+        E::Unavailable
+        | E::AppCodeFirst
+        | E::TooMany
+        | E::ChallengeRefused
+        | E::AlreadyRegistered => {
+            tracing::info!(reason = %e, "passkey act refused");
+            refusal_text(StatusCode::CONFLICT, &e.to_string())
+        }
+        E::Refused(_) | E::Name => {
+            tracing::info!(reason = %e, "passkey act refused");
+            refusal_text(StatusCode::BAD_REQUEST, &e.to_string())
+        }
+        E::NoSuchPasskey => refusal_text(StatusCode::NOT_FOUND, "no such passkey"),
+        E::CurrentPasswordRefused => {
+            tracing::info!(reason = %e, "passkey act refused");
+            refusal_text(StatusCode::FORBIDDEN, "current password refused")
+        }
+        E::NotAnAccountSession => refusal_text(StatusCode::FORBIDDEN, "not authorised"),
+        E::Unverifiable(_) | E::Corrupt(_) | E::Db(_) | E::Pool(_) => {
+            tracing::error!(reason = %e, "passkey act failed");
+            refusal_text(StatusCode::INTERNAL_SERVER_ERROR, "refused")
+        }
+    }
+}
+
+fn passkey_store(
+    state: &CredentialApiState,
+) -> Result<&Arc<crate::passkeys::PasskeyStore>, crate::passkeys::PasskeyError> {
+    state
+        .passkeys
+        .as_ref()
+        .ok_or(crate::passkeys::PasskeyError::Unavailable)
+}
+
+/// `GET /credentials/passkeys`. No body. Answer: `LP(rp_id)` (empty when passkeys are
+/// unavailable) ‖ `u32(n)` ‖ n × (`LP(id) ‖ LP(name) ‖ u64(created) ‖ u64(last_used)
+/// ‖ u32(flags)`), flags 1 synced-capable (BE), 2 synced now (BS), 4 user verified at creation.
+async fn list_passkeys_handler(
+    State(state): State<CredentialApiState>,
+    signed: Signed,
+) -> Result<Response, CredentialRefusal> {
+    let session = verified(&state, &signed).await?;
+    require_account(&session)?;
+    let _ = read_fields(&signed.body, 0)?;
+    let mut out = Vec::new();
+    let Some(store) = state.passkeys.as_ref() else {
+        crypto::lp(&mut out, b"");
+        crypto::u32_le(&mut out, 0);
+        return Ok(bytes_response(out));
+    };
+    let listed = match store.list(&session).await {
+        Ok(listed) => listed,
+        Err(e) => return Ok(passkey_refusal(e)),
+    };
+    let rp_id = store
+        .relying_party()
+        .map(|rp| rp.rp_id.as_str())
+        .unwrap_or("");
+    crypto::lp(&mut out, rp_id.as_bytes());
+    crypto::u32_le(&mut out, listed.len() as u32);
+    for p in &listed {
+        crypto::lp(&mut out, p.id.as_bytes());
+        crypto::lp(&mut out, p.name.as_bytes());
+        crypto::u64_le(&mut out, p.created_at_unix.max(0) as u64);
+        crypto::u64_le(&mut out, p.last_used_at_unix.max(0) as u64);
+        let flags = u32::from(p.backup_eligible)
+            | u32::from(p.backup_state) << 1
+            | u32::from(p.user_verified) << 2;
+        crypto::u32_le(&mut out, flags);
+    }
+    Ok(bytes_response(out))
+}
+
+/// `POST /credentials/passkeys/begin`. Body: `LP(current_password) ‖ LP(code)`, the code the
+/// current app code or a backup code, checked and charged as `POST /sessions/end` does, and the
+/// password checked after it (ADR-0057 decision 3's shape). Answer: `LP(challenge) ‖
+/// LP(rp_id) ‖ LP(user_handle) ‖ LP(user_name) ‖ u32(n) ‖ n × LP(credential_id)`.
+async fn begin_passkey_handler(
+    State(state): State<CredentialApiState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    signed: Signed,
+) -> Result<Response, CredentialRefusal> {
+    let session = verified(&state, &signed).await?;
+    require_account(&session)?;
+    let fields = read_fields(&signed.body, 2)?;
+    let password = field_text(&fields[0], "current password")?;
+    let code = field_text(&fields[1], "verification code")?;
+    let store = match passkey_store(&state) {
+        Ok(store) => store,
+        Err(e) => return Ok(passkey_refusal(e)),
+    };
+    // Refusals that need no secret come first, so none of them spends a recovery code.
+    if let Err(e) = store.precheck(&session).await {
+        return Ok(passkey_refusal(e));
+    }
+    if !admin_current_code(
+        &state,
+        &headers,
+        &extensions,
+        &session.principal_id(),
+        &code,
+    )
+    .await?
+    {
+        return Ok(refusal_text(
+            StatusCode::FORBIDDEN,
+            "verification code refused",
+        ));
+    }
+    let begun = match store.begin(&session, &password).await {
+        Ok(begun) => begun,
+        Err(e) => return Ok(passkey_refusal(e)),
+    };
+    let mut out = Vec::with_capacity(160);
+    crypto::lp(&mut out, &begun.challenge);
+    crypto::lp(&mut out, begun.rp_id.as_bytes());
+    crypto::lp(&mut out, &begun.user_handle);
+    crypto::lp(&mut out, begun.user_name.as_bytes());
+    crypto::u32_le(&mut out, begun.exclude.len() as u32);
+    for id in &begun.exclude {
+        crypto::lp(&mut out, id);
+    }
+    Ok(bytes_response(out))
+}
+
+/// `POST /credentials/passkeys/finish`. Body: `LP(challenge) ‖ LP(clientDataJSON) ‖
+/// LP(attestationObject) ‖ LP(name)`. Answer: `LP(id)`.
+async fn finish_passkey_handler(
+    State(state): State<CredentialApiState>,
+    signed: Signed,
+) -> Result<Response, CredentialRefusal> {
+    let session = verified(&state, &signed).await?;
+    require_account(&session)?;
+    let fields = read_fields(&signed.body, 4)?;
+    let name = field_text(&fields[3], "passkey name")?;
+    let store = match passkey_store(&state) {
+        Ok(store) => store,
+        Err(e) => return Ok(passkey_refusal(e)),
+    };
+    match store
+        .finish(&session, &fields[0], &fields[1], &fields[2], &name)
+        .await
+    {
+        Ok(added) => {
+            let mut out = Vec::with_capacity(32);
+            crypto::lp(&mut out, added.id.as_bytes());
+            Ok(bytes_response(out))
+        }
+        Err(e) => Ok(passkey_refusal(e)),
+    }
+}
+
+/// `POST /credentials/passkeys/remove`. Body: `LP(id) ‖ LP(code)`, the code checked and
+/// charged as for adding one.
+async fn remove_passkey_handler(
+    State(state): State<CredentialApiState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    signed: Signed,
+) -> Result<Response, CredentialRefusal> {
+    let session = verified(&state, &signed).await?;
+    require_account(&session)?;
+    let fields = read_fields(&signed.body, 2)?;
+    let id = field_text(&fields[0], "passkey id")?;
+    let code = field_text(&fields[1], "verification code")?;
+    let store = match passkey_store(&state) {
+        Ok(store) => store,
+        Err(e) => return Ok(passkey_refusal(e)),
+    };
+    if !admin_current_code(
+        &state,
+        &headers,
+        &extensions,
+        &session.principal_id(),
+        &code,
+    )
+    .await?
+    {
+        return Ok(refusal_text(
+            StatusCode::FORBIDDEN,
+            "verification code refused",
+        ));
+    }
+    match store.remove(&session, &id).await {
+        Ok(()) => Ok(empty_response()),
+        Err(e) => Ok(passkey_refusal(e)),
+    }
+}
+
+/// The acting account's own current authenticator code (ASVS 5.0.0 7.4.5), charged,
+/// checked and refunded as `end_own_session_handler` does. Keyed to the account making
+/// the request: the admin's, never the member's; the passkey routes' own (ADR-0100).
 async fn admin_current_code(
     state: &CredentialApiState,
     headers: &HeaderMap,
@@ -1183,7 +1448,12 @@ async fn admin_end_member_session_handler(
     }
     match state
         .sessions
-        .end_one_of(&member, &target_session, Some(&session.principal_id()))
+        .end_one_in_organisation(
+            &organisation_text(&organisation)?,
+            &member,
+            &target_session,
+            &session.principal_id(),
+        )
         .await
     {
         Ok(()) => {}
@@ -1226,31 +1496,16 @@ async fn admin_end_member_sessions_handler(
             "verification code refused",
         ));
     }
-    let mut client = state
-        .sessions
-        .pool()
-        .get()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Pool(e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
+    // Every one of the member's sessions that has opened this organisation (#86), never the
+    // admin's own (`refuse_administering_self` refused that id).
     state
         .sessions
-        .end_other_sessions(
-            &tx,
-            PrincipalKind::Account,
+        .end_member_in_organisation(
+            &organisation_text(&organisation)?,
             &member,
-            // No exception: this ends every one of the member's sessions, never the admin's
-            // own (`refuse_administering_self` refused that id).
-            "",
-            Some(&session.principal_id()),
+            &session.principal_id(),
         )
         .await?;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::from(SessionError::Db(e)))?;
     Ok(empty_response())
 }
 
@@ -1284,7 +1539,7 @@ async fn admin_end_organisation_sessions_handler(
     }
     state
         .sessions
-        .end_all_in_organisation_except(&organisation, &session.principal_id())
+        .end_all_in_organisation_except(&organisation_text(&organisation)?, &session.principal_id())
         .await?;
     Ok(empty_response())
 }
@@ -1465,6 +1720,7 @@ fn source_of(state: &ApiState, headers: &HeaderMap, extensions: &axum::http::Ext
 /// **The sentence is fixed per status and the detail goes to the log.** An
 /// explaining refusal would tell an attacker which check they failed, and
 /// `SessionError`'s Display is for an operator reading a log.
+#[derive(Debug)]
 pub struct Refusal(SessionError);
 
 impl From<SessionError> for Refusal {
@@ -1522,6 +1778,17 @@ impl IntoResponse for Refusal {
             SessionError::SecondFactorNeeded => {
                 tracing::info!(reason = %self.0, "a second factor is needed");
                 (StatusCode::UNAUTHORIZED, "second factor needed\n")
+            }
+            // ADR-0100: the same first line, so an older client still reads it, then the
+            // account's passkey credential ids, base64url, comma-separated.
+            SessionError::SecondFactorNeededWithPasskeys(ids) => {
+                tracing::info!(reason = %self.0, "a second factor is needed");
+                let listed: Vec<String> = ids.iter().map(|id| crate::oauth::b64url(id)).collect();
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    format!("second factor needed\npasskeys {}\n", listed.join(",")),
+                )
+                    .into_response();
             }
             SessionError::NotSigned
             | SessionError::NoSuchSession

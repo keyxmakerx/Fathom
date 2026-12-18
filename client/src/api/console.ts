@@ -12,8 +12,8 @@
 // defines, and `api/placement.ts` holds the two things that needs -- the
 // deployment id and the key itself. What is still NOT here: the seconding
 // half of either verb (a sole operator's request applies on the delay alone,
-// `min(2, live)`), and any route that lists accounts, so this board still
-// shows only the accounts it created itself in this session.
+// `min(2, live)`). Accounts are listed (`GET /admin/accounts`, UI review r1)
+// so the board picks one by name instead of asking for a typed id.
 
 import { parseWork, SITE_DEFAULT_WORK, WORKS, type WorkLevels } from './ai';
 import { concatBytes, lp, readLp, readU64LE, utf8 } from '../crypto/bytes';
@@ -77,6 +77,30 @@ export async function createAccountShell(address: string, displayName: string): 
  * invitation for an existing account, which is also §5.1's reset. The
  * account is named in the path only -- there is deliberately no
  * destination field (`admin.rs`). */
+/** One account as `GET /admin/accounts` lists it. */
+export interface AccountRow {
+  id: string;
+  address: string;
+  displayName: string;
+  disabled: boolean;
+}
+
+/** `GET /admin/accounts`: one line per account, `id \t address \t disabled \t name`. */
+export function parseAccountList(text: string): AccountRow[] {
+  return text
+    .split('\n')
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      const f = line.split('\t');
+      if (f.length < 4) throw new Error(`malformed account line: ${f.length} field(s)`);
+      return { id: f[0], address: f[1], disabled: f[2] === '1', displayName: f.slice(3).join(' ') };
+    });
+}
+
+export async function listAccounts(): Promise<AccountRow[]> {
+  return parseAccountList(new TextDecoder().decode(await signedFetch('GET', '/admin/accounts')));
+}
+
 export async function issueAccountEnrolment(accountId: string): Promise<Invitation> {
   const bytes = await signedFetch('POST', `/admin/accounts/${encodeURIComponent(accountId)}/enrolment`);
   return parseInvitationAnswer(bytes);

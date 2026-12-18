@@ -23,7 +23,9 @@ import { forgetReadSettings } from '../reading/store';
 import { inRange } from '../reading/ranges';
 import { useVault } from '../vault/useVault';
 import { dateTimeLabel } from './model';
+import { Sources, Sweep } from './DiscoverySections';
 import '../reading/reading.css';
+import { PageHeader } from '../ui/PageHeader';
 
 type Load = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; value: DeviceReading };
 
@@ -110,7 +112,7 @@ export function DeviceReadingView({
 
   return (
     <section className="org-page" data-testid="steward-device-reading">
-      <div className="org-page__title">Device reading</div>
+      <PageHeader title="Device reading" />
       <p className="org-field__hint">
         Fathom can read a device with a read-only login you chose, over SNMPv3 or SSH. It never changes one, and everything it reads is a
         suggestion someone accepts. A read goes only to a device’s management address inside a range listed here. Every change is recorded
@@ -201,7 +203,7 @@ export function DeviceReadingView({
                 </select>
               </td>
               <td className="org-table__actions">
-                <button type="button" className="home__btn btn-small" disabled={busy} onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>
+                <button type="button" className="btn btn-small" disabled={busy} onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>
                   Remove
                 </button>
               </td>
@@ -212,7 +214,7 @@ export function DeviceReadingView({
       <div>
         <button
           type="button"
-          className="home__btn btn-small"
+          className="btn btn-small"
           disabled={busy || rows.length >= 64}
           onClick={() => setRows((rs) => [...rs, { cidr: '', snmpPort: '', sshPort: '', login: '' }])}
         >
@@ -234,7 +236,7 @@ export function DeviceReadingView({
       <div>
         <button
           type="button"
-          className="home__btn"
+          className="btn"
           data-testid="device-reading-save"
           disabled={busy || problem !== null || cannotTurnOn}
           onClick={() => 'ranges' in parsed && onSave(on, parsed.ranges)}
@@ -317,7 +319,7 @@ export function EnginesView({
                       {e.state === 'changed' ? (
                         <span>
                           <span className="chg">changed since last read{e.previous ? ` (was …${lastEight(protocol, e.previous)})` : ''}</span>{' '}
-                          <button type="button" className="home__btn btn-small" disabled={busy} onClick={() => onApprove(protocol, [e.address])}>
+                          <button type="button" className="btn btn-small" disabled={busy} onClick={() => onApprove(protocol, [e.address])}>
                             Approve this one
                           </button>
                         </span>
@@ -332,7 +334,7 @@ export function EnginesView({
             <div className="engines__foot">
               <span className="muted">{changed.length ? 'A changed one is never approved with the rest. It is listed on its own.' : ''}</span>
               {fresh.length ? (
-                <button type="button" className="home__btn" disabled={busy} onClick={() => onApprove(protocol, fresh.map((e) => e.address))} data-testid="approve-new">
+                <button type="button" className="btn" disabled={busy} onClick={() => onApprove(protocol, fresh.map((e) => e.address))} data-testid="approve-new">
                   Approve {fresh.length} new
                 </button>
               ) : null}
@@ -390,6 +392,7 @@ export function DeviceReadingPage({ organisationId }: { organisationId: string }
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [round, setRound] = useState(0);
+  const [swept, setSwept] = useState(0);
 
   const reload = useCallback(() => {
     fetchDeviceReading(organisationId).then(
@@ -403,7 +406,7 @@ export function DeviceReadingPage({ organisationId }: { organisationId: string }
   if (load.status === 'error') {
     return (
       <section className="org-page">
-        <div className="org-page__title">Device reading</div>
+        <PageHeader title="Device reading" />
         <p className="home__error" role="alert">
           {load.message}
         </p>
@@ -438,7 +441,13 @@ export function DeviceReadingPage({ organisationId }: { organisationId: string }
         );
       }}
     />
-    {load.value.on ? <Engines organisationId={organisationId} ranges={load.value.ranges} /> : null}
+    {load.value.on ? <Engines key={swept} organisationId={organisationId} ranges={load.value.ranges} /> : null}
+    {load.value.on && load.value.ranges.length > 0 ? (
+      <>
+        <Sweep organisationId={organisationId} ranges={load.value.ranges} onSwept={() => setSwept((n) => n + 1)} />
+        <Sources organisationId={organisationId} ranges={load.value.ranges} />
+      </>
+    ) : null}
     </>
   );
 }

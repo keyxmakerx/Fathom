@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { openElsewhere } from '../../api/estate';
 import { fetchWork, type WorkAnswer, type WorkRow } from '../../api/work';
+import { clashName, unseenWords } from '../../api/workClashes';
 import { ticketHref } from '../../document/work';
 import { coverageSentence } from '../inventory/EverywherePanel';
 import { OrdersSection } from '../orders/OrdersSection';
 import {
   KIND_FILTERS,
   KIND_WORD,
+  busyWords,
+  clashWords, frozenWords,
   isLate,
   numberOf,
   sections,
@@ -19,6 +22,7 @@ import {
   loadFilters,
   saveFilters,
   WORK_EMPTY,
+  WORK_EMPTY_HERE,
   type Filters,
   type KindFilter,
 } from './workModel';
@@ -45,25 +49,34 @@ function remembered(memory: Map<string, WorkAnswer> | undefined, organisationId:
 export function WorkPage({
   organisationId,
   currentDesign = null,
+  designName = '',
+  scoped = false,
   memory,
 }: {
   organisationId: string;
   currentDesign?: string | null;
+  /** The open design's name, so the site menu names it before it has any work. */
+  designName?: string;
+  /** UI review r1 (ui-r1-work): Work as the design's fifth view. It starts on this design's work, and keeps its
+   * own filters for it; "Every site" in the menu gives the whole list, as on Home. */
+  scoped?: boolean;
   /** The last list per organisation, shown at once on coming back while a fresh one is fetched. */
   memory?: Map<string, WorkAnswer>;
 }) {
   const [loaded, setLoaded] = useState<Loaded>(() => remembered(memory, organisationId));
   const [done, setDone] = useState<{ open: boolean; answer: WorkAnswer | null; error: string | null }>({ open: false, answer: null, error: null });
   const store = typeof window === 'undefined' ? undefined : window.sessionStorage;
-  const [filters, setFiltersState] = useState<Filters>(() => loadFilters(store, organisationId));
-  const [filtersFor, setFiltersFor] = useState(organisationId);
-  if (filtersFor !== organisationId) {
-    setFiltersFor(organisationId);
-    setFiltersState(loadFilters(store, organisationId));
+  const filtersDesign = scoped ? currentDesign : null;
+  const filtersKey = `${organisationId}/${filtersDesign ?? ''}`;
+  const [filters, setFiltersState] = useState<Filters>(() => loadFilters(store, organisationId, filtersDesign));
+  const [filtersFor, setFiltersFor] = useState(filtersKey);
+  if (filtersFor !== filtersKey) {
+    setFiltersFor(filtersKey);
+    setFiltersState(loadFilters(store, organisationId, filtersDesign));
   }
   const setFilters = (next: Filters) => {
     setFiltersState(next);
-    saveFilters(store, organisationId, next);
+    saveFilters(store, organisationId, next, filtersDesign);
   };
   const busy = useRef(false);
   const [ordersFull, setOrdersFull] = useState(false);
@@ -119,13 +132,15 @@ export function WorkPage({
     );
   }
   const { answer } = loaded;
-  const { now, coming, counts } = sections(answer.rows, filters, answer.you);
-  const sites = sitesOf(answer.rows);
+  const { now, coming, counts, clashing } = sections(answer.rows, filters, answer.you);
+  const sites = sitesOf(answer.rows, filtersDesign ? { id: filtersDesign, name: designName } : null);
+  const hereOnly = filtersDesign != null && filters.design === filtersDesign;
+  const hereEmpty = hereOnly && !answer.rows.some((r) => r.design === filtersDesign);
   const today = todayIso();
   const doneRows = done.answer ? sections(done.answer.rows, { ...filters }, done.answer.you) : null;
 
   return (
-    <div className="work" data-testid="work-page">
+    <div className={scoped ? 'work work--in-design' : 'work'} data-testid="work-page">
       {orders}
       <div className="work__bar">
         <div className="work__kinds" role="group" aria-label="Kind of work">
@@ -160,11 +175,24 @@ export function WorkPage({
         <label className="work__mine">
           <input type="checkbox" checked={filters.mine} onChange={(e) => setFilters({ ...filters, mine: e.currentTarget.checked })} /> Mine
         </label>
+        {/* Sign-off r105 "also" A: only the work that meets other work, or whose person is on two things then. */}
+        <button
+          type="button"
+          className={filters.clashes ? 'work__chip work__chip--on' : 'work__chip'}
+          aria-pressed={filters.clashes}
+          onClick={() => setFilters({ ...filters, clashes: !filters.clashes })}
+          data-testid="work-clashes-chip"
+        >
+          Clashes <span className="work__count">{clashing}</span>
+        </button>
       </div>
 
-      {answer.rows.length === 0 ? (
+      {answer.rows.length === 0 && !hereOnly ? (
         // No work at any site: say what gathers here and how the first piece starts.
         <EmptyState title="Nothing under way or planned.">{WORK_EMPTY}</EmptyState>
+      ) : hereEmpty ? (
+        // Inside a design with no work of its own: how the first piece starts, and where the rest is.
+        <EmptyState title="Nothing under way or planned in this design.">{WORK_EMPTY_HERE}</EmptyState>
       ) : (
         <>
           <WorkSection title="Now" note="updates live" rows={now} answer={answer} today={today} currentDesign={currentDesign} empty="Nothing under way." />
@@ -233,6 +261,30 @@ function WorkSection({
   );
 }
 
+/** Under a row's title: what it clashes with, its person's other plans then, and work they can't open (r105). */
+function ClashMarks({ row, people }: { row: WorkRow; people: Record<string, string> }) {
+  const clash = clashWords(row);
+  const busy = busyWords(row, people);
+  const frozen = frozenWords(row);
+  if (clash === '' && busy === '' && frozen === '' && row.unseen == null) return null;
+  return (
+    <span className="work__clashes" data-testid="work-clash-marks">
+      {row.clashes.length > 0 ? (
+        <span className="work__clash" title={row.clashes.map((c) => `${clashName(c)}: ${[c.designName ?? 'Unnamed design', ...c.devices.map((d) => d.name)].join(' · ')}`).join('\n')}>
+          {clash}
+        </span>
+      ) : null}
+      {busy !== '' ? <span className="work__clash">{busy}</span> : null}
+      {frozen !== '' ? (
+        <span className="work__clash" data-testid="work-frozen">
+          {frozen}
+        </span>
+      ) : null}
+      {row.unseen ? <span className="work__clash work__clash--unseen">{unseenWords(row.unseen)}</span> : null}
+    </span>
+  );
+}
+
 function WorkItem({ row, answer, late, currentDesign }: { row: WorkRow; answer: WorkAnswer; late: boolean; currentDesign: string | null }) {
   const who = whoOf(row, answer);
   const href = ticketHref(row.ticket);
@@ -256,6 +308,7 @@ function WorkItem({ row, answer, late, currentDesign }: { row: WorkRow; answer: 
           </span>
         ) : null}
         {row.comments > 0 ? <span className="work__comments">{row.comments === 1 ? '1 comment' : `${row.comments} comments`}</span> : null}
+        <ClashMarks row={row} people={answer.people} />
       </span>
       <span className="work__where">{whereOf(row, currentDesign)}</span>
       <span className="work__state">

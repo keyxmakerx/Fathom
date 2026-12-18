@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from 'react';
 
 import type { DesignSummary } from '../../api/designs';
-import type { PlanRules } from '../../api/planApprovals';
 import type { Place, Scope } from '../../api/scopes';
 import { canStewardFor } from '../home/capabilities';
 import { EmptyState } from '../ui/EmptyState';
 import { EstateImport } from './EstateImport';
+import { FolderFreezes, RuleSwitch, type FolderRulesProps } from './FolderRules';
 import { PLACE_ROLES, placeFormLabel, placeFormsFor, placeRoleLabel, takesRole } from './place';
+import { PageHeader } from '../ui/PageHeader';
 
 /** The interface's names for the server's scope kinds (the owner, 2026-09-23). */
 const LEVEL: Record<string, string> = { network: 'Site', building: 'Building', rack: 'Closet' };
@@ -24,61 +25,61 @@ export interface FoldersPanelProps {
   scopeForm: ReactNode;
   /** ADR-0074: a steward sets what kind of place a folder is and its role. Absent, the
    * words are shown but cannot be changed here. */
-  onSetPlace?: (scopeId: string, place: Place) => Promise<void>;
+  onSetPlace?: (scopeId: string, place: Place, servedBy?: string | null) => Promise<void>;
   /** ADR-0074 §8: import sites, buildings and racks from a NetBox export. Absent, no button. */
   estate?: {
     organisationId: string;
     designScopeIds: readonly string[];
     onImported: (made: { scopes: Scope[]; designs: DesignSummary[] }) => void;
   };
-  /** Sign-off r102: a folder's Steward asks for plans there to be approved before they start.
-   * Absent, nothing is shown. */
-  planApproval?: {
-    rules: PlanRules | null;
-    onSet: (scopeId: string, required: boolean) => Promise<void>;
+  /** Sign-off r102 and ADR-0107: a folder's Steward asks for plans there to be approved, stops
+   * clashing work, and sets change freezes. Absent, nothing is shown. */
+  planApproval?: FolderRulesProps;
+  /** Sign-off d49: a folder's Steward keeps its designs' trail to people who can draw. Absent, nothing is shown. */
+  trailReading?: {
+    narrowed: ReadonlySet<string> | null;
+    onSet: (scopeId: string, on: boolean) => Promise<void>;
   };
 }
 
-/** The folder above `scope` that already asks for approval, if any (it reaches every folder inside). */
-function askedAbove(scopes: readonly Scope[], scope: Scope, rules: PlanRules): Scope | null {
+/** The folder above `scope` whose rule already keeps the trail to people who can draw, if any. */
+function trailKeptAbove(scopes: readonly Scope[], scope: Scope, narrowed: ReadonlySet<string>): Scope | null {
   const byId = new Map(scopes.map((s) => [s.scopeId, s]));
   for (let at = scope.parentScopeId ? byId.get(scope.parentScopeId) : undefined; at; at = at.parentScopeId ? byId.get(at.parentScopeId) : undefined) {
-    if (rules.rules.some((r) => r.required && r.scope === at!.scopeId)) return at;
+    if (narrowed.has(at.scopeId)) return at;
   }
   return null;
 }
 
-/** One folder's "plans need approval" switch, signed with this browser's key when changed. */
-function ApprovalSwitch({ scope, scopes, planApproval }: { scope: Scope; scopes: readonly Scope[]; planApproval: NonNullable<FoldersPanelProps['planApproval']> }) {
+/** One folder's "hide the Trail panel from view-only readers" switch (sign-off d49). */
+function TrailSwitch({ scope, scopes, trailReading }: { scope: Scope; scopes: readonly Scope[]; trailReading: NonNullable<FoldersPanelProps['trailReading']> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const rules = planApproval.rules;
-  if (rules == null) return null;
-  const own = rules.rules.some((r) => r.required && r.scope === scope.scopeId);
-  const whole = rules.rules.some((r) => r.required && r.scope === null);
-  const above = whole ? null : askedAbove(scopes, scope, rules);
-  const inherited = whole || above != null;
+  const narrowed = trailReading.narrowed;
+  if (narrowed == null) return null;
+  const own = narrowed.has(scope.scopeId);
+  const above = trailKeptAbove(scopes, scope, narrowed);
   return (
     <span className="home-folders__approval">
-      <label title={inherited ? 'Set on a folder above this one' : undefined}>
+      <label title={above && !own ? 'Set on a folder above this one' : undefined}>
         <input
           type="checkbox"
-          checked={own || inherited}
-          disabled={busy || (inherited && !own)}
-          data-testid="folder-plan-approval"
+          checked={own || above != null}
+          disabled={busy || (above != null && !own)}
+          data-testid="folder-trail-reading"
           onChange={(e) => {
             const want = e.currentTarget.checked;
             setBusy(true);
             setError(null);
-            planApproval
+            trailReading
               .onSet(scope.scopeId, want)
               .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
               .finally(() => setBusy(false));
           }}
         />{' '}
-        Plans need approval
+        Hide the Trail panel from view-only readers
       </label>
-      {inherited && !own && <span className="home__muted"> (from {whole ? 'the whole organisation' : above!.displayName})</span>}
+      {above != null && !own && <span className="home__muted"> (from {above.displayName})</span>}
       {error && (
         <span className="home__error" role="alert">
           {' '}
@@ -90,22 +91,27 @@ function ApprovalSwitch({ scope, scopes, planApproval }: { scope: Scope; scopes:
 }
 
 /** The organisation's folders: Sites, Buildings and Closets, and where to make more. */
-export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeForm, onSetPlace, estate, planApproval }: FoldersPanelProps) {
+export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeForm, onSetPlace, estate, planApproval, trailReading }: FoldersPanelProps) {
   const [editing, setEditing] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [freezing, setFreezing] = useState<string | null>(null);
   return (
     <section className="home__section">
-      <div className="home__section-head">
-        <div className="home__label">Folders</div>
-        <button type="button" className="home__btn btn-small" onClick={() => onCreateScope(null, organisationName, 'site')}>
-          New site
-        </button>
-        {estate && !importing && (
-          <button type="button" className="home__btn btn-small" onClick={() => setImporting(true)}>
-            Import from NetBox
-          </button>
-        )}
-      </div>
+      <PageHeader
+        title="Folders"
+        actions={
+          <>
+            <button type="button" className="btn btn-main" onClick={() => onCreateScope(null, organisationName, 'site')}>
+              New site
+            </button>
+            {estate && !importing && (
+              <button type="button" className="btn" onClick={() => setImporting(true)}>
+                Import from NetBox
+              </button>
+            )}
+          </>
+        }
+      />
       <p className="home__muted">
         Sites, Buildings and Closets sort designs, and say who may read, draw or look after them. None is needed to start one.
         Zoomed out, Fathom draws them as a map of your sites, with hubs in a double border.
@@ -120,12 +126,27 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
       </details>
       {planApproval && (
         <details className="home-folders__why">
-          <summary>Plans that need approval</summary>
+          <summary>Plans that need approval, clashes and freezes</summary>
           <p className="home__muted">
             Where a folder asks, a maintenance plan in it, or in any folder inside it, starts only once a lead or supervisor of the
             plan’s team, or a Steward of the folder, has approved it as it reads. Any change to the plan afterwards needs approving
             again. Whoever wrote the plan, is assigned it or asked for approval cannot approve it. A Maintenance tech can start one in an
             emergency with a reason; it stays flagged until someone approves it after.
+          </p>
+          <p className="home__muted">
+            Where a folder stops clashing work, a plan there can’t start while other open work, an open issue or an order’s hold is on
+            the same devices at the same time. A change freeze stops every plan in the folder from starting between two times. Either
+            way, a Maintenance tech can still start one in an emergency with a reason.
+          </p>
+        </details>
+      )}
+      {trailReading && (
+        <details className="home-folders__why">
+          <summary>Who reads a design’s trail</summary>
+          <p className="home__muted">
+            Everyone who can read a design reads its trail: who changed what, and when. A folder’s Steward can hide the Trail panel,
+            for every design in it and in the folders inside it, from people who can only view. It is hidden, not kept from them: the
+            changes the drawing is built from still reach their browser, with who made each one.
           </p>
         </details>
       )}
@@ -172,26 +193,35 @@ export function FoldersPanel({ organisationName, scopes, onCreateScope, scopeFor
                   <span className={`home-folders__role${scope.placeRole === 'hub' ? ' home-folders__role--hub' : ''}`}>{role}</span>
                 )}
                 {steward && onSetPlace && editing !== scope.scopeId && (
-                  <button type="button" className="home__btn btn-small home-folders__place-btn" onClick={() => setEditing(scope.scopeId)}>
+                  <button type="button" className="btn btn-small home-folders__place-btn" onClick={() => setEditing(scope.scopeId)}>
                     {takesRole(scope.kind) ? 'Kind and role' : 'Kind of room'}
                   </button>
                 )}
-                {steward && planApproval && scopes.status === 'ready' && <ApprovalSwitch scope={scope} scopes={scopes.value} planApproval={planApproval} />}
+                {steward && planApproval && scopes.status === 'ready' && <RuleSwitch scope={scope} scopes={scopes.value} folderRules={planApproval} kind="approval" />}
+                {steward && planApproval && scopes.status === 'ready' && <RuleSwitch scope={scope} scopes={scopes.value} folderRules={planApproval} kind="clash_stop" />}
+                {steward && planApproval && freezing !== scope.scopeId && (
+                  <button type="button" className="btn btn-small" onClick={() => setFreezing(scope.scopeId)} data-testid="folder-freezes-open">
+                    Change freezes{(planApproval.rules?.freezes ?? []).some((f) => f.scope === scope.scopeId) ? ' (set)' : ''}
+                  </button>
+                )}
+                {steward && trailReading && scopes.status === 'ready' && <TrailSwitch scope={scope} scopes={scopes.value} trailReading={trailReading} />}
                 {steward && child && (
                   <button
                     type="button"
-                    className="home__btn btn-small"
+                    className="btn btn-small"
                     onClick={() => onCreateScope(scope.scopeId, scope.displayName, child)}
                   >
                     New {child}
                   </button>
                 )}
+                {freezing === scope.scopeId && planApproval && <FolderFreezes scope={scope} folderRules={planApproval} onClose={() => setFreezing(null)} />}
                 {editing === scope.scopeId && onSetPlace && (
                   <PlaceEditor
                     scope={scope}
+                    hubs={scopes.value.filter((s) => s.placeRole === 'hub' && s.scopeId !== scope.scopeId && takesRole(s.kind))}
                     onCancel={() => setEditing(null)}
-                    onSave={async (place) => {
-                      await onSetPlace(scope.scopeId, place);
+                    onSave={async (place, servedBy) => {
+                      await onSetPlace(scope.scopeId, place, servedBy);
                       setEditing(null);
                     }}
                   />
@@ -260,12 +290,16 @@ export function PlaceFields({ kind, place, onChange, idPrefix }: PlaceFieldsProp
 
 interface PlaceEditorProps {
   scope: Scope;
-  onSave: (place: Place) => Promise<void>;
+  /** The hubs a customer site may fold behind on the overview (ADR-0095 decision 10). */
+  hubs: readonly Scope[];
+  /** `servedBy` is sent only for a customer site: `undefined` leaves it alone. */
+  onSave: (place: Place, servedBy?: string | null) => Promise<void>;
   onCancel: () => void;
 }
 
-function PlaceEditor({ scope, onSave, onCancel }: PlaceEditorProps) {
+function PlaceEditor({ scope, hubs, onSave, onCancel }: PlaceEditorProps) {
   const [place, setPlace] = useState<Place>({ form: scope.placeForm ?? null, role: scope.placeRole ?? null });
+  const [servedBy, setServedBy] = useState<string>(scope.servedBy ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -275,16 +309,29 @@ function PlaceEditor({ scope, onSave, onCancel }: PlaceEditorProps) {
         e.preventDefault();
         setBusy(true);
         setError(null);
-        onSave(place)
+        onSave(place, place.role === 'customer' ? (servedBy === '' ? null : servedBy) : undefined)
           .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
           .finally(() => setBusy(false));
       }}
     >
       <PlaceFields kind={scope.kind} place={place} onChange={setPlace} idPrefix={`place-${scope.scopeId}`} />
-      <button type="submit" className="home__btn btn-small" disabled={busy}>
+      {place.role === 'customer' && takesRole(scope.kind) && (
+        <label className="home-folders__served-by">
+          Served by
+          <select id={`place-${scope.scopeId}-served-by`} value={servedBy} onChange={(e) => setServedBy(e.target.value)} data-testid="place-served-by">
+            <option value="">The hub it has most links to</option>
+            {hubs.map((h) => (
+              <option key={h.scopeId} value={h.scopeId}>
+                {h.displayName}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <button type="submit" className="btn btn-small" disabled={busy}>
         {busy ? 'Saving…' : 'Save'}
       </button>
-      <button type="button" className="home__btn btn-small" onClick={onCancel} disabled={busy}>
+      <button type="button" className="btn btn-small" onClick={onCancel} disabled={busy}>
         Cancel
       </button>
       {takesRole(scope.kind) && <p className="home__muted home-folders__place-note">Fathom never decides a hub for you: it is what you set here.</p>}

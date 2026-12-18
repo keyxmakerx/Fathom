@@ -134,7 +134,7 @@ try {
       check('a rename that missed a design is offered to finish', /renamed to critical, not reached here yet/.test(text) && /Merge into critical/i.test(text), text);
       check('a tag found only in designs can be deleted everywhere', (await page.getByRole('button', { name: 'Delete tag cctv from every design' }).count()) === 1);
       const rail = await page.locator('.org-rail').innerText();
-      check('the Steward rail carries Tags', /\bTags\b/.test(rail), rail);
+      check('the Steward rail carries Tags', (await page.locator('.org-rail').getByRole('button', { name: 'Tags', exact: true }).count()) === 1, rail);
       const colours = await page.evaluate(() => [...document.querySelectorAll('[data-testid="steward-tags"] [style]')].map((e) => e.getAttribute('style')).filter((s) => /colou?r|background/.test(s ?? '')));
       check('tags carry no colour of their own', colours.length === 0, colours.join(' | '));
     }

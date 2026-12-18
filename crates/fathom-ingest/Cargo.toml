@@ -10,6 +10,8 @@ description = "Ingest: reads pasted configs and tables (Junos SRX, RouterOS, blo
 # Workspace-internal only; the no-external-dependencies position (35, workspace
 # Cargo.toml) holds. fathom-schema supplies the one YAML-subset parser
 # (Profile::Corpus) for the statement dictionary; fathom-ir supplies scalars,
-# generated kinds/enums and FieldKey.
+# generated kinds/enums and FieldKey; fathom-canon supplies the one reader for outside JSON
+# (the Docker paste, MOD-8).
+fathom-canon = { path = "../fathom-canon" }
 fathom-ir = { path = "../fathom-ir" }
 fathom-schema = { path = "../fathom-schema" }

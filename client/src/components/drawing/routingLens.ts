@@ -21,6 +21,7 @@ import { instancesOf, listRoutes } from '../../document/routes';
 import { formatIpv4, parseCidr, rangeOf } from '../../document/ipam';
 import type { ClosetView } from './contract';
 import { vlanWord, type CableWords } from './layerLabels';
+import { rackDevices } from '../../document/view';
 
 export interface RoutingWord {
   text: string;
@@ -106,7 +107,7 @@ export function routingMarks(doc: Document | null, view: ClosetView): RoutingMar
   const statics = new Set(listRoutes(doc).map((r) => r.deviceId));
 
   const devices = new Map<string, RoutingWord[]>();
-  const chassis = [...view.racks.flatMap((r) => r.chassis), ...(view.unplaced ?? [])];
+  const chassis = [...view.racks.flatMap(rackDevices), ...(view.unplaced ?? [])];
   for (const ch of chassis) {
     const d = ch.deviceId;
     const nets = networks.get(d)?.size ?? 0;
@@ -172,7 +173,7 @@ export function routingMarks(doc: Document | null, view: ClosetView): RoutingMar
 export function tableNames(doc: Document | null, view: ClosetView): string[] {
   if (doc == null) return [];
   const names = new Set<string>();
-  for (const ch of [...view.racks.flatMap((r) => r.chassis), ...(view.unplaced ?? [])]) for (const i of instancesOf(doc, ch.deviceId)) if (i.name !== 'default') names.add(i.name);
+  for (const ch of [...view.racks.flatMap(rackDevices), ...(view.unplaced ?? [])]) for (const i of instancesOf(doc, ch.deviceId)) if (i.name !== 'default') names.add(i.name);
   return names.size === 0 ? [] : ['default', ...[...names].sort((a, b) => a.localeCompare(b))];
 }
 
@@ -184,7 +185,7 @@ const liveOut = (doc: Document, from: string, kind: EdgeKind) => edgesOut(doc, f
  * VRF's port lights with that VRF. A cable that learns no table is in the default one. A box is lit when it
  * keeps the table or a lit cable reaches it; with `default` lit, a box with no cable is lit too. */
 export function tableLit(doc: Document, view: ClosetView, table: string): { chassis: Set<string>; cables: Set<string> } {
-  const chassis = [...view.racks.flatMap((r) => r.chassis), ...(view.unplaced ?? [])];
+  const chassis = [...view.racks.flatMap(rackDevices), ...(view.unplaced ?? [])];
   const portTables = new Map<string, Set<string>>();
   const keeps = new Set<string>();
   const vrfDevice = new Set<string>();

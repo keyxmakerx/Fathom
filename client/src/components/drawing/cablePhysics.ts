@@ -12,6 +12,8 @@
  * comes in as `sway`. */
 
 import { swayAt, swayKick, SWAY_MAX_PX, SWAY_SETTLE_MS } from './cableRoute';
+import { RACK_NODE_WIDTH } from './geometry';
+import { RACK_GAP_PX } from './rows';
 
 export interface Pt {
   x: number;
@@ -43,6 +45,8 @@ export interface HangInput {
   /** A short drop between plugs that point at each other (within one rack) is drawn stiff, as an S
    * (`plugToPlug`), rather than hung. */
   stiffDrop?: boolean;
+  /** The deepest it may hang below its lower end; `SAG_CAP_PX` unless a test says otherwise. */
+  sagCap?: number;
 }
 
 export interface HangResult {
@@ -60,6 +64,8 @@ export const CABLE_SLACK = 0.06;
 export const CABLE_SLACK_MIN_PX = 10;
 /** How far a plug holds its cable straight out of the port before the cable starts to hang. */
 export const PLUG_LEAD_PX = 9;
+/** Cables spanning up to this many racks hang as they always have; longer ones no deeper (`SAG_CAP_PX`). */
+export const SAG_CAP_RACKS = 3;
 /** Samples along the hanging part; enough for a smooth curve at the faceplate zoom. */
 const SAMPLES = 40;
 
@@ -268,12 +274,32 @@ export function plugToPlug(a: HangEnd, b: HangEnd, samples = SAMPLES): Pt[] {
   return out;
 }
 
+/** How far below its lower end a catenary of `length` hangs over a level `span`. */
+function droopOver(span: number, length: number): number {
+  const pts = catenaryPoints({ x: 0, y: 0 }, { x: span, y: 0 }, length);
+  return Math.max(...pts.map((p) => p.y));
+}
+
+/** The deepest any cable is drawn hanging below its lower end: what one between ports three racks apart hangs
+ * (the i72 plan, 12 December 2026). With 6 % slack a rope sags about 15 % of its span, which is right across a
+ * rack or two and, across the hall, a swoop through every row below. Spans up to three racks are not touched. */
+export const SAG_CAP_PX = droopOver(SAG_CAP_RACKS * (RACK_NODE_WIDTH + RACK_GAP_PX), cableLength(SAG_CAP_RACKS * (RACK_NODE_WIDTH + RACK_GAP_PX)));
+
+/** Squeeze what hangs below `lowerY` so it goes no deeper than `cap`: the same curve, shallower. */
+export function capSag(points: Pt[], lowerY: number, cap: number): Pt[] {
+  let deepest = 0;
+  for (const p of points) deepest = Math.max(deepest, p.y - lowerY);
+  if (!(deepest > cap)) return points;
+  const k = cap / deepest;
+  return points.map((p) => (p.y > lowerY ? { x: p.x, y: lowerY + (p.y - lowerY) * k } : p));
+}
+
 /** The cable hanging between two ports. */
-export function hangCable({ a, b, slack = CABLE_SLACK, obstacles, sway, stiffDrop = false }: HangInput): HangResult {
+export function hangCable({ a, b, slack = CABLE_SLACK, obstacles, sway, stiffDrop = false, sagCap = SAG_CAP_PX }: HangInput): HangResult {
   const span = Math.hypot(b.x - a.x, b.y - a.y);
   const length = cableLength(span, slack);
   const facing = stiffDrop && plugsFace(a, b) && (obstacles == null || obstacles.length === 0);
-  let hung = facing ? plugToPlug(a, b) : catenaryPoints(a, b, length);
+  let hung = facing ? plugToPlug(a, b) : capSag(catenaryPoints(a, b, length), Math.max(a.y, b.y), sagCap);
   if (obstacles != null && obstacles.length > 0) hung = settleOnObstacles(hung, length, obstacles);
   if (sway != null && (sway.x !== 0 || sway.y !== 0)) {
     const n = hung.length - 1;

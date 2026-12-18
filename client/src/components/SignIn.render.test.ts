@@ -171,6 +171,41 @@ describe('the second step’s own markup', () => {
   });
 });
 
+describe('the second step with a passkey on offer (ADR-0100)', () => {
+  const noop = () => {};
+  const render = (offerPasskey: boolean) =>
+    renderToStaticMarkup(
+      createElement(SecondFactorStep, {
+        address: 'owner@example.test',
+        code: '',
+        busy: false,
+        refusal: null,
+        onCode: noop,
+        onSubmit: noop,
+        onStartAgain: noop,
+        offerPasskey,
+        onPasskey: noop,
+      }),
+    );
+
+  it('leads with the passkey and keeps the code field beside it', () => {
+    const html = render(true);
+    expect(html).toContain('Use your passkey');
+    expect(html).toContain('or type a code');
+    expect(html).toContain('id="signin-code"');
+    expect(html).toContain('Sign in with the code');
+    expect(html).toContain(secondFactorIntro('owner@example.test', true));
+    // The passkey button comes first.
+    expect(html.indexOf('Use your passkey')).toBeLessThan(html.indexOf('id="signin-code"'));
+  });
+
+  it('offers no passkey when the account has none, or the browser cannot use one', () => {
+    const html = render(false);
+    expect(html).not.toContain('Use your passkey');
+    expect(html).not.toContain('or type a code');
+  });
+});
+
 describe('what a refused sign-in says', () => {
   it('is one sentence, with no hint about setup', () => {
     // ADR-0056 decision 1 took the setup door away, so the sentence that

@@ -1,0 +1,9 @@
+# The pfSense engine as the image ships it (ADR-0044). The dictionaries are corpus/dict/<platform>/;
+# fathom-server engine bundle builds the pack from them. Bump version when they change.
+engine: netgate
+name: pfSense
+vendor: netgate
+version: 1
+platforms: [pfsense]
+author: Fathom
+licence: CC-BY-SA-4.0

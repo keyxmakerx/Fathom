@@ -140,6 +140,7 @@ impl Deployment {
             setup_secret,
             client_address: ClientAddress::header("x-forwarded-for"),
             watch: Arc::new(fathom_server::grants::EpochWatch::new()),
+            passkeys: None,
         }))
         .await
     }

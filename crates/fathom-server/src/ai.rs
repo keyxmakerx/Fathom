@@ -310,7 +310,7 @@ fn strs(items: &[String]) -> Json {
     Json::Arr(items.iter().map(|s| Json::Str(s.clone())).collect())
 }
 
-fn metadata(entry_type: EntryType, fields: &[(&str, Json)]) -> Vec<u8> {
+pub(crate) fn metadata(entry_type: EntryType, fields: &[(&str, Json)]) -> Vec<u8> {
     let mut map = BTreeMap::new();
     map.insert(
         "entry_type".to_string(),
@@ -1989,9 +1989,46 @@ pub async fn stop_key(
     key.version += 1;
     write_key(tx, auth.ring, &key).await?;
     close_ideas_of(tx, auth, &key.id).await?;
+    if !owner {
+        stopped_notice(tx, auth.ring, &organisation, &key.owner, false).await;
+    }
     read_key(tx, auth.ring, &organisation, id, false)
         .await?
         .ok_or(AiError::Unverifiable("a key just written"))
+}
+
+/// ADR-0085: someone else stopping a person's key is a security mail to that person.
+async fn stopped_notice(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    owner: &str,
+    by_operator: bool,
+) {
+    let name = match tx
+        .query_opt(
+            "SELECT display_name FROM organisations WHERE id = $1",
+            &[&organisation],
+        )
+        .await
+    {
+        Ok(Some(r)) => r.get::<_, String>(0),
+        _ => "an organisation".to_string(),
+    };
+    crate::mail::notices::guarded(tx, "AI key stopped", async {
+        crate::mail::notices::security(
+            tx,
+            ring,
+            owner,
+            crate::mail::notices::Security::AiKeyStopped {
+                organisation,
+                organisation_name: &name,
+                by_operator,
+            },
+        )
+        .await
+    })
+    .await;
 }
 
 /// A stopped key's waiting ideas close with it (sign-off r61): each is dismissed by the
@@ -2258,6 +2295,7 @@ pub(crate) async fn operator_disable_key(
     key.changed_seq = appended.seq;
     key.version += 1;
     write_key(tx, ring, &key).await?;
+    stopped_notice(tx, ring, organisation, &key.owner, true).await;
     chains::append_site(
         tx,
         ring,
@@ -2528,6 +2566,60 @@ async fn rules_now(
     Ok((tiers, rules_for(levels, &policy)))
 }
 
+/// #50, ASVS 5.0.0 7.4.2: disabling an account ends its AI app connections as it ends its
+/// browsers (`sessions::end_every_session_of_disabled_account` calls this in the same
+/// transaction). Every live OAuth token of a key the account owns, in every organisation, ends
+/// now, moved earlier as `oauth::end_grant_tokens` moves a grant's. Its access keys stay, as its
+/// passkeys do; [`open`] refuses them while the account is disabled. Nothing that ended comes
+/// back when the account is enabled again: the app connects anew. Restores the custody and
+/// tenant it set. Returns how many tokens ended.
+pub async fn end_connections_of_disabled_account(
+    tx: &Transaction<'_>,
+    account: &str,
+) -> Result<u64, tokio_postgres::Error> {
+    let prior = tx
+        .query_one(
+            "SELECT coalesce(current_setting('app.tenant_id', true), ''), \
+                    coalesce(current_setting('app.ai_custody', true), '')",
+            &[],
+        )
+        .await?;
+    let (prior_tenant, prior_custody): (String, String) = (prior.get(0), prior.get(1));
+    tx.execute("SELECT set_config('app.ai_custody', 'yes', true)", &[])
+        .await?;
+    let organisations = tx
+        .query(
+            "SELECT DISTINCT organisation_id FROM ai_oauth_tokens WHERE expires_at > now()",
+            &[],
+        )
+        .await?;
+    let mut ended = 0;
+    for row in &organisations {
+        let organisation: String = row.get(0);
+        // `ai_keys` is read per organisation, under its tenant, as `verify_request` reads it.
+        tx.execute(
+            "SELECT set_config('app.tenant_id', $1, true)",
+            &[&organisation],
+        )
+        .await?;
+        ended += tx
+            .execute(
+                "UPDATE ai_oauth_tokens SET expires_at = now() \
+                  WHERE organisation_id = $1 AND expires_at > now() \
+                    AND key_id IN (SELECT id FROM ai_keys \
+                                    WHERE organisation_id = $1 AND owner = $2)",
+                &[&organisation, &account],
+            )
+            .await?;
+    }
+    tx.execute(
+        "SELECT set_config('app.tenant_id', $1, true), set_config('app.ai_custody', $2, true)",
+        &[&prior_tenant, &prior_custody],
+    )
+    .await?;
+    Ok(ended)
+}
+
 /// Open the owner's tenant context for a verified request, re-reading everything that
 /// could have changed since [`verify_request`] committed, and count the use.
 pub async fn open(
@@ -2557,6 +2649,11 @@ pub async fn open(
         Err(RepoError::NotAMember) => return Err(AiError::Refused),
         Err(e) => return Err(e.into()),
     };
+    // #50: a disabled owner's connection stops here, as their browsers stop at
+    // `sessions::verify_*`: the same question, asked of the same row.
+    if repo::account_disabled(tx, &verified.owner).await? != Some(false) {
+        return Err(AiError::Refused);
+    }
     let key = read_key(tx, ring, &verified.organisation, &verified.key_id, false)
         .await?
         .ok_or(AiError::Refused)?;

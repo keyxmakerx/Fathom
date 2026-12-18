@@ -1,12 +1,21 @@
 // A safe Markdown subset for docs: headings, paragraphs, lists, bold/italic, code, tables, links.
 // Everything is built as React elements from text nodes, so raw HTML shows as text and nothing
 // is ever set as HTML. An image is shown as words and never fetched (a remote image tells its
-// host who is reading). A link is only http or https (`safeUrl`) and shows its host.
+// host who is reading). A link is only http or https (`safeUrl`) and shows its host. A `[[<id>]]` link and a
+// `[[facts <id>]]` line (#59) are drawn by the caller's `refs`; without them they read as their text.
 
 import { memo, type ReactNode } from 'react';
 import { safeUrl } from '../../document/docs';
+import { factsOfLine, type FactSet } from '../../document/docRefs';
 
-const INLINE = /(!?)\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)|`([^`]+)`|\*\*(.+?)\*\*|\*(.+?)\*/;
+const INLINE =
+  /(!?)\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)|`([^`]+)`|\*\*(.+?)\*\*|\*(.+?)\*|\[\[([a-z][a-z0-9-]*:[0-9A-HJKMNP-TV-Z]{26})\]\]/;
+
+/** How a doc's links and fact blocks are drawn: a chip that opens the thing, a block of live facts. */
+export interface Refs {
+  chip(id: string, key: string): ReactNode;
+  facts(id: string, set: FactSet, key: string): ReactNode;
+}
 const MAX_DEPTH = 4;
 // Bounds so a hostile body cannot cost a viewer's tab: the inline scan is quadratic in the
 // length it is given, and a table is columns times rows.
@@ -34,7 +43,7 @@ function words(t: string, key: string): ReactNode[] {
   return parts;
 }
 
-function inline(s: string, key: string, links: boolean, depth = 0): ReactNode[] {
+function inline(s: string, key: string, links: boolean, depth = 0, refs?: Refs): ReactNode[] {
   const out: ReactNode[] = [];
   let rest = s;
   const cut = rest.length > MAX_INLINE;
@@ -70,9 +79,11 @@ function inline(s: string, key: string, links: boolean, depth = 0): ReactNode[] 
     } else if (m[4] !== undefined) {
       out.push(<code key={k}>{m[4]}</code>);
     } else if (m[5] !== undefined) {
-      out.push(<strong key={k}>{depth < MAX_DEPTH ? inline(m[5], k, links, depth + 1) : m[5]}</strong>);
+      out.push(<strong key={k}>{depth < MAX_DEPTH ? inline(m[5], k, links, depth + 1, refs) : m[5]}</strong>);
     } else if (m[6] !== undefined) {
-      out.push(<em key={k}>{depth < MAX_DEPTH ? inline(m[6], k, links, depth + 1) : m[6]}</em>);
+      out.push(<em key={k}>{depth < MAX_DEPTH ? inline(m[6], k, links, depth + 1, refs) : m[6]}</em>);
+    } else if (m[7] !== undefined) {
+      out.push(refs ? refs.chip(m[7], k) : m[0]);
     }
     rest = rest.slice(m.index + m[0].length);
   }
@@ -102,13 +113,14 @@ function cells(line: string): string[] {
 }
 
 /** The document body as React elements. */
-function MarkdownBody({ source }: { source: string }): ReactNode {
+function MarkdownBody({ source, refs }: { source: string; refs?: Refs }): ReactNode {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const blocks: ReactNode[] = [];
   let i = 0;
   let b = 0;
   const isBlockStart = (l: string, next: string | undefined) =>
     l.trim() === '' ||
+    (refs !== undefined && factsOfLine(l) !== null) ||
     l.trimStart().startsWith('```') ||
     HEADING.test(l) ||
     UL.test(l) ||
@@ -118,7 +130,11 @@ function MarkdownBody({ source }: { source: string }): ReactNode {
   while (i < lines.length && b < MAX_BLOCKS) {
     const line = lines[i]!;
     const key = `b${b++}`;
+    const facts = refs ? factsOfLine(line) : null;
     if (line.trim() === '') {
+      i += 1;
+    } else if (facts && refs) {
+      blocks.push(refs.facts(facts.id, facts.set, key));
       i += 1;
     } else if (line.trimStart().startsWith('```')) {
       const code: string[] = [];
@@ -134,7 +150,7 @@ function MarkdownBody({ source }: { source: string }): ReactNode {
       const m = HEADING.exec(line)!;
       // The page title is the h1; a body heading starts at h2.
       const Tag = `h${Math.min(6, m[1]!.length + 1)}` as 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
-      blocks.push(<Tag key={key}>{inline(m[2]!, key, true)}</Tag>);
+      blocks.push(<Tag key={key}>{inline(m[2]!, key, true, 0, refs)}</Tag>);
       i += 1;
     } else if (
       line.includes('|') &&
@@ -154,7 +170,7 @@ function MarkdownBody({ source }: { source: string }): ReactNode {
           <thead>
             <tr>
               {head.map((c, ci) => (
-                <th key={ci}>{inline(c, `${key}h${ci}`, true)}</th>
+                <th key={ci}>{inline(c, `${key}h${ci}`, true, 0, refs)}</th>
               ))}
             </tr>
           </thead>
@@ -162,7 +178,7 @@ function MarkdownBody({ source }: { source: string }): ReactNode {
             {rows.map((r, ri) => (
               <tr key={ri}>
                 {head.map((_, ci) => (
-                  <td key={ci}>{inline(r[ci] ?? '', `${key}r${ri}c${ci}`, true)}</td>
+                  <td key={ci}>{inline(r[ci] ?? '', `${key}r${ri}c${ci}`, true, 0, refs)}</td>
                 ))}
               </tr>
             ))}
@@ -174,13 +190,13 @@ function MarkdownBody({ source }: { source: string }): ReactNode {
       const re = ordered ? OL : UL;
       const items: string[] = [];
       while (i < lines.length && re.test(lines[i]!)) items.push(re.exec(lines[i++]!)![1]!);
-      const li = items.map((t, ti) => <li key={ti}>{inline(t, `${key}l${ti}`, true)}</li>);
+      const li = items.map((t, ti) => <li key={ti}>{inline(t, `${key}l${ti}`, true, 0, refs)}</li>);
       blocks.push(ordered ? <ol key={key}>{li}</ol> : <ul key={key}>{li}</ul>);
     } else {
       const para: string[] = [line];
       i += 1;
       while (i < lines.length && !isBlockStart(lines[i]!, lines[i + 1])) para.push(lines[i++]!);
-      blocks.push(<p key={key}>{inline(para.join('\n'), key, true)}</p>);
+      blocks.push(<p key={key}>{inline(para.join('\n'), key, true, 0, refs)}</p>);
     }
   }
   return <div className="doc-md">{blocks}</div>;

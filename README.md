@@ -31,7 +31,7 @@ not drawn on it (marked on the canvas too), and an address drawn in two designs.
 
 Orders work end to end: order types (built by dragging the board or written in the file), opening an order, jobs and sign-offs, a job's overdue rules carried out by Fathom, and what an open order holds shown beside plans on the same devices.
 
-Also not in the alpha: work and order notices by mail, passkeys, signed equipment packs, and the scale and high-availability
+Also not in the alpha: work and order notices by mail, signed equipment packs, and the scale and high-availability
 design. `docs/STATE.md` has the full list. Use the images tagged for the alpha, not `latest`, once a release
 is tagged.
 
@@ -119,7 +119,7 @@ The large pieces ahead:
 | **Plan, maintain, troubleshoot, check** | Built, by hand | One loop: a plan becomes the night's work, a step that goes differently opens Troubleshoot, and every plan ends with checks after the work before it can be recorded. Next: checks answered by Fathom reading the device, which waits on SNMP. |
 | **Import from Docker and Proxmox** | Planned | [#57](https://github.com/keyxmakerx/Fathom/issues/57). |
 | **More platforms** | Ongoing | Arista EOS, Cisco, Calix, Nokia and others ([#47](https://github.com/keyxmakerx/Fathom/issues/47)). |
-| **Mail and passkeys** | Planned | Password reset and notices by mail; passkey sign-in ([#53](https://github.com/keyxmakerx/Fathom/issues/53)). |
+| **Mail and passkeys** | Partly built | Password reset by mail and a passkey as the second sign-in step are built; work and order notices by mail are not ([#53](https://github.com/keyxmakerx/Fathom/issues/53)). |
 
 ## Try it
 

@@ -67,7 +67,7 @@ export function FetchFromTermix({ commands, devices, onFetched }: Props) {
           );
         }
         return (
-          <button key={d.id} type="button" className="plans-btn" disabled={busy !== null} onClick={() => void run(d)}>
+          <button key={d.id} type="button" className="btn" disabled={busy !== null} onClick={() => void run(d)}>
             {busy === d.id ? `Fetching from ${d.name}…` : `Fetch from Termix: ${d.name}`}
           </button>
         );

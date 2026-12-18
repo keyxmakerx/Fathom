@@ -1,0 +1,71 @@
+/* Reading engines: plain CSS on design/tokens.css's variables. */
+
+.reading-engines__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: 0 var(--s4) var(--s4);
+  overflow-y: auto;
+}
+
+.reading-engines__lede {
+  color: var(--muted);
+  font-size: var(--t-small);
+  max-width: 64ch;
+}
+
+.reading-engines__problem {
+  color: var(--danger);
+  font-size: var(--t-small);
+}
+
+.reading-engines__rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.reading-engines__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s2) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+
+.reading-engines__row--held {
+  border-left: var(--rule-sel) solid var(--ink);
+  padding-left: var(--s2);
+}
+
+.reading-engines__name {
+  font-weight: 600;
+}
+
+.reading-engines__standing,
+.reading-engines__changes {
+  font-size: var(--t-small);
+}
+
+.reading-engines__who {
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.reading-engines__list summary {
+  cursor: pointer;
+  font-size: var(--t-small);
+}
+
+.reading-engines__list ul {
+  margin: var(--s1) 0 0;
+  padding-left: var(--s3);
+  font-size: var(--t-small);
+}
+
+.reading-engines__actions {
+  display: flex;
+  gap: var(--s2);
+}

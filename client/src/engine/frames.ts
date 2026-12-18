@@ -1,22 +1,26 @@
 // The two request frames this slice builds: `OP_DICT` (`dictframe.rs`) and
 // `OP_PASTE` (`shell.rs`'s `Shell::paste` doc comment, PREFIX = 25).
 //
-// The dictionary sources are read with `import.meta.glob(..., { query:
-// '?raw' })` — Vite's own file-discovery primitive, the precedent
-// `client/src/document/vectors.test.ts` already set for reading fixtures this
-// way rather than `node:fs`, so the client stays inside the toolchain it
-// already depends on. `corpus/dict/` and `schema/field-keys.yaml` sit outside
-// `client/`, three levels up from this file — the same distance
-// `client/src/document/model.ts` already crosses to reach
-// `schema/generated/ir_types.ts`.
+// The dictionaries themselves come from the server since ADR-0044 Phase 5
+// (`GET /engines/dictionaries`, `api/engines.ts`): what the redaction gate
+// knows is what the operator installed. Only `schema/field-keys.yaml` is still
+// compiled in, read with `import.meta.glob(..., { query: '?raw' })` as
+// `client/src/document/vectors.test.ts` reads fixtures. Tests that want the
+// tree's dictionaries without a server use `./treeDictionaries`.
 import { concatBytes, u32LE } from '../crypto/bytes';
 import { DICT_ROLE_FIELD_KEYS, DICT_ROLE_SOURCE } from './protocol.constants';
 
-const dictFiles = import.meta.glob('../../../corpus/dict/**/*.yaml', {
-  eager: true,
-  query: '?raw',
-  import: 'default',
-}) as Record<string, string>;
+/** One platform's dictionary as the server serves it: its `.yaml` files by name. */
+export interface PlatformDictionary {
+  platform: string;
+  /** The installed engine it came from, when the server said. */
+  engine?: string;
+  /** That engine's version, when the server said: for a design, the one it reads with. */
+  version?: number;
+  /** The image's own dictionary, served because no engine in use covers this platform. */
+  floor?: boolean;
+  files: readonly { name: string; source: string }[];
+}
 
 const fieldKeysFiles = import.meta.glob('../../../schema/field-keys.yaml', {
   eager: true,
@@ -24,11 +28,8 @@ const fieldKeysFiles = import.meta.glob('../../../schema/field-keys.yaml', {
   import: 'default',
 }) as Record<string, string>;
 
-/** `dictionary.rs`'s own `FIELD_KEYS_SOURCE` — the name the reference
- * encoder (`crates/fathom-artifact/src/dictionary.rs`) gives the registry in
- * the frame. The module keys on the role byte, never on this name, but the
- * reference encoder is the thing to match rather than invent a second
- * spelling of. */
+/** The registry's name in the frame, as `crates/fathom-wasm/tests/common` packs it. The module
+ * keys on the role byte, never on this name. */
 const FIELD_KEYS_NAME = 'schema/field-keys.yaml';
 
 function fieldKeysText(): string {
@@ -41,34 +42,6 @@ function fieldKeysText(): string {
   return entries[0];
 }
 
-/** `corpus/dict/<platform>/*.yaml`, sorted by file name — the same
- * enumeration `Dictionary::load` and `dictionary.rs`'s `sources_in` perform,
- * and it must stay the same one: `dictframe.rs` refuses a frame whose
- * sources are not sorted, because entry indices are positional and a
- * different order would hand the module a dictionary whose provenance names
- * the wrong entries. */
-/** Every platform directory name under `corpus/dict/` the glob above actually
- * found a `.yaml` file in — read by `engine.test.ts`'s coverage test so
- * `engine.ts`'s `DICT_PLATFORMS` (what boots) cannot silently drift from what
- * is really on disk (what could be booted). */
-export function allDictPlatforms(): string[] {
-  const names = new Set<string>();
-  for (const path of Object.keys(dictFiles)) {
-    const m = /\/corpus\/dict\/([^/]+)\//.exec(path);
-    if (m) names.add(m[1]);
-  }
-  return [...names].sort();
-}
-
-export function platformSources(platform: string): { name: string; source: string }[] {
-  const marker = `/corpus/dict/${platform}/`;
-  const matches = Object.entries(dictFiles)
-    .filter(([path]) => path.includes(marker))
-    .map(([path, source]) => ({ name: path.slice(path.lastIndexOf('/') + 1), source }));
-  matches.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return matches;
-}
-
 
 
 /** `dictframe::pack_dict`'s frame, byte for byte: `file_count` (u32), then
@@ -77,12 +50,14 @@ export function platformSources(platform: string): { name: string; source: strin
  * `engine.ts`'s boot sends one of these per platform directory, the same way
  * the retired page sent `FATHOM_DICT_B64` and `FATHOM_DICT_CSV_B64`
  * separately. */
-export function packDict(platform: string): Uint8Array {
+export function packDict(dict: PlatformDictionary): Uint8Array {
   const encoder = new TextEncoder();
-  const sources = platformSources(platform);
-  if (sources.length === 0) {
-    throw new Error(`no dictionary .yaml files found under corpus/dict/${platform}/`);
+  if (dict.files.length === 0) {
+    throw new Error(`the ${dict.platform} dictionary has no files`);
   }
+  // `dictframe.rs` refuses a frame whose sources are not sorted by name: entry
+  // indices are positional, and another order would name the wrong entries.
+  const sources = [...dict.files].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
   const files: { role: number; name: string; source: string }[] = sources.map((s) => ({
     role: DICT_ROLE_SOURCE,
@@ -109,6 +84,20 @@ export function packDict(platform: string): Uint8Array {
  * 0 and the 1-based index here in bits 1-3; no platform means the engine detects. */
 export const PASTE_PLATFORMS = ['junos-srx', 'junos-ex', 'edgeos', 'opnsense', 'routeros', 'pfsense', 'linux-host', 'omada-sw', 'unifi-sw', 'eos'] as const;
 export type PastePlatform = (typeof PASTE_PLATFORMS)[number];
+
+/** The platform names as a person says them, for the "which device is this from?" question and a refusal. */
+export const PLATFORM_WORDS: Readonly<Record<PastePlatform, string>> = {
+  'junos-srx': 'Juniper SRX',
+  'junos-ex': 'Juniper EX',
+  edgeos: 'Ubiquiti EdgeOS',
+  opnsense: 'OPNsense',
+  routeros: 'MikroTik RouterOS',
+  pfsense: 'pfSense',
+  'linux-host': 'Linux (ip addr)',
+  'omada-sw': 'TP-Link Omada switch',
+  'unifi-sw': 'UniFi switch',
+  eos: 'Arista EOS',
+};
 
 /** `OP_PASTE`'s frame (`shell.rs`'s `Shell::paste`): an 8-byte little-endian
  * clock, 16 bytes of entropy, one confirm byte, then the pasted text

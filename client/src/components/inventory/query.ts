@@ -2,6 +2,9 @@
 //   field:value  field!=value  field~text  field^text  field>n  <n  >=n  <=n
 //   field:a*b (wildcard)  field:empty  field:any  -term (not)  (a | b) (either)  bare words
 // Spaces mean "and". A bad term never stops the rest: it is reported by name and ignored.
+// The relational words (`path-to:x`, `group:rack`; `relateWords.ts`) are read here too; `relate.ts` answers them.
+
+import { GROUPS, isGroupKey, readAnchor, readRelationWord, relationWords, type Anchor, type GroupKey, type RelationKey } from './relateWords';
 
 export type Op = ':' | '!=' | '~' | '^' | '>' | '<' | '>=' | '<=';
 
@@ -47,7 +50,23 @@ export interface GroupTerm {
   alts: Term[][];
   raw: string;
 }
-export type Term = TextTerm | FieldTerm | GroupTerm;
+/** A relation from a thing (sign-off d48). Every list ignores it while matching rows; `relate.ts` narrows the
+ * list to what it reaches. */
+export interface RelationTerm {
+  type: 'relation';
+  neg: false;
+  relation: RelationKey;
+  anchor: Anchor;
+  raw: string;
+}
+/** `group:rack`: how the full filter groups its results; a plain list keeps it and lists flat. */
+export interface GroupByTerm {
+  type: 'groupby';
+  neg: false;
+  group: GroupKey;
+  raw: string;
+}
+export type Term = TextTerm | FieldTerm | GroupTerm | RelationTerm | GroupByTerm;
 
 export interface QueryError {
   /** The term as typed. */
@@ -139,10 +158,34 @@ function distance(a: string, b: string): number {
 /** The term as named in a sentence: a long one is cut short. */
 const nameOf = (tok: string): string => (tok.length > 32 ? `${tok.slice(0, 30)}…` : tok);
 
-function parseWord(tok: string, fields: readonly FieldSpec[], kindWord: string, errors: QueryError[]): Term | undefined {
+function parseWord(tok: string, fields: readonly FieldSpec[], kindWord: string, errors: QueryError[], inGroup = false): Term | undefined {
   if ((tok.match(/"/g)?.length ?? 0) % 2 === 1) {
     errors.push({ raw: tok, message: `${nameOf(tok)}: a quote is not closed. Add a second " after the value.` });
     return undefined;
+  }
+  const rel = readRelationWord(tok);
+  if (rel) {
+    const head = tok.slice(rel.neg ? 1 : 0, tok.indexOf(':'));
+    if (rel.neg) {
+      errors.push({ raw: tok, message: `${nameOf(tok)}: “${head}” cannot be turned round with a minus. Narrow the result with a condition instead.` });
+      return undefined;
+    }
+    if (inGroup) {
+      errors.push({ raw: tok, message: `${nameOf(tok)}: “${head}” cannot go inside brackets. Put it on its own in the line.` });
+      return undefined;
+    }
+    if (rel.kind === 'group') {
+      if (!isGroupKey(rel.group)) {
+        errors.push({ raw: tok, message: `${nameOf(tok)}: group by one of ${GROUPS.map((g) => g.key).join(', ')}.` });
+        return undefined;
+      }
+      return { type: 'groupby', neg: false, group: rel.group, raw: tok };
+    }
+    if (unquote(rel.anchorText).trim() === '') {
+      errors.push({ raw: tok, message: `${tok}: say what it starts from, for example ${head}:10.0.20.15, ${head}:vlan:20 or ${head}:sw-core.` });
+      return undefined;
+    }
+    return { type: 'relation', neg: false, relation: rel.relation, anchor: readAnchor(rel.anchorText), raw: tok };
   }
   const m = FIELD_TERM.exec(tok);
   if (!m) {
@@ -221,7 +264,7 @@ export function parseQuery(input: string, fields: readonly FieldSpec[], kindWord
         if (g) alts[alts.length - 1]!.push(g);
         continue;
       }
-      const term = parseWord(x, fields, kindWord, errors);
+      const term = parseWord(x, fields, kindWord, errors, true);
       if (term) alts[alts.length - 1]!.push(term);
     }
     if (!closed) errors.push({ raw: OPEN, message: `( : a bracket is not closed. Add ) at the end of the group.` });
@@ -293,6 +336,7 @@ export function globMatcher(pattern: string): (text: string) => boolean {
 export type Predicate = (p: Probe) => boolean;
 
 function compileTerm(term: Term, numeric: ReadonlySet<string>, dates: ReadonlySet<string>): Predicate {
+  if (term.type === 'relation' || term.type === 'groupby') return () => true;
   if (term.type === 'group') {
     const alts = term.alts.map((alt) => alt.map((x) => compileTerm(x, numeric, dates)));
     return (p) => {
@@ -361,6 +405,8 @@ export function readTerm(term: Term, labelOf: (field: string) => string): string
   const not = term.neg ? 'not: ' : '';
   if (term.type === 'text') return `${not}anything containing “${term.text}”`;
   if (term.type === 'field') return `${not}${phrase(term, labelOf(term.field))}`;
+  if (term.type === 'relation') return relationWords(term.relation, term.anchor);
+  if (term.type === 'groupby') return `grouped by ${GROUPS.find((g) => g.key === term.group)?.label ?? term.group}`;
   return `${not}any of ${term.alts.map((a) => a.map((x) => readTerm(x, labelOf)).join(' and ')).join(' or ')}`;
 }
 

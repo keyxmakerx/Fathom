@@ -26,6 +26,7 @@ describe('toastWords', () => {
     expect(toastWords('add sketch port')).toBe('Port added');
     expect(toastWords('remove chassis')).toBe('Device removed');
     expect(toastWords('set Device.hostname')).toBe('Name changed');
+    expect(toastWords('restore doc version 4')).toBe('Doc version 4 restored');
     expect(toastWords('add 4 ports')).toBe('4 ports added');
     expect(toastWords('add 1 ports')).toBe('Port added');
   });

@@ -1,4 +1,4 @@
-/* The account menu is frosted glass, and its Theme list is a titled group of three checkable rows. */
+/* The account menu is frosted glass, and its Theme is a titled three-part control. */
 .shell-popover--frosted {
   background: var(--pop-bg, color-mix(in srgb, var(--surface) 88%, transparent));
   -webkit-backdrop-filter: var(--pop-blur, blur(10px) saturate(1.2));
@@ -26,43 +26,18 @@
   color: var(--muted);
 }
 
-.theme-menu__row {
+/* One three-part control (base.css .btn-group): the lit part takes the faint fill and the underline. */
+.theme-menu__seg {
+  margin: var(--s1) 12px var(--s1);
   display: flex;
-  align-items: center;
-  gap: var(--s2);
-  padding: 5px 12px;
-  border: none;
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--t-small);
-  line-height: 18px;
-  text-align: left;
+}
+
+.theme-menu .theme-menu__opt {
+  flex: 1 1 auto;
+  padding: 3px 8px;
   white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--m-hover, 120ms) var(--m-ease, cubic-bezier(0.2, 0, 0, 1));
-}
-
-.theme-menu__row:hover {
-  background: var(--control-bg-hover, var(--surface));
-}
-
-.theme-menu__row:focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: -2px;
-}
-
-.theme-menu__row--on {
-  font-weight: 700;
-}
-
-.theme-menu__box {
-  width: 1em;
-  color: var(--muted);
-}
-
-.theme-menu__row--on .theme-menu__box {
-  color: var(--ink);
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
 }
 
 @keyframes theme-menu-in {
@@ -75,8 +50,5 @@
 @media (prefers-reduced-motion: reduce) {
   .shell-popover--frosted {
     animation: none;
-  }
-  .theme-menu__row {
-    transition: none;
   }
 }

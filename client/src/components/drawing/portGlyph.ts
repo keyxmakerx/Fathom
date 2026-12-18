@@ -65,6 +65,8 @@ const ALIASES: Record<string, PortKind> = {
   f: 'generic',
   bnc: 'generic',
   other: 'generic',
+  // Schema 0.43: a USB port drawn in the face editor (ADR-0101). No sixth glyph: the plain one.
+  usb: 'generic',
 };
 
 export function portKindFor(connector: string): PortKind | null {

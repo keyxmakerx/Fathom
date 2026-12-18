@@ -267,6 +267,88 @@ fn ipsec_keys_pasted_under_a_record_are_destroyed() {
     assert!(text.contains("192.0.2.10/24"));
 }
 
+/// Under an SA's `src A dst B` header each key line is dropped as a `psk` (ADR-0044 Rule 2: the
+/// platform names its secrets). The forms are `__xfrm_algo_print`'s in iproute2's `ip/ipxfrm.c`
+/// (read 2026-12-12): `aead` adds its ICV length and `-s` adds `(N bits)`. A key line under an
+/// interface's record, or with no header at all, is no SA's, so it is destroyed under `unknown`.
+///
+/// Keys at the real minimum, not at what a detector needs (all read 2026-12-12): iproute2's
+/// `xfrm_algo_parse` (`ip/xfrm_state.c`) takes `0x` and any number of hex digits, an odd count
+/// padded, and otherwise the word itself; the kernel's netlink path checks only the attribute's
+/// length (`verify_one_alg`, `net/xfrm/xfrm_user.c`); Blowfish takes 4 bytes
+/// (`BF_MIN_KEY_SIZE`, `include/crypto/blowfish.h`) and HMAC 1 (`hmac_setkey`, `crypto/hmac.c`).
+#[test]
+fn sa_keys_are_dropped_as_keys() {
+    use fathom_ingest::redact::RedactLabel;
+    let paste = "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 1000\n\
+    \x20\x20\x20\x20inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n\
+    src 192.0.2.10 dst 203.0.113.7\n\
+    \tproto esp spi 0xc1a2b3c4 reqid 1 mode tunnel\n\
+    \tauth-trunc hmac(sha256) 0x6f7a3562e5e18fafa95683bf589c6c98c2be237732a5403e22a3e48c65654314 128\n\
+    \tenc cbc(aes) 0x77bbcc462b7217af56052a6cb6c008af4052542a13d674e1d6136f6df9c8522e\n\
+    src 203.0.113.7 dst 192.0.2.10\n\
+    \tproto esp spi 0x0a0b0c0d reqid 2 mode tunnel\n\
+    \taead rfc4106(gcm(aes)) 0x2b7e151628aed2a6abf7158809cf4f3c2b7e1516 128\n\
+    \tauth hmac(sha1) 0x5e (8 bits)\n\
+    \tenc cbc(blowfish) 0x0a1b2c3e\n\
+    \tcomp deflate\n\
+    3: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 1000\n\
+    \tenc cbc(aes) 0x37110356f80804e83ceb23ecb4e7be5508445a4fdd0eb4814dbdde00dffa6033\n\
+    \tenc cbc(blowfish) 0x1c2d3e4f\n\
+    \tauth-trunc hmac(sha1) 0x5e7 96\n\
+    \tenc 'cbc(cast5)' k3y45\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for (ordinal, line) in paste.lines().enumerate() {
+        let labels: Vec<RedactLabel> = out
+            .drops
+            .entries
+            .iter()
+            .filter(|e| e.ordinal.0 as usize == ordinal)
+            .map(|e| e.label)
+            .collect();
+        let key_line = ["enc ", "auth ", "auth-trunc ", "aead "]
+            .iter()
+            .any(|k| line.trim_start().starts_with(k));
+        let want = match (key_line, ordinal) {
+            (false, _) => continue,
+            (true, 13..) => RedactLabel::Unknown,
+            (true, _) => RedactLabel::Psk,
+        };
+        assert_eq!(labels, vec![want], "{line}");
+    }
+    for key in [
+        "6f7a3562e5e18faf",
+        "77bbcc462b7217af",
+        "2b7e151628aed2a6",
+        "0x5e ",
+        "0a1b2c3e",
+        "37110356f80804e8",
+        "1c2d3e4f",
+        "0x5e7",
+        "k3y45",
+    ] {
+        assert!(!text.contains(key), "an SA key survived:\n{text}");
+    }
+    assert!(text.contains("192.0.2.10/24"));
+}
+
+/// The same keys with no `src … dst …` header and no interface record: a few lines copied out of
+/// `ip xfrm state`, or an `ip xfrm state add` command. Nothing reads them as an SA, and the keys
+/// still go (the minimums as above).
+#[test]
+fn sa_keys_with_no_header_are_destroyed() {
+    let paste = "\tauth-trunc hmac(sha1) 0x5e70 96\n\
+    \tenc cbc(blowfish) 0x0a1b2c3e\n\
+    \tenc 'cbc(cast5)' k3y45\n\
+    ip xfrm state add src 192.0.2.10 dst 203.0.113.7 proto esp spi 0x100 enc cbc(aes) 0x0123456789abcdef0123456789abcdef auth hmac(sha1) k\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for key in ["0x5e70", "0a1b2c3e", "k3y45", "0123456789abcdef", " k\n"] {
+        assert!(!text.contains(key), "an SA key survived:\n{text}");
+    }
+}
+
 #[test]
 fn the_one_line_forms_bind_the_same() {
     let paste = "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n\
@@ -334,4 +416,35 @@ fn the_ledger_names_every_line() {
         route_unshaped >= 6,
         "route and table lines are residue: {route_unshaped}"
     );
+}
+
+/// `wpa_passphrase SSID PASSPHRASE` prints the passphrase itself on a commented line above the
+/// hashed key (`printf("\t#psk=\"%s\"\n", passphrase)` in hostap's
+/// `wpa_supplicant/wpa_passphrase.c`, read 2026-12-12 at the github.com/rsta2/hostap mirror, main),
+/// and a host's config keeps settings commented out where they stood. The passphrase is the
+/// shortest the tool takes ("Passphrase must be 8..63 characters", the same file). Destroyed by
+/// the reader, by the note door's gate and refused by the server's check.
+#[test]
+fn commented_secrets_are_destroyed() {
+    let paste = "network={\n\tssid=\"home\"\n\t#psk=\"wpa3pass\"\n\
+    \tpsk=2b1d17284c5410ee5eaae7151290e9744af2182b0eb8af20dd4ebb415928f726\n}\n\
+    #password=hunter22\n;secret=Sh4red01\n";
+    let read_text = read(paste).capture.text().to_owned();
+    let note = fathom_ingest::redact_only(paste.as_bytes(), &dict()).expect("within the caps");
+    for text in [read_text.as_str(), note.text.text()] {
+        for secret in ["wpa3pass", "hunter22", "Sh4red01", "2b1d17284c54"] {
+            assert!(!text.contains(secret), "{secret} survived:\n{text}");
+        }
+        assert!(text.contains("ssid=\"home\""), "{text}");
+    }
+    for line in [
+        "\t#psk=\"wpa3pass\"",
+        "#password=hunter22",
+        ";secret=Sh4red01",
+    ] {
+        assert!(
+            fathom_ingest::redact::looks_like_credential_bare(line),
+            "{line}"
+        );
+    }
 }

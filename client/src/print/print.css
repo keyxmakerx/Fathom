@@ -8,25 +8,30 @@
 
 
 .print-panel {
-  position: fixed;
-  top: 56px;
-  right: 12px;
-  width: min(380px, calc(100vw - 24px));
+  position: relative;
+  width: min(420px, calc(100vw - 24px));
   max-height: calc(100vh - 72px);
   overflow-y: auto;
   background: var(--page);
-  border: 1px solid var(--ink);
-  z-index: 60;
+  border: var(--rule-hair) solid var(--control-line);
+  box-shadow: var(--shadow-pop);
   font-size: 12px;
-  /* Hung under the bar like Share, and arriving the same way. */
+  /* A centred dialog (ui-r1-rules), arriving like the other dialogs. */
   animation: fathom-pop-in var(--m-pop) var(--m-ease);
 }
 
+/* The dialog's head: its title in small capitals, the × at the right, as Share and Keyboard shortcuts. */
 .print-panel__head {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--hairline);
-  font-size: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: 6px 6px 6px 12px;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+  font-size: var(--t-small);
   font-weight: 700;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
 }
 
 .print-panel__section-label {
@@ -95,8 +100,9 @@
 }
 
 .print-panel__chip--on {
-  background: var(--ink);
-  color: var(--page);
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 .print-panel__chip--future {

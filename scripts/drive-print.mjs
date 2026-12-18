@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { barAction } from './drive-lib/bar.mjs';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -19,17 +20,18 @@ const CHROME = process.env.PW_CHROMIUM
   || '/opt/pw-browsers/chromium';
 const CLIENT = ROOT + '/client';
 const DRIVE_LIB = ROOT + '/scripts/drive-lib';
-const PORT = 5333;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 const DOWNLOAD_DIR = join(tmpdir(), `fathom-print-downloads-${process.pid}`);
 mkdirSync(DOWNLOAD_DIR, { recursive: true });
 
-const PREVIEW_HTML = CLIENT + '/drive.html';
-const PREVIEW_TSX = CLIENT + '/src/drive.tsx';
-const PREVIEW_SEED = CLIENT + '/src/drive-seed.ts';
-const PREVIEW_CATALOGUE = CLIENT + '/public/drive-catalogue.json';
+const HARNESS = harnessFiles(CLIENT);
+const PREVIEW_HTML = HARNESS.html;
+const PREVIEW_TSX = HARNESS.tsx;
+const PREVIEW_SEED = HARNESS.seed;
+const PREVIEW_CATALOGUE = HARNESS.catalogue;
 
 /** How many real pages a PDF has, two ways that must agree: `byTypePage`
  * counts leaf `/Type /Page` objects; `byCount` follows Catalog to its Pages object's own `/Count`. */
@@ -70,13 +72,13 @@ writeFileSync(
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/drive.tsx"></script>
+    <script type="module" src="${HARNESS.script}"></script>
   </body>
 </html>
 `,
 );
 mkdirSync(CLIENT + '/public', { recursive: true });
-copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
+copyHarness(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX, HARNESS);
 copyFileSync(DRIVE_LIB + '/seed.ts', PREVIEW_SEED);
 copyFileSync(DRIVE_LIB + '/catalogue.json', PREVIEW_CATALOGUE);
 check('drive.html written', existsSync(PREVIEW_HTML));
@@ -90,7 +92,7 @@ let browser = null;
 /** Opens the print panel afresh on a clean load — no leftover choice from
  * one case can bleed into the next. */
 async function openPanel(page, scene = 'print') {
-  await page.goto(`${BASE}/drive.html?scene=${scene}`);
+  await page.goto(`${BASE}/${HARNESS.page}?scene=${scene}`);
   // The first navigation of a run pays Vite's own cold dependency
   // pre-bundle; every later one in this same run is warm and fast.
   await page.waitForSelector('.react-flow__node-rack', { timeout: 45_000 });
@@ -189,7 +191,7 @@ try {
   viteProc.stdout.on('data', (d) => { viteLog += d.toString(); });
   viteProc.stderr.on('data', (d) => { viteLog += d.toString(); });
 
-  const up = await waitForServer(`${BASE}/drive.html`, 30_000);
+  const up = await waitForServer(`${BASE}/${HARNESS.page}`, 30_000);
   check('client dev server answers /drive.html', up, up ? '' : viteLog.slice(-2000));
   if (!up) throw new Error('dev server did not come up');
 
@@ -215,7 +217,7 @@ try {
 
   // Ctrl+P opens the same panel — reload fresh, prove the shortcut, then
   // close it before the real per-case loop below starts its own opens.
-  await page.goto(`${BASE}/drive.html?scene=print`);
+  await page.goto(`${BASE}/${HARNESS.page}?scene=print`);
   await page.waitForSelector('.react-flow__node-rack', { timeout: 20_000 });
   await page.keyboard.press('Control+p');
   const opensViaCtrlP = await page.locator('[data-testid="print-panel"]').count();
@@ -379,7 +381,7 @@ try {
   // Nothing behind the preview may take a key or focus: Delete/Backspace/
   // Ctrl+Z/Ctrl+Y/Ctrl+K must all stay swallowed, and Escape must still work.
   // -------------------------------------------------------------------------
-  await page.goto(`${BASE}/drive.html?scene=print`);
+  await page.goto(`${BASE}/${HARNESS.page}?scene=print`);
   await page.waitForSelector('.react-flow__node-rack', { timeout: 20_000 });
   await page.locator('.react-flow__node-chassis').first().click();
   await page.waitForTimeout(200);
@@ -418,7 +420,7 @@ try {
   // Opening and closing the preview leaves the drawing behind it exactly as
   // it was: zoom, pan, the selection and its open editor panel.
   // -------------------------------------------------------------------------
-  await page.goto(`${BASE}/drive.html?scene=print`);
+  await page.goto(`${BASE}/${HARNESS.page}?scene=print`);
   await page.waitForSelector('.react-flow__node-rack', { timeout: 20_000 });
   await page.locator('.react-flow__node-chassis').first().click();
   await page.waitForTimeout(200);

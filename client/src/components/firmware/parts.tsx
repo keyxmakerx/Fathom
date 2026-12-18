@@ -18,7 +18,7 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function CopyButton({ text, label = 'Copy', className = 'fw-btn' }: { text: string | (() => string | Promise<string>); label?: string; className?: string }) {
+export function CopyButton({ text, label = 'Copy', className = 'btn' }: { text: string | (() => string | Promise<string>); label?: string; className?: string }) {
   const [said, setSaid] = useState<string | null>(null);
   return (
     <button
@@ -60,10 +60,10 @@ export function HoldForm({ onHold, onCancel }: { onHold: (reason: string) => str
       }}
     >
       <input className="fw-input" value={reason} maxLength={MAX_REASON} placeholder="Why it stays on this version" aria-label="Why it is held" autoFocus onChange={(e) => setReason(e.currentTarget.value)} />
-      <button type="submit" className="fw-btn">
+      <button type="submit" className="btn">
         Hold
       </button>
-      <button type="button" className="fw-btn btn-quiet" onClick={onCancel}>
+      <button type="button" className="btn btn-quiet" onClick={onCancel}>
         Cancel
       </button>
       {error ? (
@@ -114,7 +114,7 @@ export function VersionEdit({
             {' '}
             <button
               type="button"
-              className="fw-btn btn-quiet"
+              className="btn btn-quiet"
               aria-label={`Edit ${label}`}
               onClick={() => {
                 setDraft(value);
@@ -138,15 +138,15 @@ export function VersionEdit({
       }}
     >
       <input className="fw-input fw-input--mono" value={draft} maxLength={MAX_VERSION} placeholder="As the vendor writes it" aria-label={label} autoFocus onChange={(e) => setDraft(e.currentTarget.value)} />
-      <button type="submit" className="fw-btn">
+      <button type="submit" className="btn">
         Save
       </button>
       {value ? (
-        <button type="button" className="fw-btn btn-quiet" onClick={() => save(null)}>
+        <button type="button" className="btn btn-quiet" onClick={() => save(null)}>
           Clear
         </button>
       ) : null}
-      <button type="button" className="fw-btn btn-quiet" onClick={() => setEditing(false)}>
+      <button type="button" className="btn btn-quiet" onClick={() => setEditing(false)}>
         Cancel
       </button>
       {error ? (
@@ -193,13 +193,13 @@ export function LinkView({ link, detail }: { link: FetchLink; detail?: string })
       <div className="fw-link-box__row">
         <CopyButton text={link.url} label="Copy link" />
         {detail && !typing ? <CopyButton text={commandWithLink(detail, link.url)} label="Copy command" /> : null}
-        {all && !typing ? <CopyButton text={all} label="Copy all commands" className="fw-btn btn-quiet" /> : null}
+        {all && !typing ? <CopyButton text={all} label="Copy all commands" className="btn btn-quiet" /> : null}
       </div>
       <p className="fw-muted" role="status">
         {left > 0 ? `Works once, then expires: 15 minutes, until ${ends}.` : 'This link has expired. Get another.'} Fathom never logs in to the device.
       </p>
       <p className="fw-muted">
-        Expected SHA-256 <span className="fw-mono fw-hash">{link.sha256}</span> <CopyButton text={link.sha256} label="Copy" className="fw-btn btn-quiet" />
+        Expected SHA-256 <span className="fw-mono fw-hash">{link.sha256}</span> <CopyButton text={link.sha256} label="Copy" className="btn btn-quiet" />
       </p>
       {typing && (detail || steps.length > 0) ? (
         <div className="fw-link-box__typed">
@@ -231,10 +231,10 @@ export function LinkWarnings({ warnings, busy, onAnyway, onBack }: { warnings: r
           <li key={`${w.code}:${w.deviceId}`}>{w.words}</li>
         ))}
       </ul>
-      <button type="button" className="fw-btn" disabled={busy} onClick={onAnyway}>
+      <button type="button" className="btn" disabled={busy} onClick={onAnyway}>
         {busy ? 'Getting…' : 'Get the link anyway'}
       </button>{' '}
-      <button type="button" className="fw-btn btn-quiet" disabled={busy} onClick={onBack}>
+      <button type="button" className="btn btn-quiet" disabled={busy} onClick={onBack}>
         Go back
       </button>
       <p className="fw-muted">Going ahead is written to the organisation's history with your name.</p>
@@ -276,7 +276,7 @@ export function GetLink({
       {warned ? (
         <LinkWarnings warnings={warnings} busy={busy} onAnyway={() => void get(warningCodes(warnings))} onBack={() => setWarned(false)} />
       ) : (
-        <button type="button" className="fw-btn" disabled={busy} onClick={() => (warnings.length > 0 ? setWarned(true) : void get([]))}>
+        <button type="button" className="btn" disabled={busy} onClick={() => (warnings.length > 0 ? setWarned(true) : void get([]))}>
           {busy ? 'Getting…' : link ? 'Get another' : label}
         </button>
       )}

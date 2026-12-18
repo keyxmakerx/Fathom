@@ -85,7 +85,7 @@ describe('LiveNotices', () => {
   it('shows a dropped change once, dismissable', () => {
     const markup = render({ ...QUIET, note: 'Your change "x" no longer fit what others did, so it was left out.' });
     expect(markup).toContain('no longer fit');
-    expect(markup).toContain('aria-label="Dismiss"');
+    expect(markup).toContain('aria-label="Close this notice"');
   });
 
   it('gives the hidden status region the words, in one string', () => {

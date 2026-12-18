@@ -11,7 +11,7 @@ export function DeviceIssues({ controller, chassisId, deviceId, withButton = tru
   return (
     <section className="trouble-history" aria-label="Issues" data-testid="device-issues">
       {withButton && controller.canEdit && (
-        <button type="button" className="trouble-btn" onClick={() => controller.start(chassisId)} data-testid="its-down-button">
+        <button type="button" className="btn" onClick={() => controller.start(chassisId)} data-testid="its-down-button">
           {DEVICE_WORDS.itsDown}
         </button>
       )}

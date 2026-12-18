@@ -9,14 +9,15 @@ import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
 import { applyDriveCpuThrottle } from './drive-lib/cpuThrottle.mjs';
-import { base32Decode, totpCode } from './drive-lib/kit.mjs';
+import { base32Decode, totpCode, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const ROOT = process.env.FATHOM_ROOT ?? fileURLToPath(new URL('..', import.meta.url));
 // `CARGO_TARGET_DIR` is shared across worktrees in this project (NEXT.md
 // ground rule 3), so the binary is not always under ./target.
 const TARGET_DIR = process.env.CARGO_TARGET_DIR ?? join(ROOT, 'target');
 const SERVER_BIN = process.env.FATHOM_SERVER_BIN ?? join(TARGET_DIR, 'debug', 'fathom-server');
-const PORT = 18195;
+const PORT = await freePort();
 const SERVER_URL = `http://127.0.0.1:${PORT}`;
 const DB_NAME = 'fathom_place_ownnetwork';
 const RUNTIME_URL = runtimeUrl(DB_NAME);
@@ -52,17 +53,6 @@ function sh(cmd, args, options = {}) {
 
 function psql(sql, { allowFailure = false } = {}) {
   return sh('psql', ['-d', superuserUrl('postgres'), '-qc', sql], { allowFailure });
-}
-
-async function waitForHttp(url, attempts = 100) {
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      return await fetch(url);
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error(`${url} never answered`);
 }
 
 let serverProc = null;
@@ -244,8 +234,9 @@ async function runDrive(tab) {
     /^([A-Z2-7]{4}-){13}[A-Z2-7]{4}$/.test(keyText),
     `${keyText.split('-').length} groups`,
   );
-  const go = card.getByRole('button', { name: 'Start drawing' });
-  check('4. Start drawing waits until the key is saved', await go.isDisabled());
+  // Sign-off ui-r1-rules: the one key-saving step ends in Continue.
+  const go = card.getByRole('button', { name: 'Continue' });
+  check('4. Continue waits until the key is saved', await go.isDisabled());
   await tab.screenshot({ path: `${SHOTS}own-network-2-key.png` });
   await card.locator('[role="checkbox"]').click();
   await go.click();
@@ -261,7 +252,7 @@ async function runDrive(tab) {
     await codeField.fill(await freshCode(secret, spent));
     await codeField.press('Enter');
     await tab.waitForTimeout(1500);
-    await tab.locator('[data-testid="own-network"]').getByRole('button', { name: 'Start drawing' }).click();
+    await tab.locator('[data-testid="own-network"]').getByRole('button', { name: 'Continue' }).click();
   }
 
   // -------------------------------------------------------------------

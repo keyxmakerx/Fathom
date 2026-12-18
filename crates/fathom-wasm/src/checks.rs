@@ -76,6 +76,10 @@ pub const RULES: &[(&str, &str)] = &[
         include_str!("../../../corpus/rules/stock.level.below-minimum/rule.yaml"),
     ),
     (
+        "stock.spare.behind-chosen-version",
+        include_str!("../../../corpus/rules/stock.spare.behind-chosen-version/rule.yaml"),
+    ),
+    (
         "topo.switch.single-cable",
         include_str!("../../../corpus/rules/topo.switch.single-cable/rule.yaml"),
     ),

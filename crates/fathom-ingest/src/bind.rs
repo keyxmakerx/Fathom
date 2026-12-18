@@ -11,9 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fathom_ir::bag::FieldKey;
 use fathom_ir::generated::ir_types::{
-    AddressFamily, EdgeKind, EstablishTunnels, Family, HostProtocol, HostService, IkePolicyMode,
-    IpsecProposalProtocol, IpsecVpnDfBit, NatPoolNatType, NatRuleSetNatType, NodeKind,
-    PolicyAction, ProtocolAdjacencyNetworkType, RoutingProtocolProtocol,
+    AddressFamily, DnsServerRole, DnsServerSoftware, EdgeKind, EstablishTunnels, Family,
+    HostProtocol, HostService, IkePolicyMode, IpsecProposalProtocol, IpsecVpnDfBit, NatPoolNatType,
+    NatRuleSetNatType, NodeKind, PolicyAction, ProtocolAdjacencyNetworkType,
+    RoutingProtocolProtocol,
 };
 use fathom_ir::scalar::{self, Scalar};
 use fathom_ir::value::{self, PeerSpec};
@@ -168,6 +169,11 @@ pub enum BoundValue {
     L4Port(scalar::L4Port),
     NatRuleSetNatType(NatRuleSetNatType),
     NatPoolNatType(NatPoolNatType),
+    // --- DNS servers (schema 0.47, MOD-12) ------------------------------------
+    DnsServerSoftware(DnsServerSoftware),
+    DnsServerRole(DnsServerRole),
+    /// `DnsServer.forwarders`, in statement order.
+    IpAddrs(Vec<scalar::IpAddr>),
     /// `NatRule.match_source` / `match_destination`, in statement order.
     IpPrefixes(Vec<scalar::IpPrefix>),
     /// `NatRule.match_destination_port`, in statement order.
@@ -497,6 +503,10 @@ fn bind_statement(
     // not VLAN `internal` (see [`key_reads_as_its_field`]).
     let mut keys: Vec<Option<String>> = Vec::new();
     for node in &entry.nodes {
+        if let Some(word) = &node.key_const {
+            keys.push(Some(word.clone()));
+            continue;
+        }
         match &node.key {
             None => keys.push(None),
             Some(names) => {
@@ -846,6 +856,13 @@ fn merge_assertion(
                     }
                 }
             }
+            (BoundValue::IpAddrs(have), BoundValue::IpAddrs(add)) => {
+                for a in add {
+                    if !have.contains(a) {
+                        have.push(*a);
+                    }
+                }
+            }
             (have, add) if have == add => {}
             _ => diags.push(Diag::ValueUnparsed { key }),
         }
@@ -924,6 +941,24 @@ fn bound_value(
                 &text,
             )?)))
         }
+        ValueSpec::InterfaceAddressParts { addr, len } => {
+            let (a, a_red) = capture(entry, stmt, tree, addr).ok_or(())?;
+            let (l, l_red) = capture(entry, stmt, tree, len).ok_or(())?;
+            if a_red.is_some() || l_red.is_some() {
+                return Err(());
+            }
+            // Each half is checked alone before they are joined, so neither
+            // can carry the other's separator: an address with no `/` in it,
+            // a length of digits and nothing else.
+            let ip: scalar::IpAddr = parse(&a)?;
+            if l.is_empty() || l.len() > 3 || !l.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(());
+            }
+            Ok(BoundValue::InterfaceAddress(parse(&format!(
+                "{}/{l}",
+                ip.0
+            ))?))
+        }
         ValueSpec::NextHopFrom { from } => {
             let (text, redacted) = capture(entry, stmt, tree, from).ok_or(())?;
             if redacted.is_some() {
@@ -940,6 +975,7 @@ fn bound_value(
             Ok(match ty {
                 ListTy::IpPrefix => BoundValue::IpPrefixes(vec![parse(&text)?]),
                 ListTy::L4Port => BoundValue::L4Ports(vec![parse(&text)?]),
+                ListTy::IpAddr => BoundValue::IpAddrs(vec![parse(&text)?]),
             })
         }
         ValueSpec::NatScope { scope, from } => match scope {
@@ -1142,6 +1178,21 @@ fn scalar_value(dict: &Dictionary, ty: ValueTy, raw: &str) -> Result<BoundValue,
             BoundValue::NatPoolNatType(known(NatPoolNatType::from_token(&neutral), |v| {
                 matches!(v, NatPoolNatType::Unknown(_))
             })?)
+        }
+        ValueTy::DnsServerSoftware => {
+            BoundValue::DnsServerSoftware(known(DnsServerSoftware::from_token(&neutral), |v| {
+                matches!(v, DnsServerSoftware::Unknown(_))
+            })?)
+        }
+        ValueTy::DnsServerRole => {
+            BoundValue::DnsServerRole(known(DnsServerRole::from_token(&neutral), |v| {
+                matches!(v, DnsServerRole::Unknown(_))
+            })?)
+        }
+        ValueTy::HostPrefix => {
+            let ip: scalar::IpAddr = parse(mapped)?;
+            let len = if ip.0.is_ipv4() { 32 } else { 128 };
+            BoundValue::IpPrefix(parse(&format!("{}/{len}", ip.0))?)
         }
     })
 }

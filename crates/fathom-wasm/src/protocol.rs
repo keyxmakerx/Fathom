@@ -179,8 +179,7 @@ pub const FACE_RACK_CLASH: u8 = 14;
 ///
 /// **29, not 15: the third face-code collision in two days** (15 went to the shape
 /// digest, 16–19 to findings, 20–28 to rung 4, on parallel branches).
-/// `artifact.rs`'s `the_pages_face_codes_match_the_modules` now catches it. Read the
-/// next free number out of this file.
+/// Read the next free number out of this file.
 pub const FACE_INV_KEY: u8 = 29;
 
 // --- the config drawer's two line faces (ADR-0052 §2) ---
@@ -243,6 +242,11 @@ pub const FACE_TR_HOP: u8 = 36;
 /// One policy of the hop before it: hop number · display id · ordinal · name · configured action
 /// · `matches`, `doesn't match` or `can't tell` · reason · `placed` or `unplaced`.
 pub const FACE_TR_POL: u8 = 37;
+/// One pool member's walk from a load balancer (ADR-0093), after the trace's own hops: member
+/// number · label (`10.50.0.21:443 · web-1`) · `to` (the walk to it) or `back` (the reply) · why
+/// that walk stopped short, empty when it arrived · where the reply goes and why (`back` only) ·
+/// hop count. That walk's `FACE_TR_HOP` and `FACE_TR_POL` rows follow it.
+pub const FACE_TR_MEMBER: u8 = 43;
 /// `OP_VAULT_KDF`'s one row: the derived 32 bytes as 64 lowercase hex characters.
 pub const FACE_VAULT_KEY: u8 = 38;
 /// `OP_WORK_CLASHES` on a plan, record 0: the earliest window at or after the plan's own, of the
@@ -260,6 +264,22 @@ pub const FACE_CLASH_WHO: u8 = 41;
 /// `OP_WORK_CLASHES` on a device: `<plan display id> <its finished steps there, newest first,
 /// display ids one per line>`.
 pub const FACE_RUNNING: u8 = 42;
+/// `OP_DOCKER_READ`, record 0: `<source: ps or compose> <environment> <labels> <command> <other>
+/// <credential-like names> <exposed, not published>`. The five counts are decimal strings: what the
+/// reader destroyed unread, never the values.
+pub const FACE_DOCKER_HEAD: u8 = 44;
+/// One network: `<name> <driver> <assumed: "1" or ""> <subnets, one per line> <gateways, the same>`.
+pub const FACE_DOCKER_NETWORK: u8 = 45;
+/// One container: `<name> <networks, one per line> <ports, one per line: protocol TAB container
+/// port TAB host port or empty TAB host address or empty>`.
+pub const FACE_DOCKER_CONTAINER: u8 = 46;
+/// One item left out or kept on an assumption: `<"skipped" or "note"> <what> <why>`.
+pub const FACE_DOCKER_NOTE: u8 = 47;
+/// `OP_GUARD_CHECK`, one per refusal: `<code> <element id> <field name, empty for an edge> <words>`.
+pub const FACE_GUARD: u8 = 48;
+/// `OP_BARCODE`'s one row: the format, in the Barcode Detection API's words (`code_128`,
+/// `code_39`, `ean_13`, `upc_a`) · the text read, printable ASCII.
+pub const FACE_BARCODE: u8 = 49;
 
 // --- the shape reply (`49` §19 phase 0, item 3) ---
 
@@ -475,6 +495,11 @@ pub const ERR_RESYNC: u16 = 22;
 /// detail is the candidate platforms, comma-separated. The page asks the person and
 /// re-posts naming one; it never picks. Nothing is stored on this refusal.
 pub const ERR_PLATFORM_CHOICE: u16 = 23;
+
+/// `OP_PASTE` / `OP_PASTE_INTO`: the paste was read as a platform whose loaded dictionary names
+/// no secret (ADR-0044 Rule 2: *redaction-unproven*). Not a warning: the config is refused, and
+/// nothing is stored. The detail is the platform. Hand-entered inventory is unaffected.
+pub const ERR_REDACTION_UNPROVEN: u16 = 24;
 
 /// The platforms a paste frame's flag byte can name, in bits 1..=4 (value 0 = detect;
 /// bit 0 is `confirm`; bits 5..=7 must be clear). Append-only, like the opcode table; `client/src/engine/frames.ts`
@@ -1771,6 +1796,115 @@ pub fn encode_running_reply(rows: &[fathom_inventory::Running]) -> Vec<u8> {
     face_reply(records, rows.len(), blob)
 }
 
+/// `OP_DOCKER_READ`'s reply.
+pub fn encode_docker_reply(r: &fathom_ingest::docker::DockerRead) -> Vec<u8> {
+    let mut blob = Blob::default();
+    let mut records: Vec<u8> = Vec::new();
+    let d = &r.destroyed;
+    let counts = [
+        d.environment.to_string(),
+        d.labels.to_string(),
+        d.command.to_string(),
+        d.other.to_string(),
+        d.credential_names.to_string(),
+        r.exposed_only.to_string(),
+    ];
+    let rec = face_slots(
+        &mut blob,
+        FACE_DOCKER_HEAD,
+        7,
+        &[
+            r.source.word(),
+            &counts[0],
+            &counts[1],
+            &counts[2],
+            &counts[3],
+            &counts[4],
+            &counts[5],
+        ],
+    );
+    write_face_record(&mut records, &rec);
+    let mut count = 1usize;
+    for n in &r.networks {
+        let rec = face_slots(
+            &mut blob,
+            FACE_DOCKER_NETWORK,
+            5,
+            &[
+                &n.name,
+                &n.driver,
+                if n.driver_assumed { "1" } else { "" },
+                &n.subnets.join("\n"),
+                &n.gateways.join("\n"),
+            ],
+        );
+        write_face_record(&mut records, &rec);
+        count += 1;
+    }
+    for c in &r.containers {
+        let ports = c
+            .ports
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}\t{}\t{}\t{}",
+                    p.protocol,
+                    p.container_port,
+                    p.host_port.map(|h| h.to_string()).unwrap_or_default(),
+                    p.host_address.as_deref().unwrap_or("")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rec = face_slots(
+            &mut blob,
+            FACE_DOCKER_CONTAINER,
+            3,
+            &[&c.name, &c.networks.join("\n"), &ports],
+        );
+        write_face_record(&mut records, &rec);
+        count += 1;
+    }
+    for (kind, list) in [("skipped", &r.skipped), ("note", &r.notes)] {
+        for n in list {
+            let rec = face_slots(&mut blob, FACE_DOCKER_NOTE, 3, &[kind, &n.what, &n.why]);
+            write_face_record(&mut records, &rec);
+            count += 1;
+        }
+    }
+    face_reply(records, count, blob)
+}
+
+/// `OP_BARCODE`'s reply: one `FACE_BARCODE` row, or none when nothing was read.
+pub fn encode_barcode_reply(read: Option<(&str, &str)>) -> Vec<u8> {
+    let mut blob = Blob::default();
+    let mut records: Vec<u8> = Vec::new();
+    let mut count = 0;
+    if let Some((format, text)) = read {
+        let rec = face_slots(&mut blob, FACE_BARCODE, 2, &[format, text]);
+        write_face_record(&mut records, &rec);
+        count = 1;
+    }
+    face_reply(records, count, blob)
+}
+
+/// `OP_GUARD_CHECK`'s reply: one `FACE_GUARD` row per refusal.
+pub fn encode_guard_reply(refusals: &[fathom_workspace::Refusal]) -> Vec<u8> {
+    let mut blob = Blob::default();
+    let mut records: Vec<u8> = Vec::new();
+    for r in refusals {
+        let element = r.element.to_string();
+        let rec = face_slots(
+            &mut blob,
+            FACE_GUARD,
+            4,
+            &[r.code, &element, r.field, &r.words],
+        );
+        write_face_record(&mut records, &rec);
+    }
+    face_reply(records, refusals.len(), blob)
+}
+
 /// `OP_VAULT_KDF`'s reply: one `FACE_VAULT_KEY` row.
 pub fn encode_vault_key_reply(hex: &str) -> Vec<u8> {
     let mut blob = Blob::default();
@@ -1992,8 +2126,41 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
         ],
     );
     write_face_record(&mut records, &rec);
-    let mut count = 1usize;
-    for (i, h) in t.hops.iter().enumerate() {
+    let mut count = 1 + trace_hop_records(&mut blob, &mut records, &t.hops);
+    // ADR-0093: a walk that ended on a virtual address carries one walk per pool member, each
+    // a `FACE_TR_MEMBER` head and its hops, then its reply's head and hops.
+    for (i, m) in t.members.iter().enumerate() {
+        let index = (i + 1).to_string();
+        for (part, walk, note) in [("to", &m.to, ""), ("back", &m.back, m.back_note.as_str())] {
+            let hops = walk.hops.len().to_string();
+            let rec = face_slots(
+                &mut blob,
+                FACE_TR_MEMBER,
+                6,
+                &[
+                    index.as_str(),
+                    m.label.as_str(),
+                    part,
+                    walk.stopped.as_str(),
+                    note,
+                    hops.as_str(),
+                ],
+            );
+            write_face_record(&mut records, &rec);
+            count += 1 + trace_hop_records(&mut blob, &mut records, &walk.hops);
+        }
+    }
+    face_reply(records, count, blob)
+}
+
+/// Each hop's `FACE_TR_HOP` and its `FACE_TR_POL` rows; the number of records written.
+fn trace_hop_records(
+    blob: &mut Blob,
+    records: &mut Vec<u8>,
+    hops: &[fathom_inventory::Hop],
+) -> usize {
+    let mut count = 0usize;
+    for (i, h) in hops.iter().enumerate() {
         let n = (i + 1).to_string();
         let one = |v: &[String]| {
             v.iter()
@@ -2009,7 +2176,7 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
             h.unplaced_why.replace(['\r', '\n'], " ")
         );
         let rec = face_slots(
-            &mut blob,
+            blob,
             FACE_TR_HOP,
             8,
             &[
@@ -2023,7 +2190,7 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
                 scope.as_str(),
             ],
         );
-        write_face_record(&mut records, &rec);
+        write_face_record(records, &rec);
         count += 1;
         for (placed, p) in h
             .policies
@@ -2032,7 +2199,7 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
             .chain(h.unplaced.iter().map(|p| ("unplaced", p)))
         {
             let rec = face_slots(
-                &mut blob,
+                blob,
                 FACE_TR_POL,
                 8,
                 &[
@@ -2046,9 +2213,9 @@ pub fn encode_trace_reply(t: &fathom_inventory::Trace) -> Vec<u8> {
                     placed,
                 ],
             );
-            write_face_record(&mut records, &rec);
+            write_face_record(records, &rec);
             count += 1;
         }
     }
-    face_reply(records, count, blob)
+    count
 }

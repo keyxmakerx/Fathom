@@ -3,7 +3,7 @@
 // device is on the full canvas, so a box dropped here lands beside it there.
 
 import type { PortFace } from '../../document/compat';
-import type { CableView, ChassisView, ClosetView } from '../../document/view';
+import type { CableView, ChassisView, ClosetView, PortView } from '../../document/view';
 import { findDevice, findUnplacedChassis } from '../drawing/lookup';
 import { faceplateLayoutFor, type FaceplateLayout } from '../drawing/faceplate';
 import { RACK_INNER_PX, U_PX } from '../drawing/geometry';
@@ -23,6 +23,8 @@ export interface JotPlate {
   w: number;
   h: number;
   layout: FaceplateLayout;
+  /** The ports drawn, in `layout`'s order: every port in jot mode, one face's ports and inlets on a turned bench. */
+  ports: readonly PortView[];
   /** The device opened, which stays where the rack has it. */
   isDevice: boolean;
 }
@@ -36,7 +38,7 @@ function plateOf(chassis: ChassisView, x: number, y: number, isDevice: boolean):
   const name = chassis.hostname || 'unnamed';
   // A device with few ports gets a taller plate so its ports read well when drawn large.
   const heightU = Math.max(chassis.heightU, isDevice ? 2 : 1);
-  return { chassis, x, y, w: PLATE_W, h: heightU * U_PX, layout: faceplateLayoutFor(chassis.ports, heightU, name), isDevice };
+  return { chassis, x, y, w: PLATE_W, h: heightU * U_PX, layout: faceplateLayoutFor(chassis.ports, heightU, name), ports: chassis.ports, isDevice };
 }
 
 function otherEnd(cable: CableView, chassisId: string): string | null {
@@ -113,12 +115,23 @@ export function portCentre(plate: JotPlate, portId: string): { x: number; y: num
 
 export { BOX_W };
 
+/** A cable between two port centres: it leaves each port square to the way it is going, and ends on both. */
+export function cablePath(a: { x: number; y: number }, b: { x: number; y: number }): string {
+  const pull = 60;
+  if (Math.abs(b.x - a.x) > Math.abs(b.y - a.y)) {
+    const s = Math.sign(b.x - a.x);
+    return `M${a.x} ${a.y} C${a.x + s * pull} ${a.y} ${b.x - s * pull} ${b.y} ${b.x} ${b.y}`;
+  }
+  const s = Math.sign(b.y - a.y || 1);
+  return `M${a.x} ${a.y} C${a.x} ${a.y + s * pull} ${b.x} ${b.y - s * pull} ${b.x} ${b.y}`;
+}
+
 /** Under a box whose ports sit on more than its front (schema 0.22: sides and top too), one caption
  * per face spanning that face's ports, so an unfolded NUC reads "rear · left side · top". Empty for
  * a box with front ports only. */
 export function faceCaptions(plate: JotPlate): { face: PortFace; x: number; w: number }[] {
   const spans = new Map<PortFace, { x0: number; x1: number }>();
-  for (const port of plate.chassis.ports) {
+  for (const port of plate.ports) {
     const box = plate.layout.byId.get(port.id);
     if (!box) continue;
     const s = spans.get(port.face);

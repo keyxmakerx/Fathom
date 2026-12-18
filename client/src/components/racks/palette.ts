@@ -3,6 +3,7 @@
 // moment the catalogue entry does, rather than a hand-written description
 // drifting out of sync with it.
 
+import { portKindWord } from '../../document/vendorName';
 import type { CatalogueModel } from '../../api/catalogue';
 import type { PaletteItem } from '../drawing';
 
@@ -19,7 +20,7 @@ function summarise(model: CatalogueModel): string {
   }
   if (counts.size === 0) return 'No ports listed';
   return Array.from(counts.entries())
-    .map(([kind, count]) => `${count} ${kind}`)
+    .map(([kind, count]) => `${count} ${portKindWord(kind)}`)
     .join(' · ');
 }
 
@@ -100,7 +101,8 @@ export const COMMON_PALETTE_ITEMS: readonly PaletteItem[] = [
   vendor: SKETCH_DEVICE_PALETTE_ITEM.vendor,
   model: SKETCH_DEVICE_MODEL,
   rackUnits: 1,
-  summary: 'Named for you; choose its model or type its ports later',
+  // Said once, above the five (UI review polish: the same sentence stood under each of them).
+  summary: '',
   label,
   role,
   group: 'Common',

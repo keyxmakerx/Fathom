@@ -45,7 +45,6 @@
   cursor: default;
 }
 
-.plans-btn[aria-pressed='true'],
 .plans-chip[aria-pressed='true'] {
   background: var(--control-on);
   box-shadow: var(--control-on-mark);
@@ -877,15 +876,6 @@
 
 .plans-approval--flag .plans-approval__state {
   color: var(--danger);
-}
-
-.plans-btn--warn {
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-.plans-btn--warn:hover:not(:disabled) {
-  background: var(--danger-wash);
 }
 
 /* Other open work on the same devices (sign-off r105). Caution, never a cable colour. */

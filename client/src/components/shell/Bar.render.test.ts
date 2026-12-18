@@ -61,9 +61,11 @@ describe('Bar — what is present where', () => {
     expect(markup.indexOf('shell-shortcuts-btn')).toBeLessThan(markup.indexOf('class="shell-account"'));
   });
 
-  it('with nothing open (Home, Admin), and no design opened this session: no view names, no Undo, no Redo', () => {
+  it('with nothing open (Home, Admin), and no design opened this session: the same five, the views only named, no Undo, no Redo', () => {
+    // UI review r1 (ui-r1-rules): the bar on Home shows the same items as everywhere, not Work alone.
     const markup = renderToStaticMarkup(createElement(Bar, { ...BASE, place: null, work: { on: false, onOpen: () => {} } }));
-    for (const name of ['Diagram', 'Canvas', 'Inventory', 'Sheet']) expect(markup).not.toContain(`>${name}<`);
+    for (const name of ['Diagram', 'Canvas', 'Inventory', 'Sheet']) expect(markup).toContain(`<span class="shell-bar__tab" title="Open a design to see it as ${name}.">${name}</span>`);
+    expect(markup).not.toContain('data-testid="view-canvas"');
     expect(markup).toContain('data-testid="view-work"');
     expect(markup).not.toContain('Undo');
     expect(markup).not.toContain('Redo');

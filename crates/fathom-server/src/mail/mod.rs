@@ -7,11 +7,15 @@
 //! authenticator code, and an invitation mail carries the link but never the sign-in name,
 //! which the Steward hands over another way.
 //!
-//! Two mails exist today: the password reset (ADR-0055 decision 7) and an invitation link a
-//! Steward chose to send by mail. Work, order and security notices follow when their screens do.
+//! The password reset (ADR-0055 decision 7), an invitation link a Steward chose to send, and
+//! the notices (`notices`, ADR-0106): work and order notices each person chooses, the daily
+//! digest, and security mails nobody can turn off.
 
 pub mod message;
+pub mod notices;
 pub mod outbox;
+pub mod people;
+pub mod sealed;
 pub mod smtp;
 
 use std::sync::Arc;
@@ -128,27 +132,63 @@ pub fn tls() -> Arc<smtp::Tls> {
     }
 }
 
-/// Check `FATHOM_PUBLIC_URL`'s shape. Refused values stop the server at startup.
+/// Check `FATHOM_PUBLIC_URL`'s shape: a scheme, a host of letters, digits, dots and hyphens (or
+/// `[::1]`), and an optional port. Refused values stop the server at startup.
 pub fn check_public_url(url: &str) -> Result<(), &'static str> {
     let url = url.trim_end_matches('/');
-    let rest = if let Some(r) = url.strip_prefix("https://") {
-        r
+    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
     } else if let Some(r) = url.strip_prefix("http://") {
-        let host = r.split(':').next().unwrap_or("");
-        if !(host == "localhost" || host == "127.0.0.1" || r.starts_with("[::1]")) {
-            return Err("FATHOM_PUBLIC_URL must be https://, or http:// to a loopback host");
-        }
-        r
+        (false, r)
     } else {
         return Err("FATHOM_PUBLIC_URL must be https://, or http:// to a loopback host");
     };
-    if rest.is_empty()
-        || rest.contains(['/', '?', '#', '@'])
-        || rest.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    let (host, port) = if let Some(after) = rest.strip_prefix("[::1]") {
+        ("[::1]", after)
+    } else {
+        match rest.find(':') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        }
+    };
+    let host_ok = host == "[::1]"
+        || (!host.is_empty()
+            && host.len() <= 253
+            && !host.starts_with(['.', '-'])
+            && !host.ends_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+    let port_ok = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|p| {
+            !p.is_empty() && p.len() <= 5 && p.chars().all(|c| c.is_ascii_digit())
+        });
+    if !host_ok || !port_ok {
         return Err("FATHOM_PUBLIC_URL is an origin: a scheme and a host, no path");
     }
+    if !https && !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return Err("FATHOM_PUBLIC_URL must be https://, or http:// to a loopback host");
+    }
     Ok(())
+}
+
+/// The longest piece of someone's text a mail carries.
+pub const SCREENED_MAX_CHARS: usize = 120;
+
+/// **The one screen for text people wrote that goes into a mail** (a work title, an order
+/// type, a name, a browser label, an organisation's name): kept only when it has no hidden or
+/// direction-changing character and nothing credential-shaped, read the way a pasted line is
+/// (`looks_like_credential_bare`). Otherwise the text is dropped and the mail goes without it.
+/// A mail leaves Fathom's encryption, so it never carries a password someone typed into a title.
+pub fn screened(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty()
+        || t.chars().any(crate::field_defs::is_unsafe_char)
+        || fathom_ingest::redact::looks_like_credential_bare(t)
+    {
+        return None;
+    }
+    Some(t.chars().take(SCREENED_MAX_CHARS).collect())
 }
 
 /// The words of a password-reset mail.
@@ -178,6 +218,9 @@ pub fn reset_draft(to: &str, link: &str, expires_at_unix: i64, lifetime_hours: i
         text,
         html,
         expires_at_unix,
+        account: None,
+        thread: None,
+        unsubscribe: None,
     }
 }
 
@@ -216,10 +259,21 @@ pub fn invitation_draft(
         text,
         html,
         expires_at_unix,
+        account: None,
+        thread: None,
+        unsubscribe: None,
     }
 }
 
+/// A notice's `References` thread and one-click unsubscribe URL; empty for every other mail.
+#[derive(Clone, Debug, Default)]
+pub struct Threading {
+    pub thread: Option<String>,
+    pub unsubscribe: Option<String>,
+}
+
 /// Write one mail out and hand it to the relay.
+#[allow(clippy::too_many_arguments)]
 pub async fn deliver(
     settings: &SmtpSettings,
     tls: &smtp::Tls,
@@ -228,6 +282,7 @@ pub async fn deliver(
     subject: &str,
     text: &str,
     html: &str,
+    threading: &Threading,
 ) -> Result<String, smtp::SendError> {
     let bytes = message::Message {
         from: settings.from_address.clone(),
@@ -237,6 +292,8 @@ pub async fn deliver(
         html: html.to_string(),
         id: id.trim_start_matches("mail_").to_string(),
         date_unix: crate::crypto::now_unix(),
+        thread: threading.thread.clone(),
+        unsubscribe: threading.unsubscribe.clone(),
     }
     .render()
     .map_err(|what| smtp::SendError {
@@ -285,6 +342,10 @@ pub async fn tick(
                 &mail.subject,
                 &mail.text,
                 &mail.html,
+                &Threading {
+                    thread: mail.thread.clone(),
+                    unsubscribe: mail.unsubscribe.clone(),
+                },
             )
             .await
             {
@@ -302,8 +363,8 @@ pub async fn tick(
     Ok(n)
 }
 
-/// The worker: a tick every [`TICK`], and the 90-day clear-out once an hour. Errors are logged
-/// and the loop goes on.
+/// The worker: a tick every [`TICK`], the digest pass every half hour, and the 90-day clear-out
+/// once an hour. Errors are logged and the loop goes on.
 pub async fn run(
     pool: Pool,
     ring: Arc<KeyRing>,
@@ -323,12 +384,37 @@ pub async fn run(
                 tracing::warn!(error = %e, "the mail worker could not clear old mail");
             }
         }
+        if ticks.is_multiple_of(90) {
+            if let Err(e) = notices::digest_pass(&pool, &ring).await {
+                tracing::warn!(error = %e, "the mail worker could not finish a digest pass");
+            }
+        }
         ticks = ticks.wrapping_add(1);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::screened;
+
+    #[test]
+    fn someones_text_in_a_mail_is_dropped_when_it_hides_or_holds_a_secret() {
+        assert_eq!(
+            screened("  Replace core switch "),
+            Some("Replace core switch".into())
+        );
+        assert_eq!(screened("Change iDRAC root/calvin on rack 4"), None);
+        assert_eq!(screened("password Summer2024!"), None);
+        assert_eq!(screened("Order \u{202e}gnp.exe"), None);
+        assert_eq!(screened("zero\u{200b}width"), None);
+        assert_eq!(screened("   "), None);
+        assert_eq!(
+            screened(&"Replace the core switch in rack four. ".repeat(20))
+                .map(|t| t.chars().count()),
+            Some(super::SCREENED_MAX_CHARS)
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -336,12 +422,18 @@ mod tests {
         assert!(check_public_url("https://fathom.example.org").is_ok());
         assert!(check_public_url("https://fathom.example.org/").is_ok());
         assert!(check_public_url("http://localhost:8080").is_ok());
+        assert!(check_public_url("http://[::1]:8080").is_ok());
+        assert!(check_public_url("https://fathom.example.org:8443").is_ok());
         for bad in [
             "http://fathom.example.org",
             "https://fathom.example.org/app",
             "https://a@evil.example",
             "ftp://x",
             "https://",
+            "http://[::1].evil.example",
+            "http://localhost:80:evil",
+            "https://evil.example\\x",
+            "https://a b.example",
         ] {
             assert!(check_public_url(bad).is_err(), "{bad}");
         }

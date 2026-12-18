@@ -38,6 +38,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
 import { openTheTrail } from './drive-lib/trail.mjs';
+import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
   process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js'
@@ -50,15 +51,16 @@ const CHROME = process.env.PW_CHROMIUM
   || '/opt/pw-browsers/chromium';
 const CLIENT = ROOT + '/client';
 const DRIVE_LIB = ROOT + '/scripts/drive-lib';
-const PORT = 5199;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = `${process.env.FATHOM_SHOTS ?? join(tmpdir(), 'fathom-shots')}/`;
 mkdirSync(SHOTS, { recursive: true });
 
-const PREVIEW_HTML = CLIENT + '/drive.html';
-const PREVIEW_TSX = CLIENT + '/src/drive.tsx';
-const PREVIEW_SEED = CLIENT + '/src/drive-seed.ts';
-const PREVIEW_CATALOGUE = CLIENT + '/public/drive-catalogue.json';
+const HARNESS = harnessFiles(CLIENT);
+const PREVIEW_HTML = HARNESS.html;
+const PREVIEW_TSX = HARNESS.tsx;
+const PREVIEW_SEED = HARNESS.seed;
+const PREVIEW_CATALOGUE = HARNESS.catalogue;
 
 // The same verbatim canary `scripts/drive-config-drawer.mjs`'s own
 // `PASTE_ONE`/`CANARY_ONE` pin — a real Junos IKE pre-shared-key stanza,
@@ -102,13 +104,13 @@ writeFileSync(
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/drive.tsx"></script>
+    <script type="module" src="${HARNESS.script}"></script>
   </body>
 </html>
 `,
 );
 mkdirSync(CLIENT + '/public', { recursive: true });
-copyFileSync(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX);
+copyHarness(DRIVE_LIB + '/harness.tsx', PREVIEW_TSX, HARNESS);
 copyFileSync(DRIVE_LIB + '/seed.ts', PREVIEW_SEED);
 copyFileSync(DRIVE_LIB + '/catalogue.json', PREVIEW_CATALOGUE);
 check('drive.html written', existsSync(PREVIEW_HTML));
@@ -142,7 +144,7 @@ try {
   viteProc.stdout.on('data', (d) => { viteLog += d.toString(); });
   viteProc.stderr.on('data', (d) => { viteLog += d.toString(); });
 
-  const up = await waitForServer(`${BASE}/drive.html`, 30_000);
+  const up = await waitForServer(`${BASE}/${HARNESS.page}`, 30_000);
   check('client dev server answers /drive.html', up, up ? '' : viteLog.slice(-2000));
   if (!up) throw new Error('dev server did not come up');
 
@@ -156,7 +158,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=trail`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=trail`);
     await page.waitForSelector('.react-flow__edge-cable', { timeout: 15_000 });
     check('trail: the cable is on the drawing before undo', (await cablesDrawn(page)) === 1);
 
@@ -406,7 +408,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=conflict`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=conflict`);
     await page.waitForSelector('.react-flow__edge-cable', { timeout: 15_000 });
     check('conflict: the cable is on the drawing before undo', (await cablesDrawn(page)) === 1);
 
@@ -440,7 +442,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=beside`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=beside`);
     await page.waitForSelector('.react-flow__edge-cable', { timeout: 15_000 });
     await page.keyboard.press('Control+z');
     await page.waitForTimeout(600);
@@ -460,7 +462,7 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=long`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=long`);
     await page.waitForSelector('[data-testid=dock-history]', { timeout: 15_000 }).catch(async (e) => {
       await page.screenshot({ path: SHOTS + 'r161-long-debug.png' });
       console.log(pageErrors.join(' | '), (await page.locator('body').innerText()).slice(0, 300));
@@ -486,16 +488,16 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=note`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=note`);
     await page.click('.react-flow__node-chassis >> nth=0');
     // A click selects the device and shows its card. Its Details are a tab of the right-hand dock.
     if (!(await page.locator('.drawing-editor__panel').isVisible())) await page.getByTestId('dock-details').click();
     await page.waitForSelector('.drawing-editor__panel', { timeout: 10_000 });
     await page.getByRole('tab', { name: 'Notes' }).click();
 
-    const noteBox = page.locator('.drawing-editor__panel textarea[placeholder="add a note"]');
+    const noteBox = page.locator('.drawing-editor__panel textarea[placeholder="Add a note"]');
     await noteBox.fill(PSK_PASTE);
-    await page.locator('.drawing-editor__panel button', { hasText: 'add pasted' }).click();
+    await page.locator('.drawing-editor__panel button', { hasText: 'Add, with credentials removed' }).click();
     await page.waitForSelector('.drawing-editor__panel .config-drawer__block', { timeout: 20_000 });
 
     const blockText = await page.locator('.drawing-editor__panel .config-drawer__block').first().innerText();
@@ -528,16 +530,16 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/drive.html?scene=typed`);
+    await page.goto(`${BASE}/${HARNESS.page}?scene=typed`);
     await page.click('.react-flow__node-chassis >> nth=0');
     // A click selects the device and shows its card. Its Details are a tab of the right-hand dock.
     if (!(await page.locator('.drawing-editor__panel').isVisible())) await page.getByTestId('dock-details').click();
     await page.waitForSelector('.drawing-editor__panel', { timeout: 10_000 });
     await page.getByRole('tab', { name: 'Notes' }).click();
 
-    const noteBox = page.locator('.drawing-editor__panel textarea[placeholder="add a note"]');
+    const noteBox = page.locator('.drawing-editor__panel textarea[placeholder="Add a note"]');
     await noteBox.fill('Uplink patched Tuesday, ports relabelled.');
-    await page.locator('.drawing-editor__panel button', { hasText: 'add typed' }).click();
+    await page.locator('.drawing-editor__panel button', { hasText: 'Add note' }).click();
     await page.waitForTimeout(500);
 
     const panelText = await page.locator('.drawing-editor__panel').innerText();

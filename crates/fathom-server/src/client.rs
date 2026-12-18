@@ -257,7 +257,9 @@ fn pair_compressed(mut raw: HashMap<PathBuf, Bytes>) -> HashMap<PathBuf, File> {
 /// `/oauth/authorize`, where an AI app sends a person to sign in and choose what it may
 /// read (ADR-0072 decision 15); its query is the app's request, read by the client. So is
 /// `/scan`, where a printed label's QR code lands (`/scan#<design>/<node>`, ADR-0075): the ids
-/// are in the fragment, so they never reach this function or a log. Anything
+/// are in the fragment, so they never reach this function or a log. So is `/view`, where a view
+/// link opens (`/view#vl_…`, #50), its token in the fragment for the same reason. So is `/setup`,
+/// where a new admin opens the setup code a colleague handed them (`/setup#op_…`, ADR-0108). Anything
 /// else is a run of segments each made only of ASCII letters, digits, `.`,
 /// `-` and `_`, none empty and none starting with a dot -- which is every
 /// file Vite emits and nothing that can climb out of the root (`..`, a
@@ -272,6 +274,10 @@ fn safe_relative_path(path: &str) -> Option<PathBuf> {
         || path == "/oauth/authorize"
         || path == "/scan"
         || path == "/scan/"
+        || path == "/view"
+        || path == "/view/"
+        || path == "/setup"
+        || path == "/setup/"
     {
         return Some(PathBuf::from("index.html"));
     }
@@ -588,7 +594,17 @@ mod tests {
     #[test]
     fn the_invitation_address_is_the_client_too() {
         // The token is in the fragment, which never reaches this function.
-        for p in ["/invite", "/invite/", "/oauth/authorize", "/scan", "/scan/"] {
+        for p in [
+            "/invite",
+            "/invite/",
+            "/oauth/authorize",
+            "/scan",
+            "/scan/",
+            "/view",
+            "/view/",
+            "/setup",
+            "/setup/",
+        ] {
             assert_eq!(
                 safe_relative_path(p),
                 Some(PathBuf::from("index.html")),

@@ -415,6 +415,16 @@ async fn app_with_reader(
     limits: Limits,
     device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
 ) -> axum::Router {
+    app_with(pool, ring, limits, device_reader, Default::default()).await
+}
+
+async fn app_with(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    limits: Limits,
+    device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
+    log_ship: fathom_server::log_ship::LogShipConfig,
+) -> axum::Router {
     let sessions = Arc::new(store(pool, Arc::clone(&ring)).await);
     let watch = Arc::new(EpochWatch::new());
     let api_state = fathom_server::api::ApiState {
@@ -446,6 +456,8 @@ async fn app_with_reader(
         ai_connector: None,
         termix: None,
         device_reader,
+        engines: None,
+        log_ship: Arc::new(log_ship),
     };
     fathom_server::api::router(api_state).merge(design_api::router(design_state))
 }
@@ -4046,5 +4058,374 @@ async fn termix_rows_are_never_deleted_by_the_app_and_stay_in_their_tenant() {
             .expect("count")
             .get(0);
         assert_eq!(seen, 0, "{table}");
+    }
+}
+
+// ---- Shipping the trail to a log server (sign-off d49) ----
+
+/// A self-signed certificate for 127.0.0.1, made by `openssl` as the test runs: no key sits in
+/// the tree.
+fn log_server_cert(
+    name: &str,
+) -> (
+    rustls::pki_types::CertificateDer<'static>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+) {
+    use rustls::pki_types::pem::PemObject;
+    let dir = std::env::temp_dir().join(format!("fathom-d49-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ok = std::process::Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=logs.test",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+        ])
+        .arg(dir.join("k.pem"))
+        .arg("-out")
+        .arg(dir.join("c.pem"))
+        .output()
+        .expect("openssl makes the test certificate")
+        .status
+        .success();
+    assert!(ok);
+    (
+        rustls::pki_types::CertificateDer::from_pem_file(dir.join("c.pem")).unwrap(),
+        rustls::pki_types::PrivateKeyDer::from_pem_file(dir.join("k.pem")).unwrap(),
+    )
+}
+
+/// A syslog-over-TLS server on this machine that keeps every byte each connection sends.
+async fn a_log_server(
+    cert: &(
+        rustls::pki_types::CertificateDer<'static>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+    ),
+) -> (u16, Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+    use tokio::io::AsyncReadExt;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert.0.clone()], cert.1.clone_key())
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = Arc::clone(&got);
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let acceptor = acceptor.clone();
+            let keep = Arc::clone(&keep);
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut all = Vec::new();
+                let _ = tls.read_to_end(&mut all).await;
+                if !all.is_empty() {
+                    keep.lock().unwrap().push(all);
+                }
+            });
+        }
+    });
+    (port, got)
+}
+
+async fn spool_bodies(client: &tokio_postgres::Client, estate: &Estate) -> Vec<Vec<u8>> {
+    client
+        .query(
+            "SELECT body_ct FROM log_ship_spool WHERE organisation_id = $1 ORDER BY spool_seq",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("spool")
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+#[tokio::test]
+async fn log_shipping_needs_a_listed_host_a_pinned_certificate_and_a_steward() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring, 1).await;
+    let member = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "member",
+        Some((None, Capability::Draw)),
+    )
+    .await;
+    let steward = &estate.stewards[0];
+    let superuser = su().await;
+    let path = format!("/organisations/{}/log-shipping", estate.organisation);
+    let cert = log_server_cert("routes");
+    let (port, received) = a_log_server(&cert).await;
+    let body = |on: bool, host: &str, level: &str, pin: Option<&str>| {
+        let pin = pin.map_or("null".to_string(), |p| format!("\"{p}\""));
+        format!(
+            "{{\"host\":\"{host}\",\"level\":\"{level}\",\"on\":{on},\"pin\":{pin},\"port\":{port},\"transport\":\"syslog_tls\"}}\n"
+        )
+        .into_bytes()
+    };
+
+    // A server whose operator listed no log server: a Steward cannot turn shipping on.
+    let off_server = serve(app(&pool, Arc::clone(&ring), Limits::STANDARD).await).await;
+    let (status, said) = call(
+        off_server,
+        steward,
+        "POST",
+        &path,
+        &body(false, "127.0.0.1", "names", None),
+    )
+    .await;
+    assert_eq!(status, "409", "{}", String::from_utf8_lossy(&said));
+    assert!(String::from_utf8_lossy(&said).contains("not listed any log server"));
+
+    // The test's own log server listens on loopback, which a real server always refuses.
+    let config = fathom_server::log_ship::LogShipConfig {
+        hosts: vec!["127.0.0.1".to_string(), "127.0.0.2".to_string()],
+        loopback: true,
+        ..Default::default()
+    };
+    let addr = serve(
+        app_with(
+            &pool,
+            Arc::clone(&ring),
+            Limits::STANDARD,
+            None,
+            config.clone(),
+        )
+        .await,
+    )
+    .await;
+
+    // Only a Steward reads or changes the settings.
+    let (status, _) = call(addr, &member, "GET", &path, b"").await;
+    assert_eq!(status, "403");
+    let (status, _) = call(
+        addr,
+        &member,
+        "POST",
+        &path,
+        &body(false, "127.0.0.1", "names", None),
+    )
+    .await;
+    assert_eq!(status, "403");
+    let look = format!("{path}/look");
+    let look_body = format!("{{\"host\":\"127.0.0.1\",\"port\":{port}}}\n");
+    let (status, _) = call(addr, &member, "POST", &look, look_body.as_bytes()).await;
+    assert_eq!(status, "403");
+
+    // A host the operator did not list is refused, for a look as for a save; nothing connects.
+    let (status, _) = call(
+        addr,
+        steward,
+        "POST",
+        &look,
+        format!("{{\"host\":\"localhost\",\"port\":{port}}}\n").as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "409");
+    let (status, _) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(false, "10.9.9.9", "names", None),
+    )
+    .await;
+    assert_eq!(status, "409");
+    // On without an accepted certificate is refused.
+    let (status, said) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(true, "127.0.0.1", "names", None),
+    )
+    .await;
+    assert_eq!(status, "409");
+    assert!(String::from_utf8_lossy(&said).contains("certificate"));
+    assert_eq!(
+        org_entries(&superuser, &estate, "log_shipping_set").await,
+        0
+    );
+    assert!(received.lock().unwrap().is_empty());
+
+    // Look reads the certificate and sends nothing.
+    let (status, said) = call(addr, steward, "POST", &look, look_body.as_bytes()).await;
+    assert_eq!(status, "200");
+    let fingerprint = text(&parse(&said), "fingerprint");
+    assert_eq!(
+        fathom_server::outbound_tls::parse_fingerprint(&fingerprint),
+        Some(fathom_server::outbound_tls::fingerprint(cert.0.as_ref()))
+    );
+
+    // On with the pin: the turning-on is itself the first entry waiting, sealed.
+    let (status, said) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(true, "127.0.0.1", "names", Some(&fingerprint)),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
+    assert_eq!(
+        org_entries(&superuser, &estate, "log_shipping_set").await,
+        1
+    );
+    let waiting = spool_bodies(&superuser, &estate).await;
+    assert_eq!(waiting.len(), 1);
+    for ct in &waiting {
+        let seen = String::from_utf8_lossy(ct);
+        assert!(!seen.contains("log_shipping") && !seen.contains(&steward.account.to_string()));
+    }
+
+    // A Steward's Test sends one entry now.
+    let (status, said) = call(addr, steward, "POST", &format!("{path}/test"), b"{}\n").await;
+    assert_eq!(status, "200");
+    assert!(
+        String::from_utf8_lossy(&said).contains("\"ok\":true"),
+        "{}",
+        String::from_utf8_lossy(&said)
+    );
+    assert_eq!(received.lock().unwrap().len(), 1);
+
+    // The worker sends what waits, in order, and removes it.
+    let sent = fathom_server::log_ship::worker::tick(&pool, &ring, &config, None)
+        .await
+        .unwrap();
+    assert!(sent >= 1);
+    assert!(spool_bodies(&superuser, &estate).await.is_empty());
+    let frames = received.lock().unwrap().clone();
+    let last = String::from_utf8_lossy(frames.last().unwrap()).into_owned();
+    assert!(
+        last.contains("fathom-trail") && last.contains("log_shipping_set"),
+        "{last}"
+    );
+
+    // The operator takes the host off the list: the worker no longer reaches it.
+    let (status, _) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(true, "127.0.0.1", "kinds", Some(&fingerprint)),
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert_eq!(spool_bodies(&superuser, &estate).await.len(), 1);
+    let before = received.lock().unwrap().len();
+    let delisted = fathom_server::log_ship::LogShipConfig {
+        hosts: vec!["logs.example.org".to_string()],
+        ..Default::default()
+    };
+    fathom_server::log_ship::worker::tick(&pool, &ring, &delisted, None)
+        .await
+        .unwrap();
+    assert_eq!(received.lock().unwrap().len(), before);
+    assert_eq!(spool_bodies(&superuser, &estate).await.len(), 1);
+
+    // Director's check, finding 1: a renewed certificate on the same host keeps what waits.
+    let renewed = fathom_server::outbound_tls::fingerprint_text(&[0x5a; 32]);
+    let (status, said) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(true, "127.0.0.1", "kinds", Some(&renewed)),
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":0"));
+    assert_eq!(spool_bodies(&superuser, &estate).await.len(), 2);
+
+    // Another host drops what waited for the old one, counted and said; the move itself waits.
+    let (status, said) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(true, "127.0.0.2", "kinds", Some(&renewed)),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":2"));
+    assert_eq!(spool_bodies(&superuser, &estate).await.len(), 1);
+
+    // Turning it off is an entry too, and drops what waits, counted.
+    let (status, said) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(false, "127.0.0.2", "kinds", Some(&renewed)),
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":2"));
+    assert_eq!(
+        org_entries(&superuser, &estate, "log_shipping_set").await,
+        5
+    );
+    assert!(spool_bodies(&superuser, &estate).await.is_empty());
+    let (status, said) = call(addr, steward, "GET", &path, b"").await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&said).contains("\"on\":false"));
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":4"));
+    the_chains_verify(&pool, &ring, &estate).await;
+}
+
+#[tokio::test]
+async fn log_shipping_rows_stay_in_their_tenant_and_the_spool_is_never_rewritten() {
+    let pool = support::migrated_pool().await;
+    let client = pool.get().await.expect("connection");
+    for (table, verb) in [
+        (
+            "organisation_log_shipping",
+            "DELETE FROM organisation_log_shipping",
+        ),
+        (
+            "log_ship_spool",
+            "UPDATE log_ship_spool SET body_nonce = body_nonce",
+        ),
+        ("scope_trail_reading", "DELETE FROM scope_trail_reading"),
+    ] {
+        let refused = client
+            .execute(verb, &[])
+            .await
+            .expect_err("the app role may not do this");
+        assert_eq!(
+            refused.code(),
+            Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+            "{table}"
+        );
+        let seen: i64 = client
+            .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(seen, 0, "{table} without a tenant");
     }
 }

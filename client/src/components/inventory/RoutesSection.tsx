@@ -10,12 +10,12 @@ import { addRoute, instancesOf, listRoutes, removeRoute } from '../../document/r
 import { getSession } from '../../state/sessionState';
 import './vpns.css';
 
-function actorOpts(): { actor: string } | undefined {
+export function actorOpts(): { actor: string } | undefined {
   const s = getSession();
   return s ? { actor: s.accountId } : undefined;
 }
 
-function attempt(apply: () => void, setError: (e: string | null) => void): boolean {
+export function attempt(apply: () => void, setError: (e: string | null) => void): boolean {
   try {
     apply();
     setError(null);

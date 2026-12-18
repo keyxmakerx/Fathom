@@ -13,13 +13,18 @@ export interface InviteFormProps {
   error: string | null;
   onSubmit: (request: { name: string; email: string; capability: Asked; scopeId: string | null; mail: boolean }) => void;
   onCancel: () => void;
+  /** From Share (#50): one folder only, no Whole organisation, and no Steward. */
+  oneFolder?: boolean;
+  /** The heading; "Add someone" unless given. */
+  title?: string;
 }
 
 const CAPABILITIES: Asked[] = ['read', 'draw', 'firmware', 'steward'];
 
 /** Add someone: who, what they can do, and where. Read and draw are granted as
  * they are added (ADR-0065); a steward is still invited and confirmed. */
-export function InviteForm({ folders, organisationName, busy, error, onSubmit, onCancel }: InviteFormProps) {
+export function InviteForm({ folders, organisationName, busy, error, onSubmit, onCancel, oneFolder = false, title = 'Add someone' }: InviteFormProps) {
+  const capabilities = oneFolder ? CAPABILITIES.filter((c) => c !== 'steward') : CAPABILITIES;
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [mail, setMail] = useState(false);
@@ -33,7 +38,7 @@ export function InviteForm({ folders, organisationName, busy, error, onSubmit, o
 
   return (
     <form className="org-form" onSubmit={submit}>
-      <div className="org-form__title">Add someone</div>
+      <div className="org-form__title">{title}</div>
       <label className="org-field">
         <span className="org-field__label">Name</span>
         <input className="org-input" value={name} maxLength={100} required autoFocus onChange={(e) => setName(e.target.value)} />
@@ -59,7 +64,7 @@ export function InviteForm({ folders, organisationName, busy, error, onSubmit, o
       )}
       <fieldset className="org-field org-field--set">
         <legend className="org-field__label">What they can do</legend>
-        {CAPABILITIES.map((c) => (
+        {capabilities.map((c) => (
           <label key={c} className="org-radio">
             <input type="radio" name="capability" checked={capability === c} onChange={() => setCapability(c)} />
             <span>
@@ -77,10 +82,12 @@ export function InviteForm({ folders, organisationName, busy, error, onSubmit, o
               {f.displayName}
             </option>
           ))}
-          <option value="">Whole organisation ({organisationName})</option>
+          {!oneFolder && <option value="">Whole organisation ({organisationName})</option>}
         </select>
         <span className="org-field__hint" id="invite-where-hint">
-          It covers the folder and everything in it. Whole organisation needs you to be a steward of all of it.
+          {oneFolder
+            ? 'Only this, and everything in it. They see nothing else in the organisation.'
+            : 'It covers the folder and everything in it. Whole organisation needs you to be a steward of all of it.'}
         </span>
       </label>
       <p className="org-note">
@@ -94,10 +101,10 @@ export function InviteForm({ folders, organisationName, busy, error, onSubmit, o
         </p>
       )}
       <div className="org-actions">
-        <button type="submit" className="org-btn btn-main" disabled={busy || name.trim() === ''}>
+        <button type="submit" className="btn btn-main" disabled={busy || name.trim() === ''}>
           {busy ? 'Adding…' : capability === 'steward' ? 'Make the link' : 'Add'}
         </button>
-        <button type="button" className="org-btn" onClick={onCancel} disabled={busy}>
+        <button type="button" className="btn" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
       </div>
@@ -165,7 +172,7 @@ export function LinkCard({ invitation, access, name, added, notAddedBecause, ori
         <code className="org-code" data-testid="invite-link">
           {link}
         </code>
-        <button type="button" className="org-btn" onClick={() => void copy('link', link)}>
+        <button type="button" className="btn" onClick={() => void copy('link', link)}>
           {copied === 'link' ? 'Copied.' : 'Copy the link'}
         </button>
       </div>
@@ -174,7 +181,7 @@ export function LinkCard({ invitation, access, name, added, notAddedBecause, ori
         <code className="org-code" data-testid="invite-sign-in-name">
           {invitation.signInName}
         </code>
-        <button type="button" className="org-btn" onClick={() => void copy('name', invitation.signInName)}>
+        <button type="button" className="btn" onClick={() => void copy('name', invitation.signInName)}>
           {copied === 'name' ? 'Copied.' : 'Copy the name'}
         </button>
       </div>
@@ -200,10 +207,10 @@ export function LinkCard({ invitation, access, name, added, notAddedBecause, ori
         </li>
       </ul>
       <div className="org-actions">
-        <button type="button" className="org-btn btn-main" onClick={onDone}>
+        <button type="button" className="btn btn-main" onClick={onDone}>
           Done
         </button>
-        <button type="button" className="org-btn" onClick={onAnother}>
+        <button type="button" className="btn" onClick={onAnother}>
           Add someone else
         </button>
       </div>

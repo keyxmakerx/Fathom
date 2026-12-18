@@ -8,6 +8,7 @@ import { useState } from 'react';
 
 import {
   HELPER_PATH,
+  SCRIPT_EXAMPLE,
   cleanAccount,
   cleanPublicKey,
   helperAppConfig,
@@ -21,7 +22,7 @@ import {
 import type { Scope } from '../../api/scopes';
 import { aiError, DayChoice, FolderChips, Info, PlainWords, Ticks } from './parts';
 
-type Way = 'sign-in' | 'key';
+type Way = 'sign-in' | 'key' | 'script';
 
 /** Why this person cannot connect an app here, in words that say who can change it. */
 export function whyCannotConnect(o: AiOverview, organisationName: string): string | null {
@@ -38,7 +39,7 @@ function CopyLine({ text, testId, block }: { text: string; testId?: string; bloc
       {block ? <pre data-testid={testId}>{text}</pre> : <code data-testid={testId}>{text}</code>}
       <button
         type="button"
-        className="ai-btn btn-small"
+        className="btn btn-small"
         onClick={() => {
           void navigator.clipboard?.writeText(text).then(() => setCopied(true));
         }}
@@ -98,6 +99,16 @@ export function HowToConnect({
         >
           It uses a key (any app on your computer)
         </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={way === 'script'}
+          className={way === 'script' ? 'ai-seg__item ai-seg__item--on' : 'ai-seg__item'}
+          data-testid="ai-how-script"
+          onClick={() => setWay('script')}
+        >
+          A script of your own (API)
+        </button>
       </div>
       <p className="ai-warn" data-testid="ai-how-work-account">
         Connect the AI account your organisation gave you, not a personal one. What the app reads from Fathom ends up in that
@@ -110,6 +121,8 @@ export function HowToConnect({
       )}
       {way === 'sign-in' ? (
         <SignIn url={url} />
+      ) : way === 'script' ? (
+        <Script origin={origin} onUseKey={() => setWay('key')} />
       ) : (
         <HelperKey
           organisationId={organisationId}
@@ -120,6 +133,40 @@ export function HowToConnect({
           onMade={onMade}
         />
       )}
+    </div>
+  );
+}
+
+/** #50, Sign-offs pick A: Fathom's API is the helper's own signed requests, from a script. */
+function Script({ origin, onUseKey }: { origin: string; onUseKey: () => void }) {
+  return (
+    <div className="ai-script" data-testid="ai-script">
+      <p className="ai-muted">
+        A script reaches Fathom with the same kind of key an AI app uses: the private half stays on the computer the script runs on,
+        every request is signed, and Fathom checks it against what the key and the person who made it may do. So a script reads
+        what the key may read, and anything it sends is an idea a person accepts or dismisses. Keys that save changes directly wait
+        until after beta.
+      </p>
+      <ol className="ai-steps">
+        <li>
+          <a href={HELPER_PATH} download="fathom-ai.mjs">
+            Download the Fathom AI helper
+          </a>{' '}
+          (one file, needs Node 20 or later) and make a key with it:
+          <CopyLine text={helperPairCommand(origin)} testId="ai-script-pair" />
+        </li>
+        <li>
+          Register the key under{' '}
+          <button type="button" className="ai-link" onClick={onUseKey}>
+            It uses a key
+          </button>
+          , choosing the folders and levels the script may read.
+        </li>
+        <li>
+          Call Fathom from your script. Each line prints the answer as JSON:
+          <CopyLine text={SCRIPT_EXAMPLE} testId="ai-script-example" block />
+        </li>
+      </ol>
     </div>
   );
 }
@@ -285,7 +332,7 @@ function HelperKey({
                 </p>
               )}
               <div className="ai-actions">
-                <button type="button" className="ai-btn btn-main" disabled={busy || clean === null || aiAccount === null} onClick={() => void make()}>
+                <button type="button" className="btn btn-main" disabled={busy || clean === null || aiAccount === null} onClick={() => void make()}>
                   Make key
                 </button>
               </div>

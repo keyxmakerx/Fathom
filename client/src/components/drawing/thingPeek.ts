@@ -2,9 +2,11 @@
 // does for a port. It replaces the callout a click on a device's name used to draw: a click now always
 // opens the panel, and a pause over anything says what it is first. Pure; the card is `PortPeek.tsx`.
 
+import { vendorName } from '../../document/vendorName';
 import { deviceNameIndex } from './cableGroups';
 import { UNNAMED_HOSTNAME, type ClosetView } from './contract';
 import { findChassis, findFixture, findOccupant, findShelf, findUnplacedChassis, locatePort } from './lookup';
+import { rackDevices, rackSpot } from '../../document/view';
 
 export interface ThingRow {
   key: string;
@@ -24,7 +26,7 @@ const row = (key: string, value: string | null | undefined, none: string): Thing
 
 /** What the Model row says of a box with no catalogue model, as its panel does. */
 const NO_MODEL = 'No catalogue model';
-const units = (positionU: number, heightU: number) => (heightU <= 1 ? `U${positionU}` : `U${positionU}–U${positionU + heightU - 1}`);
+const units = (positionU: number, heightU: number) => rackSpot({ positionU }, () => (heightU <= 1 ? `U${positionU}` : `U${positionU}–U${positionU + heightU - 1}`));
 
 export function thingPeek(view: ClosetView, target: PeekTarget): ThingPeekCard | null {
   switch (target.kind) {
@@ -47,7 +49,7 @@ function devicePeek(view: ClosetView, id: string): ThingPeekCard | null {
     return {
       title: chassis.hostname || UNNAMED_HOSTNAME,
       rows: [
-        row('Model', [chassis.vendor, chassis.model].filter(Boolean).join(' '), NO_MODEL),
+        row('Model', [chassis.vendor === '' ? '' : vendorName(chassis.vendor), chassis.model].filter(Boolean).join(' '), NO_MODEL),
         row('Where', racked ? `${racked.rack.label} · ${units(chassis.positionU, chassis.heightU)}` : null, 'Not placed'),
         row('Address', chassis.managementAddress, 'No address'),
         row('Ports', chassis.ports.length > 0 ? `${cabled} of ${chassis.ports.length} cabled` : null, 'No ports'),
@@ -75,7 +77,7 @@ function devicePeek(view: ClosetView, id: string): ThingPeekCard | null {
     return {
       title: fix.fixture.label || UNNAMED_HOSTNAME,
       rows: [
-        row('Model', device != null ? [device.vendor, device.model].filter(Boolean).join(' ') : fix.fixture.model, NO_MODEL),
+        row('Model', device != null ? [device.vendor === '' ? '' : vendorName(device.vendor), device.model].filter(Boolean).join(' ') : fix.fixture.model, NO_MODEL),
         row('Where', fix.surface.label, 'Not placed'),
         ...(device != null ? [row('Address', device.managementAddress, 'No address')] : []),
         row('Ports', ports.length > 0 ? `${cabled} of ${ports.length} cabled` : null, 'No ports'),
@@ -96,7 +98,7 @@ function rackPeek(view: ClosetView, id: string): ThingPeekCard | null {
   const rack = view.racks.find((r) => r.id === id);
   if (rack == null) return null;
   const used = rack.chassis.reduce((n, c) => n + c.heightU, 0) + (rack.shelves ?? []).reduce((n, s) => n + s.heightU, 0);
-  const devices = rack.chassis.length + (rack.shelves ?? []).reduce((n, s) => n + s.occupants.length, 0);
+  const devices = rackDevices(rack).length + (rack.shelves ?? []).reduce((n, s) => n + s.occupants.length, 0);
   return {
     title: rack.label || 'Rack',
     rows: [

@@ -32,12 +32,13 @@
 }
 
 .appearance__segment--on {
-  color: var(--page);
-  background: var(--ink);
+  background: var(--control-on);
+  box-shadow: var(--control-on-mark);
+  color: var(--ink);
 }
 
 .appearance__segment--on:hover {
-  color: var(--page);
+  color: var(--ink);
 }
 
 /* The radio itself is hidden but stays focusable; the focus ring goes on the segment. */

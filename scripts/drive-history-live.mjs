@@ -24,7 +24,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl } from './drive-lib/db.mjs';
 import { barAction } from './drive-lib/bar.mjs';
-import { check, fails } from './drive-lib/kit.mjs';
+import { check, fails, waitForHttp } from './drive-lib/kit.mjs';
+import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -38,12 +39,12 @@ const WORK = process.env.FATHOM_DRIVE_DIR ?? join(process.env.TMPDIR ?? '/tmp', 
 mkdirSync(SHOTS, { recursive: true });
 mkdirSync(WORK, { recursive: true });
 
-const PORT = 18190;
+const PORT = await freePort();
 const URL_ = `http://127.0.0.1:${PORT}`;
 // Bob's browser reaches the server through this proxy, so his network can be
 // cut for real (sockets destroyed), which Playwright's offline mode does not do
 // to a stream that is already open.
-const PROXY_PORT = 18191;
+const PROXY_PORT = await freePort();
 const URL_B = `http://127.0.0.1:${PROXY_PORT}`;
 const DB_NAME = 'fathom_test';
 const MIGRATE_URL = migrateUrl(DB_NAME);
@@ -63,18 +64,6 @@ const PASSWORDS = {
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', ...opts });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitForHttp(url, timeoutMs = 60000) {
-  const until = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      return await fetch(url);
-    } catch (e) {
-      if (Date.now() > until) throw e;
-      await sleep(300);
-    }
-  }
-}
 
 /** Polls `fn` until it returns truthy. */
 async function until(fn, timeoutMs = 10000, what = '') {
@@ -336,11 +325,11 @@ async function runProof(browser, seed) {
 
   // Ann looks at the save before Bob's change: read-only, then Restore.
   await rows(A).nth(1).click();
-  await A.locator('.history__btn', { hasText: 'Back to now' }).waitFor({ timeout: 10000 });
+  await A.locator('.btn', { hasText: 'Back to now' }).waitFor({ timeout: 10000 });
   const pastOk = await until(async () => (await labels(A)).includes('core-sw-01') && !(await labels(A)).includes('bob-was-here'), 10000);
   check('H3. picking the save before Bob\'s change shows the old name on the canvas', !!pastOk, await labels(A));
   await shotA('h3-past-save');
-  await A.locator('.history__btn', { hasText: 'Restore this version' }).click();
+  await A.locator('.btn', { hasText: 'Restore this version' }).click();
   await A.getByRole('alertdialog').getByRole('button', { name: 'Restore', exact: true }).click();
 
   const aBack = await until(async () => (await labels(A)).includes('core-sw-01') && !(await labels(A)).includes('bob-was-here'), 10000);

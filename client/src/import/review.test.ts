@@ -23,6 +23,7 @@ import { readImport } from './read';
 import { tableOfRecords } from './table';
 import { neutraliseFormula, stripUnsafe } from './text';
 import { ACTOR, CATALOGUE, NOW, addDevice, docWithRack, freshDefs, fullMapping, gated, identity, miniXml, readImport as read } from './testkit';
+import { treeDictionaries } from '../engine/treeDictionaries';
 
 const WASM_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/engine/fathom_wasm.wasm');
 const S1 = 'S3cr3t-Pa55w0rd!2026xyz-Rk3vT9qLw2pX';
@@ -33,7 +34,7 @@ describe('1 · a secret in a column of its own (real gate)', () => {
   let real: Redact;
   beforeAll(async () => {
     if (!existsSync(WASM_PATH)) throw new Error(`${WASM_PATH} is missing; run bash scripts/build-wasm.sh first. This suite does not fall back to a stub.`);
-    const engine = await Engine.init(fileLoader(WASM_PATH));
+    const engine = await Engine.init(fileLoader(WASM_PATH), treeDictionaries());
     real = async (t) => engine.redactText(t).text;
   });
 

@@ -390,6 +390,7 @@ const KNOWN_CRATES: &[&str] = &[
     "fathom_canon",
     "fathom_schema",
     "fathom_workspace",
+    "fathom_barcode",
     "compiler_builtins",
     "dlmalloc",
     "alloc",

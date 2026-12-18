@@ -1,0 +1,6 @@
+# On the chosen version.
+nodes:
+  - { id: s1, kind: StockItem, set: { part: device, model: ex4300-48t, serial: NX0103, state: spare, version: "21.4R3-S5", platform: junos-ex } }
+  - { id: t1, kind: FirmwareTarget, set: { model: ex4300-48t, version: "21.4R3-S5" } }
+edges: []
+anchor: s1

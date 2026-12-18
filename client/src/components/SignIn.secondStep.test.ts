@@ -30,7 +30,14 @@ vi.mock('../api/auth', async (importOriginal) => {
   };
 });
 
-const { CHALLENGE_REUSE_BUDGET_MS, postSecondStep } = await import('./SignIn');
+const passkeyAssertion = vi.fn();
+vi.mock('../api/passkeys', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../api/passkeys')>();
+  return { ...real, passkeyAssertion: (...args: unknown[]) => passkeyAssertion(...args) };
+});
+
+const { CHALLENGE_REUSE_BUDGET_MS, postPasskeyStep, postSecondStep } = await import('./SignIn');
+const { passkeySignInChallenge, sessionChallenge } = await import('../crypto/session');
 type SecondFactorState = import('./SignIn').SecondFactorState;
 
 const ADDRESS = 'owner@example.test';
@@ -96,5 +103,45 @@ describe('step two of the door, when the person went to find their phone', () =>
 
     expect(signIn).toHaveBeenCalledTimes(1);
     expect(completeSignIn).not.toHaveBeenCalled();
+  });
+});
+
+describe('step two with a passkey (ADR-0100)', () => {
+  const challenge = {
+    sessionPubkey: Uint8Array.from({ length: 65 }, (_, i) => i),
+    serverNonce: Uint8Array.from({ length: 32 }, () => 3),
+    deploymentId: '01JQZ0000000000000000000DD',
+  } as unknown as NonNullable<SecondFactorState['challenge']>;
+  const ids = [Uint8Array.from([1, 2, 3])];
+
+  it('asks the browser to sign the challenge derived from the held session challenge, and posts once', async () => {
+    vi.useRealTimers();
+    const assertion = Uint8Array.from([9, 9]);
+    passkeyAssertion.mockReset();
+    passkeyAssertion.mockResolvedValue(assertion);
+    const step: SecondFactorState = { address: ADDRESS, challenge, issuedAtMs: Date.now(), passkeyIds: ids };
+
+    await postPasskeyStep(step, 'a-long-enough-password');
+
+    const expected = await passkeySignInChallenge(
+      await sessionChallenge(challenge.sessionPubkey, challenge.serverNonce, challenge.deploymentId),
+    );
+    expect(passkeyAssertion).toHaveBeenCalledWith(ids, expected);
+    expect(completeSignIn).toHaveBeenCalledTimes(1);
+    expect(completeSignIn).toHaveBeenCalledWith(challenge, { password: 'a-long-enough-password', passkey: assertion });
+    expect(beginSignIn).not.toHaveBeenCalled();
+  });
+
+  it('begins a fresh challenge when none is held', async () => {
+    vi.useRealTimers();
+    passkeyAssertion.mockReset();
+    passkeyAssertion.mockResolvedValue(Uint8Array.from([1]));
+    beginSignIn.mockResolvedValue(challenge);
+    const step: SecondFactorState = { address: ADDRESS, challenge: null, issuedAtMs: Date.now(), passkeyIds: ids };
+
+    await postPasskeyStep(step, 'a-long-enough-password');
+
+    expect(beginSignIn).toHaveBeenCalledTimes(1);
+    expect(completeSignIn).toHaveBeenCalledTimes(1);
   });
 });

@@ -44,6 +44,7 @@ import { parseNodeId } from './nodeId';
 import { SAID_AS, lineSays, looseDeviceSays } from './thingSays';
 import type { GripDrag } from './useGripDrag';
 import { WordMenu } from './WordMenu';
+import { rackDevices } from '../../document/view';
 
 export const FREE_NODE_TYPES = { freeBox: FreeBoxNode, label: LabelNode };
 export const FREE_EDGE_TYPES = { line: LineEdge };
@@ -89,6 +90,10 @@ const NUDGE_FLUSH_MS = 400;
 const GUIDE_PX = 6;
 
 const idOf = (nodeId: string): string => parseFreeNodeId(nodeId)?.id ?? nodeId;
+
+/** Nothing to draw, as one value, so a view without free things hands the same list each render. */
+const NO_BOXES: NonNullable<ClosetView['free']> = [];
+const NO_LABELS: NonNullable<ClosetView['labels']> = [];
 
 export interface FreeLayer {
   nodes: RFNode[];
@@ -151,8 +156,8 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
 
   // ---- what is where -------------------------------------------------------
 
-  const boxes = view.free ?? [];
-  const labels = view.labels ?? [];
+  const boxes = view.free ?? NO_BOXES;
+  const labels = view.labels ?? NO_LABELS;
   const lines = view.lines ?? [];
   const boxById = useMemo(() => new Map(boxes.map((b) => [b.id, b])), [boxes]);
   const labelById = useMemo(() => new Map(labels.map((l) => [l.id, l])), [labels]);
@@ -214,7 +219,7 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
   }, [selected]);
 
   // Rack-mounted devices that no longer exist drop out too.
-  const rackedLive = useMemo(() => new Set(view.racks.flatMap((r) => r.chassis.map((c) => c.id))), [view.racks]);
+  const rackedLive = useMemo(() => new Set(view.racks.flatMap((r) => rackDevices(r).map((c) => c.id))), [view.racks]);
   useEffect(() => {
     setRacked((r) => {
       const live = r.filter((id) => rackedLive.has(id));

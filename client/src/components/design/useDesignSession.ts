@@ -24,6 +24,7 @@ import { rememberNames } from '../collab/changesSince';
 import type { Point, PointerInfo } from '../collab/pointers';
 import { openDesign } from '../../api/payload';
 import { applyEditorChange } from './applyChange';
+import { CabledPortError } from '../../document/faceMarks';
 import { writeChange } from '../../document/change';
 import { ConditionalSave } from './conditionalSave';
 import { LiveEditing, type LiveMode, type LiveView } from './liveSession';
@@ -95,6 +96,7 @@ export function refusalFor(error: unknown): { refused: string } | undefined {
     return { refused: error.message };
   }
   if (error instanceof SlotTakenByCardError || error instanceof CageTakenError) return { refused: error.message };
+  if (error instanceof CabledPortError) return { refused: error.message };
   if (error instanceof RackRangeError || error instanceof RackOverlapError || error instanceof SwapDoesNotFitError) {
     return { refused: error.message };
   }
@@ -147,6 +149,8 @@ export interface DesignSession {
   loadError: string | null;
   saveRefusal: string | null;
   canDraw: boolean;
+  /** A folder's rule keeps this design's trail to people who can draw, and this person cannot (sign-off d49). */
+  trailHidden: boolean;
   /** Writes `next` into local state and, for a drawable capability, queues
    * it for save (ADR-0052 §5: a reader's document never reaches the
    * `SaveQueue`). */
@@ -190,6 +194,7 @@ export function useDesignSession(organisationId: string, designId: string, capab
   const [catalogueReady, setCatalogueReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveRefusal, setSaveRefusal] = useState<string | null>(null);
+  const [trailHidden, setTrailHidden] = useState(false);
   const [live, setLive] = useState<LiveStatus>(NO_LIVE);
   const liveRef = useRef<LiveEditing | null>(null);
   const viewRef = useRef<{ view: string; selected: string | null } | null>(null);
@@ -228,6 +233,7 @@ export function useDesignSession(organisationId: string, designId: string, capab
         // always the person's own asking (the initial open, or Reload after
         // a conflict), never a reaction to a refusal's own header.
         conditionalSaveRef.current = new ConditionalSave(opened.version);
+        setTrailHidden(opened.trailHidden);
         const opened0 = readPlain(opened.bytes);
         setSaveRefusal(null);
         liveRef.current?.dispose();
@@ -438,6 +444,7 @@ export function useDesignSession(organisationId: string, designId: string, capab
     loadError,
     saveRefusal,
     canDraw,
+    trailHidden,
     applyDocChange,
     applyAndConfirm,
     handleEdit,

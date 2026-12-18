@@ -4,6 +4,8 @@
 import { useId, useState } from 'react';
 
 import { CALL_OFF_REASONS, CALL_OFF_WORD, calledOffWhy, type CallOffReason, type Plan } from '../../document/plans';
+import { openElsewhere } from '../../api/estate';
+import { unseenWords } from '../../api/workClashes';
 import { clashNote, windowWords, type WorkClash } from './clashes';
 import { TypedSentence, usePasteMark } from './PlanParts';
 import { firstLine, planRoute } from './plansModel';
@@ -38,8 +40,10 @@ const CLASH_STAGE: Record<string, string> = { planned: 'planned', doing: 'under 
 /** One clash as a line: what it is, where, when and whose, with a shared port in bold (sign-off r105 "what" A), and
  * Let them know, which leaves the other work a note offering a time (r105, from the owner's note). */
 function ClashLine({ clash, onOpen, onOffer }: { clash: WorkClash; onOpen: ((c: WorkClash) => void) | null; onOffer: ((c: WorkClash) => void) | null }) {
-  const what = clash.kind === 'issue' ? `It's down: ${clash.title}` : clash.kind === 'order' ? `Order ${clash.title}` : clash.title;
+  const named = clash.elsewhere?.number != null ? `W-${clash.elsewhere.number} ${clash.title}` : clash.title;
+  const what = clash.kind === 'issue' ? `It's down: ${named}` : clash.kind === 'order' ? `Order ${clash.title}` : named;
   const when = clash.kind === 'plan' ? windowWords(clash.window) : '';
+  const away = clash.elsewhere;
   return (
     <li className="plans-clash" data-kind={clash.kind} data-testid="plans-clash">
       {onOpen ? (
@@ -53,7 +57,9 @@ function ClashLine({ clash, onOpen, onOffer }: { clash: WorkClash; onOpen: ((c: 
         {' · '}
         {clash.devices.map((d) => d.name).join(', ')} · {clash.kind === 'order' ? 'held while the order is open, on the Work tab' : (CLASH_STAGE[clash.stage] ?? clash.stage)}
         {when !== '' && ` · ${when}`}
+        {away?.maybe && ' · may overlap: another time zone'}
         {clash.author !== '' && ` · by ${clash.author}`}
+        {away && ` · in ${away.designName ?? 'another design'}`}
       </span>
       {clash.ports.length > 0 && (
         <>
@@ -79,14 +85,15 @@ function ClashLine({ clash, onOpen, onOffer }: { clash: WorkClash; onOpen: ((c: 
 /** Other open work on the devices this plan touches (sign-off r105). Shown while planning and during the work. The
  * engine finds it, and the first free time for this plan; Move mine takes that time, while the plan is still planned. */
 export function PlanClashes({ controller }: { controller: PlansController }) {
-  const { clashes, mineFree, plan } = controller;
+  const { clashes, mineFree, plan, unseen } = controller;
   const [told, setTold] = useState<ReadonlySet<string>>(new Set());
-  if (clashes.length === 0) return null;
+  if (clashes.length === 0 && unseen == null) return null;
   const open = (c: WorkClash): void => {
-    if (c.kind === 'plan') controller.openPlan(c.id);
+    if (c.elsewhere) openElsewhere(c.elsewhere.design, c.id);
+    else if (c.kind === 'plan') controller.openPlan(c.id);
     else controller.openIssue?.(c.id);
   };
-  const canOpen = (c: WorkClash): boolean => c.kind === 'plan' || (c.kind === 'issue' && controller.openIssue != null);
+  const canOpen = (c: WorkClash): boolean => c.elsewhere != null || c.kind === 'plan' || (c.kind === 'issue' && controller.openIssue != null);
   const offer = (c: WorkClash): void => {
     void controller.offer(c).then((ok) => ok && setTold((t) => new Set(t).add(c.id)));
   };
@@ -96,8 +103,18 @@ export function PlanClashes({ controller }: { controller: PlansController }) {
       <h3 className="plans-label">Also on these devices</h3>
       <ul className="plans-clashes__list">
         {clashes.map((c) => (
-          <ClashLine key={c.id} clash={c} onOpen={canOpen(c) ? open : null} onOffer={controller.canEdit && c.kind !== 'order' && !told.has(c.id) ? offer : null} />
+          <ClashLine
+            key={c.id}
+            clash={c}
+            onOpen={canOpen(c) ? open : null}
+            onOffer={controller.canEdit && c.kind !== 'order' && c.elsewhere == null && !told.has(c.id) ? offer : null}
+          />
         ))}
+        {unseen && (
+          <li className="plans-clash" data-kind="unseen" data-testid="plans-clash-unseen">
+            <span className="plans-note">{unseenWords(unseen)} Ask a Steward who it is.</span>
+          </li>
+        )}
       </ul>
       {told.size > 0 && (
         <p className="plans-note" role="status">
@@ -118,7 +135,7 @@ export function PlanClashes({ controller }: { controller: PlansController }) {
 
 /** While planning: start the maintenance, or call the plan off. Replaces the lone Start work. With other work open on
  * the same devices, Start asks once more, and Start anyway leaves a note on the plan naming it (sign-off r105 "act" A). */
-export function WhatNext({ controller, plan, onStart, held = false }: { controller: PlansController; plan: Plan; onStart: (note?: string) => void; held?: boolean }) {
+export function WhatNext({ controller, plan, onStart, held = false }: { controller: PlansController; plan: Plan; onStart: (note?: string) => void; held?: boolean | string }) {
   const [asking, setAsking] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [reason, setReason] = useState<CallOffReason>('not_needed');
@@ -128,32 +145,31 @@ export function WhatNext({ controller, plan, onStart, held = false }: { controll
   const id = useId();
   if (!controller.canEdit) return null;
   const opensTrouble = reason === 'troubleshoot' && controller.canTroubleshoot && controller.troubleshootDevice != null;
+  const clashCount = controller.clashes.length + (controller.unseen ? 1 : 0);
   return (
     <section className="plans-next" aria-labelledby={`${id}-h`} data-testid="plans-next">
       <h3 className="plans-label" id={`${id}-h`}>
         What happens next
       </h3>
-      {confirming && controller.clashes.length > 0 ? (
+      {confirming && clashCount > 0 ? (
         <div className="plans-clash-confirm" role="group" aria-label="Start anyway?" data-testid="plans-clash-confirm">
           <p>
-            <strong>
-              {controller.clashes.length === 1 ? 'Other work touches these devices' : `${controller.clashes.length} other pieces of work touch these devices`}
-            </strong>
+            <strong>{clashCount === 1 ? 'Other work touches these devices' : `${clashCount} other pieces of work touch these devices`}</strong>
           </p>
           <p className="plans-note">Starting anyway leaves a note on this plan naming them, with who and when.</p>
           <p className="plans-step__actions">
             <button
               type="button"
-              className="plans-btn btn-main"
+              className="btn btn-main"
               data-testid="plans-start-anyway"
               onClick={() => {
                 setConfirming(false);
-                onStart(clashNote(controller.clashes));
+                onStart(clashNote(controller.clashes, controller.unseen));
               }}
             >
               Start anyway
             </button>
-            <button type="button" className="plans-btn" onClick={() => setConfirming(false)}>
+            <button type="button" className="btn" onClick={() => setConfirming(false)}>
               Not yet
             </button>
           </p>
@@ -163,21 +179,23 @@ export function WhatNext({ controller, plan, onStart, held = false }: { controll
           <p className="plans-step__actions">
             <button
               type="button"
-              className="plans-btn btn-main"
-              disabled={plan.steps.length === 0 || held}
-              onClick={() => (controller.clashes.length > 0 ? setConfirming(true) : onStart())}
+              className="btn btn-main"
+              disabled={plan.steps.length === 0 || held !== false}
+              onClick={() => (clashCount > 0 ? setConfirming(true) : onStart())}
               data-testid="plans-start"
             >
               Start the maintenance
             </button>
-            <button type="button" className="plans-btn" onClick={() => setAsking(true)} data-testid="plans-call-off">
+            <button type="button" className="btn" onClick={() => setAsking(true)} data-testid="plans-call-off">
               Call it off…
             </button>
           </p>
           <p className="plans-note">
             {plan.steps.length === 0
               ? 'Add a step before the maintenance can start.'
-              : held
+              : typeof held === 'string'
+                ? held
+                : held
                 ? 'It can start once this version of the plan is approved.'
                 : plan.windowStart === ''
                 ? 'No window is set, so it can start whenever you are ready.'
@@ -236,10 +254,10 @@ export function WhatNext({ controller, plan, onStart, held = false }: { controll
             <p className="plans-note">This plan names no device, so It&apos;s down will not open. Right-click the device and choose It&apos;s down.</p>
           )}
           <p className="plans-step__actions">
-            <button type="submit" className="plans-btn btn-main" disabled={busy}>
+            <button type="submit" className="btn btn-main" disabled={busy}>
               {opensTrouble ? "Call it off and open It's down" : 'Call it off'}
             </button>
-            <button type="button" className="plans-btn" onClick={() => setAsking(false)}>
+            <button type="button" className="btn" onClick={() => setAsking(false)}>
               Cancel
             </button>
           </p>
@@ -262,7 +280,7 @@ export function CalledOffMode({ controller, plan }: { controller: PlansControlle
       <p className="plans-note">Called off before any work, so nothing in the design was changed.</p>
       {controller.canEdit && (
         <p>
-          <button type="button" className="plans-btn" onClick={() => void controller.planAgain()} data-testid="plans-plan-again">
+          <button type="button" className="btn" onClick={() => void controller.planAgain()} data-testid="plans-plan-again">
             Plan it again
           </button>
         </p>

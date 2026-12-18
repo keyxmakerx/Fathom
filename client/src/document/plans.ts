@@ -925,11 +925,7 @@ function requireTurn(doc: Document, stepId: string): { plan: Plan; step: PlanSte
 export type StepCheck = (edit: StepEdit) => { title: string } | null;
 
 function relabelLast(doc: Document, from: number, label: string): Document {
-  const folded = foldFrom(doc, from);
-  const batches = folded.batches.slice();
-  const last = batches[batches.length - 1];
-  if (last && batches.length > from) batches[batches.length - 1] = { ...last, label };
-  return { ...folded, batches };
+  return foldFrom(doc, from, label);
 }
 
 export interface MarkDoneOptions extends Actor {

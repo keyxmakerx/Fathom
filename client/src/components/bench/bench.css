@@ -1,0 +1,201 @@
+/* ADR-0102 — the bench, on jot mode's styles (jot.css): tokens only, hairlines, no radius or shadow. */
+.bench__bar {
+  gap: var(--s2);
+}
+.bench__title {
+  font-weight: 700;
+}
+.bench__summary {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bench__spacer {
+  flex: 1 1 auto;
+}
+.bench__bring {
+  position: relative;
+}
+
+/* A rack on the bench: the rack's own frame, U numbers in a column, free units hatched. */
+.bench {
+  user-select: none;
+}
+.bench-rack {
+  position: absolute;
+  box-shadow: inset 0 0 0 calc(1px / var(--k, 1)) var(--ink);
+  box-sizing: border-box;
+  background: var(--page);
+}
+.bench-rack--selected::before {
+  /* UI-SPEC: a selection on the drawing is four corner ticks. */
+  content: '';
+  position: absolute;
+  inset: calc(-4px / var(--k, 1));
+  pointer-events: none;
+  --t: calc(8px / var(--k, 1));
+  --w: calc(2px / var(--k, 1));
+  background:
+    linear-gradient(var(--ink), var(--ink)) top left / var(--t) var(--w) no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top left / var(--w) var(--t) no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / var(--t) var(--w) no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / var(--w) var(--t) no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / var(--t) var(--w) no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / var(--w) var(--t) no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / var(--t) var(--w) no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / var(--w) var(--t) no-repeat;
+}
+.bench-rack__title {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  margin-bottom: calc(2px / var(--k, 1));
+  font-size: calc(10px / var(--k, 1));
+  line-height: 1.3;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: grab;
+}
+.bench-rack__u {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(9px / var(--k, 1));
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  border-bottom: calc(1px / var(--k, 1)) solid var(--hairline);
+  box-sizing: border-box;
+}
+.bench[data-side='front'] .bench-rack__u {
+  border-right: calc(1px / var(--k, 1)) solid var(--hairline);
+}
+.bench[data-side='rear'] .bench-rack__u {
+  border-left: calc(1px / var(--k, 1)) solid var(--hairline);
+}
+.bench-rack__row {
+  position: absolute;
+  box-sizing: border-box;
+  border-bottom: calc(1px / var(--k, 1)) solid var(--hairline);
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+.bench-rack__row--free,
+.bench-rack__row--out {
+  background: repeating-linear-gradient(135deg, transparent 0 calc(4px / var(--k, 1)), var(--hairline) calc(4px / var(--k, 1)) calc(5px / var(--k, 1)));
+}
+.bench-rack__row-text {
+  padding: 0 calc(4px / var(--k, 1));
+  font-size: calc(10px / var(--k, 1));
+  color: var(--muted);
+  white-space: nowrap;
+  background: var(--page);
+}
+.bench[data-side='rear'] .bench-rack__row {
+  justify-content: flex-end;
+}
+.bench-rack > .bench__push {
+  margin-bottom: calc(2px / var(--k, 1));
+}
+.bench-rack__plates {
+  position: absolute;
+}
+
+/* Push back: a drawn cross at the top-right corner, outside the plate so it never covers a port. */
+.bench__push {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  z-index: 1;
+  width: calc(14px / var(--k, 1));
+  height: calc(14px / var(--k, 1));
+  margin-bottom: calc(1px / var(--k, 1));
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  box-shadow: none;
+  min-height: 0;
+}
+.bench__push svg {
+  width: 100%;
+  height: 100%;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  fill: none;
+}
+.bench__push:hover,
+.bench__push:focus-visible {
+  color: var(--ink);
+}
+
+/* Bring in…: a pop-over under its button. */
+.bench-bring {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  width: 340px;
+  z-index: 5;
+  background: var(--pop-bg);
+  -webkit-backdrop-filter: blur(var(--pop-blur));
+  backdrop-filter: blur(var(--pop-blur));
+  box-shadow: var(--shadow-pop);
+  border: var(--rule-hair) solid var(--hairline);
+  padding: var(--s2);
+  animation: bench-pop var(--m-pop) ease-out;
+}
+@keyframes bench-pop {
+  from {
+    opacity: 0;
+    translate: 0 -4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bench-bring {
+    animation: none;
+  }
+}
+.bench-bring input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.bench-bring__list {
+  list-style: none;
+  margin: var(--s2) 0 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.bench-bring__row {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: var(--s2);
+  border: 0;
+  background: none;
+  text-transform: none;
+  letter-spacing: normal;
+  text-align: left;
+  padding: var(--s1) var(--s2);
+  box-shadow: none;
+}
+.bench-bring__row--on {
+  background: var(--control-on);
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+.bench-bring__name {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.bench-bring__detail {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bench-bring__none {
+  color: var(--muted);
+  padding: var(--s1) var(--s2);
+}

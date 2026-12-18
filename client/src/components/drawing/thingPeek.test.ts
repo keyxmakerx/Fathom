@@ -50,7 +50,7 @@ describe('thingPeek', () => {
     const card = thingPeek(VIEW, { kind: 'device', id: 'c1' })!;
     expect(card.title).toBe('sw-01');
     expect(card.rows.map((r) => [r.key, r.value])).toEqual([
-      ['Model', 'juniper EX2300'],
+      ['Model', 'Juniper EX2300'],
       ['Where', 'A-04 · U3'],
       ['Address', '10.0.0.2'],
       ['Ports', '1 of 2 cabled'],
@@ -60,7 +60,7 @@ describe('thingPeek', () => {
 
   it('says the same of a device on a wall, and leaves the address out for a thing that is not a device', () => {
     expect(thingPeek(VIEW, { kind: 'device', id: 'c7' })!.rows.map((r) => [r.key, r.value])).toEqual([
-      ['Model', 'juniper EX2300'],
+      ['Model', 'Juniper EX2300'],
       ['Where', 'Outside wall'],
       ['Address', '10.0.0.7'],
       ['Ports', '1 of 1 cabled'],

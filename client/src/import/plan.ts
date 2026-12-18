@@ -54,6 +54,9 @@ export interface PlanItem {
   model?: CatalogueModel;
   /** New and placeable only. */
   placement?: { rackId: string; unit: number; face: 'front' | 'rear'; model: CatalogueModel };
+  /** New, not placeable, but the file names a rack this design has: it goes in that rack's
+   * "spot unknown" strip (#295) rather than on the canvas. */
+  spotUnknownIn?: string;
   /** Existing devices: values that disagree (Differ). */
   conflicts: Diff[];
   /** Existing devices: blanks the file fills. */
@@ -273,6 +276,7 @@ export function buildPlan(table: GatedTable, given: Mapping, ctx: PlanContext): 
     if (model && model !== 'ambiguous') {
       item.bucket = 'unplaced';
       item.model = model;
+      if (rack) item.spotUnknownIn = rack.id; // the rack is known, only its unit is not usable
       return;
     }
     item.bucket = 'nomodel';

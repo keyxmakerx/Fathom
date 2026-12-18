@@ -365,6 +365,21 @@ export interface CableSuggestion {
   why: string | null;
 }
 
+/** Whether a cable could join two drawn ports now, and why not, in words that name each port as
+ * `aWords` and `bWords`. Shared by every cable suggestion: a neighbour list's and an address pair's. */
+export function portPairState(doc: Document, aPortId: string, bPortId: string, aWords: string, bWords: string): { state: SuggestionState; why: string | null } {
+  const here = cableOn(doc, aPortId);
+  if (here !== null && here.otherPortId === bPortId) return { state: 'cabled', why: 'Already cabled.' };
+  if (here !== null) return { state: 'busy', why: `${aWords} already has a cable, so it is left for you.` };
+  if (cableOn(doc, bPortId) !== null) return { state: 'busy', why: `${bWords} already has a cable, so it is left for you.` };
+  const a = live(doc, aPortId);
+  const b = live(doc, bPortId);
+  if (a === undefined || b === undefined) return { state: 'no-port', why: 'One of the ports is gone, so it is left for you.' };
+  const fit = compatible(readPhysicalPortFields(a).connector ?? '', readPhysicalPortFields(b).connector ?? '');
+  if (!fit.ok) return { state: 'clash', why: `${aWords} and ${bWords} take different plugs, so it is left for you.` };
+  return { state: 'ready', why: null };
+}
+
 /** The cable on a port, if any, and the port at its other end. */
 function cableOn(doc: Document, portId: string): { cableId: string; otherPortId: string | null } | null {
   const t = edgesIn(doc, portId, 'Terminates')[0];
@@ -388,15 +403,7 @@ export function suggestCables(doc: Document, id: string, list: NeighbourList, ru
     if (remoteDeviceId === null) return { ...base, state: 'no-device', why: `${row.name} is not in this design yet, so its cable is left for you.` };
     if (localPortId === null) return { ...base, state: 'no-port', why: `${localName} has no port called ${row.local} drawn, so it is left for you.` };
     if (remotePortId === null) return { ...base, state: 'no-port', why: `${remoteName} has no port called ${row.port} drawn, so it is left for you.` };
-    const here = cableOn(doc, localPortId);
-    if (here !== null && here.otherPortId === remotePortId) return { ...base, state: 'cabled', why: 'Already cabled.' };
-    if (here !== null) return { ...base, state: 'busy', why: `${localName} ${row.local} already has a cable, so it is left for you.` };
-    if (cableOn(doc, remotePortId) !== null) return { ...base, state: 'busy', why: `${remoteName} ${row.port} already has a cable, so it is left for you.` };
-    const a = live(doc, localPortId)!;
-    const b = live(doc, remotePortId)!;
-    const fit = compatible(readPhysicalPortFields(a).connector ?? '', readPhysicalPortFields(b).connector ?? '');
-    if (!fit.ok) return { ...base, state: 'clash', why: `${localName} ${row.local} and ${remoteName} ${row.port} take different plugs, so it is left for you.` };
-    return { ...base, state: 'ready', why: null };
+    return { ...base, ...portPairState(doc, localPortId, remotePortId, `${localName} ${row.local}`, `${remoteName} ${row.port}`) };
   });
   // Two rows on one port (a hub or a phone with a PC behind it) say nothing certain about either cable.
   const uses = new Map<string, number>();

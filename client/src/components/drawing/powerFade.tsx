@@ -8,7 +8,8 @@ import type { Edge, Node } from '@xyflow/react';
 import { matchShown } from '../checks/checksModel';
 import { useChecksApi } from '../checks/checksStore';
 
-/** Device, chassis and cable ids the Power lens keeps lit; null when the lens is off or nothing is selected. */
+/** Device, chassis and cable ids the Power lens keeps lit, or a relational filter shown on the canvas (d48,
+ * `FilterOnCanvas.tsx`); null when neither is. The lens wins while it has keys. */
 export const PowerLensContext = createContext<ReadonlySet<string> | null>(null);
 
 const withFade = <T extends { className?: string; data?: unknown }>(item: T): T => ({

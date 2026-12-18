@@ -269,6 +269,55 @@ pub(crate) async fn append_org_as(
     entry_type: EntryType,
     metadata: &[u8],
 ) -> Result<Appended, ChainStoreError> {
+    append_org_filed(
+        tx,
+        ring,
+        organisation,
+        actor,
+        tenant_key,
+        entry_type,
+        metadata,
+        true,
+    )
+    .await
+}
+
+/// [`append_org`] for the one entry the organisation's log server is not sent: the vault read
+/// filed each time the log shipping worker opens the HTTPS token's login (sign-off d49). Shipped,
+/// each send would file an entry that needs a send, without end. The entry is on the chain like
+/// any other; it is only not offered to the log server.
+pub(crate) async fn append_org_unshipped(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    ctx: &TenantContext,
+    tenant_key: &DataKey,
+    entry_type: EntryType,
+    metadata: &[u8],
+) -> Result<Appended, ChainStoreError> {
+    append_org_filed(
+        tx,
+        ring,
+        &ctx.tenant().to_string(),
+        &ctx.actor().to_string(),
+        tenant_key,
+        entry_type,
+        metadata,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_org_filed(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    actor: &str,
+    tenant_key: &DataKey,
+    entry_type: EntryType,
+    metadata: &[u8],
+    shipped: bool,
+) -> Result<Appended, ChainStoreError> {
     debug_assert!(entry_type.may_be_filed_on(ChainKind::Org));
     let chain = ChainRef::Org { organisation };
 
@@ -297,7 +346,13 @@ pub(crate) async fn append_org_as(
         .await?;
     }
 
-    append_locked(tx, ring, chain, entry_type, metadata, &metadata_key).await
+    let appended = append_locked(tx, ring, chain, entry_type, metadata, &metadata_key).await?;
+    // Sign-off d49: the organisation's own log server gets the entry's type and who, in this
+    // transaction, when the organisation ships.
+    if shipped {
+        crate::log_ship::spool_org_entry(tx, ring, organisation, entry_type, actor).await?;
+    }
+    Ok(appended)
 }
 
 fn genesis_metadata(organisation: &str, actor: &str) -> Vec<u8> {
@@ -1049,6 +1104,41 @@ pub struct SiteActivity {
     /// entry before it and its metadata binding all verify. `None` otherwise:
     /// the page says the entry did not verify rather than showing what it says.
     pub metadata: Option<Vec<u8>>,
+}
+
+/// The newest site entries of the given types, from the newest `scan`, as the console's history
+/// lists show them: the sealed metadata (less `entry_type` and `session`), plus `seq`, `type` and
+/// `at_unix`. An entry that does not verify shows as `{"verifies": false}` beside those three,
+/// never as what it says. Admin › Firmware and Admin › Engines both read their history this way.
+pub async fn site_history(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    types: &[&str],
+    scan: i64,
+) -> Result<Vec<fathom_canon::Json>, ChainStoreError> {
+    use fathom_canon::Json;
+    let recent = recent_site_entries(tx, ring, None, scan).await?;
+    let mut history = Vec::new();
+    for entry in recent {
+        if !types.contains(&entry.entry_type.as_str()) {
+            continue;
+        }
+        let mut m = match entry.metadata.as_deref().map(Json::parse_canonical) {
+            Some(Ok(Json::Obj(m))) => m,
+            _ => {
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("verifies".to_string(), Json::Bool(false));
+                m
+            }
+        };
+        m.remove("entry_type");
+        m.remove("session");
+        m.insert("seq".to_string(), Json::Int(entry.seq));
+        m.insert("type".to_string(), Json::Str(entry.entry_type));
+        m.insert("at_unix".to_string(), Json::Int(entry.at_unix));
+        history.push(Json::Obj(m));
+    }
+    Ok(history)
 }
 
 /// The newest `limit` site entries below `before` (all of them when `None`),

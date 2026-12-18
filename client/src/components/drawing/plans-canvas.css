@@ -145,3 +145,46 @@
   outline: 1.6px dashed var(--m-plan);
   outline-offset: 1px;
 }
+
+/* The monitor's up or down (sign-off research-discovery-status, Status A): a small dot at the box's top left, in
+   ink, never a colour of the risk enum. Up is filled; down is a ringed tag with the word in it; an old or unknown
+   read is a grey dashed ring that claims nothing. */
+.react-flow__node.status-dot::before {
+  content: var(--status-word, '');
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  min-width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border-radius: 5px;
+  border: 1.5px solid var(--ink);
+  background: var(--ink);
+  font-family: var(--mono);
+  font-size: 8px;
+  line-height: 7px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 1;
+}
+.react-flow__node.status-dot--down::before {
+  height: 12px;
+  top: -13px;
+  line-height: 9px;
+  padding: 0 4px;
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--page);
+}
+.react-flow__node.status-dot--grey::before {
+  border-color: var(--muted);
+  border-style: dashed;
+  background: var(--page);
+}
+.drawing[data-zoom-band='50'] .react-flow__node.status-dot--down::before {
+  content: '';
+  padding: 0;
+  min-width: 10px;
+  height: 10px;
+  top: -5px;
+}

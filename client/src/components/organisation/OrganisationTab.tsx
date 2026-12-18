@@ -15,13 +15,16 @@ import {
 import type { Organisation } from '../../api/organisations';
 import { fetchPeople, removeAccess, secondSteward, type AccessRow, type People } from '../../api/people';
 import { fetchRules, setRule, type PlanRules } from '../../api/planApprovals';
+import { endFreeze, setFreeze, setStop } from '../../api/planStops';
+import { fetchTrailRules, saveTrailReading } from '../../api/logShipping';
 import type { Place, Scope } from '../../api/scopes';
-import { shareWith } from '../../api/share';
+import { makeSteward, shareWith } from '../../api/share';
 import { AiPanel } from '../ai/AiPanel';
 import { canStewardFor } from '../home/capabilities';
 import { FoldersPanel, type FoldersPanelProps, type Loadable } from './FoldersPanel';
 import { InviteForm, LinkCard } from './InvitePanel';
-import { accessWords, dateTimeLabel } from './model';
+import { BrowsersPage } from './BrowsersPage';
+import { accessWords, dateTimeLabel, soleStewardAt } from './model';
 import { setTypeItYourself } from '../../api/organisations';
 import { setTermixFetch, setTermixOff } from '../../api/termix';
 import { PeopleList, PersonPage } from './PeoplePanel';
@@ -30,14 +33,18 @@ import { PasswordsPage } from '../vault/Screens';
 import { initialPageLink, showPageLink } from '../home/pageLink';
 import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
+import { LogShippingPage } from './LogShippingPage';
 import { MailPage } from './MailPage';
+import { isOrganisationOnly, shownRail, type StewardPage } from './stewardRail';
+import { SideRail } from '../ui/SideRail';
 import { OrgTagsPage } from './OrgTagsPage';
-import { isOrganisationOnly, shownRail } from './stewardRail';
+import { ViewLinksPage } from './ViewLinksPage';
 import { NotFinishedMark } from '../ui/NotFinished';
 import { IpPlanPage } from './IpPlanPage';
 import { OrderTypesPage } from '../orders/OrderTypesPage';
 import { TeamsPage, ThroughTeams } from '../teams/TeamsPage';
 import './organisation.css';
+import { PageHeader } from '../ui/PageHeader';
 
 type Page =
   | { kind: 'people' }
@@ -45,6 +52,9 @@ type Page =
   | { kind: 'invite' }
   | { kind: 'link'; issued: IssuedInvitation; name: string; access: string; added: boolean; notAddedBecause: string | null }
   | { kind: 'waiting' }
+  // #50: every browser that opened the organisation, or one person's (`account`).
+  | { kind: 'browsers'; account?: string }
+  | { kind: 'view-links' }
   | { kind: 'folders' }
   | { kind: 'passwords' }
   | { kind: 'ai' }
@@ -54,6 +64,7 @@ type Page =
   | { kind: 'teams' }
   | { kind: 'device-reading' }
   | { kind: 'tags' }
+  | { kind: 'log-shipping' }
   | { kind: 'order-types' }
   | { kind: 'ip-plan' }
   | { kind: 'mail' };
@@ -64,7 +75,7 @@ export interface OrganisationTabProps {
   onCreateScope: (parentId: string | null, parentLabel: string, child: string) => void;
   scopeForm: ReactNode;
   /** ADR-0074: a steward sets a folder's kind of place and role. */
-  onSetPlace?: (scopeId: string, place: Place) => Promise<void>;
+  onSetPlace?: (scopeId: string, place: Place, servedBy?: string | null) => Promise<void>;
   /** ADR-0074 §8: what the NetBox import needs; absent, the Folders page has no import. */
   estate?: FoldersPanelProps['estate'];
   /** Someone a Steward named to connect AI apps, who is not an admin here: the tab is AI
@@ -112,6 +123,20 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
     let cancelled = false;
     fetchRules(org).then(
       (r) => !cancelled && setPlanRules(r),
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [org, page.kind, aiOnly]);
+
+  // Sign-off d49: which folders keep their designs' trail to people who can draw.
+  const [trailRules, setTrailRules] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (page.kind !== 'folders' || aiOnly) return undefined;
+    let cancelled = false;
+    fetchTrailRules(org).then(
+      (r) => !cancelled && setTrailRules(r),
       () => undefined,
     );
     return () => {
@@ -171,7 +196,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
     if (people.status === 'error') {
       return (
         <section className="org-page">
-          <div className="org-page__title">People</div>
+          <PageHeader title="People" />
           <p className="home__error" role="alert" data-testid="people-refused">
             {people.message}
           </p>
@@ -234,6 +259,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
     if (page.kind === 'firmware') return <FirmwareSettingsPage organisationId={org} />;
     if (page.kind === 'device-reading') return <DeviceReadingPage organisationId={org} />;
     if (page.kind === 'tags') return <OrgTagsPage organisationId={org} />;
+    if (page.kind === 'log-shipping') return <LogShippingPage organisationId={org} />;
     if (page.kind === 'order-types') return <OrderTypesPage organisationId={org} />;
     if (page.kind === 'ip-plan') {
       const everyone = people.status === 'ready' ? people.value.people : [];
@@ -247,6 +273,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
       );
     }
     if (page.kind === 'mail') return <MailPage organisationId={org} />;
+    if (page.kind === 'view-links') return <ViewLinksPage organisationId={org} organisationName={organisation.displayName} />;
     if (page.kind === 'teams') return <TeamsPage organisation={org} where="steward" scopes={scopes.status === 'ready' ? scopes.value : []} grantable={folders} />;
     if (page.kind === 'passwords') {
       return <PasswordsPage organisation={org} organisationName={organisation.displayName} mode="admin" />;
@@ -275,9 +302,24 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
           estate={estate}
           planApproval={{
             rules: planRules,
-            onSet: async (scopeId, required) => {
-              await setRule(org, scopeId, required);
+            onSet: async (scopeId, kind, required) => {
+              await (kind === 'approval' ? setRule : setStop)(org, scopeId, required);
               setPlanRules(await fetchRules(org));
+            },
+            onFreeze: async (scopeId, freeze) => {
+              await setFreeze(org, scopeId, freeze);
+              setPlanRules(await fetchRules(org));
+            },
+            onEndFreeze: async (scopeId, id) => {
+              await endFreeze(org, scopeId, id);
+              setPlanRules(await fetchRules(org));
+            },
+          }}
+          trailReading={{
+            narrowed: trailRules,
+            onSet: async (scopeId, on) => {
+              await saveTrailReading(org, scopeId, on);
+              setTrailRules(await fetchTrailRules(org));
             },
           }}
         />
@@ -323,12 +365,24 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
         />
       );
     }
+    if (page.kind === 'browsers') {
+      const list = people.status === 'ready' ? people.value.people : [];
+      return (
+        <BrowsersPage
+          key={page.account ?? 'all'}
+          organisation={org}
+          people={list}
+          account={page.account ?? null}
+          onBack={page.account ? () => go({ kind: 'person', account: page.account as string }) : undefined}
+        />
+      );
+    }
     if (page.kind === 'waiting') {
       if (waiting.status === 'loading') return <p className="home__muted">Loading…</p>;
       if (waiting.status === 'error') {
         return (
           <section className="org-page">
-            <div className="org-page__title">Waiting for you</div>
+            <PageHeader title="Waiting for you" />
             <p className="home__error" role="alert" data-testid="waiting-refused">
               {waiting.message}
             </p>
@@ -363,6 +417,19 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
           onBack={() => go({ kind: 'people' })}
           onOpenWaiting={() => go({ kind: 'waiting' })}
           throughTeams={person.state === 'active' ? <ThroughTeams organisation={org} account={person.account} scopes={scopes.status === 'ready' ? scopes.value : []} /> : undefined}
+          browsers={
+            person.state === 'active' && organisationSteward && !person.you ? (
+              <div className="org-box" data-testid="person-browsers">
+                <div className="home__label">Signed-in browsers</div>
+                <p className="org-note">The browsers {person.name} has used here, and signing them out of one or all.</p>
+                <div className="org-actions">
+                  <button type="button" className="btn" onClick={() => go({ kind: 'browsers', account: person.account })}>
+                    See their browsers
+                  </button>
+                </div>
+              </div>
+            ) : undefined
+          }
           onRemove={(row: AccessRow) =>
             void act(async () => {
               const result = await removeAccess(org, row);
@@ -399,10 +466,22 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
                   })
               : undefined
           }
-          onGive={(capability, scopeId) =>
+          organisationName={organisation.displayName}
+          soleStewardAt={(scopeId) => soleStewardAt(people.value.people, scopeId)}
+          wholeOrganisation={organisationSteward}
+          onGive={(capability, scopeId, sole) =>
             void act(async () => {
-              await shareWith(org, scopeId, person.account, capability);
-              setNotice('Signed. They have that access now.');
+              if (capability === 'steward') {
+                const made = await makeSteward(org, scopeId, person.account, sole);
+                setNotice(
+                  made.needsSecond
+                    ? `Signed. ${person.name} becomes a Steward once another Steward approves it in Waiting for you.`
+                    : `Signed. ${person.name} becomes a Steward on ${dateTimeLabel(made.effectiveFromUnix)}, 24 hours from now.`,
+                );
+              } else if (scopeId !== null) {
+                await shareWith(org, scopeId, person.account, capability);
+                setNotice('Signed. They have that access now.');
+              }
               reload();
             })
           }
@@ -421,6 +500,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
 
   const current = page.kind === 'person' || page.kind === 'invite' || page.kind === 'link' ? 'people' : page.kind;
 
+
   if (aiOnly) {
     return (
       <div className="org">
@@ -431,26 +511,20 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
 
   return (
     <div className="org">
-      <nav className="org-rail" aria-label="Steward">
-        {shownRail({ waitingReady, organisationSteward }).map((group) => (
-          <div className="org-rail__group" key={group.heading} role="group" aria-label={group.heading}>
-            <div className="org-rail__heading">{group.heading}</div>
-            {group.entries.map((entry) => (
-              <button
-                key={entry.page}
-                type="button"
-                className={current === entry.page ? 'org-rail__item org-rail__item--on' : 'org-rail__item'}
-                data-testid={entry.page === 'people' || entry.page === 'folders' ? undefined : `rail-${entry.page}`}
-                aria-current={current === entry.page ? 'page' : undefined}
-                onClick={() => go({ kind: entry.page })}
-              >
-                {entry.page === 'waiting' && needs > 0 ? `${entry.label} (${needs})` : entry.label}
-                {entry.notFinished && <NotFinishedMark />}
-              </button>
-            ))}
-          </div>
-        ))}
-      </nav>
+      <SideRail<StewardPage>
+        label="Steward"
+        current={current as StewardPage}
+        onSelect={(next) => go({ kind: next })}
+        groups={shownRail({ waitingReady, organisationSteward }).map((group) => ({
+          heading: group.heading,
+          items: group.entries.map((entry) => ({
+            key: entry.page,
+            label: entry.page === 'waiting' && needs > 0 ? `${entry.label} (${needs})` : entry.label,
+            mark: entry.notFinished ? <NotFinishedMark /> : undefined,
+            testId: entry.page === 'people' || entry.page === 'folders' ? undefined : `rail-${entry.page}`,
+          })),
+        }))}
+      />
       <div className="org__body">
         <p className="home__muted" data-testid="steward-line">
           For whoever looks after this organisation: people, folders, passwords.

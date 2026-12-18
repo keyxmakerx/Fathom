@@ -916,6 +916,14 @@ pub struct ShipperLock {
 impl ShipperLock {
     /// Connect and try the lock once. `Ok(None)`: another process ships.
     pub async fn try_take(config: &tokio_postgres::Config) -> Result<Option<Self>, String> {
+        Self::try_take_key(config, SHIPPER_LOCK_KEY).await
+    }
+
+    /// [`try_take`](Self::try_take) for another shipper's key (`log_ship::worker`).
+    pub async fn try_take_key(
+        config: &tokio_postgres::Config,
+        key: i64,
+    ) -> Result<Option<Self>, String> {
         let (client, connection) = config
             .connect(tokio_postgres::NoTls)
             .await
@@ -924,7 +932,7 @@ impl ShipperLock {
             let _ = connection.await;
         });
         let held: bool = match client
-            .query_one("SELECT pg_try_advisory_lock($1)", &[&SHIPPER_LOCK_KEY])
+            .query_one("SELECT pg_try_advisory_lock($1)", &[&key])
             .await
         {
             Ok(row) => row.get(0),

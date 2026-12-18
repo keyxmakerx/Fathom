@@ -1,0 +1,11 @@
+[package]
+name = "fathom-barcode"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A striped-barcode reader for camera frames: Code 128, Code 39, EAN-13 and UPC-A (VER-R, #400)"
+
+# No dependencies, on purpose: the research for #400 chose code written here over a crate
+# (docs/plans/VERIFY.md, VER-R), so this adds no supply-chain surface to the browser module.
+[dependencies]

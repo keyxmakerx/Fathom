@@ -2,6 +2,7 @@
 import { compatible } from '../../document/compat';
 import type { Document } from '../../document/model';
 import type { CheckFinding, CheckSeverity, ChecksResult } from '../../engine/engine';
+import { wholeLoadMsFor } from '../../engine/checksWorkerClient';
 import type { ClosetView } from '../drawing/contract';
 import { locatePort } from '../drawing/lookup';
 
@@ -29,9 +30,11 @@ export const totalCount = (r: Pick<ChecksResult, 'refuse' | 'warn' | 'idea'>): n
 export const NARROW_CANVAS_PX = 720;
 
 /** Whether the panel is open when the user has not chosen: only for refusals and warnings, and only on a canvas
- * wide enough to spare the room. Ideas alone never open it. */
-export function defaultOpen(r: Pick<ChecksResult, 'refuse' | 'warn'> | null, canvasWidth: number | null): boolean {
-  return r != null && r.refuse + r.warn > 0 && canvasWidth != null && canvasWidth >= NARROW_CANVAS_PX;
+ * wide enough to spare the room. Ideas alone never open it. At a tablet's width or less (`isTabletNow`) it starts
+ * folded to its tab, count showing: at 768 it opened beside a 740px canvas and left the drawing 500px (sign-off
+ * ui-r1-narrow, the canvas fills its pane). */
+export function defaultOpen(r: Pick<ChecksResult, 'refuse' | 'warn'> | null, canvasWidth: number | null, tablet = false): boolean {
+  return !tablet && r != null && r.refuse + r.warn > 0 && canvasWidth != null && canvasWidth >= NARROW_CANVAS_PX;
 }
 
 /** The lines the panel prints under the summary, in the order it prints them. */
@@ -249,6 +252,19 @@ export function standingDelay(lastLoadMs: number | null): number {
 
 /** May the gesture guard bring the module up to date first? Not when a sync has been measured to cost too much. */
 export const guardMayReload = (lastLoadMs: number | null): boolean => lastLoadMs == null || !(lastLoadMs > GUARD_RELOAD_LIMIT_MS);
+
+/** May the page's module be brought up to `doc` just to be ready (the gesture guard, a select's warm-up)? Not when
+ * its last sync was dear (`guardMayReload`), nor when it would load the design whole and Checks' worker measured
+ * that whole load as dear: then it answers from what it holds, and only what truly needs the design loads it. */
+export function mayLoadHere(
+  mirror: { loadsWhole(doc: Document): boolean } | null,
+  doc: Document | null,
+  lastLoadMs: number | null,
+  wholeMs: (doc: Document) => number | null = wholeLoadMsFor,
+): boolean {
+  if (!guardMayReload(lastLoadMs)) return false;
+  return mirror == null || doc == null || !mirror.loadsWhole(doc) || guardMayReload(wholeMs(doc));
+}
 
 interface GestureChecker {
   checkCable(near: { port: string }, far: { port: string }, media: string): CheckFinding[];
