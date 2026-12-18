@@ -9,7 +9,7 @@ import { useEffect, type RefObject } from 'react';
 /** The things a double-click belongs to, as React Flow classes their nodes. A wall, a desk or a ceiling is ground
  * where nothing stands on it: a double-click there zooms, as on bare canvas. */
 export const OWN_DOUBLE_CLICK =
-  '.react-flow__node-rack, .react-flow__node-chassis, .react-flow__node-freeBox, .react-flow__node-label, .react-flow__node-diagramBox';
+  '.react-flow__node-rack, .react-flow__node-chassis, .react-flow__node-freeBox, .react-flow__node-label, .react-flow__node-diagramBox, .drawing-shelf, [data-device-chassis]';
 
 /** The class React Flow's filter refuses a pan and a double-click zoom on. */
 export const NO_PAN = 'nopan';

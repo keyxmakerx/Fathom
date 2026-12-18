@@ -37,6 +37,7 @@ DRIVES=(
   people@50b        # view links and AI and API (#50 part two)
   paste-real        # config pastes saved by the real server: every paste door, OPNsense config.xml through the after-gate backstop
   node-identity     # a select or a drag redraws only the devices it changed (#72)
+  faces             # the face editor, and a phone opens a device the quick card must not cover (#481)
 )
 [ "$#" -gt 0 ] && DRIVES=("$@")
 

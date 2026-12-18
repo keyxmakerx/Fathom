@@ -419,9 +419,8 @@ function FixtureBox({
         upright ? 'drawing-surface__fixture--upright' : '',
         selected ? 'drawing-surface__fixture--selected' : '',
         'nodrag',
-        // A device opens on a double-click (`doubleClick.ts`). `nopan` keeps the canvas from taking that
-        // double-click as its own and doubling the zoom, as on a shelf (`ShelfPlate.tsx`).
-        fixture.kind === 'chassis' ? 'nopan' : '',
+        // A device opens on a double-click (`doubleClick.ts`); `ownDoubleClick.ts` keeps the canvas from zooming on
+        // it, and a drag that starts here moves the view.
       ]
         .filter(Boolean)
         .join(' ')}
