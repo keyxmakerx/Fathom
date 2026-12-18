@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { READABLE_ZOOM } from '../drawing/geometry';
-import { PATH_MAX_ZOOM, PATH_MIN_ZOOM, around, pathCamera, sameCamera, type Box, type PathRoom } from './pathFrame';
+import { PATH_MAX_ZOOM, PATH_MIN_ZOOM, PATH_MIN_ZOOM_NARROW, around, pathCamera, sameCamera, type Box, type PathRoom } from './pathFrame';
 
 // Two of the sample home lab's paths at the size the page draws them (a camera to the NAS inside one closet
 // corner, the desktop to the NAS across the whole lab), and the pane beside the open trace panel at three windows.
@@ -82,5 +82,16 @@ describe('sameCamera', () => {
     expect(sameCamera(at, { x: 120.9, y: -40.4, zoom: 0.6695 })).toBe(true);
     expect(sameCamera(at, { ...at, x: 124 })).toBe(false);
     expect(sameCamera(at, { ...at, zoom: 0.7 })).toBe(false);
+  });
+});
+
+describe('a narrow room beside the trace panel (UI/UX audit R-B)', () => {
+  it('lets a long path go smaller than the usual floor so it stays whole and clear of the panel', () => {
+    const path = { x: 0, y: 0, width: 3000, height: 1400 };
+    const narrow = pathCamera(path, { width: 476, height: 1100, top: 80, bottom: 120 });
+    expect(narrow.zoom).toBeLessThan(PATH_MIN_ZOOM);
+    expect(narrow.zoom).toBeGreaterThanOrEqual(PATH_MIN_ZOOM_NARROW);
+    const wide = pathCamera(path, { width: 1100, height: 900, top: 80, bottom: 120 });
+    expect(wide.zoom).toBe(PATH_MIN_ZOOM);
   });
 });

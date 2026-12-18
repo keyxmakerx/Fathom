@@ -8,6 +8,7 @@ import { rackDevices, type ChassisView, type ClosetView, type FixtureView } from
 import type { TraceResult } from '../../engine/engine';
 import type { Mirror } from '../../engine/mirror';
 import { searchDesign } from '../shell/search';
+import { isTabletNow } from '../phone/usePhone';
 import { parseFlow, readAddress } from './traceModel';
 import { createTracePlayer, traceKey } from './tracePlayback';
 import { createTraceStore, type TraceStore } from './traceStore';
@@ -158,7 +159,9 @@ export function useTraceController({ doc, view, boot, mirrorNow, table }: Deps):
           // A different walk: stepping through the last one ends without moving the camera back to it.
           steppedKey.current = '';
           setStepAt(null);
-          if (wantFrame.current) player.play(r, (frames.current += 1));
+          // UI/UX audit R-B: at a tablet's width the panel covers half the drawing, so an answer there frames its path
+          // in what is left, as a pressed question does; at a desk a typed answer leaves the camera where it is.
+          if (wantFrame.current || isTabletNow()) player.play(r, (frames.current += 1));
           else player.play(r);
         }
         wantFrame.current = false;
