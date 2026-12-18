@@ -18,6 +18,8 @@ const COUNT = Number(arg('count', '1992'));
 const SCALE = Number(arg('scale', '1.04'));
 const RUNS = Number(arg('runs', '3'));
 const JSON_OUT = arg('json', null);
+// --profile-open: a CPU profile of opening a row, its top self time printed (needs --runs 1 to be readable).
+const PROFILE_OPEN = process.argv.includes('--profile-open');
 
 const harness = await openBuiltHarness({ minify: true });
 const median = (xs) => {
@@ -56,7 +58,24 @@ try {
     await page.waitForTimeout(1200);
     await timed('first list (Devices)', () => rail.getByRole('button', { name: /^Devices/ }).first().click(), { fn: () => !window.location.hash.includes('k=cables') && document.querySelectorAll('.inv-table__row').length > 0 });
     await page.waitForTimeout(800);
+    const cdp = PROFILE_OPEN ? await page.context().newCDPSession(page) : null;
+    if (cdp) {
+      await cdp.send('Profiler.enable');
+      await cdp.send('Profiler.setSamplingInterval', { interval: 300 });
+      await cdp.send('Profiler.start');
+    }
     await timed('open a row', () => page.locator('.inv-table__row').first().locator('[role=gridcell]').nth(1).click(), { fn: () => document.querySelector('.inv-page') != null });
+    if (cdp) {
+      const { profile } = await cdp.send('Profiler.stop');
+      const self = new Map();
+      const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+      profile.samples.forEach((id, i) => {
+        const f = byId.get(id).callFrame;
+        const k = `${f.functionName || '(anon)'} ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
+        self.set(k, (self.get(k) ?? 0) + (profile.timeDeltas[i] ?? 0));
+      });
+      console.log([...self].sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, v]) => `      ${Math.round(v / 1000)} ms  ${k}`).join('\n'));
+    }
     await page.waitForTimeout(500);
     await timed('back to the list', () => page.goBack(), rows);
     await page.waitForTimeout(500);

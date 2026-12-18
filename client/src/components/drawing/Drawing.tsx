@@ -1547,15 +1547,13 @@ function DrawingInner({
   // its port's edge. A power inlet that routes to a rail or anchor has no box.
   const plates = new Map<string, { x: number; y: number; node: RFNode }>();
   for (const n of nodes) if (n.type === 'chassis') plates.set((n.data as ChassisNodeData).chassis.id, { x: n.position.x, y: n.position.y, node: n });
-  // Asked for each cable end several times a render, and the same while the view, the stop and the flips are and the
-  // port's own plate is: a render that hands back some other plate's node keeps every box on the plates it left alone.
-  const portBoxes = useCacheFor<{ plate: RFNode | undefined; box: PortPoint | null }>([view, cameraStop, rackFacing, rowFacing]);
+  // Asked for each cable end several times a render; the same while the view, the nodes and the stop are.
+  const portBoxes = useCacheFor<PortPoint | null>([view, nodes, cameraStop]);
   function portBox(end: { portId: string; chassisId: string }): PortPoint | null {
     // A port's id is its own across the design, so it alone is the key: no string built per call.
-    const plate = plates.get(end.chassisId)?.node;
-    let held = portBoxes.get(end.portId);
-    if (held === undefined || held.plate !== plate) portBoxes.set(end.portId, (held = { plate, box: measurePortBox(end) }));
-    return held.box;
+    let box = portBoxes.get(end.portId);
+    if (box === undefined) portBoxes.set(end.portId, (box = measurePortBox(end)));
+    return box;
   }
   function measurePortBox(end: { portId: string; chassisId: string }): PortPoint | null {
     const plate = plates.get(end.chassisId);

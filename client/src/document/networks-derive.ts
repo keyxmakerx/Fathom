@@ -1478,7 +1478,7 @@ export function deriveNetworks(doc: Document): NetworksDerived {
 // own elements last changed. An edit that only replaces boxes, devices, racks or cables, and only in
 // fields this file never reads, leaves every row as it was: the one-device rename at estate size
 // rebuilt the whole port graph to say so. Anything else (an added or removed node, any edge touched,
-// a field below, a node of another kind) derives afresh. `networks-derive.test.ts` checks that the
+// a field below, a node of another kind) derives afresh. `incremental.test.ts` checks that the
 // list holds every field this file names.
 
 /** Every field key this file reads. A change to one of them is a change to the answer. */

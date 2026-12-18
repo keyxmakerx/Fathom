@@ -9,8 +9,8 @@ import { setDeviceField } from './edit';
 import { addSketchPort, createSketchDevice } from './commands';
 import { FIELDS_READ, deriveNetworks } from './networks-derive';
 import { connectPorts } from './cables';
-import { viewOf } from './view';
-import { edgesOut } from './model';
+import { CABLE_STORE, keptCount, viewOf } from './view';
+import { EDGE_KINDS, NODE_KINDS, edgesOut } from './model';
 
 const CATALOGUE: never[] = [];
 
@@ -46,6 +46,23 @@ describe('viewOf keeps what an edit did not touch', () => {
     expect(JSON.parse(JSON.stringify(after))).toEqual(JSON.parse(JSON.stringify(viewOf(cabled, []))));
   });
 
+  it('lets go of cables and racks that are gone, and of a design that is closed', () => {
+    const { doc, dock } = house();
+    const catalogue: never[] = [];
+    viewOf(doc, catalogue);
+    const cables = keptCount(CABLE_STORE);
+    expect(cables).toBeGreaterThan(0);
+    expect(keptCount(catalogue)).toBeGreaterThan(0);
+    // The same cables, one fewer: the store follows.
+    const gone = { ...doc, nodes: doc.nodes.map((n) => (n.id === viewOf(doc, catalogue).cables[0]!.id ? { ...n, absentSince: 1 } : n)) };
+    viewOf(gone, catalogue);
+    expect(keptCount(CABLE_STORE)).toBe(cables - 1);
+    // Another design with no cables at all: nothing of the first is kept.
+    viewOf(createSketchDevice({ ...doc, nodes: [], edges: [] }, { hostname: 'x', ...at() }), catalogue);
+    expect(keptCount(CABLE_STORE)).toBe(0);
+    void dock;
+  });
+
   it('shows a box added with no rack', () => {
     const { doc } = house();
     viewOf(doc, CATALOGUE);
@@ -70,9 +87,19 @@ describe('deriveNetworks keeps its answer across an edit it cannot change', () =
   it('names every field the derivation reads', () => {
     const source = readFileSync(fileURLToPath(new URL('./networks-derive.ts', import.meta.url)), 'utf8');
     const body = source.slice(0, source.indexOf('// Keeping the answer across an edit'));
-    const named = new Set([...body.matchAll(/'([A-Z][A-Za-z]+\.[a-z_]+)'/g)].map((m) => m[1]!));
+    // Every kind of quote, so a double-quoted or template literal cannot slip past.
+    const named = new Set([...body.matchAll(/['"`]([A-Z][A-Za-z]+\.[a-z_]+)['"`]/g)].map((m) => m[1]!));
     expect(named.size).toBeGreaterThan(15);
-    const missing = [...named].filter((k) => !FIELDS_READ.has(k));
-    expect(missing).toEqual([]);
+    // A field key starts with a node or edge kind; a backticked `Type.member` in a comment does not.
+    const kinds = new Set<string>([...NODE_KINDS, ...EDGE_KINDS]);
+    expect([...named].filter((k) => kinds.has(k.split('.')[0]!) && !FIELDS_READ.has(k))).toEqual([]);
+    // And every read names its field by a literal: a key built at run time is invisible to the list above.
+    const reads = [...body.matchAll(/\b(fieldValue|numberField|asStringArrayField)\(\s*[^,()]+(?:\([^)]*\))?[^,()]*,\s*([^)]+)\)/g)];
+    expect(reads.length).toBeGreaterThan(20);
+    // (The two helpers' own signatures and their pass-through of `name` are the only calls that take a variable.)
+    const variable = reads.filter((m) => !/^['"]/.test(m[2]!.trim()) && !/fields: Readonly|\(fields, name\)/.test(m[0]));
+    expect(variable.map((m) => m[0])).toEqual([]);
+    // Nothing indexes a node's fields by hand, either (the provenance walk in buildIndex is the one exception).
+    expect([...body.matchAll(/\.fields\[/g)]).toHaveLength(0);
   });
 });

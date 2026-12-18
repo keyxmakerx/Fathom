@@ -1383,14 +1383,12 @@ function cableView(doc: Document, node: GraphNode): CableView {
 // read, so an edit rebuilds only what it touched and the screens above keep what they hold by identity.
 
 interface Kept {
-  doc: Document;
   /** What else the build depended on besides the document (the rooms the view names). */
   context: string;
   value: unknown;
   reads: ReadSet;
 }
 const KEPT = new WeakMap<object, Map<string, Kept>>();
-const NO_CATALOGUE: object = {};
 
 function keptFor(scope: object): Map<string, Kept> {
   let m = KEPT.get(scope);
@@ -1404,20 +1402,25 @@ function kept<T>(scope: object, doc: Document, key: string, context: string, use
   const store = keptFor(scope);
   const was = store.get(key);
   if (was && was.context === context) {
-    if ((was.doc.nodes === doc.nodes && was.doc.edges === doc.edges) || readsHold(doc, was.reads)) {
-      was.doc = doc;
-      return was.value as T;
-    }
+    if (readsHold(doc, was.reads)) return was.value as T;
   }
   const { value, reads } = trackReads(build);
-  store.set(key, { doc, context, value, reads });
+  store.set(key, { context, value, reads });
   return value;
 }
 
-/** Lets go of what the last build did not ask for, once a store has grown well past what is in use. */
+/** How many views a store holds, for the test that it shrinks. */
+export function keptCount(scope: object): number {
+  return KEPT.get(scope)?.size ?? 0;
+}
+/** The store the cables' views live in (they need no catalogue). */
+export const CABLE_STORE: object = {};
+
+/** Lets go of what the last build did not ask for (a design closed, a cable or rack deleted). A second document built
+ * alternately (the proposed one) costs the other its kept views, which only slows it. */
 function tidy(scope: object, used: Set<string>): void {
   const store = KEPT.get(scope);
-  if (!store || store.size <= 2 * used.size + 500) return;
+  if (!store) return;
   for (const k of [...store.keys()]) if (!used.has(k)) store.delete(k);
 }
 
@@ -1560,7 +1563,8 @@ function cableViews(doc: Document, used: Set<string>): CableView[] {
   for (const n of doc.nodes) {
     if (!isLiveNode(n) || !isNodeOfKind(n.id, 'Cable')) continue;
     // `n` itself is a read: a cable's own fields change the view, and `cableView` is handed the node, not its id.
-    out.push(kept(NO_CATALOGUE, doc, `cable:${n.id}`, '', used, () => cableView(doc, findNode(doc, n.id) ?? n)));
+    out.push(kept(CABLE_STORE, doc, `cable:${n.id}`, '', used, () => cableView(doc, findNode(doc, n.id) ?? n)));
   }
+  tidy(CABLE_STORE, used);
   return out;
 }
