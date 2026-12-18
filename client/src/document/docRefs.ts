@@ -146,7 +146,3 @@ export function linkedWords(doc: Document, body: string): string[] {
   return linksIn(body).map((id) => refLabel(doc, id));
 }
 
-/** The doc a doc id in a link names, if it is still there. */
-export function linkedDoc(doc: Document, id: string): DocView | undefined {
-  return nodeKindOf(id) === 'Doc' ? allDocs(doc).find((d) => d.id === id) : undefined;
-}

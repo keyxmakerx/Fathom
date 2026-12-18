@@ -534,10 +534,6 @@ export function planUpdate(doc: Document, chassisId: string, drawing: Drawing): 
   return { moved, added, removed, marksBefore: marksOf(doc, chassisId).length, marksAfter };
 }
 
-export function planIsEmpty(p: UpdatePlan): boolean {
-  return p.moved.length === 0 && p.added.length === 0 && p.removed.length === 0 && p.marksBefore === 0 && p.marksAfter === 0;
-}
-
 /** Refused when the update would take ports away and the person has not said whether to. */
 export class UpdateNeedsChoiceError extends Error {
   readonly removed: UpdatePlan['removed'];

@@ -2,7 +2,7 @@
 // fits, where an order stands, and what the person looking may do. The engine on the server
 // decides every act; these only spare a person a refusal by not offering what it would refuse.
 
-import type { AnswerValue, Condition, Definition, JobDef, JobState, JobStatus, LaneState, Order, OrderField, OverdueRule, StageState, StageStatus, TeamNames } from '../../api/orders';
+import type { AnswerValue, Condition, Definition, JobDef, JobState, JobStatus, LaneState, Order, OrderField, OverdueRule, StageState, TeamNames } from '../../api/orders';
 
 // ---------------------------------------------------------------------------
 // Conditions and fields
@@ -155,13 +155,6 @@ export const JOB_WORDS: Record<JobStatus, string> = {
   done: 'Done',
   cancelled: 'Cancelled',
   skipped: 'Moved on, overdue',
-};
-
-export const STAGE_WORDS: Record<StageStatus, string> = {
-  not_started: 'Not started',
-  running: 'Under way',
-  awaiting_sign_off: 'Waiting for a sign-off',
-  done: 'Done',
 };
 
 export function jobDef(def: Definition, id: string): JobDef | undefined {
