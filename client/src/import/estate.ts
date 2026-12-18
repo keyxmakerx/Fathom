@@ -10,7 +10,7 @@
 import type { Scope } from '../api/scopes';
 import { emptyDocument, type Document } from '../document/model';
 import { setRackField } from '../document/edit';
-import { addRack } from '../components/racks/emptyDesign';
+import { addRack } from '../document/emptyDesign';
 import type { GatedTable } from './table';
 import { normKey, oneLine } from './text';
 

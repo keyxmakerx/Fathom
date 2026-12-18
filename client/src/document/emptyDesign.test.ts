@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import type { CatalogueModel } from '../../api/catalogue';
-import { placeChassis } from '../../document/commands';
-import { edgesOut, emptyDocument, findNode, readChassisFields, readPremisesFields, readRackFields } from '../../document/model';
+import type { CatalogueModel } from '../api/catalogue';
+import { placeChassis } from './commands';
+import { edgesOut, emptyDocument, findNode, readChassisFields, readPremisesFields, readRackFields } from './model';
 import { addRack, createPremises, ensureRackToPlaceInto, nextName } from './emptyDesign';
 
 const NOW = 1_700_000_000_000;

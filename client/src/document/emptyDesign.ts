@@ -8,7 +8,7 @@
 // field's `set_field` would produce. `createRack` itself is then reused
 // unchanged for the Rack.
 
-import { createRack } from '../../document/commands';
+import { createRack } from './commands';
 import {
   LOCAL_ACTOR,
   assertHand,
@@ -20,8 +20,8 @@ import {
   type Batch,
   type Document,
   type Op,
-} from '../../document/model';
-import { newUlid } from '../../document/ulid';
+} from './model';
+import { newUlid } from './ulid';
 
 interface Actor {
   actor?: string;

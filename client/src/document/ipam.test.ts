@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { addSketchPort, createSketchDevice, createSurface, fixTo } from './commands';
-import { createPremises } from '../components/racks/emptyDesign';
+import { createPremises } from './emptyDesign';
 import { setDeviceField } from './edit';
 import { GRID_CELLS, buildGrid, deriveIpam, formatIpv4, freeRuns, nextFree, parseCidr, parseIpv4, prefixText, rangeOf, usedIn } from './ipam';
 import { addAddress, addVlanOnDevice, interfaceChoices, pastePrefixRows, pasteVlanRows, NEEDS_OWNER } from './ipam-write';

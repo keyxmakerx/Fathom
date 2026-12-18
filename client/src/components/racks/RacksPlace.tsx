@@ -170,7 +170,7 @@ import type { DescribedModel } from '../describe/DescribeModel';
 import { nameStem, portsSummary } from '../describe/describe';
 import { useFaceplateTemplates } from '../jot/faceplateTemplates';
 import { NoteAuthorsContext } from '../drawing/noteByline';
-import { addRack, createPremises, ensureRackToPlaceInto, nextName } from './emptyDesign';
+import { addRack, createPremises, ensureRackToPlaceInto, nextName } from '../../document/emptyDesign';
 import type { PaletteItem } from '../drawing/contract';
 import { DEFAULT_FACEPLATES, SKETCH_DEVICE_PALETTE_ITEM, isBoardPaletteItem, isSketchDevicePaletteItem, paletteFromCatalogue, paletteRows } from './palette';
 import { highestFreeU, hostnamesOf, nextHostname, rackSpotForPick, racksInPickOrder } from './pick';
@@ -1215,7 +1215,7 @@ export function RacksPlace(props: RacksPlaceProps) {
         try {
           // `createSketchDevice` returns a `Document` only, like every
           // command in `document/commands.ts` — the fresh `Chassis` id is
-          // found the same way `racks/emptyDesign.ts`'s own
+          // found the same way `document/emptyDesign.ts`'s own
           // `ensureRackToPlaceInto` finds a fresh `Rack`: diffing
           // `doc.nodes` against the ids that existed before the call.
           const beforeIds = new Set(working.nodes.map((n) => n.id));

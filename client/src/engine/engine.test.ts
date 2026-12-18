@@ -20,7 +20,7 @@ import { fileLoader } from './wasm';
 import { connectOneEnd, connectPorts } from '../document/cables';
 import { firstRefusal } from '../components/checks/checksModel';
 import { addSketchPort, createRack, createSketchDevice, movePlacement, placeChassis, removeChassis } from '../document/commands';
-import { createPremises } from '../components/racks/emptyDesign';
+import { createPremises } from '../document/emptyDesign';
 import { setChassisField, setDeviceField } from '../document/edit';
 import { swapModel } from '../document/swapModel';
 import { addContainer, addContainerNetwork, addPublishedPort, attachContainerToNetwork } from '../document/docker';

@@ -4,7 +4,7 @@
 // canvas editor does (ADR-0046: one editor).
 
 import { applyEditorChange } from '../design/applyChange';
-import { addRack } from '../racks/emptyDesign';
+import { addRack } from '../../document/emptyDesign';
 import { pinOnCanvas } from '../racks/canvasSpots';
 import { foldFrom } from '../../document/freeform';
 import { createSketchDevice } from '../../document/commands';

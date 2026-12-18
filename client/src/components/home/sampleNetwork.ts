@@ -44,7 +44,7 @@ import { addEdge, addNode, begin, finish } from '../../document/freeform';
 import { addSubnet, addVlan, type Actor } from '../../document/networks';
 import { tiePorts } from '../../document/portTies';
 import type { PastePlatform } from '../../engine/frames';
-import { createPremises } from '../racks/emptyDesign';
+import { createPremises } from '../../document/emptyDesign';
 
 export interface SamplePort {
   label: string;
