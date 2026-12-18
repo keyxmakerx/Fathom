@@ -78,7 +78,7 @@ function printProfile(profiles) {
   }
   for (const [k, ms] of [...self].sort((a, b) => b[1] - a[1]).slice(0, 40)) console.log(`  ${String(Math.round(ms)).padStart(7)} ms  ${k}`);
   console.log('  -- total');
-  for (const [k, ms] of [...total].sort((a, b) => b[1] - a[1]).slice(0, 45)) console.log(`  ${String(Math.round(ms)).padStart(7)} ms  ${k}`);
+  for (const [k, ms] of [...total].sort((a, b) => b[1] - a[1]).slice(0, Number(process.env.PROFILE_ROWS ?? 45))) console.log(`  ${String(Math.round(ms)).padStart(7)} ms  ${k}`);
 }
 
 const median = (xs) => {

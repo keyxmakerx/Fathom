@@ -426,26 +426,96 @@ function edgeIndex(edges: readonly GraphEdge[]): EdgeIndex {
   return idx;
 }
 
+// ---------------------------------------------------------------------------
+// Read tracking. A view built from the four lookups below (`findNode`, `findEdge`, `edgesOut`,
+// `edgesIn`/`everyEdgeIn`) can say exactly what it read, and a later document that still gives the
+// same answers to every one of those reads gives the same view: that is how `view.ts` keeps a rack,
+// a surface or a cable's view by identity across an edit that did not touch it (#459). Code run
+// inside `trackReads` must reach the document only through these lookups, never `doc.nodes` or
+// `doc.edges` directly, or the reads it makes are invisible.
+
+/** What a tracked build read: each node by id, each edge by id, each node's out- and in-edge lists. */
+export interface ReadSet {
+  nodes: Map<string, GraphNode | undefined>;
+  edges: Map<string, GraphEdge | undefined>;
+  out: Map<string, readonly GraphEdge[]>;
+  into: Map<string, readonly GraphEdge[]>;
+}
+
+let reading: ReadSet | null = null;
+
+/** Runs `build`, returning its value and everything it read through the document's lookups. */
+export function trackReads<T>(build: () => T): { value: T; reads: ReadSet } {
+  const outer = reading;
+  const mine: ReadSet = { nodes: new Map(), edges: new Map(), out: new Map(), into: new Map() };
+  reading = mine;
+  try {
+    return { value: build(), reads: mine };
+  } finally {
+    reading = outer;
+    if (outer) {
+      for (const [k, v] of mine.nodes) outer.nodes.set(k, v);
+      for (const [k, v] of mine.edges) outer.edges.set(k, v);
+      for (const [k, v] of mine.out) outer.out.set(k, v);
+      for (const [k, v] of mine.into) outer.into.set(k, v);
+    }
+  }
+}
+
+function sameEdges(a: readonly GraphEdge[], b: readonly GraphEdge[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Whether `doc` answers every read in `reads` as the document they were made on did. */
+export function readsHold(doc: Document, reads: ReadSet): boolean {
+  const nodes = nodeIndex(doc.nodes);
+  for (const [id, was] of reads.nodes) if (nodes.get(id) !== was) return false;
+  const edges = edgeIndex(doc.edges);
+  for (const [id, was] of reads.edges) if (edges.byId.get(id) !== was) return false;
+  for (const [id, was] of reads.out) if (!sameEdges(edges.out.get(id) ?? NO_EDGES, was)) return false;
+  for (const [id, was] of reads.into) if (!sameEdges(edges.into.get(id) ?? NO_EDGES, was)) return false;
+  return true;
+}
+
 export function findNode(doc: Document, id: string): GraphNode | undefined {
-  return nodeIndex(doc.nodes).get(id);
+  const found = nodeIndex(doc.nodes).get(id);
+  if (reading) reading.nodes.set(id, found);
+  return found;
 }
 
 export function findEdge(doc: Document, id: string): GraphEdge | undefined {
-  return edgeIndex(doc.edges).byId.get(id);
+  const found = edgeIndex(doc.edges).byId.get(id);
+  if (reading) reading.edges.set(id, found);
+  return found;
+}
+
+function outOf(doc: Document, from: string): readonly GraphEdge[] {
+  const list = edgeIndex(doc.edges).out.get(from) ?? NO_EDGES;
+  if (reading) reading.out.set(from, list);
+  return list;
+}
+
+function intoOf(doc: Document, to: string): readonly GraphEdge[] {
+  const list = edgeIndex(doc.edges).into.get(to) ?? NO_EDGES;
+  if (reading) reading.into.set(to, list);
+  return list;
 }
 
 /** Every live (not `absentSince`-marked) edge of `kind` out of `from`, in document order. */
 export function edgesOut(doc: Document, from: string, kind: EdgeKind): GraphEdge[] {
-  return (edgeIndex(doc.edges).out.get(from) ?? NO_EDGES).filter((e) => e.absentSince === undefined && hasKindPrefix(e.id, kind));
+  return outOf(doc, from).filter((e) => e.absentSince === undefined && hasKindPrefix(e.id, kind));
 }
 
 export function edgesIn(doc: Document, to: string, kind: EdgeKind): GraphEdge[] {
-  return (edgeIndex(doc.edges).into.get(to) ?? NO_EDGES).filter((e) => e.absentSince === undefined && hasKindPrefix(e.id, kind));
+  return intoOf(doc, to).filter((e) => e.absentSince === undefined && hasKindPrefix(e.id, kind));
 }
 
 /** Every edge into `to` of any kind, those marked absent included, in document order. */
 export function everyEdgeIn(doc: Document, to: string): readonly GraphEdge[] {
-  return edgeIndex(doc.edges).into.get(to) ?? NO_EDGES;
+  return intoOf(doc, to);
 }
 
 // ---------------------------------------------------------------------------

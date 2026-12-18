@@ -1449,6 +1449,13 @@ function graphOf(doc: Document): DocGraph {
 export function deriveNetworks(doc: Document): NetworksDerived {
   const cached = derivedCache.get(doc);
   if (cached) return cached;
+  const kept = keepFrom(lastDerived, doc);
+  if (kept) {
+    derivedCache.set(doc, kept.result);
+    if (kept.graph) graphCache.set(doc, kept.graph);
+    lastDerived = { doc, result: kept.result, graph: kept.graph };
+    return kept.result;
+  }
   const { idx, base, carrierIndex } = graphOf(doc);
   const vlanRows = vlanRowsOf(idx, base, carrierIndex);
   const excludeUnits = new Set(vlanRows.flatMap((r) => r.members.map((m) => m.unitId)));
@@ -1461,7 +1468,47 @@ export function deriveNetworks(doc: Document): NetworksDerived {
   const dockerUnattachedContainers = dockerUnattachedContainersOf(idx, portConflicts);
   const result: NetworksDerived = { vlanRows, subnetRows, dockerNetworkRows, dockerUnattachedContainers };
   derivedCache.set(doc, result);
+  lastDerived = { doc, result, graph: graphCache.get(doc) };
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Keeping the answer across an edit that cannot change it (#459). The derivation reads the structure
+// (which nodes and edges are live) and a fixed set of fields, and stamps rows with the time their
+// own elements last changed. An edit that only replaces boxes, devices, racks or cables, and only in
+// fields this file never reads, leaves every row as it was: the one-device rename at estate size
+// rebuilt the whole port graph to say so. Anything else (an added or removed node, any edge touched,
+// a field below, a node of another kind) derives afresh. `networks-derive.test.ts` checks that the
+// list holds every field this file names.
+
+/** Every field key this file reads. A change to one of them is a change to the answer. */
+export const FIELDS_READ: ReadonlySet<string> = new Set([
+  'Address.value', 'AttachedTo.address', 'Container.name', 'ContainerNetwork.driver', 'ContainerNetwork.gateway',
+  'ContainerNetwork.name', 'ContainerNetwork.subnet', 'Device.role', 'Interface.name', 'LogicalUnit.description',
+  'LogicalUnit.vlan_id', 'PhysicalPort.label', 'PublishedPort.container_port', 'PublishedPort.host_address',
+  'PublishedPort.host_port', 'PublishedPort.protocol', 'Vlan.description', 'Vlan.name', 'Vlan.vlan_id',
+  'VlanMember.mode', 'VlanMember.native',
+]);
+/** Kinds whose own change time can stamp a row (`lastChangeMsOf`) never appear here: only these may be edited past. */
+const MAY_BE_SKIPPED = new Set(['Device', 'Chassis', 'Rack', 'Cable']);
+
+let lastDerived: { doc: Document; result: NetworksDerived; graph: DocGraph | undefined } | undefined;
+
+function keepFrom(last: typeof lastDerived, doc: Document): { result: NetworksDerived; graph: DocGraph | undefined } | undefined {
+  if (!last) return undefined;
+  const was = last.doc;
+  if (was.nodes.length !== doc.nodes.length || was.edges.length !== doc.edges.length) return undefined;
+  for (let i = 0; i < doc.edges.length; i += 1) if (was.edges[i] !== doc.edges[i]) return undefined;
+  for (let i = 0; i < doc.nodes.length; i += 1) {
+    const a = was.nodes[i]!;
+    const b = doc.nodes[i]!;
+    if (a === b) continue;
+    if (a.id !== b.id || a.absentSince !== b.absentSince) return undefined;
+    const kind = nodeKindOf(b.id);
+    if (kind === undefined || !MAY_BE_SKIPPED.has(kind)) return undefined;
+    for (const key of FIELDS_READ) if (a.fields[key] !== b.fields[key]) return undefined;
+  }
+  return { result: last.result, graph: last.graph };
 }
 
 export interface VlanCableIds {

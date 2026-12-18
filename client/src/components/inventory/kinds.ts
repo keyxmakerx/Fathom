@@ -966,10 +966,19 @@ export interface HistoryLine {
   when: number;
 }
 
+const PROV_BY_ID = new WeakMap<Document['provenance'], Map<string, Document['provenance'][number]>>();
+/** The provenance list by id, built once per list: a page asks for it on every render, and at estate size the
+ * list holds tens of thousands of records. */
+function provenanceById(list: Document['provenance']): Map<string, Document['provenance'][number]> {
+  let m = PROV_BY_ID.get(list);
+  if (!m) PROV_BY_ID.set(list, (m = new Map(list.map((p) => [p.id, p]))));
+  return m;
+}
+
 /** Batches that touched any of `ids`, newest first. */
 export function historyOf(doc: Document, ids: readonly string[], limit = 100): HistoryLine[] {
   const want = new Set(ids);
-  const prov = new Map(doc.provenance.map((p) => [p.id, p]));
+  const prov = provenanceById(doc.provenance);
   const out: HistoryLine[] = [];
   for (let i = doc.batches.length - 1; i >= 0 && out.length < limit; i -= 1) {
     const b = doc.batches[i]!;

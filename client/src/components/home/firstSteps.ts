@@ -2,7 +2,7 @@
 // Remembered per account in this browser only; it is a convenience, so a browser that refuses storage just shows the
 // list unticked. A step ticks from what a design holds, read when the person has it open; in a sample design only
 // what the person does there counts (a paste, a trace), never what the sample came with.
-import { parseEdgeId, parseNodeId, type Document } from '../../document/model';
+import { isNodeOfKind, kebab, type Document } from '../../document/model';
 import { saveJsonPref } from '../../prefs';
 
 export type StepId = 'device' | 'place' | 'paste' | 'cable' | 'trace';
@@ -123,17 +123,18 @@ export function sampleOfDesign(accountId: string | null | undefined, designId: s
   return state.sampleOf[designId] ?? (state.samples.includes(designId) ? 'home-lab' : null);
 }
 
+const PLACING_EDGE = [kebab('MountedIn'), kebab('SitsOn'), kebab('FixedTo')].map((k) => `${k}:`);
+
 /** The steps `doc` shows were done. A sample counts only for a paste; its devices and cables came with it. */
 export function stepsIn(doc: Document, isSample: boolean): StepId[] {
   const out = new Set<StepId>();
   if (doc.provenance.some((p) => p.origin.kind === 'parsed')) out.add('paste');
   if (isSample) return [...out];
-  if (doc.nodes.some((n) => n.absentSince === undefined && parseNodeId(n.id).kind === 'Device')) out.add('device');
-  if (doc.nodes.some((n) => n.absentSince === undefined && parseNodeId(n.id).kind === 'Cable')) out.add('cable');
+  if (doc.nodes.some((n) => n.absentSince === undefined && isNodeOfKind(n.id, 'Device'))) out.add('device');
+  if (doc.nodes.some((n) => n.absentSince === undefined && isNodeOfKind(n.id, 'Cable'))) out.add('cable');
   const placed = doc.edges.some((e) => {
     if (e.absentSince !== undefined) return false;
-    const kind = parseEdgeId(e.id).kind;
-    return (kind === 'MountedIn' || kind === 'SitsOn' || kind === 'FixedTo') && parseNodeId(e.from).kind === 'Chassis';
+    return PLACING_EDGE.some((prefix) => e.id.startsWith(prefix)) && isNodeOfKind(e.from, 'Chassis');
   });
   if (placed) out.add('place');
   return [...out];
