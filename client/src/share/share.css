@@ -34,7 +34,7 @@
 .share-panel__table th {
   text-align: left;
   padding: 6px 12px;
-  font-size: 10px;
+  font-size: var(--t-micro);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--muted);

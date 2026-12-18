@@ -3335,3 +3335,8 @@
 .drawing--by-network .react-flow__node-diagramBox.draggable .drawing-diagram-box {
   cursor: grab;
 }
+
+/* UI/UX audit 7: text outside the zoomed drawing is 11px or more; the drawing's own labels keep the 10px they were drawn at. */
+.react-flow {
+  --t-micro: 0.625rem;
+}
