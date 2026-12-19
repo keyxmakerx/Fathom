@@ -54,14 +54,14 @@ use fathom_ir::bag::FieldKey;
 use fathom_ir::generated::ir_types::{
     AddressField, AggregateInterfaceField, CableField, CableRunField, CableTieField, CardField,
     ChassisField, ContainerField, ContainerNetworkField, DeviceField, DnsServerField, DnsZoneField,
-    EdgeKind, ExternalPeerField, FieldValueField, FirmwareTargetField, FixedToField, ForwardsField,
-    HostnameField, InterfaceField, IssueField, IssueStepField, LabelField, LbPoolField,
-    LbPoolMemberField, LineEndField, LineField, LogicalUnitField, MaintenancePlanField,
-    MountedInField, NodeKind, NoteField, OccupiesField, OverlayMemberField, OverlayNetworkField,
-    PassiveNodeField, PhysicalPortField, PlanStepField, PowerSupplyField, PremisesField,
-    PublishedPortField, RackField, RoutedViaField, SiteField, SitsOnField, StockItemField,
-    StockLevelField, StoreField, SurfaceField, TagField, TerminatesField, VirtualServerField,
-    VlanField, VlanMemberField, WifiNetworkField,
+    DocField, EdgeKind, ExternalPeerField, FieldValueField, FirmwareTargetField, FixedToField,
+    ForwardsField, HostnameField, InterfaceField, IssueField, IssueStepField, LabelField,
+    LbPoolField, LbPoolMemberField, LineEndField, LineField, LogicalUnitField,
+    MaintenancePlanField, MountedInField, NodeKind, NoteField, OccupiesField, OverlayMemberField,
+    OverlayNetworkField, PassiveNodeField, PhysicalPortField, PlanStepField, PowerSupplyField,
+    PremisesField, PublishedPortField, RackField, RoutedViaField, SiteField, SitsOnField,
+    StockItemField, StockLevelField, StoreField, SurfaceField, TagField, TerminatesField,
+    VirtualServerField, VlanField, VlanMemberField, WifiNetworkField,
 };
 
 /// The three things a key may be allowed to see.
@@ -370,6 +370,14 @@ const NODES: &[NodeRow] = &[
         fields: fields!(IssueStepField: Ordinal, Topic, Question, Targets, Answer, AnsweredAt),
     },
     // ---- notes ----
+    // A doc (a runbook, an incident write-up, a device page): its title and text are typed
+    // prose, so a key reads and drafts them at notes. A view link never carries one
+    // ([`public_snapshot`]). `DocFile` stays kept from AI, and `DocLink` is not offered.
+    NodeRow {
+        tier: Tier::Notes,
+        kind: NodeKind::Doc,
+        fields: fields!(DocField: Title, Body, How, Model, Kind),
+    },
     NodeRow {
         tier: Tier::Notes,
         kind: NodeKind::Store,
@@ -758,6 +766,11 @@ const EDGES: &[EdgeRow] = &[
     },
     EdgeRow {
         tier: Tier::Notes,
+        kind: EdgeKind::DocOn,
+        fields: NO_FIELDS,
+    },
+    EdgeRow {
+        tier: Tier::Notes,
         kind: EdgeKind::HasLabel,
         fields: NO_FIELDS,
     },
@@ -873,7 +886,7 @@ pub fn tier_opens(tier: Tier) -> &'static str {
         }
         Tier::Notes => {
             "shared notes, free-text labels, the notes on ports, cables, premises, overlay \
-             networks, Wi-Fi networks, hostnames and DNS, what a plan's steps say, and a spare's price and supplier"
+             networks, Wi-Fi networks, hostnames and DNS, what a plan's steps say, docs (runbooks and device pages), and a spare's price and supplier"
         }
     }
 }
@@ -1544,7 +1557,12 @@ pub fn public_snapshot(
         out
     };
     let mut nodes = Vec::new();
-    for (node, fields) in selection.nodes {
+    // A doc is never in a view link, at any tier: its text is prose written for the team.
+    for (node, fields) in selection
+        .nodes
+        .into_iter()
+        .filter(|(n, _)| n.id.kind != NodeKind::Doc)
+    {
         nodes.push(NodeSnap {
             id: node.id,
             existence: prov.id,
@@ -1553,7 +1571,11 @@ pub fn public_snapshot(
         });
     }
     let mut edges = Vec::new();
-    for (edge, fields) in selection.edges {
+    for (edge, fields) in selection
+        .edges
+        .into_iter()
+        .filter(|(e, _)| e.from.kind != NodeKind::Doc && e.to.kind != NodeKind::Doc)
+    {
         // No edge field is written text; the node kind only selects from WRITTEN_TEXT.
         edges.push(EdgeSnap {
             id: edge.id,
