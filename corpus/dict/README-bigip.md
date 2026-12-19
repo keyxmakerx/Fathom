@@ -113,7 +113,9 @@ credential-shaped word, so `description "Basic connectivity"` is kept. Data-grou
 kept (the director's call: they are normally addresses, host names or keys). The server's own check (`redact.rs`,
 `keyed_credential`, shared by every platform) also refuses a JSON or form credential that reaches
 it inside a quoted string: `"password":"…"`, `password=…&`, `client_secret`, `apikey=`, escaped
-quotes included.
+quotes included; the prose check (notes, plans, issues) refuses them too, so a typed
+`password=changeme` in a note is refused. A bare `pass` key is not one (`pass=0 fail=0`). The
+items left after the final re-check are issue #519.
 
 Tested in `crates/fathom-ingest/tests/bigip.rs` both as tmsh prints them (`$M$…`, `$6$…`) and as
 short clear values a person types or a device takes (CLAUDE.md rule 2: SNMP's passwords are "at least

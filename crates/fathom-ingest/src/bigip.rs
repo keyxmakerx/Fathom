@@ -230,11 +230,14 @@ fn opens_object(raw_text: &str, ws: &[Word]) -> bool {
     !raw_text.starts_with(char::is_whitespace) && names_object(ws)
 }
 
-/// A list marker a config pasted into a note may carry before each line (`- `, `* `, `> `,
-/// `1. `): not part of the config, so not part of what the line says.
+/// A list or quote marker a config pasted into a note may carry before each line (`- `, `* `,
+/// `>> `, `| `, `1. `): not part of the config, so not part of what the line says.
 fn is_bullet(w: &Word) -> bool {
     !w.quoted
-        && (matches!(w.text.as_str(), "-" | "*" | "+" | ">" | "•")
+        && (w
+            .text
+            .chars()
+            .all(|c| matches!(c, '-' | '*' | '+' | '>' | '|' | '•'))
             || w.text
                 .strip_suffix(['.', ')'])
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
@@ -252,24 +255,23 @@ fn strip_bullets(mut ws: Vec<Word>) -> Vec<Word> {
 }
 
 /// Whether a note holds tmsh text, the way a person pastes a piece of one: [`looks_like_bigip`],
-/// or any line, indented or behind a list marker, that names an object and opens its block
-/// (`ltm rule /Common/r1 {`, `sys application service /Common/a.app/a {`).
+/// or any line that, past whatever marks it (`- `, `>> `, `| `, `1. `), starts with a module word
+/// and at least one more word and then opens a block: `ltm rule /Common/r1 {`, `ltm rule r1{`,
+/// and a whole object on one line (`ltm monitor http /Common/m1 { … }`).
 pub fn looks_like_bigip_fragment(paste: &[u8]) -> bool {
     if looks_like_bigip(paste) {
         return true;
     }
     let text = String::from_utf8_lossy(paste);
     text.lines().take(20_000).any(|line| {
-        let ws: Vec<Word> = line
-            .split_whitespace()
-            .map(|t| Word {
-                span: ByteSpan { start: 0, end: 0 },
-                raw: 0,
-                text: t.to_owned(),
-                quoted: false,
-            })
-            .collect();
-        names_object(&strip_bullets(ws))
+        let line = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        let line = line.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')');
+        let line = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        let Some((head, _)) = line.split_once('{') else {
+            return false;
+        };
+        let words: Vec<&str> = head.split_whitespace().collect();
+        words.len() >= 2 && words.first().is_some_and(|w| TOP_MODULES.contains(w))
     })
 }
 

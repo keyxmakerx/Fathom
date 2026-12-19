@@ -990,4 +990,21 @@ fn a_piece_of_a_bigip_config_in_a_note_keeps_no_credential() {
             assert!(!contains(&reply, k), "the note reply leaks {k}, {form}");
         }
     }
+    // The final re-check of #517: a whole object on one line ends in `}`, and a quoted reply
+    // marks its lines with `>> ` or `| `.
+    let monitor = r#"ltm monitor http /Common/m1 { defaults-from /Common/http send "POST /l\r\n\r\npassword=Zq93Ap" }"#;
+    for (form, note) in [
+        ("one line", format!("From the change window:\n{monitor}\n")),
+        ("quoted", format!(">> {monitor}\n")),
+        ("piped", format!("| {monitor}\n")),
+        (
+            "glued",
+            "ltm rule r1{\nwhen HTTP_REQUEST {\n    set tok \"TokN0te3\"\n}\n}\n".to_owned(),
+        ),
+    ] {
+        let reply = common::all_booted_shell().handle(OP_REDACT_TEXT, note.as_bytes());
+        for k in ["Zq93Ap", "TokN0te3"] {
+            assert!(!contains(&reply, k), "the note reply leaks {k}, {form}");
+        }
+    }
 }

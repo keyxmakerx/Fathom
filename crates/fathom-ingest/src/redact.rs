@@ -1940,8 +1940,9 @@ pub fn looks_like_credential(text: &str) -> bool {
 }
 
 /// A key that names a credential in a request body or a query string: `password`, `passwd`,
-/// `pwd`, `pass`, `passphrase`, `secret`, `token`, `apikey`, or any key whose last `_`/`-` part is
-/// one of them (`client_secret`, `admin_password`, `access_token`), or `api_key`/`api-key`.
+/// `pwd`, `passphrase`, `secret`, `token`, `apikey`, or any key whose last `_`/`-` part is one of
+/// them (`client_secret`, `admin_password`, `access_token`), or `api_key`/`api-key`. `pass` only
+/// after another part (`db_pass`): alone it is a test count (`pass=0 fail=0`, `{"pass": 12}`).
 fn names_a_credential_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     let parts: Vec<&str> = lower.split(['_', '-']).filter(|p| !p.is_empty()).collect();
@@ -1949,19 +1950,12 @@ fn names_a_credential_key(key: &str) -> bool {
         [.., last]
             if matches!(
                 *last,
-                "password"
-                    | "passwd"
-                    | "pwd"
-                    | "pass"
-                    | "passphrase"
-                    | "secret"
-                    | "token"
-                    | "apikey"
+                "password" | "passwd" | "pwd" | "passphrase" | "secret" | "token" | "apikey"
             ) =>
         {
             true
         }
-        [.., "api", "key"] => true,
+        [_, .., "pass"] | [.., "api", "key"] => true,
         _ => false,
     }
 }
@@ -1973,20 +1967,31 @@ fn names_a_credential_key(key: &str) -> bool {
 /// inside a quoted string, where no word-level rule reads, and rule 4 has the server refuse a
 /// credential the browser's gate missed. The `=` form needs the value right after the `=`; the
 /// `:` form needs the key in quotes. A value that is empty, a gate marker or sketch (`<…`), all
-/// punctuation, or JSON's `null`/`true`/`false` is no credential.
+/// punctuation, or JSON's `null`/`true`/`false` is no credential. An escaped `\r`, `\n` or `\t`
+/// reads as a space, so `\r\n\r\npassword=` keeps its key apart. Linear in the text's length: a
+/// value is read for at most [`KEYED_VALUE_CHARS`] characters, so a writer cannot stall the
+/// check with a long run of keys (the 2026-12-19 final re-check: `apikey=<` 20,000 times).
 fn keyed_credential(text: &str) -> bool {
     if !text.contains(['=', ':']) {
         return false;
     }
-    let t = text.replace('\\', "");
+    let t = text
+        .replace("\\r", " ")
+        .replace("\\n", " ")
+        .replace("\\t", " ")
+        .replace('\\', "");
     let bytes = t.as_bytes();
     let is_key = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     let value_at = |from: usize, spaced: bool| -> bool {
         let rest = t.get(from..).unwrap_or_default();
         let rest = if spaced { rest.trim_start() } else { rest };
         let rest = rest.trim_start_matches(['"', '\'']);
+        if rest.starts_with('<') {
+            return false;
+        }
         let value: String = rest
             .chars()
+            .take(KEYED_VALUE_CHARS)
             .take_while(|c| {
                 !c.is_whitespace() && !matches!(c, '"' | '\'' | '&' | ',' | ';' | '}' | ')')
             })
@@ -2026,6 +2031,10 @@ fn keyed_credential(text: &str) -> bool {
     false
 }
 
+/// How far [`keyed_credential`] reads a value: enough to tell any credential from a marker or a
+/// word, and a bound on its work.
+const KEYED_VALUE_CHARS: usize = 64;
+
 /// [`looks_like_credential`] over one reading of the text (see [`on_every_reading`]).
 fn hint(text: &str) -> bool {
     if text.is_empty() {
@@ -2045,7 +2054,7 @@ fn hint(text: &str) -> bool {
             }
         }
     }
-    adjacent_secret_word(text) || secret_word_then_password(text)
+    adjacent_secret_word(text) || secret_word_then_password(text) || keyed_credential(text)
 }
 
 /// A word that names a secret with a password right after it and no `:`/`=` between: `enable
@@ -2361,7 +2370,7 @@ pub fn looks_like_credential_bare(text: &str) -> bool {
 /// [`looks_like_credential_bare`] over one reading of the text (see [`on_every_reading`]).
 /// Linear in the text's length: every rule reads facts [`Statement::new`] gathered once.
 fn bare(text: &str) -> bool {
-    if hint(text) || keyed_credential(text) {
+    if hint(text) {
         return true;
     }
     let tokens: Vec<&str> = text.split_whitespace().collect();
@@ -3952,8 +3961,55 @@ mod tests {
             "password= is set below",
             "api_key_id=5 expires_in=3600",
             r#"recv "200 OK""#,
+            // A test count is not a password (the final re-check of #517).
+            "pass=0 fail=0 skip=2",
+            r#"{"pass": 12, "fail": 0}"#,
         ] {
             assert!(!keyed_credential(line), "{line}");
+        }
+        for line in ["pass=0 fail=0 skip=2", r#"{"pass": 12, "fail": 0}"#] {
+            assert!(!looks_like_credential(line), "{line}");
+            assert!(!looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    /// The final re-check of #517: an escaped line break glued to the key once its backslashes
+    /// were dropped (`\r\n\r\npassword=` read `rnrnpassword`), and the prose check (notes, plans,
+    /// issues) now refuses a typed `password=…` too.
+    #[test]
+    fn a_keyed_credential_after_escaped_line_breaks_is_caught_by_both_checks() {
+        for line in [
+            r#"    send "POST /l HTTP/1.1\r\n\r\npassword=Zq93Ap""#,
+            r#"send "GET /\tapikey=Ak9Q""#,
+            "the lab box is password=changeme for now",
+            r#"ltm monitor http /Common/m1 { defaults-from /Common/http send "POST /l\r\n\r\npassword=Zq93Ap" }"#,
+        ] {
+            assert!(looks_like_credential_bare(line), "bare: {line}");
+            assert!(looks_like_credential(line), "prose: {line}");
+        }
+    }
+
+    /// The final re-check of #517: reading every value to its end made a long run of keys cost
+    /// the square of its length (`apikey=<` 20,000 times, 160 KB, took 14.5 s). It now reads
+    /// each in well under 100 ms, unoptimised. (What the older rules beside it cost over such a
+    /// line is unchanged by this, and is the follow-up issue's.)
+    #[test]
+    fn a_long_run_of_keys_is_read_in_linear_time() {
+        for unit in [
+            "apikey=<",
+            "password=x&",
+            "\"token\":",
+            "\\\"secret\\\": \\\"",
+            "password=",
+        ] {
+            let text = unit.repeat(20_000);
+            let started = std::time::Instant::now();
+            let _ = keyed_credential(&text);
+            let took = started.elapsed();
+            assert!(
+                took < std::time::Duration::from_millis(100),
+                "{unit:?} x 20,000 took {took:?}"
+            );
         }
     }
 
