@@ -98,7 +98,19 @@ there to the end of the string. Braces inside quotes do not count in a key block
 block or quote an earlier line left open, so a cut-off paste cannot hide a script from its rule. A
 Secure Vault cryptogram (`$M$…`) is caught by the shared detector (`redact.rs`, `crypt_prefix`),
 so the browser's gate and the server's refusal both catch it under any keyword. A BIG-IP config
-pasted into a note goes through this reader first, then the set-form gates.
+pasted into a note goes through this reader first, then the set-form gates; a note is taken as
+one if any line, indented or behind a list marker (`- `, `* `, `1. `), names a tmsh object and opens
+its block.
+
+The re-check at f4dd490 added: a monitor's `send`, `recv` and `recv-disable` strings and an HTTP
+profile's `header-insert` are destroyed (a request body can carry a JSON or form password, an API
+key, a client secret or a cookie); `value`, `user-defined` and `args` are found anywhere in a
+flattened run; a word alone in a container is a value; a script is destroyed whole however its
+opening line is written, its body on one line included (tmsh's `one-line` output); an object line
+inside a credential's multi-line quote stays part of the credential; only a line of three words or
+more before its `{` ends an earlier block; and `Basic`/`Bearer` count only when followed by a
+credential-shaped word, so `description "Basic connectivity"` is kept. Data-group record names are
+kept (the director's call: they are normally addresses, host names or keys).
 
 Tested in `crates/fathom-ingest/tests/bigip.rs` both as tmsh prints them (`$M$…`, `$6$…`) and as
 short clear values a person types or a device takes (CLAUDE.md rule 2: SNMP's passwords are "at least

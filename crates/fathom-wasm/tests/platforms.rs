@@ -968,3 +968,26 @@ fn a_bigip_config_in_a_note_keeps_no_credential() {
         assert!(!contains(&note, k), "the note reply leaks {k}");
     }
 }
+
+/// The re-check at f4dd490, R2: a person pastes a piece of a config into a note, so its sniff
+/// may not take it: only an iRule and an iApp, the whole of it indented, or every line behind a
+/// list marker. Each still goes through the BIG-IP reader.
+#[test]
+fn a_piece_of_a_bigip_config_in_a_note_keeps_no_credential() {
+    let piece = "ltm rule /Common/r1 {\nwhen HTTP_REQUEST {\n    set tok \"TokN0te1\"\n}\n}\nsys application service /Common/a.app/a {\n    variables {\n        pool__note {\n            encrypted no\n            value VarN0te2\n        }\n    }\n}\n";
+    let indented: String = piece.lines().map(|l| format!("    {l}\n")).collect();
+    let bulleted: String = piece.lines().map(|l| format!("- {l}\n")).collect();
+    for (form, note) in [
+        (
+            "as pasted",
+            format!("Notes from the change window:\n{piece}"),
+        ),
+        ("indented", format!("Notes:\n\n{indented}")),
+        ("bulleted", format!("Notes:\n{bulleted}")),
+    ] {
+        let reply = common::all_booted_shell().handle(OP_REDACT_TEXT, note.as_bytes());
+        for k in ["TokN0te1", "VarN0te2"] {
+            assert!(!contains(&reply, k), "the note reply leaks {k}, {form}");
+        }
+    }
+}

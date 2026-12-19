@@ -214,13 +214,63 @@ impl Out {
     }
 }
 
-/// Whether an unindented line opens a top-level object (`ltm rule /Common/r {`).
-fn opens_object(raw_text: &str, ws: &[Word]) -> bool {
-    !raw_text.starts_with(char::is_whitespace)
+/// Whether a line names an object and opens its block: a module word, at least two words
+/// after it, then `{` (`ltm rule /Common/r {`). Three words, because a flattened paste puts
+/// `security {` and `net {` inside other blocks.
+fn names_object(ws: &[Word]) -> bool {
+    ws.len() >= 4
         && ws.last().is_some_and(|w| !w.quoted && w.text == "{")
         && ws
             .first()
             .is_some_and(|w| !w.quoted && TOP_MODULES.contains(&w.text.as_str()))
+}
+
+/// Whether an unindented line opens a top-level object.
+fn opens_object(raw_text: &str, ws: &[Word]) -> bool {
+    !raw_text.starts_with(char::is_whitespace) && names_object(ws)
+}
+
+/// A list marker a config pasted into a note may carry before each line (`- `, `* `, `> `,
+/// `1. `): not part of the config, so not part of what the line says.
+fn is_bullet(w: &Word) -> bool {
+    !w.quoted
+        && (matches!(w.text.as_str(), "-" | "*" | "+" | ">" | "•")
+            || w.text
+                .strip_suffix(['.', ')'])
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// The line's words without the list markers in front of them.
+fn strip_bullets(mut ws: Vec<Word>) -> Vec<Word> {
+    let lead = ws
+        .iter()
+        .take_while(|w| is_bullet(w))
+        .count()
+        .min(ws.len().saturating_sub(1));
+    ws.drain(..lead);
+    ws
+}
+
+/// Whether a note holds tmsh text, the way a person pastes a piece of one: [`looks_like_bigip`],
+/// or any line, indented or behind a list marker, that names an object and opens its block
+/// (`ltm rule /Common/r1 {`, `sys application service /Common/a.app/a {`).
+pub fn looks_like_bigip_fragment(paste: &[u8]) -> bool {
+    if looks_like_bigip(paste) {
+        return true;
+    }
+    let text = String::from_utf8_lossy(paste);
+    text.lines().take(20_000).any(|line| {
+        let ws: Vec<Word> = line
+            .split_whitespace()
+            .map(|t| Word {
+                span: ByteSpan { start: 0, end: 0 },
+                raw: 0,
+                text: t.to_owned(),
+                quoted: false,
+            })
+            .collect();
+        names_object(&strip_bullets(ws))
+    })
 }
 
 /// Where a run's values are destroyed because of where they stand rather than what names
@@ -229,7 +279,10 @@ fn opens_object(raw_text: &str, ws: &[Word]) -> bool {
 /// open to Key Maker). From the tmsh reference 17.0.0, read 2026-12-19:
 ///
 /// - `value` anywhere: an iApp variable or list's value, which `encrypted yes` marks as a
-///   secret (`sys application service`), and nothing this dictionary reads;
+///   secret (`sys application service`), and nothing this dictionary reads; and an HTTP
+///   profile's `header-insert`, which can carry a key or a cookie;
+/// - a monitor's `send`, `recv` and `recv-disable` strings: a request body can carry a JSON or
+///   form password, an API key, a client secret or a cookie;
 /// - `user-defined NAME VALUE` (`ltm monitor external`'s variables): the name kept; and that
 ///   monitor's `args`, the command line its script is run with;
 /// - every property under `sys application service … variables | tables | lists`, under
@@ -237,40 +290,68 @@ fn opens_object(raw_text: &str, ws: &[Word]) -> bool {
 ///   form-based SSO `form-field` values, AAA HTTP `hvalue` headers). The first word is kept;
 ///   words between braces on one line are destroyed whole.
 fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
-    let first = run.first().filter(|w| !w.quoted).map(|w| w.text.as_str());
-    match first {
-        Some("value") => return Some(1),
-        Some("user-defined") => return Some(2),
-        _ => {}
-    }
-    if place == Place::Opener {
-        return None;
-    }
     let t: Vec<&str> = ctx.iter().map(|(t, _)| t.as_str()).collect();
+    let monitor = matches!(t.as_slice(), ["ltm" | "gtm", "monitor", ..]);
+    let external = matches!(t.as_slice(), ["ltm", "monitor", "external", ..]);
+    // A keyword anywhere in the run: a flattened paste puts several properties on one line.
+    let named = run.iter().enumerate().find_map(|(at, w)| {
+        let after = match w.text.as_str() {
+            _ if w.quoted => return None,
+            "value" | "header-insert" => 1,
+            "user-defined" => 2,
+            "args" if external => 1,
+            "send" | "recv" | "recv-disable" if monitor => 1,
+            _ => return None,
+        };
+        Some(at + after)
+    });
+    if place == Place::Opener {
+        return named;
+    }
     let container = match t.as_slice() {
         ["sys", "application", "service", rest @ ..] => rest
             .iter()
             .any(|w| matches!(*w, "variables" | "tables" | "lists")),
         ["ltm", "data-group", rest @ ..] => rest.contains(&"records"),
-        ["ltm", "monitor", "external", ..] => first == Some("args"),
         ["apm", ..] => true,
         _ => false,
     };
-    container.then_some(usize::from(place == Place::Property))
+    // In a container a property keeps its first word; a word alone, or words between braces,
+    // are values.
+    let held = container.then_some(usize::from(place == Place::Property && run.len() > 1));
+    match (named, held) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
-/// What starts an HTTP credential inside a quoted string (an HTTP monitor's `send`): the
-/// `Authorization` header, or the `Basic` and `Bearer` schemes followed by a credential of
-/// eight characters or more.
+/// What starts an HTTP credential inside a quoted string: the `Authorization` header, or the
+/// `Basic` and `Bearer` schemes followed by a word shaped like a credential: eight characters
+/// or more of letters, digits, `-._~+/` and trailing `=` (the base64 and token characters these
+/// schemes carry; the exact HTTP grammar was not established here), with a digit, a `+`, `/` or
+/// `=`, or a capital after its first letter, so that `description "Basic connectivity"` is not
+/// one. The `Authorization` header itself is destroyed whatever follows it.
 fn auth_in(text: &str) -> Option<usize> {
     let lower = text.to_ascii_lowercase();
     let header = lower.find("authorization:");
+    let credential = |word: &str| {
+        let word = word.split("\\r").next().unwrap_or(word);
+        let token68 = word.trim_end_matches('=').bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        });
+        token68
+            && word.len() >= 8
+            && (word
+                .bytes()
+                .any(|b| b.is_ascii_digit() || matches!(b, b'+' | b'/' | b'='))
+                || word.bytes().skip(1).any(|b| b.is_ascii_uppercase()))
+    };
     let scheme = ["basic ", "bearer "]
         .iter()
         .filter_map(|s| {
             let at = lower.find(s)?;
-            let rest = lower.get(at + s.len()..)?;
-            (rest.split(char::is_whitespace).next()?.len() >= 8).then_some(at)
+            let rest = text.get(at + s.len()..)?;
+            credential(rest.split(char::is_whitespace).next()?).then_some(at)
         })
         .min();
     match (header, scheme) {
@@ -291,12 +372,23 @@ fn cut_at(capture: &str, ctx: &[Seg], run: &[Word], place: Place) -> Option<(usi
             cuts.push((at, w.raw));
         }
     }
-    for (at, w) in run.iter().enumerate() {
-        if w.quoted {
-            if let Some(k) = auth_in(frame::slice(capture, w.span)) {
-                cuts.push((at, w.span.start + k as u32));
+    // Read from the run's first quote to its end, as written: an escaped `\"` inside a string
+    // can end a word early, and the credential after it must still be found.
+    if let (Some(q), Some(last)) = (run.iter().position(|w| w.quoted), run.last()) {
+        let from = run.get(q).map_or(0, |w| w.raw);
+        let tail = ByteSpan {
+            start: from,
+            end: last.span.end.max(from),
+        };
+        if let Some(k) = auth_in(frame::slice(capture, tail)) {
+            let byte = from + k as u32;
+            if let Some(at) = run.iter().rposition(|w| w.raw <= byte) {
+                cuts.push((at, byte));
             }
-        } else if w.text.eq_ignore_ascii_case("authorization:") {
+        }
+    }
+    for (at, w) in run.iter().enumerate() {
+        if !w.quoted && w.text.eq_ignore_ascii_case("authorization:") {
             if let Some(next) = run.get(at + 1) {
                 cuts.push((at + 1, next.raw));
             }
@@ -515,6 +607,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 },
             });
         }
+        let ws = strip_bullets(ws);
         let raw_text = frame::slice(&capture, span).trim_end().to_owned();
         let text = raw_text.trim_start().to_owned();
         let split = long_line
@@ -555,6 +648,16 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         }
 
         if opens_object(&raw_text, &ws) {
+            if in_quote == Some(true) {
+                // Inside a credential's quoted value: still the credential, so destroyed, and
+                // its braces counted as a script's in case it is one (fail closed).
+                out.destroy(&capture, span, line.ordinal);
+                whole_depth = brace_delta(&text).max(0);
+                whole_tcl = true;
+                may_continue = wrappable(&capture, span);
+                outcomes.push(unmapped());
+                continue;
+            }
             blocks.clear();
             in_quote = None;
         }
@@ -610,6 +713,15 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             continue;
         }
 
+        if from_byte == span.start && is_script(&ws) && text.contains('{') {
+            // A script, however its opening line is written (`ltm rule r1{`, or its whole body
+            // on one line): the line is destroyed, and its braces open the block read whole.
+            out.destroy(&capture, span, line.ordinal);
+            whole_depth = brace_delta(&text).max(0);
+            whole_tcl = true;
+            outcomes.push(unmapped());
+            continue;
+        }
         let before = out.stmts.len();
         let mut run: Vec<Word> = Vec::new();
         let mut destroyed_block = false;
@@ -642,17 +754,21 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                     } else {
                         brace_delta_quoted(rest, &mut whole_quote)
                     };
-                    if whole_depth > 0 {
-                        // The rest of this line is inside it.
-                        let after = ByteSpan {
-                            start: w.span.end,
-                            end: span.start + raw_text.len() as u32,
-                        };
-                        if after.end > after.start
-                            && !frame::slice(&capture, after).trim().is_empty()
-                        {
-                            out.destroy(&capture, after, line.ordinal);
+                    // The rest of this line is inside it, or is its one-line body (`ltm rule r1 {
+                    // when X { … } }`, tmsh's `one-line` output): destroyed either way.
+                    let after = ByteSpan {
+                        start: w.span.end,
+                        end: span.start + raw_text.len() as u32,
+                    };
+                    if after.end > after.start && !frame::slice(&capture, after).trim().is_empty() {
+                        out.destroy(&capture, after, line.ordinal);
+                    }
+                    if whole_depth < 0 {
+                        // It closed on this line, and so did blocks around it.
+                        for _ in whole_depth..0 {
+                            blocks.pop();
                         }
+                        whole_depth = 0;
                     }
                     destroyed_block = true;
                     run.clear();

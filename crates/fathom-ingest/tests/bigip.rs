@@ -560,3 +560,105 @@ fn a_brace_in_a_quoted_passphrase_does_not_end_a_key_block() {
     }
     assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
 }
+
+/// The re-check at f4dd490, R1: a monitor's request and reply strings and an HTTP profile's
+/// inserted header carry whatever the application wants, credentials included. Their values
+/// are destroyed and their names kept.
+#[test]
+fn monitor_bodies_and_inserted_headers_are_destroyed() {
+    let paste = r#"ltm monitor http /Common/m_json {
+    defaults-from /Common/http
+    send "POST /login HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"user\":\"probe\",\"password\":\"JsPw0rd77\"}"
+    recv "token\":\"RcvT0k3n\""
+}
+ltm monitor http /Common/m_form {
+    send "POST /auth HTTP/1.0\r\n\r\nusername=probe&password=FormPw55"
+    recv-disable "maint"
+}
+ltm monitor https /Common/m_key {
+    send "GET /health?apikey=Ak9Qz7Lm2 HTTP/1.1\r\nCookie: sid=CkS1d0042\r\n\r\n"
+}
+ltm monitor https /Common/m_oauth {
+    send "POST /token HTTP/1.1\r\n\r\ngrant_type=client_credentials&client_secret=CsX8w2Pq"
+}
+ltm profile http /Common/http_xff {
+    defaults-from /Common/http
+    header-insert "X-Api-Key: HdrK3y991"
+}
+net vlan /Common/v20 {
+    tag 20
+}
+"#;
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in [
+        "JsPw0rd77",
+        "RcvT0k3n",
+        "FormPw55",
+        "Ak9Qz7Lm2",
+        "CkS1d0042",
+        "CsX8w2Pq",
+        "HdrK3y991",
+    ] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}
+
+/// R3: with its indentation lost, `net {` inside a data-group's records is a record's name,
+/// not a new object, so it does not end the container its value is destroyed in.
+#[test]
+fn a_short_module_word_inside_a_container_does_not_end_it() {
+    let paste = "ltm data-group internal /Common/dg1 {\nrecords {\nnet {\ndata Secr3tD4ta\n}\nsecurity {\ndata Secr3tTw0\n}\n}\ntype string\n}\n";
+    let text = read(paste).capture.text().to_owned();
+    for k in ["Secr3tD4ta", "Secr3tTw0"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+}
+
+/// R4: inside a credential's quoted value that runs on over lines, a line that looks like an
+/// object is still the credential: it does not end the quote (fail closed).
+#[test]
+fn an_object_line_inside_a_secret_quote_does_not_end_it() {
+    let paste =
+        "auth user /Common/u1 {\n    password \"Part1S3cr\nltm pool /Common/p1 {\nPart2S3cr\"\n}\n";
+    let text = read(paste).capture.text().to_owned();
+    for k in ["Part1S3cr", "Part2S3cr"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+}
+
+/// R5: an escaped quote earlier in a string does not hide a later `Authorization`, and `Basic`
+/// in plain words is not a credential.
+#[test]
+fn an_escaped_quote_does_not_hide_a_credential_and_basic_alone_is_kept() {
+    let paste = "net vlan /Common/v20 {\n    description \"see \\\"wiki\\\" Authorization: Basic YWRtaW46UzNjcjN0\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"Basic connectivity to core\"\n    tag 30\n}\n";
+    let text = read(paste).capture.text().to_owned();
+    assert!(!text.contains("YWRtaW46UzNjcjN0"), "{text}");
+    assert!(text.contains("Basic connectivity to core"), "{text}");
+}
+
+/// R6: tmsh's `one-line` output (the `list` reference, 16.0.0, read 2026-12-19 by the review)
+/// puts a script's whole body on its opening line, and a name can be written against its `{`.
+/// A flattened monitor puts `user-defined` after other properties, a container can hold a word
+/// alone, and a key block closed on its own line closes the block around it.
+#[test]
+fn one_line_scripts_and_flattened_values_are_destroyed() {
+    let paste = "ltm rule /Common/r1 { when HTTP_REQUEST { set tok \"TokOne1ine\" } }\nltm rule /Common/r2{\nwhen HTTP_REQUEST {\n    set tok \"TokGlu3d\"\n}\n}\nltm monitor external /Common/e1 { defaults-from /Common/external user-defined KEY ExtM1dRun }\nsys application service /Common/a.app/a {\n    variables {\n        v1 {\n            LoneW0rd9\n        }\n    }\n}\n    sys file { ssl-key /Common/k1.key { passphrase \"Ab\" } }\n    net vlan /Common/v20 {\n        tag 20\n    }\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in [
+        "TokOne1ine",
+        "HTTP_REQUEST",
+        "TokGlu3d",
+        "ExtM1dRun",
+        "LoneW0rd9",
+    ] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    assert_eq!(
+        names(&out, NodeKind::Vlan).len(),
+        1,
+        "the VLAN after a one-line key block is not read\n{text}"
+    );
+}
