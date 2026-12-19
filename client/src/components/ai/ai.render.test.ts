@@ -341,7 +341,7 @@ describe('the line at the top of the AI page', () => {
 
   it('says in one sentence what the rules allow', () => {
     expect(rulesInWords({ ...policy, ceiling: [...policy.ceiling], apps: [...policy.apps] }, true)).toBe(
-      'AI is on. Claude and Claude Code may connect, for 2 people, seeing at most the layout and addresses, for up to 90 days. An AI may propose changes to edit the design, draft maintenance plans and troubleshoot.',
+      'AI is on. Claude and Claude Code may connect, for 2 people, seeing at most the layout and addresses, for up to 90 days. An AI may propose changes to edit the design, draft maintenance plans and troubleshoot, and send ideas to draft documents.',
     );
   });
 
@@ -355,17 +355,20 @@ describe('the line at the top of the AI page', () => {
 describe('what an AI may do, by kind of work', () => {
   it('reads a policy from before the levels from its one tick, with working through a plan off', () => {
     expect(parsePolicy({ mayChange: true }).work).toEqual(SITE_DEFAULT_WORK);
-    expect(parsePolicy({ mayChange: false }).work).toEqual({ design: 'ideas', plans: 'ideas', issues: 'ideas', doing: 'off' });
-    expect(parsePolicy({ work: { design: 'off', plans: 'propose', issues: 'ideas', doing: 'propose' } }).work.doing).toBe('propose');
+    // A row from before drafting documents: ideas, but never more than it allowed.
+    expect(parsePolicy({ work: { design: 'off', plans: 'off', issues: 'off', doing: 'off' } }).work.docs).toBe('off');
+    expect(parsePolicy({ work: { design: 'propose', plans: 'off', issues: 'off', doing: 'off' } }).work.docs).toBe('ideas');
+    expect(parsePolicy({ mayChange: false }).work).toEqual({ design: 'ideas', plans: 'ideas', issues: 'ideas', doing: 'off', docs: 'ideas' });
+    expect(parsePolicy({ work: { design: 'off', plans: 'propose', issues: 'ideas', doing: 'propose', docs: 'ideas' } }).work.doing).toBe('propose');
   });
 
   it('shows every layer above, cannot choose past the strictest, and names the layer holding it', () => {
     const out = renderToStaticMarkup(
       createElement(WorkTable, {
-        value: { design: 'ideas', plans: 'propose', issues: 'off', doing: 'off' },
+        value: { design: 'ideas', plans: 'propose', issues: 'off', doing: 'off', docs: 'ideas' },
         above: [
-          { name: 'Server', setBy: 'set by the admin', levels: { design: 'propose', plans: 'propose', issues: 'propose', doing: 'off' } },
-          { name: 'Organisation', setBy: 'set by Stewards', levels: { design: 'ideas', plans: 'propose', issues: 'propose', doing: 'propose' } },
+          { name: 'Server', setBy: 'set by the admin', levels: { design: 'propose', plans: 'propose', issues: 'propose', doing: 'off', docs: 'ideas' } },
+          { name: 'Organisation', setBy: 'set by Stewards', levels: { design: 'ideas', plans: 'propose', issues: 'propose', doing: 'propose', docs: 'ideas' } },
         ],
         own: { name: 'This connection', setBy: 'yours' },
         onChange: () => {},
@@ -391,8 +394,8 @@ describe('what an AI may do, by kind of work', () => {
   });
 
   it('puts a connection in one word', () => {
-    const none: WorkLevels = { design: 'ideas', plans: 'ideas', issues: 'ideas', doing: 'off' };
-    const all: WorkLevels = { design: 'propose', plans: 'propose', issues: 'propose', doing: 'off' };
+    const none: WorkLevels = { design: 'ideas', plans: 'ideas', issues: 'ideas', doing: 'off', docs: 'ideas' };
+    const all: WorkLevels = { design: 'propose', plans: 'propose', issues: 'propose', doing: 'off', docs: 'ideas' };
     expect(accessOf(['layout'], none, true)).toBe('safe');
     expect(accessOf(['layout', 'addresses'], none, true)).toBe('medium');
     expect(accessOf(['layout'], { ...none, plans: 'propose' }, true)).toBe('medium');
@@ -400,14 +403,14 @@ describe('what an AI may do, by kind of work', () => {
     expect(accessOf(['layout', 'notes'], none, true)).toBe('critical');
     expect(accessOf(['layout', 'addresses', 'notes'], all, false)).toBe('critical');
     expect(accessOf(['layout', 'addresses', 'notes'], all, true)).toBe('full');
-    expect(workInEffect(all, none, { ...all, doing: 'propose' })).toEqual(none);
+    expect(workInEffect(all, none, { ...all, doing: 'propose', docs: 'ideas' })).toEqual(none);
   });
 
   it('says the levels in a sentence', () => {
-    expect(workInWords({ design: 'ideas', plans: 'propose', issues: 'off', doing: 'off' })).toBe(
-      'An AI may propose changes to draft maintenance plans, and send ideas to edit the design.',
+    expect(workInWords({ design: 'ideas', plans: 'propose', issues: 'off', doing: 'off', docs: 'ideas' })).toBe(
+      'An AI may propose changes to draft maintenance plans, and send ideas to edit the design and draft documents.',
     );
-    expect(workInWords({ design: 'off', plans: 'off', issues: 'off', doing: 'off' })).toBe('An AI may do nothing.');
+    expect(workInWords({ design: 'off', plans: 'off', issues: 'off', doing: 'off', docs: 'off' })).toBe('An AI may do nothing.');
   });
 
   it('takes a typed list of kinds and fields and names the ones that are not', () => {

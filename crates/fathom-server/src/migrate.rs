@@ -683,6 +683,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0302_correction_entry_types.sql",
         sql: include_str!("../migrations/0302_correction_entry_types.sql"),
     },
+    // A fifth kind of AI work, drafting documents (sign-off ai-drafts): the work check widens
+    // from four entries to four or five; a row from before reads `docs` as Ideas.
+    Migration {
+        version: 303,
+        name: "0303_ai_work_docs.sql",
+        sql: include_str!("../migrations/0303_ai_work_docs.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

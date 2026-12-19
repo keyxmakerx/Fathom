@@ -99,8 +99,8 @@ export interface IdeaStep {
 }
 
 /** A kind of work an AI may be allowed (ADR-0077 amendment, sign-off card r47-ai-controls). */
-export type AiWork = 'design' | 'plans' | 'issues' | 'doing';
-export const WORKS: readonly AiWork[] = ['design', 'plans', 'issues', 'doing'];
+export type AiWork = 'design' | 'plans' | 'issues' | 'doing' | 'docs';
+export const WORKS: readonly AiWork[] = ['design', 'plans', 'issues', 'doing', 'docs'];
 /** How far: off, ideas (steps a person carries out) or propose (the change, which a person accepts). */
 export type AiLevel = 'off' | 'ideas' | 'propose';
 export const LEVELS: readonly AiLevel[] = ['off', 'ideas', 'propose'];
@@ -111,14 +111,18 @@ export const MAX_PER_MINUTE = 10;
 export const MAX_PER_DAY = 300;
 export const MAX_REMOVALS = 20;
 
-/** The server's own default ceiling: proposals at all but working through a plan. */
-export const SITE_DEFAULT_WORK: WorkLevels = { design: 'propose', plans: 'propose', issues: 'propose', doing: 'off' };
+/** The server's own default ceiling: proposals at all but working through a plan, and documents at ideas. */
+export const SITE_DEFAULT_WORK: WorkLevels = { design: 'propose', plans: 'propose', issues: 'propose', doing: 'off', docs: 'ideas' };
 
-/** Levels as the server gives them; anything missing or unknown reads as off. */
+/** Levels as the server gives them; anything missing or unknown reads as off, except documents, which read as
+ * ideas (what a row from before drafting documents means). */
 export function parseWork(raw: unknown): WorkLevels {
   const o = (raw ?? {}) as Record<string, unknown>;
   const one = (v: unknown): AiLevel => (v === 'ideas' || v === 'propose' ? v : 'off');
-  return { design: one(o.design), plans: one(o.plans), issues: one(o.issues), doing: one(o.doing) };
+  const four = [one(o.design), one(o.plans), one(o.issues), one(o.doing)];
+  // A row from before drafting documents: ideas, but never more than the most it allowed.
+  const before: AiLevel = four.includes('propose') || four.includes('ideas') ? 'ideas' : 'off';
+  return { design: four[0], plans: four[1], issues: four[2], doing: four[3], docs: o.docs == null ? before : one(o.docs) };
 }
 
 /** What a proposed change touches, drawn on the canvas in the plan colour before anyone accepts it. Ids are as the
@@ -174,7 +178,7 @@ export function parsePolicy(raw: unknown): AiPolicy {
     secondPersonScopes: strs(o.secondPersonScopes),
     apps: Array.isArray(o.apps) ? strs(o.apps).filter((a): a is App => (APPS as readonly string[]).includes(a)) : ['claude'],
     mayChange: o.mayChange === true,
-    work: o.work == null ? (o.mayChange === true ? SITE_DEFAULT_WORK : { design: 'ideas', plans: 'ideas', issues: 'ideas', doing: 'off' }) : parseWork(o.work),
+    work: o.work == null ? (o.mayChange === true ? SITE_DEFAULT_WORK : { design: 'ideas', plans: 'ideas', issues: 'ideas', doing: 'off', docs: 'ideas' }) : parseWork(o.work),
     ideasOnlyScopes: strs(o.ideasOnlyScopes),
     noAiScopes: strs(o.noAiScopes),
     only: strs(o.only),

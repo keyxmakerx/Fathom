@@ -8586,7 +8586,13 @@ async fn an_operator_stops_an_ai_key_or_turns_ai_off_and_widens_nothing() {
     // The admin's ceiling by kind of work (card r47-ai-controls): an organisation may not set
     // more than it allows.
     use fathom_server::ai_work::{Level, Levels};
-    let ceiling = Levels([Level::Ideas, Level::Propose, Level::Propose, Level::Off]);
+    let ceiling = Levels([
+        Level::Ideas,
+        Level::Propose,
+        Level::Propose,
+        Level::Off,
+        Level::Ideas,
+    ]);
     operators_store
         .set_ai_switch(&acting().await, true, None, Some(ceiling), version + 2)
         .await
@@ -8625,7 +8631,7 @@ async fn an_operator_stops_an_ai_key_or_turns_ai_off_and_widens_nothing() {
             max_days: 90,
             apps: vec!["claude".into()],
             may_change: true,
-            work: Some(Levels([Level::Propose; 4])),
+            work: Some(Levels([Level::Propose; 5])),
             ..Default::default()
         },
         1,
