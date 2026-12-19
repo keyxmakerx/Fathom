@@ -1278,6 +1278,110 @@ fn shown<'s>(snap: &'s Snapshot, tiers: &BTreeSet<Tier>) -> Shown<'s> {
     }
 }
 
+/// The maintenance plans and "It's down" issues assigned to `owner` (an account id), each as the
+/// reading shows it, with its steps (ADR-0086 decision 1). Nothing unassigned, assigned to
+/// someone else or assigned to nobody is returned, and the assignee is never part of an item.
+/// Every field is the reading's own, so screened and cut to `tiers` exactly as `read_design`.
+/// `only` narrows to one item by its id.
+pub fn assigned_work(
+    graph: &Graph,
+    tiers: &BTreeSet<Tier>,
+    owner: &str,
+    only: Option<&str>,
+) -> Result<Vec<Json>, &'static str> {
+    if owner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let snap = graph
+        .to_snapshot()
+        .map_err(|_| "the design could not be read")?;
+    let mine: BTreeSet<String> = snap
+        .nodes
+        .iter()
+        .filter(|n| n.absent_since.is_none())
+        .filter_map(|n| {
+            let key = match n.id.kind {
+                NodeKind::MaintenancePlan => MaintenancePlanField::AssignedTo.key(),
+                NodeKind::Issue => IssueField::AssignedTo.key(),
+                _ => return None,
+            };
+            let set = n
+                .fields
+                .iter()
+                .any(|f| f.key == key && f.value == Some(Json::Str(owner.to_string())));
+            set.then(|| n.id.to_string())
+        })
+        .filter(|id| only.is_none_or(|o| o == id))
+        .collect();
+    if mine.is_empty() {
+        return Ok(Vec::new());
+    }
+    let doc = reading(graph, tiers)?.document;
+    let Json::Obj(doc) = doc else {
+        return Err("a reading that is not an object");
+    };
+    let list = |k: &str| match doc.get(k) {
+        Some(Json::Arr(a)) => a.clone(),
+        _ => Vec::new(),
+    };
+    let text = |m: &BTreeMap<String, Json>, k: &str| match m.get(k) {
+        Some(Json::Str(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let nodes = list("nodes");
+    let edges = list("edges");
+    let mut out = Vec::new();
+    for node in &nodes {
+        let Json::Obj(n) = node else { continue };
+        let id = text(n, "id");
+        if !mine.contains(&id) {
+            continue;
+        }
+        let mut item = n.clone();
+        // An issue's links to a plan or step name items that may be someone else's.
+        if let Some(Json::Obj(f)) = item.get_mut("fields") {
+            f.remove("plan");
+            f.remove("step");
+        }
+        // How many strings the screening left out of this design's reading, so a cut item is
+        // not mistaken for a whole one.
+        if let Some(w) = doc.get("withheld") {
+            item.insert("withheld".into(), w.clone());
+        }
+        let step_edge = if text(n, "kind") == "Issue" {
+            "HasIssueStep"
+        } else {
+            "HasStep"
+        };
+        let step_ids: BTreeSet<String> = edges
+            .iter()
+            .filter_map(|e| match e {
+                Json::Obj(e) if text(e, "kind") == step_edge && text(e, "from") == id => {
+                    Some(text(e, "to"))
+                }
+                _ => None,
+            })
+            .collect();
+        let steps: Vec<Json> = nodes
+            .iter()
+            .filter(|s| matches!(s, Json::Obj(s) if step_ids.contains(&text(s, "id"))))
+            .cloned()
+            .map(|mut step| {
+                // A step's link to an issue may name an item that is someone else's.
+                if let Json::Obj(m) = &mut step {
+                    if let Some(Json::Obj(f)) = m.get_mut("fields") {
+                        f.remove("issue");
+                    }
+                }
+                step
+            })
+            .collect();
+        item.insert("steps".into(), Json::Arr(steps));
+        out.push(Json::Obj(item));
+    }
+    Ok(out)
+}
+
 /// Build the reading of `graph` for a key that sees `tiers`. `layout` is always
 /// included whatever `tiers` says.
 ///
@@ -2118,6 +2222,103 @@ mod tests {
         assert!(notes.contains("41.50"), "{notes}");
         assert!(!notes.contains("AVP19230XYZ"), "{notes}");
         assert!(!notes.contains("cost-centre-77"), "{notes}");
+    }
+
+    /// ADR-0086 decision 1: an AI sees a plan or issue only while it is assigned to the person
+    /// whose connection it is; another's, an unassigned one and a reassigned one are not there,
+    /// and the assignee is never shown.
+    #[test]
+    fn assigned_work_is_only_what_is_assigned_to_the_owner_now() {
+        use fathom_graph::BatchId;
+        use fathom_ir::scalar;
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(fathom_id::Ulid(960)), "assigned work")
+            .expect("open batch");
+        let mut add = |n: u128,
+                       kind: NodeKind,
+                       title: Option<(FieldKey, &str)>,
+                       who: Option<(FieldKey, &str)>| {
+            let node = g
+                .insert_node(kind, fathom_id::Ulid(n), prov(9))
+                .expect("node");
+            for (k, v) in title.into_iter().chain(who) {
+                g.set_field(node.into(), k, scalar::Text(v.into()), prov(9))
+                    .expect("field");
+            }
+            node
+        };
+        let mine = add(
+            961,
+            NodeKind::MaintenancePlan,
+            Some((MaintenancePlanField::Title.key(), "Core upgrade")),
+            Some((MaintenancePlanField::AssignedTo.key(), "acct-me")),
+        );
+        let step = add(
+            962,
+            NodeKind::PlanStep,
+            Some((PlanStepField::Change.key(), "Reload core-sw1")),
+            None,
+        );
+        add(
+            963,
+            NodeKind::MaintenancePlan,
+            Some((MaintenancePlanField::Title.key(), "Colleague's plan")),
+            Some((MaintenancePlanField::AssignedTo.key(), "acct-other")),
+        );
+        add(
+            964,
+            NodeKind::Issue,
+            Some((IssueField::Title.key(), "Nobody's issue")),
+            None,
+        );
+        add(
+            965,
+            NodeKind::Issue,
+            Some((IssueField::Title.key(), "My issue")),
+            Some((IssueField::AssignedTo.key(), "acct-me")),
+        );
+        g.set_field(
+            step.into(),
+            PlanStepField::Issue.key(),
+            scalar::Text("01JOTHERSISSUE0000000000AA".into()),
+            prov(9),
+        )
+        .expect("issue link");
+        g.insert_edge(EdgeKind::HasStep, fathom_id::Ulid(966), mine, step, prov(9))
+            .expect("has step");
+        g.end_batch().expect("close batch");
+
+        let tiers: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let all = assigned_work(&g, &tiers, "acct-me", None).expect("work");
+        let text = String::from_utf8(Json::Arr(all.clone()).to_canonical_bytes()).unwrap();
+        assert_eq!(all.len(), 2, "{text}");
+        assert!(
+            text.contains("Core upgrade") && text.contains("My issue"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Reload core-sw1"),
+            "its steps come with it: {text}"
+        );
+        for left_out in [
+            "Colleague's plan",
+            "Nobody's issue",
+            "acct-me",
+            "acct-other",
+        ] {
+            assert!(!text.contains(left_out), "{left_out} shown: {text}");
+        }
+        // One item by id; a stranger's id and a person with nothing assigned get nothing.
+        let one = assigned_work(&g, &tiers, "acct-me", Some(&mine.to_string())).expect("work");
+        assert_eq!(one.len(), 1);
+        assert!(
+            assigned_work(&g, &tiers, "acct-other", Some(&mine.to_string()))
+                .expect("work")
+                .is_empty()
+        );
+        assert!(assigned_work(&g, &tiers, "", None)
+            .expect("work")
+            .is_empty());
     }
 
     /// The chosen firmware for a model is listed as model, version, platform and note, and nothing
