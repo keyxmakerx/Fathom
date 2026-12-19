@@ -23,7 +23,8 @@ use fathom_graph::{
 };
 use fathom_id::Ulid;
 use fathom_ir::generated::ir_types::{
-    DeviceField, EdgeKind, NodeKind, NoteField, OverlayMemberField, OverlayNetworkField, ZoneField,
+    DeviceField, EdgeKind, MaintenancePlanField, NodeKind, NoteField, OverlayMemberField,
+    OverlayNetworkField, PlanStepField, ZoneField,
 };
 use fathom_ir::scalar;
 use fathom_server::ai;
@@ -5752,4 +5753,249 @@ async fn ip_plan_ideas_need_draw_to_decide_and_no_folder_means_the_strictest_rul
         assert_eq!(status, "422", "{}", text(&body));
         assert!(text(&body).contains(says), "{says}: {}", text(&body));
     }
+}
+
+/// A design of three maintenance plans, one with a step: one assigned to `mine`, one to
+/// `theirs`, one to nobody.
+fn a_work_payload(seed: u128, mine: &str, theirs: &str) -> Vec<u8> {
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 100)), "ai_access work fixture")
+        .expect("open batch");
+    let mut plan = |n: u128, title: &str, who: Option<&str>| {
+        let id = g
+            .insert_node(NodeKind::MaintenancePlan, Ulid(seed * 100 + n), prov(seed))
+            .expect("plan");
+        g.set_field(
+            id.into(),
+            MaintenancePlanField::Title.key(),
+            scalar::Text(title.into()),
+            prov(seed),
+        )
+        .expect("title");
+        if let Some(who) = who {
+            g.set_field(
+                id.into(),
+                MaintenancePlanField::AssignedTo.key(),
+                scalar::Text(who.into()),
+                prov(seed),
+            )
+            .expect("assigned");
+        }
+        id
+    };
+    let own = plan(1, &format!("Own plan {seed}"), Some(mine));
+    plan(2, &format!("Colleague plan {seed}"), Some(theirs));
+    plan(3, &format!("Unassigned plan {seed}"), None);
+    let step = g
+        .insert_node(NodeKind::PlanStep, Ulid(seed * 100 + 4), prov(seed))
+        .expect("step");
+    g.set_field(
+        step.into(),
+        PlanStepField::Change.key(),
+        scalar::Text(format!("Step of {seed}")),
+        prov(seed),
+    )
+    .expect("step text");
+    g.insert_edge(
+        EdgeKind::HasStep,
+        Ulid(seed * 100 + 5),
+        own,
+        step,
+        prov(seed),
+    )
+    .expect("has step");
+    g.end_batch().expect("close batch");
+    fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
+}
+
+/// ADR-0086 decision 1: `my_work` and `read_work` answer for the person who signed in and no
+/// one else, only from designs they may read, and one answer for "not yours" and "not there".
+#[tokio::test]
+async fn my_work_is_what_is_assigned_to_the_person_who_signed_in_in_designs_they_may_read() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let reader = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "reader",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let (reader_id, steward_id) = (
+        reader.account.to_string(),
+        estate.steward.account.to_string(),
+    );
+    // Design A is the reader's; design B is outside their folder. In both, a plan is
+    // assigned to the reader, one to the steward and one to nobody.
+    for (design, seed) in [(place.design_a, 61u128), (place.design_b, 62)] {
+        let (status, body) = browser(
+            addr,
+            &steward,
+            "POST",
+            &format!("/organisations/{o}/designs/{design}/versions?base=0"),
+            &save_body(&a_work_payload(seed, &reader_id, &steward_id)),
+        )
+        .await;
+        assert_eq!(status, "200", "{}", text(&body));
+    }
+    let (status, body) = set_policy_with_apps(
+        addr,
+        &steward,
+        o,
+        &[&reader_id, &steward_id],
+        &["claude"],
+        0,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let reader_session = sign_in(addr, &reader).await;
+    let (_, access, _) = connect(addr, &reader_session, o, CLAUDE, CLAUDE_BACK, FROM_CLAUDE).await;
+
+    let call = |access: String, id: i64, name: &'static str, args: Vec<(&'static str, Json)>| async move {
+        let (_, body) = mcp(
+            addr,
+            &access,
+            FROM_CLAUDE,
+            rpc(
+                id,
+                "tools/call",
+                vec![("name", s(name)), ("arguments", canon_obj(args))],
+            ),
+        )
+        .await;
+        body
+    };
+    let titles = |items: &Json| -> Vec<String> {
+        let Json::Obj(m) = items else {
+            panic!("an object")
+        };
+        let Some(Json::Arr(list)) = m.get("items") else {
+            panic!("items")
+        };
+        list.iter()
+            .map(|i| {
+                let Json::Obj(i) = i else { panic!("item") };
+                let Json::Obj(f) = &i["fields"] else {
+                    panic!("fields")
+                };
+                str_of(f, "title")
+            })
+            .collect()
+    };
+
+    // The reader: only their own plan, in the one design they may read, with its step.
+    let mine = tool_ok(&call(access.clone(), 1, "my_work", vec![]).await);
+    assert_eq!(titles(&mine), vec!["Own plan 61".to_string()], "{mine:?}");
+    let raw_mine = String::from_utf8(mine.to_canonical_bytes()).unwrap();
+    assert!(raw_mine.contains("Step of 61"), "{raw_mine}");
+    for left_out in [
+        "Colleague plan",
+        "Unassigned plan",
+        "Own plan 62",
+        &reader_id,
+        &steward_id,
+    ] {
+        assert!(!raw_mine.contains(left_out), "{left_out} in {raw_mine}");
+    }
+    let Json::Obj(first) = &mine else { panic!() };
+    let Some(Json::Arr(list)) = first.get("items") else {
+        panic!()
+    };
+    let Json::Obj(item) = &list[0] else { panic!() };
+    let own_id = str_of(item, "id");
+    let design_a = place.design_a.to_string();
+    let design_b = place.design_b.to_string();
+
+    // read_work: the same item reads; someone else's, an unassigned one, and anything in
+    // the design they may not read are the same refusal.
+    let one = tool_ok(
+        &call(
+            access.clone(),
+            2,
+            "read_work",
+            vec![("design", s(&design_a)), ("work", s(&own_id))],
+        )
+        .await,
+    );
+    let Json::Obj(one) = one else { panic!() };
+    assert_eq!(str_of(&one, "id"), own_id);
+    let refused = |body: &[u8]| {
+        let m = obj(body);
+        let Some(Json::Obj(r)) = m.get("result") else {
+            panic!("no result: {}", text(body))
+        };
+        assert_eq!(r.get("isError"), Some(&Json::Bool(true)), "{}", text(body));
+        // The answer without the request's own id, so two refusals compare byte for byte.
+        String::from_utf8(r["content"].to_canonical_bytes()).unwrap()
+    };
+    // The steward's plan id in design A, and the reader's own id asked of design B.
+    let steward_session = sign_in(addr, &estate.steward).await;
+    let (_, steward_access, _) =
+        connect(addr, &steward_session, o, CLAUDE, CLAUDE_BACK, FROM_CLAUDE).await;
+    let theirs = tool_ok(&call(steward_access.clone(), 3, "my_work", vec![]).await);
+    let theirs_titles = titles(&theirs);
+    assert_eq!(
+        theirs_titles
+            .iter()
+            .filter(|t| t.starts_with("Colleague plan"))
+            .count(),
+        2,
+        "the steward sees their own plan in both designs: {theirs_titles:?}"
+    );
+    assert!(
+        !theirs_titles.iter().any(|t| t.starts_with("Own plan")),
+        "{theirs_titles:?}"
+    );
+    let Json::Obj(t) = &theirs else { panic!() };
+    let Some(Json::Arr(tl)) = t.get("items") else {
+        panic!()
+    };
+    let Json::Obj(their_item) = &tl[0] else {
+        panic!()
+    };
+    let their_id = str_of(their_item, "id");
+    let someone_elses = refused(
+        &call(
+            access.clone(),
+            4,
+            "read_work",
+            vec![("design", s(&design_a)), ("work", s(&their_id))],
+        )
+        .await,
+    );
+    let unreadable = refused(
+        &call(
+            access.clone(),
+            5,
+            "read_work",
+            vec![("design", s(&design_b)), ("work", s(&own_id))],
+        )
+        .await,
+    );
+    let nowhere = refused(
+        &call(
+            access.clone(),
+            6,
+            "read_work",
+            vec![
+                ("design", s(&design_a)),
+                ("work", s("01JNOSUCHITEM000000000000")),
+            ],
+        )
+        .await,
+    );
+    assert!(
+        someone_elses.contains("not found") && unreadable.contains("not found"),
+        "{someone_elses} / {unreadable}"
+    );
+    assert_eq!(someone_elses, nowhere);
+    assert_eq!(unreadable, someone_elses);
 }

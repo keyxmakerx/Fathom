@@ -3020,9 +3020,15 @@ pub async fn ai_my_work(
     let tiers = tiers(&session.key, &session.policy);
     let mut items = Vec::new();
     for d in designs {
-        let (scope, _) = readable_place(tx, auth, session, d).await?;
-        let stored = designs::read_version_in_tx(tx, auth, heads, d, Some(scope), None).await?;
-        // One design that does not parse leaves its own work out, not everyone's.
+        // One design that cannot be read or does not parse leaves its own work out, not
+        // everyone's. A single design asked for by name still answers "not found" below.
+        let Ok((scope, _)) = readable_place(tx, auth, session, d).await else {
+            continue;
+        };
+        let Ok(stored) = designs::read_version_in_tx(tx, auth, heads, d, Some(scope), None).await
+        else {
+            continue;
+        };
         let Ok(graph) = fathom_workspace::read_plain(&stored.payload) else {
             continue;
         };

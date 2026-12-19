@@ -2,7 +2,7 @@
 //! connector (ADR-0072 decisions 13 to 20).
 //!
 //! The token is checked first, on every request, by `oauth::Connector::verify_bearer`;
-//! this file only reads the JSON-RPC message and runs one of eight tools, each of which is
+//! this file only reads the JSON-RPC message and runs one of ten tools, each of which is
 //! a `/ai/v1/*` route under another name, through the same `ai::open` and the same rules:
 //!
 //! - `whoami`, `list_designs`, `read_design`, `list_recommendations`: reads;
@@ -79,7 +79,7 @@ const INSTRUCTIONS: &str = "Fathom holds network designs. This connection reads 
     list_designs, then read_design. my_work lists the plans and issues assigned to the person \
     you act for, and read_work reads one; they show nothing assigned to anyone else.";
 
-/// The eight tools, as `tools/list` gives them. Plain JSON so it reads as the protocol does;
+/// The ten tools, as `tools/list` gives them. Plain JSON so it reads as the protocol does;
 /// a test checks it parses and names exactly the tools [`call`] runs.
 const TOOLS: &str = r#"[
   {

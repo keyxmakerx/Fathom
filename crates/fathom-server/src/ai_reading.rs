@@ -1366,6 +1366,15 @@ pub fn assigned_work(
             .iter()
             .filter(|s| matches!(s, Json::Obj(s) if step_ids.contains(&text(s, "id"))))
             .cloned()
+            .map(|mut step| {
+                // A step's link to an issue may name an item that is someone else's.
+                if let Json::Obj(m) = &mut step {
+                    if let Some(Json::Obj(f)) = m.get_mut("fields") {
+                        f.remove("issue");
+                    }
+                }
+                step
+            })
             .collect();
         item.insert("steps".into(), Json::Arr(steps));
         out.push(Json::Obj(item));
@@ -2268,6 +2277,13 @@ mod tests {
             Some((IssueField::Title.key(), "My issue")),
             Some((IssueField::AssignedTo.key(), "acct-me")),
         );
+        g.set_field(
+            step.into(),
+            PlanStepField::Issue.key(),
+            scalar::Text("01JOTHERSISSUE0000000000AA".into()),
+            prov(9),
+        )
+        .expect("issue link");
         g.insert_edge(EdgeKind::HasStep, fathom_id::Ulid(966), mine, step, prov(9))
             .expect("has step");
         g.end_batch().expect("close batch");
