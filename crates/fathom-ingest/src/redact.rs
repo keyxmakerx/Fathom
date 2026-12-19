@@ -3991,8 +3991,10 @@ mod tests {
 
     /// The final re-check of #517: reading every value to its end made a long run of keys cost
     /// the square of its length (`apikey=<` 20,000 times, 160 KB, took 14.5 s). It now reads
-    /// each in well under 100 ms, unoptimised. (What the older rules beside it cost over such a
-    /// line is unchanged by this, and is the follow-up issue's.)
+    /// each in about 20 ms, unoptimised; the bound is a second because CI runs every test binary
+    /// at once on a shared runner (124 ms there once), and a second still tells linear from the
+    /// square by more than ten times. (What the older rules beside it cost over such a line is
+    /// unchanged by this, and is #519's.)
     #[test]
     fn a_long_run_of_keys_is_read_in_linear_time() {
         for unit in [
@@ -4007,7 +4009,7 @@ mod tests {
             let _ = keyed_credential(&text);
             let took = started.elapsed();
             assert!(
-                took < std::time::Duration::from_millis(100),
+                took < std::time::Duration::from_secs(1),
                 "{unit:?} x 20,000 took {took:?}"
             );
         }
