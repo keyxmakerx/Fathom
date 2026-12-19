@@ -110,7 +110,10 @@ opening line is written, its body on one line included (tmsh's `one-line` output
 inside a credential's multi-line quote stays part of the credential; only a line of three words or
 more before its `{` ends an earlier block; and `Basic`/`Bearer` count only when followed by a
 credential-shaped word, so `description "Basic connectivity"` is kept. Data-group record names are
-kept (the director's call: they are normally addresses, host names or keys).
+kept (the director's call: they are normally addresses, host names or keys). The server's own check (`redact.rs`,
+`keyed_credential`, shared by every platform) also refuses a JSON or form credential that reaches
+it inside a quoted string: `"password":"…"`, `password=…&`, `client_secret`, `apikey=`, escaped
+quotes included.
 
 Tested in `crates/fathom-ingest/tests/bigip.rs` both as tmsh prints them (`$M$…`, `$6$…`) and as
 short clear values a person types or a device takes (CLAUDE.md rule 2: SNMP's passwords are "at least

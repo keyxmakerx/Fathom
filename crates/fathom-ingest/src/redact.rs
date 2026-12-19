@@ -1939,6 +1939,93 @@ pub fn looks_like_credential(text: &str) -> bool {
     on_every_reading(text, hint)
 }
 
+/// A key that names a credential in a request body or a query string: `password`, `passwd`,
+/// `pwd`, `pass`, `passphrase`, `secret`, `token`, `apikey`, or any key whose last `_`/`-` part is
+/// one of them (`client_secret`, `admin_password`, `access_token`), or `api_key`/`api-key`.
+fn names_a_credential_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split(['_', '-']).filter(|p| !p.is_empty()).collect();
+    match parts.as_slice() {
+        [.., last]
+            if matches!(
+                *last,
+                "password"
+                    | "passwd"
+                    | "pwd"
+                    | "pass"
+                    | "passphrase"
+                    | "secret"
+                    | "token"
+                    | "apikey"
+            ) =>
+        {
+            true
+        }
+        [.., "api", "key"] => true,
+        _ => false,
+    }
+}
+
+/// A credential written as a key and its value the way a request carries one, anywhere in the
+/// text, escaped quotes read as quotes: a form or query string's `password=FormPw55&`,
+/// `?apikey=Ak9Qz7Lm2`, and JSON's `"password":"JsPw0rd77"` or `\"client_secret\": \"CsX8\"`.
+/// Found by the 2026-12-19 re-check of the BIG-IP reader: a monitor's request body held them
+/// inside a quoted string, where no word-level rule reads, and rule 4 has the server refuse a
+/// credential the browser's gate missed. The `=` form needs the value right after the `=`; the
+/// `:` form needs the key in quotes. A value that is empty, a gate marker or sketch (`<…`), all
+/// punctuation, or JSON's `null`/`true`/`false` is no credential.
+fn keyed_credential(text: &str) -> bool {
+    if !text.contains(['=', ':']) {
+        return false;
+    }
+    let t = text.replace('\\', "");
+    let bytes = t.as_bytes();
+    let is_key = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let value_at = |from: usize, spaced: bool| -> bool {
+        let rest = t.get(from..).unwrap_or_default();
+        let rest = if spaced { rest.trim_start() } else { rest };
+        let rest = rest.trim_start_matches(['"', '\'']);
+        let value: String = rest
+            .chars()
+            .take_while(|c| {
+                !c.is_whitespace() && !matches!(c, '"' | '\'' | '&' | ',' | ';' | '}' | ')')
+            })
+            .collect();
+        !value.is_empty()
+            && !value.starts_with('<')
+            && value.chars().any(|c| c.is_alphanumeric())
+            && !matches!(value.as_str(), "null" | "true" | "false")
+    };
+    let mut at = 0;
+    while at < bytes.len() {
+        if !bytes.get(at).copied().is_some_and(is_key) {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while bytes.get(at).copied().is_some_and(is_key) {
+            at += 1;
+        }
+        let key = t.get(start..at).unwrap_or_default();
+        if !names_a_credential_key(key) {
+            continue;
+        }
+        let before = start.checked_sub(1).and_then(|i| bytes.get(i)).copied();
+        match bytes.get(at).copied() {
+            Some(b'=') if value_at(at + 1, false) => return true,
+            Some(q @ (b'"' | b'\'')) if before == Some(q) => {
+                let after = t.get(at + 1..).unwrap_or_default();
+                let gap = after.len() - after.trim_start().len();
+                if after.trim_start().starts_with(':') && value_at(at + 1 + gap + 1, true) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// [`looks_like_credential`] over one reading of the text (see [`on_every_reading`]).
 fn hint(text: &str) -> bool {
     if text.is_empty() {
@@ -2274,7 +2361,7 @@ pub fn looks_like_credential_bare(text: &str) -> bool {
 /// [`looks_like_credential_bare`] over one reading of the text (see [`on_every_reading`]).
 /// Linear in the text's length: every rule reads facts [`Statement::new`] gathered once.
 fn bare(text: &str) -> bool {
-    if hint(text) {
+    if hint(text) || keyed_credential(text) {
         return true;
     }
     let tokens: Vec<&str> = text.split_whitespace().collect();
@@ -3833,6 +3920,41 @@ mod tests {
         assert!(!looks_like_credential("secrets: none"));
         assert!(!looks_like_credential("pin: Pin::At { x, y }"));
         assert!(!looks_like_credential("docker run -v \"$PWD\":/work:ro"));
+    }
+
+    /// The 2026-12-19 re-check of #517: a request body inside a quoted string (a load
+    /// balancer's health monitor) carries a password as JSON or as a form, with its quotes
+    /// escaped or not. The values are short, as a person sets them (CLAUDE.md rule 2).
+    #[test]
+    fn looks_like_credential_bare_catches_a_keyed_credential_in_a_request_body() {
+        for line in [
+            r#"    send "POST /login HTTP/1.1\r\n\r\n{\"user\":\"probe\",\"password\":\"Js77\"}""#,
+            r#"{"user":"probe","password":"Js77"}"#,
+            r#"{"client_secret": "CsX8"}"#,
+            r#"    send "POST /token HTTP/1.1\r\n\r\n{\"client_secret\": \"CsX8\"}""#,
+            r#"    send "POST /auth HTTP/1.0\r\n\r\nusername=probe&password=Fp55""#,
+            r#"    send "POST /token HTTP/1.1\r\n\r\ngrant_type=client_credentials&client_secret=CsX8""#,
+            r#"    send "GET /health?apikey=Ak9Q HTTP/1.1\r\n\r\n""#,
+            r#"curl -d 'api_key=Ak9Q' https://example.net/x"#,
+            r#"{'access_token': 'At5x'}"#,
+        ] {
+            assert!(looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_keyed_shape_that_carries_no_credential_is_left() {
+        for line in [
+            r#"{"password":"<REDACTED:password>"}"#,
+            "password=<REDACTED:password>&user=probe",
+            r#"{"password": null, "token_type": "bearer"}"#,
+            r#"{"password":""}"#,
+            "password= is set below",
+            "api_key_id=5 expires_in=3600",
+            r#"recv "200 OK""#,
+        ] {
+            assert!(!keyed_credential(line), "{line}");
+        }
     }
 
     #[test]

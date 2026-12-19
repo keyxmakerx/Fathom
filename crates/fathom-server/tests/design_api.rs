@@ -4291,6 +4291,29 @@ async fn a_capture_carrying_a_space_separated_real_device_credential_refuses_the
         (305, "            community-name Pub1ic"),
         (306, "modify auth user ops1 password Ops1Clear"),
         (307, "            value $M$Kd$U3ludGhWYXVsdE9ubHk="),
+        // A request body inside a quoted string (a health monitor's `send`), as JSON or a form,
+        // escaped or not (the 2026-12-19 re-check of #517).
+        (
+            308,
+            r#"    send "POST /login HTTP/1.1\r\n\r\n{\"user\":\"probe\",\"password\":\"Js77\"}""#,
+        ),
+        (309, r#"{"client_secret": "CsX8"}"#),
+        (
+            310,
+            r#"    send "POST /auth HTTP/1.0\r\n\r\nusername=probe&password=Fp55""#,
+        ),
+        (
+            311,
+            r#"    send "POST /token HTTP/1.1\r\n\r\ngrant_type=client_credentials&client_secret=CsX8""#,
+        ),
+        (
+            312,
+            r#"    send "GET /health?apikey=Ak9Q HTTP/1.1\r\n\r\n""#,
+        ),
+        (
+            313,
+            r#"    send "POST /token HTTP/1.1\r\n\r\n{\"client_secret\": \"CsX8\"}""#,
+        ),
     ] {
         let capture_payload = a_payload_with_capture_text(seed, line);
         let (status, body) = call(
