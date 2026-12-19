@@ -115,7 +115,10 @@ fn pastes() -> Vec<(&'static str, Reader, String, &'static [&'static str])> {
 #[test]
 fn a_bigip_credential_that_arrives_ungated_is_refused() {
     for line in [
-        "    encrypted-password $6$Rk3vQm1x$Y2l0aGlzaXNub3RhcmVhbGhhc2g",
+        "    encrypted-password $6$Rk3vQm1x$Y2l0aGlzaXNub3Rh.zJSGIy2z3SRqlAQDzojXYNoxz72gnbwWkEQ/sOvvap8SOq9bUPedUxvRqL4s0qWwlm63A",
+        // A Secure Vault cryptogram under a word that names nothing (2026-12-19 review).
+        "            value $M$Kd$U3ludGhWYXVsdE9ubHk=",
+        "            data $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==",
         "    secret $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==",
         "    bind-pw $M$Lp$U3ludGhMZGFwQmluZA==",
         "            community-name Pub1ic",

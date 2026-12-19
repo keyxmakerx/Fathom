@@ -40,6 +40,8 @@ reader does not take.
 | Secrets: `auth user` (`encrypted-password`, `password`), `auth radius-server` and `auth tacacs` (`secret`), `auth ldap` (`bind-pw`), `sys snmp` (`community-name`, `auth-password`, `privacy-password`, trap `community`, `trap-community`), `sys smtp-server` (`password`), `sys file ssl-key` (`passphrase`, and a `source-path` URL that can hold a user and password), `ltm profile client-ssl` (`cert-key-chain … passphrase`, `passphrase`, `proxy-ca-passphrase`), `ltm profile server-ssl` (`passphrase`, `c3d-ca-passphrase`), `ltm monitor http` and `radius` (`password`, `secret`), `net ipsec ike-peer` (`preshared-key`, `preshared-key-encrypted`, `my-cert-key-passphrase`), `net routing bgp` (neighbor `password`: no entry, because where it nests is not established; the keyword rule destroys it under `unknown`) | the module pages under docs.f5.com/cli/tmsh-reference/17.0.0/modules/ |
 | SNMP `auth-password-encrypted` and `privacy-password-encrypted`, displayed beside the plain forms, deprecated since 14.1.0 | F5 bug 532181, cdn.f5.com/product/bugtracker/ID532181.html |
 | tmsh shows a master-key-encrypted value as `$M$…` (`secret $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==`) | F5 community thread "Hashing passwords/passphrases", community.f5.com/discussions/technicalforum/hashing-passwordspassphrases/208456 (a forum, not F5's documentation) |
+| `$M$` is the BIG-IP prefix of a Secure Vault encrypted object string | F5 techdocs, BIG-IP 13.1.0 Secure Vault Administration, "Format of encrypted object strings", techdocs.f5.com/en-us/bigip-13-1-0/big-ip-secure-vault-administration/bigiq-considerations-secure-vault/about-secure-vault-bigiq.html |
+| Containers whose values are free text: `sys application service` `variables` (with `encrypted yes`), `tables` (with `encrypted-columns`) and `lists`; `ltm data-group` `records … data`; `ltm monitor external` `user-defined [name] [value]` and `args`; APM free text (`variable-assign` expressions, form-based SSO `form-field`, AAA HTTP `headers { [name] { hname … hvalue … } }`); `sys application apl-script` | docs.f5.com/cli/tmsh-reference/17.0.0/modules/sys/sys_application_service/, …/ltm/ltm_data-group_internal/ and …/ltm/ltm_monitor_external/; docs.f5.com/cli/tmsh-reference/16.0.0/modules/apm/apm_aaa_http/; the other APM and apl-script names as the 2026-12-19 security review read them |
 
 `docs.f5.com` is where `clouddocs.f5.com/cli/tmsh-reference/latest/` redirects (302, 2026-12-19).
 
@@ -67,8 +69,9 @@ pool and walks to it out of the self IP on the member's subnet, stopping where t
 - **Trunks** (`net trunk`): a VLAN's member that is a trunk is read as an interface of the trunk's
   name, not as an aggregate of its links.
 - Health monitors, persistence, load-balancing method, profiles, policies, iRules (an iRule's body,
-  and any `sys icall script`, `cli script`, `sys application template`, is **destroyed whole**: it is
-  a script and can hold anything), certificates and keys (a `sys file ssl-key` block is destroyed
+  and any `sys icall script`, `cli script`, `sys application template` or `sys application
+  apl-script`, is **destroyed whole** wherever it opens: it is a script and can hold anything),
+  certificates and keys (a `sys file ssl-key` block is destroyed
   whole), `ltm node` and `ltm virtual-address` objects, a virtual server's `vlans` list, SNAT pool
   members (a NAT pool holds one address), routes by `interface`, `pool` or `blackhole`, the
   management address (`sys management-ip`), partitions other than `/Common` (their names keep their
@@ -85,10 +88,24 @@ terminal may have wrapped it (as `blockcfg.rs`), with its braces still counted s
 read. `corpus/dict/bigip/secrets.yaml` names each form under its label. Every line also goes to the
 gate's sweep.
 
+Some values are destroyed by where they stand, because no keyword names them (the 2026-12-19
+security review; the director's call, which Key Maker can override): every property's value under
+an iApp's `variables`, `tables` and `lists`, a data-group's `records`, and APM; any `value`; an
+external monitor's `user-defined` value. Their names are kept. An `Authorization` header, or a
+`Basic` or `Bearer` credential, inside a quoted string (an HTTP monitor's `send`) is destroyed from
+there to the end of the string. Braces inside quotes do not count in a key block read whole, so
+`passphrase "Ab}12"` cannot end it early. An unindented object line (`ltm rule … {`) ends whatever
+block or quote an earlier line left open, so a cut-off paste cannot hide a script from its rule. A
+Secure Vault cryptogram (`$M$…`) is caught by the shared detector (`redact.rs`, `crypt_prefix`),
+so the browser's gate and the server's refusal both catch it under any keyword. A BIG-IP config
+pasted into a note goes through this reader first, then the set-form gates.
+
 Tested in `crates/fathom-ingest/tests/bigip.rs` both as tmsh prints them (`$M$…`, `$6$…`) and as
 short clear values a person types or a device takes (CLAUDE.md rule 2: SNMP's passwords are "at least
 eight characters", per `sys snmp`; the rest have no stated minimum, so two to four characters);
-`after_gate.rs` proves the server's own check refuses each un-gated line, and `fathom-wasm`'s
+`bigip.rs`'s own unit test drives every `secrets.yaml` entry with the sweep left out and checks
+it is destroyed under its own label, against a list written out in the test, so a missing or
+mislabelled entry fails. `after_gate.rs` proves the server's own check refuses each un-gated line, and `fathom-wasm`'s
 `platforms.rs` the paste door and the note door.
 
 ## Testing it on your own laptop, with nothing leaving it

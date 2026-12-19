@@ -379,3 +379,184 @@ fn a_name_reads_the_same_with_or_without_common() {
         .join(" ")
         .contains("/Tenant1/web_pool"));
 }
+
+/// The 2026-12-19 review, finding 1: a script's whole-block rule held only at the top level, so
+/// after a block an earlier line left open (a cut-off paste) an iRule's TCL was stored as it
+/// stood. Every script object is destroyed wherever it opens, and an unindented object line
+/// ends whatever an earlier line left open: a block, or a quote.
+#[test]
+fn a_script_after_a_block_left_open_is_destroyed_whole() {
+    let scripts = [
+        "ltm rule",
+        "gtm rule",
+        "sys icall script",
+        "cli script",
+        "sys application template",
+        "sys application apl-script",
+    ];
+    let left_open = [
+        "",
+        "ltm pool /Common/p1 {\n    members {\n",
+        "ltm virtual /Common/vs1 {\n    description \"cut off here\n",
+        "sys global-settings {\n    hostname bigip1.example.net\n    gui-banner-text \"Lab\n",
+    ];
+    for obj in scripts {
+        for before in left_open {
+            let paste = format!(
+                "{before}{obj} /Common/s1 {{\nwhen HTTP_REQUEST {{\n    set tok \"TokR3Pw99\"\n    HTTP::header insert X-Key Hk9vQ2xh\n}}\n}}\nnet vlan /Common/v20 {{\n    tag 20\n}}\n"
+            );
+            let out = read(&paste);
+            let text = out.capture.text();
+            for k in ["TokR3Pw99", "Hk9vQ2xh", "HTTP::header"] {
+                assert!(
+                    !text.contains(k),
+                    "`{k}` survives `{obj}` after {before:?}\n{text}"
+                );
+            }
+            assert_eq!(
+                names(&out, NodeKind::Vlan).len(),
+                1,
+                "the VLAN after `{obj}` is not read after {before:?}"
+            );
+        }
+    }
+}
+
+/// Finding 2: the containers tmsh fills with whatever an administrator or an iApp put there.
+/// Their values are destroyed and their names kept (the director's call, 2026-12-19, open to
+/// Key Maker). Shapes from the tmsh reference 17.0.0 pages the README cites.
+#[test]
+fn values_in_containers_are_destroyed_and_their_names_kept() {
+    let paste = r#"sys application service /Common/app1.app/app1 {
+    tables {
+        basic__snatpool_members {
+            column-names { addr secret }
+            encrypted-columns { secret }
+            rows {
+                {
+                    row { 10.1.20.5 TblS3cr3t }
+                }
+            }
+        }
+    }
+    template /Common/f5.http
+    variables {
+        pool__pw {
+            encrypted yes
+            value $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==
+        }
+        pool__note {
+            encrypted no
+            value VarPl41n
+        }
+        pool__inline { encrypted yes value VarInl1ne }
+    }
+}
+ltm data-group internal /Common/dg1 {
+    records {
+        alice {
+            data DgD4t4v
+        }
+        bob { data DgInl1ne }
+    }
+    type string
+}
+ltm monitor external /Common/ext1 {
+    defaults-from /Common/external
+    run /Common/check.sh
+    args "-u probe -k ArgK3y99"
+    user-defined API_TOKEN ExtT0k3n
+}
+apm policy agent variable-assign /Common/va1 {
+    variables {
+        {
+            expression "return {ApmEx9r}"
+            varname session.custom.x
+        }
+    }
+}
+apm sso form-based /Common/sso1 {
+    form-field "password=FfV4lu3"
+}
+apm aaa http /Common/h1 {
+    headers {
+        { hname X-Api-Key hvalue HvV4lu3 }
+    }
+}
+net vlan /Common/v20 {
+    tag 20
+}
+"#;
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in [
+        "TblS3cr3t",
+        "Jh/EsK9GLFOp02s5m8kgjg",
+        "VarPl41n",
+        "VarInl1ne",
+        "DgD4t4v",
+        "DgInl1ne",
+        "ExtT0k3n",
+        "ArgK3y99",
+        "ApmEx9r",
+        "FfV4lu3",
+        "HvV4lu3",
+    ] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    // `API_TOKEN` is a name too, but its word names a secret, so the shared sweep takes it.
+    for name in ["pool__pw", "pool__note", "alice"] {
+        assert!(
+            text.contains(name),
+            "the name `{name}` was not kept\n{text}"
+        );
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}
+
+/// Finding 2, the bare cryptogram: a Secure Vault value (`$M$`) under a keyword nothing names is
+/// destroyed by the shared detector, so the browser's gate and the server's refusal both catch
+/// it.
+#[test]
+fn a_bare_secure_vault_cryptogram_is_destroyed() {
+    let line = "    opaque-blob $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==";
+    let out = read(&format!("ltm profile http /Common/h1 {{\n{line}\n}}\n"));
+    assert!(!out.capture.text().contains("Jh/EsK9GLFOp02s5m8kgjg"));
+    assert!(fathom_ingest::redact::looks_like_credential_bare(line));
+}
+
+/// Finding 4: an HTTP monitor's `send` string carries an `Authorization` header, or a `Basic`
+/// or `Bearer` credential, glued to tmsh's `\r\n` escapes.
+#[test]
+fn an_http_credential_in_a_monitor_send_string_is_destroyed() {
+    let paste = r#"ltm monitor http /Common/m1 {
+    defaults-from /Common/http
+    recv "200 OK"
+    send "GET /health HTTP/1.1\r\nHost: app.example.net\r\nAuthorization: Basic YWRtaW46UzNjcjN0UHc=\r\n\r\n"
+}
+ltm monitor https /Common/m2 {
+    defaults-from /Common/https
+    send "GET / HTTP/1.1\r\nX-Probe: 1\r\nauthorization: bearer eyJhbGciOiJIUzI1NiJ9.QmVhcmVyVG9r\r\n\r\n"
+}
+ltm monitor http /Common/m3 {
+    send "GET / HTTP/1.0\r\nX-Auth: Basic QmFzaWNPbmx5MDE=\r\n\r\n"
+}
+"#;
+    let text = read(paste).capture.text().to_owned();
+    for k in ["YWRtaW46UzNjcjN0UHc", "QmVhcmVyVG9r", "QmFzaWNPbmx5MDE"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+}
+
+/// Finding 6: a brace inside a quoted passphrase does not end a key block read whole, so the
+/// lines after it are destroyed with it and the object after it still reads.
+#[test]
+fn a_brace_in_a_quoted_passphrase_does_not_end_a_key_block() {
+    let paste = "sys file ssl-key /Common/k1.key {\n    passphrase \"Ab}12\"\n    checksum SHA1:1704:Zx9Qq7Lm4Kd\n    source-path file:///var/tmp/k1.key\n}\nsys crypto key /Common/k2.key {\n    passphrase \"Cd}{}}34\"\n    key-id Kk7Id99xx\n    security-type password\n}\nnet vlan /Common/v20 {\n    tag 20\n}\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in ["Ab}12", "Zx9Qq7Lm4Kd", "Cd}{}}34", "Kk7Id99xx"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}

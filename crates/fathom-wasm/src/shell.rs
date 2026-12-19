@@ -404,7 +404,9 @@ impl Shell {
     /// their readers also ask (`raw_walk`'s words, `Statement`, `sa_key`), proved entry by entry
     /// by `dict::tests::every_block_pack_secret_is_caught_by_every_gate`. Their readers are not
     /// run over a note: a later reader would sketch a whole line an earlier pass had already
-    /// redacted in place.
+    /// redacted in place. BIG-IP is the exception: a note its sniff takes is read by its own
+    /// reader first, because what it destroys by place (scripts, iApp variables) has no word
+    /// a set-form gate could catch it by.
     /// Writes nothing: `self.estate` is untouched on success or refusal.
     fn redact_text(&self, req: &[u8]) -> Vec<u8> {
         let mut dicts = self
@@ -420,6 +422,20 @@ impl Shell {
         }
         let mut text = req.to_vec();
         let mut drops = Vec::new();
+        // A BIG-IP config in a note goes through its own reader first: its scripts, its iApp
+        // variables and its other containers are destroyed by where they stand, which no
+        // set-form gate can see. The set-form gates then read what it left.
+        if let Some(bigip) = self.dicts.get("bigip") {
+            if fathom_ingest::bigip::looks_like_bigip(&text) {
+                match fathom_ingest::bigip::ingest_bigip(&text, bigip) {
+                    Ok(out) => {
+                        drops.extend(drop_rows(&out.drops));
+                        text = out.capture.text().as_bytes().to_vec();
+                    }
+                    Err(e) => return protocol::encode_error(ERR_INGEST_REFUSED, &refusal_text(e)),
+                }
+            }
+        }
         for (_, dict) in dicts {
             match fathom_ingest::redact_only(&text, dict) {
                 Ok(out) => {

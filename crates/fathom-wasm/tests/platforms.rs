@@ -954,8 +954,17 @@ fn a_bigip_config_with_no_named_secrets_is_refused() {
 /// shared word rules alone destroy every credential in it.
 #[test]
 fn a_bigip_config_in_a_note_keeps_no_credential() {
-    let note = common::all_booted_shell().handle(OP_REDACT_TEXT, bigip_paste().as_bytes());
-    for k in BIGIP_SECRETS {
+    // What only the BIG-IP reader destroys, by where it stands (the 2026-12-19 review, finding
+    // 7): an iRule's body and an iApp variable's value, which no keyword names.
+    let extra = "sys application service /Common/app1.app/app1 {\n    variables {\n        pool__note {\n            encrypted no\n            value VarPl41n\n        }\n    }\n}\n";
+    let note = common::all_booted_shell().handle(
+        OP_REDACT_TEXT,
+        format!("{}{extra}", bigip_paste()).as_bytes(),
+    );
+    for k in BIGIP_SECRETS
+        .iter()
+        .chain(&["YWRtaW46cGFzc3dvcmQ", "VarPl41n"])
+    {
         assert!(!contains(&note, k), "the note reply leaks {k}");
     }
 }

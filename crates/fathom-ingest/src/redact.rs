@@ -3366,17 +3366,22 @@ fn sketch(capture: &str, dict: &Dictionary, tokens: &[lex::Token], texts: &[Stri
     out
 }
 
-/// `^\$[0-9a-z]{1,2}\$` — `$1$` md5crypt, `$5$`, `$6$`, `$8$`, `$9$`.
+/// `^\$([0-9a-z]{1,2}|M)\$` — `$1$` md5crypt, `$5$`, `$6$`, `$8$`, `$9$`, and `$M$`, the
+/// prefix of a value F5 BIG-IP's Secure Vault encrypted with its master key (`password
+/// $M$…==` in `bigip.conf`). Source: F5 techdocs, BIG-IP 13.1.0 Secure Vault Administration,
+/// "Format of encrypted object strings", read 2026-12-19, which names `$M$` as the BIG-IP
+/// prefix. A cryptogram is not a password, but it is the master key away from one.
 fn crypt_prefix(text: &str) -> bool {
     let rest = match text.strip_prefix('$') {
         Some(r) => r,
         None => return false,
     };
     let head: String = rest.chars().take_while(|c| *c != '$').collect();
-    (1..=2).contains(&head.chars().count())
-        && head
-            .chars()
-            .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+    (head == "M"
+        || ((1..=2).contains(&head.chars().count())
+            && head
+                .chars()
+                .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())))
         && rest.len() > head.len()
         && rest.get(head.len()..).map(|r| r.starts_with('$')) == Some(true)
 }
@@ -3507,6 +3512,8 @@ mod tests {
     fn crypt_prefix_detector() {
         assert!(crypt_prefix("$9$abcdef"));
         assert!(crypt_prefix("$1$xyz"));
+        assert!(crypt_prefix("$M$Ti$Jh/EsK9GLFOp02s5m8kgjg=="));
+        assert!(!crypt_prefix("$MM$x"));
         assert!(!crypt_prefix("$$abc"));
         assert!(!crypt_prefix("aes-256-cbc"));
         assert!(!crypt_prefix("$abcd$x"));
