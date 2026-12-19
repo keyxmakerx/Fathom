@@ -1,0 +1,109 @@
+# F5 BIG-IP — what the paste reader reads, and what it rests on
+
+Platform `bigip` (`schema/platforms.yaml`), engine `f5` (`corpus/engines/f5/engine.yaml`), reader
+`crates/fathom-ingest/src/bigip.rs`, dictionary `corpus/dict/bigip/`. Built for F5-4 (#391,
+`docs/plans/F5-BIGIP.md`) on 2026-12-19.
+
+## Read this first: no real config was read
+
+The owner's BIG-IPs are production enterprise systems and their config cannot be shared. So every
+path in `corpus/dict/bigip/` and the sample at `crates/fathom-ingest/tests/fixtures/bigip-synthetic.conf`
+is written from **F5's tmsh reference**, whose pages give each property's syntax and print no `list`
+output. Everything below marked *unreviewed* is a reading of that syntax, not of a config off a box.
+The owner tests it on a work laptop against a local Fathom (below); what that test finds is what
+moves a claim from unreviewed to seen.
+
+## How to capture it
+
+In tmsh, `list` prints objects in the nested-brace form this reader takes, one module and type at a
+time (`list ltm virtual`, `list ltm pool`, `list net self`, `list net vlan`, `list net route`,
+`list net interface`, `list sys global-settings`); `show running-config` prints the running config
+in the same form (named on the `auth user` page's syntax, `show running-config user`). Paste the
+output as it is, prompt lines and all: a prompt line is never read as config, and a command typed at
+it (`modify auth user NAME password …`) has its credential destroyed.
+
+What is **not established** (2026-12-19): the exact `list` output of any version (indentation,
+property order, which defaults print); whether `list` inside `/Common` leaves the partition off
+names (the reader takes both); the path and first line of `bigip.conf` (the sniff also takes a paste
+starting `#TMSH-VERSION:`, a form not read on an F5 page); tmsh's `one-line` output, which this
+reader does not take.
+
+## Sources (all read 2026-12-19)
+
+| What | Where |
+|---|---|
+| `ltm virtual`: `destination [ipv4:port \| ipv6.port]`, default `any:any`; `ip-protocol`, default `any`; `pool`; `source-address-translation { type [automap \| lsn \| snat \| none] pool NAME }`; `disabled \| enabled`; `vlans`, `profiles` | docs.f5.com/cli/tmsh-reference/17.0.0/modules/ltm/ltm_virtual/ |
+| `ltm pool`: `members { node_name:port … }`, a member's `address`, `state`, `session`, `monitor`; the example `10.2.3.11:http` (a service name as the port) | …/modules/ltm/ltm_pool/ |
+| `net self`: `address ip/netmask`, `vlan NAME` (required), `traffic-group`, `allow-service` | …/modules/net/net_self/ |
+| `net vlan`: `interfaces { NAME { tagged \| untagged } }`, `tag`; "a list of tagged or untagged interfaces and trunks" | …/modules/net/net_vlan/ |
+| `net route`: `gw`, `network ip/netmask \| default \| default-inet6`, `interface`, `pool`, `blackhole` | …/modules/net/net_route/ |
+| Secrets: `auth user` (`encrypted-password`, `password`), `auth radius-server` and `auth tacacs` (`secret`), `auth ldap` (`bind-pw`), `sys snmp` (`community-name`, `auth-password`, `privacy-password`, trap `community`, `trap-community`), `sys smtp-server` (`password`), `sys file ssl-key` (`passphrase`, and a `source-path` URL that can hold a user and password), `ltm profile client-ssl` (`cert-key-chain … passphrase`, `passphrase`, `proxy-ca-passphrase`), `ltm profile server-ssl` (`passphrase`, `c3d-ca-passphrase`), `ltm monitor http` and `radius` (`password`, `secret`), `net ipsec ike-peer` (`preshared-key`, `preshared-key-encrypted`, `my-cert-key-passphrase`), `net routing bgp` (neighbor `password`: no entry, because where it nests is not established; the keyword rule destroys it under `unknown`) | the module pages under docs.f5.com/cli/tmsh-reference/17.0.0/modules/ |
+| SNMP `auth-password-encrypted` and `privacy-password-encrypted`, displayed beside the plain forms, deprecated since 14.1.0 | F5 bug 532181, cdn.f5.com/product/bugtracker/ID532181.html |
+| tmsh shows a master-key-encrypted value as `$M$…` (`secret $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==`) | F5 community thread "Hashing passwords/passphrases", community.f5.com/discussions/technicalforum/hashing-passwordspassphrases/208456 (a forum, not F5's documentation) |
+
+`docs.f5.com` is where `clouddocs.f5.com/cli/tmsh-reference/latest/` redirects (302, 2026-12-19).
+
+## What is read
+
+| tmsh | Fathom |
+|---|---|
+| `sys global-settings { hostname H }` | the device's hostname |
+| `net interface 1.1 { description … disabled }` | an interface, its description, admin state |
+| `net vlan V { tag T interfaces { 1.2 { tagged } } }` | a VLAN named V with id T; each listed interface's unit is a member |
+| `net self S { address A/N vlan V }` | an interface named S whose unit holds address A (inet or inet6 by the address) and routes VLAN V (`L3Interface`, as an Arista SVI) |
+| `net route R { gw G network N }` | a static route in the default table; `network default` is 0.0.0.0/0, `default-inet6` ::/0 |
+| `ltm pool P { members { NAME:PORT { address A } } }` | a pool, and a member at A and PORT (a service name read by the dictionary's port map; `:any` is no port) |
+| `ltm virtual V { destination A:PORT ip-protocol tcp pool P source-address-translation { type automap } }` | a virtual server: address, port, protocol, enabled, source translation, its pool (`UsesPool`) |
+| `source-address-translation { type snat pool S }`, `ltm snatpool S` | source translation `snat_pool` and `SnatFrom` to a NAT pool named S |
+
+The F5-3 trace runs on what this reads: a trace to a pasted virtual address lists each member of its
+pool and walks to it out of the self IP on the member's subnet, stopping where the paste stops
+(no port is tied to hardware). `crates/fathom-wasm/tests/trace.rs` holds it.
+
+## What is not read (each line stays on the residue list, or is destroyed)
+
+- **Route domains** (`10.1.20.11%2`): an address with `%` is not split or read (#445).
+- **HA**: traffic groups, floating self IPs (read as any self IP), device groups, config sync (#444).
+- **Trunks** (`net trunk`): a VLAN's member that is a trunk is read as an interface of the trunk's
+  name, not as an aggregate of its links.
+- Health monitors, persistence, load-balancing method, profiles, policies, iRules (an iRule's body,
+  and any `sys icall script`, `cli script`, `sys application template`, is **destroyed whole**: it is
+  a script and can hold anything), certificates and keys (a `sys file ssl-key` block is destroyed
+  whole), `ltm node` and `ltm virtual-address` objects, a virtual server's `vlans` list, SNAT pool
+  members (a NAT pool holds one address), routes by `interface`, `pool` or `blackhole`, the
+  management address (`sys management-ip`), partitions other than `/Common` (their names keep their
+  path), GTM, APM, ASM, AFM, BIG-IP Next.
+
+## Secrets
+
+The reader destroys, whatever any detector says, the rest of any run of words after a credential
+keyword: the block readers' own rule (`blockcfg::secret_from`) and every word the gate's list names
+(`redact::names_a_secret`), so no BIG-IP-only list exists to drift. `bind-pw` was added to that shared
+list (`redact.rs`, `SECRET_WORD_LIST`) when a BIG-IP config in a note kept it. A block whose opening
+line holds one is destroyed whole, and so is the next line after a credential line long enough that a
+terminal may have wrapped it (as `blockcfg.rs`), with its braces still counted so the blocks after it
+read. `corpus/dict/bigip/secrets.yaml` names each form under its label. Every line also goes to the
+gate's sweep.
+
+Tested in `crates/fathom-ingest/tests/bigip.rs` both as tmsh prints them (`$M$…`, `$6$…`) and as
+short clear values a person types or a device takes (CLAUDE.md rule 2: SNMP's passwords are "at least
+eight characters", per `sys snmp`; the rest have no stated minimum, so two to four characters);
+`after_gate.rs` proves the server's own check refuses each un-gated line, and `fathom-wasm`'s
+`platforms.rs` the paste door and the note door.
+
+## Testing it on your own laptop, with nothing leaving it
+
+The gate is Rust compiled to WebAssembly and runs in the page, so a paste is redacted before the
+browser sends anything; the page's Content-Security-Policy (`crates/fathom-server/src/client.rs`)
+lets it talk only to its own server (`connect-src 'self'`, plus the password breach check the vault
+asks, which no paste uses). Run Fathom on the laptop itself and "its own server" is `localhost`:
+
+1. While online, once: `git clone` the repository, `cp .env.example .env`, set the two variables
+   `docs/RUNNING-IT.md` names, `docker compose pull`.
+2. Then with the network off if you like: `docker compose up -d`, and open `http://localhost:8080`
+   (a browser allows the sign-in key on `localhost` over plain HTTP; `docs/RUNNING-IT.md`).
+3. New design, paste the `tmsh list` output on the canvas, check the card's "removed" line, Add.
+
+`scripts/drive-bigip-paste.mjs` does this against a real local server with every request to any
+other host blocked and recorded, and checks that none was made and that no credential is in any
+request the page sent.

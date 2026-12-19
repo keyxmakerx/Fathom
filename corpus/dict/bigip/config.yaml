@@ -1,0 +1,347 @@
+# corpus/dict/bigip/config.yaml -- an F5 BIG-IP's `tmsh list` output, or its `bigip.conf`.
+# Path shape: [ <every enclosing block's words>, <the line's words> ] as
+# crates/fathom-ingest/src/bigip.rs synthesises it from real bytes of the paste:
+#   - every block's opening line is a statement of its own: [ltm, pool, web_pool];
+#   - a leading `/Common/` is left off a name;
+#   - `ADDR:PORT` (IPv6 `ADDR.PORT`) is two segments, so a member reads
+#     [ltm, pool, P, members, 10.1.20.11, 80, address, 10.1.20.11];
+#   - words between `{` and `}` on one line are one statement each: `vlans { external }`.
+#
+# UNREVIEWED. No real BIG-IP config has been read (F5-4, 2026-12-19): every path here is
+# written from F5's tmsh reference 17.0.0 (docs.f5.com/cli/tmsh-reference/17.0.0, read
+# 2026-12-19), whose pages give each property's syntax but print no `list` output. Where
+# a page says nothing (that `list` prints a member's `address` line, the order of
+# properties) the README says so. Sources and what is not read: corpus/dict/README-bigip.md.
+platform: bigip
+source: { cite: "F5 tmsh reference 17.0.0 (docs.f5.com/cli/tmsh-reference/17.0.0/modules: ltm virtual, ltm pool, ltm snatpool, net self, net vlan, net route, net interface, sys global-settings); see corpus/dict/README-bigip.md", read_on: "2026-12-19" }
+reviewed_by: <named human>
+
+token_maps:
+  # tmsh prints a port by its service name where it has one (`ltm pool`'s own example is
+  # `10.2.3.11:http`). The numbers are IANA's well-known ports. A name not here is not
+  # read, and the line says so; `any` is no port at all and has entries of its own.
+  L4Port:
+    http: "80"
+    https: "443"
+    domain: "53"
+    ssh: "22"
+    ftp: "21"
+    smtp: "25"
+  # `ip-protocol [any | [protocol]]` (ltm virtual). IANA protocol numbers.
+  IpProtocol:
+    tcp: "6"
+    udp: "17"
+    sctp: "132"
+  # `type [ automap | lsn | snat | none ]` (ltm virtual, source-address-translation).
+  # `snat` hands the flow a SNAT pool's address; `lsn` (carrier-grade NAT) has no
+  # counterpart and is not read.
+  VirtualServerSourceTranslation:
+    automap: automap
+    snat: snat_pool
+    none: none
+
+entries:
+  # ---- the device ---------------------------------------------------------------------
+  - id: bigip/global-settings.hostname
+    path: [sys, global-settings, hostname, "$h"]
+    binds:
+      nodes:
+        - { as: n0, kind: Device, fields: [ { field: hostname, from: "$h", scalar: Identifier } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # ---- interfaces: `net interface 1.1 { … }` --------------------------------------------
+  - id: bigip/interface
+    path: [net, interface, "$i"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/interface.description
+    path: [net, interface, "$i", description, "$d"]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName }, { field: description, from: "$d", scalar: Text } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/interface.disabled
+    path: [net, interface, "$i", disabled]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName }, { field: admin_up, const_bool: false } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/interface.enabled
+    path: [net, interface, "$i", enabled]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName }, { field: admin_up, const_bool: true } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # ---- VLANs: `net vlan NAME { interfaces { 1.1 { } 1.2 { tagged } } tag 20 }` -----------
+  # BIG-IP names a VLAN and gives it a tag; a self IP and a virtual server name it.
+  - id: bigip/vlan.tag
+    path: [net, vlan, "$v", tag, "$t"]
+    binds:
+      nodes:
+        - { as: n0, kind: Vlan, key: "$v", fields: [ { field: vlan_id, from: "$t", scalar: VlanId }, { field: name, from: "$v", scalar: Identifier } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/vlan.description
+    path: [net, vlan, "$v", description, "$d"]
+    binds:
+      nodes:
+        - { as: n0, kind: Vlan, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: description, from: "$d", scalar: Text } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # A member: an interface (`1.2`) or a trunk. The VLAN's list holds both (net vlan,
+  # "interfaces"); a trunk is read as an interface of its name (README, "Not read").
+  # Tagged and untagged are both memberships; which is which is not kept.
+  - id: bigip/vlan.interface
+    path: [net, vlan, "$v", interfaces, "$i"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: "@interface_like", key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName } ] }
+        - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" }, { field: families, append_enum: Family.ethernet_switching } ] }
+        - { as: n2, kind: Vlan, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier } ] }
+      edges:
+        - { kind: VlanMember, from: n1, to: { node: n2 } }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # ---- self IPs: `net self NAME { address 10.1.20.2/24 vlan internal }` -----------------
+  # A self IP is the BIG-IP's own address on a VLAN. It is read as an interface of the self
+  # IP's name whose unit holds the address and routes the VLAN (L3Interface), the shape an
+  # Arista SVI takes (eos/svi), so the path trace finds the VLAN's ports from the address.
+  - id: bigip/self
+    path: [net, self, "$s"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$s", fields: [ { field: name, from: "$s", scalar: InterfaceName } ] }
+        - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/self.address
+    path: [net, self, "$s", address, "$a"]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$s", fields: [ { field: name, from: "$s", scalar: InterfaceName } ] }
+        - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" } ] }
+        - { as: n2, kind: Address, owner: n1, key: "$a", fields: [ { field: value, from: "$a", scalar: InterfaceAddress }, { field: family, from: "$a", scalar: FamilyOfAddress } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/self.vlan
+    path: [net, self, "$s", vlan, "$v"]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$s", fields: [ { field: name, from: "$s", scalar: InterfaceName } ] }
+        - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" } ] }
+        - { as: n2, kind: Vlan, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier } ] }
+      edges:
+        - { kind: L3Interface, from: n2, to: { node: n1 } }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # ---- static routes: `net route NAME { gw 10.1.20.1 network 10.50.0.0/16 }` ------------
+  # Two lines, one route: both key it by its name. `interface`, `pool` and `blackhole`
+  # routes are not read.
+  - id: bigip/route.gw
+    path: [net, route, "$r", gw, "$g"]
+    binds:
+      nodes:
+        - { as: ri, kind: RoutingInstance }
+        - as: route
+          kind: StaticRoute
+          owner: ri
+          key: "$r"
+          fields:
+            - { field: next_hop, next_hop: "$g" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/route.network
+    path: [net, route, "$r", network, "$n"]
+    binds:
+      nodes:
+        - { as: ri, kind: RoutingInstance }
+        - as: route
+          kind: StaticRoute
+          owner: ri
+          key: "$r"
+          fields:
+            - { field: destination, from: "$n", scalar: IpPrefix }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # `network default` and `network default-inet6` (net route, "network").
+  - id: bigip/route.network-default
+    path: [net, route, "$r", network, default]
+    binds:
+      nodes:
+        - { as: ri, kind: RoutingInstance }
+        - as: route
+          kind: StaticRoute
+          owner: ri
+          key: "$r"
+          fields:
+            - { field: destination, const_enum: "IpPrefix.0.0.0.0/0" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/route.network-default-inet6
+    path: [net, route, "$r", network, default-inet6]
+    binds:
+      nodes:
+        - { as: ri, kind: RoutingInstance }
+        - as: route
+          kind: StaticRoute
+          owner: ri
+          key: "$r"
+          fields:
+            - { field: destination, const_enum: "IpPrefix.::/0" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # ---- pools: `ltm pool NAME { members { 10.1.20.11:80 { address 10.1.20.11 } } }` --------
+  - id: bigip/pool
+    path: [ltm, pool, "$p"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: LbPool, key: "$p", fields: [ { field: name, from: "$p", scalar: Identifier } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # A member's name is a node name and a port; the node may be named for its address or
+  # not (`ltm pool`, "members"), so the member is read from its `address` line, which
+  # says the address whatever the name is.
+  - id: bigip/pool.member.address
+    path: [ltm, pool, "$p", members, "$m", "$port", address, "$a"]
+    binds:
+      nodes:
+        - { as: n0, kind: LbPool, key: "$p", fields: [ { field: name, from: "$p", scalar: Identifier } ] }
+        - { as: n1, kind: LbPoolMember, owner: n0, key: ["$m", "$port"], fields: [ { field: address, from: "$a", scalar: IpAddr }, { field: port, from: "$port", scalar: L4Port } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # `:any` is no port: the member takes the flow's own (LbPoolMember.port, absent).
+  - id: bigip/pool.member.address-any-port
+    path: [ltm, pool, "$p", members, "$m", any, address, "$a"]
+    binds:
+      nodes:
+        - { as: n0, kind: LbPool, key: "$p", fields: [ { field: name, from: "$p", scalar: Identifier } ] }
+        - { as: n1, kind: LbPoolMember, owner: n0, key: "$m", fields: [ { field: address, from: "$a", scalar: IpAddr } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # ---- SNAT pools: `ltm snatpool NAME { members { 203.0.113.50 } }` ----------------------
+  # The pool a virtual server's `source-address-translation { type snat pool NAME }` takes
+  # its source address from. Its members are not read: NatPool holds one address or range.
+  - id: bigip/snatpool
+    path: [ltm, snatpool, "$n"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: NatPool, key: "$n", fields: [ { field: name, from: "$n", scalar: Identifier }, { field: nat_type, const_enum: "NatPoolNatType.source" } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # ---- virtual servers: `ltm virtual NAME { destination 203.0.113.10:80 pool web … }` -----
+  - id: bigip/virtual
+    path: [ltm, virtual, "$v"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/virtual.destination
+    path: [ltm, virtual, "$v", destination, "$a", "$port"]
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: destination, from: "$a", scalar: IpAddr }, { field: port, from: "$port", scalar: L4Port } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # `destination 203.0.113.10:any`: every port, which VirtualServer.port says by its absence.
+  - id: bigip/virtual.destination-any-port
+    path: [ltm, virtual, "$v", destination, "$a", any]
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: destination, from: "$a", scalar: IpAddr } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/virtual.ip-protocol
+    path: [ltm, virtual, "$v", ip-protocol, "$p"]
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: protocol, from: "$p", scalar: IpProtocol } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # `ip-protocol any`: VirtualServer.protocol absent says any.
+  - id: bigip/virtual.ip-protocol-any
+    path: [ltm, virtual, "$v", ip-protocol, any]
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/virtual.disabled
+    path: [ltm, virtual, "$v", disabled]
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: enabled, const_bool: false } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/virtual.enabled
+    path: [ltm, virtual, "$v", enabled]
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: enabled, const_bool: true } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/virtual.pool
+    path: [ltm, virtual, "$v", pool, "$p"]
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier } ] }
+      edges:
+        - { kind: UsesPool, from: n0, to: { by_name: { kind: LbPool, from: "$p" } } }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/virtual.source-address-translation.type
+    path: [ltm, virtual, "$v", source-address-translation, type, "$t"]
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: source_translation, from: "$t", scalar: VirtualServerSourceTranslation } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/virtual.source-address-translation.pool
+    path: [ltm, virtual, "$v", source-address-translation, pool, "$p"]
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier } ] }
+      edges:
+        - { kind: SnatFrom, from: n0, to: { by_name: { kind: NatPool, from: "$p" } } }
+    versions: "*"
+    reviewed_by: <named human>

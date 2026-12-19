@@ -34,6 +34,8 @@ no entry describes is destroyed, because pfSense stores keys and passwords base6
 
 **Paste: Arista EOS (engine, 2026-11-02, sign-off r96 round 1).** An EOS `show running-config` is read by the same front end in its `EOS` dialect, picked by `EthernetN` ports beside a `Port-ChannelN` or `ManagementN` and no `version` line. See: `corpus/dict/README-eos.md`.
 
+**Paste: F5 BIG-IP (engine, 2026-12-19, unverified, built from synthetic samples only).** A BIG-IP `list` or `show running-config` in tmsh syntax has its own front end, `fathom-ingest/src/bigip.rs`, picked by a `#TMSH-VERSION:` line or an unindented `ltm virtual`/`net self`-style block opener. It reads the hostname, interfaces, VLANs, self IPs, static routes, pools and their members, SNAT pools and virtual servers; iRules and other scripts are destroyed whole. See: `corpus/dict/README-bigip.md`.
+
 **The server.** `crates/fathom-server` starts, answers a health check through a real PostgreSQL, shuts down cleanly, and runs as the one plain-HTTP published port of a composed stack, behind the operator's own TLS-terminating proxy.
 
 **Encrypted design storage** (migration 0007). A master key (file, `command://` or `env://`;

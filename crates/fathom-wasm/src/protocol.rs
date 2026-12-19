@@ -504,7 +504,7 @@ pub const ERR_REDACTION_UNPROVEN: u16 = 24;
 /// The platforms a paste frame's flag byte can name, in bits 1..=4 (value 0 = detect;
 /// bit 0 is `confirm`; bits 5..=7 must be clear). Append-only, like the opcode table; `client/src/engine/frames.ts`
 /// mirrors it and a test holds the two together.
-pub const PASTE_PLATFORMS: [&str; 10] = [
+pub const PASTE_PLATFORMS: [&str; 11] = [
     "junos-srx",
     "junos-ex",
     "edgeos",
@@ -515,6 +515,7 @@ pub const PASTE_PLATFORMS: [&str; 10] = [
     "omada-sw",
     "unifi-sw",
     "eos",
+    "bigip",
 ];
 
 /// The platform a paste frame's flag byte names, `None` for detect. Any other bit set
@@ -523,7 +524,7 @@ pub fn paste_platform(flags: u8) -> Result<Option<&'static str>, Vec<u8>> {
     let code = usize::from(flags >> 1);
     match code {
         0 => Ok(None),
-        1..=10 if flags & 0xe0 == 0 => Ok(Some(PASTE_PLATFORMS[code - 1])),
+        1..=11 if flags & 0xe0 == 0 => Ok(Some(PASTE_PLATFORMS[code - 1])),
         _ => Err(encode_error(
             ERR_PASTE_FRAME,
             &format!("the paste flag byte {flags:#04x} names no platform this build knows"),

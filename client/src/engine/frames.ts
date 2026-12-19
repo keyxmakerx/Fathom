@@ -81,8 +81,8 @@ export function packDict(dict: PlatformDictionary): Uint8Array {
 
 /** The platforms a paste can name, in the order `protocol.rs`'s `PASTE_PLATFORMS`
  * lists them (a test holds the two together). The flag byte carries confirm in bit
- * 0 and the 1-based index here in bits 1-3; no platform means the engine detects. */
-export const PASTE_PLATFORMS = ['junos-srx', 'junos-ex', 'edgeos', 'opnsense', 'routeros', 'pfsense', 'linux-host', 'omada-sw', 'unifi-sw', 'eos'] as const;
+ * 0 and the 1-based index here in bits 1-4; no platform means the engine detects. */
+export const PASTE_PLATFORMS = ['junos-srx', 'junos-ex', 'edgeos', 'opnsense', 'routeros', 'pfsense', 'linux-host', 'omada-sw', 'unifi-sw', 'eos', 'bigip'] as const;
 export type PastePlatform = (typeof PASTE_PLATFORMS)[number];
 
 /** The platform names as a person says them, for the "which device is this from?" question and a refusal. */
@@ -97,6 +97,7 @@ export const PLATFORM_WORDS: Readonly<Record<PastePlatform, string>> = {
   'omada-sw': 'TP-Link Omada switch',
   'unifi-sw': 'UniFi switch',
   eos: 'Arista EOS',
+  bigip: 'F5 BIG-IP',
 };
 
 /** `OP_PASTE`'s frame (`shell.rs`'s `Shell::paste`): an 8-byte little-endian

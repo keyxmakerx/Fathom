@@ -1,0 +1,381 @@
+//! `corpus/dict/bigip/` through `crates/fathom-ingest/src/bigip.rs`: an F5 BIG-IP's `tmsh list`
+//! output in, interfaces, VLANs, self IPs, static routes, pools, members and virtual servers out,
+//! and no credential anywhere in what comes back.
+//!
+//! The paste is SYNTHETIC (`tests/fixtures/bigip-synthetic.conf`): no real BIG-IP config could be
+//! shared (F5-4, 2026-12-19), so it is written from F5's tmsh reference 17.0.0, and its shape is
+//! unreviewed (corpus/dict/README-bigip.md). CLAUDE.md rule 2: the credentials in it come twice,
+//! as tmsh prints them encrypted (`$M$…`, `$6$…`) and, below, as short clear values a person types
+//! at a prompt or a device takes, which trip no shape detector, so only the keyword catches them.
+
+use std::path::{Path, PathBuf};
+
+use fathom_ingest::bigip::{ingest_bigip, looks_like_bigip};
+use fathom_ingest::blockcfg::{looks_like_eos, looks_like_tplink, looks_like_unifi};
+use fathom_ingest::dict::Dictionary;
+use fathom_ingest::frame::LineOutcome;
+use fathom_ingest::IngestOutput;
+use fathom_ir::generated::ir_types::{EdgeKind, NodeKind};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the crate lives two levels under the repo root")
+        .to_path_buf()
+}
+
+fn config() -> String {
+    std::fs::read_to_string(
+        repo_root().join("crates/fathom-ingest/tests/fixtures/bigip-synthetic.conf"),
+    )
+    .expect("the sample ships")
+}
+
+fn read(paste: &str) -> IngestOutput {
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    ingest_bigip(paste.as_bytes(), &dict).expect("within the caps")
+}
+
+/// Every credential in the sample, by a piece of it no marker or kept word contains.
+const SECRETS: [&str; 20] = [
+    "Qm9ndXNSYWRpdXNTZWNyZXQ", // auth radius-server secret
+    "U3ludGhldGljVGFjYWNz",    // auth tacacs secret
+    "U3ludGhMZGFwQmluZA",      // auth ldap bind-pw
+    "Rk3vQm1x",                // auth user admin: the hash's salt
+    "Y2l0aGlzaXNub3Rh",        // and its hash
+    "pQ7wN2zA",
+    "c2Vjb25kZmFrZWhh",
+    "U3ludGhNb25pdG9y",         // ltm monitor http password
+    "U3ludGhQYXNzcGhyYXNl",     // client-ssl cert-key-chain passphrase
+    "YWRtaW46cGFzc3dvcmQ",      // inside an iRule
+    "U3ludGhQc2tFbmNyeXB0ZWQ",  // ike-peer preshared-key-encrypted
+    "K3yFtpPw",                 // a password inside a key's source-path URL
+    "U3ludGhLZXlQYXNzcGhyYXNl", // ssl-key passphrase
+    "U3ludGhTbXRwUGFzcw",       // smtp-server password
+    "Lab-RO-2026",              // snmp community-name
+    "U3ludGhUcmFwQXV0aA",       // snmp v3 trap auth-password
+    "U3ludGhUcmFwUHJpdg",       // and privacy-password
+    "Trap-C0mm",                // snmp v2c trap community
+    "U3ludGhVc2VyQXV0aA",       // snmp user auth-password
+    "U3ludGhVc2VyUHJpdg",       // and privacy-password
+];
+
+fn names(out: &IngestOutput, kind: NodeKind) -> Vec<String> {
+    out.fragment
+        .nodes
+        .iter()
+        .filter(|n| n.kind == kind)
+        .map(|n| format!("{:?}", n.fields))
+        .collect()
+}
+
+fn index_of(out: &IngestOutput, kind: NodeKind, has: &str) -> u32 {
+    out.fragment
+        .nodes
+        .iter()
+        .position(|n| n.kind == kind && format!("{:?}", n.fields).contains(has))
+        .unwrap_or_else(|| panic!("no {kind:?} with {has}")) as u32
+}
+
+fn edge(out: &IngestOutput, kind: EdgeKind, from: u32, to: u32) -> bool {
+    out.fragment
+        .edges
+        .iter()
+        .any(|e| e.kind == kind && e.from.0 == from && e.to.0 == to)
+}
+
+/// The unit a node owns.
+fn unit_of(out: &IngestOutput, owner: u32) -> u32 {
+    out.fragment
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::LogicalUnit && n.owner.map(|o| o.0) == Some(owner))
+        .unwrap_or_else(|| panic!("node {owner} has no unit")) as u32
+}
+
+#[test]
+fn the_sniff_takes_bigip_and_nothing_else() {
+    let paste = config();
+    assert!(looks_like_bigip(paste.as_bytes()));
+    assert!(!looks_like_eos(paste.as_bytes()));
+    assert!(!looks_like_tplink(paste.as_bytes()));
+    assert!(!looks_like_unifi(paste.as_bytes()));
+    // One object is enough, with no version line: what `list ltm virtual` prints.
+    assert!(looks_like_bigip(
+        b"ltm virtual vs_web {\n    destination 203.0.113.10:80\n}\n"
+    ));
+    // Junos in curly-brace form opens blocks with one word; an EOS config has no braces.
+    let junos =
+        "system {\n    host-name r1;\n}\ninterfaces {\n    ge-0/0/0 {\n        unit 0;\n    }\n}\n";
+    assert!(!looks_like_bigip(junos.as_bytes()));
+    let eos = "hostname leaf1\n!\ninterface Ethernet1\n   ip address 10.0.0.1/31\n!\n";
+    assert!(!looks_like_bigip(eos.as_bytes()));
+    // An indented object is a property of something else, not a BIG-IP object.
+    assert!(!looks_like_bigip(b"    ltm pool p {\n"));
+}
+
+#[test]
+fn every_credential_in_the_sample_is_destroyed() {
+    let out = read(&config());
+    let text = out.capture.text();
+    let all = format!("{text}\n{:?}", out.fragment);
+    for secret in SECRETS {
+        assert!(!all.contains(secret), "{secret:?} survived:\n{text}");
+    }
+    assert!(
+        !text.contains("$M$"),
+        "an encrypted value survived:\n{text}"
+    );
+    assert!(!text.contains("$6$"), "a password hash survived:\n{text}");
+    // What is read, and what is merely not secret, stays.
+    for kept in [
+        "hostname bigip-r4600-a.example.net",
+        "destination /Common/203.0.113.10:80",
+        "address 10.1.20.11",
+        "/Common/web2:http",
+        "gw 203.0.113.1",
+        "tag 4093",
+    ] {
+        assert!(text.contains(kept), "{kept} was destroyed:\n{text}");
+    }
+}
+
+/// CLAUDE.md rule 2: each property F5 names a credential, holding a short clear value of the kind
+/// a person types (`modify … password X` at the prompt, a two-letter community), in the nesting
+/// the sample uses. None trips a shape detector, so only the keyword can catch it.
+#[test]
+fn short_clear_credentials_are_destroyed_by_their_keyword() {
+    let cases: [(&str, &str); 22] = [
+        ("auth user u1 {\n    encrypted-password Ab12\n}\n", "Ab12"),
+        ("auth user u1 {\n    password Ab12\n}\n", "Ab12"),
+        ("auth radius-server r1 {\n    secret Ab12\n    server 10.9.0.20\n}\n", "Ab12"),
+        ("auth tacacs t1 {\n    secret Ab12\n}\n", "Ab12"),
+        ("auth ldap l1 {\n    bind-pw Ab12\n}\n", "Ab12"),
+        ("sys snmp {\n    communities {\n        c1 {\n            community-name pb\n        }\n    }\n}\n", "pb"),
+        ("sys snmp {\n    users {\n        u1 {\n            auth-password Au12cd34\n            privacy-password Pr12cd34\n        }\n    }\n}\n", "12cd34"),
+        ("sys snmp {\n    users {\n        u1 {\n            auth-password-encrypted Au12\n            privacy-password-encrypted Pr12\n        }\n    }\n}\n", "12"),
+        ("sys snmp {\n    traps {\n        t1 {\n            community pb\n            host 10.9.0.31\n        }\n    }\n}\n", "pb"),
+        ("sys snmp {\n    v2-traps {\n        t1 {\n            community pb\n        }\n    }\n}\n", "pb"),
+        ("sys snmp {\n    trap-community pb\n}\n", "pb"),
+        ("sys smtp-server s1 {\n    password Ab12\n}\n", "Ab12"),
+        ("sys file ssl-key k.key {\n    passphrase Ab12\n}\n", "Ab12"),
+        ("ltm profile client-ssl p1 {\n    cert-key-chain {\n        c1 {\n            passphrase Ab12\n        }\n    }\n}\n", "Ab12"),
+        ("ltm profile client-ssl p1 {\n    proxy-ca-passphrase Ab12\n}\n", "Ab12"),
+        ("ltm profile server-ssl p1 {\n    passphrase Ab12\n    c3d-ca-passphrase Cd34\n}\n", "Ab12"),
+        ("ltm monitor http m1 {\n    password Ab12\n    username probe\n}\n", "Ab12"),
+        ("ltm monitor radius m1 {\n    secret Ab12\n}\n", "Ab12"),
+        ("net ipsec ike-peer p1 {\n    preshared-key Ab12\n}\n", "Ab12"),
+        ("net ipsec ike-peer p1 {\n    my-cert-key-passphrase Ab12\n}\n", "Ab12"),
+        // Typed at the prompt, and a quoted value with a space and a brace in it.
+        ("root@(bigip1)(cfg-sync Standalone)(Active)(/Common)(tmos)# modify auth user ops1 password Ab12\n", "Ab12"),
+        ("auth user u1 {\n    password \"Ab 1} 2\"\n}\n", "Ab 1"),
+    ];
+    for (paste, secret) in cases {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(secret), "{secret:?} survived:\n{text}");
+    }
+    let out = read("ltm profile server-ssl p1 {\n    c3d-ca-passphrase Cd34\n}\n");
+    assert!(!out.capture.text().contains("Cd34"));
+}
+
+/// A value that runs past its line, a long credential line a terminal may have wrapped, and the
+/// body of an iRule: each is destroyed whole, and the blocks after it still read.
+#[test]
+fn what_cannot_be_read_line_by_line_is_destroyed_and_the_rest_still_reads() {
+    let paste = "\
+auth user u1 {
+    password \"Ab12
+cd34\"
+    shell none
+}
+sys snmp {
+    users {
+        u1 {
+            auth-password Au12cd34Au12cd34Au12cd34Au12cd34Au12cd34Au12cd34Au12cd34Au
+12cd34Wrapped
+        }
+    }
+}
+ltm rule r1 {
+    when HTTP_REQUEST {
+        set p \"Pw12\\}\"
+    }
+}
+ltm pool after {
+    members {
+        10.1.20.11:80 {
+            address 10.1.20.11
+        }
+    }
+}
+";
+    let out = read(paste);
+    let text = out.capture.text();
+    for secret in ["Ab12", "cd34\"", "Au12cd34", "Wrapped", "Pw12"] {
+        assert!(!text.contains(secret), "{secret:?} survived:\n{text}");
+    }
+    assert!(
+        names(&out, NodeKind::LbPoolMember)
+            .iter()
+            .any(|m| m.contains("10.1.20.11")),
+        "the pool after them reads:\n{text}"
+    );
+}
+
+#[test]
+fn the_device_its_interfaces_vlans_and_self_ips_are_read() {
+    let out = read(&config());
+    assert!(format!("{:?}", names(&out, NodeKind::Device)).contains("bigip-r4600-a.example.net"));
+    let ifaces = names(&out, NodeKind::Interface).join(" ");
+    for want in [
+        "\"1.1\"",
+        "\"1.2\"",
+        "\"1.3\"",
+        "uplink to edge",
+        "self_internal",
+    ] {
+        assert!(ifaces.contains(want), "{want} not read: {ifaces}");
+    }
+    let disabled = index_of(&out, NodeKind::Interface, "\"1.3\"");
+    assert!(format!("{:?}", out.fragment.nodes[disabled as usize].fields).contains("Bool(false)"));
+
+    // 1.2 carries VLAN internal (tag 20); the self IP's unit routes it and holds 10.1.20.2/24.
+    let internal = index_of(&out, NodeKind::Vlan, "\"internal\"");
+    assert!(format!("{:?}", out.fragment.nodes[internal as usize].fields).contains("VlanId(20)"));
+    let port = index_of(&out, NodeKind::Interface, "\"1.2\"");
+    assert!(edge(
+        &out,
+        EdgeKind::VlanMember,
+        unit_of(&out, port),
+        internal
+    ));
+    let selfip = index_of(&out, NodeKind::Interface, "self_internal");
+    let unit = unit_of(&out, selfip);
+    assert!(edge(&out, EdgeKind::L3Interface, internal, unit));
+    let addr = out
+        .fragment
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Address && n.owner.map(|o| o.0) == Some(unit))
+        .expect("the self IP's address");
+    let fields = format!("{:?}", addr.fields);
+    assert!(
+        fields.contains("10.1.20.2") && fields.contains("Inet"),
+        "{fields}"
+    );
+}
+
+#[test]
+fn an_ipv6_self_ip_is_an_inet6_address() {
+    let out = read("net self s6 {\n    address 2001:db8:20::2/64\n    vlan internal\n}\n");
+    let addr = names(&out, NodeKind::Address).join(" ");
+    assert!(addr.contains("Inet6"), "{addr}");
+}
+
+#[test]
+fn static_routes_are_read_by_name_and_a_default_is_every_address() {
+    let out = read(&config());
+    let routes = names(&out, NodeKind::StaticRoute).join("\n");
+    assert!(
+        routes.contains("addr: 0.0.0.0, len: 0") && routes.contains("203.0.113.1"),
+        "{routes}"
+    );
+    assert!(
+        routes.contains("addr: 10.50.0.0, len: 16") && routes.contains("10.1.20.1"),
+        "{routes}"
+    );
+    assert_eq!(names(&out, NodeKind::StaticRoute).len(), 2);
+}
+
+#[test]
+fn pools_members_and_virtual_servers_are_read() {
+    let out = read(&config());
+    let pools = names(&out, NodeKind::LbPool).join(" ");
+    assert!(
+        pools.contains("web_pool") && pools.contains("api_pool"),
+        "{pools}"
+    );
+    // Four members, each by its address line; a service name is its port.
+    let members = names(&out, NodeKind::LbPoolMember);
+    assert_eq!(members.len(), 4, "{members:?}");
+    let web = index_of(&out, NodeKind::LbPool, "web_pool");
+    let web2 = out
+        .fragment
+        .nodes
+        .iter()
+        .find(|n| {
+            n.kind == NodeKind::LbPoolMember && format!("{:?}", n.fields).contains("10.1.20.12")
+        })
+        .expect("web2");
+    assert_eq!(web2.owner.map(|o| o.0), Some(web));
+    assert!(
+        format!("{:?}", web2.fields).contains("L4Port(80)"),
+        "`web2:http` is port 80"
+    );
+    assert!(members
+        .iter()
+        .any(|m| m.contains("10.1.30.21") && m.contains("L4Port(443)")));
+
+    let vs = |name: &str| {
+        let at = index_of(&out, NodeKind::VirtualServer, &format!("\"{name}\""));
+        (at, format!("{:?}", out.fragment.nodes[at as usize].fields))
+    };
+    let (web_vs, f) = vs("vs_web");
+    assert!(
+        f.contains("203.0.113.10") && f.contains("L4Port(80)") && f.contains("IpProtocol(6)"),
+        "{f}"
+    );
+    assert!(f.contains("Automap"), "{f}");
+    assert!(edge(&out, EdgeKind::UsesPool, web_vs, web));
+    let (api_vs, f) = vs("vs_api");
+    assert!(f.contains("SnatPool"), "{f}");
+    let snat = index_of(&out, NodeKind::NatPool, "snat_out");
+    assert!(edge(&out, EdgeKind::SnatFrom, api_vs, snat));
+    let (_, f) = vs("vs_dns");
+    assert!(
+        f.contains("L4Port(53)") && f.contains("IpProtocol(17)") && f.contains("Bool(false)"),
+        "{f}"
+    );
+    // `:any` and `ip-protocol any` leave the port and the protocol unsaid.
+    let (_, f) = vs("vs_any");
+    assert!(
+        f.contains("203.0.113.13") && !f.contains("L4Port") && !f.contains("IpProtocol"),
+        "{f}"
+    );
+    assert!(
+        out.fragment.pending.is_empty(),
+        "{:?}",
+        out.fragment.pending
+    );
+}
+
+/// A route domain (`%2`) is not read yet (#445): the member is not made up from half its address.
+#[test]
+fn a_route_domain_address_is_left_unread() {
+    let out = read("ltm pool p {\n    members {\n        10.1.20.11%2:80 {\n            address 10.1.20.11%2\n        }\n    }\n}\n");
+    assert!(names(&out, NodeKind::LbPoolMember).is_empty());
+    assert!(out.ledger.lines.iter().any(|l| !matches!(
+        l.outcome,
+        LineOutcome::Bound { .. } | LineOutcome::Header { .. } | LineOutcome::Blank
+    )));
+}
+
+/// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
+/// read the same, and a name in another partition keeps its path.
+#[test]
+fn a_name_reads_the_same_with_or_without_common() {
+    let bare = read("ltm pool web_pool {\n}\nltm virtual vs {\n    destination 203.0.113.10:80\n    pool web_pool\n}\n");
+    let full = read("ltm pool /Common/web_pool {\n}\nltm virtual /Common/vs {\n    destination /Common/203.0.113.10:80\n    pool /Common/web_pool\n}\n");
+    for out in [&bare, &full] {
+        assert_eq!(names(out, NodeKind::LbPool).len(), 1);
+        let pool = index_of(out, NodeKind::LbPool, "\"web_pool\"");
+        let vs = index_of(out, NodeKind::VirtualServer, "\"vs\"");
+        assert!(edge(out, EdgeKind::UsesPool, vs, pool));
+    }
+    let other = read("ltm pool /Tenant1/web_pool {\n}\n");
+    assert!(names(&other, NodeKind::LbPool)
+        .join(" ")
+        .contains("/Tenant1/web_pool"));
+}

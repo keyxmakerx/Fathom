@@ -4284,6 +4284,11 @@ async fn a_capture_carrying_a_space_separated_real_device_credential_refuses_the
         (301u128, "snmp-server community s3cr3tR0 RO"),
         (302, "enable secret cisco123"),
         (303, "crypto isakmp key Sh4redS3cret address 10.0.0.1"),
+        // F5 BIG-IP's `tmsh list` forms (F5-4): a master-key-encrypted secret, an SNMP
+        // community, and a password typed in clear at the tmsh prompt.
+        (304, "    secret $M$Ti$Jh/EsK9GLFOp02s5m8kgjg=="),
+        (305, "            community-name Pub1ic"),
+        (306, "modify auth user ops1 password Ops1Clear"),
     ] {
         let capture_payload = a_payload_with_capture_text(seed, line);
         let (status, body) = call(

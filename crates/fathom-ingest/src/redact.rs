@@ -234,7 +234,7 @@ impl DetectorSet {
 /// Closing it needs a value-shaped rule — a URL with a userinfo component is a
 /// credential wherever it appears — which is a different instrument from this
 /// list and is not built.
-pub const SECRET_WORD_LIST: [&str; 32] = [
+pub const SECRET_WORD_LIST: [&str; 33] = [
     "key",
     "keys",
     "key-string",
@@ -297,6 +297,10 @@ pub const SECRET_WORD_LIST: [&str; 32] = [
     // a TP-Link line inside a paste read as another platform, or in a note, kept its `cpwd`.
     "cpwd",
     "epwd",
+    // F5 BIG-IP's LDAP search account password, `auth ldap NAME { bind-pw … }` (tmsh reference
+    // 17.0.0, `auth ldap`, read 2026-12-19; `bigip/secrets.yaml`). Added 2026-12-19 when a BIG-IP
+    // config in a note kept it: its parts, `bind` and `pw`, are neither a word here.
+    "bind-pw",
 ];
 
 // ---------------------------------------------------------------------------

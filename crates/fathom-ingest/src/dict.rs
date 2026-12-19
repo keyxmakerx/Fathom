@@ -642,6 +642,16 @@ pub(crate) enum ValueTy {
     DnsServerSoftware,
     /// `DnsServer.role` (`DnsServerRole.resolver`).
     DnsServerRole,
+    // --- load balancers (schema 0.43, F5-4) ------------------------------------
+    /// `VirtualServer.protocol`: an IP protocol number. A vendor's word for it (`tcp`) goes
+    /// through the dictionary's `IpProtocol` token map first.
+    IpProtocol,
+    /// `VirtualServer.source_translation`, through the dictionary's token map of the same
+    /// name (BIG-IP's `snat` is the schema's `snat_pool`).
+    VirtualServerSourceTranslation,
+    /// `Address.family`, read off the address itself (`10.1.20.2/24` is inet, `2001:db8::2/64`
+    /// inet6), for a platform that writes both with one keyword (BIG-IP's `net self … address`).
+    FamilyOfAddress,
     /// A bare address read as the prefix of that one host (`192.168.1.10` is
     /// `192.168.1.10/32`, `2001:db8::1` is `2001:db8::1/128`). An address
     /// with a `/` in it is not one: it fails, and a network is read as one.
@@ -689,6 +699,9 @@ impl ValueTy {
             "DnsServerSoftware" => ValueTy::DnsServerSoftware,
             "DnsServerRole" => ValueTy::DnsServerRole,
             "HostPrefix" => ValueTy::HostPrefix,
+            "IpProtocol" => ValueTy::IpProtocol,
+            "VirtualServerSourceTranslation" => ValueTy::VirtualServerSourceTranslation,
+            "FamilyOfAddress" => ValueTy::FamilyOfAddress,
             _ => return None,
         })
     }
@@ -710,6 +723,12 @@ impl ValueTy {
             // NAT, `onetoone` is static. Junos writes the type itself, so its
             // dictionary defines no such map and the word is read as it is.
             ValueTy::NatRuleSetNatType => Some("NatRuleSetNatType"),
+            // BIG-IP writes a port and a protocol by name (`10.2.3.11:http`, `ip-protocol tcp`;
+            // F5 tmsh reference 17.0.0, `ltm pool` and `ltm virtual`, read 2026-12-19). A
+            // dictionary with no such map reads the word as it is, and a name fails the number.
+            ValueTy::L4Port => Some("L4Port"),
+            ValueTy::IpProtocol => Some("IpProtocol"),
+            ValueTy::VirtualServerSourceTranslation => Some("VirtualServerSourceTranslation"),
             _ => None,
         }
     }
@@ -3130,6 +3149,7 @@ mod tests {
     /// Values are short passwords a device takes, which trip no shape detector.
     #[test]
     fn every_block_pack_secret_is_caught_by_every_gate() {
+        use crate::bigip::ingest_bigip;
         use crate::blockcfg::{ingest_blockcfg, ingest_eos, ingest_unifi};
         use crate::iproute::ingest_iproute;
         let load = |p: &str| Dictionary::load_platform(&repo_root(), p).expect("ships");
@@ -3137,18 +3157,20 @@ mod tests {
             .iter()
             .map(|p| load(p))
             .collect();
-        let (eos, omada, unifi, host) = (
+        let (eos, omada, unifi, host, bigip) = (
             load("eos"),
             load("omada-sw"),
             load("unifi-sw"),
             load("linux-host"),
+            load("bigip"),
         );
         type Read = fn(&[u8], &Dictionary) -> Result<crate::IngestOutput, crate::IngestRefusal>;
-        let readers: [(&str, &Dictionary, Read); 4] = [
+        let readers: [(&str, &Dictionary, Read); 5] = [
             ("eos", &eos, ingest_eos),
             ("omada-sw", &omada, ingest_blockcfg),
             ("unifi-sw", &unifi, ingest_unifi),
             ("linux-host", &host, ingest_iproute),
+            ("bigip", &bigip, ingest_bigip),
         ];
         let gated = |line: &str, secrets: &[&str]| {
             let paste = format!(
