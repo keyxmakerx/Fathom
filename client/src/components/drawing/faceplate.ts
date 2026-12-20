@@ -267,8 +267,12 @@ const CONNECTOR_NAMES: Record<string, string> = {
   usb: 'USB',
 };
 
+/** What a port whose connector was never said shows (a pasted BIG-IP's `1.1`: the schema's connector is 0..1). */
+export const UNKNOWN_CONNECTOR = 'connector not known';
+
 export function connectorName(connector: string): string {
   const key = connector.trim().toLowerCase().replace('+', '_plus');
+  if (key === '') return UNKNOWN_CONNECTOR;
   return CONNECTOR_NAMES[key] ?? connector.toUpperCase();
 }
 

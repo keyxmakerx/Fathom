@@ -149,7 +149,9 @@ function withPorts(doc: Document, deviceId: string, chassisId: string, names: re
     if (made.size >= MAX_PORTS) break;
     if (!jackName(name, platform) || made.has(name)) continue;
     const before = new Set(working.nodes.map((n) => n.id));
-    working = addSketchPort(working, chassisId, { label: name, connector: platform !== 'bigip' && FAST.test(name) ? 'sfp_plus' : 'rj45', face: 'front' }, opts);
+    // A BIG-IP's `1.1` says nothing about the optic in it, so its connector is left unset.
+    const connector = platform === 'bigip' ? undefined : FAST.test(name) ? 'sfp_plus' : 'rj45';
+    working = addSketchPort(working, chassisId, { label: name, ...(connector ? { connector } : {}), face: 'front' }, opts);
     const port = working.nodes.find((n) => !before.has(n.id) && parseNodeId(n.id).kind === 'PhysicalPort');
     if (port) made.set(name, port.id);
   }

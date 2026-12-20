@@ -130,12 +130,32 @@ sys global-settings {
     const device = p.addDoc.nodes.find((n) => parseNodeId(n.id).kind === 'Device')!;
     const ports = p.addDoc.nodes.filter((n) => parseNodeId(n.id).kind === 'PhysicalPort');
     expect(ports.map((n) => n.fields['PhysicalPort.label']?.value).sort()).toEqual(['1.1', '1.2', 'mgmt']);
+    // `1.1` says nothing about the optic in it, so no connector is claimed.
+    expect(ports.map((n) => n.fields['PhysicalPort.connector'])).toEqual([undefined, undefined, undefined]);
     for (const port of ports) {
       const tie = edgesIn(p.addDoc, port.id, 'Occupies');
       expect(tie.length).toBe(1);
       expect(findNode(p.addDoc, tie[0].from)!.fields['Interface.name']?.value).toBe(port.fields['PhysicalPort.label']?.value);
     }
     expect(tiePlan(p.addDoc, device.id, [])!.rows.map((r) => r.name)).toEqual([]);
+  });
+
+  it('adds a port for each VIPRION blade interface, 1/1.2 and 1/mgmt included', () => {
+    // VIPRION 2200 platform guide (techdocs.f5.com pg-viprion-2200, read 2026-12-20): "interface 1/1.2 (slot 1,
+    // interface 1.2)", and "1/mgmt" in its example output.
+    const VIPRION = `#TMSH-VERSION: 17.1.1
+net interface 1/1.1 { }
+net interface 1/1.2 { }
+net interface 2/1.1 { }
+net interface 1/mgmt { }
+sys global-settings {
+    hostname viprion-lab.example.net
+}
+`;
+    const p = previewPaste(mirror, emptyDocument(), VIPRION, { x: 40, y: 80 });
+    expect(p.platform).toBe('bigip');
+    const labels = p.addDoc.nodes.filter((n) => parseNodeId(n.id).kind === 'PhysicalPort').map((n) => n.fields['PhysicalPort.label']?.value);
+    expect(labels.sort()).toEqual(['1/1.1', '1/1.2', '1/mgmt', '2/1.1']);
   });
 
   it('still reads a dot as a unit on every other platform', () => {

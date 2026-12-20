@@ -88,8 +88,12 @@ export function deviceOf(doc: Document, id: string): string | null {
 const PHYSICAL_NAME = /^(ge|xe|et|fe|me|fxp|em|eth|ether|gi|gig|fa|te|ten|port|lan|wan|sfp|igb|ix|vtnet|re)[-/]?\d/i;
 const JACK_FORMS = new Set(['ethernet', 'serial', 'management']);
 /** BIG-IP names a port by slot and port, `1.1`, and its management port `mgmt` (F5 tmsh reference 17.0.0, net
- * interface, read 2026-12-20). A self IP or a trunk carries a name of its own and is not a jack. */
-const BIGIP_PORT = /^(\d+\.\d+|mgmt)$/;
+ * interface, read 2026-12-20); split 40GbE ports keep that form (F5 bug 421332: 2.1 to 2.4, and 1.1 to 1.16, read
+ * 2026-12-20). A VIPRION puts the blade's slot in front, `1/1.2` and `1/mgmt` (VIPRION 2200 platform guide, read
+ * 2026-12-20). A self IP or a trunk carries a name of its own and is not a jack. Not established, so not read as
+ * jacks unless they take these forms: the virtual interfaces a tenant on VELOS or an r5000 and up sees (the F5OS
+ * training pages show them only in pictures). F5OS's own `1.0` and `1/1.0` belong to F5OS, not to a tmsh paste. */
+const BIGIP_PORT = /^(\d+\/)?(\d+\.\d+|mgmt)$/;
 
 /** Whether `name` reads as a jack on `platform`. Everywhere but BIG-IP a dot names a unit (`ge-0/0/2.5`). */
 export function jackName(name: string, platform: string | null): boolean {

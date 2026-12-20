@@ -1,3 +1,4 @@
+import { connectorName, UNKNOWN_CONNECTOR } from '../components/drawing/faceplate';
 import { describe, expect, it } from 'vitest';
 
 import type { CatalogueModel } from '../api/catalogue';
@@ -987,6 +988,15 @@ describe('addSketchPort / removeSketchPort', () => {
     const next = addSketchPort(doc, chassisId, { label: 'inlet', connector: 'c14', service: 'power', face: 'rear' }, { now: NOW });
     const port = findNode(next, edgesOut(next, chassisId, 'HasPort')[0].to)!;
     expect(readPhysicalPortFields(port).service).toBe('power');
+  });
+
+  it('leaves the connector unset when it is not given, and the view names it as not known', () => {
+    const { doc, chassisId } = bareChassis(emptyDocument());
+    const next = addSketchPort(doc, chassisId, { label: '1.1', face: 'front' }, { now: NOW });
+    const port = findNode(next, edgesOut(next, chassisId, 'HasPort')[0].to)!;
+    expect(port.fields['PhysicalPort.connector']).toBeUndefined();
+    expect(readPhysicalPortFields(port)).toEqual({ label: '1.1', connector: undefined, face: 'front', service: undefined });
+    expect(connectorName('')).toBe(UNKNOWN_CONNECTOR);
   });
 
   it('refuses an unknown connector', () => {

@@ -134,6 +134,7 @@ async function runProof(ctx, sent) {
   console.log('    the Ports tab says: ' + ports.slice(0, 400));
   const jacks = ['1.1', '1.2', '1.3'].filter((n) => new RegExp(`(^|\\s)${n.replace('.', '\\.')}(\\s|$)`).test(ports));
   check('B6a. the Ports tab lists a port for each BIG-IP interface 1.1, 1.2 and 1.3', jacks.length === 3, jacks.join(' '));
+  check('B6b. a BIG-IP port claims no connector: `1.1` says nothing about the optic in it', !/rj45/i.test(ports) && ports.includes('connector not known'));
   await shot('bigip-ports-light');
   await A.emulateMedia({ colorScheme: 'dark' });
   await shot('bigip-ports-dark');
