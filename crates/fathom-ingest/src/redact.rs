@@ -2617,7 +2617,9 @@ fn adjacent_secret_word(text: &str) -> bool {
             .next()
             .unwrap_or("");
         let after = text[idx + ch.len_utf8()..].trim_start();
-        if word.is_empty() || after.is_empty() {
+        // No name a rule below reads is shorter than two letters (`pw`), so a one-letter word
+        // stops here: a line of `a::` reaches this at every separator (#524's third round).
+        if word.len() < 2 || after.is_empty() {
             continue;
         }
         if key_names_a_secret(word) {

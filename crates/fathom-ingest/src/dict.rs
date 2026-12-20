@@ -2636,8 +2636,15 @@ const SECRET_WORD_EXEMPT: [&str; 3] = ["key-chain", "authentication-key-chain", 
 /// non-Junos text. It is the same test; it was wired to one path and not the
 /// other.
 pub(crate) fn is_secret_word(text: &str) -> bool {
-    let needle = fold_word(text);
     let (exempt, list) = folded_words();
+    // Every way to answer true below needs a listed word inside the text, so a text shorter than
+    // the shortest listed word stops before anything is folded: a line of `a::` asks this at
+    // every separator (#524's third round, where 160 KB of it took 1.1 s on CI).
+    static SHORTEST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    if text.len() < *SHORTEST.get_or_init(|| list.iter().map(String::len).min().unwrap_or(0)) {
+        return false;
+    }
+    let needle = fold_word(text);
     // Every way to answer true below needs a listed word inside the text, so most words stop here.
     if !list.iter().any(|w| needle.contains(w.as_str())) {
         return false;
