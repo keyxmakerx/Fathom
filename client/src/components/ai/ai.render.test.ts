@@ -52,6 +52,7 @@ const planIdea = (over: Partial<PlanIdea> = {}): PlanIdea => ({
   group: '',
   stale: false,
   uses: [],
+  needsSteward: false,
   folder: null,
   fields: { prefix: '10.0.30.0/24', status: 'active', is_pool: false, mark_utilised: false },
   why: 'The new lab switch needs a subnet.',
@@ -456,6 +457,27 @@ describe('AI changes and releases for the IP plan', () => {
     });
   const panel = (plan: PlanIdea[], canDraw = true) =>
     renderToStaticMarkup(createElement(AiIdeasPanel, { organisationId: 'O', designId: 'D', state: state([], plan), nameOf: () => null, canDraw }));
+
+  it('says a VLAN group idea and the VLANs that wait for it in plain words, and holds Accept for a person who is no Steward', () => {
+    const group = planIdea({ id: 'G1', kind: 'vlan_group', fields: { name: 'Bnuuy', vid_ranges: ['10-50'] }, group: 'first fill', needsSteward: true });
+    expect(planIdeaHeadline(group)).toBe('Add the VLAN group Bnuuy');
+    expect(planIdeaDetails(group).join(' · ')).toBe('VLAN numbers 10–50');
+    expect(doneWords(group)).toBe('Added the VLAN group Bnuuy to the IP plan.');
+    const vlan = planIdea({ id: 'V1', kind: 'vlan', fields: { group: 'idea:Bnuuy', vid: '10', name: 'Personal', status: 'active' } });
+    expect(planIdeaDetails(vlan).join(' · ')).toBe('Status active · In the VLAN group Bnuuy, made with it');
+    const shown = panel([group]);
+    expect(shown).toContain('Only a Steward can make a VLAN group');
+    expect(shown).toMatch(/<button[^>]*disabled=""[^>]*>Add to IP plan<\/button>/);
+    // A Steward sees no warning and may accept.
+    const steward = panel([{ ...group, needsSteward: false }]);
+    expect(steward).not.toContain('Only a Steward can make');
+    expect(selectableIdeas([group, vlan]).map((i) => i.id)).toEqual(['V1']);
+    // A VLAN waiting for a group that is only an idea is accepted with it, not alone.
+    const together = panel([{ ...group, needsSteward: false }, vlan]);
+    expect(together).toContain('which isn’t made yet');
+    expect(together).toMatch(/Add VLAN 10[\s\S]*<button[^>]*disabled=""[^>]*>Add to IP plan<\/button>/);
+    expect(panel([vlan])).not.toContain('which isn’t made yet');
+  });
 
   it('shows a change as before and after, the old value struck and the new one marked', () => {
     const out = panel([change()]);

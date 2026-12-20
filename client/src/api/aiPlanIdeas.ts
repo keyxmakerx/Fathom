@@ -8,7 +8,7 @@ import { body } from './fieldDefinitions';
 import { signedFetch } from './signedFetch';
 
 /** The plan kinds an AI may suggest, as the store spells them. */
-export type PlanIdeaKind = 'prefix' | 'range' | 'address' | 'reservation' | 'vlan' | 'asn';
+export type PlanIdeaKind = 'prefix' | 'range' | 'address' | 'reservation' | 'vlan' | 'asn' | 'vlan_group';
 
 /** What accepting an idea does: make a record, rewrite some fields of one, or delete one. */
 export type PlanIdeaAction = 'add' | 'change' | 'release';
@@ -44,6 +44,9 @@ export interface PlanIdea {
   stale: boolean;
   /** What a release would leave behind. */
   uses: PlanIdeaUse[];
+  /** A VLAN group idea the person looking is not a Steward for: a Steward makes groups, so they
+   * cannot accept it. */
+  needsSteward: boolean;
   why: string;
   state: 'open' | 'accepted' | 'dismissed';
   decidedBy: string | null;
@@ -54,7 +57,7 @@ export interface PlanIdea {
   version: number;
 }
 
-const KINDS: readonly PlanIdeaKind[] = ['prefix', 'range', 'address', 'reservation', 'vlan', 'asn'];
+const KINDS: readonly PlanIdeaKind[] = ['prefix', 'range', 'address', 'reservation', 'vlan', 'asn', 'vlan_group'];
 
 const path = (organisationId: string, rest = ''): string => `/organisations/${encodeURIComponent(organisationId)}/ipam/ideas${rest}`;
 
@@ -105,6 +108,7 @@ export function parsePlanIdea(raw: unknown): PlanIdea {
     group: str(o.group) ?? '',
     stale: o.stale === true,
     uses: Array.isArray(o.uses) ? o.uses.map(parseUse) : [],
+    needsSteward: o.needsSteward === true,
     why: str(o.why) ?? '',
     state,
     decidedBy: str(o.decidedBy),
@@ -136,6 +140,7 @@ const KIND_WORD: Record<PlanIdeaKind, string> = {
   reservation: 'reservation',
   vlan: 'VLAN',
   asn: 'AS',
+  vlan_group: 'VLAN group',
 };
 
 /** One line for the idea: what it adds, changes or releases, in the words the IP plan uses. */
@@ -158,6 +163,8 @@ export function planIdeaHeadline(idea: Pick<PlanIdea, 'kind' | 'fields'> & Parti
       return `Add VLAN ${text(f.vid)}${text(f.name) ? ` “${text(f.name)}”` : ''}`;
     case 'asn':
       return `Add AS ${text(f.asn)}`;
+    case 'vlan_group':
+      return `Add the VLAN group ${text(f.name)}`.trim();
   }
 }
 
@@ -206,6 +213,9 @@ export function planIdeaDiff(idea: Pick<PlanIdea, 'action' | 'fields' | 'before'
   return Object.keys(idea.fields).map((k) => ({ field: k, label: fieldWord(k), before: text(idea.before[k]), after: text(idea.fields[k]) }));
 }
 
+/** What a VLAN idea writes in `group` to name a VLAN group idea that is still waiting. */
+const GROUP_IDEA = 'idea:';
+
 /** Fields that name another record or a folder by id, shown by name or left out. */
 const BY_ID = new Set(['vrf', 'group', 'vlan', 'folder', 'nat_outside', 'parent']);
 
@@ -215,6 +225,7 @@ export function planIdeaDetails(idea: Pick<PlanIdea, 'kind' | 'fields'>): string
   const out: string[] = [];
   const status = text(f.status);
   if (text(f.name) && (idea.kind === 'prefix' || idea.kind === 'range')) out.push(`Name ${text(f.name)}`);
+  if (idea.kind === 'vlan_group' && Array.isArray(f.vid_ranges)) out.push(`VLAN numbers ${f.vid_ranges.map(text).filter(Boolean).join(', ').replace(/-/g, '–')}`);
   if (status) out.push(`Status ${status}`);
   if (text(f.role)) out.push(`Role ${text(f.role)}`);
   if (f.is_pool === true || f.is_pool === 'true') out.push('A pool');
@@ -224,7 +235,9 @@ export function planIdeaDetails(idea: Pick<PlanIdea, 'kind' | 'fields'>): string
   if (text(f.reason)) out.push(`Reason: ${text(f.reason)}`);
   if (text(f.note)) out.push(`Note: ${text(f.note)}`);
   for (const k of Object.keys(f)) {
-    if (BY_ID.has(k) && text(f[k])) {
+    if (k === 'group' && text(f[k]).startsWith(GROUP_IDEA)) {
+      out.push(`In the VLAN group ${text(f[k]).slice(GROUP_IDEA.length)}, made with it`);
+    } else if (BY_ID.has(k) && text(f[k])) {
       out.push(k === 'folder' ? 'In a folder' : `Names a ${k === 'vrf' ? 'VRF' : k === 'group' ? 'VLAN group' : k.replace('_', ' ')} on the plan`);
     }
   }

@@ -335,6 +335,47 @@ async function runProof(browser, ctxA, seed) {
   await side.getByTestId('ai-plan-idea-done').waitFor({ timeout: 10000 });
   check('B5. applied, it says so in one line', /Applied 5 changes to the IP plan in one go\./.test(await side.getByTestId('ai-plan-idea-done').innerText()), await side.getByTestId('ai-plan-idea-done').innerText());
 
+  // A first fill's VLAN group idea (sign-off ai-ip-first-fill, Q1): the group and its VLANs sent
+  // together; a person who is no Steward is told, and cannot accept the group.
+  const fill = (needsSteward) => {
+    const mk = (id, kind, fields, why) => ({ ...base, id, kind, action: 'add', createdAt: ago(1), group: 'first fill', fields, why });
+    IDEAS.length = 0;
+    IDEAS.push(
+      { ...mk('01KAIIDEA0000000000000000J', 'vlan_group', { name: 'Bnuuy', vid_ranges: ['10-50'] }, 'The VLANs below need a group to live in.'), needsSteward },
+      mk('01KAIIDEA0000000000000000K', 'vlan', { group: 'idea:Bnuuy', vid: '10', name: 'Personal', status: 'active' }, 'Personal devices.'),
+      mk('01KAIIDEA0000000000000000L', 'vlan', { group: 'idea:Bnuuy', vid: '20', name: 'IoT', status: 'active' }, 'Smart-home gear.'),
+      mk('01KAIIDEA0000000000000000M', 'prefix', { prefix: '10.20.10.0/24', name: 'Personal', status: 'active', role: 'Personal', is_pool: false, mark_utilised: false }, 'The Personal VLAN’s network.'),
+    );
+  };
+  fill(true);
+  await A.reload({ waitUntil: 'domcontentloaded' });
+  await A.locator('.home, .drawing, .shell-bar').first().waitFor({ timeout: 20000 });
+  await A.getByRole('tab', { name: 'Steward' }).click();
+  await A.locator('.org-rail__item', { hasText: 'IP plan' }).click();
+  await plan().waitFor({ timeout: 30000 });
+  await A.getByTestId('ip-plan-ideas').click();
+  await side.getByTestId('ai-plan-idea').first().waitFor({ timeout: 10000 });
+  const fillText = await side.innerText();
+  check('G1. a VLAN group idea says what it adds and its VLAN numbers', /Add the VLAN group Bnuuy/.test(fillText) && /VLAN numbers 10–50/.test(fillText), fillText.slice(0, 500));
+  check('G2. a person who is no Steward is told, and cannot accept the group', /Only a Steward can make a VLAN group/.test(fillText) && (await side.locator('[data-testid="ai-plan-idea"]', { hasText: 'Add the VLAN group Bnuuy' }).locator('button[disabled]', { hasText: 'Add to IP plan' }).count()) === 1);
+  check('G3. a VLAN says which group it waits for, and a prefix leads with its name', /In the VLAN group Bnuuy, made with it/.test(fillText) && /Name Personal/.test(fillText));
+  check('G5. a VLAN that waits for its group cannot be accepted alone, and says how to add both', /which isn’t made yet/.test(fillText) && (await side.locator('[data-testid="ai-plan-idea"]', { hasText: 'VLAN 10' }).locator('button[disabled]', { hasText: 'Add to IP plan' }).count()) === 1);
+  await shot('ai-ip-11-vlan-group-idea');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await A.waitForTimeout(500);
+  await shot('ai-ip-12-vlan-group-idea-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  fill(false);
+  await A.reload({ waitUntil: 'domcontentloaded' });
+  await A.locator('.home, .drawing, .shell-bar').first().waitFor({ timeout: 20000 });
+  await A.getByRole('tab', { name: 'Steward' }).click();
+  await A.locator('.org-rail__item', { hasText: 'IP plan' }).click();
+  await plan().waitFor({ timeout: 30000 });
+  await A.getByTestId('ip-plan-ideas').click();
+  await side.getByTestId('ai-plan-idea').first().waitFor({ timeout: 10000 });
+  check('G4. a Steward sees no warning and may accept the group', !/Only a Steward can make/.test(await side.innerText()) && (await side.locator('[data-testid="ai-plan-idea"]', { hasText: 'Add the VLAN group Bnuuy' }).locator('button[disabled]', { hasText: 'Add to IP plan' }).count()) === 0);
+  await shot('ai-ip-13-vlan-group-idea-steward');
+
   check('Z1. no page errors', errors.length === 0, errors.join('\n'));
 }
 
