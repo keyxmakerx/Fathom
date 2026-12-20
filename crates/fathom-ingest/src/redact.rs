@@ -1955,14 +1955,25 @@ pub fn looks_like_credential(text: &str) -> bool {
 /// authentication examples (`bindPassword`, `newPassword`, `privateKey`); the AWS CLI's
 /// credentials file (`aws_secret_access_key`).
 fn names_a_credential_key(key: &str) -> bool {
+    // The shortest name is two letters (`pw`): a one-letter key is none, and is not split.
+    if key.len() < 2 {
+        return false;
+    }
     let parts = key_parts(key);
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    // Compared in place, `_` and `-` alike, with nothing allocated per list word: this runs for
+    // every key in a line, and a line may hold tens of thousands (`a::` repeated).
+    let dash = |b: u8| matches!(b, b'_' | b'-');
     let listed = |name: &str| {
-        let folded = name.replace('_', "-");
-        SECRET_WORD_LIST
+        SECRET_WORD_LIST.iter().any(|w| {
+            w.len() == name.len()
+                && w.bytes()
+                    .zip(name.bytes())
+                    .all(|(x, y)| x == y || (dash(x) && dash(y)))
+                && !KEYED_QUALIFIED.contains(w)
+        }) || KEYED_ONLY_NAMES
             .iter()
-            .any(|w| w.replace('_', "-") == folded && !KEYED_QUALIFIED.contains(w))
-            || KEYED_ONLY_NAMES.contains(&name.replace('-', "").as_str())
+            .any(|k| name.bytes().filter(|b| *b != b'-').eq(k.bytes()))
     };
     let n = parts.len();
     for take in 1..=3.min(n) {
