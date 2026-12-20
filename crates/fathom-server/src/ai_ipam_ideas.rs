@@ -757,14 +757,8 @@ async fn pending_releases(
     Ok(rows.iter().map(|r| r.get::<_, String>(0)).collect())
 }
 
-/// `POST /ai/v1/ip-plan/ideas`: one change to the plan an AI thinks should be made (a new
-/// record, a change to one, or releasing one). Checked now, kept for a person to accept.
-pub async fn suggest(
-    tx: &Transaction<'_>,
-    auth: &Authority<'_>,
-    session: &AiSession,
-    body_bytes: &[u8],
-) -> Result<PlanIdea, AiError> {
+/// What a connection must have before it may send an idea for the plan at all.
+fn plan_tiers(session: &AiSession) -> Result<BTreeSet<Tier>, AiError> {
     if !session.key.may_recommend {
         return Err(AiError::NotAllowed(
             "this key may read but not recommend; its owner can change that",
@@ -785,7 +779,28 @@ pub async fn suggest(
              tell the person what to change instead",
         ));
     }
-    let asked = read_asked(body_bytes, &tiers)?;
+    Ok(tiers)
+}
+
+/// One idea checked now, as the plan would check it, and not yet kept.
+struct Checked {
+    asked: Asked,
+    kind: Kind,
+    fields: ipam::Fields,
+    folder: Option<String>,
+    target: Option<(String, i64)>,
+    before: ipam::Fields,
+    label: String,
+}
+
+async fn check_idea(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    session: &AiSession,
+    tiers: &BTreeSet<Tier>,
+    body_bytes: &[u8],
+) -> Result<Checked, AiError> {
+    let asked = read_asked(body_bytes, tiers)?;
     let organisation = auth.ctx.tenant().to_string();
     let keys_now = IpamKeys::derive(&session.tenant_key, &organisation);
 
@@ -825,7 +840,7 @@ pub async fn suggest(
             refuse_overlap(tx, session, &organisation, &mut reader, &plan, &candidate).await?;
             (
                 kind,
-                asked.fields,
+                asked.fields.clone(),
                 folder,
                 None,
                 ipam::Fields::new(),
@@ -883,7 +898,7 @@ pub async fn suggest(
                     )));
                 }
             }
-            screen(current.kind, &asked.fields, &tiers)?;
+            screen(current.kind, &asked.fields, tiers)?;
             let hide = |name: &str| {
                 NEVER_SENT.contains(&name)
                     || (NOTES_ONLY.contains(&name) && !tiers.contains(&Tier::Notes))
@@ -964,7 +979,7 @@ pub async fn suggest(
             }
             (
                 current.kind,
-                asked.fields,
+                asked.fields.clone(),
                 folder,
                 Some((current.id.clone(), current.version)),
                 before,
@@ -973,8 +988,27 @@ pub async fn suggest(
         }
     };
 
-    // The connection's limits, over its ideas for the plan, under the same lock as its design
-    // ideas take.
+    Ok(Checked {
+        asked,
+        kind,
+        fields,
+        folder,
+        target,
+        before,
+        label,
+    })
+}
+
+/// The connection's limits over its ideas for the plan, for `adding` more ideas sent in one
+/// call, under the same lock its design ideas take. The per-minute limit counts calls (ideas
+/// made in one call share a moment), so sending fifty together is one; the day limit and the
+/// number waiting count ideas.
+async fn check_limits(
+    tx: &Transaction<'_>,
+    session: &AiSession,
+    organisation: &str,
+    adding: i64,
+) -> Result<(), AiError> {
     tx.execute(
         "SELECT pg_advisory_xact_lock(hashtext($1))",
         &[&format!("ai_proposals:{}", session.key.id)],
@@ -982,7 +1016,7 @@ pub async fn suggest(
     .await?;
     let counts = tx
         .query_one(
-            "SELECT count(*) FILTER (WHERE key_id = $2 AND created_at > now() - interval '1 minute'), \
+            "SELECT count(DISTINCT created_at) FILTER (WHERE key_id = $2 AND created_at > now() - interval '1 minute'), \
                     count(*) FILTER (WHERE key_id = $2 AND created_at > now() - interval '1 day'), \
                     count(*) FILTER (WHERE state = 'open') \
              FROM ai_ipam_ideas WHERE organisation_id = $1",
@@ -998,17 +1032,37 @@ pub async fn suggest(
              again in a minute"
         )));
     }
-    if day >= per_day {
+    if day + adding > per_day {
         return Err(AiError::LimitReached(format!(
             "this connection sent {per_day} ideas for the IP plan today; try again tomorrow"
         )));
     }
-    if open >= MAX_OPEN {
+    if open + adding > MAX_OPEN {
         return Err(AiError::NotAllowed(
             "this organisation has 100 AI ideas for the IP plan waiting; they need deciding first",
         ));
     }
 
+    Ok(())
+}
+
+/// Keep a checked idea, in the connection's name, for a person to decide.
+async fn store_idea(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    session: &AiSession,
+    checked: Checked,
+) -> Result<PlanIdea, AiError> {
+    let Checked {
+        asked,
+        kind,
+        fields,
+        folder,
+        target,
+        before,
+        label,
+    } = checked;
+    let organisation = auth.ctx.tenant().to_string();
     let id = crate::ids::new_ulid().to_string();
     let owner = auth.ctx.actor().to_string();
     let (target_id, target_version) = match &target {
@@ -1048,6 +1102,97 @@ pub async fn suggest(
     )
     .await?;
     one(tx, auth, &id, false).await
+}
+
+/// `POST /ai/v1/ip-plan/ideas`: one change to the plan an AI thinks should be made (a new
+/// record, a change to one, or releasing one). Checked now, kept for a person to accept.
+pub async fn suggest(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    session: &AiSession,
+    body_bytes: &[u8],
+) -> Result<PlanIdea, AiError> {
+    if !session.key.may_recommend {
+        return Err(AiError::NotAllowed(
+            "this key may read but not recommend; its owner can change that",
+        ));
+    }
+    let tiers = ai::tiers(&session.key, &session.policy);
+    if !tiers.contains(&Tier::Addresses) {
+        return Err(AiError::NotAllowed(
+            "the IP plan needs the addresses access level, which this connection was not \
+             given; whoami lists what each level opens",
+        ));
+    }
+    // Changing the plan is a change a person accepts, as a design change is: the connection
+    // must be at `propose` for editing the design, at every level (`ai_work`).
+    if session.levels.get(Work::Design) < Level::Propose {
+        return Err(AiError::NotAllowed(
+            "this connection may not propose changes, and an idea for the IP plan is one; \
+             tell the person what to change instead",
+        ));
+    }
+    let tiers = plan_tiers(session)?;
+    let organisation = auth.ctx.tenant().to_string();
+    let checked = check_idea(tx, auth, session, &tiers, body_bytes).await?;
+    check_limits(tx, session, &organisation, 1).await?;
+    store_idea(tx, auth, session, checked).await
+}
+
+/// `POST /ai/v1/ip-plan/ideas/batch`: up to [`MAX_SENT_TOGETHER`] ideas sent in one call, for a
+/// first fill. Each is checked as one sent alone is, against the plan as it stands; if any is
+/// refused, none is kept and the answer names which (by its place in the list). The call counts
+/// once against the per-minute limit; the day limit and the number waiting count every idea.
+/// What the ideas do to each other is settled when a person accepts them together.
+pub async fn suggest_many(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    session: &AiSession,
+    body_bytes: &[u8],
+) -> Result<Vec<PlanIdea>, AiError> {
+    let tiers = plan_tiers(session)?;
+    let organisation = auth.ctx.tenant().to_string();
+    let mut m = match Json::parse_canonical(body_bytes) {
+        Ok(Json::Obj(m)) => m,
+        _ => return Err(AiError::Malformed("a batch is {\"ideas\": [..]}")),
+    };
+    let items = match m.remove("ideas") {
+        Some(Json::Arr(items)) if m.is_empty() => items,
+        _ => return Err(AiError::Malformed("a batch is {\"ideas\": [..]}")),
+    };
+    if items.is_empty() || items.len() > MAX_SENT_TOGETHER {
+        return Err(AiError::Malformed(
+            "a batch holds between 1 and 50 ideas; send more in another call",
+        ));
+    }
+    check_limits(tx, session, &organisation, items.len() as i64).await?;
+    let mut checked = Vec::with_capacity(items.len());
+    for (n, item) in items.iter().enumerate() {
+        let one = item.to_canonical_bytes();
+        match check_idea(tx, auth, session, &tiers, &one).await {
+            Ok(c) => checked.push(c),
+            Err(e) => return Err(at_place(n, e)),
+        }
+    }
+    let mut out = Vec::with_capacity(checked.len());
+    for c in checked {
+        out.push(store_idea(tx, auth, session, c).await?);
+    }
+    Ok(out)
+}
+
+/// The most ideas one send-together call holds.
+pub const MAX_SENT_TOGETHER: usize = 50;
+
+/// An error from the idea at place `n` of a batch, said with where it was.
+fn at_place(n: usize, e: AiError) -> AiError {
+    let at = |why: &str| format!("idea {} of the batch: {why}", n + 1);
+    match e {
+        AiError::Malformed(w) => AiError::ChangeRefused(at(w)),
+        AiError::NotAllowed(w) => AiError::ChangeRefused(at(w)),
+        AiError::ChangeRefused(w) => AiError::ChangeRefused(at(&w)),
+        other => other,
+    }
 }
 
 async fn one(
