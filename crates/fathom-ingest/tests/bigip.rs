@@ -902,3 +902,52 @@ fn a_module_line_in_a_quote_and_a_closing_backslash_do_not_hide_what_follows() {
         assert!(!text.contains(secret), "`{secret}` survives\n{text}");
     }
 }
+
+/// #524's third round. R3-1: a module-shaped line inside a quote that balances its own braces
+/// leaves the place rules of the object around it standing. R3-2: a line whose escaped quotes
+/// leave it unsettled whether a quote is open destroys every line to its object's close (a),
+/// a value whose first line is all escaped quotes stays open to its real close (b), and an
+/// escaped quote does not close a value that runs on (c). The clean object after each survives.
+/// Every case was read in clear at c826a85d.
+#[test]
+fn quotes_that_cannot_be_settled_fail_closed_to_the_close_of_their_object() {
+    let clean = "ltm monitor http /Common/clean {\n    interval 7\n}\n";
+    for (paste, secret) in [
+        (
+            "ltm data-group internal /Common/dg {\n    description \"Notes:\nnet admin on-call {bob}\nend\"\n    records { k1 { data Mf9y } }\n}\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor external /Common/e0 {\n    description \"Notes:\nnet admin on-call {bob}\nend\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor http /Common/m1 { description \"C:\\dir\\\" send \"GET /\\r\\nX-Tok: Mf9y\\r\\n\" interval 5 }\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor external /Common/e1 {\n    description \"\\\"x\\\"\\r\\n\n\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor external /Common/e2 {\n    description \"line one\nsay \\\"hi\\\" then\n\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        // The lows: Basic in Latin-1 (`a:£`), and `Bearer` at the end of a line with its token
+        // on the next.
+        (
+            "net vlan /Common/v1 {\n    description \"probe Basic YTqj ok\"\n    tag 5\n}\n",
+            "YTqj",
+        ),
+        (
+            "sys global-settings {\n    gui-security-banner-text \"Lab box.\nprobe: Bearer\nopsToken99\nthanks\"\n}\n",
+            "opsToken99",
+        ),
+    ] {
+        let text = read(&format!("{paste}{clean}")).capture.text().to_owned();
+        assert!(!text.contains(secret), "`{secret}` survives\n{text}");
+        for kept in ["/Common/clean", "interval 7"] {
+            assert!(text.contains(kept), "`{kept}` was lost\n{text}");
+        }
+    }
+}

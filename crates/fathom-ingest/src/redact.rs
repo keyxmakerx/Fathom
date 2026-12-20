@@ -2137,26 +2137,32 @@ fn decode_once(text: &str) -> Option<String> {
                 let closed = rest
                     .get(1 + body.len()..)
                     .is_some_and(|r| r.starts_with(';'));
-                let semi = usize::from(closed);
                 // HTML also reads a numeric reference, and `amp`, `lt`, `gt` and `quot`, with no
                 // `;` (`&#61Hunter22`): the digits, or the name, end it (R2-6).
-                let digits = |b: &str, radix: u32| -> String {
-                    b.chars()
+                if rest.as_bytes().get(1) == Some(&b'#') {
+                    // Any number of leading zeros (`&#0000061`, #524's third round), then at most
+                    // six digits.
+                    let hexed = rest.get(2..).is_some_and(|r| r.starts_with(['x', 'X']));
+                    let (radix, lead) = if hexed { (16, 3) } else { (10, 2) };
+                    let num = rest.get(lead..).unwrap_or_default();
+                    let zeros = num.len() - num.trim_start_matches('0').len();
+                    let sig: String = num
+                        .get(zeros..)
+                        .unwrap_or_default()
+                        .chars()
                         .take(6)
                         .take_while(|c| c.is_digit(radix))
-                        .collect()
-                };
-                if let Some(h) = body
-                    .strip_prefix('#')
-                    .and_then(|b| b.strip_prefix(['x', 'X']))
-                {
-                    let d = if closed { h.to_owned() } else { digits(h, 16) };
-                    let v = (!d.is_empty()).then(|| hex(&d).and_then(ascii)).flatten();
-                    (v, 3 + d.len() + semi)
-                } else if let Some(b) = body.strip_prefix('#') {
-                    let d = if closed { b.to_owned() } else { digits(b, 10) };
-                    let v = d.parse::<u32>().ok().and_then(ascii);
-                    (v, 2 + d.len() + semi)
+                        .collect();
+                    let n = zeros + sig.len();
+                    let semi = usize::from(num.get(n..).is_some_and(|r| r.starts_with(';')));
+                    let v = (n > 0)
+                        .then(|| {
+                            u32::from_str_radix(if sig.is_empty() { "0" } else { &sig }, radix)
+                                .ok()
+                                .and_then(ascii)
+                        })
+                        .flatten();
+                    (v, lead + n + semi)
                 } else if closed {
                     let v = NAMED_REFERENCES
                         .iter()
@@ -2262,14 +2268,7 @@ fn keyed_credential(text: &str) -> bool {
         if marker_len(rest).is_some() || placeholder_at(rest) {
             return false;
         }
-        // A shell's expansion is where a value comes from, not the value: `PGPASSWORD=$(cat
-        // f)`, `"${DB_PASS}"`, and unquoted `$PGPASS` (#524's second round, R2-FP). A quoted
-        // `"$ecret1"` is still read: JSON and most configs take a `$` literally.
-        let expansion = rest.strip_prefix('$').is_some_and(|r| {
-            r.starts_with(['(', '{'])
-                || (!quoted && r.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
-        });
-        if expansion {
+        if shell_expansion(rest, quote) {
             return false;
         }
         let value: String = rest
@@ -3868,9 +3867,80 @@ fn vendor_key_prefix(text: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty())
 }
 
-/// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of printable UTF-8
-/// text with a `:` in it, the user-id, a colon and the password RFC 7617 §2 joins (both read
-/// 2026-12-20). `YTpi` is `a:b`. A word of letters that decodes to no such text (`Basic
+/// Whether a keyed value is only a shell's expansion, which is where a value comes from, not the
+/// value (#524's second round, R2-FP, narrowed in its third, R3-3): `${UPPER_SNAKE}`, and
+/// unquoted, `$UPPER_SNAKE` or `$(command)` when the command is not `echo` or `printf`, each
+/// closed and the whole of the value. `$Zq93Apk7x`, `${Zq93Apk7x}`, `"$(cat f)"` and
+/// `"$ecret1"` are read as values: a `$` in a value a device takes is literal.
+fn shell_expansion(rest: &str, quote: Option<char>) -> bool {
+    let Some(r) = rest.strip_prefix('$') else {
+        return false;
+    };
+    // The value ends where the expansion does: at its closing quote, or unquoted at a space,
+    // `;`, `&`, `|` or the end.
+    let ends = |after: &str| match quote {
+        Some(q) => after.starts_with(q),
+        None => after
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, ';' | '&' | '|')),
+    };
+    let snake = |t: &str| -> usize {
+        let n = t
+            .bytes()
+            .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+            .count();
+        if t.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
+        {
+            n
+        } else {
+            0
+        }
+    };
+    if let Some(inner) = r.strip_prefix('{') {
+        let n = snake(inner);
+        return n > 0
+            && inner
+                .get(n..)
+                .and_then(|a| a.strip_prefix('}'))
+                .is_some_and(ends);
+    }
+    if quote.is_some() {
+        return false;
+    }
+    if let Some(inner) = r.strip_prefix('(') {
+        // The matching `)`, read for at most a value's length.
+        let mut depth = 1usize;
+        let close = inner
+            .char_indices()
+            .take(KEYED_VALUE_CHARS)
+            .find(|&(_, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map(|(at, _)| at);
+        let Some(at) = close else {
+            return false;
+        };
+        let command = inner.get(..at).unwrap_or_default().trim();
+        let first = command.split_whitespace().next().unwrap_or_default();
+        return !first.is_empty()
+            && !matches!(first, "echo" | "printf")
+            && inner.get(at + 1..).is_some_and(ends);
+    }
+    let n = snake(r);
+    n > 0 && r.get(n..).is_some_and(ends)
+}
+
+/// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of bytes with a `:`
+/// after a printable user-id, the user-id, a colon and the password RFC 7617 §2 joins (both
+/// read 2026-12-20). `YTpi` is `a:b`. A word of letters that decodes to no such text (`Basic
 /// connectivity`) is not.
 pub(crate) fn basic_pair(word: &str) -> bool {
     let body = word.trim_end_matches('=');
@@ -3898,10 +3968,17 @@ pub(crate) fn basic_pair(word: &str) -> bool {
             bits &= (1 << held) - 1;
         }
     }
-    // Printable UTF-8, not ASCII alone: RFC 7617 §2.1's own example, `test:123£`, is
-    // `dGVzdDoxMjPCow==` (#524's second round, R2-3).
-    text.contains(&b':')
-        && std::str::from_utf8(&text).is_ok_and(|t| t.chars().all(|c| !c.is_control()))
+    // Any bytes with a colon after a printable user-id: RFC 7617 §2.1's own example, `test:123£`,
+    // is `dGVzdDoxMjPCow==` in UTF-8, and §2 "continues to leave the default encoding undefined,
+    // as long as it is compatible with US-ASCII" (read 2026-12-20), so Latin-1's `dGVzdDoxMjOj`
+    // is one too. The password's bytes are not checked: §2 forbids control characters in it,
+    // but a gate does not bet on a writer following that (#524's second and third rounds).
+    text.iter().position(|b| *b == b':').is_some_and(|colon| {
+        text.get(..colon)
+            .unwrap_or_default()
+            .iter()
+            .all(|b| *b >= 0x20 && *b != 0x7f)
+    })
 }
 
 /// The word an HTTP scheme is followed by, as written in text: past any run of spaces (RFC 7235
@@ -4544,6 +4621,19 @@ mod tests {
             "password%u003dHunter22",
             "password&#61Hunter22",
             "&ltpassword&gtPx77&lt/password&gt",
+            // #524's third round: a `$` that only starts a value (R3-3), any number of leading
+            // zeros, and Basic in Latin-1, which RFC 7617 §2 leaves open.
+            "SMTP_PASS=$Zq93Apk7x",
+            "apikey=$Zq93Apk7x",
+            "db_pass=${Zq93Apk7x}",
+            r#"{"passphrase":"${Zq93Apk7x}"}"#,
+            r#"{"password":"$(echo Zq93Apk7x)"}"#,
+            r#"{"password":"$(cat /run/pw)"}"#,
+            "PGPASSWORD=$(printf Zq93Apk7x) psql",
+            "PGPASSWORD=$PG_PASSx7 psql",
+            "password&#0000061Hunter22",
+            "password&#x000003dHunter22",
+            "Authorization: Basic dGVzdDoxMjOj",
         ] {
             refused_everywhere(line);
         }
@@ -4552,6 +4642,8 @@ mod tests {
             "PGPASSWORD=$(cat /run/secrets/pg) pg_dump -h db fathom",
             r#"export PGPASSWORD="${PG_PASS}""#,
             "PGPASSWORD=$PGPASS psql -h db",
+            "PGPASSWORD=${PG_PASS}; psql",
+            "PGPASSWORD=$(vault kv get -field=pw secret/pg) psql",
         ] {
             assert!(!looks_like_credential(line), "prose: {line}");
             assert!(!looks_like_credential_bare(line), "bare: {line}");

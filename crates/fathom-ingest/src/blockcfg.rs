@@ -434,9 +434,10 @@ fn words_with(capture: &str, span: ByteSpan, escapes: bool) -> Vec<Word> {
         }
         if c == '"' {
             let inner = i + 1;
-            // With escapes, `\"` is a quote inside the value, unless nothing later on the line
-            // closes it: then the last `\"` is the close, as `"C:\dir\"` is written (F5 bug
-            // ID453256: tmsh 11.5.1 to 11.5.10 printed a lone `\`; #524's second round, R2-2).
+            // With escapes, `\"` is a quote inside the value. A line whose escaped quotes leave
+            // it unsettled whether a quote is open (`"C:\dir\"`, F5 bug ID453256) is not read
+            // from these words at all: `bigip.rs` destroys it and its object (#524's third
+            // round, R3-2).
             let rest = text.get(inner..).unwrap_or_default();
             let close = if escapes {
                 let mut escaped = false;
@@ -447,7 +448,6 @@ fn words_with(capture: &str, span: ByteSpan, escapes: bool) -> Vec<Word> {
                         close
                     })
                     .map(|(j, _)| j)
-                    .or_else(|| rest.find('"'))
             } else {
                 rest.find('"')
             };

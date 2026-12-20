@@ -402,15 +402,47 @@ fn auth_in(text: &str) -> Option<usize> {
     }
 }
 
-/// Whether a line ends in the word `Basic` (any case), with nothing after it.
-fn ends_in_basic(text: &str) -> bool {
+/// The scheme a line ends in, `Basic` or `Bearer` (any case), with nothing after it: its
+/// credentials may start the next line (#524's second and third rounds).
+fn ends_in_scheme(text: &str) -> Option<&'static str> {
     let t = text.trim_end_matches(['"', ' ', '\t']);
-    t.len() >= 5
-        && t.get(t.len() - 5..)
-            .is_some_and(|w| w.eq_ignore_ascii_case("basic"))
-        && t.get(..t.len() - 5)
-            .and_then(|b| b.chars().next_back())
-            .is_none_or(|c| !c.is_ascii_alphanumeric())
+    ["Basic", "Bearer"].into_iter().find(|s| {
+        let n = s.len();
+        t.len() >= n
+            && t.get(t.len() - n..)
+                .is_some_and(|w| w.eq_ignore_ascii_case(s))
+            && t.get(..t.len() - n)
+                .and_then(|b| b.chars().next_back())
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
+    })
+}
+
+/// Where the first quote not escaped by a backslash is in `text`.
+fn unescaped_quote(text: &str) -> Option<usize> {
+    let mut escaped = false;
+    text.char_indices()
+        .find(|&(_, c)| {
+            let quote = !escaped && c == '"';
+            escaped = !escaped && c == '\\';
+            quote
+        })
+        .map(|(at, _)| at)
+}
+
+/// Whether a line leaves it unsettled if a quote is open at its end: read with backslash
+/// escapes (`\"` inside a value) and read without them (`"C:\dir\"`, the lone `\` tmsh 11.5
+/// printed, F5 bug ID453256), the two readings disagree, which is an odd count of escaped
+/// quotes. #524's third round, R3-2: no reading of such a line is trusted.
+fn quote_unsettled(text: &str) -> bool {
+    let mut escaped = false;
+    let mut odd = false;
+    for c in text.chars() {
+        if escaped && c == '"' {
+            odd = !odd;
+        }
+        escaped = !escaped && c == '\\';
+    }
+    odd
 }
 
 /// Where a run's destroyed tail starts: the word it starts in, and its first byte. The
@@ -634,7 +666,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     // As `blockcfg.rs`: the last line held a credential and was long enough to have been wrapped.
     let mut may_continue = false;
     let mut long_line: Option<String> = None;
-    let mut basic_at_end = false;
+    let mut scheme_at_end: Option<&'static str> = None;
+    // Inside an object whose quotes a line left unsettled ([`quote_unsettled`]): every line is
+    // destroyed until the object's own close at its margin, or a module line at that margin.
+    let mut unsettled: Option<usize> = None;
+    // The margin of the last line read at the top level: the object it opens closes there.
+    let mut margin = 0usize;
 
     for line in &lines {
         let span = line
@@ -664,8 +701,47 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         let ws = strip_bullets(ws);
         let raw_text = frame::slice(&capture, span).trim_end().to_owned();
         let text = raw_text.trim_start().to_owned();
-        // A line that ends in `Basic`: its credentials may start the next line of the value.
-        let basic_before = std::mem::replace(&mut basic_at_end, ends_in_basic(&text));
+        // A line that ends in `Basic` or `Bearer`: its credentials may start the next line.
+        let scheme_before = std::mem::replace(&mut scheme_at_end, ends_in_scheme(&text));
+        let indent = raw_text.len() - text.len();
+        let unmapped = || Outcome::new(LineOutcome::Unmapped { known_prefix: 0 });
+        if let Some(at) = unsettled {
+            // Quote state that cannot be settled fails closed (#524's third round, R3-2): the
+            // object ends at a `}` at its own margin or a module line at that margin, and every
+            // line before that is destroyed whole, names too, because any of them may be inside
+            // a quoted value.
+            let closes = indent <= at && text.starts_with('}');
+            if closes || (indent <= at && opens_object(&raw_text, &ws)) {
+                unsettled = None;
+                blocks.clear();
+                in_quote = None;
+                whole_depth = 0;
+                may_continue = false;
+                long_line = None;
+                if closes {
+                    if text != "}" {
+                        out.destroy(&capture, span, line.ordinal);
+                    }
+                    outcomes.push(Outcome::new(LineOutcome::Header { columns: 0 }));
+                    continue;
+                }
+            } else {
+                out.destroy(&capture, span, line.ordinal);
+                outcomes.push(unmapped());
+                continue;
+            }
+        }
+        if blocks.is_empty() && whole_depth == 0 && in_quote.is_none() {
+            margin = indent;
+        }
+        if !(whole_depth > 0 && whole_tcl) && quote_unsettled(&text) {
+            out.destroy(&capture, span, line.ordinal);
+            unsettled = Some(margin);
+            whole_depth = 0;
+            in_quote = None;
+            outcomes.push(unmapped());
+            continue;
+        }
         let split = long_line
             .take()
             .is_some_and(|long| joined_secret(&long, &text));
@@ -673,7 +749,6 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         if wrappable(&capture, span) {
             long_line = Some(raw_text.clone());
         }
-        let unmapped = || Outcome::new(LineOutcome::Unmapped { known_prefix: 0 });
 
         if whole_depth > 0 || continues {
             // A line of a block read whole, or possibly the wrapped rest of a credential:
@@ -715,12 +790,14 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 // or a new object after a quote a paste cut off. Read neither way: destroyed, with
                 // everything to the close of the braces it opens, read as a script's (fail closed;
                 // #524's second round, R2-1: reading it as a new object lost the place rules of
-                // the object around it, and reading it as the value lost those of a new one).
+                // the object around it, and reading it as the value lost those of a new one). The
+                // blocks around it are kept, so a line that balances its own braces (`net admin
+                // on-call {bob}`) leaves the place rules of the object it sits in standing (#524's
+                // third round, R3-1).
                 out.destroy(&capture, span, line.ordinal);
                 whole_depth = brace_delta(&text).max(0);
                 whole_tcl = true;
                 in_quote = None;
-                blocks.clear();
                 may_continue = wrappable(&capture, span);
                 outcomes.push(unmapped());
                 continue;
@@ -734,11 +811,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         if let Some(secret) = in_quote {
             // A credential on a later line of a quoted value (a monitor's `send` over lines, a
             // description's `Basic YTpi`) makes the rest of the value a credential too.
-            let close = text.find('"');
-            let head = close.map_or(text.as_str(), |at| &text[..at]);
-            // `Basic` at the end of the line before, its credentials at the start of this one
-            // (#524's second round, R2-3).
-            let carried = basic_before && auth_in(&format!("Basic {head}")).is_some();
+            // Escape-aware: `\"` inside the value does not close it (#524's third round, R3-2).
+            let close = unescaped_quote(&text);
+            let head = close.map_or(text.as_str(), |at| text.get(..at).unwrap_or_default());
+            // `Basic` or `Bearer` at the end of the line before, its credentials at the start of
+            // this one (#524's second round, R2-3, and third).
+            let carried = scheme_before.is_some_and(|s| auth_in(&format!("{s} {head}")).is_some());
             let secret = secret || carried || auth_in(head).is_some();
             in_quote = Some(secret);
             match close {
