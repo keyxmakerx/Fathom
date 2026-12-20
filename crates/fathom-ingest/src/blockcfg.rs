@@ -402,6 +402,17 @@ fn is_gap(c: char) -> bool {
 }
 
 pub(crate) fn words(capture: &str, span: ByteSpan) -> Vec<Word> {
+    words_with(capture, span, false)
+}
+
+/// [`words`], with a backslash inside a quoted word escaping the character after it, as tmsh
+/// writes a quote inside a quoted string (`message "a\" } b"` is one word). Only the BIG-IP
+/// reader reads this way (#524's security round: an escaped quote then a `}` closed a block).
+pub(crate) fn words_escaped(capture: &str, span: ByteSpan) -> Vec<Word> {
+    words_with(capture, span, true)
+}
+
+fn words_with(capture: &str, span: ByteSpan, escapes: bool) -> Vec<Word> {
     let text = frame::slice(capture, span);
     let at = |i: usize| span.start + i as u32;
     let mut out = Vec::new();
@@ -424,8 +435,13 @@ pub(crate) fn words(capture: &str, span: ByteSpan) -> Vec<Word> {
         if c == '"' {
             let inner = i + 1;
             let mut end = text.len();
+            let mut escaped = false;
             for (j, d) in chars.by_ref() {
-                if d == '"' {
+                if escaped {
+                    escaped = false;
+                } else if escapes && d == '\\' {
+                    escaped = true;
+                } else if d == '"' {
                     end = j;
                     break;
                 }

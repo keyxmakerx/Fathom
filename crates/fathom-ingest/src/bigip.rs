@@ -56,8 +56,8 @@
 use std::collections::BTreeMap;
 
 use crate::blockcfg::{
-    bare, destroy_line, joined_secret, logical_lines, node, secret_from, words, wrappable, Seg,
-    Word,
+    bare, destroy_line, joined_secret, logical_lines, node, secret_from, words_escaped as words,
+    wrappable, Seg, Word,
 };
 use crate::dict::Dictionary;
 use crate::frame::{self, ByteSpan, LineClass, LineOrdinal, LineOutcome, Outcome};
@@ -215,19 +215,22 @@ impl Out {
 }
 
 /// Whether a line names an object and opens its block: a module word, at least two words
-/// after it, then `{` (`ltm rule /Common/r {`). Three words, because a flattened paste puts
+/// after it, then `{` (`ltm rule /Common/r {`), with or without more of the object after the
+/// `{` on the same line (tmsh's `one-line` form). Three words, because a flattened paste puts
 /// `security {` and `net {` inside other blocks.
 fn names_object(ws: &[Word]) -> bool {
-    ws.len() >= 4
-        && ws.last().is_some_and(|w| !w.quoted && w.text == "{")
+    let brace = ws.iter().position(|w| !w.quoted && w.text.starts_with('{'));
+    brace.is_some_and(|b| b >= 3)
         && ws
             .first()
             .is_some_and(|w| !w.quoted && TOP_MODULES.contains(&w.text.as_str()))
 }
 
-/// Whether an unindented line opens a top-level object.
-fn opens_object(raw_text: &str, ws: &[Word]) -> bool {
-    !raw_text.starts_with(char::is_whitespace) && names_object(ws)
+/// Whether a line opens a top-level object, however it is indented: a block left open before
+/// it (a stray `{`, a pasted fragment) is not carried into it, so a place rule matched on the
+/// object's own path still holds there (#524's security round).
+fn opens_object(_raw_text: &str, ws: &[Word]) -> bool {
+    names_object(ws)
 }
 
 /// A list or quote marker a config pasted into a note may carry before each line (`- `, `* `,
@@ -290,18 +293,27 @@ pub fn looks_like_bigip_fragment(paste: &[u8]) -> bool {
 /// - in an `ltm policy` (#519; tmsh reference 17.0.0, `ltm policy`, read 2026-12-20), the free
 ///   text an action or a condition carries: a `tcl set-variable`'s `expression STRING` ("Tcl
 ///   expression to evaluate"), a `log write`'s `message TCLSTRING`, an `http-reply redirect`'s
-///   `location TCLSTRING`, an `http-uri replace`'s `query-string STRING`, and every condition's
-///   `values { … }`, which a `query-string`, `http-header` or `http-cookie` condition fills with
-///   what a request carries;
+///   `location TCLSTRING`, an `http-uri replace`'s `query-string STRING`, `path`, `domain` and
+///   a persist action's `key` (TCLSTRING each), and every condition's `values { … }`, which a
+///   `query-string`, `http-header` or `http-cookie` condition fills with what a request carries;
 /// - every property under `sys application service … variables | tables | lists`, under
 ///   `ltm data-group … records`, and under `apm` (free text: `variable-assign` expressions,
 ///   form-based SSO `form-field` values, AAA HTTP `hvalue` headers). The first word is kept;
 ///   words between braces on one line are destroyed whole.
 fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
     let t: Vec<&str> = ctx.iter().map(|(t, _)| t.as_str()).collect();
-    let monitor = matches!(t.as_slice(), ["ltm" | "gtm", "monitor", ..]);
-    let external = matches!(t.as_slice(), ["ltm", "monitor", "external", ..]);
-    let policy = matches!(t.as_slice(), ["ltm", "policy", ..]);
+    // Where in the context a module's object path starts, matched anywhere rather than only
+    // at its front: a block left open before it (a stray `{`) leaves its words in front, and a
+    // rule matched only at the front then failed open (#524's security round).
+    let at = |path: &[&str]| -> Option<usize> {
+        t.windows(path.len())
+            .position(|w| w.iter().zip(path).all(|(a, b)| a == b))
+    };
+    let monitor = at(&["ltm", "monitor"])
+        .or(at(&["gtm", "monitor"]))
+        .is_some();
+    let external = at(&["ltm", "monitor", "external"]).is_some();
+    let policy = at(&["ltm", "policy"]).is_some();
     // A keyword anywhere in the run: a flattened paste puts several properties on one line.
     let named = run.iter().enumerate().find_map(|(at, w)| {
         let after = match w.text.as_str() {
@@ -310,7 +322,12 @@ fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
             "user-defined" => 2,
             "args" if external => 1,
             "send" | "recv" | "recv-disable" if monitor => 1,
-            "expression" | "message" | "location" | "query-string" | "values" if policy => 1,
+            "expression" | "message" | "location" | "query-string" | "values" | "path"
+            | "domain" | "key"
+                if policy =>
+            {
+                1
+            }
             _ => return None,
         };
         Some(at + after)
@@ -318,21 +335,22 @@ fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
     if place == Place::Opener {
         return named;
     }
-    let container = match t.as_slice() {
-        ["sys", "application", "service", rest @ ..] => rest
+    let container = at(&["sys", "application", "service"]).is_some_and(|i| {
+        t.get(i..)
+            .unwrap_or_default()
             .iter()
-            .any(|w| matches!(*w, "variables" | "tables" | "lists")),
-        ["ltm", "data-group", rest @ ..] => rest.contains(&"records"),
-        ["apm", ..] => true,
-        _ => false,
-    };
+            .any(|w| matches!(*w, "variables" | "tables" | "lists"))
+    }) || at(&["ltm", "data-group"])
+        .is_some_and(|i| t.get(i..).unwrap_or_default().contains(&"records"))
+        || t.contains(&"apm");
     // In a container a property keeps its first word; a word alone, or words between braces,
     // are values.
     let held = container.then_some(usize::from(place == Place::Property && run.len() > 1));
     // A policy condition's `values { … }` read as a block of its own: every word is a value.
-    let held = match t.as_slice() {
-        ["ltm", "policy", .., "values"] => Some(0),
-        _ => held,
+    let held = if policy && t.last() == Some(&"values") {
+        Some(0)
+    } else {
+        held
     };
     match (named, held) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -346,13 +364,15 @@ fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
 /// schemes carry; the exact HTTP grammar was not established here), with a digit, a `+`, `/` or
 /// `=`, or a capital after its first letter, so that `description "Basic connectivity"` is not
 /// one; after `Basic`, any word that decodes to a user-id and password however short
-/// ([`basic_pair`], #519). The `Authorization` header itself is destroyed whatever follows it.
+/// ([`redact::basic_pair`], #519). Every occurrence of either scheme is read, past any run of
+/// spaces and with quotes, punctuation and literal escapes taken off the word
+/// ([`redact::scheme_word`], #524's security round). The `Authorization` header itself is
+/// destroyed whatever follows it.
 fn auth_in(text: &str) -> Option<usize> {
     let lower = text.to_ascii_lowercase();
     let header = lower.find("authorization:");
     let credential = |word: &str, basic: bool| {
-        let word = word.split("\\r").next().unwrap_or(word);
-        if basic && basic_pair(word) {
+        if basic && redact::basic_pair(word) {
             return true;
         }
         let token68 = word.trim_end_matches('=').bytes().all(|b| {
@@ -365,51 +385,21 @@ fn auth_in(text: &str) -> Option<usize> {
                 .any(|b| b.is_ascii_digit() || matches!(b, b'+' | b'/' | b'='))
                 || word.bytes().skip(1).any(|b| b.is_ascii_uppercase()))
     };
-    let scheme = ["basic ", "bearer "]
+    let scheme = ["basic", "bearer"]
         .iter()
-        .filter_map(|s| {
-            let at = lower.find(s)?;
-            let rest = text.get(at + s.len()..)?;
-            credential(rest.split(char::is_whitespace).next()?, *s == "basic ").then_some(at)
+        .flat_map(|s| {
+            lower.match_indices(s).filter_map(|(at, _)| {
+                let rest = text.get(at + s.len()..)?;
+                (rest.starts_with(char::is_whitespace)
+                    && credential(redact::scheme_word(rest), *s == "basic"))
+                .then_some(at)
+            })
         })
         .min();
     match (header, scheme) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     }
-}
-
-/// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of printable text
-/// with a `:` in it, the user-id, a colon and the password RFC 7617 §2 joins (both read
-/// 2026-12-20). `YTpi` is `a:b`. A word of letters that decodes to no such text (`Basic
-/// connectivity`) is not.
-fn basic_pair(word: &str) -> bool {
-    let body = word.trim_end_matches('=');
-    // Padding may be left off, as some writers do: only a length base64 never has is refused.
-    if body.len() < 4 || body.len() % 4 == 1 || word.len() - body.len() > 2 {
-        return false;
-    }
-    let mut bits: u32 = 0;
-    let mut held = 0;
-    let mut text: Vec<u8> = Vec::with_capacity(body.len());
-    for b in body.bytes() {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return false,
-        };
-        bits = (bits << 6) | u32::from(v);
-        held += 6;
-        if held >= 8 {
-            held -= 8;
-            text.push((bits >> held) as u8);
-            bits &= (1 << held) - 1;
-        }
-    }
-    text.contains(&b':') && text.iter().all(|b| (0x20..0x7f).contains(b))
 }
 
 /// Where a run's destroyed tail starts: the word it starts in, and its first byte. The
@@ -685,10 +675,15 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 outcomes.push(unmapped());
                 continue;
             }
-            let delta = brace_delta(&text);
+            // Quote-aware: the object a long line's possible continuation opens is read whole
+            // to its own close, and a `}` inside a quoted value (`description "a}b"`) does not
+            // end it early and leave the rest read in clear (#524's security round).
+            let mut quote = false;
+            let delta = brace_delta_quoted(&text, &mut quote);
             if delta > 0 {
                 whole_depth = delta;
-                whole_tcl = true;
+                whole_tcl = false;
+                whole_quote = quote;
             } else {
                 for _ in delta..0 {
                     blocks.pop();
@@ -717,7 +712,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         // close of a quoted value begun on an earlier line.
         let mut from_byte = span.start;
         if let Some(secret) = in_quote {
-            match text.find('"') {
+            // A credential on a later line of a quoted value (a monitor's `send` over lines, a
+            // description's `Basic YTpi`) makes the rest of the value a credential too.
+            let close = text.find('"');
+            let secret = secret || auth_in(close.map_or(text.as_str(), |at| &text[..at])).is_some();
+            in_quote = Some(secret);
+            match close {
                 None => {
                     if secret {
                         out.destroy(&capture, span, line.ordinal);

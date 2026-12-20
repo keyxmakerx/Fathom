@@ -758,3 +758,108 @@ fn short_basic_credentials_are_destroyed_and_basic_prose_is_kept() {
     }
     assert_eq!(names(&out, NodeKind::Vlan).len(), 5);
 }
+
+/// #524's security round, 3: a block left open (a stray `{`, a pasted fragment) no longer
+/// carries its words into the objects after it, so their place rules still hold. Each object
+/// after it starts with a module word and three or more words before its `{`, indented or not,
+/// one line or many. Repros from the round's report.
+#[test]
+fn place_rules_hold_after_a_block_left_open() {
+    for (paste, secret) in [
+        (
+            "net vlan /Common/v10 {\n    tag 10\nltm policy /Common/p { rules { r1 { actions { 0 { log write message \"Mf9y\" } } } } }\n",
+            "Mf9y",
+        ),
+        (
+            "net vlan /Common/v10 {\n    tag 10\n    ltm policy /Common/p {\n        rules {\n            r1 {\n                actions {\n                    0 {\n                        log\n                        write\n                        message \"Mf9y\"\n                    }\n                }\n            }\n        }\n    }\n",
+            "Mf9y",
+        ),
+        (
+            "net vlan /Common/v10 {\n    tag 10\nltm monitor http /Common/m1 { send \"POST /l\\r\\n\\r\\nusername=ops&pass=Zq93Ap\" }\n",
+            "Zq93Ap",
+        ),
+        (
+            "net vlan /Common/v10 {\n    tag 10\nltm data-group internal /Common/dg { records { k1 { data Zq93Ap } } type string }\n",
+            "Zq93Ap",
+        ),
+        (
+            "net vlan /Common/v10 {\n    tag 10\nltm policy /Common/p { rules { r1 { conditions { 0 { http-cookie name s values { Zq93Ap } } } } } }\n",
+            "Zq93Ap",
+        ),
+    ] {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(secret), "`{secret}` survives\n{text}");
+    }
+}
+
+/// #524's security round, 3b: the object after a long one-line object is read whole as its
+/// possible continuation, and a `}` inside one of its quoted values does not end that early and
+/// leave the rest of it in clear.
+#[test]
+fn a_quoted_brace_after_a_one_line_object_does_not_end_the_continuation() {
+    let paste = "ltm policy /Common/p { rules { r1 { actions { 0 { log write message \"Mf9y\" } } } } strategy /Common/first-match }\nltm monitor http /Common/m1 {\n    description \"a}b\"\n    send \"POST /l\\r\\n\\r\\nusername=ops&pass=Zq93Ap\"\n}\n";
+    let text = read(paste).capture.text().to_owned();
+    for k in ["Mf9y", "Zq93Ap"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+}
+
+/// #524's security round, L3 and L4: a policy's `path`, `domain` and persist `key` (TCLSTRING,
+/// tmsh reference 17.0.0 `ltm policy`, read 2026-12-20) are destroyed, and an escaped quote
+/// followed by a `}` inside a quoted value is part of the value, not a block's close.
+#[test]
+fn policy_tclstrings_and_an_escaped_quote_before_a_brace_are_read() {
+    let paste = r#"ltm policy /Common/p {
+    rules {
+        r1 {
+            actions {
+                0 {
+                    http-uri
+                    replace
+                    path "/x/Pt4h"
+                }
+                1 {
+                    http-cookie
+                    insert
+                    name s
+                    domain "Dm5n.example.net"
+                }
+                2 {
+                    persist
+                    universal
+                    key "Ky6p"
+                }
+                3 {
+                    log
+                    write
+                    message "a\" } Hunter22"
+                }
+            }
+        }
+    }
+}
+net vlan /Common/v20 {
+    tag 20
+}
+"#;
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in ["Pt4h", "Dm5n", "Ky6p", "Hunter22"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1, "{text}");
+}
+
+/// #524's security round, 2: Basic credentials anywhere in a quoted value: every occurrence,
+/// past a double space (RFC 7235 §2.1, `1*SP`, read 2026-12-20), with punctuation or a literal
+/// escape after them, after an escaped quote (R5), and on a later line of a value that runs on.
+#[test]
+fn every_basic_credential_in_a_quoted_value_is_destroyed() {
+    let paste = "net vlan /Common/v20 {\n    description \"Basic auth only, probe uses Basic YTpi\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"probe: Basic  b3A6UHc5.\"\n    tag 30\n}\nnet vlan /Common/v40 {\n    description \"a \\\"b\\\" Basic Zq93Ap1abcdefg\"\n    tag 40\n}\nltm monitor http /Common/m1 {\n    send \"GET / HTTP/1.0\\r\\nX-Auth: Basic b3A6UHc\\r\\n\\r\\n\"\n}\nsys global-settings {\n    gui-security-banner-text \"Lab box.\nprobe: Basic YTpi\nthanks\"\n}\nnet vlan /Common/v50 {\n    tag 50\n}\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in ["YTpi", "b3A6UHc5", "Zq93Ap1abcdefg", "b3A6UHc"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 4, "{text}");
+}
