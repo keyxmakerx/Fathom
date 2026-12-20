@@ -214,6 +214,7 @@ export function planIdeaDetails(idea: Pick<PlanIdea, 'kind' | 'fields'>): string
   const f = idea.fields;
   const out: string[] = [];
   const status = text(f.status);
+  if (text(f.name) && (idea.kind === 'prefix' || idea.kind === 'range')) out.push(`Name ${text(f.name)}`);
   if (status) out.push(`Status ${status}`);
   if (text(f.role)) out.push(`Role ${text(f.role)}`);
   if (f.is_pool === true || f.is_pool === 'true') out.push('A pool');

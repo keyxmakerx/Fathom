@@ -423,7 +423,7 @@ fn a_payload(seed: u128) -> Vec<u8> {
     fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
 }
 
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 52;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 54;
 
 fn save_body(payload: &[u8]) -> Vec<u8> {
     let mut out = CURRENT_SCHEMA_WIRE_VERSION.to_le_bytes().to_vec();
@@ -1511,7 +1511,7 @@ async fn a_recommendation_is_decided_by_a_person_and_a_second_one_where_asked() 
     let reader = a_member(&pool, &ring, &estate, "reader", None, Capability::Read).await;
     let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
     let steward = sign_in(addr, &estate.steward).await;
-    saved(addr, &steward, estate.organisation, place.design_a, 52).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 54).await;
     let o = estate.organisation;
     let owner_id = owner.account.to_string();
     let network = place.network.to_string();
@@ -2046,8 +2046,8 @@ async fn claude_signs_in_reads_through_the_same_rules_and_only_from_its_range() 
     .await;
     let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
     let steward = sign_in(addr, &estate.steward).await;
-    saved(addr, &steward, estate.organisation, place.design_a, 52).await;
-    saved(addr, &steward, estate.organisation, place.design_b, 52).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 54).await;
+    saved(addr, &steward, estate.organisation, place.design_b, 54).await;
     let o = estate.organisation;
 
     // Discovery: the 401 names the metadata, the metadata names the sign-in.
@@ -6643,7 +6643,12 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
             ("kind", s("IpamPrefix")),
             (
                 "fields",
-                canon_obj(prefix("10.0.30.0/31", Some("p2p"), None)),
+                canon_obj({
+                    // A prefix carries a name of its own (schema 0.54).
+                    let mut f = prefix("10.0.30.0/31", Some("p2p"), None);
+                    f.push(("name", s("Point to point")));
+                    f
+                }),
             ),
             ("group", s("tidy")),
         ]),
@@ -6704,7 +6709,10 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
     .await;
     let plan = text(&listed);
     assert!(
-        plan.contains("10.0.30.0/31") && plan.contains("10.0.30.9/32") && plan.contains("lab net"),
+        plan.contains("10.0.30.0/31")
+            && plan.contains("10.0.30.9/32")
+            && plan.contains("lab net")
+            && plan.contains("Point to point"),
         "{plan}"
     );
     assert!(

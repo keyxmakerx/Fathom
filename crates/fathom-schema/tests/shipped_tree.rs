@@ -143,8 +143,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 614 -> 620: connection points and ArrangementPin (660-665, schema 0.48).
     // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
     // 630 -> 640: drawn equipment faces (790-799, schema 0.50).
-    // 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
-    assert_eq!(fk.entries.len(), 642, "field-key registry entries");
+    // 642 -> 644: `IpamPrefix.name` (890), `IpamRange.name` (891), schema 0.54. 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
+    assert_eq!(fk.entries.len(), 644, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -256,9 +256,10 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.48 -> 0.49 is guests on a hypervisor (ADR-0103): two kinds, four edges, a variant, a field.
     // 0.49 -> 0.50 is drawn equipment faces (ADR-0101): FaceMark, HasMark, Chassis.drawn_model
     // and drawn_version, `usb` on PhysicalPort.connector; field keys 790-799.
+    // 0.52 -> 0.54: a name on prefixes and ranges (890, 891), optional text; MINOR.
     // 0.51 -> 0.52: a lesson step's `walk` (870), an optional bool; MINOR.
     // 0.50 -> 0.51: a trunk's native VLAN, `VlanMember.native` (860), and `MountedIn.position_u` 1 -> 0..1.
-    assert_eq!(tree.version.as_deref(), Some("0.52"));
+    assert_eq!(tree.version.as_deref(), Some("0.54"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

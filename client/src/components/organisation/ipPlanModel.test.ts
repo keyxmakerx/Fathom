@@ -155,3 +155,14 @@ describe('the wire', () => {
     expect(wantsFor(rec('address', {}))).toEqual([]);
   });
 });
+
+describe('a name on a prefix or range (schema 0.54)', () => {
+  it('leads the quiet line under the network, and an unnamed one reads as before', () => {
+    const named = rec('prefix', { prefix: '10.20.5.0/24', status: 'active', role: 'Wi-Fi', name: 'Personal' });
+    const plain = rec('prefix', { prefix: '10.20.6.0/24', status: 'active', role: 'Wi-Fi' });
+    expect(subline(named, new Map(), null)).toBe('Personal · Active · Wi-Fi');
+    expect(subline(plain, new Map(), null)).toBe('Active · Wi-Fi');
+    const range = rec('range', { range: '10.20.5.100-10.20.5.199', status: 'active', name: 'DHCP guests' });
+    expect(subline(range, new Map(), null)).toBe('DHCP guests · Range, active');
+  });
+});

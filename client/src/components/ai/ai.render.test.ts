@@ -185,6 +185,7 @@ describe('AI ideas for the IP plan', () => {
     const details = planIdeaDetails({ kind: 'vlan', fields: { vid: '30', status: 'active', group: '01JGROUP00000000000000000A' } }).join(' · ');
     expect(details).toBe('Status active · Names a VLAN group on the plan');
     expect(details).not.toContain('01JGROUP');
+    expect(planIdeaDetails({ kind: 'prefix', fields: { prefix: '10.0.5.0/24', name: 'Personal', status: 'active' } }).join(' · ')).toBe('Name Personal · Status active');
   });
 });
 

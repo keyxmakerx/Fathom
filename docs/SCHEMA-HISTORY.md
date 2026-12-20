@@ -200,3 +200,7 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.52
 
 0.52 is "Walk it" on a lesson's trace step (#446): LessonStep.walk, an optional bool (field key 870, from the block 870-879 set aside for this build). On a trace step it asks the learner to also step through the path; absent reads as not walked, so every older lesson means what it did. No new step kind. 62 §16.2: a new optional field is minor. Nothing removed, retyped or reordered. Whole change = MINOR. The reader still opens 0.10 to 0.51.
+
+## 0.54
+
+0.54 is a name on IP plan prefixes and ranges (the AI first-fill sign-off, `ai-ip-first-fill`): IpamPrefix.name (field key 890) and IpamRange.name (891), optional text, from the block 890-899 set aside for this build. Free text such as "Personal" or "IoT"; absent reads as unnamed, so every older plan means what it did. 62 §16.2: a new optional field is minor. Nothing removed, retyped or reordered. (0.53 is the orders work's; 0.54 must land after it.) Whole change = MINOR. The reader still opens 0.10 to 0.53.
