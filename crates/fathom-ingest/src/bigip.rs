@@ -429,6 +429,18 @@ fn unescaped_quote(text: &str) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
+/// How many quotes in `text` are not escaped by a backslash.
+fn unescaped_quotes(text: &str) -> usize {
+    let mut escaped = false;
+    text.chars()
+        .filter(|&c| {
+            let quote = !escaped && c == '"';
+            escaped = !escaped && c == '\\';
+            quote
+        })
+        .count()
+}
+
 /// Whether a line leaves it unsettled whether a quote is open at its end: it holds `\"`, which
 /// is a quote inside a value (`"a \"b\" c"`) or a backslash ending one (`"C:\dir\"`, the lone
 /// `\` tmsh 11.5 printed, F5 bug ID453256), and no reading tells which. #524's third round,
@@ -667,6 +679,10 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     // object (`ltm monitor http m { description "C:\dir\" … }`).
     let mut last_text = String::new();
     let mut one_liner_began = false;
+    // A stretch begun inside a quote opened plainly, with no `\"` on its line: whether that
+    // quote is open, tracked exactly, and whether the last line was a lone `}` read outside it.
+    let mut plain_quote: Option<bool> = None;
+    let mut closed_outside = false;
     // The margin of the last line read at the top level: the object it opens closes there.
     let mut margin = 0usize;
 
@@ -704,16 +720,31 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         let unmapped = || Outcome::new(LineOutcome::Unmapped { known_prefix: 0 });
         let last = std::mem::replace(&mut last_text, text.clone());
         let after_one_liner = std::mem::take(&mut one_liner_began);
+        let after_close = std::mem::take(&mut closed_outside);
         if let Some(at) = unsettled {
             // Quote state that cannot be settled fails closed (#524's third round, R3-2): every
             // line is destroyed whole, names too, because any of them may be inside a quoted
             // value. The stretch ends only at a module line at the object's margin right after a
-            // lone `}`, or right after the one-line object that began it: a quoted value holds a
-            // `}` (R4-3) and module-shaped lines (the final check's B1) as easily as an object
-            // does, but a quoted value that runs on is rarely closed by a `}` alone on its line.
-            let closed = last == "}" || after_one_liner;
+            // lone `}`. Where it began inside a quote opened plainly, that quote is tracked
+            // exactly, and only a `}` read once it has closed counts: nothing inside it ends the
+            // stretch (#524's final check). Where it began on a line holding `\"`, no reading
+            // tells where any quote is, so a lone `}` counts wherever it is, or the one-line
+            // object that began the stretch does. A quoted value holds a `}` (R4-3) and
+            // module-shaped lines (B1) as easily as an object does, so this heuristic leaves an
+            // accepted residual: a value that runs on, opened on a line holding `\"`, then holds a
+            // lone `}` followed by a module line at the margin, and what follows that is read
+            // (#525).
+            let closed = match plain_quote {
+                Some(open) => !open && after_close,
+                None => last == "}" || after_one_liner,
+            };
+            if let Some(open) = plain_quote.as_mut().filter(|_| !closed) {
+                closed_outside = !*open && text == "}";
+                *open ^= !unescaped_quotes(&text).is_multiple_of(2);
+            }
             if closed && indent <= at && opens_object(&raw_text, &ws) {
                 unsettled = None;
+                plain_quote = None;
                 blocks.clear();
                 in_quote = None;
                 whole_depth = 0;
@@ -736,6 +767,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 && text.ends_with('}');
             out.destroy(&capture, span, line.ordinal);
             unsettled = Some(margin);
+            plain_quote = None;
             whole_depth = 0;
             in_quote = None;
             outcomes.push(unmapped());
@@ -794,6 +826,9 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 // [`quote_unsettled`].
                 out.destroy(&capture, span, line.ordinal);
                 unsettled = Some(margin);
+                // The quote was opened plainly (a line holding `\"` is unsettled before this), so
+                // it is tracked exactly from here: open, less what this line closes.
+                plain_quote = Some(unescaped_quotes(&text).is_multiple_of(2));
                 whole_depth = 0;
                 in_quote = None;
                 outcomes.push(unmapped());
