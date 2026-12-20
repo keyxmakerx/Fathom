@@ -429,20 +429,13 @@ fn unescaped_quote(text: &str) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
-/// Whether a line leaves it unsettled if a quote is open at its end: read with backslash
-/// escapes (`\"` inside a value) and read without them (`"C:\dir\"`, the lone `\` tmsh 11.5
-/// printed, F5 bug ID453256), the two readings disagree, which is an odd count of escaped
-/// quotes. #524's third round, R3-2: no reading of such a line is trusted.
+/// Whether a line leaves it unsettled whether a quote is open at its end: it holds `\"`, which
+/// is a quote inside a value (`"a \"b\" c"`) or a backslash ending one (`"C:\dir\"`, the lone
+/// `\` tmsh 11.5 printed, F5 bug ID453256), and no reading tells which. #524's third round,
+/// R3-2, read only an odd count so; its fourth, R4-2, found two such quotes on a line hide each
+/// other, so any one makes the line unsettled.
 fn quote_unsettled(text: &str) -> bool {
-    let mut escaped = false;
-    let mut odd = false;
-    for c in text.chars() {
-        if escaped && c == '"' {
-            odd = !odd;
-        }
-        escaped = !escaped && c == '\\';
-    }
-    odd
+    text.contains("\\\"")
 }
 
 /// Where a run's destroyed tail starts: the word it starts in, and its first byte. The
@@ -706,25 +699,17 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         let indent = raw_text.len() - text.len();
         let unmapped = || Outcome::new(LineOutcome::Unmapped { known_prefix: 0 });
         if let Some(at) = unsettled {
-            // Quote state that cannot be settled fails closed (#524's third round, R3-2): the
-            // object ends at a `}` at its own margin or a module line at that margin, and every
-            // line before that is destroyed whole, names too, because any of them may be inside
-            // a quoted value.
-            let closes = indent <= at && text.starts_with('}');
-            if closes || (indent <= at && opens_object(&raw_text, &ws)) {
+            // Quote state that cannot be settled fails closed (#524's third round, R3-2): every
+            // line is destroyed whole, names too, because any of them may be inside a quoted
+            // value, until a module line at the object's margin. Not a `}` there, which a quoted
+            // value can hold as well as an object can (R4-3).
+            if indent <= at && opens_object(&raw_text, &ws) {
                 unsettled = None;
                 blocks.clear();
                 in_quote = None;
                 whole_depth = 0;
                 may_continue = false;
                 long_line = None;
-                if closes {
-                    if text != "}" {
-                        out.destroy(&capture, span, line.ordinal);
-                    }
-                    outcomes.push(Outcome::new(LineOutcome::Header { columns: 0 }));
-                    continue;
-                }
             } else {
                 out.destroy(&capture, span, line.ordinal);
                 outcomes.push(unmapped());
@@ -787,18 +772,16 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             if in_quote.is_some() {
                 // Inside a quoted value that runs on, a line that looks like an object is either
                 // part of the value (`description "Owner notes:` then `sys ops team contact {`)
-                // or a new object after a quote a paste cut off. Read neither way: destroyed, with
-                // everything to the close of the braces it opens, read as a script's (fail closed;
-                // #524's second round, R2-1: reading it as a new object lost the place rules of
-                // the object around it, and reading it as the value lost those of a new one). The
-                // blocks around it are kept, so a line that balances its own braces (`net admin
-                // on-call {bob}`) leaves the place rules of the object it sits in standing (#524's
-                // third round, R3-1).
+                // or a new object after a quote a paste cut off. Read neither way: destroyed (fail
+                // closed; #524's second round, R2-1: reading it as a new object lost the place rules of
+                // the object around it, and reading it as the value lost those of a new one).
+                // Where the quote closes is unsettled too (a lone `"` line after it reopened one,
+                // R4-1), so every line is destroyed to the next module line at the margin, as for
+                // [`quote_unsettled`].
                 out.destroy(&capture, span, line.ordinal);
-                whole_depth = brace_delta(&text).max(0);
-                whole_tcl = true;
+                unsettled = Some(margin);
+                whole_depth = 0;
                 in_quote = None;
-                may_continue = wrappable(&capture, span);
                 outcomes.push(unmapped());
                 continue;
             }

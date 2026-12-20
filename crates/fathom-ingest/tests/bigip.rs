@@ -867,7 +867,9 @@ fn every_basic_credential_in_a_quoted_value_is_destroyed() {
     ] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
-    assert_eq!(names(&out, NodeKind::Vlan).len(), 4, "{text}");
+    // v40's description holds `\"`, so from that line to the next module line everything is
+    // destroyed and the VLAN is not read (#524's fourth round, R4-2, the cost it accepts).
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 3, "{text}");
 }
 
 /// #524's second round, R2-1 and R2-2: a module line inside a multi-line quoted value is part of
@@ -908,7 +910,7 @@ fn a_module_line_in_a_quote_and_a_closing_backslash_do_not_hide_what_follows() {
 /// leave it unsettled whether a quote is open destroys every line to its object's close (a),
 /// a value whose first line is all escaped quotes stays open to its real close (b), and an
 /// escaped quote does not close a value that runs on (c). The clean object after each survives.
-/// Every case was read in clear at c826a85d.
+/// Every case was read in clear at c826a85d, and the fourth round's at 7f1dd192.
 #[test]
 fn quotes_that_cannot_be_settled_fail_closed_to_the_close_of_their_object() {
     let clean = "ltm monitor http /Common/clean {\n    interval 7\n}\n";
@@ -931,6 +933,25 @@ fn quotes_that_cannot_be_settled_fail_closed_to_the_close_of_their_object() {
         ),
         (
             "ltm monitor external /Common/e2 {\n    description \"line one\nsay \\\"hi\\\" then\n\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        // #524's fourth round. R4-1: a lone `"` after a module line in a quote reopened one.
+        (
+            "ltm monitor external /Common/e3 {\n    description \"Notes:\nnet admin on-call {bob}\n\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        // R4-2: two escaped quotes on a line hid each other from a count of them.
+        (
+            "ltm monitor http /Common/m2 { description \"C:\\dir\\\" send \"GET /\\r\\nX-Tok: Mf9y\\r\\n\" interval 5 defaults-from \"a\\\"b\" }\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor external /Common/e4 {\n    description \"a\\\"\\\"\\\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        // R4-3: a `}` at the margin inside a quoted value is no close.
+        (
+            "ltm monitor external /Common/e5 {\n    description \"x \\\" y\n}\nz\"\n    args \"ops Mf9y\"\n}\n",
             "Mf9y",
         ),
         // The lows: Basic in Latin-1 (`a:£`), and `Bearer` at the end of a line with its token

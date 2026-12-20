@@ -3881,10 +3881,12 @@ fn vendor_key_prefix(text: &str) -> bool {
 }
 
 /// Whether a keyed value is only a shell's expansion, which is where a value comes from, not the
-/// value (#524's second round, R2-FP, narrowed in its third, R3-3): `${UPPER_SNAKE}`, and
-/// unquoted, `$UPPER_SNAKE` or `$(command)` when the command is not `echo` or `printf`, each
-/// closed and the whole of the value. `$Zq93Apk7x`, `${Zq93Apk7x}`, `"$(cat f)"` and
-/// `"$ecret1"` are read as values: a `$` in a value a device takes is literal.
+/// value (#524's second round, R2-FP, narrowed in its third and fourth, R3-3, R4-5 and R4-6):
+/// `${NAME}`, and unquoted `$NAME`, where NAME is upper snake case and names a credential itself
+/// ([`names_a_credential_key`]: `PG_PASS`, `DB_PASSWORD`, `API_TOKEN`), and unquoted `$(cat
+/// PATH)` or `$(< PATH)` with PATH a plain path. Each must be closed and the whole of the value.
+/// Everything else is read as a value: `$Zq93Apk7x`, `$SUPERADMIN`, `"$(cat f)"`, `$(sshpass -p
+/// …)`, and `"$ecret1"`, because a `$` in a value a device takes is literal.
 fn shell_expansion(rest: &str, quote: Option<char>) -> bool {
     let Some(r) = rest.strip_prefix('$') else {
         return false;
@@ -3898,61 +3900,54 @@ fn shell_expansion(rest: &str, quote: Option<char>) -> bool {
             .next()
             .is_none_or(|c| c.is_whitespace() || matches!(c, ';' | '&' | '|')),
     };
-    let snake = |t: &str| -> usize {
+    // An upper snake case name that names a credential, and its length.
+    let named = |t: &str| -> Option<usize> {
         let n = t
             .bytes()
             .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
             .count();
-        if t.bytes()
+        let name = t.get(..n)?;
+        (name
+            .bytes()
             .next()
             .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
-        {
-            n
-        } else {
-            0
-        }
+            && names_a_credential_key(name))
+        .then_some(n)
     };
     if let Some(inner) = r.strip_prefix('{') {
-        let n = snake(inner);
-        return n > 0
-            && inner
+        return named(inner).is_some_and(|n| {
+            inner
                 .get(n..)
                 .and_then(|a| a.strip_prefix('}'))
-                .is_some_and(ends);
+                .is_some_and(ends)
+        });
     }
     if quote.is_some() {
         return false;
     }
     if let Some(inner) = r.strip_prefix('(') {
-        // The matching `)`, read for at most a value's length.
-        let mut depth = 1usize;
-        let close = inner
-            .char_indices()
-            .take(KEYED_VALUE_CHARS)
-            .find(|&(_, c)| {
-                match c {
-                    '(' => depth += 1,
-                    ')' => depth -= 1,
-                    _ => {}
-                }
-                depth == 0
-            })
-            .map(|(at, _)| at);
-        let Some(at) = close else {
+        // `$(cat PATH)` or `$(< PATH)` and nothing else: a path of letters, digits and `/ . _ -
+        // ~`, with no space, argument or expansion in it.
+        let Some(at) = inner.find(')') else {
             return false;
         };
         let command = inner.get(..at).unwrap_or_default().trim();
-        let first = command.split_whitespace().next().unwrap_or_default();
-        return !first.is_empty()
-            && !matches!(first, "echo" | "printf")
-            && inner.get(at + 1..).is_some_and(ends);
+        let path = command
+            .strip_prefix("cat ")
+            .or_else(|| command.strip_prefix('<'))
+            .map(str::trim_start)
+            .unwrap_or_default();
+        let plain = !path.is_empty()
+            && path.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'~')
+            });
+        return plain && inner.get(at + 1..).is_some_and(ends);
     }
-    let n = snake(r);
-    n > 0 && r.get(n..).is_some_and(ends)
+    named(r).is_some_and(|n| r.get(n..).is_some_and(ends))
 }
 
 /// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of bytes with a `:`
-/// after a printable user-id, the user-id, a colon and the password RFC 7617 §2 joins (both
+/// after a non-empty printable-ASCII user-id, the user-id, a colon and the password RFC 7617 §2 joins (both
 /// read 2026-12-20). `YTpi` is `a:b`. A word of letters that decodes to no such text (`Basic
 /// connectivity`) is not.
 pub(crate) fn basic_pair(word: &str) -> bool {
@@ -3981,16 +3976,20 @@ pub(crate) fn basic_pair(word: &str) -> bool {
             bits &= (1 << held) - 1;
         }
     }
-    // Any bytes with a colon after a printable user-id: RFC 7617 §2.1's own example, `test:123£`,
-    // is `dGVzdDoxMjPCow==` in UTF-8, and §2 "continues to leave the default encoding undefined,
-    // as long as it is compatible with US-ASCII" (read 2026-12-20), so Latin-1's `dGVzdDoxMjOj`
-    // is one too. The password's bytes are not checked: §2 forbids control characters in it,
-    // but a gate does not bet on a writer following that (#524's second and third rounds).
+    // A non-empty printable-ASCII user-id, a colon, then any bytes: RFC 7617 §2.1's own example,
+    // `test:123£`, is `dGVzdDoxMjPCow==` in UTF-8, and §2 "continues to leave the default encoding
+    // undefined, as long as it is compatible with US-ASCII" (read 2026-12-20), so Latin-1's
+    // `dGVzdDoxMjOj` is one too. The password's bytes are not checked: §2 forbids control
+    // characters in it, but a gate does not bet on a writer following that. An empty user-id is
+    // not taken: it made 144 of 16,873 words after `Basic ` read as credentials (`Options`,
+    // `Only`; #524's fourth round, R4-4).
     text.iter().position(|b| *b == b':').is_some_and(|colon| {
-        text.get(..colon)
-            .unwrap_or_default()
-            .iter()
-            .all(|b| *b >= 0x20 && *b != 0x7f)
+        colon > 0
+            && text
+                .get(..colon)
+                .unwrap_or_default()
+                .iter()
+                .all(|b| (0x20..0x7f).contains(b))
     })
 }
 
@@ -4643,6 +4642,16 @@ mod tests {
             r#"{"password":"$(echo Zq93Apk7x)"}"#,
             r#"{"password":"$(cat /run/pw)"}"#,
             "PGPASSWORD=$(printf Zq93Apk7x) psql",
+            // #524's fourth round: only `$(cat PATH)` and `$(< PATH)` (R4-5), and only a name that
+            // names a credential (R4-6).
+            "PGPASSWORD=$(sshpass -p Zq93Ap ssh h) psql",
+            "PGPASSWORD=$(/bin/echo Zq93Ap) psql",
+            "PGPASSWORD=$(command echo Zq93Ap) psql",
+            "PGPASSWORD=$(cat <<< Zq93Ap) psql",
+            "PGPASSWORD=$(vault kv get -field=pw secret/pg) psql",
+            "DB_PASS=$HUNTER_TWO_2024",
+            "apikey=$SUPERADMIN",
+            "apikey=${SUPERADMIN}",
             "PGPASSWORD=$PG_PASSx7 psql",
             "password&#0000061Hunter22",
             "password&#x000003dHunter22",
@@ -4654,9 +4663,9 @@ mod tests {
         for line in [
             "PGPASSWORD=$(cat /run/secrets/pg) pg_dump -h db fathom",
             r#"export PGPASSWORD="${PG_PASS}""#,
-            "PGPASSWORD=$PGPASS psql -h db",
+            "PGPASSWORD=$PG_PASS psql -h db",
             "PGPASSWORD=${PG_PASS}; psql",
-            "PGPASSWORD=$(vault kv get -field=pw secret/pg) psql",
+            "PGPASSWORD=$(< /run/secrets/pg) psql",
         ] {
             assert!(!looks_like_credential(line), "prose: {line}");
             assert!(!looks_like_credential_bare(line), "bare: {line}");
@@ -4703,6 +4712,14 @@ mod tests {
         ] {
             assert!(!looks_like_credential(line), "prose: {line}");
             assert!(!looks_like_credential_bare(line), "bare: {line}");
+        }
+        // #524's fourth round, R4-4: a word that decodes to an empty user-id (`:` first) or a
+        // user-id outside printable ASCII is not Basic credentials.
+        for word in ["Options", "Only", "Og==", "gDpi"] {
+            assert!(!basic_pair(word), "{word}");
+        }
+        for word in ["YTpi", "dGVzdDoxMjPCow==", "dGVzdDoxMjOj"] {
+            assert!(basic_pair(word), "{word}");
         }
     }
 
