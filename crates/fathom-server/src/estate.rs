@@ -1625,6 +1625,60 @@ pub async fn all_addresses(
     Ok(out)
 }
 
+/// A device drawn in a design, with the addresses it holds.
+pub struct Drawn {
+    pub design: String,
+    pub name: String,
+    pub addresses: Vec<String>,
+}
+
+/// Every device in the organisation's designs that holds an address, opened once: what a release
+/// idea checks so its card can say which devices still use the address. Server-side; the caller
+/// keeps only the designs the person may read before anything is answered.
+pub async fn drawn_devices(
+    tx: &Transaction<'_>,
+    keys: &IndexKeys,
+    organisation: &str,
+) -> Result<Vec<Drawn>, String> {
+    let rows = tx
+        .query(
+            "SELECT design_id, element_id FROM estate_rows \
+             WHERE organisation_id = $1 AND kind = 'device'",
+            &[&organisation],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let pairs: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    let mut out = Vec::new();
+    for hit in open_rows(tx, keys, organisation, &pairs).await? {
+        if let Json::Obj(m) = hit.row {
+            let addresses: Vec<String> = match m.get("addresses") {
+                Some(Json::Arr(items)) => items
+                    .iter()
+                    .filter_map(|a| match a {
+                        Json::Str(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if addresses.is_empty() {
+                continue;
+            }
+            let name = match m.get("name") {
+                Some(Json::Str(n)) => n.clone(),
+                _ => String::new(),
+            };
+            out.push(Drawn {
+                design: hit.design,
+                name,
+                addresses,
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// The device rows holding the far ports `ends` (design, port) name, opened: what a link
 /// between sites reads to find its far port and whether that port links back (ADR-0079
 /// decision 5). Found through [`port_terms`], so one request opens at most the devices it
