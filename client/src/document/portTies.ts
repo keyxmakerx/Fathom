@@ -84,22 +84,36 @@ export function deviceOf(doc: Document, id: string): string | null {
   return null;
 }
 
-/** A name that reads as a jack (ge-0/0/0, eth0, igb1), for interfaces a paste left without a form. Shared with the
- * paste's own "a port per physical interface". */
-export const PHYSICAL_NAME = /^(ge|xe|et|fe|me|fxp|em|eth|ether|gi|gig|fa|te|ten|port|lan|wan|sfp|igb|ix|vtnet|re)[-/]?\d/i;
+/** A name that reads as a jack (ge-0/0/0, eth0, igb1), for interfaces a paste left without a form. */
+const PHYSICAL_NAME = /^(ge|xe|et|fe|me|fxp|em|eth|ether|gi|gig|fa|te|ten|port|lan|wan|sfp|igb|ix|vtnet|re)[-/]?\d/i;
 const JACK_FORMS = new Set(['ethernet', 'serial', 'management']);
+/** BIG-IP names a port by slot and port, `1.1`, and its management port `mgmt` (F5 tmsh reference 17.0.0, net
+ * interface, read 2026-12-20); split 40GbE ports keep that form (F5 bug 421332: 2.1 to 2.4, and 1.1 to 1.16, read
+ * 2026-12-20). A VIPRION puts the blade's slot in front, `1/1.2` and `1/mgmt` (VIPRION 2200 platform guide, read
+ * 2026-12-20). A self IP or a trunk carries a name of its own and is not a jack. Not established, so not read as
+ * jacks unless they take these forms: the virtual interfaces a tenant on VELOS or an r5000 and up sees (the F5OS
+ * training pages show them only in pictures). F5OS's own `1.0` and `1/1.0` belong to F5OS, not to a tmsh paste. */
+const BIGIP_PORT = /^(\d+\/)?(\d+\.\d+|mgmt)$/;
+
+/** Whether `name` reads as a jack on `platform`. Everywhere but BIG-IP a dot names a unit (`ge-0/0/2.5`). */
+export function jackName(name: string, platform: string | null): boolean {
+  if (platform === 'bigip') return BIGIP_PORT.test(name);
+  return !name.includes('.') && PHYSICAL_NAME.test(name);
+}
 
 /** Member Interfaces only: no units, VLANs, loopbacks, IRBs, tunnels or aggregate parents. A paste does not always
  * write Interface.form, so an interface without one is offered only when its name reads as a jack. */
 export function memberInterfaces(doc: Document, deviceId: string): { id: string; name: string }[] {
   const out: { id: string; name: string }[] = [];
+  const device = live(doc, deviceId);
+  const platform = (device && asString(fieldValue(device.fields, 'Device.platform'))) ?? null;
   for (const e of edgesOut(doc, deviceId, 'HasInterface')) {
     if (parseNodeId(e.to).kind !== 'Interface') continue;
     const n = live(doc, e.to);
     const name = n ? asString(fieldValue(n.fields, 'Interface.name')) : undefined;
     const form = n ? asString(fieldValue(n.fields, 'Interface.form')) : undefined;
-    if (!n || name === undefined || name.includes('.')) continue;
-    if (form !== undefined ? !JACK_FORMS.has(form) : !PHYSICAL_NAME.test(name)) continue;
+    if (!n || name === undefined || (platform !== 'bigip' && name.includes('.'))) continue;
+    if (form !== undefined ? !JACK_FORMS.has(form) : !jackName(name, platform)) continue;
     out.push({ id: n.id, name });
   }
   return out;

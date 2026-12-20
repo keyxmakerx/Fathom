@@ -241,7 +241,8 @@ const TOOLS: &str = r#"[
         "version": {"type": "integer", "description": "Required on a change or release: the version of that record read_ip_plan showed."},
         "fields": {"type": "object", "description": "Field name to value, as read_ip_plan shows them, for example {\"prefix\": \"10.0.30.0/24\", \"status\": \"active\", \"is_pool\": false, \"mark_utilised\": false}. For a change, only the fields to set; null clears one. Not for a release."},
         "why": {"type": "string", "description": "Why, in plain words, up to 1000 characters."},
-        "group": {"type": "string", "description": "A short label for ideas sent together, such as a split or a renumbering, up to 80 characters."}
+        "group": {"type": "string", "description": "A short label for ideas sent together, such as a split or a renumbering, up to 80 characters."},
+        "ideas": {"type": "array", "maxItems": 50, "items": {"type": "object"}, "description": "To fill a plan quickly, send up to 50 ideas in this one call instead of the fields above: each item is an idea as described above (action, kind, record, version, fields, why, group). The call counts once against the per-minute limit. Each is checked as if sent alone against the plan as it stands; if any is refused none is kept and the answer says which (by its place in the list). What they do to each other is checked when a person accepts them together. The answer is the list of ideas."}
       },
       "additionalProperties": false
     },
@@ -535,6 +536,7 @@ async fn call(
     if name == PLAN_TOOL {
         // The arguments are the idea, in the shape `/ai/v1/ip-plan/ideas` takes, and
         // `ai_ipam_ideas::read_asked` refuses anything else in them.
+        let args_sent_together = args.contains_key("ideas");
         let body = Json::Obj(args).to_canonical_bytes();
         let mut client = state.pool.get().await?;
         let tx = client.transaction().await?;
@@ -545,6 +547,12 @@ async fn call(
             tenant_key: &session.tenant_key,
             watch: &state.watch,
         };
+        // `ideas` sends up to 50 together, for a first fill: one call, one tick of the limit.
+        if args_sent_together {
+            let made = crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &body).await?;
+            tx.commit().await?;
+            return Ok(Json::Arr(made.iter().map(|i| i.to_json()).collect()));
+        }
         let made = crate::ai_ipam_ideas::suggest(&tx, &auth, &session, &body).await?;
         tx.commit().await?;
         return Ok(made.to_json());

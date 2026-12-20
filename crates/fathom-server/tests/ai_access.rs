@@ -7077,3 +7077,208 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
     let (status, body) = accept_one(addr, &steward, o, &note, 1).await;
     assert_eq!(status, "200", "{}", text(&body));
 }
+
+/// A first fill (Key Maker, 2026-12-20): up to 50 ideas in one call count once against the
+/// per-minute limit, each is checked as if sent alone, one refused means none is kept, and the
+/// number waiting still caps at 100.
+#[tokio::test]
+async fn an_ai_sends_many_plan_ideas_in_one_call() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let owner = a_member(&pool, &ring, &estate, "owner", None, Capability::Draw).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let key = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+    let prefix = |net: String| {
+        canon_obj(vec![
+            ("kind", s("IpamPrefix")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("prefix", s(&net)),
+                    ("status", s("active")),
+                    ("is_pool", Json::Bool(false)),
+                    ("mark_utilised", Json::Bool(false)),
+                ]),
+            ),
+            ("group", s("first fill")),
+        ])
+    };
+    let many = |from: usize, n: usize| {
+        canon(vec![(
+            "ideas",
+            Json::Arr(
+                (from..from + n)
+                    .map(|i| prefix(format!("10.{}.{}.0/24", 60 + i / 200, i % 200)))
+                    .collect(),
+            ),
+        )])
+    };
+    let send = |body: Vec<u8>| {
+        let key = &key;
+        async move { ai_call(addr, key, "POST", "/ai/v1/ip-plan/ideas/batch", &body).await }
+    };
+    let (status, body) = send(many(0, 40)).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let Json::Arr(made) = Json::parse_canonical(&body).expect("json") else {
+        panic!("a list: {}", text(&body))
+    };
+    assert_eq!(made.len(), 40);
+    // One bad idea among good ones: none is kept, and the answer says which.
+    let mut ideas: Vec<Json> = (40..43)
+        .map(|i| prefix(format!("10.70.{i}.0/24")))
+        .collect();
+    ideas[2] = canon_obj(vec![
+        ("kind", s("IpamPrefix")),
+        ("fields", canon_obj(vec![("prefix", s("not a network"))])),
+    ]);
+    let (status, body) = send(canon(vec![("ideas", Json::Arr(ideas))])).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("idea 3 of the batch"),
+        "{}",
+        text(&body)
+    );
+    let (_, own) = ai_call(addr, &key, "GET", "/ai/v1/ip-plan/ideas", b"").await;
+    let Json::Arr(own) = Json::parse_canonical(&own).expect("json") else {
+        panic!("list")
+    };
+    assert_eq!(own.len(), 40, "a refused call keeps nothing");
+    // Too many in one call, and none.
+    let (status, _) = send(many(0, 51)).await;
+    assert_eq!(status, "400");
+    let (status, _) = send(canon(vec![("ideas", Json::Arr(vec![]))])).await;
+    assert_eq!(status, "400");
+    // Five more calls: forty-odd ideas sent one by one would have hit ten a minute long ago.
+    for n in 0..5 {
+        let (status, body) = send(many(100 + n * 10, 10)).await;
+        assert_eq!(status, "200", "call {n}: {}", text(&body));
+    }
+    // Ninety wait; eleven more would pass the hundred, ten reach it, and then one is too many.
+    let (status, body) = send(many(200, 11)).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    let (status, body) = send(many(300, 10)).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let (status, body) = send(many(400, 1)).await;
+    assert_eq!(status, "403", "{}", text(&body));
+}
+
+/// Dismissing several plan ideas at once (sign-off ai-ip-plan, "dismiss several next"): a preview
+/// changes nothing, one idea at the wrong version stops the whole batch, and the confirmed batch
+/// dismisses every one, in the person's name, once.
+#[tokio::test]
+async fn a_person_dismisses_several_plan_ideas_at_once() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let owner = a_member(&pool, &ring, &estate, "owner", None, Capability::Draw).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let key = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+    let mut picked = Vec::new();
+    for n in 0..5 {
+        let (status, body) = send_idea(
+            addr,
+            &key,
+            canon(vec![
+                ("kind", s("IpamPrefix")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("prefix", s(&format!("10.80.{n}.0/24"))),
+                        ("status", s("active")),
+                        ("is_pool", Json::Bool(false)),
+                        ("mark_utilised", Json::Bool(false)),
+                    ]),
+                ),
+            ]),
+        )
+        .await;
+        assert_eq!(status, "200", "{}", text(&body));
+        picked.push(idea_id_of(&body));
+    }
+    let dismiss = |version: i64, confirm: bool| {
+        let items = Json::Arr(
+            picked
+                .iter()
+                .map(|id| canon_obj(vec![("id", s(id)), ("version", Json::Int(version))]))
+                .collect(),
+        );
+        canon(vec![
+            ("items", items),
+            ("confirm", Json::Bool(confirm)),
+            ("dismiss", Json::Bool(true)),
+        ])
+    };
+    let (status, body) = plan_post(addr, &steward, o, "ideas/batch", dismiss(1, false)).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("\"applied\":false") && text(&body).contains("\"ok\":true"),
+        "{}",
+        text(&body)
+    );
+    let (_, body) = plan_post(addr, &steward, o, "ideas/batch", dismiss(7, true)).await;
+    assert!(
+        text(&body).contains("\"applied\":false") && text(&body).contains("\"state\":\"changed\""),
+        "{}",
+        text(&body)
+    );
+    let (status, body) = plan_post(addr, &steward, o, "ideas/batch", dismiss(1, true)).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("\"applied\":true") && text(&body).contains("\"state\":\"dismissed\""),
+        "{}",
+        text(&body)
+    );
+    let (_, body) = plan_post(addr, &steward, o, "ideas/batch", dismiss(1, true)).await;
+    assert!(
+        text(&body).contains("\"state\":\"changed\""),
+        "a dismissed idea is not dismissed twice: {}",
+        text(&body)
+    );
+}
