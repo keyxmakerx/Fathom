@@ -770,6 +770,6 @@ fields:
   VlanMember.native: 860
   # 0.52: a lesson step the learner walks (#446); keys 870-879 were set aside for this build
   LessonStep.walk: 870
-  # 0.54: a name on prefixes and ranges (AI first-fill, sign-off ai-ip-first-fill); keys 890-899 were set aside for this build
+  # 0.53: a name on prefixes and ranges (AI first-fill, sign-off ai-ip-first-fill); keys 890-899 were set aside for this build
   IpamPrefix.name: 890
   IpamRange.name: 891

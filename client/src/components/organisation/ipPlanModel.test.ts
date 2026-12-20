@@ -156,7 +156,7 @@ describe('the wire', () => {
   });
 });
 
-describe('a name on a prefix or range (schema 0.54)', () => {
+describe('a name on a prefix or range (schema 0.53)', () => {
   it('leads the quiet line under the network, and an unnamed one reads as before', () => {
     const named = rec('prefix', { prefix: '10.20.5.0/24', status: 'active', role: 'Wi-Fi', name: 'Personal' });
     const plain = rec('prefix', { prefix: '10.20.6.0/24', status: 'active', role: 'Wi-Fi' });
