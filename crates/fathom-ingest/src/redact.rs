@@ -3927,21 +3927,30 @@ fn shell_expansion(rest: &str, quote: Option<char>) -> bool {
     }
     if let Some(inner) = r.strip_prefix('(') {
         // `$(cat PATH)` or `$(< PATH)` and nothing else: a path of letters, digits and `/ . _ -
-        // ~`, with no space, argument or expansion in it.
-        let Some(at) = inner.find(')') else {
+        // ~`, with no space, argument or expansion in it. Read from the left and no further than
+        // the path runs, so a line of `$( ` costs its length and not its square (the final check
+        // of #524: 4 MiB took 85 s).
+        let inner = inner.trim_start_matches(' ');
+        let Some(command) = inner
+            .strip_prefix("cat ")
+            .or_else(|| inner.strip_prefix('<'))
+        else {
             return false;
         };
-        let command = inner.get(..at).unwrap_or_default().trim();
-        let path = command
-            .strip_prefix("cat ")
-            .or_else(|| command.strip_prefix('<'))
-            .map(str::trim_start)
-            .unwrap_or_default();
-        let plain = !path.is_empty()
-            && path.bytes().all(|b| {
+        let path = command.trim_start_matches(' ');
+        let n = path
+            .bytes()
+            .take(KEYED_VALUE_CHARS)
+            .take_while(|b| {
                 b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'~')
-            });
-        return plain && inner.get(at + 1..).is_some_and(ends);
+            })
+            .count();
+        return n > 0
+            && path
+                .get(n..)
+                .map(|a| a.trim_start_matches(' '))
+                .and_then(|a| a.strip_prefix(')'))
+                .is_some_and(ends);
     }
     named(r).is_some_and(|n| r.get(n..).is_some_and(ends))
 }
@@ -4721,6 +4730,47 @@ mod tests {
         for word in ["YTpi", "dGVzdDoxMjPCow==", "dGVzdDoxMjOj"] {
             assert!(basic_pair(word), "{word}");
         }
+    }
+
+    /// The final check of #524: `$( ` repeated made R4-5's search for the `)` read to the end of
+    /// the line at every key, so 4 MiB took 85 s in the after-gate check. Each check must cost
+    /// the line's length: four times the line may take at most eight times as long (a square
+    /// would take sixteen). A ratio, not a bound in seconds, because the after-gate check reads a
+    /// line in several forms and is slower per byte than a fixed bound allows on a busy runner.
+    /// The keyed rule is also timed alone at 512 KB and 2 MiB, since the regression only shows
+    /// at those sizes.
+    #[test]
+    fn a_line_of_shell_openers_costs_its_length_in_every_check() {
+        let time = |check: fn(&str) -> bool, text: &str| {
+            let started = std::time::Instant::now();
+            let _ = check(text);
+            started.elapsed()
+        };
+        let short = "PGPASSWORD=$( ".repeat(40_000 / 14);
+        let long = "PGPASSWORD=$( ".repeat(160_000 / 14);
+        for (name, check) in [
+            ("prose", looks_like_credential as fn(&str) -> bool),
+            ("bare", looks_like_credential_bare),
+            ("after_gate", looks_like_credential_after_gate),
+        ] {
+            let (a, b) = (time(check, &short), time(check, &long));
+            assert!(
+                b < a * 8,
+                "{name}: 40 KB took {a:?} and 160 KB took {b:?}, more than linear"
+            );
+        }
+        // The keyed rule alone, where the search was, at the sizes where a search that a fast
+        // byte scan runs shows its square: 512 KB and 2 MiB.
+        let short = "PGPASSWORD=$( ".repeat(512 * 1024 / 14);
+        let long = "PGPASSWORD=$( ".repeat(2 * 1024 * 1024 / 14);
+        let (a, b) = (
+            time(keyed_credential, &short),
+            time(keyed_credential, &long),
+        );
+        assert!(
+            b < a * 8,
+            "keyed: 512 KB took {a:?} and 2 MiB took {b:?}, more than linear"
+        );
     }
 
     /// #519 and #524: a long line with no spaces, made of one short unit, cost the older rules

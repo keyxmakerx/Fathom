@@ -663,6 +663,10 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     // Inside an object whose quotes a line left unsettled ([`quote_unsettled`]): every line is
     // destroyed until the object's own close at its margin, or a module line at that margin.
     let mut unsettled: Option<usize> = None;
+    // The last line that was not blank, and whether it began such a stretch as a whole one-line
+    // object (`ltm monitor http m { description "C:\dir\" … }`).
+    let mut last_text = String::new();
+    let mut one_liner_began = false;
     // The margin of the last line read at the top level: the object it opens closes there.
     let mut margin = 0usize;
 
@@ -698,12 +702,17 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         let scheme_before = std::mem::replace(&mut scheme_at_end, ends_in_scheme(&text));
         let indent = raw_text.len() - text.len();
         let unmapped = || Outcome::new(LineOutcome::Unmapped { known_prefix: 0 });
+        let last = std::mem::replace(&mut last_text, text.clone());
+        let after_one_liner = std::mem::take(&mut one_liner_began);
         if let Some(at) = unsettled {
             // Quote state that cannot be settled fails closed (#524's third round, R3-2): every
             // line is destroyed whole, names too, because any of them may be inside a quoted
-            // value, until a module line at the object's margin. Not a `}` there, which a quoted
-            // value can hold as well as an object can (R4-3).
-            if indent <= at && opens_object(&raw_text, &ws) {
+            // value. The stretch ends only at a module line at the object's margin right after a
+            // lone `}`, or right after the one-line object that began it: a quoted value holds a
+            // `}` (R4-3) and module-shaped lines (the final check's B1) as easily as an object
+            // does, but a quoted value that runs on is rarely closed by a `}` alone on its line.
+            let closed = last == "}" || after_one_liner;
+            if closed && indent <= at && opens_object(&raw_text, &ws) {
                 unsettled = None;
                 blocks.clear();
                 in_quote = None;
@@ -720,6 +729,11 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             margin = indent;
         }
         if !(whole_depth > 0 && whole_tcl) && quote_unsettled(&text) {
+            one_liner_began = blocks.is_empty()
+                && whole_depth == 0
+                && in_quote.is_none()
+                && names_object(&ws)
+                && text.ends_with('}');
             out.destroy(&capture, span, line.ordinal);
             unsettled = Some(margin);
             whole_depth = 0;

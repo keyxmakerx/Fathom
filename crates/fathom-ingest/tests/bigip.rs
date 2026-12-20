@@ -972,3 +972,78 @@ fn quotes_that_cannot_be_settled_fail_closed_to_the_close_of_their_object() {
         }
     }
 }
+
+/// The final check of #524, B1: inside a quoted value that runs on, any number of module-shaped
+/// lines, after a plain opening or one holding `\"`, keep the stretch unsettled, so nothing after
+/// them is read in clear before the object's own close. Every combination of four objects with a
+/// place rule, two openings, two or three of six module-shaped lines and two closings (4,032
+/// pastes); the clean object after each must survive. A quoted value holding a lone `}` and then
+/// a module line at the margin is the accepted residual, and is not among them.
+#[test]
+fn module_lines_in_a_quote_never_end_an_unsettled_stretch() {
+    let objects = [
+        ("ltm monitor external /Common/e {", "    args \"ops Mf9y\""),
+        (
+            "ltm data-group internal /Common/dg {",
+            "    records { k1 { data Mf9y } }",
+        ),
+        (
+            "ltm monitor http /Common/m {",
+            "    send \"GET /\\r\\nX-Tok: Mf9y\\r\\n\"",
+        ),
+        (
+            "ltm policy /Common/p {",
+            "    rules { r1 { conditions { 0 { http-cookie name s values { Mf9y } } } } }",
+        ),
+    ];
+    let openings = ["    description \"Notes:", "    description \"a \\\" b"];
+    let inside = [
+        "net admin on-call {bob}",
+        "net admin off-call {bob}",
+        "sys ops team contact {",
+        "ltm ops team x {",
+        "net vlan /Common/fake {",
+        "    sys ops a b {",
+    ];
+    let closings = ["end\"", "\""];
+    let clean = "ltm monitor http /Common/clean {\n    interval 7\n}\n";
+    let mut runs: Vec<Vec<&str>> = Vec::new();
+    for a in inside {
+        for b in inside {
+            runs.push(vec![a, b]);
+            for c in inside {
+                runs.push(vec![a, b, c]);
+            }
+        }
+    }
+    // The dictionary is loaded once: `read` loads it for every paste.
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    let mut read_count = 0;
+    for (head, secret) in objects {
+        for opening in openings {
+            for run in &runs {
+                for closing in closings {
+                    let paste = format!(
+                        "{head}\n{opening}\n{}\n{closing}\n{secret}\n}}\n{clean}",
+                        run.join("\n")
+                    );
+                    let out = ingest_bigip(paste.as_bytes(), &dict).expect("within the caps");
+                    let text = out.capture.text().to_owned();
+                    assert!(
+                        !text.contains("Mf9y"),
+                        "`Mf9y` survives\n{paste}\n---\n{text}"
+                    );
+                    for kept in ["/Common/clean", "interval 7"] {
+                        assert!(
+                            text.contains(kept),
+                            "`{kept}` was lost\n{paste}\n---\n{text}"
+                        );
+                    }
+                    read_count += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(read_count, 4_032);
+}
