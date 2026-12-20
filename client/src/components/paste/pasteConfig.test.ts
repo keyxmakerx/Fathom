@@ -97,6 +97,53 @@ describe('previewPaste', () => {
     expect(untied).not.toContain('xe-0/0/1');
   });
 
+  // #518: BIG-IP names a port by slot and port (`1.1`) and its management port `mgmt` (F5 tmsh reference 17.0.0,
+  // net interface, read 2026-12-20). The dot there is part of the port's name, not a unit as elsewhere, and a self IP
+  // or a trunk is no port at all. A SYNTHETIC config, as the reader's own tests use.
+  it('adds a port for each BIG-IP interface, 1.1 and mgmt included, and none for a self IP or a trunk', () => {
+    const BIGIP = `#TMSH-VERSION: 17.1.1
+net interface 1.1 {
+    media-active 10000SFPCU-FD
+}
+net interface 1.2 { }
+net interface mgmt { }
+net trunk /Common/uplinks {
+    interfaces { 1.1 1.2 }
+}
+net vlan /Common/internal {
+    interfaces {
+        1.2 { }
+        uplinks { tagged }
+    }
+    tag 20
+}
+net self /Common/self_internal {
+    address 10.1.20.2/24
+    vlan /Common/internal
+}
+sys global-settings {
+    hostname bigip-lab.example.net
+}
+`;
+    const p = previewPaste(mirror, emptyDocument(), BIGIP, { x: 40, y: 80 });
+    expect(p.platform).toBe('bigip');
+    const device = p.addDoc.nodes.find((n) => parseNodeId(n.id).kind === 'Device')!;
+    const ports = p.addDoc.nodes.filter((n) => parseNodeId(n.id).kind === 'PhysicalPort');
+    expect(ports.map((n) => n.fields['PhysicalPort.label']?.value).sort()).toEqual(['1.1', '1.2', 'mgmt']);
+    for (const port of ports) {
+      const tie = edgesIn(p.addDoc, port.id, 'Occupies');
+      expect(tie.length).toBe(1);
+      expect(findNode(p.addDoc, tie[0].from)!.fields['Interface.name']?.value).toBe(port.fields['PhysicalPort.label']?.value);
+    }
+    expect(tiePlan(p.addDoc, device.id, [])!.rows.map((r) => r.name)).toEqual([]);
+  });
+
+  it('still reads a dot as a unit on every other platform', () => {
+    const p = previewPaste(mirror, emptyDocument(), `${CONFIG('srx-dots')}set interfaces ge-0/0/2 unit 5 family inet address 10.9.0.1/24\n`, { x: 40, y: 80 });
+    const labels = p.addDoc.nodes.filter((n) => parseNodeId(n.id).kind === 'PhysicalPort').map((n) => n.fields['PhysicalPort.label']?.value);
+    expect(labels.some((l) => typeof l === 'string' && l.includes('.'))).toBe(false);
+  });
+
   it('offers to attach to the same-named device, in either letter case, without touching the original', () => {
     const base = createFreeBox(emptyDocument(), { x: 0, y: 0, hostname: 'srx-old' }).doc;
     const p = previewPaste(mirror, base, CONFIG('SRX-OLD'), { x: 200, y: 0 });

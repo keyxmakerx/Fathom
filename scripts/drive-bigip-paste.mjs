@@ -125,6 +125,20 @@ async function runProof(ctx, sent) {
   const rows = await hostnames();
   check('B6. after a reload, read back from the server, the BIG-IP is in the Devices list', rows.some((r) => r.includes(HOST)), rows.join(' | '));
 
+  // #518: a port for each `net interface 1.1 { }`, none for a self IP or a trunk, on the device page's Ports tab.
+  await A.locator('.inv-table__row', { hasText: HOST }).first().locator('[role=gridcell]').nth(1).click();
+  await A.waitForSelector('.inv-page--panel', { timeout: 10000 });
+  await A.locator('.inv-page [role="tab"]', { hasText: 'Ports' }).click();
+  await settle(A, 600);
+  const ports = (await A.locator('.inv-page').innerText()).replace(/\s+/g, ' ');
+  console.log('    the Ports tab says: ' + ports.slice(0, 400));
+  const jacks = ['1.1', '1.2', '1.3'].filter((n) => new RegExp(`(^|\\s)${n.replace('.', '\\.')}(\\s|$)`).test(ports));
+  check('B6a. the Ports tab lists a port for each BIG-IP interface 1.1, 1.2 and 1.3', jacks.length === 3, jacks.join(' '));
+  await shot('bigip-ports-light');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await shot('bigip-ports-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+
   // Its config, as the server holds it, in the device's Config drawer.
   await goCanvas();
   await settle(A, 1000);
