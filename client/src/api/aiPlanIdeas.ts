@@ -251,11 +251,16 @@ export interface BatchReport {
 
 const BATCH_STATES: readonly BatchState[] = ['ok', 'stale', 'refused', 'clash', 'changed'];
 
-/** The devices drawn in a design this person may open that still sit inside what a release would
- * remove. Looked up on its own, for the one card on show, so the list stays quick. */
-export async function fetchIdeaDevices(organisationId: string, id: string): Promise<PlanIdeaUse[]> {
-  const o = parseJson(await signedFetch('POST', path(organisationId, '/devices'), body({ id }))) as Record<string, unknown>;
-  return Array.isArray(o.devices) ? o.devices.map(parseUse) : [];
+/** The devices drawn in designs this person may open that still sit inside what each of the
+ * waiting releases would remove, for all of them in one request (the server reads every device
+ * once). An id missing from the answer has none. Throws if the answer cannot be had. */
+export async function fetchIdeaDevices(organisationId: string, ids: readonly string[]): Promise<Record<string, PlanIdeaUse[]>> {
+  const o = parseJson(await signedFetch('POST', path(organisationId, '/devices'), body({ ids: ids.slice(0, 50) }))) as Record<string, unknown>;
+  const raw = o.devices;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('malformed devices answer');
+  const out: Record<string, PlanIdeaUse[]> = {};
+  for (const [id, list] of Object.entries(raw)) out[id] = Array.isArray(list) ? list.map(parseUse) : [];
+  return out;
 }
 
 /** The most ideas one batch takes; the server refuses more. */

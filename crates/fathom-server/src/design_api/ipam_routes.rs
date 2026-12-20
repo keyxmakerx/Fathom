@@ -536,16 +536,28 @@ async fn batch_ideas_handler(
     Ok(json_response(report.to_json()))
 }
 
-/// `POST /organisations/{organisation}/ipam/ideas/devices`, body `{"id"}`: what a release idea
-/// would leave behind among devices drawn in designs the caller may open. Asked for by the card
-/// when it is shown, not with every list, because it reads every device in the organisation.
+/// `POST /organisations/{organisation}/ipam/ideas/devices`, body `{"ids": [..]}` (at most 50):
+/// for each waiting release idea, what it would leave behind among devices drawn in designs the
+/// caller may open, as `{"devices": {id: [..]}}`. The panel asks once for all the release ideas it
+/// shows, because finding them reads every device in the organisation; an id the caller may not
+/// read, or that is not a waiting release, is left out of the answer.
 async fn idea_devices_handler(
     State(state): State<DesignApiState>,
     PathExtractor(organisation): PathExtractor<String>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let mut body = object_body(&signed.body, &["id"])?;
-    let id = id_field(&mut body, "id")?;
+    let mut body = object_body(&signed.body, &["ids"])?;
+    let ids: Vec<String> = match body.remove("ids") {
+        Some(Json::Arr(items)) if items.len() <= 50 => items
+            .into_iter()
+            .map(|j| {
+                let mut one = BTreeMap::new();
+                one.insert("id".to_string(), j);
+                id_field(&mut one, "id")
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err(SessionError::Malformed("ids").into()),
+    };
     let mut client = state
         .sessions
         .pool()
@@ -559,35 +571,50 @@ async fn idea_devices_handler(
         tenant_key: &tenant_key,
         watch: &state.watch,
     };
-    let idea = crate::ai_ipam_ideas::readable_idea(&tx, &auth, &id).await?;
-    let devices = if idea.action == crate::ai_ipam_ideas::Action::Release && idea.state == "open" {
+    let mut releases = Vec::new();
+    for id in &ids {
+        match crate::ai_ipam_ideas::readable_idea(&tx, &auth, id).await {
+            Ok(idea)
+                if idea.action == crate::ai_ipam_ideas::Action::Release && idea.state == "open" =>
+            {
+                releases.push(idea)
+            }
+            Ok(_) | Err(crate::ai::AiError::NotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let mut out = BTreeMap::new();
+    if !releases.is_empty() {
         let readable = super::estate_routes::readable(&tx, &auth).await?;
         let keys = crate::estate::IndexKeys::derive(&tenant_key, &organisation);
         let drawn = crate::estate::drawn_devices(&tx, &keys, &organisation)
             .await
             .map_err(|_| SessionError::Corrupt("the estate index"))?;
-        let ids: std::collections::BTreeSet<String> = readable.ids.iter().cloned().collect();
-        crate::ai_ipam_ideas::devices_inside(&idea, &drawn, &ids, &readable.names)
-    } else {
-        Vec::new()
-    };
+        let readable_ids: std::collections::BTreeSet<String> =
+            readable.ids.iter().cloned().collect();
+        for idea in &releases {
+            let devices =
+                crate::ai_ipam_ideas::devices_inside(idea, &drawn, &readable_ids, &readable.names);
+            out.insert(
+                idea.id.clone(),
+                Json::Arr(
+                    devices
+                        .iter()
+                        .map(|u| {
+                            let mut o = BTreeMap::new();
+                            o.insert("what".into(), Json::Str(u.what.into()));
+                            o.insert("label".into(), Json::Str(u.label.clone()));
+                            o.insert("how".into(), Json::Str(u.how.clone()));
+                            o.insert("detail".into(), Json::Str(u.detail.clone()));
+                            Json::Obj(o)
+                        })
+                        .collect(),
+                ),
+            );
+        }
+    }
     tx.commit().await.map_err(SessionError::Db)?;
     let mut m = BTreeMap::new();
-    m.insert(
-        "devices".into(),
-        Json::Arr(
-            devices
-                .iter()
-                .map(|u| {
-                    let mut o = BTreeMap::new();
-                    o.insert("what".into(), Json::Str(u.what.into()));
-                    o.insert("label".into(), Json::Str(u.label.clone()));
-                    o.insert("how".into(), Json::Str(u.how.clone()));
-                    o.insert("detail".into(), Json::Str(u.detail.clone()));
-                    Json::Obj(o)
-                })
-                .collect(),
-        ),
-    );
+    m.insert("devices".into(), Json::Obj(out));
     Ok(json_response(Json::Obj(m)))
 }

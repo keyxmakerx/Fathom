@@ -623,16 +623,23 @@ async fn check_folder(
         )),
         None => Ok(()),
         Some(f) => {
-            let path = crate::repo::scope_path(tx, organisation, f).await?.ok_or(
-                AiError::ChangeRefused(
-                    "The IP plan would refuse it: folder names no folder in this organisation"
-                        .into(),
-                ),
-            )?;
+            let outside =
+                AiError::NotAllowed("that folder is outside the folders this connection reaches");
+            let Some(path) = crate::repo::scope_path(tx, organisation, f).await? else {
+                // A folder-bound key is told the same thing whether the folder is missing or
+                // someone else's, so it cannot find out which folders exist.
+                return Err(if session.key.scopes.is_empty() {
+                    AiError::ChangeRefused(
+                        "The IP plan would refuse it: folder names no folder in this \
+                         organisation"
+                            .into(),
+                    )
+                } else {
+                    outside
+                });
+            };
             if !covers(&session.key.scopes, &path) {
-                return Err(AiError::NotAllowed(
-                    "that folder is outside the folders this connection reaches",
-                ));
+                return Err(outside);
             }
             if session.policy.ideas_only(&path) {
                 return Err(AiError::NotAllowed(
@@ -674,6 +681,8 @@ async fn in_reach(
 /// [`ipam::overlap_of`]). The other record is named only when the person may read it.
 async fn refuse_overlap(
     tx: &Transaction<'_>,
+    session: &AiSession,
+    organisation: &str,
     reader: &mut ipam::Reader<'_>,
     records: &[ipam::Record],
     candidate: &ipam::Record,
@@ -681,10 +690,13 @@ async fn refuse_overlap(
     let Some(other) = ipam::overlap_of(records, candidate) else {
         return Ok(());
     };
+    let other_folder = other.folder().map(str::to_string);
+    // Named only when the person may read it and this connection reaches its folder.
     let named = if reader
         .holds(tx, other.folder(), Capability::Read)
         .await
         .map_err(refusal)?
+        && in_reach(tx, session, organisation, &other_folder).await?
     {
         format!(
             "the {} {}",
@@ -727,6 +739,22 @@ async fn pending_unlinks(
         }
     }
     Ok(out)
+}
+
+/// The records a waiting release idea would remove.
+async fn pending_releases(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+) -> Result<BTreeSet<String>, AiError> {
+    let rows = tx
+        .query(
+            "SELECT target_id FROM ai_ipam_ideas \
+             WHERE organisation_id = $1 AND state = 'open' AND action = 'release' \
+               AND target_id IS NOT NULL LIMIT $2",
+            &[&auth.ctx.tenant().to_string(), &MAX_OPEN],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| r.get::<_, String>(0)).collect())
 }
 
 /// `POST /ai/v1/ip-plan/ideas`: one change to the plan an AI thinks should be made (a new
@@ -786,7 +814,15 @@ pub async fn suggest(
                 version: 0,
                 fields: asked.fields.clone(),
             };
-            refuse_overlap(tx, &mut reader, &records, &candidate).await?;
+            // Space a waiting release would free counts as free: the person accepts them
+            // together, and accepting checks the result again.
+            let free = pending_releases(tx, auth).await?;
+            let plan: Vec<ipam::Record> = records
+                .iter()
+                .filter(|r| !free.contains(&r.id))
+                .cloned()
+                .collect();
+            refuse_overlap(tx, session, &organisation, &mut reader, &plan, &candidate).await?;
             (
                 kind,
                 asked.fields,
@@ -801,12 +837,19 @@ pub async fn suggest(
                 .record
                 .clone()
                 .ok_or(AiError::Malformed("a change or release names its record"))?;
-            let current =
-                match ipam::one_record(tx, &keys_now, &organisation, &record_id, false).await {
-                    Ok(r) => r,
-                    Err(IpamError::NotFound) => return Err(unreachable_record()),
-                    Err(e) => return Err(refusal(e)),
-                };
+            let current = match ipam::one_record(tx, &keys_now, &organisation, &record_id, false)
+                .await
+            {
+                Ok(r) => r,
+                Err(IpamError::NotFound) => {
+                    // Do the work a record out of reach costs, so the two answer alike in
+                    // time as well as in words.
+                    let _ = ipam::Reader::new(tx, auth).await.map_err(refusal)?;
+                    let _ = in_reach(tx, session, &organisation, &Some(record_id.clone())).await?;
+                    return Err(unreachable_record());
+                }
+                Err(e) => return Err(refusal(e)),
+            };
             // Whether the record is one this connection may reach is settled before anything
             // else is said about it, so a record outside its folders answers as one that is not
             // there: no kind, no version, no reason.
@@ -886,7 +929,18 @@ pub async fn suggest(
                     version: current.version,
                     fields: after,
                 };
-                refuse_overlap(tx, &mut reader, &records, &candidate).await?;
+                // Only a change to the addresses is checked: a status or note on a record that
+                // already overlaps is not this idea's doing.
+                if ipam::span_moved(current.kind, &current.fields, &candidate.fields) {
+                    let free = pending_releases(tx, auth).await?;
+                    let plan: Vec<ipam::Record> = records
+                        .iter()
+                        .filter(|r| !free.contains(&r.id))
+                        .cloned()
+                        .collect();
+                    refuse_overlap(tx, session, &organisation, &mut reader, &plan, &candidate)
+                        .await?;
+                }
             } else {
                 // A record another still names can go once ideas waiting for a person unlink
                 // it: it is held back only while something names it that nothing waiting clears.
@@ -1235,6 +1289,9 @@ enum Outcome {
     Applied {
         record: Option<ipam::Record>,
         record_id: String,
+        /// The record now covers addresses it did not before (a new one, or a changed network or
+        /// range): only then is it checked for overlap. A status or note change is not.
+        moved: bool,
     },
     /// The record is gone or has moved on since the AI read it.
     Stale(String),
@@ -1280,6 +1337,7 @@ async fn apply(
             Ok(made) => Ok(Outcome::Applied {
                 record_id: made.id.clone(),
                 record: Some(made),
+                moved: true,
             }),
             Err(e) => classify(e, Some((idea.kind, idea.fields.clone()))),
         };
@@ -1303,6 +1361,7 @@ async fn apply(
             Ok(r) => Ok(Outcome::Applied {
                 record_id: r.id.clone(),
                 record: Some(r),
+                moved: ipam::span_moved(current.kind, &current.fields, &after),
             }),
             Err(e) => classify(e, Some((current.kind, after))),
         }
@@ -1311,6 +1370,7 @@ async fn apply(
             Ok(old) => Ok(Outcome::Applied {
                 record_id: old.id,
                 record: None,
+                moved: false,
             }),
             Err(e) => classify(e, None),
         }
@@ -1432,7 +1492,35 @@ pub async fn decide(
             Outcome::Applied {
                 record: made,
                 record_id,
+                moved,
             } => {
+                // The plan's own store only refuses the same network twice; where a VRF keeps its
+                // space unique, ranges and reservations may not share addresses either, however
+                // the ideas reached it.
+                if let (true, Some(r)) = (moved, &made) {
+                    let records = ipam::all_records(tx, &keys_now, &organisation)
+                        .await
+                        .map_err(refusal_person)?;
+                    if let Some(other) = ipam::overlap_of(&records, r) {
+                        let named = if reader
+                            .holds(tx, other.folder(), Capability::Read)
+                            .await
+                            .map_err(refusal_person)?
+                        {
+                            format!(
+                                "the {} {}",
+                                other.kind.node_kind().name(),
+                                ipam::label_of(other)
+                            )
+                        } else {
+                            "another record".to_string()
+                        };
+                        return Err(AiError::ChangeRefused(format!(
+                            "The IP plan would refuse it: it would share addresses with {named} \
+                             in a VRF that keeps its space unique"
+                        )));
+                    }
+                }
                 tx.execute(
                     "UPDATE ai_ipam_ideas SET state = 'accepted', decided_by = $3, \
                          decided_at = now(), record_id = $4, version = version + 1 \
@@ -1727,7 +1815,7 @@ pub async fn decide_many(
                 clash_with(&mut items, &index, id, other);
             }
             if let Some(&at) = index.get(*id) {
-                items[at].why = "another idea in this batch is about the same record".into();
+                items[at].why = "both are about the same record".into();
             }
             doubled.insert(id.to_string());
         }
@@ -1740,13 +1828,21 @@ pub async fn decide_many(
     // The idea each record made or changed belongs to, and what it left there, in the order applied.
     let mut made: Vec<(String, String)> = Vec::new();
     let mut left: Vec<(String, ipam::Record)> = Vec::new();
+    let mut moved_ids: BTreeSet<String> = BTreeSet::new();
     for idea in &live {
         tx.batch_execute("SAVEPOINT ai_ipam_batch_one").await?;
         match apply(tx, auth, &keys_now, idea).await? {
-            Outcome::Applied { record_id, record } => {
+            Outcome::Applied {
+                record_id,
+                record,
+                moved,
+            } => {
                 tx.batch_execute("RELEASE SAVEPOINT ai_ipam_batch_one")
                     .await?;
                 if let Some(r) = record {
+                    if moved {
+                        moved_ids.insert(r.id.clone());
+                    }
                     left.push((idea.id.clone(), r));
                 }
                 made.push((idea.id.clone(), record_id));
@@ -1799,6 +1895,7 @@ pub async fn decide_many(
     // the plan keeps space unique. Checked once, over the plan as the batch leaves it.
     let touched: BTreeMap<String, String> = left
         .iter()
+        .filter(|(_, r)| moved_ids.contains(&r.id))
         .map(|(idea, r)| (r.id.clone(), idea.clone()))
         .collect();
     if !touched.is_empty() && items.iter().all(|i| i.state == BatchState::Ok) {

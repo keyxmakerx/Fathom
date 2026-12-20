@@ -7,7 +7,7 @@ import { accessOf, workInEffect } from './Access';
 import { WorkTable, workInWords } from './WorkTable';
 import { AiIdeasPanel, aiIdeasTab } from './AiIdeas';
 import { MAX_BATCH, planIdeaDetails, planIdeaDiff, planIdeaHeadline, type PlanIdea } from '../../api/aiPlanIdeas';
-import { acceptWords, doneWords, groupIdeas, selectableIdeas } from './PlanIdeas';
+import { acceptWords, doneWords, groupIdeas, selectableIdeas, Uses } from './PlanIdeas';
 import { keyAppName, rulesInWords, stateWords } from './AiPanel';
 import { HowToConnect, whyCannotConnect } from './HowToConnect';
 import { Info, until } from './parts';
@@ -466,14 +466,33 @@ describe('AI changes and releases for the IP plan', () => {
     expect(out).not.toContain('>Add to IP plan<');
   });
 
-  it('shows what a release removes and what still uses it, or that nothing does', () => {
+  it('shows what a release removes, and never says nothing uses it before that is known', () => {
     const out = panel([release()]);
     expect(out).toContain('Remove the range 10.0.20.100-10.0.20.199');
-    expect(out).toContain('Still uses it (1)');
-    expect(out).toContain('10.0.20.150/24');
-    expect(out).toContain('>Remove<');
-    expect(panel([release({ uses: [] })])).toContain('Nothing else in the plan');
+    expect(out).toContain('Checking what still uses it');
+    expect(out).not.toContain('Nothing else in the plan');
+    // Until what uses it is known, it cannot be removed.
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>Remove<\/button>/);
     expect(acceptWords({ action: 'release', kind: 'reservation' })).toBe('Release');
+  });
+
+  it('says what still uses a release once known, that nothing does, or that it could not be checked', () => {
+    const show = (idea: PlanIdea, found: Parameters<typeof Uses>[0]['found']) => renderToStaticMarkup(createElement(Uses, { idea, found }));
+    const ready = show(release(), { status: 'ready', devices: [{ what: 'device', label: 'printer-2f', how: 'holds 10.0.20.150', detail: 'Floor 2' }] });
+    expect(ready).toContain('Still uses it (2)');
+    expect(ready).toContain('10.0.20.150/24');
+    expect(ready).toContain('printer-2f');
+    expect(show(release({ uses: [] }), { status: 'ready', devices: [] })).toContain('Nothing else in the plan');
+    const failed = show(release({ uses: [] }), { status: 'error' });
+    expect(failed).toContain('Couldn’t check');
+    expect(failed).not.toContain('Nothing else in the plan');
+    expect(show(release({ uses: [] }), undefined)).not.toContain('Nothing else in the plan');
+  });
+
+  it('offers a release to a batch only once what uses it is known', () => {
+    const r = release();
+    expect(selectableIdeas([r], new Set())).toHaveLength(0);
+    expect(selectableIdeas([r], new Set(['X1']))).toHaveLength(1);
   });
 
   it('marks an out-of-date idea, and will not let it be accepted', () => {
@@ -485,7 +504,7 @@ describe('AI changes and releases for the IP plan', () => {
 
   it('offers accepting several only when there are several, and only to someone who can plan', () => {
     const two = panel([change(), release()]);
-    expect(two).toContain('Select all shown (2)');
+    expect(two).toContain('Select all shown (1 of 2)');
     expect(two).toContain('Review selected');
     expect(panel([change()])).not.toContain('Select all shown');
     expect(panel([change(), release()], false)).not.toContain('Select all shown');

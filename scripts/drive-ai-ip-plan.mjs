@@ -241,10 +241,10 @@ async function runProof(browser, ctxA, seed) {
   ];
   let preview = 'ok';
   // What the server says when two ideas in one batch are about the same record (its own words).
-  const SAME = 'another idea in this batch is about the same record';
+  const SAME = 'both are about the same record';
   await A.route(/\/ipam\/ideas\/devices$/, async (route) => {
     const sent = JSON.parse(route.request().postData() ?? '{}');
-    const devices = String(sent.id).endsWith('C') ? [{ what: 'device', label: 'printer-2f', how: 'holds 10.20.1.150', detail: 'Northgate floor 2' }] : [];
+    const devices = Object.fromEntries((sent.ids ?? []).map((id) => [id, String(id).endsWith('C') ? [{ what: 'device', label: 'printer-2f', how: 'holds 10.20.1.150', detail: 'Northgate floor 2' }] : []]));
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ devices }) });
   });
   await A.route(/\/ipam\/ideas$/, (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ideas: IDEAS }) }));

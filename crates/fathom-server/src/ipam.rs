@@ -1597,6 +1597,15 @@ pub fn overlap_of<'a>(records: &'a [Record], candidate: &Record) -> Option<&'a R
     })
 }
 
+/// Whether a record of `kind` covers different addresses after a change than before. A change
+/// that leaves them alone (a status, a note) is not checked for overlap.
+pub fn span_moved(kind: Kind, before: &Fields, after: &Fields) -> bool {
+    match (span_of(kind, before), span_of(kind, after)) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => true,
+    }
+}
+
 /// Pairs among `records` where a record in `touched` overlaps another (see [`overlap_of`]); the
 /// first of each pair is the touched one.
 pub fn overlaps(records: &[Record], touched: &BTreeSet<String>) -> Vec<(String, String)> {

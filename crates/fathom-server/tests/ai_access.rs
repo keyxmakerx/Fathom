@@ -6959,4 +6959,121 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
         "{}",
         answers[0].1
     );
+    // A folder that is not there and one that is someone else's get the same answer, and a
+    // record outside the key's reach is not named in an overlap.
+    let mut folder_answers = Vec::new();
+    for folder in [
+        place.network.to_string(),
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_string(),
+    ] {
+        let mut f = vec![
+            ("range", s("10.2.9.1-10.2.9.9")),
+            ("status", s("active")),
+            ("populated", Json::Bool(false)),
+            ("mark_utilised", Json::Bool(false)),
+            ("folder", s(&folder)),
+        ];
+        f.push(("vrf", s(&vrf)));
+        let (status, body) = send_idea(
+            addr,
+            &bound,
+            canon(vec![("kind", s("IpamRange")), ("fields", canon_obj(f))]),
+        )
+        .await;
+        folder_answers.push((status, text(&body)));
+    }
+    assert_eq!(folder_answers[0], folder_answers[1], "{folder_answers:?}");
+    assert_eq!(folder_answers[0].0, "403");
+    let in_building = vec![
+        ("range", s("10.2.0.100-10.2.0.110")),
+        ("status", s("active")),
+        ("populated", Json::Bool(false)),
+        ("mark_utilised", Json::Bool(false)),
+        ("folder", s(&building)),
+        ("vrf", s(&vrf)),
+    ];
+    let (status, body) = send_idea(
+        addr,
+        &bound,
+        canon(vec![
+            ("kind", s("IpamRange")),
+            ("fields", canon_obj(in_building)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "422", "{}", text(&body));
+    assert!(
+        text(&body).contains("another record") && !text(&body).contains("IpamRange 10."),
+        "a record outside the key's folders is not named: {}",
+        text(&body)
+    );
+
+    // ---- Several ideas, one at a time, are held to the same rule as a batch.
+    let third = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+    let (r3, r3_v) = make("range", ranged("10.2.2.1-10.2.2.50")).await;
+    let (r4, r4_v) = make("range", ranged("10.2.2.100-10.2.2.150")).await;
+    let (_, h1) = send_idea(
+        addr,
+        &third,
+        change(&r3, r3_v, vec![("range", s("10.2.2.1-10.2.2.70"))], ""),
+    )
+    .await;
+    let (_, h2) = send_idea(
+        addr,
+        &third,
+        change(&r4, r4_v, vec![("range", s("10.2.2.60-10.2.2.150"))], ""),
+    )
+    .await;
+    let (h1, h2) = (idea_id_of(&h1), idea_id_of(&h2));
+    let (status, body) = accept_one(addr, &steward, o, &h1, 1).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let (status, body) = accept_one(addr, &steward, o, &h2, 1).await;
+    assert_eq!(
+        status,
+        "422",
+        "the second would overlap the first: {}",
+        text(&body)
+    );
+    assert!(
+        text(&body).contains("share addresses with the IpamRange"),
+        "{}",
+        text(&body)
+    );
+
+    // Space a waiting release frees can be asked for; accepting the add alone is refused while
+    // the release waits, and the two together go through, release first.
+    let (r5, r5_v) = make("range", ranged("10.2.3.1-10.2.3.50")).await;
+    let (_, rel) = send_idea(addr, &third, release(&r5, r5_v)).await;
+    let rel = idea_id_of(&rel);
+    let (status, add) = send_idea(
+        addr,
+        &third,
+        canon(vec![
+            ("kind", s("IpamRange")),
+            ("fields", canon_obj(ranged("10.2.3.10-10.2.3.20"))),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&add));
+    let add = idea_id_of(&add);
+    let (status, body) = accept_one(addr, &steward, o, &add, 1).await;
+    assert_eq!(status, "422", "{}", text(&body));
+    let (status, body) = batch_accept(addr, &steward, o, vec![(&add, 1), (&rel, 1)], true).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("\"applied\":true"), "{}", text(&body));
+
+    // A change that leaves the addresses alone is not held to the overlap rule, even on a range
+    // a person left overlapping another.
+    let (r6, r6_v) = make("range", ranged("10.2.4.1-10.2.4.50")).await;
+    let (_r7, _) = make("range", ranged("10.2.4.40-10.2.4.90")).await;
+    let (status, body) = send_idea(
+        addr,
+        &third,
+        change(&r6, r6_v, vec![("role", s("lab"))], ""),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let note = idea_id_of(&body);
+    let (status, body) = accept_one(addr, &steward, o, &note, 1).await;
+    assert_eq!(status, "200", "{}", text(&body));
 }

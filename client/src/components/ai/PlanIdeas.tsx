@@ -41,9 +41,13 @@ export function doneWords(idea: PlanIdea): string {
 
 /** The ideas "select all shown" picks: those waiting that are not out of date, the first
  * {@link MAX_BATCH}. */
-export function selectableIdeas(open: readonly PlanIdea[]): PlanIdea[] {
-  return open.filter((i) => !i.stale).slice(0, MAX_BATCH);
+export function selectableIdeas(open: readonly PlanIdea[], known?: ReadonlySet<string>): PlanIdea[] {
+  // A release is offered only once what still uses it is known (`known` left out: not checked).
+  return open.filter((i) => !i.stale && (i.action !== 'release' || !known || known.has(i.id))).slice(0, MAX_BATCH);
 }
+
+/** What the panel knows of the devices that still use what each release would remove. */
+export type DeviceUses = { status: 'loading' } | { status: 'error' } | { status: 'ready'; devices: PlanIdeaUse[] };
 
 /** Ideas sent under one group label, in the order they were sent, for the people who read a
  * split or a renumbering as one thing. Ungrouped ideas are their own group of one. */
@@ -83,22 +87,23 @@ function Diff({ idea }: { idea: PlanIdea }) {
   );
 }
 
-function Uses({ organisationId, idea }: { organisationId: string; idea: PlanIdea }) {
-  const showing = idea.action === 'release' && !idea.stale;
-  const [devices, setDevices] = useState<PlanIdeaUse[]>([]);
-  useEffect(() => {
-    if (!showing) return;
-    let live = true;
-    fetchIdeaDevices(organisationId, idea.id).then(
-      (d) => live && setDevices(d),
-      () => undefined,
+export function Uses({ idea, found }: { idea: PlanIdea; found: DeviceUses | undefined }) {
+  if (idea.action !== 'release' || idea.stale) return null;
+  if (!found || found.status === 'loading') {
+    return (
+      <p className="ai-muted ai-uses" data-testid="ai-plan-uses-loading" role="status">
+        Checking what still uses it…
+      </p>
     );
-    return () => {
-      live = false;
-    };
-  }, [showing, organisationId, idea.id, idea.version]);
-  if (!showing) return null;
-  const uses = [...idea.uses, ...devices];
+  }
+  if (found.status === 'error') {
+    return (
+      <p className="ai-stale" data-testid="ai-plan-uses-error" role="alert">
+        Couldn’t check which devices still use it, so it can’t be removed from here yet. Reload to try again.
+      </p>
+    );
+  }
+  const uses = [...idea.uses, ...found.devices];
   if (uses.length === 0) {
     return (
       <p className="ai-muted ai-uses ai-uses--none" data-testid="ai-plan-uses">
@@ -123,7 +128,7 @@ function Uses({ organisationId, idea }: { organisationId: string; idea: PlanIdea
 
 /** What it takes to show one waiting idea: the card, with a tick when several can be accepted. */
 function PlanIdeaCard({
-  organisationId,
+  found,
   idea,
   canDraw,
   busy,
@@ -131,7 +136,7 @@ function PlanIdeaCard({
   onPick,
   onDecide,
 }: {
-  organisationId: string;
+  found: DeviceUses | undefined;
   idea: PlanIdea;
   canDraw: boolean;
   busy: boolean;
@@ -164,11 +169,11 @@ function PlanIdeaCard({
       )}
       <Diff idea={idea} />
       {details.length > 0 && <p className="ai-muted ai-plan-ideas__details">{details.join(' · ')}</p>}
-      <Uses organisationId={organisationId} idea={idea} />
+      <Uses idea={idea} found={found} />
       {idea.why && <p className="ai-body">{idea.why}</p>}
       {canDraw ? (
         <div className="ai-actions">
-          <button type="button" className="ai-btn btn-main" disabled={busy || idea.stale} onClick={() => onDecide('accept')}>
+          <button type="button" className="ai-btn btn-main" disabled={busy || idea.stale || (idea.action === 'release' && found?.status !== 'ready')} onClick={() => onDecide('accept')}>
             {acceptWords(idea)}
           </button>
           <button type="button" className="ai-btn" disabled={busy} onClick={() => onDecide('dismiss')}>
@@ -238,11 +243,14 @@ function BatchReview({
                 </div>
               )}
               {idea.action === 'release' && idea.uses.length > 0 && <div className="ai-muted">Still used by {plural(idea.uses.length, 'record', 'records')} in the plan (devices are listed on the idea).</div>}
-              {line.state !== 'ok' && <div className="ai-review__why">{line.why}</div>}
-              {line.clashesWith.length > 0 && (
+              {line.clashesWith.length > 0 ? (
+                // One line: who it clashes with, and why, said once.
                 <div className="ai-review__why">
                   Clashes with: {line.clashesWith.map((id) => (byId.get(id) ? planIdeaHeadline(byId.get(id) as PlanIdea) : 'another idea')).join('; ')}
+                  {line.why ? ` (${line.why})` : ''}
                 </div>
+              ) : (
+                line.state !== 'ok' && <div className="ai-review__why">{line.why}</div>
               )}
             </li>
           );
@@ -276,11 +284,29 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
   const [review, setReview] = useState<{ ideas: PlanIdea[]; report: BatchReport } | null>(null);
   const open = state.planOpen;
   const groups = useMemo(() => groupIdeas(open), [open]);
+  // What still uses each release, asked once for all of them. Until it is known, or if it could
+  // not be had, a release can be neither accepted nor ticked: no false all-clear.
+  const [uses, setUses] = useState<Record<string, DeviceUses>>({});
+  const releaseKey = open.filter((i) => i.action === 'release' && !i.stale).map((i) => `${i.id}:${i.version}`).join(',');
+  useEffect(() => {
+    const ids = open.filter((i) => i.action === 'release' && !i.stale).map((i) => i.id);
+    if (ids.length === 0) return;
+    let live = true;
+    setUses(Object.fromEntries(ids.map((id) => [id, { status: 'loading' } as DeviceUses])));
+    fetchIdeaDevices(organisationId, ids).then(
+      (found) => live && setUses(Object.fromEntries(ids.map((id) => [id, { status: 'ready', devices: found[id] ?? [] } as DeviceUses]))),
+      () => live && setUses(Object.fromEntries(ids.map((id) => [id, { status: 'error' } as DeviceUses]))),
+    );
+    return () => {
+      live = false;
+    };
+  }, [organisationId, releaseKey]);
+  const knownUses = useMemo(() => new Set(Object.entries(uses).filter(([, u]) => u.status === 'ready').map(([id]) => id)), [uses]);
   if (open.length === 0 && done === null && !alwaysShow) return null;
 
   const several = open.length > 1 && canDraw;
-  const pickable = selectableIdeas(open);
-  const chosen = open.filter((i) => picked.has(i.id));
+  const pickable = selectableIdeas(open, knownUses);
+  const chosen = pickable.filter((i) => picked.has(i.id));
 
   async function decide(idea: PlanIdea, verb: 'accept' | 'dismiss') {
     setBusy(idea.id);
@@ -421,11 +447,11 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
           {g.ideas.map((idea) => (
             <PlanIdeaCard
               key={idea.id}
-              organisationId={organisationId}
+              found={uses[idea.id]}
               idea={idea}
               canDraw={canDraw}
               busy={busy !== null}
-              picked={several && !idea.stale ? picked.has(idea.id) : null}
+              picked={several && pickable.includes(idea) ? picked.has(idea.id) : null}
               onPick={(on) => setPicked((p) => (on ? new Set([...p, idea.id]) : new Set([...p].filter((x) => x !== idea.id))))}
               onDecide={(verb) => void decide(idea, verb)}
             />
