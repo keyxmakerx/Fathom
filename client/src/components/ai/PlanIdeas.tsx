@@ -347,7 +347,7 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
     try {
       const report = await decidePlanIdeas(organisationId, dismissing, true, true);
       if (report.applied) {
-        setDone(`Dismissed ${plural(dismissing.length, 'idea', 'ideas')}. Nothing of them was kept.`);
+        setDone(`Dismissed ${plural(dismissing.length, 'idea', 'ideas')}. They weren’t kept.`);
         setDismissing(null);
         setPicked(new Set());
         state.reload();
@@ -461,7 +461,7 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
       {dismissing && (
         <div className="ai-batchbar ai-batchbar--confirm" role="alertdialog" aria-label="Dismiss ideas" data-testid="ai-plan-dismiss-confirm">
           <span>
-            Dismiss {plural(dismissing.length, 'idea', 'ideas')}? Nothing of {dismissing.length === 1 ? 'it' : 'them'} is kept; the AI can send new ones.
+            Dismiss {plural(dismissing.length, 'idea', 'ideas')}? {dismissing.length === 1 ? 'It isn’t' : 'They aren’t'} kept, and the AI can send new ones.
           </span>
           <button type="button" className="ai-btn btn-main" disabled={busy !== null} onClick={() => void dismissAll()} data-testid="ai-plan-dismiss-all">
             Dismiss {dismissing.length}

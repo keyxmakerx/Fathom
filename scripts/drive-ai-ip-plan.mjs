@@ -287,7 +287,7 @@ async function runProof(browser, ctxA, seed) {
   check('B1. select all picks the ones that can apply, not the out-of-date one', /Select all shown \(7 of 8\)/.test(await side.getByTestId('ai-plan-batchbar').innerText()), await side.getByTestId('ai-plan-batchbar').innerText());
   await side.getByTestId('ai-plan-dismiss-open').click();
   await side.getByTestId('ai-plan-dismiss-confirm').waitFor({ timeout: 10000 });
-  check('D1. dismissing several asks once, says nothing is kept, and names how many', /Dismiss 7 ideas\?/.test(await side.getByTestId('ai-plan-dismiss-confirm').innerText()) && /Nothing of them is kept/.test(await side.getByTestId('ai-plan-dismiss-confirm').innerText()));
+  check('D1. dismissing several asks once, says nothing is kept, and names how many', /Dismiss 7 ideas\?/.test(await side.getByTestId('ai-plan-dismiss-confirm').innerText()) && /They aren’t kept/.test(await side.getByTestId('ai-plan-dismiss-confirm').innerText()));
   await shot('ai-ip-08-dismiss-several');
   await A.emulateMedia({ colorScheme: 'dark' });
   await A.waitForTimeout(400);
