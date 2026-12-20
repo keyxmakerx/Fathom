@@ -195,15 +195,16 @@ async function runProof(browser, ctxA, seed) {
   await field('Prefix').fill('10.20.0.0/16');
   await A.getByTestId('ip-plan-save').click();
   await panel().waitFor({ timeout: 10000 });
-  const addPrefix = async (net, role) => {
+  const addPrefix = async (net, role, name) => {
     await A.getByRole('button', { name: 'Add prefix' }).click();
     await field('Prefix').fill(net);
+    if (name) await field('Name').fill(name);
     if (role) await field('Role').fill(role);
     await A.getByTestId('ip-plan-save').click();
     await panel().getByText('Prefix added').waitFor({ timeout: 10000 });
   };
   await addPrefix('10.20.1.0/24', 'Staff');
-  await addPrefix('10.20.2.0/24', 'Guests');
+  await addPrefix('10.20.2.0/24', 'Guests', 'Guest Wi-Fi');
   await addPrefix('10.20.3.0/24', 'Cameras');
   await A.getByRole('button', { name: 'Add range' }).click();
   await field('Range').fill('10.20.1.100-10.20.1.199');
@@ -267,6 +268,8 @@ async function runProof(browser, ctxA, seed) {
   await A.getByTestId('ip-plan-ideas').waitFor({ timeout: 30000 });
   check('A1. the page says eight AI ideas wait', /^AI ideas \(8\)$/i.test((await A.getByTestId('ip-plan-ideas').innerText()).trim()), await A.getByTestId('ip-plan-ideas').innerText());
   check('A2. a record a change or release is about carries the purple bar in the table', (await A.locator('.ipplan__row--ai').count()) >= 3, String(await A.locator('.ipplan__row--ai').count()));
+  check('N1. a prefix has a Name, and its row leads the quiet line with it', /Guest Wi-Fi · Active · Guests/i.test(await plan().innerText()));
+  await shot('ai-ip-10-plan-with-name');
   await A.getByTestId('ip-plan-ideas').click();
   const side = A.getByTestId('ip-plan-ideas-panel');
   await side.getByTestId('ai-plan-idea').first().waitFor({ timeout: 10000 });
