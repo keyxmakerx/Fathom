@@ -287,6 +287,12 @@ pub fn looks_like_bigip_fragment(paste: &[u8]) -> bool {
 ///   form password, an API key, a client secret or a cookie;
 /// - `user-defined NAME VALUE` (`ltm monitor external`'s variables): the name kept; and that
 ///   monitor's `args`, the command line its script is run with;
+/// - in an `ltm policy` (#519; tmsh reference 17.0.0, `ltm policy`, read 2026-12-20), the free
+///   text an action or a condition carries: a `tcl set-variable`'s `expression STRING` ("Tcl
+///   expression to evaluate"), a `log write`'s `message TCLSTRING`, an `http-reply redirect`'s
+///   `location TCLSTRING`, an `http-uri replace`'s `query-string STRING`, and every condition's
+///   `values { … }`, which a `query-string`, `http-header` or `http-cookie` condition fills with
+///   what a request carries;
 /// - every property under `sys application service … variables | tables | lists`, under
 ///   `ltm data-group … records`, and under `apm` (free text: `variable-assign` expressions,
 ///   form-based SSO `form-field` values, AAA HTTP `hvalue` headers). The first word is kept;
@@ -295,6 +301,7 @@ fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
     let t: Vec<&str> = ctx.iter().map(|(t, _)| t.as_str()).collect();
     let monitor = matches!(t.as_slice(), ["ltm" | "gtm", "monitor", ..]);
     let external = matches!(t.as_slice(), ["ltm", "monitor", "external", ..]);
+    let policy = matches!(t.as_slice(), ["ltm", "policy", ..]);
     // A keyword anywhere in the run: a flattened paste puts several properties on one line.
     let named = run.iter().enumerate().find_map(|(at, w)| {
         let after = match w.text.as_str() {
@@ -303,6 +310,7 @@ fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
             "user-defined" => 2,
             "args" if external => 1,
             "send" | "recv" | "recv-disable" if monitor => 1,
+            "expression" | "message" | "location" | "query-string" | "values" if policy => 1,
             _ => return None,
         };
         Some(at + after)
@@ -321,6 +329,11 @@ fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
     // In a container a property keeps its first word; a word alone, or words between braces,
     // are values.
     let held = container.then_some(usize::from(place == Place::Property && run.len() > 1));
+    // A policy condition's `values { … }` read as a block of its own: every word is a value.
+    let held = match t.as_slice() {
+        ["ltm", "policy", .., "values"] => Some(0),
+        _ => held,
+    };
     match (named, held) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -332,12 +345,16 @@ fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
 /// or more of letters, digits, `-._~+/` and trailing `=` (the base64 and token characters these
 /// schemes carry; the exact HTTP grammar was not established here), with a digit, a `+`, `/` or
 /// `=`, or a capital after its first letter, so that `description "Basic connectivity"` is not
-/// one. The `Authorization` header itself is destroyed whatever follows it.
+/// one; after `Basic`, any word that decodes to a user-id and password however short
+/// ([`basic_pair`], #519). The `Authorization` header itself is destroyed whatever follows it.
 fn auth_in(text: &str) -> Option<usize> {
     let lower = text.to_ascii_lowercase();
     let header = lower.find("authorization:");
-    let credential = |word: &str| {
+    let credential = |word: &str, basic: bool| {
         let word = word.split("\\r").next().unwrap_or(word);
+        if basic && basic_pair(word) {
+            return true;
+        }
         let token68 = word.trim_end_matches('=').bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
         });
@@ -353,13 +370,46 @@ fn auth_in(text: &str) -> Option<usize> {
         .filter_map(|s| {
             let at = lower.find(s)?;
             let rest = text.get(at + s.len()..)?;
-            credential(rest.split(char::is_whitespace).next()?).then_some(at)
+            credential(rest.split(char::is_whitespace).next()?, *s == "basic ").then_some(at)
         })
         .min();
     match (header, scheme) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     }
+}
+
+/// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of printable text
+/// with a `:` in it, the user-id, a colon and the password RFC 7617 §2 joins (both read
+/// 2026-12-20). `YTpi` is `a:b`. A word of letters that decodes to no such text (`Basic
+/// connectivity`) is not.
+fn basic_pair(word: &str) -> bool {
+    let body = word.trim_end_matches('=');
+    // Padding may be left off, as some writers do: only a length base64 never has is refused.
+    if body.len() < 4 || body.len() % 4 == 1 || word.len() - body.len() > 2 {
+        return false;
+    }
+    let mut bits: u32 = 0;
+    let mut held = 0;
+    let mut text: Vec<u8> = Vec::with_capacity(body.len());
+    for b in body.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return false,
+        };
+        bits = (bits << 6) | u32::from(v);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            text.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+    text.contains(&b':') && text.iter().all(|b| (0x20..0x7f).contains(b))
 }
 
 /// Where a run's destroyed tail starts: the word it starts in, and its first byte. The

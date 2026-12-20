@@ -662,3 +662,99 @@ fn one_line_scripts_and_flattened_values_are_destroyed() {
         "the VLAN after a one-line key block is not read\n{text}"
     );
 }
+
+/// #519: an `ltm policy`'s free text (tmsh reference 17.0.0, `ltm policy`, read 2026-12-20): a
+/// `tcl set-variable`'s `expression`, a `log write`'s `message`, an `http-reply redirect`'s
+/// `location`, an `http-uri replace`'s `query-string`, and the `values` a condition matches,
+/// printed nested (`tmsh list`) and flattened (`one-line`, or a `create` command's form). The
+/// values are short, as a person writes them (CLAUDE.md rule 2); the names stay.
+#[test]
+fn an_ltm_policys_free_text_is_destroyed_and_its_names_kept() {
+    let paste = r#"ltm policy /Common/p_nested {
+    requires { http }
+    rules {
+        r1 {
+            actions {
+                0 {
+                    http-reply
+                    redirect
+                    location "https://portal.example.net/Lc8q"
+                }
+                1 {
+                    log
+                    write
+                    message "tcl:token=Ms7k [HTTP::uri]"
+                }
+                2 {
+                    tcl
+                    set-variable
+                    expression "set k Ex4p"
+                    name k
+                }
+                3 {
+                    http-uri
+                    replace
+                    query-string "sig=Qs5w"
+                }
+            }
+            conditions {
+                0 {
+                    http-uri
+                    query-string
+                    contains
+                    values { apikey=Vq3z }
+                }
+                1 {
+                    http-cookie
+                    name session
+                    values { Ck6r }
+                }
+            }
+        }
+    }
+    strategy /Common/first-match
+}
+net vlan /Common/v20 {
+    tag 20
+}
+ltm policy /Common/p_flat { rules { r1 { actions { 0 { http-reply redirect location "https://Lf2x.example.net/" } 1 { log write message "Mf9y" } } conditions { 0 { http-header name X-Key values { Hv1t } } } } } strategy /Common/first-match }
+"#;
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in [
+        "Lc8q", "Ms7k", "Ex4p", "Qs5w", "Vq3z", "Ck6r", "Lf2x", "Mf9y", "Hv1t",
+    ] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    // A one-line policy is long enough to have been wrapped, so the reader destroys it whole, as it
+    // does every long line that holds a credential; the nested one keeps its names.
+    for kept in [
+        "location",
+        "message",
+        "expression",
+        "query-string",
+        "values",
+        "p_nested",
+    ] {
+        assert!(text.contains(kept), "`{kept}` was lost\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}
+
+/// #519: Basic credentials shorter than eight characters. RFC 7617 §2 (read 2026-12-20) builds
+/// them as base64 of the user-id, a colon and the password, so `a:b` is `YTpi` and `op:Pw9`
+/// is `b3A6UHc5` (`op:Pw` is `b3A6UHc`, its `=` left off). They are destroyed in a description however short; a word after `Basic` that
+/// decodes to no such pair is kept.
+#[test]
+fn short_basic_credentials_are_destroyed_and_basic_prose_is_kept() {
+    let paste = "net vlan /Common/v20 {\n    description \"probe uses Basic YTpi\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"Basic b3A6UHc5 for the lab\"\n    tag 30\n}\nnet vlan /Common/v35 {\n    description \"Basic b3A6UHc\"\n    tag 35\n}\nnet vlan /Common/v40 {\n    description \"Basic auth only\"\n    tag 40\n}\nnet vlan /Common/v50 {\n    description \"Basic connectivity to core\"\n    tag 50\n}\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in ["YTpi", "b3A6UHc5", "b3A6UHc"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    for kept in ["Basic auth only", "Basic connectivity to core"] {
+        assert!(text.contains(kept), "`{kept}` was lost\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 5);
+}
