@@ -1411,6 +1411,138 @@ pub async fn held(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Vec<Held
     Ok(out)
 }
 
+/// How many open orders an AI's `my_work` replays. Each is a replay of its sealed history, so
+/// this is the cost cap (issue #513 is the estate-size follow-up).
+const AI_ORDERS: i64 = 200;
+
+/// The order jobs picked up by `owner` and still in hand, as an AI may read them (ADR-0086
+/// decision 5). One item per job: the order's number, type and the job's name, status, due time,
+/// steps, ticks and the keys it asks for, the order's stage track (names and states only), and,
+/// when `notes` is allowed, the order's answers of the kinds that carry no name, address or
+/// free text (number, yes/no, date, choice, choices). Every string is screened. Who picked up
+/// what, other people's names and every free-text answer stay out. `only` narrows to one item.
+pub async fn ai_jobs(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    owner: &str,
+    notes: bool,
+    only: Option<&str>,
+) -> Result<Vec<Json>, OrderError> {
+    if owner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for line in list_orders(tx, auth, false, AI_ORDERS).await? {
+        let Ok(view) = load(tx, auth, &line.id, false).await else {
+            continue;
+        };
+        let o = &view.order;
+        let def = o.definition();
+        for job in def.jobs() {
+            let Some(js) = o.job(&job.id) else { continue };
+            if js.status != JobStatus::Ready || js.picked_by.as_deref() != Some(owner) {
+                continue;
+            }
+            let id = format!("order:{}:{}", view.id, job.id);
+            if only.is_some_and(|w| w != id) {
+                continue;
+            }
+            let mut withheld = 0usize;
+            let mut left_out = 0i64;
+            let mut answers = std::collections::BTreeMap::new();
+            if notes {
+                for f in &def.fields {
+                    let plain = matches!(
+                        f.kind,
+                        FieldKind::Number
+                            | FieldKind::YesNo
+                            | FieldKind::Date
+                            | FieldKind::Choice
+                            | FieldKind::Choices
+                    );
+                    let Some(v) = o.answer(&f.key) else { continue };
+                    if plain {
+                        answers.insert(f.key.clone(), value_to_json(v));
+                    } else {
+                        left_out += 1;
+                    }
+                }
+            }
+            let track = def
+                .lanes
+                .iter()
+                .flat_map(|l| l.stages.iter())
+                .map(|st| {
+                    let state = o
+                        .stage(&st.id)
+                        .map_or("not_started", |s| stage_status_word(s.status));
+                    obj(vec![
+                        ("name", Json::Str(st.name.clone())),
+                        ("status", Json::Str(state.into())),
+                        (
+                            "jobs",
+                            Json::Arr(
+                                st.jobs
+                                    .iter()
+                                    .map(|j| {
+                                        obj(vec![
+                                            ("name", Json::Str(j.name.clone())),
+                                            (
+                                                "status",
+                                                Json::Str(
+                                                    o.job(&j.id)
+                                                        .map_or("not_started", |s| {
+                                                            job_status_word(s.status)
+                                                        })
+                                                        .into(),
+                                                ),
+                                            ),
+                                        ])
+                                    })
+                                    .collect(),
+                            ),
+                        ),
+                    ])
+                })
+                .collect();
+            let item = obj(vec![
+                ("kind", Json::Str("OrderJob".into())),
+                ("number", Json::Int(view.number)),
+                ("order_type", Json::Str(def.name.clone())),
+                ("job", Json::Str(job.name.clone())),
+                ("status", Json::Str(job_status_word(js.status).into())),
+                (
+                    "due_at",
+                    int_or_null(o.due_at(job).and_then(|n| i64::try_from(n).ok())),
+                ),
+                (
+                    "steps",
+                    Json::Arr(job.steps.iter().cloned().map(Json::Str).collect()),
+                ),
+                (
+                    "ticks",
+                    Json::Arr(js.ticks.iter().map(|t| Json::Int(*t as i64)).collect()),
+                ),
+                (
+                    "asks",
+                    Json::Arr(job.asks.iter().cloned().map(Json::Str).collect()),
+                ),
+                ("stages", Json::Arr(track)),
+                ("answers", Json::Obj(answers)),
+                ("answers_left_out", Json::Int(left_out)),
+            ]);
+            let item = crate::ai_reading::screened(&item, &mut withheld);
+            let Json::Obj(mut m) = item else { continue };
+            // The id is the server's own (an order's ULID and a job's key from its definition),
+            // so it is added after the screening, which would take a ULID for a token.
+            m.insert("id".into(), Json::Str(id));
+            m.insert("withheld".into(), Json::Int(withheld as i64));
+            out.push(Json::Obj(m));
+        }
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // The order as JSON
 // ---------------------------------------------------------------------------

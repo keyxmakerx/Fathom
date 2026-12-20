@@ -1164,7 +1164,7 @@ fn hidden_report(piles: BTreeMap<String, BTreeMap<&'static str, i64>>) -> Json {
 
 /// A value as it may leave: every string inside it checked, a flagged one
 /// replaced by `null`.
-fn screened(value: &Json, withheld: &mut usize) -> Json {
+pub(crate) fn screened(value: &Json, withheld: &mut usize) -> Json {
     match value {
         Json::Str(s) => {
             if fathom_ingest::redact::looks_like_credential_bare(s) {

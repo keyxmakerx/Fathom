@@ -1473,3 +1473,78 @@ async fn a_stage_is_sent_back_in_place_of_its_sign_off_and_two_orders_on_one_por
     assert_eq!(meeting[0], vec![at(&order)]);
     assert_eq!(meeting[1].len(), 2);
 }
+
+#[tokio::test]
+async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or_free_text() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(48);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let view = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    let who = |a: AccountId| a.to_string();
+    let jobs = |owner: String, notes: bool, only: Option<String>| {
+        let (pool, ring) = (&pool, &ring);
+        async move {
+            as_who!(pool, ring, org, desk, |tx, auth| orders::ai_jobs(
+                &tx,
+                &auth,
+                &owner,
+                notes,
+                only.as_deref()
+            )
+            .await)
+            .expect("reads")
+        }
+    };
+    // Nothing is picked up yet: nothing is shown, to anyone.
+    assert!(jobs(who(desk), true, None).await.is_empty());
+
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    let mine = jobs(who(desk), true, None).await;
+    assert_eq!(mine.len(), 1);
+    let text = String::from_utf8(mine[0].to_canonical_bytes()).unwrap();
+    // The customer's name, contact and site are free text or a reference: none of them leave.
+    for banned in ["Riverside Council", "J. Okafor", "site:riverside", "okafor"] {
+        assert!(!text.contains(banned), "{banned} left in {text}");
+    }
+    assert_eq!(
+        field(field(&mine[0], "answers"), "bandwidth"),
+        &Json::Str("10G".into())
+    );
+    assert_eq!(field(&mine[0], "kind"), &Json::Str("OrderJob".into()));
+    assert_eq!(
+        field(&mine[0], "id"),
+        &Json::Str(format!("order:{}:check", view.id))
+    );
+    // Without the notes level there are no answers at all.
+    let bare = jobs(who(desk), false, None).await;
+    assert_eq!(field(&bare[0], "answers"), &Json::Obj(BTreeMap::new()));
+    // Someone else sees nothing of it, and one item is found by its id alone.
+    assert!(jobs(who(steward), true, None).await.is_empty());
+    assert_eq!(
+        jobs(who(desk), true, Some(format!("order:{}:check", view.id)))
+            .await
+            .len(),
+        1
+    );
+    assert!(jobs(who(desk), true, Some("order:nothing:check".into()))
+        .await
+        .is_empty());
+}

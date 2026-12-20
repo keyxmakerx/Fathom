@@ -3049,6 +3049,14 @@ pub async fn ai_my_work(
             items.push(Json::Obj(m));
         }
     }
+    // Order jobs picked up by this person belong to the organisation, not a design: listed with
+    // the rest only when no single design was asked for (ADR-0086 decision 5).
+    if design.is_none() {
+        let notes = tiers.contains(&Tier::Notes);
+        if let Ok(jobs) = crate::orders::ai_jobs(tx, auth, &session.key.owner, notes, only).await {
+            items.extend(jobs);
+        }
+    }
     Ok(Json::Arr(items))
 }
 
