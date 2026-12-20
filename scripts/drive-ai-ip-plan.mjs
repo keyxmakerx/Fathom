@@ -232,20 +232,28 @@ async function runProof(browser, ctxA, seed) {
   const IDEAS = [
     { ...base, id: '01KAIIDEA0000000000000000A', kind: 'range', action: 'add', createdAt: ago(2), fields: { range: '10.20.2.100-10.20.2.199', status: 'active', populated: false, mark_utilised: false, role: 'DHCP' }, why: 'Guests has no DHCP range yet; the leases on edge-sw1 start at .100.' },
     { ...base, id: '01KAIIDEA0000000000000000B', kind: 'prefix', action: 'change', target: staff?.id, targetVersion: staff?.version, label: '10.20.1.0/24', createdAt: ago(4), fields: { role: 'Staff (wired)', vlan: null }, before: { role: 'Staff', vlan: '120' }, why: 'It is wired only; Wi-Fi staff sit on their own network.' },
-    { ...base, id: '01KAIIDEA0000000000000000C', kind: 'range', action: 'release', target: dhcp?.id, targetVersion: dhcp?.version, label: '10.20.1.100-10.20.1.199', createdAt: ago(6), fields: {}, before: { range: '10.20.1.100-10.20.1.199', status: 'active', role: 'DHCP' }, uses: [{ what: 'record', label: '10.20.1.150/24', how: 'sits inside it', detail: 'Address' }, { what: 'device', label: 'printer-2f', how: 'holds 10.20.1.150', detail: 'Northgate floor 2' }], why: 'Staff moved to a DHCP server on the firewall; nothing leases from this range now.' },
+    { ...base, id: '01KAIIDEA0000000000000000C', kind: 'range', action: 'release', target: dhcp?.id, targetVersion: dhcp?.version, label: '10.20.1.100-10.20.1.199', createdAt: ago(6), fields: {}, before: { range: '10.20.1.100-10.20.1.199', status: 'active', role: 'DHCP' }, uses: [{ what: 'record', label: '10.20.1.150/24', how: 'sits inside it', detail: 'Address' }], why: 'Staff moved to a DHCP server on the firewall; nothing leases from this range now.' },
     { ...base, id: '01KAIIDEA0000000000000000D', kind: 'prefix', action: 'release', target: cameras?.id, targetVersion: cameras?.version, label: '10.20.3.0/24', createdAt: ago(8), fields: {}, before: { prefix: '10.20.3.0/24', status: 'active', role: 'Cameras' }, uses: [], why: 'The cameras moved to 10.20.9.0/24 in the last change; this block is empty.' },
     { ...base, id: '01KAIIDEA0000000000000000E', kind: 'prefix', action: 'change', target: guests?.id, targetVersion: 99, stale: true, label: '10.20.2.0/24', createdAt: ago(30), fields: { role: 'Visitors' }, before: { role: 'Guests' }, why: 'Rename it to match the signage.' },
     { ...base, id: '01KAIIDEA0000000000000000F', kind: 'prefix', action: 'add', group: 'split 10.20.4.0/23', createdAt: ago(1), fields: { prefix: '10.20.4.0/24', status: 'active', role: 'Labs' }, why: 'Half of the /23 for the labs.' },
     { ...base, id: '01KAIIDEA0000000000000000G', kind: 'prefix', action: 'add', group: 'split 10.20.4.0/23', createdAt: ago(1), fields: { prefix: '10.20.5.0/24', status: 'active', role: 'Labs 2' }, why: 'The other half.' },
+    { ...base, id: '01KAIIDEA0000000000000000H', kind: 'prefix', action: 'change', target: staff?.id, targetVersion: staff?.version, label: '10.20.1.0/24', createdAt: ago(3), fields: { role: 'Staff (office)' }, before: { role: 'Staff' }, why: 'Call it office staff, to match the floor plan.' },
   ];
   let preview = 'ok';
+  // What the server says when two ideas in one batch are about the same record (its own words).
+  const SAME = 'another idea in this batch is about the same record';
+  await A.route(/\/ipam\/ideas\/devices$/, async (route) => {
+    const sent = JSON.parse(route.request().postData() ?? '{}');
+    const devices = String(sent.id).endsWith('C') ? [{ what: 'device', label: 'printer-2f', how: 'holds 10.20.1.150', detail: 'Northgate floor 2' }] : [];
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ devices }) });
+  });
   await A.route(/\/ipam\/ideas$/, (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ideas: IDEAS }) }));
   await A.route(/\/ipam\/ideas\/batch$/, async (route) => {
     const sent = JSON.parse(route.request().postData() ?? '{}');
     const items = (sent.items ?? []).map((i) => {
       if (preview === 'ok') return { id: i.id, state: 'ok', why: '', clashesWith: [] };
-      if (i.id.endsWith('B')) return { id: i.id, state: 'clash', why: 'it conflicts with another idea in this batch', clashesWith: [IDEAS[2].id] };
-      if (i.id.endsWith('C')) return { id: i.id, state: 'clash', why: 'it conflicts with another idea in this batch', clashesWith: [IDEAS[1].id] };
+      if (i.id.endsWith('B')) return { id: i.id, state: 'clash', why: SAME, clashesWith: [IDEAS[7].id] };
+      if (i.id.endsWith('H')) return { id: i.id, state: 'clash', why: SAME, clashesWith: [IDEAS[1].id] };
       return { id: i.id, state: 'ok', why: '', clashesWith: [] };
     });
     const ok = items.every((i) => i.state === 'ok');
@@ -257,11 +265,12 @@ async function runProof(browser, ctxA, seed) {
   await A.locator('.org-rail__item', { hasText: 'IP plan' }).click();
   await plan().waitFor({ timeout: 30000 });
   await A.getByTestId('ip-plan-ideas').waitFor({ timeout: 30000 });
-  check('A1. the page says seven AI ideas wait', /^AI ideas \(7\)$/i.test((await A.getByTestId('ip-plan-ideas').innerText()).trim()), await A.getByTestId('ip-plan-ideas').innerText());
+  check('A1. the page says eight AI ideas wait', /^AI ideas \(8\)$/i.test((await A.getByTestId('ip-plan-ideas').innerText()).trim()), await A.getByTestId('ip-plan-ideas').innerText());
   check('A2. a record a change or release is about carries the purple bar in the table', (await A.locator('.ipplan__row--ai').count()) >= 3, String(await A.locator('.ipplan__row--ai').count()));
   await A.getByTestId('ip-plan-ideas').click();
   const side = A.getByTestId('ip-plan-ideas-panel');
   await side.getByTestId('ai-plan-idea').first().waitFor({ timeout: 10000 });
+  await side.getByText('printer-2f').waitFor({ timeout: 10000 });
   const text = await side.innerText();
   check('A3. an add, a change (before and after) and a release each say what accepting does', /Add the range 10\.20\.2\.100/.test(text) && /Change the prefix 10\.20\.1\.0\/24/.test(text) && /Remove the range 10\.20\.1\.100/.test(text) && (await side.locator('.ai-diff__old').count()) >= 3 && (await side.locator('.ai-diff__new').count()) >= 2, text.slice(0, 600));
   check('A4. a release lists what still uses it, a device in a design included', /Still uses it \(2\)/.test(text) && /printer-2f/.test(text));
@@ -275,10 +284,10 @@ async function runProof(browser, ctxA, seed) {
 
   // Several at once.
   await side.getByRole('checkbox', { name: /Select all shown/ }).check();
-  check('B1. select all picks the ones that can apply, not the out-of-date one', /Select all shown \(6 of 7\)/.test(await side.getByTestId('ai-plan-batchbar').innerText()), await side.getByTestId('ai-plan-batchbar').innerText());
+  check('B1. select all picks the ones that can apply, not the out-of-date one', /Select all shown \(7 of 8\)/.test(await side.getByTestId('ai-plan-batchbar').innerText()), await side.getByTestId('ai-plan-batchbar').innerText());
   await side.getByTestId('ai-plan-review-open').click();
   await side.getByTestId('ai-plan-review').waitFor({ timeout: 10000 });
-  check('B2. the summary names every idea picked and says each applies', (await side.getByTestId('ai-plan-review-line').count()) === 6 && (await side.locator('[data-state="ok"]').count()) === 6 && (await side.getByTestId('ai-plan-apply-all').isEnabled()));
+  check('B2. the summary names every idea picked and says each applies', (await side.getByTestId('ai-plan-review-line').count()) === 7 && (await side.locator('[data-state="ok"]').count()) === 7 && (await side.getByTestId('ai-plan-apply-all').isEnabled()));
   await shot('ai-ip-03-review');
   await A.emulateMedia({ colorScheme: 'dark' });
   await A.waitForTimeout(500);
@@ -307,11 +316,11 @@ async function runProof(browser, ctxA, seed) {
   // Leave the clashing ones out, review again, apply.
   preview = 'ok';
   await side.getByRole('button', { name: /Leave out the 2 that can’t apply/ }).click();
-  await A.waitForFunction(() => document.querySelectorAll('[data-testid="ai-plan-review-line"]').length === 4, null, { timeout: 10000 });
-  check('B4. leaving out the ones that clash re-checks the rest, which apply', (await side.getByTestId('ai-plan-review-line').count()) === 4 && (await side.getByTestId('ai-plan-apply-all').isEnabled()));
+  await A.waitForFunction(() => document.querySelectorAll('[data-testid="ai-plan-review-line"]').length === 5, null, { timeout: 10000 });
+  check('B4. leaving out the ones that clash re-checks the rest, which apply', (await side.getByTestId('ai-plan-review-line').count()) === 5 && (await side.getByTestId('ai-plan-apply-all').isEnabled()));
   await side.getByTestId('ai-plan-apply-all').click();
   await side.getByTestId('ai-plan-idea-done').waitFor({ timeout: 10000 });
-  check('B5. applied, it says so in one line', /Applied 4 changes to the IP plan in one go\./.test(await side.getByTestId('ai-plan-idea-done').innerText()), await side.getByTestId('ai-plan-idea-done').innerText());
+  check('B5. applied, it says so in one line', /Applied 5 changes to the IP plan in one go\./.test(await side.getByTestId('ai-plan-idea-done').innerText()), await side.getByTestId('ai-plan-idea-done').innerText());
 
   check('Z1. no page errors', errors.length === 0, errors.join('\n'));
 }

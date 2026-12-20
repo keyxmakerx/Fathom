@@ -2692,6 +2692,43 @@ async fn a_changing_key(
     }
 }
 
+/// Like [`a_changing_key`], but held to the folders in `scopes`.
+async fn a_scoped_changing_key(
+    addr: SocketAddr,
+    owner: &LiveSession,
+    organisation: OrganisationId,
+    scopes: &[&str],
+) -> AiApp {
+    let key = SoftwareKey::random().unwrap();
+    let (status, body) = browser(
+        addr,
+        owner,
+        "POST",
+        &format!("/organisations/{organisation}/ai/keys"),
+        &canon(vec![
+            ("publicKey", s(&hex(key.public_key()))),
+            ("label", s("A folder-bound connection")),
+            ("aiAccount", s("owner@example.org")),
+            ("scopes", strs(scopes)),
+            ("sees", strs(&["layout", "addresses"])),
+            ("mayRecommend", Json::Bool(true)),
+            ("mayChange", Json::Bool(true)),
+            ("days", Json::Int(30)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let m = obj(&body);
+    let Some(Json::Str(deployment)) = m.get("deployment") else {
+        panic!("no deployment")
+    };
+    AiApp {
+        id: ai::key_id_of(&key.public_key()),
+        key,
+        deployment: deployment.clone(),
+    }
+}
+
 /// What the AI reads of a design: its version and the id of the first node of `kind`.
 async fn read_for_change(
     addr: SocketAddr,
@@ -6700,9 +6737,14 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
     for _ in 0..5 {
         keys.push(a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await);
     }
+    // The last of the fifty names the network the one before it does: each is fine alone, but
+    // the batch cannot all go. A refused batch costs about what a clean one does, and changes
+    // nothing.
     let mut ids = Vec::new();
     for (k, app) in keys.iter().enumerate() {
         for n in 0..10 {
+            let n_net = if k == 4 && n == 9 { 8 } else { n };
+            let in_lab = (k == 4 && n >= 8).then_some(vrf.as_str());
             let (status, body) = send_idea(
                 addr,
                 app,
@@ -6711,9 +6753,9 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
                     (
                         "fields",
                         canon_obj(prefix(
-                            &format!("10.{}.{}.0/24", 50 + k, n),
+                            &format!("10.{}.{}.0/24", 50 + k, n_net),
                             Some("bulk"),
-                            None,
+                            in_lab,
                         )),
                     ),
                 ]),
@@ -6723,18 +6765,28 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
             ids.push(idea_id_of(&body));
         }
     }
+    let all: Vec<(&str, i64)> = ids.iter().map(|i| (i.as_str(), 1)).collect();
     let started = std::time::Instant::now();
-    let (status, body) = batch_accept(
-        addr,
-        &steward,
-        o,
-        ids.iter().map(|i| (i.as_str(), 1)).collect(),
-        true,
-    )
-    .await;
+    let (status, body) = batch_accept(addr, &steward, o, all.clone(), true).await;
+    let refused_in = started.elapsed();
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("\"applied\":false") && text(&body).contains("\"ok\":false"),
+        "{}",
+        text(&body)
+    );
+    let started = std::time::Instant::now();
+    let (status, body) = batch_accept(addr, &steward, o, all[..49].to_vec(), true).await;
+    let clean_in = started.elapsed();
     assert_eq!(status, "200", "{}", text(&body));
     assert!(text(&body).contains("\"applied\":true"), "{}", text(&body));
-    eprintln!("a batch of 50 ideas took {:?}", started.elapsed());
+    eprintln!(
+        "a batch of 50 that fails took {refused_in:?}; a clean batch of 49 took {clean_in:?}"
+    );
+    assert!(
+        refused_in < clean_in * 3 + std::time::Duration::from_millis(500),
+        "a refused batch must cost about what a clean one does: {refused_in:?} against {clean_in:?}"
+    );
     let (_, listed) = browser(
         addr,
         &steward,
@@ -6743,5 +6795,168 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
         &canon(vec![]),
     )
     .await;
-    assert!(text(&listed).contains("10.54.9.0/24"));
+    assert!(text(&listed).contains("10.54.8.0/24"));
+    assert!(
+        !text(&listed).contains("10.54.9.0/24"),
+        "the refused batch left nothing behind"
+    );
+
+    // ---- What the plan keeps apart, what a folder-bound key may touch, and unlinking first.
+    let second = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+    let ranged = |r: &str| {
+        let mut f = range(r);
+        f.push(("vrf", s(&vrf)));
+        f
+    };
+    let (r1, r1_v) = make("range", ranged("10.2.0.1-10.2.0.50")).await;
+    let (r2, r2_v) = make("range", ranged("10.2.0.100-10.2.0.150")).await;
+    // A new range across the edge of one in a VRF that keeps its space unique, a /31 inside it,
+    // and a change that grows one into the other are refused now, naming the record.
+    for fields in [
+        ranged("10.2.0.40-10.2.1.10"),
+        ranged("10.2.0.110-10.2.0.120"),
+    ] {
+        let (status, body) = send_idea(
+            addr,
+            &second,
+            canon(vec![
+                ("kind", s("IpamRange")),
+                ("fields", canon_obj(fields)),
+            ]),
+        )
+        .await;
+        assert_eq!(status, "422", "{}", text(&body));
+        assert!(
+            text(&body).contains("share addresses with the IpamRange"),
+            "{}",
+            text(&body)
+        );
+    }
+    let (status, body) = send_idea(
+        addr,
+        &second,
+        change(&r1, r1_v, vec![("range", s("10.2.0.1-10.2.0.120"))], ""),
+    )
+    .await;
+    assert_eq!(status, "422", "{}", text(&body));
+    // Two resizes that are each fine alone but cross each other: the batch names both.
+    let (_, g1) = send_idea(
+        addr,
+        &second,
+        change(
+            &r1,
+            r1_v,
+            vec![("range", s("10.2.0.1-10.2.0.70"))],
+            "resize",
+        ),
+    )
+    .await;
+    let (_, g2) = send_idea(
+        addr,
+        &second,
+        change(
+            &r2,
+            r2_v,
+            vec![("range", s("10.2.0.60-10.2.0.150"))],
+            "resize",
+        ),
+    )
+    .await;
+    let (g1, g2) = (idea_id_of(&g1), idea_id_of(&g2));
+    let (status, body) = batch_accept(addr, &steward, o, vec![(&g1, 1), (&g2, 1)], true).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let report = text(&body);
+    assert!(report.contains("\"applied\":false"), "{report}");
+    assert_eq!(report.matches("\"state\":\"clash\"").count(), 2, "{report}");
+    assert!(
+        report
+            .contains("its addresses overlap another idea's in a VRF that keeps its space unique"),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!("\"clashesWith\":[\"{g2}\"]")),
+        "{report}"
+    );
+    // One alone is fine, and nothing moved while the pair was refused.
+    let (status, body) = batch_accept(addr, &steward, o, vec![(&g1, 1)], true).await;
+    assert!(text(&body).contains("\"applied\":true"), "{}", text(&body));
+    assert_eq!(status, "200");
+
+    // Unlinking first: an address another names as its outside address cannot be released while
+    // it is named; with the change that clears the name waiting beside it, it can, and the two
+    // are accepted together whichever order they were made in.
+    let (outside, outside_v) = make(
+        "address",
+        vec![("address", s("203.0.113.9/32")), ("status", s("active"))],
+    )
+    .await;
+    let (inside, inside_v) = make(
+        "address",
+        vec![
+            ("address", s("10.9.1.5/32")),
+            ("status", s("active")),
+            ("nat_outside", s(&outside)),
+        ],
+    )
+    .await;
+    let (status, body) = send_idea(addr, &second, release(&outside, outside_v)).await;
+    assert_eq!(status, "422", "{}", text(&body));
+    let (_, drop_name) = send_idea(
+        addr,
+        &second,
+        change(
+            &inside,
+            inside_v,
+            vec![("nat_outside", Json::Null)],
+            "unlink",
+        ),
+    )
+    .await;
+    let (status, body) = send_idea(addr, &second, release(&outside, outside_v)).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let (drop_name, gone) = (idea_id_of(&drop_name), idea_id_of(&body));
+    let (status, body) =
+        batch_accept(addr, &steward, o, vec![(&gone, 1), (&drop_name, 1)], true).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("\"applied\":true"), "{}", text(&body));
+
+    // A version is not optional on a change or a release.
+    let (status, body) = send_idea(
+        addr,
+        &second,
+        canon(vec![
+            ("action", s("release")),
+            ("record", s(&r2)),
+            ("why", s("no version")),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "400", "{}", text(&body));
+    // An allocation key is a person's.
+    let (status, body) = send_idea(
+        addr,
+        &second,
+        change(&r2, r2_v + 1, vec![("allocation_key", s("x"))], ""),
+    )
+    .await;
+    assert_eq!(status, "403", "{}", text(&body));
+
+    // A key held to one folder reaches no record outside it: a record of the whole organisation,
+    // a parent folder's and one that does not exist all get the same answer.
+    let place = a_place(&pool, &estate).await;
+    let building = place.building_a.to_string();
+    let bound = a_scoped_changing_key(addr, &owner_session, o, &[&building]).await;
+    let mut answers = Vec::new();
+    for target in [staff.clone(), "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_string()] {
+        let (status, body) =
+            send_idea(addr, &bound, change(&target, 1, vec![("role", s("x"))], "")).await;
+        answers.push((status, text(&body)));
+    }
+    assert_eq!(answers[0], answers[1], "same answer: exists or not");
+    assert_eq!(answers[0].0, "422");
+    assert!(
+        !answers[0].1.contains("staff") && !answers[0].1.contains("version"),
+        "{}",
+        answers[0].1
+    );
 }

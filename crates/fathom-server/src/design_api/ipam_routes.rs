@@ -18,8 +18,11 @@
 //! - `POST /organisations/{organisation}/ipam/ideas`, body `{}`: the AI ideas for the plan the
 //!   caller may see (in a folder they may read), waiting ones first (`ai_ipam_ideas`).
 //! - `POST /organisations/{organisation}/ipam/ideas/accept`, body `{"id", "version"}`: make the
-//!   record the idea holds, in the caller's name, with every store check run again.
+//!   change the idea holds (add, change or release a record), in the caller's name, with every
+//!   store check run again.
 //! - `POST /organisations/{organisation}/ipam/ideas/dismiss`, body `{"id", "version"}`.
+//! - `POST /organisations/{organisation}/ipam/ideas/devices`, body `{"id"}`: the devices drawn in
+//!   designs the caller may open that hold an address inside what a waiting release would remove.
 //! - `POST /organisations/{organisation}/ipam/ideas/batch`, body
 //!   `{"items": [{"id", "version"}], "confirm"}`: accept several at once, all or nothing; without
 //!   `confirm` it is the preview (`ai_ipam_ideas::decide_many`).
@@ -79,6 +82,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/ipam/ideas/batch",
             post(batch_ideas_handler),
+        )
+        .route(
+            "/organisations/{organisation}/ipam/ideas/devices",
+            post(idea_devices_handler),
         )
 }
 
@@ -404,21 +411,7 @@ async fn ideas_handler(
         tenant_key: &tenant_key,
         watch: &state.watch,
     };
-    let mut found = crate::ai_ipam_ideas::list(&tx, &auth).await?;
-    // A release says which drawn devices still hold an address inside what it would remove, by
-    // name only in the designs this person may open.
-    if found
-        .iter()
-        .any(|i| i.state == "open" && i.action == crate::ai_ipam_ideas::Action::Release)
-    {
-        let readable = super::estate_routes::readable(&tx, &auth).await?;
-        let keys = crate::estate::IndexKeys::derive(&tenant_key, &organisation);
-        let drawn = crate::estate::drawn_devices(&tx, &keys, &organisation)
-            .await
-            .map_err(|_| SessionError::Corrupt("the estate index"))?;
-        let ids: std::collections::BTreeSet<String> = readable.ids.iter().cloned().collect();
-        crate::ai_ipam_ideas::attach_drawn(&mut found, &drawn, &ids, &readable.names);
-    }
+    let found = crate::ai_ipam_ideas::list(&tx, &auth).await?;
     tx.commit().await.map_err(SessionError::Db)?;
     let mut m = BTreeMap::new();
     m.insert(
@@ -541,4 +534,60 @@ async fn batch_ideas_handler(
     };
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(report.to_json()))
+}
+
+/// `POST /organisations/{organisation}/ipam/ideas/devices`, body `{"id"}`: what a release idea
+/// would leave behind among devices drawn in designs the caller may open. Asked for by the card
+/// when it is shown, not with every list, because it reads every device in the organisation.
+async fn idea_devices_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut body = object_body(&signed.body, &["id"])?;
+    let id = id_field(&mut body, "id")?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let idea = crate::ai_ipam_ideas::readable_idea(&tx, &auth, &id).await?;
+    let devices = if idea.action == crate::ai_ipam_ideas::Action::Release && idea.state == "open" {
+        let readable = super::estate_routes::readable(&tx, &auth).await?;
+        let keys = crate::estate::IndexKeys::derive(&tenant_key, &organisation);
+        let drawn = crate::estate::drawn_devices(&tx, &keys, &organisation)
+            .await
+            .map_err(|_| SessionError::Corrupt("the estate index"))?;
+        let ids: std::collections::BTreeSet<String> = readable.ids.iter().cloned().collect();
+        crate::ai_ipam_ideas::devices_inside(&idea, &drawn, &ids, &readable.names)
+    } else {
+        Vec::new()
+    };
+    tx.commit().await.map_err(SessionError::Db)?;
+    let mut m = BTreeMap::new();
+    m.insert(
+        "devices".into(),
+        Json::Arr(
+            devices
+                .iter()
+                .map(|u| {
+                    let mut o = BTreeMap::new();
+                    o.insert("what".into(), Json::Str(u.what.into()));
+                    o.insert("label".into(), Json::Str(u.label.clone()));
+                    o.insert("how".into(), Json::Str(u.how.clone()));
+                    o.insert("detail".into(), Json::Str(u.detail.clone()));
+                    Json::Obj(o)
+                })
+                .collect(),
+        ),
+    );
+    Ok(json_response(Json::Obj(m)))
 }

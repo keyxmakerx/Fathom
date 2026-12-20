@@ -65,8 +65,9 @@ const NEVER_SENT: [&str; 2] = ["holder", "work"];
 /// Fields that are words a person would write: sent only with the notes level.
 const NOTES_ONLY: [&str; 2] = ["note", "reason"];
 
-/// Fields a change never touches: moving a record to another folder is a person's act.
-const NEVER_CHANGED: [&str; 1] = ["folder"];
+/// Fields a change never touches: moving a record to another folder is a person's act, and an
+/// allocation key is written by the store when it hands a block out.
+const NEVER_CHANGED: [&str; 2] = ["folder", "allocation_key"];
 
 const AAD_AI_IPAM_IDEA: &[u8] = b"fathom/ai/ipam-idea/v1";
 
@@ -327,6 +328,12 @@ pub fn read_asked(body: &[u8], tiers: &BTreeSet<Tier>) -> Result<Asked, AiError>
                 "version is the number read_ip_plan showed for the record, on a change or release",
             )),
         };
+    if action != Action::Add && version.is_none() {
+        return Err(AiError::Malformed(
+            "a change or release gives version, the number read_ip_plan showed for the record: \
+             an idea is about the record as you read it",
+        ));
+    }
     let fields = match (m.remove("fields"), action) {
         (Some(Json::Obj(f)), Action::Add | Action::Change) if !f.is_empty() => f
             .into_iter()
@@ -368,7 +375,8 @@ pub fn read_asked(body: &[u8], tiers: &BTreeSet<Tier>) -> Result<Asked, AiError>
     }
     if action == Action::Change && fields.keys().any(|n| NEVER_CHANGED.contains(&n.as_str())) {
         return Err(AiError::NotAllowed(
-            "an AI does not move a record to another folder; the person who accepts it can",
+            "an AI does not move a record to another folder or touch its allocation key; the person \
+             who accepts it can move it",
         ));
     }
     if let Some(kind) = kind {
@@ -636,6 +644,91 @@ async fn check_folder(
     }
 }
 
+/// The one answer for a record that is not there or not this connection's to reach.
+fn unreachable_record() -> AiError {
+    AiError::ChangeRefused(
+        "The IP plan would refuse it: no such record this connection may reach".into(),
+    )
+}
+
+/// Whether `folder` is inside the folders this connection reaches. A record with no folder
+/// belongs to the whole organisation and is reached only by a connection that reaches all of it.
+async fn in_reach(
+    tx: &Transaction<'_>,
+    session: &AiSession,
+    organisation: &str,
+    folder: &Option<String>,
+) -> Result<bool, AiError> {
+    match folder {
+        None => Ok(session.key.scopes.is_empty()),
+        Some(f) => {
+            let Some(path) = crate::repo::scope_path(tx, organisation, f).await? else {
+                return Ok(false);
+            };
+            Ok(covers(&session.key.scopes, &path))
+        }
+    }
+}
+
+/// Refuse a record that would overlap another where the plan keeps space unique (see
+/// [`ipam::overlap_of`]). The other record is named only when the person may read it.
+async fn refuse_overlap(
+    tx: &Transaction<'_>,
+    reader: &mut ipam::Reader<'_>,
+    records: &[ipam::Record],
+    candidate: &ipam::Record,
+) -> Result<(), AiError> {
+    let Some(other) = ipam::overlap_of(records, candidate) else {
+        return Ok(());
+    };
+    let named = if reader
+        .holds(tx, other.folder(), Capability::Read)
+        .await
+        .map_err(refusal)?
+    {
+        format!(
+            "the {} {}",
+            other.kind.node_kind().name(),
+            ipam::label_of(other)
+        )
+    } else {
+        "another record".to_string()
+    };
+    Err(AiError::ChangeRefused(format!(
+        "The IP plan would refuse it: it would share addresses with {named} in a VRF that keeps \
+         its space unique"
+    )))
+}
+
+/// The (record, field) pairs a waiting change idea would clear: what lets a release of the record
+/// they name go ahead.
+async fn pending_unlinks(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+) -> Result<BTreeSet<(String, String)>, AiError> {
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM ai_ipam_ideas i \
+                 WHERE i.organisation_id = $1 AND i.state = 'open' AND i.action = 'change' \
+                 ORDER BY i.created_at LIMIT $2"
+            ),
+            &[&auth.ctx.tenant().to_string(), &MAX_OPEN],
+        )
+        .await?;
+    let mut keys_at = BTreeMap::new();
+    let mut out = BTreeSet::new();
+    for row in &rows {
+        let idea = open_row(tx, auth, &mut keys_at, row).await?;
+        if let Some(target) = &idea.target {
+            for field in idea.fields.keys().filter(|f| ipam::clears(&idea.fields, f)) {
+                out.insert((target.clone(), field.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `POST /ai/v1/ip-plan/ideas`: one change to the plan an AI thinks should be made (a new
 /// record, a change to one, or releasing one). Checked now, kept for a person to accept.
 pub async fn suggest(
@@ -683,6 +776,17 @@ pub async fn suggest(
             )
             .await
             .map_err(refusal)?;
+            let records = ipam::all_records(tx, &keys_now, &organisation)
+                .await
+                .map_err(refusal)?;
+            let mut reader = ipam::Reader::new(tx, auth).await.map_err(refusal)?;
+            let candidate = ipam::Record {
+                id: String::new(),
+                kind,
+                version: 0,
+                fields: asked.fields.clone(),
+            };
+            refuse_overlap(tx, &mut reader, &records, &candidate).await?;
             (
                 kind,
                 asked.fields,
@@ -697,21 +801,26 @@ pub async fn suggest(
                 .record
                 .clone()
                 .ok_or(AiError::Malformed("a change or release names its record"))?;
-            let current = ipam::one_record(tx, &keys_now, &organisation, &record_id, false)
-                .await
-                .map_err(refusal)?;
+            let current =
+                match ipam::one_record(tx, &keys_now, &organisation, &record_id, false).await {
+                    Ok(r) => r,
+                    Err(IpamError::NotFound) => return Err(unreachable_record()),
+                    Err(e) => return Err(refusal(e)),
+                };
+            // Whether the record is one this connection may reach is settled before anything
+            // else is said about it, so a record outside its folders answers as one that is not
+            // there: no kind, no version, no reason.
             let mut reader = ipam::Reader::new(tx, auth).await.map_err(refusal)?;
+            let folder = current.folder().map(str::to_string);
             if !reader
                 .holds(tx, current.folder(), Capability::Read)
                 .await
                 .map_err(refusal)?
+                || !in_reach(tx, session, &organisation, &folder).await?
             {
-                return Err(AiError::ChangeRefused(
-                    "The IP plan would refuse it: no such record (or none this connection's \
-                     owner may see)"
-                        .into(),
-                ));
+                return Err(unreachable_record());
             }
+            check_folder(tx, session, &organisation, &folder).await?;
             if !SUGGESTABLE.contains(&current.kind) {
                 return Err(AiError::NotAllowed(
                     "VRFs, VLAN groups and ASN ranges are a Steward's to change",
@@ -732,8 +841,6 @@ pub async fn suggest(
                 }
             }
             screen(current.kind, &asked.fields, &tiers)?;
-            let folder = current.folder().map(str::to_string);
-            check_folder(tx, session, &organisation, &folder).await?;
             let hide = |name: &str| {
                 NEVER_SENT.contains(&name)
                     || (NOTES_ONLY.contains(&name) && !tiers.contains(&Tier::Notes))
@@ -757,6 +864,9 @@ pub async fn suggest(
                     .map(|(n, v)| (n.clone(), v.clone()))
                     .collect()
             };
+            let records = ipam::all_records(tx, &keys_now, &organisation)
+                .await
+                .map_err(refusal)?;
             if asked.action == Action::Change {
                 let after = merged(&current.fields, &asked.fields);
                 if after == current.fields {
@@ -770,10 +880,33 @@ pub async fn suggest(
                 )
                 .await
                 .map_err(refusal)?;
+                let candidate = ipam::Record {
+                    id: current.id.clone(),
+                    kind: current.kind,
+                    version: current.version,
+                    fields: after,
+                };
+                refuse_overlap(tx, &mut reader, &records, &candidate).await?;
             } else {
-                try_it(tx, ipam::delete(tx, auth, &keys_now, &current.id))
-                    .await
-                    .map_err(refusal)?;
+                // A record another still names can go once ideas waiting for a person unlink
+                // it: it is held back only while something names it that nothing waiting clears.
+                let namers = ipam::namers(&records, &current.id);
+                if namers.is_empty() {
+                    try_it(tx, ipam::delete(tx, auth, &keys_now, &current.id))
+                        .await
+                        .map_err(refusal)?;
+                } else {
+                    let pending = pending_unlinks(tx, auth).await?;
+                    if let Some((_, field)) = namers
+                        .iter()
+                        .find(|(id, field)| !pending.contains(&(id.clone(), field.to_string())))
+                    {
+                        return Err(AiError::ChangeRefused(format!(
+                            "The IP plan would refuse it: another record still names it in its \
+                             {field}; send the change that clears it first, then this release"
+                        )));
+                    }
+                }
             }
             (
                 current.kind,
@@ -966,15 +1099,18 @@ pub async fn list(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Vec<Plan
         }
         out.push(open_row(tx, auth, &mut keys_at, row).await?);
     }
-    mark_stale_and_uses(tx, auth, &mut out).await?;
+    mark_stale_and_uses(tx, auth, &mut reader, &mut out).await?;
     Ok(out)
 }
 
 /// For the waiting changes and releases among `ideas`: stale or not, and for a release what
-/// still uses the record. One read of the plan for all of them.
+/// still uses the record. One read of the plan for all of them. What uses a record is worked out
+/// over the records the person may read, so a record in a folder they cannot read is neither
+/// named nor counted.
 async fn mark_stale_and_uses(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
+    reader: &mut ipam::Reader<'_>,
     ideas: &mut [PlanIdea],
 ) -> Result<(), AiError> {
     if !ideas
@@ -988,7 +1124,17 @@ async fn mark_stale_and_uses(
     let records = ipam::all_records(tx, &keys_now, &organisation)
         .await
         .map_err(refusal)?;
-    let by_id: BTreeMap<&str, &ipam::Record> = records.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut visible: Vec<ipam::Record> = Vec::new();
+    for r in records {
+        if reader
+            .holds(tx, r.folder(), Capability::Read)
+            .await
+            .map_err(refusal)?
+        {
+            visible.push(r);
+        }
+    }
+    let by_id: BTreeMap<&str, &ipam::Record> = visible.iter().map(|r| (r.id.as_str(), r)).collect();
     for idea in ideas
         .iter_mut()
         .filter(|i| i.state == "open" && i.action != Action::Add)
@@ -999,7 +1145,7 @@ async fn mark_stale_and_uses(
             Some(r) => Some(r.version) != idea.target_version,
         };
         if let (Action::Release, Some(r)) = (idea.action, now) {
-            idea.uses = ipam::uses_of(&records, r)
+            idea.uses = ipam::uses_of(&visible, r)
                 .into_iter()
                 .map(|u| InUse {
                     what: "record",
@@ -1013,49 +1159,69 @@ async fn mark_stale_and_uses(
     Ok(())
 }
 
-/// Add the devices drawn in a design that hold an address inside what a waiting release would
+/// One idea, for a person who may read it: what `/ideas/devices` needs to name the devices a
+/// release would leave behind.
+pub async fn readable_idea(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    id: &str,
+) -> Result<PlanIdea, AiError> {
+    let idea = one(tx, auth, id, false).await?;
+    let mut reader = ipam::Reader::new(tx, auth).await.map_err(refusal_person)?;
+    if !reader
+        .holds(tx, idea.folder.as_deref(), Capability::Read)
+        .await
+        .map_err(refusal_person)?
+    {
+        return Err(AiError::NotFound);
+    }
+    Ok(idea)
+}
+
+/// The devices drawn in a design that hold an address inside what a waiting release would
 /// remove. `readable` is the designs the person may open: a device in any other is not named.
-pub fn attach_drawn(
-    ideas: &mut [PlanIdea],
+/// Asked for one card at a time, when it is shown, because finding them reads every device row
+/// in the organisation.
+pub fn devices_inside(
+    idea: &PlanIdea,
     drawn: &[crate::estate::Drawn],
     readable: &BTreeSet<String>,
     design_names: &BTreeMap<String, Option<String>>,
-) {
-    for idea in ideas
-        .iter_mut()
-        .filter(|i| i.state == "open" && i.action == Action::Release)
-    {
-        let Ok(Some(span)) = ipam::span_of(idea.kind, &idea.before) else {
+) -> Vec<InUse> {
+    let mut out = Vec::new();
+    if idea.action != Action::Release || idea.state != "open" {
+        return out;
+    }
+    let Ok(Some(span)) = ipam::span_of(idea.kind, &idea.before) else {
+        return out;
+    };
+    for device in drawn.iter().filter(|d| readable.contains(&d.design)) {
+        let held: Vec<&String> = device
+            .addresses
+            .iter()
+            .filter(|a| ipam::span_holds(&span, a))
+            .collect();
+        if held.is_empty() {
             continue;
-        };
-        for device in drawn.iter().filter(|d| readable.contains(&d.design)) {
-            let held: Vec<&String> = device
-                .addresses
-                .iter()
-                .filter(|a| ipam::span_holds(&span, a))
-                .collect();
-            if held.is_empty() {
-                continue;
-            }
-            let design = design_names
+        }
+        out.push(InUse {
+            what: "device",
+            label: device.name.clone(),
+            how: format!(
+                "holds {}",
+                held.iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            detail: design_names
                 .get(&device.design)
                 .cloned()
                 .flatten()
-                .unwrap_or_default();
-            idea.uses.push(InUse {
-                what: "device",
-                label: device.name.clone(),
-                how: format!(
-                    "holds {}",
-                    held.iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                detail: design,
-            });
-        }
+                .unwrap_or_default(),
+        });
     }
+    out
 }
 
 /// What deciding answers: the idea, and on accept the record made or changed.
@@ -1072,12 +1238,16 @@ enum Outcome {
     },
     /// The record is gone or has moved on since the AI read it.
     Stale(String),
-    /// The plan refused it, in its own words.
-    Refused(String),
+    /// The plan refused it, in its own words. `candidate` is the record it would have made, for
+    /// naming the idea it collides with.
+    Refused {
+        why: String,
+        candidate: Option<(Kind, ipam::Fields)>,
+    },
 }
 
 /// Sort a store refusal: a fault is an error, anything else is a sentence about this idea.
-fn classify(e: IpamError) -> Result<Outcome, AiError> {
+fn classify(e: IpamError, candidate: Option<(Kind, ipam::Fields)>) -> Result<Outcome, AiError> {
     match e {
         IpamError::Db(e) => Err(AiError::Db(e)),
         IpamError::Corrupt(_) => Err(AiError::Unverifiable(
@@ -1088,7 +1258,10 @@ fn classify(e: IpamError) -> Result<Outcome, AiError> {
         IpamError::Stale => Ok(Outcome::Stale(
             "the record changed after the AI looked at it".into(),
         )),
-        other => Ok(Outcome::Refused(format!("The IP plan refused it: {other}"))),
+        other => Ok(Outcome::Refused {
+            why: format!("The IP plan refused it: {other}"),
+            candidate,
+        }),
     }
 }
 
@@ -1108,7 +1281,7 @@ async fn apply(
                 record_id: made.id.clone(),
                 record: Some(made),
             }),
-            Err(e) => classify(e),
+            Err(e) => classify(e, Some((idea.kind, idea.fields.clone()))),
         };
     }
     let target = idea
@@ -1117,7 +1290,7 @@ async fn apply(
         .ok_or(AiError::Unverifiable("an AI idea for the IP plan"))?;
     let current = match ipam::one_record(tx, keys_now, &organisation, target, true).await {
         Ok(r) => r,
-        Err(e) => return classify(e),
+        Err(e) => return classify(e, None),
     };
     if Some(current.version) != idea.target_version {
         return Ok(Outcome::Stale(
@@ -1131,7 +1304,7 @@ async fn apply(
                 record_id: r.id.clone(),
                 record: Some(r),
             }),
-            Err(e) => classify(e),
+            Err(e) => classify(e, Some((current.kind, after))),
         }
     } else {
         match ipam::delete(tx, auth, keys_now, &current.id).await {
@@ -1139,7 +1312,7 @@ async fn apply(
                 record_id: old.id,
                 record: None,
             }),
-            Err(e) => classify(e),
+            Err(e) => classify(e, None),
         }
     }
 }
@@ -1274,7 +1447,7 @@ pub async fn decide(
                     "This idea is stale: {why}. Dismiss it; the AI can look again."
                 )))
             }
-            Outcome::Refused(why) => return Err(AiError::ChangeRefused(why)),
+            Outcome::Refused { why, .. } => return Err(AiError::ChangeRefused(why)),
         }
     } else {
         dismiss_row(tx, auth, &idea, &me).await?;
@@ -1404,14 +1577,28 @@ impl BatchReport {
     }
 }
 
-/// The order a batch applies in: releases first (they free space), then changes, then adds
-/// (which may need that space), each oldest first. The same order whether it is a preview or
-/// the real thing, so the preview says what the real one will do.
+/// The order a batch applies in: a change that clears a reference first (it unlinks what a
+/// release then frees), then releases (they free space), then the other changes, then adds
+/// (which may need that space), each oldest first. The same order whether it is a preview or the
+/// real thing, so the preview says what the real one will do.
 fn order_key(idea: &PlanIdea) -> (u8, i64, String) {
-    let rank = match idea.action {
-        Action::Release => 0,
-        Action::Change => 1,
-        Action::Add => 2,
+    let unlinks = idea.action == Action::Change
+        && [
+            "vrf",
+            "group",
+            "range",
+            "parent",
+            "nat_outside",
+            "import_targets",
+            "export_targets",
+        ]
+        .iter()
+        .any(|f| ipam::clears(&idea.fields, f));
+    let rank = match (idea.action, unlinks) {
+        (Action::Change, true) => 0,
+        (Action::Release, _) => 1,
+        (Action::Change, false) => 2,
+        (Action::Add, _) => 3,
     };
     (rank, idea.created_unix, idea.id.clone())
 }
@@ -1429,32 +1616,13 @@ fn set(
     }
 }
 
-/// Run `idea` in a savepoint that is rolled back, and say whether it applied.
-async fn applies(
-    tx: &Transaction<'_>,
-    auth: &Authority<'_>,
-    keys_now: &IpamKeys,
-    idea: &PlanIdea,
-    then: Option<&PlanIdea>,
-) -> Result<bool, AiError> {
-    tx.batch_execute("SAVEPOINT ai_ipam_batch_diag").await?;
-    let mut ok = matches!(
-        apply(tx, auth, keys_now, idea).await?,
-        Outcome::Applied { .. }
-    );
-    if ok {
-        if let Some(next) = then {
-            ok = matches!(
-                apply(tx, auth, keys_now, next).await?,
-                Outcome::Applied { .. }
-            );
+fn clash_with(items: &mut [BatchItem], index: &BTreeMap<String, usize>, id: &str, with: &str) {
+    if let Some(&at) = index.get(id) {
+        items[at].state = BatchState::Clash;
+        if !items[at].clashes_with.iter().any(|c| c == with) {
+            items[at].clashes_with.push(with.to_string());
         }
     }
-    tx.batch_execute("ROLLBACK TO SAVEPOINT ai_ipam_batch_diag")
-        .await?;
-    tx.batch_execute("RELEASE SAVEPOINT ai_ipam_batch_diag")
-        .await?;
-    Ok(ok)
 }
 
 /// Accept several ideas at once, all or nothing.
@@ -1463,11 +1631,17 @@ async fn applies(
 /// second-person rule, the record still at the version the AI read) and then applied in turn
 /// inside one transaction, each as its own entry in the person's history, so the plan is checked
 /// against what the ones before it leave. If any idea fails, none is applied: the report names
-/// each failure and, when the cause is another idea in the batch (two resizes that collide, a
-/// change to a record another idea releases), which ideas clash. `confirm: false` runs all of
-/// it and rolls it back: the preview a person reads before confirming. Ideas are read in one
-/// query and marked decided in one statement; each idea's own store work is what the store does
-/// for one (it reads the plan to check it), so a batch is bounded by [`MAX_BATCH`].
+/// each failure and, when the cause is another idea in the batch, which ideas clash. What counts
+/// as a clash is exactly: two ideas about one record; a network the store refuses because an
+/// earlier idea in the batch made it; and, once every idea has applied, two ranges or two
+/// reservations sharing addresses in a VRF that keeps its space unique, or one that shares
+/// addresses with a record already in the plan ([`ipam::overlaps`]). Nothing else is checked: the
+/// plan allows prefixes to nest and ranges to cross prefixes. `confirm: false` runs all of it and
+/// rolls it back: the preview a person reads before confirming. The cost of a batch is the same
+/// whether it succeeds or not: each idea is applied once, in one pass, plus one read of the plan
+/// to check the result for overlaps. Ideas are read in one query and marked decided in one
+/// statement; each idea's own store work reads the plan to check it, so a batch is bounded by
+/// [`MAX_BATCH`].
 pub async fn decide_many(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -1505,17 +1679,14 @@ pub async fn decide_many(
             why: String::new(),
             clashes_with: Vec::new(),
         };
+        // Whether the person may see and decide the idea comes first, so an idea they may not
+        // read answers as one that is not there, whatever state it is in.
         match by_id.get(id.as_str()) {
             None => {
                 item.state = BatchState::Refused;
                 item.why = "no such idea".into();
             }
-            Some(idea) if idea.state != "open" || idea.version != *version => {
-                item.state = BatchState::Changed;
-                item.why = "it was decided or changed since you read it".into();
-            }
-            Some(idea) => match gate(tx, auth, &mut reader, &mut cache, idea, true).await {
-                Ok(()) => live.push(idea),
+            Some(idea) => match gate(tx, auth, &mut reader, &mut cache, idea, false).await {
                 Err(AiError::NotFound) => {
                     item.state = BatchState::Refused;
                     item.why = "no such idea".into();
@@ -1525,6 +1696,18 @@ pub async fn decide_many(
                     item.why = why.into();
                 }
                 Err(e) => return Err(e),
+                Ok(()) if idea.state != "open" || idea.version != *version => {
+                    item.state = BatchState::Changed;
+                    item.why = "it was decided or changed since you read it".into();
+                }
+                Ok(()) => match gate(tx, auth, &mut reader, &mut cache, idea, true).await {
+                    Ok(()) => live.push(idea),
+                    Err(AiError::NotAllowed(why)) => {
+                        item.state = BatchState::Refused;
+                        item.why = why.into();
+                    }
+                    Err(e) => return Err(e),
+                },
             },
         }
         items.push(item);
@@ -1540,14 +1723,11 @@ pub async fn decide_many(
     let mut doubled: BTreeSet<String> = BTreeSet::new();
     for group in by_target.values().filter(|g| g.len() > 1) {
         for id in group {
+            for other in group.iter().filter(|o| *o != id) {
+                clash_with(&mut items, &index, id, other);
+            }
             if let Some(&at) = index.get(*id) {
-                items[at].state = BatchState::Clash;
                 items[at].why = "another idea in this batch is about the same record".into();
-                items[at].clashes_with = group
-                    .iter()
-                    .filter(|o| *o != id)
-                    .map(|o| o.to_string())
-                    .collect();
             }
             doubled.insert(id.to_string());
         }
@@ -1557,14 +1737,18 @@ pub async fn decide_many(
 
     let keys_now = IpamKeys::derive(auth.tenant_key, &organisation);
     tx.batch_execute("SAVEPOINT ai_ipam_batch").await?;
+    // The idea each record made or changed belongs to, and what it left there, in the order applied.
     let mut made: Vec<(String, String)> = Vec::new();
-    let mut refused_in_run: Vec<String> = Vec::new();
+    let mut left: Vec<(String, ipam::Record)> = Vec::new();
     for idea in &live {
         tx.batch_execute("SAVEPOINT ai_ipam_batch_one").await?;
         match apply(tx, auth, &keys_now, idea).await? {
-            Outcome::Applied { record_id, .. } => {
+            Outcome::Applied { record_id, record } => {
                 tx.batch_execute("RELEASE SAVEPOINT ai_ipam_batch_one")
                     .await?;
+                if let Some(r) = record {
+                    left.push((idea.id.clone(), r));
+                }
                 made.push((idea.id.clone(), record_id));
             }
             Outcome::Stale(why) => {
@@ -1574,13 +1758,91 @@ pub async fn decide_many(
                     .await?;
                 set(&mut items, &index, &idea.id, BatchState::Stale, &why);
             }
-            Outcome::Refused(why) => {
+            Outcome::Refused { why, candidate } => {
                 tx.batch_execute("ROLLBACK TO SAVEPOINT ai_ipam_batch_one")
                     .await?;
                 tx.batch_execute("RELEASE SAVEPOINT ai_ipam_batch_one")
                     .await?;
-                set(&mut items, &index, &idea.id, BatchState::Refused, &why);
-                refused_in_run.push(idea.id.clone());
+                // The same network made by an idea that applied before it in this batch: name it.
+                let space = candidate
+                    .as_ref()
+                    .and_then(|(k, f)| ipam::space_text(*k, f).ok().flatten());
+                let earlier: Vec<&str> = match &space {
+                    Some(sp) => left
+                        .iter()
+                        .filter(|(_, r)| {
+                            ipam::space_text(r.kind, &r.fields).ok().flatten().as_ref() == Some(sp)
+                        })
+                        .map(|(i, _)| i.as_str())
+                        .collect(),
+                    None => Vec::new(),
+                };
+                if earlier.is_empty() {
+                    set(&mut items, &index, &idea.id, BatchState::Refused, &why);
+                } else {
+                    for other in earlier {
+                        clash_with(&mut items, &index, &idea.id, other);
+                        clash_with(&mut items, &index, other, &idea.id);
+                    }
+                    set(
+                        &mut items,
+                        &index,
+                        &idea.id,
+                        BatchState::Clash,
+                        "it makes a network another idea in this batch makes",
+                    );
+                }
+            }
+        }
+    }
+    // What the batch leaves must not put two ranges or reservations on the same addresses where
+    // the plan keeps space unique. Checked once, over the plan as the batch leaves it.
+    let touched: BTreeMap<String, String> = left
+        .iter()
+        .map(|(idea, r)| (r.id.clone(), idea.clone()))
+        .collect();
+    if !touched.is_empty() && items.iter().all(|i| i.state == BatchState::Ok) {
+        let records = ipam::all_records(tx, &keys_now, &organisation)
+            .await
+            .map_err(refusal_person)?;
+        let touched_ids: BTreeSet<String> = touched.keys().cloned().collect();
+        for (mine, other) in ipam::overlaps(&records, &touched_ids) {
+            let Some(idea_a) = touched.get(&mine) else {
+                continue;
+            };
+            if let Some(idea_b) = touched.get(&other) {
+                clash_with(&mut items, &index, idea_a, idea_b);
+                clash_with(&mut items, &index, idea_b, idea_a);
+                for id in [idea_a, idea_b] {
+                    set(
+                        &mut items,
+                        &index,
+                        id,
+                        BatchState::Clash,
+                        "its addresses overlap another idea's in a VRF that keeps its space unique",
+                    );
+                }
+            } else {
+                let mut named = "another record".to_string();
+                if let Some(r) = records.iter().find(|r| r.id == other) {
+                    if reader
+                        .holds(tx, r.folder(), Capability::Read)
+                        .await
+                        .map_err(refusal_person)?
+                    {
+                        named = format!("the {} {}", r.kind.node_kind().name(), ipam::label_of(r));
+                    }
+                }
+                set(
+                    &mut items,
+                    &index,
+                    idea_a,
+                    BatchState::Refused,
+                    &format!(
+                        "its addresses overlap {named} already in the plan, in a VRF that keeps \
+                         its space unique"
+                    ),
+                );
             }
         }
     }
@@ -1602,50 +1864,6 @@ pub async fn decide_many(
         tx.batch_execute("ROLLBACK TO SAVEPOINT ai_ipam_batch")
             .await?;
         tx.batch_execute("RELEASE SAVEPOINT ai_ipam_batch").await?;
-    }
-
-    // A refusal that comes from the ideas before it in the batch, not from the plan itself: try
-    // it alone on the plan as it is, then behind each other idea that applied.
-    let applied_ok: Vec<&PlanIdea> = live
-        .iter()
-        .copied()
-        .filter(|i| {
-            index
-                .get(&i.id)
-                .is_some_and(|&at| items[at].state == BatchState::Ok)
-        })
-        .collect();
-    for failed_id in refused_in_run.iter().take(5) {
-        let Some(failed) = live.iter().copied().find(|i| &i.id == failed_id) else {
-            continue;
-        };
-        if !applies(tx, auth, &keys_now, failed, None).await? {
-            continue;
-        }
-        let mut culprits: Vec<String> = Vec::new();
-        for other in &applied_ok {
-            if !applies(tx, auth, &keys_now, other, None).await? {
-                continue;
-            }
-            if !applies(tx, auth, &keys_now, other, Some(failed)).await? {
-                culprits.push(other.id.clone());
-            }
-        }
-        if culprits.is_empty() {
-            continue;
-        }
-        if let Some(&at) = index.get(failed_id) {
-            items[at].state = BatchState::Clash;
-            items[at].why = "it conflicts with other ideas in this batch".into();
-            items[at].clashes_with = culprits.clone();
-        }
-        for c in culprits {
-            if let Some(&at) = index.get(&c) {
-                items[at].state = BatchState::Clash;
-                items[at].why = "it conflicts with another idea in this batch".into();
-                items[at].clashes_with.push(failed_id.clone());
-            }
-        }
     }
 
     let ideas = if applied {
@@ -1773,8 +1991,9 @@ mod tests {
             (Action::Change, Some(3), None)
         );
         assert_eq!(ok.fields.get("vlan"), Some(&Json::Null));
-        let release =
-            format!(r#"{{"action":"release","record":"{id}","why":"unused","group":"split"}}"#);
+        let release = format!(
+            r#"{{"action":"release","record":"{id}","version":2,"why":"unused","group":"split"}}"#
+        );
         let Ok(ok) = read_asked(release.as_bytes(), &tiers(false)) else {
             panic!("reads")
         };
@@ -1788,7 +2007,10 @@ mod tests {
             ),
             format!(r#"{{"action":"change","record":"{id}","fields":{{}}}}"#),
             format!(r#"{{"action":"erase","record":"{id}"}}"#),
-            r#"{"action":"change","record":"short","fields":{"role":"x"}}"#.to_string(),
+            r#"{"action":"change","record":"short","version":1,"fields":{"role":"x"}}"#.to_string(),
+            // a change or release with no version is refused: it must say what it was made against
+            format!(r#"{{"action":"change","record":"{id}","fields":{{"role":"x"}}}}"#),
+            format!(r#"{{"action":"release","record":"{id}"}}"#),
         ] {
             assert!(
                 matches!(
@@ -1800,18 +2022,29 @@ mod tests {
         }
         // A folder move, a holder, a note without the notes level and a secret are refused on
         // a change as on an add.
-        let moved = format!(r#"{{"action":"change","record":"{id}","fields":{{"folder":"x"}}}}"#);
+        let moved = format!(
+            r#"{{"action":"change","record":"{id}","version":1,"fields":{{"folder":"x"}}}}"#
+        );
         assert!(matches!(
             read_asked(moved.as_bytes(), &tiers(true)),
             Err(AiError::NotAllowed(_))
         ));
-        let note = format!(r#"{{"action":"change","record":"{id}","fields":{{"note":"hi"}}}}"#);
+        let key = format!(
+            r#"{{"action":"change","record":"{id}","version":1,"fields":{{"allocation_key":"x"}}}}"#
+        );
+        assert!(matches!(
+            read_asked(key.as_bytes(), &tiers(true)),
+            Err(AiError::NotAllowed(_))
+        ));
+        let note = format!(
+            r#"{{"action":"change","record":"{id}","version":1,"fields":{{"note":"hi"}}}}"#
+        );
         assert!(matches!(
             read_asked(note.as_bytes(), &tiers(false)),
             Err(AiError::NotAllowed(_))
         ));
         let secret = format!(
-            r#"{{"action":"change","record":"{id}","fields":{{"role":"snmp-server community s3cr3tR0 RO"}}}}"#
+            r#"{{"action":"change","record":"{id}","version":1,"fields":{{"role":"snmp-server community s3cr3tR0 RO"}}}}"#
         );
         assert!(matches!(
             read_asked(secret.as_bytes(), &tiers(true)),

@@ -1,7 +1,7 @@
 -- 0305 -- An AI's ideas for the IP plan can change or release a record, not only add one
 -- (sign-off ai-ip-plan, look A, approved 2026-12-20).
 --
--- Numbered 0305: the director gave 0304 to the AI drafts thread.
+-- Numbered 0305: the director gave 0304 to the orders work.
 --
 -- One idea model, one table. `action` says what accepting does: `add` makes the record (every
 -- idea before this one), `change` rewrites some of one record's fields, `release` deletes one.

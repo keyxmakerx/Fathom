@@ -5,17 +5,19 @@
 // the AI read it. Several ideas can be accepted at once: pick them, read the summary the server
 // worked out (every one named, each with whether it applies), and confirm. All or nothing.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import {
   decidePlanIdea,
   decidePlanIdeas,
+  fetchIdeaDevices,
   MAX_BATCH,
   planIdeaDetails,
   planIdeaDiff,
   planIdeaHeadline,
   type BatchReport,
   type PlanIdea,
+  type PlanIdeaUse,
 } from '../../api/aiPlanIdeas';
 import { ago } from '../../time';
 import { plural } from '../../util/words.ts';
@@ -81,9 +83,23 @@ function Diff({ idea }: { idea: PlanIdea }) {
   );
 }
 
-function Uses({ idea }: { idea: PlanIdea }) {
-  if (idea.action !== 'release' || idea.stale) return null;
-  if (idea.uses.length === 0) {
+function Uses({ organisationId, idea }: { organisationId: string; idea: PlanIdea }) {
+  const showing = idea.action === 'release' && !idea.stale;
+  const [devices, setDevices] = useState<PlanIdeaUse[]>([]);
+  useEffect(() => {
+    if (!showing) return;
+    let live = true;
+    fetchIdeaDevices(organisationId, idea.id).then(
+      (d) => live && setDevices(d),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [showing, organisationId, idea.id, idea.version]);
+  if (!showing) return null;
+  const uses = [...idea.uses, ...devices];
+  if (uses.length === 0) {
     return (
       <p className="ai-muted ai-uses ai-uses--none" data-testid="ai-plan-uses">
         Nothing else in the plan or in a design you can open uses it.
@@ -92,21 +108,22 @@ function Uses({ idea }: { idea: PlanIdea }) {
   }
   return (
     <div className="ai-uses" data-testid="ai-plan-uses">
-      <div className="ai-uses__h">Still uses it ({idea.uses.length})</div>
+      <div className="ai-uses__h">Still uses it ({uses.length})</div>
       <ul>
-        {idea.uses.slice(0, 8).map((u, n) => (
+        {uses.slice(0, 8).map((u, n) => (
           <li key={n}>
             <span className="ai-uses__what">{u.what === 'device' ? 'Device' : u.detail}</span> {u.label} <span className="ai-muted">{u.how}{u.what === 'device' && u.detail ? ` · ${u.detail}` : ''}</span>
           </li>
         ))}
       </ul>
-      {idea.uses.length > 8 && <p className="ai-muted">and {idea.uses.length - 8} more.</p>}
+      {uses.length > 8 && <p className="ai-muted">and {uses.length - 8} more.</p>}
     </div>
   );
 }
 
 /** What it takes to show one waiting idea: the card, with a tick when several can be accepted. */
 function PlanIdeaCard({
+  organisationId,
   idea,
   canDraw,
   busy,
@@ -114,6 +131,7 @@ function PlanIdeaCard({
   onPick,
   onDecide,
 }: {
+  organisationId: string;
   idea: PlanIdea;
   canDraw: boolean;
   busy: boolean;
@@ -146,7 +164,7 @@ function PlanIdeaCard({
       )}
       <Diff idea={idea} />
       {details.length > 0 && <p className="ai-muted ai-plan-ideas__details">{details.join(' · ')}</p>}
-      <Uses idea={idea} />
+      <Uses organisationId={organisationId} idea={idea} />
       {idea.why && <p className="ai-body">{idea.why}</p>}
       {canDraw ? (
         <div className="ai-actions">
@@ -219,7 +237,7 @@ function BatchReview({
                   ))}
                 </div>
               )}
-              {idea.action === 'release' && idea.uses.length > 0 && <div className="ai-muted">Still used by {plural(idea.uses.length, 'thing', 'things')}.</div>}
+              {idea.action === 'release' && idea.uses.length > 0 && <div className="ai-muted">Still used by {plural(idea.uses.length, 'record', 'records')} in the plan (devices are listed on the idea).</div>}
               {line.state !== 'ok' && <div className="ai-review__why">{line.why}</div>}
               {line.clashesWith.length > 0 && (
                 <div className="ai-review__why">
@@ -403,6 +421,7 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
           {g.ideas.map((idea) => (
             <PlanIdeaCard
               key={idea.id}
+              organisationId={organisationId}
               idea={idea}
               canDraw={canDraw}
               busy={busy !== null}

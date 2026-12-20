@@ -1519,23 +1519,92 @@ pub async fn delete(
     Ok(old)
 }
 
+/// The fields that name another record by its store id.
+const NAMING_FIELDS: [&str; 7] = [
+    "vrf",
+    "group",
+    "range",
+    "parent",
+    "nat_outside",
+    "import_targets",
+    "export_targets",
+];
+
+/// The field in which `record` names `id`, if it does.
+fn naming_field(record: &Record, id: &str) -> Option<&'static str> {
+    NAMING_FIELDS
+        .iter()
+        .copied()
+        .find(|f| match record.fields.get(*f) {
+            Some(Json::Str(s)) => s == id && !(*f == "range" && record.kind == Kind::Reservation),
+            Some(Json::Arr(items)) => items.iter().any(|j| matches!(j, Json::Str(s) if s == id)),
+            _ => false,
+        })
+}
+
 /// Whether `record` names `id` in one of its store-id fields.
 fn names(record: &Record, id: &str) -> bool {
-    [
-        "vrf",
-        "group",
-        "range",
-        "parent",
-        "nat_outside",
-        "import_targets",
-        "export_targets",
-    ]
-    .iter()
-    .any(|f| match record.fields.get(*f) {
-        Some(Json::Str(s)) => s == id && !(*f == "range" && record.kind == Kind::Reservation),
-        Some(Json::Arr(items)) => items.iter().any(|j| matches!(j, Json::Str(s) if s == id)),
-        _ => false,
+    naming_field(record, id).is_some()
+}
+
+/// Every record that names `id`, and in which field: what must be unlinked before `id` can go.
+pub fn namers(records: &[Record], id: &str) -> Vec<(String, &'static str)> {
+    records
+        .iter()
+        .filter(|r| r.id != id)
+        .filter_map(|r| naming_field(r, id).map(|f| (r.id.clone(), f)))
+        .collect()
+}
+
+/// Whether `fields` clears `field` (a `null`, or an empty list).
+pub fn clears(fields: &Fields, field: &str) -> bool {
+    matches!(fields.get(field), Some(Json::Null))
+        || matches!(fields.get(field), Some(Json::Arr(a)) if a.is_empty())
+}
+
+/// Whether `record` is a range or reservation in a VRF that keeps its space unique, with the span
+/// it occupies: the records the overlap rule compares.
+fn unique_span(records: &[Record], record: &Record) -> Option<(String, Span)> {
+    if !matches!(record.kind, Kind::Range | Kind::Reservation) {
+        return None;
+    }
+    let vrf = text(&record.fields, "vrf")?.to_string();
+    let enforced = records
+        .iter()
+        .any(|r| r.id == vrf && r.kind == Kind::Vrf && flag(&r.fields, "enforce_unique"));
+    if !enforced {
+        return None;
+    }
+    Some((vrf, span_of(record.kind, &record.fields).ok().flatten()?))
+}
+
+/// The record `candidate` overlaps where the plan keeps space unique: in a VRF that enforces
+/// unique space, two ranges (or two reservations) may not share an address. The store itself
+/// refuses only an identical network; an AI's idea is held to this stricter rule so one
+/// that would leave two ranges sharing addresses never reaches a person as "applies". Prefixes
+/// cannot partly overlap, so they are not compared; a range against a prefix is not compared
+/// either (a range sits inside or across prefixes by design).
+pub fn overlap_of<'a>(records: &'a [Record], candidate: &Record) -> Option<&'a Record> {
+    let (vrf, span) = unique_span(records, candidate)?;
+    records.iter().find(|r| {
+        r.id != candidate.id
+            && r.kind == candidate.kind
+            && text(&r.fields, "vrf") == Some(vrf.as_str())
+            && span_of(r.kind, &r.fields)
+                .ok()
+                .flatten()
+                .is_some_and(|o| o.v6 == span.v6 && o.lo <= span.hi && span.lo <= o.hi)
     })
+}
+
+/// Pairs among `records` where a record in `touched` overlaps another (see [`overlap_of`]); the
+/// first of each pair is the touched one.
+pub fn overlaps(records: &[Record], touched: &BTreeSet<String>) -> Vec<(String, String)> {
+    records
+        .iter()
+        .filter(|r| touched.contains(&r.id))
+        .filter_map(|r| overlap_of(records, r).map(|o| (r.id.clone(), o.id.clone())))
+        .collect()
 }
 
 /// One thing that still uses a record: another record that names it, or one sitting inside its
@@ -2036,6 +2105,54 @@ mod tests {
         assert!(span_holds(&span, "10.0.30.1") && span_holds(&span, "10.0.30.1/31"));
         assert!(!span_holds(&span, "10.0.30.2") && !span_holds(&span, "::1"));
         assert!(!span_holds(&span, "not an address"));
+    }
+
+    fn lab(unique: bool) -> Record {
+        let mut v = rec("vrf", Kind::Vrf, &[("name", "lab")]);
+        v.fields.insert("enforce_unique".into(), Json::Bool(unique));
+        v
+    }
+
+    fn overlapping(plan: &[Record], id: &str) -> Option<String> {
+        let one = plan.iter().find(|r| r.id == id).unwrap();
+        overlap_of(plan, one).map(|o| o.id.clone())
+    }
+
+    #[test]
+    fn ranges_and_reservations_overlap_by_geometry_where_the_vrf_keeps_space_unique() {
+        let inn = |id: &str, kind, key: &str, v: &str| rec(id, kind, &[(key, v), ("vrf", "vrf")]);
+        let plan = vec![
+            lab(true),
+            inn("a", Kind::Range, "range", "10.2.0.1-10.2.0.50"),
+            // across the edge of a, inside a, clear of a
+            inn("edge", Kind::Range, "range", "10.2.0.40-10.2.1.10"),
+            inn("in", Kind::Range, "range", "10.2.0.10-10.2.0.20"),
+            inn("clear", Kind::Range, "range", "10.2.1.50-10.2.1.99"),
+            // a /31 and a /32 reservation, an IPv6 pair, one family against the other
+            inn("p31", Kind::Reservation, "prefix", "10.3.0.0/31"),
+            inn("h32", Kind::Reservation, "address", "10.3.0.1"),
+            inn("h32b", Kind::Reservation, "address", "10.3.0.2"),
+            inn("v6a", Kind::Range, "range", "2001:db8::1-2001:db8::ff"),
+            inn("v6b", Kind::Range, "range", "2001:db8::80-2001:db8::1ff"),
+            inn("v4", Kind::Range, "range", "0.0.0.1-0.0.0.255"),
+        ];
+        assert_eq!(overlapping(&plan, "edge").as_deref(), Some("a"));
+        assert_eq!(overlapping(&plan, "in").as_deref(), Some("a"));
+        assert_eq!(overlapping(&plan, "clear"), None);
+        assert_eq!(overlapping(&plan, "p31").as_deref(), Some("h32"));
+        assert_eq!(overlapping(&plan, "h32b"), None);
+        assert_eq!(overlapping(&plan, "v6a").as_deref(), Some("v6b"));
+        assert_eq!(overlapping(&plan, "v4"), None);
+        // The same plan in a VRF that does not keep its space unique overlaps nowhere.
+        let mut loose = plan.clone();
+        loose[0] = lab(false);
+        assert!(!plan.iter().any(|r| overlapping(&loose, &r.id).is_some()));
+        // Pairs are reported once per touched record.
+        let touched: BTreeSet<String> = ["edge".to_string()].into();
+        assert_eq!(
+            overlaps(&plan, &touched),
+            vec![("edge".to_string(), "a".to_string())]
+        );
     }
 
     #[test]

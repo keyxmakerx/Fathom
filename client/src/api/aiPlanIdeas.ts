@@ -251,6 +251,13 @@ export interface BatchReport {
 
 const BATCH_STATES: readonly BatchState[] = ['ok', 'stale', 'refused', 'clash', 'changed'];
 
+/** The devices drawn in a design this person may open that still sit inside what a release would
+ * remove. Looked up on its own, for the one card on show, so the list stays quick. */
+export async function fetchIdeaDevices(organisationId: string, id: string): Promise<PlanIdeaUse[]> {
+  const o = parseJson(await signedFetch('POST', path(organisationId, '/devices'), body({ id }))) as Record<string, unknown>;
+  return Array.isArray(o.devices) ? o.devices.map(parseUse) : [];
+}
+
 /** The most ideas one batch takes; the server refuses more. */
 export const MAX_BATCH = 50;
 
