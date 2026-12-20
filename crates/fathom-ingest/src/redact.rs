@@ -4738,8 +4738,9 @@ mod tests {
     /// would take sixteen). A ratio, not a bound in seconds, because the after-gate check reads a
     /// line in several forms and is slower per byte than a fixed bound allows on a busy runner.
     /// The keyed rule is also timed alone at 512 KB and 2 MiB, since the regression only shows
-    /// at those sizes.
-    #[test]
+    /// at those sizes. Run from [`a_long_line_without_spaces_is_read_in_linear_time_by_both_checks`],
+    /// after its own timings, not as a test of its own: run beside them, its seconds of work
+    /// slowed theirs past their bound on CI.
     fn a_line_of_shell_openers_costs_its_length_in_every_check() {
         let time = |check: fn(&str) -> bool, text: &str| {
             let started = std::time::Instant::now();
@@ -4819,6 +4820,7 @@ mod tests {
                 );
             }
         }
+        a_line_of_shell_openers_costs_its_length_in_every_check();
     }
 
     /// The final re-check of #517: an escaped line break glued to the key once its backslashes
