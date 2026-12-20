@@ -1726,6 +1726,85 @@ async fn dismiss_row(
     Ok(())
 }
 
+/// Dismiss several ideas at once, all or nothing, in the person's name. Each must be one the
+/// person may decide, still waiting and at the version they read; an out-of-date idea can be
+/// dismissed like any other. Without `confirm` nothing is done: the report says what would be.
+pub async fn dismiss_many(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    asked: &[(String, i64)],
+    confirm: bool,
+) -> Result<BatchReport, AiError> {
+    if asked.is_empty() {
+        return Err(AiError::Malformed("pick at least one idea"));
+    }
+    if asked.len() > MAX_BATCH {
+        return Err(AiError::Malformed(
+            "a batch takes at most 50 ideas; dismiss the rest in the next one",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    if !asked.iter().all(|(id, _)| seen.insert(id.as_str())) {
+        return Err(AiError::Malformed("an idea is in the batch twice"));
+    }
+    let me = auth.ctx.actor().to_string();
+    let ids: Vec<String> = asked.iter().map(|(i, _)| i.clone()).collect();
+    let found = many(tx, auth, &ids, true).await?;
+    let by_id: BTreeMap<&str, &PlanIdea> = found.iter().map(|i| (i.id.as_str(), i)).collect();
+    let mut reader = ipam::Reader::new(tx, auth).await.map_err(refusal_person)?;
+    let mut cache = GateCache::default();
+    let mut items = Vec::with_capacity(asked.len());
+    let mut live: Vec<&PlanIdea> = Vec::new();
+    for (id, version) in asked {
+        let mut item = BatchItem {
+            id: id.clone(),
+            state: BatchState::Ok,
+            why: String::new(),
+            clashes_with: Vec::new(),
+        };
+        match by_id.get(id.as_str()) {
+            None => {
+                item.state = BatchState::Refused;
+                item.why = "no such idea".into();
+            }
+            Some(idea) => match gate(tx, auth, &mut reader, &mut cache, idea, false).await {
+                Err(AiError::NotFound) => {
+                    item.state = BatchState::Refused;
+                    item.why = "no such idea".into();
+                }
+                Err(AiError::NotAllowed(why)) => {
+                    item.state = BatchState::Refused;
+                    item.why = why.into();
+                }
+                Err(e) => return Err(e),
+                Ok(()) if idea.state != "open" || idea.version != *version => {
+                    item.state = BatchState::Changed;
+                    item.why = "it was decided or changed since you read it".into();
+                }
+                Ok(()) => live.push(idea),
+            },
+        }
+        items.push(item);
+    }
+    let all_ok = items.iter().all(|i| i.state == BatchState::Ok);
+    let applied = all_ok && confirm;
+    if applied {
+        for idea in &live {
+            dismiss_row(tx, auth, idea, &me).await?;
+        }
+    }
+    let ideas = if applied {
+        many(tx, auth, &ids, false).await?
+    } else {
+        Vec::new()
+    };
+    Ok(BatchReport {
+        applied,
+        items,
+        ideas,
+    })
+}
+
 /// How one idea in a batch fares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchState {
