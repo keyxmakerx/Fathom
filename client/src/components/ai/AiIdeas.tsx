@@ -9,7 +9,8 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { decideIdea, fetchIdeas, type AiIdea, type IdeaPreview } from '../../api/ai';
-import { decidePlanIdea, fetchPlanIdeas, planIdeaDetails, planIdeaHeadline, type PlanIdea } from '../../api/aiPlanIdeas';
+import { fetchPlanIdeas, type PlanIdea } from '../../api/aiPlanIdeas';
+import { PlanIdeas } from './PlanIdeas';
 import { useAiPreview } from './aiPreview';
 import type { SideTab } from '../shell/sideSlot';
 import { ago } from '../../time';
@@ -274,80 +275,4 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
   );
 }
 
-/** The IP plan's waiting AI ideas (MOD-3, sign-off r-model-gaps-build): one record each, which
- * Accept adds to the organisation's IP plan as the person accepting, with every plan check run
- * again, and Dismiss throws away. */
-export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysShow = false }: { organisationId: string; state: PlanIdeasState; canDraw: boolean; onDecided?: () => void; alwaysShow?: boolean }) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
-  if (state.planOpen.length === 0 && done === null && !alwaysShow) return null;
-
-  async function decide(idea: PlanIdea, verb: 'accept' | 'dismiss') {
-    setBusy(idea.id);
-    setError(null);
-    setDone(null);
-    try {
-      await decidePlanIdea(organisationId, idea, verb);
-      setDone(verb === 'accept' ? `${planIdeaHeadline(idea).replace(/^Add /, 'Added ').replace(/^Reserve /, 'Reserved ')} to the IP plan.` : 'Dismissed. Nothing of it was kept.');
-      state.reload();
-      onDecided?.();
-    } catch (e) {
-      setError(aiError(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  return (
-    <section className="ai-plan-ideas" data-testid="ai-plan-ideas">
-      <h3 className="ai-plan-ideas__h">
-        For the IP plan{' '}
-        <Info label="What an IP plan idea is">
-          The IP plan is the organisation&apos;s list of prefixes, ranges, addresses, reservations, VLANs and ASNs, kept beside
-          the designs. An AI app with the addresses level can suggest one record for it. Fathom checked it as the plan would when
-          it was sent, so an overlap the plan refuses never gets here. Accept adds it as your own entry, checking again against the
-          plan as it is now; a reservation is then held by you. Dismiss throws it away. These show under every design, since the
-          plan belongs to the whole organisation.
-        </Info>
-      </h3>
-      {error && (
-        <p className="ai-error" role="alert">
-          {error}
-        </p>
-      )}
-      {done && (
-        <p className="ai-muted" role="status" data-testid="ai-plan-idea-done">
-          {done}
-        </p>
-      )}
-      {state.planOpen.length === 0 && done === null && <p className="ai-muted">No AI ideas are waiting for the IP plan.</p>}
-      {state.planOpen.map((idea) => {
-        const details = planIdeaDetails(idea);
-        return (
-          <article key={idea.id} className="ai-idea ai-idea--plan" data-testid="ai-plan-idea">
-            <div className="ai-idea__by">
-              <span>AI idea · from {idea.ownerName}’s connection</span>
-              <span className="ai-idea__when">{ago(idea.createdAt)}</span>
-            </div>
-            <div className="ai-idea__title">{planIdeaHeadline(idea)}</div>
-            {details.length > 0 && <p className="ai-muted ai-plan-ideas__details">{details.join(' · ')}</p>}
-            {idea.why && <p className="ai-body">{idea.why}</p>}
-            {canDraw ? (
-              <div className="ai-actions">
-                <button type="button" className="ai-btn btn-main" disabled={busy !== null} onClick={() => void decide(idea, 'accept')}>
-                  Add to IP plan
-                </button>
-                <button type="button" className="ai-btn" disabled={busy !== null} onClick={() => void decide(idea, 'dismiss')}>
-                  Dismiss
-                </button>
-              </div>
-            ) : (
-              <p className="ai-muted">Someone who can plan addresses here accepts or dismisses it.</p>
-            )}
-          </article>
-        );
-      })}
-    </section>
-  );
-}
+export { PlanIdeas } from './PlanIdeas';

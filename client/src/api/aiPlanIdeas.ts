@@ -10,15 +10,40 @@ import { signedFetch } from './signedFetch';
 /** The plan kinds an AI may suggest, as the store spells them. */
 export type PlanIdeaKind = 'prefix' | 'range' | 'address' | 'reservation' | 'vlan' | 'asn';
 
+/** What accepting an idea does: make a record, rewrite some fields of one, or delete one. */
+export type PlanIdeaAction = 'add' | 'change' | 'release';
+
+/** One thing that still uses what a release would remove. */
+export interface PlanIdeaUse {
+  /** `record` (another plan record) or `device` (a device drawn in a design). */
+  what: 'record' | 'device';
+  label: string;
+  how: string;
+  detail: string;
+}
+
 export interface PlanIdea {
   id: string;
   key: string;
   owner: string;
   ownerName: string;
   kind: PlanIdeaKind;
+  action: PlanIdeaAction;
+  /** A change or release: the record it is about, and what it was called when the AI looked. */
+  target: string | null;
+  targetLabel: string;
   folder: string | null;
-  /** The record's fields as the store keeps them: every scalar as its text. Empty once dismissed. */
+  /** An add: the record's fields as the store keeps them (every scalar as its text). A change:
+   * only the fields it sets (`null` clears one). Empty once dismissed. */
   fields: Record<string, unknown>;
+  /** What the record held, when the AI looked: the fields a change names, or all of them for a release. */
+  before: Record<string, unknown>;
+  /** A label the AI gave ideas it sent together. */
+  group: string;
+  /** The record has moved on, or is gone, since the AI read it: accepting is refused. */
+  stale: boolean;
+  /** What a release would leave behind. */
+  uses: PlanIdeaUse[];
   why: string;
   state: 'open' | 'accepted' | 'dismissed';
   decidedBy: string | null;
@@ -44,6 +69,11 @@ function parseJson(bytes: Uint8Array): unknown {
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);
 
+function parseUse(raw: unknown): PlanIdeaUse {
+  const u = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  return { what: u.what === 'device' ? 'device' : 'record', label: str(u.label) ?? '', how: str(u.how) ?? '', detail: str(u.detail) ?? '' };
+}
+
 export function parsePlanIdea(raw: unknown): PlanIdea {
   const o = raw as Record<string, unknown>;
   const kind = str(o.kind);
@@ -66,8 +96,15 @@ export function parsePlanIdea(raw: unknown): PlanIdea {
     owner: str(o.owner) ?? '',
     ownerName: str(o.ownerName) ?? '',
     kind: kind as PlanIdeaKind,
+    action: o.action === 'change' || o.action === 'release' ? o.action : 'add',
+    target: str(o.target),
+    targetLabel: str(o.label) ?? '',
     folder: str(o.folder),
     fields: o.fields as Record<string, unknown>,
+    before: typeof o.before === 'object' && o.before !== null ? (o.before as Record<string, unknown>) : {},
+    group: str(o.group) ?? '',
+    stale: o.stale === true,
+    uses: Array.isArray(o.uses) ? o.uses.map(parseUse) : [],
     why: str(o.why) ?? '',
     state,
     decidedBy: str(o.decidedBy),
@@ -92,9 +129,20 @@ export async function decidePlanIdea(organisationId: string, idea: Pick<PlanIdea
 
 const text = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '');
 
-/** One line for the idea: what it adds, in the words the IP plan uses. */
-export function planIdeaHeadline(idea: Pick<PlanIdea, 'kind' | 'fields'>): string {
+const KIND_WORD: Record<PlanIdeaKind, string> = {
+  prefix: 'prefix',
+  range: 'range',
+  address: 'address',
+  reservation: 'reservation',
+  vlan: 'VLAN',
+  asn: 'AS',
+};
+
+/** One line for the idea: what it adds, changes or releases, in the words the IP plan uses. */
+export function planIdeaHeadline(idea: Pick<PlanIdea, 'kind' | 'fields'> & Partial<Pick<PlanIdea, 'action' | 'targetLabel'>>): string {
   const f = idea.fields;
+  if (idea.action === 'change') return `Change the ${KIND_WORD[idea.kind]} ${idea.targetLabel ?? ''}`.trim();
+  if (idea.action === 'release') return idea.kind === 'reservation' ? `Release the reservation ${idea.targetLabel ?? ''}`.trim() : `Remove the ${KIND_WORD[idea.kind]} ${idea.targetLabel ?? ''}`.trim();
   switch (idea.kind) {
     case 'prefix':
       return `Add the prefix ${text(f.prefix)}`;
@@ -111,6 +159,51 @@ export function planIdeaHeadline(idea: Pick<PlanIdea, 'kind' | 'fields'>): strin
     case 'asn':
       return `Add AS ${text(f.asn)}`;
   }
+}
+
+/** The words the store's field names carry on a card. */
+const FIELD_WORDS: Record<string, string> = {
+  prefix: 'Network',
+  range: 'Range',
+  address: 'Address',
+  vid: 'VLAN number',
+  vlan: 'VLAN',
+  vrf: 'VRF',
+  group: 'VLAN group',
+  status: 'Status',
+  role: 'Purpose',
+  note: 'Note',
+  reason: 'Reason',
+  ends: 'Held until',
+  dns_name: 'DNS name',
+  meant_for: 'Meant for',
+  name: 'Name',
+  is_pool: 'A pool',
+  mark_utilised: 'Marked used',
+  populated: 'Populated',
+  asn: 'AS number',
+  nat_outside: 'NAT outside',
+  parent: 'Parent',
+};
+
+export const fieldWord = (name: string): string => FIELD_WORDS[name] ?? name.replace(/_/g, ' ');
+
+/** One field of a change, as the card shows it: what it held, what it will hold. */
+export interface PlanIdeaDiffRow {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+/** The before and after of each field a change sets, in the order the AI named them. A field
+ * cleared reads as an empty "after". A release has no after: every field it removes is a "before". */
+export function planIdeaDiff(idea: Pick<PlanIdea, 'action' | 'fields' | 'before'>): PlanIdeaDiffRow[] {
+  if (idea.action === 'release') {
+    return Object.keys(idea.before).map((k) => ({ field: k, label: fieldWord(k), before: text(idea.before[k]), after: '' }));
+  }
+  if (idea.action !== 'change') return [];
+  return Object.keys(idea.fields).map((k) => ({ field: k, label: fieldWord(k), before: text(idea.before[k]), after: text(idea.fields[k]) }));
 }
 
 /** Fields that name another record or a folder by id, shown by name or left out. */
@@ -135,4 +228,47 @@ export function planIdeaDetails(idea: Pick<PlanIdea, 'kind' | 'fields'>): string
     }
   }
   return out;
+}
+
+/** What accepting several ideas at once says of each: it applies, or what stops it. */
+export type BatchState = 'ok' | 'stale' | 'refused' | 'clash' | 'changed';
+
+export interface BatchLine {
+  id: string;
+  state: BatchState;
+  why: string;
+  /** The other ideas in the batch it clashes with. */
+  clashesWith: string[];
+}
+
+export interface BatchReport {
+  /** Everything was applied. Never true unless every idea was ok and the person confirmed. */
+  applied: boolean;
+  ok: boolean;
+  items: BatchLine[];
+  ideas: PlanIdea[];
+}
+
+const BATCH_STATES: readonly BatchState[] = ['ok', 'stale', 'refused', 'clash', 'changed'];
+
+/** The most ideas one batch takes; the server refuses more. */
+export const MAX_BATCH = 50;
+
+/** Accept several ideas at once, all or nothing. Without `confirm` the server runs it all and
+ * rolls it back: what each idea would do, and which ones stop it. */
+export async function decidePlanIdeas(organisationId: string, ideas: ReadonlyArray<Pick<PlanIdea, 'id' | 'version'>>, confirm: boolean): Promise<BatchReport> {
+  const items = ideas.map((i) => ({ id: i.id, version: i.version }));
+  const o = parseJson(await signedFetch('POST', path(organisationId, '/batch'), body({ items, confirm }))) as Record<string, unknown>;
+  if (!Array.isArray(o.items) || typeof o.ok !== 'boolean' || typeof o.applied !== 'boolean') throw new Error('malformed batch answer');
+  return {
+    applied: o.applied,
+    ok: o.ok,
+    items: o.items.map((raw) => {
+      const l = raw as Record<string, unknown>;
+      const state = BATCH_STATES.find((st) => st === l.state);
+      if (typeof l.id !== 'string' || !state) throw new Error('malformed batch answer');
+      return { id: l.id, state, why: str(l.why) ?? '', clashesWith: Array.isArray(l.clashesWith) ? l.clashesWith.filter((c): c is string => typeof c === 'string') : [] };
+    }),
+    ideas: Array.isArray(o.ideas) ? o.ideas.map(parsePlanIdea) : [],
+  };
 }

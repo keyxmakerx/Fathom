@@ -70,8 +70,8 @@ const INSTRUCTIONS: &str = "Fathom holds network designs. This connection reads 
     from AI apps on purpose at every level), needsLevel (a level this connection was not \
     given), or notOfferedYet. Report each as what it is, never as something Fathom cannot \
     hold. With the addresses level, read_ip_plan reads the organisation's IP plan, and where whoami \
-    says mayChange, suggest_ip_plan_entry offers a record for it that a person accepts or \
-    dismisses. When a \
+    says mayChange, suggest_ip_plan_entry offers a change to it (add, change or release a record) that a \
+    person accepts or dismisses. When a \
     note or label says what a real field could hold, such as \"PVID 50\" on a port or \
     \"10.0.20.5/24\" on an interface, and this connection sees addresses, you may offer it \
     back as a recommendation (with a change, if whoami says mayChange) that adds the VLAN \
@@ -229,16 +229,19 @@ const TOOLS: &str = r#"[
   },
   {
     "name": "suggest_ip_plan_entry",
-    "title": "Suggest an IP plan entry",
-    "description": "Suggest one record for the organisation's IP plan: a prefix, range, address, reservation, VLAN or ASN. Nothing is added now: Fathom checks it as the IP plan would (an overlap where duplicates are refused, a name already used, a VRF or VLAN group that is not there, a folder the person may not plan in) and refuses it now if it would be refused; otherwise it waits as an AI idea, and a person accepts it, which adds it in their name, or dismisses it. Needs the addresses access level and leave to propose changes. Give fields in the shape read_ip_plan shows them, naming a VRF, VLAN group or folder by its id; a reservation's holder is the person who accepts it, so never send one, and a note or a reservation's reason needs the notes level. VRFs, VLAN groups and ASN ranges are a Steward's to make. Do not put passwords, keys or secrets in any value; an idea that carries one is refused whole. The answer is the idea, with its state.",
+    "title": "Suggest an IP plan change",
+    "description": "Suggest one change to the organisation's IP plan: add a record (a prefix, range, address, reservation, VLAN or ASN), change one, or release one. Nothing changes now: Fathom checks it as the IP plan would (an overlap where duplicates are refused, a name already used, a VRF or VLAN group that is not there, a folder the person may not plan in) and refuses it now if it would be refused; otherwise it waits as an AI idea. A person sees it before and after, and accepts it, which makes the change in their name, or dismisses it. action is add (the default), change or release. An add gives kind and fields. A change or release gives record (its id from read_ip_plan) and version (the version read_ip_plan showed); a change gives only the fields it sets (null clears one), a release gives none. If the record has moved on by the time a person accepts, the idea is stale and is not applied, so read again. To resize or split a range, send a change, or a release and adds, with the same group label so they are accepted together; a person can accept several ideas at once, and a conflict between them stops them all. Needs the addresses access level and leave to propose changes. Give fields in the shape read_ip_plan shows them, naming a VRF, VLAN group or folder by its id; a reservation's holder is the person who accepts it, so never send one, and a note or a reservation's reason needs the notes level. A record is never moved to another folder by an AI. VRFs, VLAN groups and ASN ranges are a Steward's to make. Do not put passwords, keys or secrets in any value; an idea that carries one is refused whole. The answer is the idea, with its state.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "kind": {"type": "string", "enum": ["IpamPrefix", "IpamRange", "IpamAddress", "IpamReservation", "IpamVlan", "IpamAsn"]},
-        "fields": {"type": "object", "description": "Field name to value, as read_ip_plan shows them, for example {\"prefix\": \"10.0.30.0/24\", \"status\": \"active\", \"is_pool\": false, \"mark_utilised\": false}."},
-        "why": {"type": "string", "description": "Why, in plain words, up to 1000 characters."}
+        "action": {"type": "string", "enum": ["add", "change", "release"], "description": "What accepting does. Default add."},
+        "kind": {"type": "string", "enum": ["IpamPrefix", "IpamRange", "IpamAddress", "IpamReservation", "IpamVlan", "IpamAsn"], "description": "Required for an add; leave out for a change or release."},
+        "record": {"type": "string", "description": "A change or release: the id of the record, from read_ip_plan."},
+        "version": {"type": "integer", "description": "A change or release: the version of that record read_ip_plan showed."},
+        "fields": {"type": "object", "description": "Field name to value, as read_ip_plan shows them, for example {\"prefix\": \"10.0.30.0/24\", \"status\": \"active\", \"is_pool\": false, \"mark_utilised\": false}. For a change, only the fields to set; null clears one. Not for a release."},
+        "why": {"type": "string", "description": "Why, in plain words, up to 1000 characters."},
+        "group": {"type": "string", "description": "A short label for ideas sent together, such as a split or a renumbering, up to 80 characters."}
       },
-      "required": ["kind", "fields"],
       "additionalProperties": false
     },
     "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}

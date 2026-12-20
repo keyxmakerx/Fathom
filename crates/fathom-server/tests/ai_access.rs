@@ -6230,3 +6230,518 @@ async fn a_runbook_proposal_is_refused_until_the_admin_raises_documents_above_id
         text(&ideas)
     );
 }
+
+/// POST to one of the plan's routes as `who`.
+async fn plan_post(
+    addr: SocketAddr,
+    who: &LiveSession,
+    organisation: OrganisationId,
+    tail: &str,
+    body: Vec<u8>,
+) -> (String, Vec<u8>) {
+    browser(
+        addr,
+        who,
+        "POST",
+        &format!("/organisations/{organisation}/ipam/{tail}"),
+        &body,
+    )
+    .await
+}
+
+async fn batch_accept(
+    addr: SocketAddr,
+    who: &LiveSession,
+    organisation: OrganisationId,
+    items: Vec<(&str, i64)>,
+    confirm: bool,
+) -> (String, Vec<u8>) {
+    let items = Json::Arr(
+        items
+            .into_iter()
+            .map(|(id, v)| canon_obj(vec![("id", s(id)), ("version", Json::Int(v))]))
+            .collect(),
+    );
+    plan_post(
+        addr,
+        who,
+        organisation,
+        "ideas/batch",
+        canon(vec![("items", items), ("confirm", Json::Bool(confirm))]),
+    )
+    .await
+}
+
+async fn accept_one(
+    addr: SocketAddr,
+    who: &LiveSession,
+    organisation: OrganisationId,
+    id: &str,
+    version: i64,
+) -> (String, Vec<u8>) {
+    plan_post(
+        addr,
+        who,
+        organisation,
+        "ideas/accept",
+        canon(vec![("id", s(id)), ("version", Json::Int(version))]),
+    )
+    .await
+}
+
+async fn send_idea(addr: SocketAddr, app: &AiApp, body: Vec<u8>) -> (String, Vec<u8>) {
+    ai_call(addr, app, "POST", "/ai/v1/ip-plan/ideas", &body).await
+}
+
+/// The id and version of the record a plan route answered with.
+fn made_record(body: &[u8]) -> (String, i64) {
+    match obj(body).get("record") {
+        Some(Json::Obj(r)) => match (r.get("id"), r.get("version")) {
+            (Some(Json::Str(id)), Some(Json::Int(v))) => (id.clone(), *v),
+            _ => panic!("no id in {}", text(body)),
+        },
+        _ => panic!("no record in {}", text(body)),
+    }
+}
+
+/// An idea's id, from the AI's own answer.
+fn idea_id_of(body: &[u8]) -> String {
+    str_of(&obj(body), "id")
+}
+
+/// AI changes to the IP plan (sign-off ai-ip-plan, look A, 2026-12-20): an AI proposes a change or
+/// a release of a record as well as an add; nothing happens until a person accepts; a record that
+/// moved on makes the idea stale; a release says what still sits inside what it would remove; and
+/// several ideas are accepted at once, all or nothing, with a preview, clashes between ideas
+/// named, and a batch of fifty that stays within the cap.
+#[tokio::test]
+async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at_once() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let owner = a_member(&pool, &ring, &estate, "owner", None, Capability::Draw).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let key = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+
+    let make = |kind: &'static str, fields: Vec<(&'static str, Json)>| {
+        let steward = &steward;
+        async move {
+            let (status, body) = browser(
+                addr,
+                steward,
+                "POST",
+                &format!("/organisations/{o}/ipam/create"),
+                &canon(vec![("kind", s(kind)), ("fields", canon_obj(fields))]),
+            )
+            .await;
+            assert_eq!(status, "200", "{}", text(&body));
+            made_record(&body)
+        }
+    };
+    let prefix = |net: &str, role: Option<&str>, vrf: Option<&str>| {
+        let mut f = vec![
+            ("prefix", s(net)),
+            ("status", s("active")),
+            ("is_pool", Json::Bool(false)),
+            ("mark_utilised", Json::Bool(false)),
+        ];
+        if let Some(r) = role {
+            f.push(("role", s(r)));
+        }
+        if let Some(v) = vrf {
+            f.push(("vrf", s(v)));
+        }
+        f
+    };
+    let range = |r: &str| {
+        vec![
+            ("range", s(r)),
+            ("status", s("active")),
+            ("populated", Json::Bool(false)),
+            ("mark_utilised", Json::Bool(false)),
+        ]
+    };
+    let (vrf, _) = make(
+        "vrf",
+        vec![
+            ("name", s("lab")),
+            ("enforce_unique", Json::Bool(true)),
+            ("import_targets", Json::Arr(vec![])),
+            ("export_targets", Json::Arr(vec![])),
+        ],
+    )
+    .await;
+    let (staff, staff_v) = make("prefix", prefix("10.0.20.0/24", Some("staff"), None)).await;
+    let (dhcp, _) = make("range", range("10.0.20.100-10.0.20.199")).await;
+    let (_straddle, _) = make("range", range("10.0.20.250-10.0.21.10")).await;
+    let (_addr, _) = make(
+        "address",
+        vec![("address", s("10.0.20.150/24")), ("status", s("active"))],
+    )
+    .await;
+    let (v6, v6_v) = make("prefix", prefix("2001:db8:20::/64", Some("lab"), None)).await;
+    let (q1, q1_v) = make("prefix", prefix("10.1.0.0/24", None, Some(&vrf))).await;
+    let (q2, q2_v) = make("prefix", prefix("10.1.1.0/24", None, Some(&vrf))).await;
+
+    let change = |record: &str, version: i64, fields: Vec<(&str, Json)>, group: &str| {
+        canon(vec![
+            ("action", s("change")),
+            ("record", s(record)),
+            ("version", Json::Int(version)),
+            ("fields", canon_obj(fields)),
+            ("why", s("a test")),
+            ("group", s(group)),
+        ])
+    };
+    let release = |record: &str, version: i64| {
+        canon(vec![
+            ("action", s("release")),
+            ("record", s(record)),
+            ("version", Json::Int(version)),
+            ("why", s("not used any more")),
+        ])
+    };
+
+    // A change to a record at the version the AI read waits; the plan is untouched.
+    let (status, body) = send_idea(
+        addr,
+        &key,
+        change(&staff, staff_v, vec![("role", s("wired staff"))], ""),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let staff_idea = idea_id_of(&body);
+    assert!(
+        text(&body).contains("\"action\":\"change\""),
+        "{}",
+        text(&body)
+    );
+    assert!(
+        text(&body).contains("\"role\":\"staff\""),
+        "the before is kept: {}",
+        text(&body)
+    );
+    // The wrong version, a change that changes nothing, a folder move, a holder and a record that
+    // does not exist are refused now, in the plan's own words.
+    let (status, body) = send_idea(
+        addr,
+        &key,
+        change(&staff, staff_v + 5, vec![("role", s("x"))], ""),
+    )
+    .await;
+    assert_eq!(status, "422", "{}", text(&body));
+    assert!(
+        text(&body).contains("changed since you read it"),
+        "{}",
+        text(&body)
+    );
+    let (status, body) = send_idea(
+        addr,
+        &key,
+        change(&staff, staff_v, vec![("role", s("staff"))], ""),
+    )
+    .await;
+    assert_eq!(status, "422", "{}", text(&body));
+    assert!(text(&body).contains("changes nothing"), "{}", text(&body));
+    let (status, body) = send_idea(
+        addr,
+        &key,
+        change(&staff, staff_v, vec![("folder", s(&staff))], ""),
+    )
+    .await;
+    assert_eq!(status, "403", "{}", text(&body));
+    let (status, _) = send_idea(
+        addr,
+        &key,
+        change("01ARZ3NDEKTSV4RRFFQ69G5FAV", 1, vec![("role", s("x"))], ""),
+    )
+    .await;
+    assert_eq!(status, "422");
+    // A release is checked as the plan would check a delete: the VRF the prefixes name stays.
+    let (status, body) = send_idea(addr, &key, release(&vrf, 1)).await;
+    assert_eq!(status, "403", "a VRF is a Steward's: {}", text(&body));
+
+    // A release says what still sits inside the range: the address drawn in it, not the range
+    // that only straddles its edge.
+    let (status, body) = send_idea(addr, &key, release(&dhcp, 1)).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let dhcp_idea = idea_id_of(&body);
+    let (status, body) = plan_post(addr, &steward, o, "ideas", canon(vec![])).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let all = text(&body);
+    assert!(
+        all.contains("10.0.20.150/24") && all.contains("sits inside it"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("10.0.20.250-10.0.21.10\",\"how"),
+        "a straddling range is not inside: {all}"
+    );
+
+    // The change is accepted alone: the record moves to version 2, in the Steward's name.
+    let (status, body) = accept_one(addr, &steward, o, &staff_idea, 1).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("wired staff"), "{}", text(&body));
+
+    // Another idea against the same record, made at the old version, is now stale: listed as
+    // such, refused with a sentence, and a batch reports it by name.
+    let (status, body) = send_idea(
+        addr,
+        &key,
+        change(&staff, staff_v + 1, vec![("role", s("floor 2"))], ""),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let moving = idea_id_of(&body);
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/update"),
+        &canon(vec![
+            ("id", s(&staff)),
+            ("version", Json::Int(staff_v + 1)),
+            (
+                "fields",
+                canon_obj(prefix("10.0.20.0/24", Some("moved by a person"), None)),
+            ),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let (_, body) = plan_post(addr, &steward, o, "ideas", canon(vec![])).await;
+    assert!(text(&body).contains("\"stale\":true"), "{}", text(&body));
+    let (status, body) = accept_one(addr, &steward, o, &moving, 1).await;
+    assert_eq!(status, "422", "{}", text(&body));
+    assert!(text(&body).contains("stale"), "{}", text(&body));
+
+    // Several at once. Two changes to one record clash before anything runs; two prefixes
+    // renumbered into the same network in a VRF that refuses duplicates are each fine alone,
+    // and the batch names the pair; an idea against a moved record is stale.
+    let (_, a) = send_idea(
+        addr,
+        &key,
+        change(&q1, q1_v, vec![("prefix", s("10.1.5.0/24"))], "renumber"),
+    )
+    .await;
+    let (_, b) = send_idea(
+        addr,
+        &key,
+        change(&q2, q2_v, vec![("prefix", s("10.1.5.0/24"))], "renumber"),
+    )
+    .await;
+    let (a, b) = (idea_id_of(&a), idea_id_of(&b));
+    let (status, body) = batch_accept(
+        addr,
+        &steward,
+        o,
+        vec![(&a, 1), (&b, 1), (&moving, 1)],
+        true,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let report = text(&body);
+    assert!(
+        report.contains("\"applied\":false") && report.contains("\"ok\":false"),
+        "{report}"
+    );
+    assert!(report.contains("\"state\":\"clash\""), "{report}");
+    assert!(report.contains("\"state\":\"stale\""), "{report}");
+    // Nothing was applied: both prefixes are where they were.
+    let (_, listed) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/list"),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(text(&listed).contains("10.1.0.0/24") && text(&listed).contains("10.1.1.0/24"));
+    assert!(!text(&listed).contains("10.1.5.0/24"));
+    // Two ideas about one record clash by name too.
+    let (_, c) = send_idea(addr, &key, change(&q1, q1_v, vec![("role", s("one"))], "")).await;
+    let (_, d) = send_idea(addr, &key, release(&q1, q1_v)).await;
+    let (c, d) = (idea_id_of(&c), idea_id_of(&d));
+    let (_, body) = batch_accept(addr, &steward, o, vec![(&c, 1), (&d, 1)], false).await;
+    assert!(
+        text(&body).contains("about the same record"),
+        "{}",
+        text(&body)
+    );
+
+    // A good batch: a change to an IPv6 prefix, a release of the DHCP range, a /31 and a /32 added.
+    let (_, v6c) = send_idea(
+        addr,
+        &key,
+        change(&v6, v6_v, vec![("role", s("lab net"))], "tidy"),
+    )
+    .await;
+    let (_, p31) = send_idea(
+        addr,
+        &key,
+        canon(vec![
+            ("kind", s("IpamPrefix")),
+            (
+                "fields",
+                canon_obj(prefix("10.0.30.0/31", Some("p2p"), None)),
+            ),
+            ("group", s("tidy")),
+        ]),
+    )
+    .await;
+    let (_, a32) = send_idea(
+        addr,
+        &key,
+        canon(vec![
+            ("kind", s("IpamAddress")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("address", s("10.0.30.9/32")),
+                    ("status", s("active")),
+                ]),
+            ),
+            ("group", s("tidy")),
+        ]),
+    )
+    .await;
+    let (v6c, p31, a32) = (idea_id_of(&v6c), idea_id_of(&p31), idea_id_of(&a32));
+    let set = vec![
+        (v6c.as_str(), 1),
+        (dhcp_idea.as_str(), 1),
+        (p31.as_str(), 1),
+        (a32.as_str(), 1),
+    ];
+    let (status, body) = batch_accept(addr, &steward, o, set.clone(), false).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("\"applied\":false") && text(&body).contains("\"ok\":true"),
+        "{}",
+        text(&body)
+    );
+    let (_, listed) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/list"),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(
+        !text(&listed).contains("10.0.30.0/31"),
+        "a preview changes nothing"
+    );
+    let (status, body) = batch_accept(addr, &steward, o, set, true).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("\"applied\":true"), "{}", text(&body));
+    let (_, listed) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/list"),
+        &canon(vec![]),
+    )
+    .await;
+    let plan = text(&listed);
+    assert!(
+        plan.contains("10.0.30.0/31") && plan.contains("10.0.30.9/32") && plan.contains("lab net"),
+        "{plan}"
+    );
+    assert!(
+        !plan.contains("10.0.20.100-10.0.20.199"),
+        "the range was released: {plan}"
+    );
+    // Deciding it again is a changed idea, not a second record.
+    let (_, body) = batch_accept(addr, &steward, o, vec![(&p31, 1)], true).await;
+    assert!(
+        text(&body).contains("\"state\":\"changed\""),
+        "{}",
+        text(&body)
+    );
+
+    // The cap, and a full batch: fifty ideas (five connections, ten a minute each) accepted at once.
+    let (_, body) = batch_accept(
+        addr,
+        &steward,
+        o,
+        (0..51).map(|_| (p31.as_str(), 1)).collect(),
+        false,
+    )
+    .await;
+    assert!(
+        text(&body).contains("twice") || text(&body).contains("at most 50"),
+        "{}",
+        text(&body)
+    );
+    let mut keys = Vec::new();
+    for _ in 0..5 {
+        keys.push(a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await);
+    }
+    let mut ids = Vec::new();
+    for (k, app) in keys.iter().enumerate() {
+        for n in 0..10 {
+            let (status, body) = send_idea(
+                addr,
+                app,
+                canon(vec![
+                    ("kind", s("IpamPrefix")),
+                    (
+                        "fields",
+                        canon_obj(prefix(
+                            &format!("10.{}.{}.0/24", 50 + k, n),
+                            Some("bulk"),
+                            None,
+                        )),
+                    ),
+                ]),
+            )
+            .await;
+            assert_eq!(status, "200", "{}", text(&body));
+            ids.push(idea_id_of(&body));
+        }
+    }
+    let started = std::time::Instant::now();
+    let (status, body) = batch_accept(
+        addr,
+        &steward,
+        o,
+        ids.iter().map(|i| (i.as_str(), 1)).collect(),
+        true,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("\"applied\":true"), "{}", text(&body));
+    eprintln!("a batch of 50 ideas took {:?}", started.elapsed());
+    let (_, listed) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/list"),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(text(&listed).contains("10.54.9.0/24"));
+}

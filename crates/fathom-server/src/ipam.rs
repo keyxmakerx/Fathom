@@ -652,6 +652,18 @@ fn from_u128(v6: bool, n: u128) -> IpAddr {
     }
 }
 
+/// Whether `address` (text, with or without a prefix length) lies inside `span`.
+pub fn span_holds(span: &Span, address: &str) -> bool {
+    let bare = address.split('/').next().unwrap_or(address).trim();
+    match bare.parse::<IpAddr>() {
+        Ok(a) => {
+            let (v6, n) = to_u128(a);
+            v6 == span.v6 && span.lo <= n && n <= span.hi
+        }
+        Err(_) => false,
+    }
+}
+
 /// The span of a prefix.
 pub fn prefix_span(p: &ir::IpPrefix) -> Span {
     let (v6, lo) = to_u128(p.addr);
@@ -1044,7 +1056,7 @@ pub async fn all_records(
         .collect()
 }
 
-async fn one_record(
+pub async fn one_record(
     tx: &Transaction<'_>,
     keys: &IpamKeys,
     organisation: &str,
@@ -1526,6 +1538,67 @@ fn names(record: &Record, id: &str) -> bool {
     })
 }
 
+/// One thing that still uses a record: another record that names it, or one sitting inside its
+/// address space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    pub id: String,
+    pub kind: Kind,
+    /// The record as a person reads it: its network, VLAN number or name.
+    pub label: String,
+    /// `names it` or `sits inside it`.
+    pub how: &'static str,
+}
+
+/// What a record is called on the page: its network, VLAN number, ASN or name.
+pub fn label_of(record: &Record) -> String {
+    for field in [
+        "prefix", "range", "address", "network", "vid", "asn", "name", "value",
+    ] {
+        if let Some(t) = text(&record.fields, field) {
+            return t.to_string();
+        }
+    }
+    record.kind.node_kind().name().to_string()
+}
+
+/// What still uses `target`, among `records` (the whole plan): records that name it, and, for a
+/// record that occupies address space, every other record inside that space. Releasing it is
+/// the person's call; the card says what it would leave behind.
+pub fn uses_of(records: &[Record], target: &Record) -> Vec<Use> {
+    let span = span_of(target.kind, &target.fields).ok().flatten();
+    records
+        .iter()
+        .filter(|r| r.id != target.id)
+        .filter_map(|r| {
+            let how = if names(r, &target.id) {
+                "names it"
+            } else {
+                let inside = match (span, span_of(r.kind, &r.fields).ok().flatten()) {
+                    (Some(outer), Some(inner)) => {
+                        outer.v6 == inner.v6
+                            && outer.lo <= inner.lo
+                            && inner.hi <= outer.hi
+                            && !(outer == inner && r.kind == target.kind)
+                    }
+                    _ => false,
+                };
+                if inside {
+                    "sits inside it"
+                } else {
+                    return None;
+                }
+            };
+            Some(Use {
+                id: r.id.clone(),
+                kind: r.kind,
+                label: label_of(r),
+                how,
+            })
+        })
+        .collect()
+}
+
 /// The records the caller may read, optionally of one kind and in one folder.
 pub async fn list(
     tx: &Transaction<'_>,
@@ -1905,6 +1978,83 @@ fn days_from_date(d: &ir::Date) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rec(id: &str, kind: Kind, pairs: &[(&str, &str)]) -> Record {
+        Record {
+            id: id.into(),
+            kind,
+            version: 1,
+            fields: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), Json::Str(v.to_string())))
+                .collect(),
+        }
+    }
+
+    fn used_by(plan: &[Record], id: &str) -> Vec<String> {
+        let target = plan.iter().find(|r| r.id == id).unwrap();
+        let mut out: Vec<String> = uses_of(plan, target).into_iter().map(|u| u.id).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_release_lists_what_sits_inside_and_not_what_only_straddles() {
+        let plan = vec![
+            rec("net", Kind::Prefix, &[("prefix", "10.0.20.0/24")]),
+            rec(
+                "inside",
+                Kind::Range,
+                &[("range", "10.0.20.100-10.0.20.199")],
+            ),
+            rec("edge", Kind::Range, &[("range", "10.0.20.250-10.0.21.10")]),
+            rec("host", Kind::Address, &[("address", "10.0.20.150/24")]),
+            rec("outside", Kind::Address, &[("address", "10.0.21.5/24")]),
+            rec("v6", Kind::Prefix, &[("prefix", "2001:db8:20::/64")]),
+        ];
+        assert_eq!(used_by(&plan, "net"), vec!["host", "inside"]);
+        // An address is a point: nothing sits inside it, and a /32 holds only itself.
+        assert!(used_by(&plan, "host").is_empty());
+    }
+
+    #[test]
+    fn point_prefixes_and_v6_hold_only_their_own_family_and_span() {
+        let plan = vec![
+            rec("p31", Kind::Prefix, &[("prefix", "10.0.30.0/31")]),
+            rec("a0", Kind::Address, &[("address", "10.0.30.0/31")]),
+            rec("a1", Kind::Address, &[("address", "10.0.30.1/31")]),
+            rec("a2", Kind::Address, &[("address", "10.0.30.2/31")]),
+            rec("p32", Kind::Prefix, &[("prefix", "10.0.30.9/32")]),
+            rec("v6", Kind::Prefix, &[("prefix", "2001:db8:20::/64")]),
+            rec("v6host", Kind::Address, &[("address", "2001:db8:20::5/64")]),
+            rec("v4mapped", Kind::Address, &[("address", "0.0.0.5/24")]),
+        ];
+        assert_eq!(used_by(&plan, "p31"), vec!["a0", "a1"]);
+        assert_eq!(used_by(&plan, "v6"), vec!["v6host"]);
+        assert!(used_by(&plan, "p32").is_empty());
+        let span = span_of(Kind::Prefix, &plan[0].fields).unwrap().unwrap();
+        assert!(span_holds(&span, "10.0.30.1") && span_holds(&span, "10.0.30.1/31"));
+        assert!(!span_holds(&span, "10.0.30.2") && !span_holds(&span, "::1"));
+        assert!(!span_holds(&span, "not an address"));
+    }
+
+    #[test]
+    fn a_record_that_names_another_uses_it() {
+        let mut group = rec("grp", Kind::VlanGroup, &[("name", "campus")]);
+        group.fields.insert(
+            "vid_ranges".into(),
+            Json::Arr(vec![Json::Str("1-4094".into())]),
+        );
+        let vlan = rec(
+            "v20",
+            Kind::Vlan,
+            &[("group", "grp"), ("vid", "20"), ("name", "lab")],
+        );
+        let plan = vec![group, vlan];
+        let uses = uses_of(&plan, &plan[0]);
+        assert_eq!(uses.len(), 1);
+        assert_eq!((uses[0].how, uses[0].label.as_str()), ("names it", "20"));
+    }
 
     fn p(text: &str) -> ir::IpPrefix {
         ir::IpPrefix::parse(text).unwrap()
