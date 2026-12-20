@@ -402,6 +402,17 @@ fn auth_in(text: &str) -> Option<usize> {
     }
 }
 
+/// Whether a line ends in the word `Basic` (any case), with nothing after it.
+fn ends_in_basic(text: &str) -> bool {
+    let t = text.trim_end_matches(['"', ' ', '\t']);
+    t.len() >= 5
+        && t.get(t.len() - 5..)
+            .is_some_and(|w| w.eq_ignore_ascii_case("basic"))
+        && t.get(..t.len() - 5)
+            .and_then(|b| b.chars().next_back())
+            .is_none_or(|c| !c.is_ascii_alphanumeric())
+}
+
 /// Where a run's destroyed tail starts: the word it starts in, and its first byte. The
 /// earliest of a credential keyword's value, a container's value and an HTTP credential.
 fn cut_at(capture: &str, ctx: &[Seg], run: &[Word], place: Place) -> Option<(usize, u32)> {
@@ -623,6 +634,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     // As `blockcfg.rs`: the last line held a credential and was long enough to have been wrapped.
     let mut may_continue = false;
     let mut long_line: Option<String> = None;
+    let mut basic_at_end = false;
 
     for line in &lines {
         let span = line
@@ -652,6 +664,8 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         let ws = strip_bullets(ws);
         let raw_text = frame::slice(&capture, span).trim_end().to_owned();
         let text = raw_text.trim_start().to_owned();
+        // A line that ends in `Basic`: its credentials may start the next line of the value.
+        let basic_before = std::mem::replace(&mut basic_at_end, ends_in_basic(&text));
         let split = long_line
             .take()
             .is_some_and(|long| joined_secret(&long, &text));
@@ -695,12 +709,18 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         }
 
         if opens_object(&raw_text, &ws) {
-            if in_quote == Some(true) {
-                // Inside a credential's quoted value: still the credential, so destroyed, and
-                // its braces counted as a script's in case it is one (fail closed).
+            if in_quote.is_some() {
+                // Inside a quoted value that runs on, a line that looks like an object is either
+                // part of the value (`description "Owner notes:` then `sys ops team contact {`)
+                // or a new object after a quote a paste cut off. Read neither way: destroyed, with
+                // everything to the close of the braces it opens, read as a script's (fail closed;
+                // #524's second round, R2-1: reading it as a new object lost the place rules of
+                // the object around it, and reading it as the value lost those of a new one).
                 out.destroy(&capture, span, line.ordinal);
                 whole_depth = brace_delta(&text).max(0);
                 whole_tcl = true;
+                in_quote = None;
+                blocks.clear();
                 may_continue = wrappable(&capture, span);
                 outcomes.push(unmapped());
                 continue;
@@ -715,7 +735,11 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             // A credential on a later line of a quoted value (a monitor's `send` over lines, a
             // description's `Basic YTpi`) makes the rest of the value a credential too.
             let close = text.find('"');
-            let secret = secret || auth_in(close.map_or(text.as_str(), |at| &text[..at])).is_some();
+            let head = close.map_or(text.as_str(), |at| &text[..at]);
+            // `Basic` at the end of the line before, its credentials at the start of this one
+            // (#524's second round, R2-3).
+            let carried = basic_before && auth_in(&format!("Basic {head}")).is_some();
+            let secret = secret || carried || auth_in(head).is_some();
             in_quote = Some(secret);
             match close {
                 None => {

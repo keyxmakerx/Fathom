@@ -855,11 +855,50 @@ net vlan /Common/v20 {
 /// escape after them, after an escaped quote (R5), and on a later line of a value that runs on.
 #[test]
 fn every_basic_credential_in_a_quoted_value_is_destroyed() {
-    let paste = "net vlan /Common/v20 {\n    description \"Basic auth only, probe uses Basic YTpi\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"probe: Basic  b3A6UHc5.\"\n    tag 30\n}\nnet vlan /Common/v40 {\n    description \"a \\\"b\\\" Basic Zq93Ap1abcdefg\"\n    tag 40\n}\nltm monitor http /Common/m1 {\n    send \"GET / HTTP/1.0\\r\\nX-Auth: Basic b3A6UHc\\r\\n\\r\\n\"\n}\nsys global-settings {\n    gui-security-banner-text \"Lab box.\nprobe: Basic YTpi\nthanks\"\n}\nnet vlan /Common/v50 {\n    tag 50\n}\n";
+    let paste = "net vlan /Common/v20 {\n    description \"Basic auth only, probe uses Basic YTpi\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"probe: Basic  b3A6UHc5.\"\n    tag 30\n}\nnet vlan /Common/v40 {\n    description \"a \\\"b\\\" Basic Zq93Ap1abcdefg\"\n    tag 40\n}\nltm monitor http /Common/m1 {\n    send \"GET / HTTP/1.0\\r\\nX-Auth: Basic b3A6UHc\\r\\n\\r\\n\"\n}\nsys global-settings {\n    gui-security-banner-text \"Lab box.\nprobe: Basic YTpi\nthen Basic\ndGVzdDoxMjPCow==\nthanks\"\n}\nnet vlan /Common/v50 {\n    tag 50\n}\n";
     let out = read(paste);
     let text = out.capture.text();
-    for k in ["YTpi", "b3A6UHc5", "Zq93Ap1abcdefg", "b3A6UHc"] {
+    for k in [
+        "YTpi",
+        "b3A6UHc5",
+        "Zq93Ap1abcdefg",
+        "b3A6UHc",
+        "dGVzdDoxMjPCow",
+    ] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
     assert_eq!(names(&out, NodeKind::Vlan).len(), 4, "{text}");
+}
+
+/// #524's second round, R2-1 and R2-2: a module line inside a multi-line quoted value is part of
+/// the value, not a new object, so the object around it keeps its place rules; and a quoted
+/// value that ends in a backslash (`"C:\dir\"`, a shape real devices print: F5 bug ID453256, read
+/// by the round 2026-12-20) closes there when nothing later on the line closes it.
+#[test]
+fn a_module_line_in_a_quote_and_a_closing_backslash_do_not_hide_what_follows() {
+    for (paste, secret) in [
+        (
+            "ltm data-group internal /Common/dg {\n    description \"Owner notes:\nsys ops team contact {\nend\"\n    records { k1 { data Zq93Ap } }\n    type string\n}\n",
+            "Zq93Ap",
+        ),
+        (
+            "ltm monitor external /Common/e1 {\n    description \"Owner notes:\n    sys ops team contact {\nend\"\n    args \"ops Zq93Ap\"\n}\n",
+            "Zq93Ap",
+        ),
+        (
+            "ltm policy /Common/p {\n    description \"notes:\nltm ops team contact {\nend\"\n    rules { r1 { conditions { 0 { http-cookie name s values { Zq93Ap } } } } }\n}\n",
+            "Zq93Ap",
+        ),
+        (
+            "ltm virtual /Common/vs1 {\n    description \"cut off here\nltm monitor http /Common/m1 {\n    send \"POST /l\\r\\n\\r\\nusername=ops&pass=Zq93Ap\"\n}\n",
+            "Zq93Ap",
+        ),
+        (
+            "ltm monitor http /Common/m1 {\n    description \"C:\\dir\\\"\n    send \"POST /l\\r\\n\\r\\nusername=ops&pass=Zq93Ap\"\n}\n",
+            "Zq93Ap",
+        ),
+    ] {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(secret), "`{secret}` survives\n{text}");
+    }
 }

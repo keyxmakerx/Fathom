@@ -2107,23 +2107,21 @@ fn decode_once(text: &str) -> Option<String> {
     let mut changed = false;
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
-        let (decoded, used) = match c {
-            '%' => match rest
-                .get(1..3)
+        let hex_at = |from: usize, len: usize| -> Option<char> {
+            rest.get(from..from + len)
                 .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
-                Some(h) => (hex(h).and_then(ascii), 3),
-                None => (None, 1),
-            },
+                .and_then(hex)
+                .and_then(ascii)
+        };
+        let (decoded, used) = match c {
+            // `%u003d`, the old JavaScript `escape()` form (#524's second round, R2-6).
+            '%' if matches!(rest.as_bytes().get(1), Some(b'u' | b'U')) => (hex_at(2, 4), 6),
+            '%' => (hex_at(1, 2), 3),
             '+' => (Some(' '), 1),
             '\\' => match rest.as_bytes().get(1) {
-                Some(b'u') => match rest
-                    .get(2..6)
-                    .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
-                {
-                    Some(h) => (hex(h).and_then(ascii), 6),
-                    None => (None, 1),
-                },
+                Some(b'u') => (hex_at(2, 4), 6),
+                // `\x3d`, a C or JavaScript string's hex escape (R2-6).
+                Some(b'x' | b'X') => (hex_at(2, 2), 4),
                 Some(b'r' | b'n' | b't') => (Some(' '), 2),
                 Some(&b @ (b'"' | b'\'' | b'/' | b'\\')) => (Some(char::from(b)), 2),
                 _ => (None, 1),
@@ -2139,24 +2137,46 @@ fn decode_once(text: &str) -> Option<String> {
                 let closed = rest
                     .get(1 + body.len()..)
                     .is_some_and(|r| r.starts_with(';'));
-                let value = if !closed {
-                    None
-                } else if let Some(h) = body
-                    .strip_prefix(['#'])
+                let semi = usize::from(closed);
+                // HTML also reads a numeric reference, and `amp`, `lt`, `gt` and `quot`, with no
+                // `;` (`&#61Hunter22`): the digits, or the name, end it (R2-6).
+                let digits = |b: &str, radix: u32| -> String {
+                    b.chars()
+                        .take(6)
+                        .take_while(|c| c.is_digit(radix))
+                        .collect()
+                };
+                if let Some(h) = body
+                    .strip_prefix('#')
                     .and_then(|b| b.strip_prefix(['x', 'X']))
                 {
-                    hex(h).and_then(ascii)
-                } else if let Some(d) = body.strip_prefix('#') {
-                    d.parse::<u32>().ok().and_then(ascii)
-                } else {
-                    NAMED_REFERENCES
+                    let d = if closed { h.to_owned() } else { digits(h, 16) };
+                    let v = (!d.is_empty()).then(|| hex(&d).and_then(ascii)).flatten();
+                    (v, 3 + d.len() + semi)
+                } else if let Some(b) = body.strip_prefix('#') {
+                    let d = if closed { b.to_owned() } else { digits(b, 10) };
+                    let v = d.parse::<u32>().ok().and_then(ascii);
+                    (v, 2 + d.len() + semi)
+                } else if closed {
+                    let v = NAMED_REFERENCES
                         .iter()
                         .find(|(n, _)| n.eq_ignore_ascii_case(&body))
-                        .map(|(_, c)| *c)
-                };
-                match value {
-                    Some(v) => (Some(v), 2 + body.len()),
-                    None => (None, 1),
+                        .map(|(_, c)| *c);
+                    (v, 2 + body.len())
+                } else {
+                    match ["amp", "lt", "gt", "quot"].iter().find(|n| {
+                        body.get(..n.len())
+                            .is_some_and(|h| h.eq_ignore_ascii_case(n))
+                    }) {
+                        Some(n) => (
+                            NAMED_REFERENCES
+                                .iter()
+                                .find(|(m, _)| m == n)
+                                .map(|(_, c)| *c),
+                            1 + n.len(),
+                        ),
+                        None => (None, 1),
+                    }
                 }
             }
             '\u{2018}' | '\u{2019}' => (Some('\''), c.len_utf8()),
@@ -2240,6 +2260,16 @@ fn keyed_credential(text: &str) -> bool {
         }
         let rest = unquoted;
         if marker_len(rest).is_some() || placeholder_at(rest) {
+            return false;
+        }
+        // A shell's expansion is where a value comes from, not the value: `PGPASSWORD=$(cat
+        // f)`, `"${DB_PASS}"`, and unquoted `$PGPASS` (#524's second round, R2-FP). A quoted
+        // `"$ecret1"` is still read: JSON and most configs take a `$` literally.
+        let expansion = rest.strip_prefix('$').is_some_and(|r| {
+            r.starts_with(['(', '{'])
+                || (!quoted && r.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+        });
+        if expansion {
             return false;
         }
         let value: String = rest
@@ -3838,8 +3868,8 @@ fn vendor_key_prefix(text: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty())
 }
 
-/// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of printable text
-/// with a `:` in it, the user-id, a colon and the password RFC 7617 §2 joins (both read
+/// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of printable UTF-8
+/// text with a `:` in it, the user-id, a colon and the password RFC 7617 §2 joins (both read
 /// 2026-12-20). `YTpi` is `a:b`. A word of letters that decodes to no such text (`Basic
 /// connectivity`) is not.
 pub(crate) fn basic_pair(word: &str) -> bool {
@@ -3868,7 +3898,10 @@ pub(crate) fn basic_pair(word: &str) -> bool {
             bits &= (1 << held) - 1;
         }
     }
-    text.contains(&b':') && text.iter().all(|b| (0x20..0x7f).contains(b))
+    // Printable UTF-8, not ASCII alone: RFC 7617 §2.1's own example, `test:123£`, is
+    // `dGVzdDoxMjPCow==` (#524's second round, R2-3).
+    text.contains(&b':')
+        && std::str::from_utf8(&text).is_ok_and(|t| t.chars().all(|c| !c.is_control()))
 }
 
 /// The word an HTTP scheme is followed by, as written in text: past any run of spaces (RFC 7235
@@ -4502,8 +4535,26 @@ mod tests {
             "redis://:Pw77@cache.example.net:6379",
             "pass=:calvin",
             r#"{"clientSecret":"&Zq93"}"#,
+            r#"{"password":"$ecret1"}"#,
+            // The second round: R2-3, RFC 7617 §2.1's own UTF-8 example; R2-6, the prose check
+            // reads what the bare one does. Three layers of percent-encoding (`%25253D`) are left
+            // out: two is what a form inside a URL inside a form makes.
+            "Authorization: Basic dGVzdDoxMjPCow==",
+            r"password\x3dHunter22",
+            "password%u003dHunter22",
+            "password&#61Hunter22",
+            "&ltpassword&gtPx77&lt/password&gt",
         ] {
             refused_everywhere(line);
+        }
+        // R2-FP: a shell expansion is where a value comes from, not the value (as before #519).
+        for line in [
+            "PGPASSWORD=$(cat /run/secrets/pg) pg_dump -h db fathom",
+            r#"export PGPASSWORD="${PG_PASS}""#,
+            "PGPASSWORD=$PGPASS psql -h db",
+        ] {
+            assert!(!looks_like_credential(line), "prose: {line}");
+            assert!(!looks_like_credential_bare(line), "bare: {line}");
         }
     }
 
