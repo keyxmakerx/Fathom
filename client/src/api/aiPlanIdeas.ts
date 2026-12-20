@@ -266,11 +266,11 @@ export async function fetchIdeaDevices(organisationId: string, ids: readonly str
 /** The most ideas one batch takes; the server refuses more. */
 export const MAX_BATCH = 50;
 
-/** Accept several ideas at once, all or nothing. Without `confirm` the server runs it all and
+/** Accept several ideas at once, all or nothing (or, with `dismiss`, dismiss them all). Without `confirm` the server runs it all and
  * rolls it back: what each idea would do, and which ones stop it. */
-export async function decidePlanIdeas(organisationId: string, ideas: ReadonlyArray<Pick<PlanIdea, 'id' | 'version'>>, confirm: boolean): Promise<BatchReport> {
+export async function decidePlanIdeas(organisationId: string, ideas: ReadonlyArray<Pick<PlanIdea, 'id' | 'version'>>, confirm: boolean, dismiss = false): Promise<BatchReport> {
   const items = ideas.map((i) => ({ id: i.id, version: i.version }));
-  const o = parseJson(await signedFetch('POST', path(organisationId, '/batch'), body({ items, confirm }))) as Record<string, unknown>;
+  const o = parseJson(await signedFetch('POST', path(organisationId, '/batch'), body(dismiss ? { items, confirm, dismiss } : { items, confirm }))) as Record<string, unknown>;
   if (!Array.isArray(o.items) || typeof o.ok !== 'boolean' || typeof o.applied !== 'boolean') throw new Error('malformed batch answer');
   return {
     applied: o.applied,

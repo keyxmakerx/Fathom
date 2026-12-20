@@ -282,6 +282,7 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
   const [done, setDone] = useState<string | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [review, setReview] = useState<{ ideas: PlanIdea[]; report: BatchReport } | null>(null);
+  const [dismissing, setDismissing] = useState<PlanIdea[] | null>(null);
   const open = state.planOpen;
   const groups = useMemo(() => groupIdeas(open), [open]);
   // What still uses each release, asked once for all of them. Until it is known, or if it could
@@ -332,6 +333,30 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
     try {
       const report = await decidePlanIdeas(organisationId, ideas, false);
       setReview({ ideas, report });
+    } catch (e) {
+      setError(aiError(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function dismissAll() {
+    if (!dismissing) return;
+    setBusy('batch');
+    setError(null);
+    try {
+      const report = await decidePlanIdeas(organisationId, dismissing, true, true);
+      if (report.applied) {
+        setDone(`Dismissed ${plural(dismissing.length, 'idea', 'ideas')}. Nothing of them was kept.`);
+        setDismissing(null);
+        setPicked(new Set());
+        state.reload();
+        onDecided?.();
+      } else {
+        const why = report.items.find((i) => i.state !== 'ok')?.why;
+        setError(`Nothing was dismissed${why ? `: ${why}` : ''}. Reload and pick again.`);
+        setDismissing(null);
+      }
     } catch (e) {
       setError(aiError(e));
     } finally {
@@ -427,6 +452,22 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
           </label>
           <button type="button" className="ai-btn btn-main" disabled={chosen.length === 0 || busy !== null} onClick={() => void preview(chosen)} data-testid="ai-plan-review-open">
             Review {chosen.length > 0 ? plural(chosen.length, 'idea', 'ideas') : 'selected'}…
+          </button>
+          <button type="button" className="ai-btn" disabled={chosen.length === 0 || busy !== null} onClick={() => setDismissing(chosen)} data-testid="ai-plan-dismiss-open">
+            Dismiss {chosen.length > 0 ? plural(chosen.length, 'idea', 'ideas') : 'selected'}…
+          </button>
+        </div>
+      )}
+      {dismissing && (
+        <div className="ai-batchbar ai-batchbar--confirm" role="alertdialog" aria-label="Dismiss ideas" data-testid="ai-plan-dismiss-confirm">
+          <span>
+            Dismiss {plural(dismissing.length, 'idea', 'ideas')}? Nothing of {dismissing.length === 1 ? 'it' : 'them'} is kept; the AI can send new ones.
+          </span>
+          <button type="button" className="ai-btn btn-main" disabled={busy !== null} onClick={() => void dismissAll()} data-testid="ai-plan-dismiss-all">
+            Dismiss {dismissing.length}
+          </button>
+          <button type="button" className="ai-btn" onClick={() => setDismissing(null)}>
+            Back
           </button>
         </div>
       )}

@@ -506,6 +506,7 @@ describe('AI changes and releases for the IP plan', () => {
     const two = panel([change(), release()]);
     expect(two).toContain('Select all shown (1 of 2)');
     expect(two).toContain('Review selected');
+    expect(two).toContain('Dismiss selected');
     expect(panel([change()])).not.toContain('Select all shown');
     expect(panel([change(), release()], false)).not.toContain('Select all shown');
     // An out-of-date idea is not picked by "select all".

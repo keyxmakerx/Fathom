@@ -285,6 +285,16 @@ async function runProof(browser, ctxA, seed) {
   // Several at once.
   await side.getByRole('checkbox', { name: /Select all shown/ }).check();
   check('B1. select all picks the ones that can apply, not the out-of-date one', /Select all shown \(7 of 8\)/.test(await side.getByTestId('ai-plan-batchbar').innerText()), await side.getByTestId('ai-plan-batchbar').innerText());
+  await side.getByTestId('ai-plan-dismiss-open').click();
+  await side.getByTestId('ai-plan-dismiss-confirm').waitFor({ timeout: 10000 });
+  check('D1. dismissing several asks once, says nothing is kept, and names how many', /Dismiss 7 ideas\?/.test(await side.getByTestId('ai-plan-dismiss-confirm').innerText()) && /Nothing of them is kept/.test(await side.getByTestId('ai-plan-dismiss-confirm').innerText()));
+  await shot('ai-ip-08-dismiss-several');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await A.waitForTimeout(400);
+  await shot('ai-ip-09-dismiss-several-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  await side.getByRole('button', { name: 'Back' }).click();
+  check('D2. Back leaves the ideas ticked and nothing dismissed', (await side.getByTestId('ai-plan-dismiss-confirm').count()) === 0 && (await side.getByTestId('ai-plan-idea').count()) === 8);
   await side.getByTestId('ai-plan-review-open').click();
   await side.getByTestId('ai-plan-review').waitFor({ timeout: 10000 });
   check('B2. the summary names every idea picked and says each applies', (await side.getByTestId('ai-plan-review-line').count()) === 7 && (await side.locator('[data-state="ok"]').count()) === 7 && (await side.getByTestId('ai-plan-apply-all').isEnabled()));

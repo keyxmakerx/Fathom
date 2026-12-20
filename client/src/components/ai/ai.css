@@ -1075,6 +1075,11 @@
   border-bottom: var(--rule-hair) solid var(--hairline);
 }
 
+.ai-batchbar--confirm {
+  justify-content: flex-start;
+  font-size: var(--t-small);
+}
+
 .ai-group__h {
   display: flex;
   justify-content: space-between;
