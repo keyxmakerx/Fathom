@@ -691,7 +691,7 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0303_ai_work_docs.sql"),
     },
     // An AI's ideas for the IP plan can change or release a record (sign-off ai-ip-plan, 0305;
-    // 0303 and 0304 belong to other threads' work).
+    // 0304 belongs to the orders work).
     Migration {
         version: 305,
         name: "0305_ai_ipam_idea_changes.sql",
