@@ -4776,12 +4776,16 @@ mod tests {
 
     /// #519 and #524: a long line with no spaces, made of one short unit, cost the older rules
     /// beside [`keyed_credential`] about a second unoptimised (`"token":` 20,000 times), and
-    /// [`url_password`] the square of its length (`://` repeated: 32 s on 2 MB). Each check now
-    /// reads every such line here in well under a second; the bound is a second for the reason
-    /// [`a_long_run_of_keys_is_read_in_linear_time`] gives.
+    /// [`url_password`] the square of its length (`://` repeated: 32 s on 2 MB). Each check must
+    /// cost a line's length: eight times the line (320 KB against 40 KB) may take at most sixteen
+    /// times as long, where a square takes sixty-four, with a tenth of a second for a busy
+    /// runner's noise. A ratio, not a bound in seconds: a bound of one second at 160 KB failed
+    /// three times on CI's shared runners, for lines read here in a third of that (#524's final
+    /// check), while it still tells the square from linear only by the margin a runner's load
+    /// leaves. A bound of ten seconds stays, for a rule that turns slow without turning square.
     #[test]
     fn a_long_line_without_spaces_is_read_in_linear_time_by_both_checks() {
-        let mut texts: Vec<String> = [
+        let units = [
             "\"token\":",
             "apikey=<",
             "password=x&",
@@ -4799,24 +4803,28 @@ mod tests {
             "a://",
             "x@",
             "://x",
-        ]
-        .iter()
-        .map(|unit| unit.repeat(160_000 / unit.len()))
-        .collect();
-        texts.push(format!("{}a@b", "://".repeat(160_000 / 3)));
-        texts.push(format!("{}@b", "a://".repeat(160_000 / 4)));
-        for text in &texts {
+        ];
+        let line =
+            |unit: &str, len: usize, tail: &str| format!("{}{tail}", unit.repeat(len / unit.len()));
+        let mut lines: Vec<(&str, &str)> = units.iter().map(|u| (*u, "")).collect();
+        lines.push(("://", "a@b"));
+        lines.push(("a://", "@b"));
+        let time = |check: fn(&str) -> bool, text: &str| {
+            let started = std::time::Instant::now();
+            let _ = check(text);
+            started.elapsed()
+        };
+        for (unit, tail) in lines {
+            let (short, long) = (line(unit, 40_000, tail), line(unit, 320_000, tail));
             for (name, check) in [
                 ("prose", looks_like_credential as fn(&str) -> bool),
                 ("bare", looks_like_credential_bare),
             ] {
-                let started = std::time::Instant::now();
-                let _ = check(text);
-                let took = started.elapsed();
+                let (a, b) = (time(check, &short), time(check, &long));
                 assert!(
-                    took < std::time::Duration::from_secs(1),
-                    "{name}: {:?}… over 160 KB took {took:?}",
-                    text.get(..12)
+                    b < a * 16 + std::time::Duration::from_millis(100)
+                        && b < std::time::Duration::from_secs(10),
+                    "{name}: `{unit}{tail}` over 40 KB took {a:?} and over 320 KB {b:?}"
                 );
             }
         }
