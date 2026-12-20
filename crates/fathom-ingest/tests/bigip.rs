@@ -1,0 +1,664 @@
+//! `corpus/dict/bigip/` through `crates/fathom-ingest/src/bigip.rs`: an F5 BIG-IP's `tmsh list`
+//! output in, interfaces, VLANs, self IPs, static routes, pools, members and virtual servers out,
+//! and no credential anywhere in what comes back.
+//!
+//! The paste is SYNTHETIC (`tests/fixtures/bigip-synthetic.conf`): no real BIG-IP config could be
+//! shared (F5-4, 2026-12-19), so it is written from F5's tmsh reference 17.0.0, and its shape is
+//! unreviewed (corpus/dict/README-bigip.md). CLAUDE.md rule 2: the credentials in it come twice,
+//! as tmsh prints them encrypted (`$M$…`, `$6$…`) and, below, as short clear values a person types
+//! at a prompt or a device takes, which trip no shape detector, so only the keyword catches them.
+
+use std::path::{Path, PathBuf};
+
+use fathom_ingest::bigip::{ingest_bigip, looks_like_bigip};
+use fathom_ingest::blockcfg::{looks_like_eos, looks_like_tplink, looks_like_unifi};
+use fathom_ingest::dict::Dictionary;
+use fathom_ingest::frame::LineOutcome;
+use fathom_ingest::IngestOutput;
+use fathom_ir::generated::ir_types::{EdgeKind, NodeKind};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the crate lives two levels under the repo root")
+        .to_path_buf()
+}
+
+fn config() -> String {
+    std::fs::read_to_string(
+        repo_root().join("crates/fathom-ingest/tests/fixtures/bigip-synthetic.conf"),
+    )
+    .expect("the sample ships")
+}
+
+fn read(paste: &str) -> IngestOutput {
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    ingest_bigip(paste.as_bytes(), &dict).expect("within the caps")
+}
+
+/// Every credential in the sample, by a piece of it no marker or kept word contains.
+const SECRETS: [&str; 20] = [
+    "Qm9ndXNSYWRpdXNTZWNyZXQ", // auth radius-server secret
+    "U3ludGhldGljVGFjYWNz",    // auth tacacs secret
+    "U3ludGhMZGFwQmluZA",      // auth ldap bind-pw
+    "Rk3vQm1x",                // auth user admin: the hash's salt
+    "Y2l0aGlzaXNub3Rh",        // and its hash
+    "pQ7wN2zA",
+    "c2Vjb25kZmFrZWhh",
+    "U3ludGhNb25pdG9y",         // ltm monitor http password
+    "U3ludGhQYXNzcGhyYXNl",     // client-ssl cert-key-chain passphrase
+    "YWRtaW46cGFzc3dvcmQ",      // inside an iRule
+    "U3ludGhQc2tFbmNyeXB0ZWQ",  // ike-peer preshared-key-encrypted
+    "K3yFtpPw",                 // a password inside a key's source-path URL
+    "U3ludGhLZXlQYXNzcGhyYXNl", // ssl-key passphrase
+    "U3ludGhTbXRwUGFzcw",       // smtp-server password
+    "Lab-RO-2026",              // snmp community-name
+    "U3ludGhUcmFwQXV0aA",       // snmp v3 trap auth-password
+    "U3ludGhUcmFwUHJpdg",       // and privacy-password
+    "Trap-C0mm",                // snmp v2c trap community
+    "U3ludGhVc2VyQXV0aA",       // snmp user auth-password
+    "U3ludGhVc2VyUHJpdg",       // and privacy-password
+];
+
+fn names(out: &IngestOutput, kind: NodeKind) -> Vec<String> {
+    out.fragment
+        .nodes
+        .iter()
+        .filter(|n| n.kind == kind)
+        .map(|n| format!("{:?}", n.fields))
+        .collect()
+}
+
+fn index_of(out: &IngestOutput, kind: NodeKind, has: &str) -> u32 {
+    out.fragment
+        .nodes
+        .iter()
+        .position(|n| n.kind == kind && format!("{:?}", n.fields).contains(has))
+        .unwrap_or_else(|| panic!("no {kind:?} with {has}")) as u32
+}
+
+fn edge(out: &IngestOutput, kind: EdgeKind, from: u32, to: u32) -> bool {
+    out.fragment
+        .edges
+        .iter()
+        .any(|e| e.kind == kind && e.from.0 == from && e.to.0 == to)
+}
+
+/// The unit a node owns.
+fn unit_of(out: &IngestOutput, owner: u32) -> u32 {
+    out.fragment
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::LogicalUnit && n.owner.map(|o| o.0) == Some(owner))
+        .unwrap_or_else(|| panic!("node {owner} has no unit")) as u32
+}
+
+#[test]
+fn the_sniff_takes_bigip_and_nothing_else() {
+    let paste = config();
+    assert!(looks_like_bigip(paste.as_bytes()));
+    assert!(!looks_like_eos(paste.as_bytes()));
+    assert!(!looks_like_tplink(paste.as_bytes()));
+    assert!(!looks_like_unifi(paste.as_bytes()));
+    // One object is enough, with no version line: what `list ltm virtual` prints.
+    assert!(looks_like_bigip(
+        b"ltm virtual vs_web {\n    destination 203.0.113.10:80\n}\n"
+    ));
+    // Junos in curly-brace form opens blocks with one word; an EOS config has no braces.
+    let junos =
+        "system {\n    host-name r1;\n}\ninterfaces {\n    ge-0/0/0 {\n        unit 0;\n    }\n}\n";
+    assert!(!looks_like_bigip(junos.as_bytes()));
+    let eos = "hostname leaf1\n!\ninterface Ethernet1\n   ip address 10.0.0.1/31\n!\n";
+    assert!(!looks_like_bigip(eos.as_bytes()));
+    // An indented object is a property of something else, not a BIG-IP object.
+    assert!(!looks_like_bigip(b"    ltm pool p {\n"));
+}
+
+#[test]
+fn every_credential_in_the_sample_is_destroyed() {
+    let out = read(&config());
+    let text = out.capture.text();
+    let all = format!("{text}\n{:?}", out.fragment);
+    for secret in SECRETS {
+        assert!(!all.contains(secret), "{secret:?} survived:\n{text}");
+    }
+    assert!(
+        !text.contains("$M$"),
+        "an encrypted value survived:\n{text}"
+    );
+    assert!(!text.contains("$6$"), "a password hash survived:\n{text}");
+    // What is read, and what is merely not secret, stays.
+    for kept in [
+        "hostname bigip-r4600-a.example.net",
+        "destination /Common/203.0.113.10:80",
+        "address 10.1.20.11",
+        "/Common/web2:http",
+        "gw 203.0.113.1",
+        "tag 4093",
+    ] {
+        assert!(text.contains(kept), "{kept} was destroyed:\n{text}");
+    }
+}
+
+/// CLAUDE.md rule 2: each property F5 names a credential, holding a short clear value of the kind
+/// a person types (`modify … password X` at the prompt, a two-letter community), in the nesting
+/// the sample uses. None trips a shape detector, so only the keyword can catch it.
+#[test]
+fn short_clear_credentials_are_destroyed_by_their_keyword() {
+    let cases: [(&str, &str); 22] = [
+        ("auth user u1 {\n    encrypted-password Ab12\n}\n", "Ab12"),
+        ("auth user u1 {\n    password Ab12\n}\n", "Ab12"),
+        ("auth radius-server r1 {\n    secret Ab12\n    server 10.9.0.20\n}\n", "Ab12"),
+        ("auth tacacs t1 {\n    secret Ab12\n}\n", "Ab12"),
+        ("auth ldap l1 {\n    bind-pw Ab12\n}\n", "Ab12"),
+        ("sys snmp {\n    communities {\n        c1 {\n            community-name pb\n        }\n    }\n}\n", "pb"),
+        ("sys snmp {\n    users {\n        u1 {\n            auth-password Au12cd34\n            privacy-password Pr12cd34\n        }\n    }\n}\n", "12cd34"),
+        ("sys snmp {\n    users {\n        u1 {\n            auth-password-encrypted Au12\n            privacy-password-encrypted Pr12\n        }\n    }\n}\n", "12"),
+        ("sys snmp {\n    traps {\n        t1 {\n            community pb\n            host 10.9.0.31\n        }\n    }\n}\n", "pb"),
+        ("sys snmp {\n    v2-traps {\n        t1 {\n            community pb\n        }\n    }\n}\n", "pb"),
+        ("sys snmp {\n    trap-community pb\n}\n", "pb"),
+        ("sys smtp-server s1 {\n    password Ab12\n}\n", "Ab12"),
+        ("sys file ssl-key k.key {\n    passphrase Ab12\n}\n", "Ab12"),
+        ("ltm profile client-ssl p1 {\n    cert-key-chain {\n        c1 {\n            passphrase Ab12\n        }\n    }\n}\n", "Ab12"),
+        ("ltm profile client-ssl p1 {\n    proxy-ca-passphrase Ab12\n}\n", "Ab12"),
+        ("ltm profile server-ssl p1 {\n    passphrase Ab12\n    c3d-ca-passphrase Cd34\n}\n", "Ab12"),
+        ("ltm monitor http m1 {\n    password Ab12\n    username probe\n}\n", "Ab12"),
+        ("ltm monitor radius m1 {\n    secret Ab12\n}\n", "Ab12"),
+        ("net ipsec ike-peer p1 {\n    preshared-key Ab12\n}\n", "Ab12"),
+        ("net ipsec ike-peer p1 {\n    my-cert-key-passphrase Ab12\n}\n", "Ab12"),
+        // Typed at the prompt, and a quoted value with a space and a brace in it.
+        ("root@(bigip1)(cfg-sync Standalone)(Active)(/Common)(tmos)# modify auth user ops1 password Ab12\n", "Ab12"),
+        ("auth user u1 {\n    password \"Ab 1} 2\"\n}\n", "Ab 1"),
+    ];
+    for (paste, secret) in cases {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(secret), "{secret:?} survived:\n{text}");
+    }
+    let out = read("ltm profile server-ssl p1 {\n    c3d-ca-passphrase Cd34\n}\n");
+    assert!(!out.capture.text().contains("Cd34"));
+}
+
+/// A value that runs past its line, a long credential line a terminal may have wrapped, and the
+/// body of an iRule: each is destroyed whole, and the blocks after it still read.
+#[test]
+fn what_cannot_be_read_line_by_line_is_destroyed_and_the_rest_still_reads() {
+    let paste = "\
+auth user u1 {
+    password \"Ab12
+cd34\"
+    shell none
+}
+sys snmp {
+    users {
+        u1 {
+            auth-password Au12cd34Au12cd34Au12cd34Au12cd34Au12cd34Au12cd34Au12cd34Au
+12cd34Wrapped
+        }
+    }
+}
+ltm rule r1 {
+    when HTTP_REQUEST {
+        set p \"Pw12\\}\"
+    }
+}
+ltm pool after {
+    members {
+        10.1.20.11:80 {
+            address 10.1.20.11
+        }
+    }
+}
+";
+    let out = read(paste);
+    let text = out.capture.text();
+    for secret in ["Ab12", "cd34\"", "Au12cd34", "Wrapped", "Pw12"] {
+        assert!(!text.contains(secret), "{secret:?} survived:\n{text}");
+    }
+    assert!(
+        names(&out, NodeKind::LbPoolMember)
+            .iter()
+            .any(|m| m.contains("10.1.20.11")),
+        "the pool after them reads:\n{text}"
+    );
+}
+
+#[test]
+fn the_device_its_interfaces_vlans_and_self_ips_are_read() {
+    let out = read(&config());
+    assert!(format!("{:?}", names(&out, NodeKind::Device)).contains("bigip-r4600-a.example.net"));
+    let ifaces = names(&out, NodeKind::Interface).join(" ");
+    for want in [
+        "\"1.1\"",
+        "\"1.2\"",
+        "\"1.3\"",
+        "uplink to edge",
+        "self_internal",
+    ] {
+        assert!(ifaces.contains(want), "{want} not read: {ifaces}");
+    }
+    let disabled = index_of(&out, NodeKind::Interface, "\"1.3\"");
+    assert!(format!("{:?}", out.fragment.nodes[disabled as usize].fields).contains("Bool(false)"));
+
+    // 1.2 carries VLAN internal (tag 20); the self IP's unit routes it and holds 10.1.20.2/24.
+    let internal = index_of(&out, NodeKind::Vlan, "\"internal\"");
+    assert!(format!("{:?}", out.fragment.nodes[internal as usize].fields).contains("VlanId(20)"));
+    let port = index_of(&out, NodeKind::Interface, "\"1.2\"");
+    assert!(edge(
+        &out,
+        EdgeKind::VlanMember,
+        unit_of(&out, port),
+        internal
+    ));
+    let selfip = index_of(&out, NodeKind::Interface, "self_internal");
+    let unit = unit_of(&out, selfip);
+    assert!(edge(&out, EdgeKind::L3Interface, internal, unit));
+    let addr = out
+        .fragment
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Address && n.owner.map(|o| o.0) == Some(unit))
+        .expect("the self IP's address");
+    let fields = format!("{:?}", addr.fields);
+    assert!(
+        fields.contains("10.1.20.2") && fields.contains("Inet"),
+        "{fields}"
+    );
+}
+
+#[test]
+fn an_ipv6_self_ip_is_an_inet6_address() {
+    let out = read("net self s6 {\n    address 2001:db8:20::2/64\n    vlan internal\n}\n");
+    let addr = names(&out, NodeKind::Address).join(" ");
+    assert!(addr.contains("Inet6"), "{addr}");
+}
+
+#[test]
+fn static_routes_are_read_by_name_and_a_default_is_every_address() {
+    let out = read(&config());
+    let routes = names(&out, NodeKind::StaticRoute).join("\n");
+    assert!(
+        routes.contains("addr: 0.0.0.0, len: 0") && routes.contains("203.0.113.1"),
+        "{routes}"
+    );
+    assert!(
+        routes.contains("addr: 10.50.0.0, len: 16") && routes.contains("10.1.20.1"),
+        "{routes}"
+    );
+    assert_eq!(names(&out, NodeKind::StaticRoute).len(), 2);
+}
+
+#[test]
+fn pools_members_and_virtual_servers_are_read() {
+    let out = read(&config());
+    let pools = names(&out, NodeKind::LbPool).join(" ");
+    assert!(
+        pools.contains("web_pool") && pools.contains("api_pool"),
+        "{pools}"
+    );
+    // Four members, each by its address line; a service name is its port.
+    let members = names(&out, NodeKind::LbPoolMember);
+    assert_eq!(members.len(), 4, "{members:?}");
+    let web = index_of(&out, NodeKind::LbPool, "web_pool");
+    let web2 = out
+        .fragment
+        .nodes
+        .iter()
+        .find(|n| {
+            n.kind == NodeKind::LbPoolMember && format!("{:?}", n.fields).contains("10.1.20.12")
+        })
+        .expect("web2");
+    assert_eq!(web2.owner.map(|o| o.0), Some(web));
+    assert!(
+        format!("{:?}", web2.fields).contains("L4Port(80)"),
+        "`web2:http` is port 80"
+    );
+    assert!(members
+        .iter()
+        .any(|m| m.contains("10.1.30.21") && m.contains("L4Port(443)")));
+
+    let vs = |name: &str| {
+        let at = index_of(&out, NodeKind::VirtualServer, &format!("\"{name}\""));
+        (at, format!("{:?}", out.fragment.nodes[at as usize].fields))
+    };
+    let (web_vs, f) = vs("vs_web");
+    assert!(
+        f.contains("203.0.113.10") && f.contains("L4Port(80)") && f.contains("IpProtocol(6)"),
+        "{f}"
+    );
+    assert!(f.contains("Automap"), "{f}");
+    assert!(edge(&out, EdgeKind::UsesPool, web_vs, web));
+    let (api_vs, f) = vs("vs_api");
+    assert!(f.contains("SnatPool"), "{f}");
+    let snat = index_of(&out, NodeKind::NatPool, "snat_out");
+    assert!(edge(&out, EdgeKind::SnatFrom, api_vs, snat));
+    let (_, f) = vs("vs_dns");
+    assert!(
+        f.contains("L4Port(53)") && f.contains("IpProtocol(17)") && f.contains("Bool(false)"),
+        "{f}"
+    );
+    // `:any` and `ip-protocol any` leave the port and the protocol unsaid.
+    let (_, f) = vs("vs_any");
+    assert!(
+        f.contains("203.0.113.13") && !f.contains("L4Port") && !f.contains("IpProtocol"),
+        "{f}"
+    );
+    assert!(
+        out.fragment.pending.is_empty(),
+        "{:?}",
+        out.fragment.pending
+    );
+}
+
+/// A route domain (`%2`) is not read yet (#445): the member is not made up from half its address.
+#[test]
+fn a_route_domain_address_is_left_unread() {
+    let out = read("ltm pool p {\n    members {\n        10.1.20.11%2:80 {\n            address 10.1.20.11%2\n        }\n    }\n}\n");
+    assert!(names(&out, NodeKind::LbPoolMember).is_empty());
+    assert!(out.ledger.lines.iter().any(|l| !matches!(
+        l.outcome,
+        LineOutcome::Bound { .. } | LineOutcome::Header { .. } | LineOutcome::Blank
+    )));
+}
+
+/// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
+/// read the same, and a name in another partition keeps its path.
+#[test]
+fn a_name_reads_the_same_with_or_without_common() {
+    let bare = read("ltm pool web_pool {\n}\nltm virtual vs {\n    destination 203.0.113.10:80\n    pool web_pool\n}\n");
+    let full = read("ltm pool /Common/web_pool {\n}\nltm virtual /Common/vs {\n    destination /Common/203.0.113.10:80\n    pool /Common/web_pool\n}\n");
+    for out in [&bare, &full] {
+        assert_eq!(names(out, NodeKind::LbPool).len(), 1);
+        let pool = index_of(out, NodeKind::LbPool, "\"web_pool\"");
+        let vs = index_of(out, NodeKind::VirtualServer, "\"vs\"");
+        assert!(edge(out, EdgeKind::UsesPool, vs, pool));
+    }
+    let other = read("ltm pool /Tenant1/web_pool {\n}\n");
+    assert!(names(&other, NodeKind::LbPool)
+        .join(" ")
+        .contains("/Tenant1/web_pool"));
+}
+
+/// The 2026-12-19 review, finding 1: a script's whole-block rule held only at the top level, so
+/// after a block an earlier line left open (a cut-off paste) an iRule's TCL was stored as it
+/// stood. Every script object is destroyed wherever it opens, and an unindented object line
+/// ends whatever an earlier line left open: a block, or a quote.
+#[test]
+fn a_script_after_a_block_left_open_is_destroyed_whole() {
+    let scripts = [
+        "ltm rule",
+        "gtm rule",
+        "sys icall script",
+        "cli script",
+        "sys application template",
+        "sys application apl-script",
+    ];
+    let left_open = [
+        "",
+        "ltm pool /Common/p1 {\n    members {\n",
+        "ltm virtual /Common/vs1 {\n    description \"cut off here\n",
+        "sys global-settings {\n    hostname bigip1.example.net\n    gui-banner-text \"Lab\n",
+    ];
+    for obj in scripts {
+        for before in left_open {
+            let paste = format!(
+                "{before}{obj} /Common/s1 {{\nwhen HTTP_REQUEST {{\n    set tok \"TokR3Pw99\"\n    HTTP::header insert X-Key Hk9vQ2xh\n}}\n}}\nnet vlan /Common/v20 {{\n    tag 20\n}}\n"
+            );
+            let out = read(&paste);
+            let text = out.capture.text();
+            for k in ["TokR3Pw99", "Hk9vQ2xh", "HTTP::header"] {
+                assert!(
+                    !text.contains(k),
+                    "`{k}` survives `{obj}` after {before:?}\n{text}"
+                );
+            }
+            assert_eq!(
+                names(&out, NodeKind::Vlan).len(),
+                1,
+                "the VLAN after `{obj}` is not read after {before:?}"
+            );
+        }
+    }
+}
+
+/// Finding 2: the containers tmsh fills with whatever an administrator or an iApp put there.
+/// Their values are destroyed and their names kept (the director's call, 2026-12-19, open to
+/// Key Maker). Shapes from the tmsh reference 17.0.0 pages the README cites.
+#[test]
+fn values_in_containers_are_destroyed_and_their_names_kept() {
+    let paste = r#"sys application service /Common/app1.app/app1 {
+    tables {
+        basic__snatpool_members {
+            column-names { addr secret }
+            encrypted-columns { secret }
+            rows {
+                {
+                    row { 10.1.20.5 TblS3cr3t }
+                }
+            }
+        }
+    }
+    template /Common/f5.http
+    variables {
+        pool__pw {
+            encrypted yes
+            value $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==
+        }
+        pool__note {
+            encrypted no
+            value VarPl41n
+        }
+        pool__inline { encrypted yes value VarInl1ne }
+    }
+}
+ltm data-group internal /Common/dg1 {
+    records {
+        alice {
+            data DgD4t4v
+        }
+        bob { data DgInl1ne }
+    }
+    type string
+}
+ltm monitor external /Common/ext1 {
+    defaults-from /Common/external
+    run /Common/check.sh
+    args "-u probe -k ArgK3y99"
+    user-defined API_TOKEN ExtT0k3n
+}
+apm policy agent variable-assign /Common/va1 {
+    variables {
+        {
+            expression "return {ApmEx9r}"
+            varname session.custom.x
+        }
+    }
+}
+apm sso form-based /Common/sso1 {
+    form-field "password=FfV4lu3"
+}
+apm aaa http /Common/h1 {
+    headers {
+        { hname X-Api-Key hvalue HvV4lu3 }
+    }
+}
+net vlan /Common/v20 {
+    tag 20
+}
+"#;
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in [
+        "TblS3cr3t",
+        "Jh/EsK9GLFOp02s5m8kgjg",
+        "VarPl41n",
+        "VarInl1ne",
+        "DgD4t4v",
+        "DgInl1ne",
+        "ExtT0k3n",
+        "ArgK3y99",
+        "ApmEx9r",
+        "FfV4lu3",
+        "HvV4lu3",
+    ] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    // `API_TOKEN` is a name too, but its word names a secret, so the shared sweep takes it.
+    for name in ["pool__pw", "pool__note", "alice"] {
+        assert!(
+            text.contains(name),
+            "the name `{name}` was not kept\n{text}"
+        );
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}
+
+/// Finding 2, the bare cryptogram: a Secure Vault value (`$M$`) under a keyword nothing names is
+/// destroyed by the shared detector, so the browser's gate and the server's refusal both catch
+/// it.
+#[test]
+fn a_bare_secure_vault_cryptogram_is_destroyed() {
+    let line = "    opaque-blob $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==";
+    let out = read(&format!("ltm profile http /Common/h1 {{\n{line}\n}}\n"));
+    assert!(!out.capture.text().contains("Jh/EsK9GLFOp02s5m8kgjg"));
+    assert!(fathom_ingest::redact::looks_like_credential_bare(line));
+}
+
+/// Finding 4: an HTTP monitor's `send` string carries an `Authorization` header, or a `Basic`
+/// or `Bearer` credential, glued to tmsh's `\r\n` escapes.
+#[test]
+fn an_http_credential_in_a_monitor_send_string_is_destroyed() {
+    let paste = r#"ltm monitor http /Common/m1 {
+    defaults-from /Common/http
+    recv "200 OK"
+    send "GET /health HTTP/1.1\r\nHost: app.example.net\r\nAuthorization: Basic YWRtaW46UzNjcjN0UHc=\r\n\r\n"
+}
+ltm monitor https /Common/m2 {
+    defaults-from /Common/https
+    send "GET / HTTP/1.1\r\nX-Probe: 1\r\nauthorization: bearer eyJhbGciOiJIUzI1NiJ9.QmVhcmVyVG9r\r\n\r\n"
+}
+ltm monitor http /Common/m3 {
+    send "GET / HTTP/1.0\r\nX-Auth: Basic QmFzaWNPbmx5MDE=\r\n\r\n"
+}
+"#;
+    let text = read(paste).capture.text().to_owned();
+    for k in ["YWRtaW46UzNjcjN0UHc", "QmVhcmVyVG9r", "QmFzaWNPbmx5MDE"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+}
+
+/// Finding 6: a brace inside a quoted passphrase does not end a key block read whole, so the
+/// lines after it are destroyed with it and the object after it still reads.
+#[test]
+fn a_brace_in_a_quoted_passphrase_does_not_end_a_key_block() {
+    let paste = "sys file ssl-key /Common/k1.key {\n    passphrase \"Ab}12\"\n    checksum SHA1:1704:Zx9Qq7Lm4Kd\n    source-path file:///var/tmp/k1.key\n}\nsys crypto key /Common/k2.key {\n    passphrase \"Cd}{}}34\"\n    key-id Kk7Id99xx\n    security-type password\n}\nnet vlan /Common/v20 {\n    tag 20\n}\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in ["Ab}12", "Zx9Qq7Lm4Kd", "Cd}{}}34", "Kk7Id99xx"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}
+
+/// The re-check at f4dd490, R1: a monitor's request and reply strings and an HTTP profile's
+/// inserted header carry whatever the application wants, credentials included. Their values
+/// are destroyed and their names kept.
+#[test]
+fn monitor_bodies_and_inserted_headers_are_destroyed() {
+    let paste = r#"ltm monitor http /Common/m_json {
+    defaults-from /Common/http
+    send "POST /login HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"user\":\"probe\",\"password\":\"JsPw0rd77\"}"
+    recv "token\":\"RcvT0k3n\""
+}
+ltm monitor http /Common/m_form {
+    send "POST /auth HTTP/1.0\r\n\r\nusername=probe&password=FormPw55"
+    recv-disable "maint"
+}
+ltm monitor https /Common/m_key {
+    send "GET /health?apikey=Ak9Qz7Lm2 HTTP/1.1\r\nCookie: sid=CkS1d0042\r\n\r\n"
+}
+ltm monitor https /Common/m_oauth {
+    send "POST /token HTTP/1.1\r\n\r\ngrant_type=client_credentials&client_secret=CsX8w2Pq"
+}
+ltm profile http /Common/http_xff {
+    defaults-from /Common/http
+    header-insert "X-Api-Key: HdrK3y991"
+}
+net vlan /Common/v20 {
+    tag 20
+}
+"#;
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in [
+        "JsPw0rd77",
+        "RcvT0k3n",
+        "FormPw55",
+        "Ak9Qz7Lm2",
+        "CkS1d0042",
+        "CsX8w2Pq",
+        "HdrK3y991",
+    ] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}
+
+/// R3: with its indentation lost, `net {` inside a data-group's records is a record's name,
+/// not a new object, so it does not end the container its value is destroyed in.
+#[test]
+fn a_short_module_word_inside_a_container_does_not_end_it() {
+    let paste = "ltm data-group internal /Common/dg1 {\nrecords {\nnet {\ndata Secr3tD4ta\n}\nsecurity {\ndata Secr3tTw0\n}\n}\ntype string\n}\n";
+    let text = read(paste).capture.text().to_owned();
+    for k in ["Secr3tD4ta", "Secr3tTw0"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+}
+
+/// R4: inside a credential's quoted value that runs on over lines, a line that looks like an
+/// object is still the credential: it does not end the quote (fail closed).
+#[test]
+fn an_object_line_inside_a_secret_quote_does_not_end_it() {
+    let paste =
+        "auth user /Common/u1 {\n    password \"Part1S3cr\nltm pool /Common/p1 {\nPart2S3cr\"\n}\n";
+    let text = read(paste).capture.text().to_owned();
+    for k in ["Part1S3cr", "Part2S3cr"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+}
+
+/// R5: an escaped quote earlier in a string does not hide a later `Authorization`, and `Basic`
+/// in plain words is not a credential.
+#[test]
+fn an_escaped_quote_does_not_hide_a_credential_and_basic_alone_is_kept() {
+    let paste = "net vlan /Common/v20 {\n    description \"see \\\"wiki\\\" Authorization: Basic YWRtaW46UzNjcjN0\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"Basic connectivity to core\"\n    tag 30\n}\n";
+    let text = read(paste).capture.text().to_owned();
+    assert!(!text.contains("YWRtaW46UzNjcjN0"), "{text}");
+    assert!(text.contains("Basic connectivity to core"), "{text}");
+}
+
+/// R6: tmsh's `one-line` output (the `list` reference, 16.0.0, read 2026-12-19 by the review)
+/// puts a script's whole body on its opening line, and a name can be written against its `{`.
+/// A flattened monitor puts `user-defined` after other properties, a container can hold a word
+/// alone, and a key block closed on its own line closes the block around it.
+#[test]
+fn one_line_scripts_and_flattened_values_are_destroyed() {
+    let paste = "ltm rule /Common/r1 { when HTTP_REQUEST { set tok \"TokOne1ine\" } }\nltm rule /Common/r2{\nwhen HTTP_REQUEST {\n    set tok \"TokGlu3d\"\n}\n}\nltm monitor external /Common/e1 { defaults-from /Common/external user-defined KEY ExtM1dRun }\nsys application service /Common/a.app/a {\n    variables {\n        v1 {\n            LoneW0rd9\n        }\n    }\n}\n    sys file { ssl-key /Common/k1.key { passphrase \"Ab\" } }\n    net vlan /Common/v20 {\n        tag 20\n    }\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in [
+        "TokOne1ine",
+        "HTTP_REQUEST",
+        "TokGlu3d",
+        "ExtM1dRun",
+        "LoneW0rd9",
+    ] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    assert_eq!(
+        names(&out, NodeKind::Vlan).len(),
+        1,
+        "the VLAN after a one-line key block is not read\n{text}"
+    );
+}

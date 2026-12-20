@@ -922,7 +922,45 @@ fn a_credential_in_a_capture_or_a_note_is_refused() {
             line: 1
         }
     ));
-    // Ordinary prose passes.
+    // A request body with its password, pasted into a note as one line of a BIG-IP monitor,
+    // and a typed `password=…` (the final re-check of #517, rule 4).
+    for (seed, text) in [
+        (
+            960u128,
+            r#"ltm monitor http /Common/m1 { send "POST /l\r\n\r\npassword=Zq93Ap" }"#,
+        ),
+        (962, "the lab box is password=changeme for now"),
+        (964, r#"body was {"user":"probe","password":"Js77"}"#),
+    ] {
+        let leaky = add_node(NodeKind::Note, seed, seed)
+            .text(
+                node(NodeKind::Note, seed).into(),
+                NoteField::Text.key(),
+                text,
+                seed + 1,
+            )
+            .build(4);
+        assert!(
+            matches!(
+                refused(&base(), &leaky),
+                ChangeError::Credential {
+                    kind: "Note",
+                    line: 1
+                }
+            ),
+            "{text}"
+        );
+    }
+    // Ordinary prose passes, a test count included.
+    let counts = add_node(NodeKind::Note, 970, 970)
+        .text(
+            node(NodeKind::Note, 970).into(),
+            NoteField::Text.key(),
+            "CI: pass=412 fail=0 skip=3",
+            971,
+        )
+        .build(5);
+    apply_change(&mut base(), &counts, me()).unwrap();
     let fine = add_node(NodeKind::Note, 940, 940)
         .text(
             node(NodeKind::Note, 940).into(),

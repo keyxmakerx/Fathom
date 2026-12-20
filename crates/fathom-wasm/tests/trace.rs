@@ -317,3 +317,32 @@ fn member_walks_follow_the_trace_on_the_wire() {
         "a member walk numbers its own hops from 1"
     );
 }
+
+/// F5-4: a pasted BIG-IP's virtual server is a trace's end, and each member of its pool gets its
+/// own walk. No member is in the design (one paste, one device), so each walk says it stops.
+#[test]
+fn a_trace_to_a_pasted_bigip_virtual_server_walks_each_member() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fathom-ingest/tests/fixtures/bigip-synthetic.conf");
+    let paste = std::fs::read_to_string(path).expect("the sample ships");
+    let mut shell = common::all_booted_shell();
+    let rows = face(&shell.handle(OP_PASTE, &frame(&paste)));
+    assert_eq!(rows[0].role, FACE_PASTE);
+    let device = rows[0].strings[5].clone();
+    let rows = trace(&mut shell, &device, "203.0.113.10", "6 80");
+    let members: Vec<&FaceRowView> = rows.iter().filter(|r| r.role == FACE_TR_MEMBER).collect();
+    let labels: Vec<&str> = members.iter().map(|m| m.strings[1].as_str()).collect();
+    assert!(
+        labels.iter().any(|l| l.starts_with("10.1.20.11:80"))
+            && labels.iter().any(|l| l.starts_with("10.1.20.12:80")),
+        "{labels:?}\n{rows:#?}"
+    );
+    // The pool hop names the virtual address and its pool; each member's walk leaves by the self
+    // IP on the member's subnet, then stops at the port the paste does not tie to hardware.
+    assert!(rows.iter().any(|r| r.role == FACE_TR_HOP
+        && r.strings[3].contains("virtual address 203.0.113.10 port 80 (TCP)")
+        && r.strings[3].contains("pool web_pool (2 members)")));
+    assert!(rows.iter().any(|r| r.role == FACE_TR_HOP
+        && r.strings[3].contains("connected: 10.1.20.11 is on 10.1.20.0/24")
+        && r.strings[3].contains("out on self_internal.0")));
+}

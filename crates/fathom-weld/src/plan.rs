@@ -169,6 +169,8 @@ pub(crate) fn write_field(
         BoundValue::NatPoolNatType(v) => Box::new(v.clone()),
         BoundValue::DnsServerSoftware(v) => Box::new(v.clone()),
         BoundValue::DnsServerRole(v) => Box::new(v.clone()),
+        BoundValue::IpProtocol(v) => Box::new(*v),
+        BoundValue::VirtualServerSourceTranslation(v) => Box::new(v.clone()),
         BoundValue::IpAddrs(v) => Box::new(v.clone()),
         BoundValue::IpPrefixes(v) => Box::new(v.clone()),
         BoundValue::L4Ports(v) => Box::new(v.clone()),

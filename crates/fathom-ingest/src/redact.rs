@@ -234,7 +234,7 @@ impl DetectorSet {
 /// Closing it needs a value-shaped rule — a URL with a userinfo component is a
 /// credential wherever it appears — which is a different instrument from this
 /// list and is not built.
-pub const SECRET_WORD_LIST: [&str; 32] = [
+pub const SECRET_WORD_LIST: [&str; 33] = [
     "key",
     "keys",
     "key-string",
@@ -297,6 +297,10 @@ pub const SECRET_WORD_LIST: [&str; 32] = [
     // a TP-Link line inside a paste read as another platform, or in a note, kept its `cpwd`.
     "cpwd",
     "epwd",
+    // F5 BIG-IP's LDAP search account password, `auth ldap NAME { bind-pw … }` (tmsh reference
+    // 17.0.0, `auth ldap`, read 2026-12-19; `bigip/secrets.yaml`). Added 2026-12-19 when a BIG-IP
+    // config in a note kept it: its parts, `bind` and `pw`, are neither a word here.
+    "bind-pw",
 ];
 
 // ---------------------------------------------------------------------------
@@ -1935,6 +1939,102 @@ pub fn looks_like_credential(text: &str) -> bool {
     on_every_reading(text, hint)
 }
 
+/// A key that names a credential in a request body or a query string: `password`, `passwd`,
+/// `pwd`, `passphrase`, `secret`, `token`, `apikey`, or any key whose last `_`/`-` part is one of
+/// them (`client_secret`, `admin_password`, `access_token`), or `api_key`/`api-key`. `pass` only
+/// after another part (`db_pass`): alone it is a test count (`pass=0 fail=0`, `{"pass": 12}`).
+fn names_a_credential_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split(['_', '-']).filter(|p| !p.is_empty()).collect();
+    match parts.as_slice() {
+        [.., last]
+            if matches!(
+                *last,
+                "password" | "passwd" | "pwd" | "passphrase" | "secret" | "token" | "apikey"
+            ) =>
+        {
+            true
+        }
+        [_, .., "pass"] | [.., "api", "key"] => true,
+        _ => false,
+    }
+}
+
+/// A credential written as a key and its value the way a request carries one, anywhere in the
+/// text, escaped quotes read as quotes: a form or query string's `password=FormPw55&`,
+/// `?apikey=Ak9Qz7Lm2`, and JSON's `"password":"JsPw0rd77"` or `\"client_secret\": \"CsX8\"`.
+/// Found by the 2026-12-19 re-check of the BIG-IP reader: a monitor's request body held them
+/// inside a quoted string, where no word-level rule reads, and rule 4 has the server refuse a
+/// credential the browser's gate missed. The `=` form needs the value right after the `=`; the
+/// `:` form needs the key in quotes. A value that is empty, a gate marker or sketch (`<…`), all
+/// punctuation, or JSON's `null`/`true`/`false` is no credential. An escaped `\r`, `\n` or `\t`
+/// reads as a space, so `\r\n\r\npassword=` keeps its key apart. Linear in the text's length: a
+/// value is read for at most [`KEYED_VALUE_CHARS`] characters, so a writer cannot stall the
+/// check with a long run of keys (the 2026-12-19 final re-check: `apikey=<` 20,000 times).
+fn keyed_credential(text: &str) -> bool {
+    if !text.contains(['=', ':']) {
+        return false;
+    }
+    let t = text
+        .replace("\\r", " ")
+        .replace("\\n", " ")
+        .replace("\\t", " ")
+        .replace('\\', "");
+    let bytes = t.as_bytes();
+    let is_key = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let value_at = |from: usize, spaced: bool| -> bool {
+        let rest = t.get(from..).unwrap_or_default();
+        let rest = if spaced { rest.trim_start() } else { rest };
+        let rest = rest.trim_start_matches(['"', '\'']);
+        if rest.starts_with('<') {
+            return false;
+        }
+        let value: String = rest
+            .chars()
+            .take(KEYED_VALUE_CHARS)
+            .take_while(|c| {
+                !c.is_whitespace() && !matches!(c, '"' | '\'' | '&' | ',' | ';' | '}' | ')')
+            })
+            .collect();
+        !value.is_empty()
+            && !value.starts_with('<')
+            && value.chars().any(|c| c.is_alphanumeric())
+            && !matches!(value.as_str(), "null" | "true" | "false")
+    };
+    let mut at = 0;
+    while at < bytes.len() {
+        if !bytes.get(at).copied().is_some_and(is_key) {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while bytes.get(at).copied().is_some_and(is_key) {
+            at += 1;
+        }
+        let key = t.get(start..at).unwrap_or_default();
+        if !names_a_credential_key(key) {
+            continue;
+        }
+        let before = start.checked_sub(1).and_then(|i| bytes.get(i)).copied();
+        match bytes.get(at).copied() {
+            Some(b'=') if value_at(at + 1, false) => return true,
+            Some(q @ (b'"' | b'\'')) if before == Some(q) => {
+                let after = t.get(at + 1..).unwrap_or_default();
+                let gap = after.len() - after.trim_start().len();
+                if after.trim_start().starts_with(':') && value_at(at + 1 + gap + 1, true) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// How far [`keyed_credential`] reads a value: enough to tell any credential from a marker or a
+/// word, and a bound on its work.
+const KEYED_VALUE_CHARS: usize = 64;
+
 /// [`looks_like_credential`] over one reading of the text (see [`on_every_reading`]).
 fn hint(text: &str) -> bool {
     if text.is_empty() {
@@ -1954,7 +2054,7 @@ fn hint(text: &str) -> bool {
             }
         }
     }
-    adjacent_secret_word(text) || secret_word_then_password(text)
+    adjacent_secret_word(text) || secret_word_then_password(text) || keyed_credential(text)
 }
 
 /// A word that names a secret with a password right after it and no `:`/`=` between: `enable
@@ -3362,17 +3462,22 @@ fn sketch(capture: &str, dict: &Dictionary, tokens: &[lex::Token], texts: &[Stri
     out
 }
 
-/// `^\$[0-9a-z]{1,2}\$` — `$1$` md5crypt, `$5$`, `$6$`, `$8$`, `$9$`.
+/// `^\$([0-9a-z]{1,2}|M)\$` — `$1$` md5crypt, `$5$`, `$6$`, `$8$`, `$9$`, and `$M$`, the
+/// prefix of a value F5 BIG-IP's Secure Vault encrypted with its master key (`password
+/// $M$…==` in `bigip.conf`). Source: F5 techdocs, BIG-IP 13.1.0 Secure Vault Administration,
+/// "Format of encrypted object strings", read 2026-12-19, which names `$M$` as the BIG-IP
+/// prefix. A cryptogram is not a password, but it is the master key away from one.
 fn crypt_prefix(text: &str) -> bool {
     let rest = match text.strip_prefix('$') {
         Some(r) => r,
         None => return false,
     };
     let head: String = rest.chars().take_while(|c| *c != '$').collect();
-    (1..=2).contains(&head.chars().count())
-        && head
-            .chars()
-            .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+    (head == "M"
+        || ((1..=2).contains(&head.chars().count())
+            && head
+                .chars()
+                .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())))
         && rest.len() > head.len()
         && rest.get(head.len()..).map(|r| r.starts_with('$')) == Some(true)
 }
@@ -3503,6 +3608,8 @@ mod tests {
     fn crypt_prefix_detector() {
         assert!(crypt_prefix("$9$abcdef"));
         assert!(crypt_prefix("$1$xyz"));
+        assert!(crypt_prefix("$M$Ti$Jh/EsK9GLFOp02s5m8kgjg=="));
+        assert!(!crypt_prefix("$MM$x"));
         assert!(!crypt_prefix("$$abc"));
         assert!(!crypt_prefix("aes-256-cbc"));
         assert!(!crypt_prefix("$abcd$x"));
@@ -3822,6 +3929,90 @@ mod tests {
         assert!(!looks_like_credential("secrets: none"));
         assert!(!looks_like_credential("pin: Pin::At { x, y }"));
         assert!(!looks_like_credential("docker run -v \"$PWD\":/work:ro"));
+    }
+
+    /// The 2026-12-19 re-check of #517: a request body inside a quoted string (a load
+    /// balancer's health monitor) carries a password as JSON or as a form, with its quotes
+    /// escaped or not. The values are short, as a person sets them (CLAUDE.md rule 2).
+    #[test]
+    fn looks_like_credential_bare_catches_a_keyed_credential_in_a_request_body() {
+        for line in [
+            r#"    send "POST /login HTTP/1.1\r\n\r\n{\"user\":\"probe\",\"password\":\"Js77\"}""#,
+            r#"{"user":"probe","password":"Js77"}"#,
+            r#"{"client_secret": "CsX8"}"#,
+            r#"    send "POST /token HTTP/1.1\r\n\r\n{\"client_secret\": \"CsX8\"}""#,
+            r#"    send "POST /auth HTTP/1.0\r\n\r\nusername=probe&password=Fp55""#,
+            r#"    send "POST /token HTTP/1.1\r\n\r\ngrant_type=client_credentials&client_secret=CsX8""#,
+            r#"    send "GET /health?apikey=Ak9Q HTTP/1.1\r\n\r\n""#,
+            r#"curl -d 'api_key=Ak9Q' https://example.net/x"#,
+            r#"{'access_token': 'At5x'}"#,
+        ] {
+            assert!(looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_keyed_shape_that_carries_no_credential_is_left() {
+        for line in [
+            r#"{"password":"<REDACTED:password>"}"#,
+            "password=<REDACTED:password>&user=probe",
+            r#"{"password": null, "token_type": "bearer"}"#,
+            r#"{"password":""}"#,
+            "password= is set below",
+            "api_key_id=5 expires_in=3600",
+            r#"recv "200 OK""#,
+            // A test count is not a password (the final re-check of #517).
+            "pass=0 fail=0 skip=2",
+            r#"{"pass": 12, "fail": 0}"#,
+        ] {
+            assert!(!keyed_credential(line), "{line}");
+        }
+        for line in ["pass=0 fail=0 skip=2", r#"{"pass": 12, "fail": 0}"#] {
+            assert!(!looks_like_credential(line), "{line}");
+            assert!(!looks_like_credential_bare(line), "{line}");
+        }
+    }
+
+    /// The final re-check of #517: an escaped line break glued to the key once its backslashes
+    /// were dropped (`\r\n\r\npassword=` read `rnrnpassword`), and the prose check (notes, plans,
+    /// issues) now refuses a typed `password=…` too.
+    #[test]
+    fn a_keyed_credential_after_escaped_line_breaks_is_caught_by_both_checks() {
+        for line in [
+            r#"    send "POST /l HTTP/1.1\r\n\r\npassword=Zq93Ap""#,
+            r#"send "GET /\tapikey=Ak9Q""#,
+            "the lab box is password=changeme for now",
+            r#"ltm monitor http /Common/m1 { defaults-from /Common/http send "POST /l\r\n\r\npassword=Zq93Ap" }"#,
+        ] {
+            assert!(looks_like_credential_bare(line), "bare: {line}");
+            assert!(looks_like_credential(line), "prose: {line}");
+        }
+    }
+
+    /// The final re-check of #517: reading every value to its end made a long run of keys cost
+    /// the square of its length (`apikey=<` 20,000 times, 160 KB, took 14.5 s). It now reads
+    /// each in about 20 ms, unoptimised; the bound is a second because CI runs every test binary
+    /// at once on a shared runner (124 ms there once), and a second still tells linear from the
+    /// square by more than ten times. (What the older rules beside it cost over such a line is
+    /// unchanged by this, and is #519's.)
+    #[test]
+    fn a_long_run_of_keys_is_read_in_linear_time() {
+        for unit in [
+            "apikey=<",
+            "password=x&",
+            "\"token\":",
+            "\\\"secret\\\": \\\"",
+            "password=",
+        ] {
+            let text = unit.repeat(20_000);
+            let started = std::time::Instant::now();
+            let _ = keyed_credential(&text);
+            let took = started.elapsed();
+            assert!(
+                took < std::time::Duration::from_secs(1),
+                "{unit:?} x 20,000 took {took:?}"
+            );
+        }
     }
 
     #[test]

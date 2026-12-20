@@ -4284,6 +4284,36 @@ async fn a_capture_carrying_a_space_separated_real_device_credential_refuses_the
         (301u128, "snmp-server community s3cr3tR0 RO"),
         (302, "enable secret cisco123"),
         (303, "crypto isakmp key Sh4redS3cret address 10.0.0.1"),
+        // F5 BIG-IP's `tmsh list` forms (F5-4): a master-key-encrypted secret, an SNMP
+        // community, a password typed in clear at the tmsh prompt, and a Secure Vault
+        // cryptogram under a word that names nothing (an iApp variable's `value`).
+        (304, "    secret $M$Ti$Jh/EsK9GLFOp02s5m8kgjg=="),
+        (305, "            community-name Pub1ic"),
+        (306, "modify auth user ops1 password Ops1Clear"),
+        (307, "            value $M$Kd$U3ludGhWYXVsdE9ubHk="),
+        // A request body inside a quoted string (a health monitor's `send`), as JSON or a form,
+        // escaped or not (the 2026-12-19 re-check of #517).
+        (
+            308,
+            r#"    send "POST /login HTTP/1.1\r\n\r\n{\"user\":\"probe\",\"password\":\"Js77\"}""#,
+        ),
+        (309, r#"{"client_secret": "CsX8"}"#),
+        (
+            310,
+            r#"    send "POST /auth HTTP/1.0\r\n\r\nusername=probe&password=Fp55""#,
+        ),
+        (
+            311,
+            r#"    send "POST /token HTTP/1.1\r\n\r\ngrant_type=client_credentials&client_secret=CsX8""#,
+        ),
+        (
+            312,
+            r#"    send "GET /health?apikey=Ak9Q HTTP/1.1\r\n\r\n""#,
+        ),
+        (
+            313,
+            r#"    send "POST /token HTTP/1.1\r\n\r\n{\"client_secret\": \"CsX8\"}""#,
+        ),
     ] {
         let capture_payload = a_payload_with_capture_text(seed, line);
         let (status, body) = call(
