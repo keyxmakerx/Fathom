@@ -979,3 +979,190 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* An AI's change to the IP plan (sign-off ai-ip-plan, look A): the old value struck, the new one
+   in the plan colour; a stale card says so; a release lists what still uses it. */
+.ai-diff {
+  margin: 0;
+  border-top: var(--rule-hair) dashed var(--hairline);
+}
+
+.ai-diff__row {
+  display: flex;
+  gap: var(--s3);
+  padding: var(--s1) 0;
+  border-bottom: var(--rule-hair) dashed var(--hairline);
+  font-size: var(--t-small);
+}
+
+.ai-diff__row dt {
+  width: 84px;
+  flex: none;
+  color: var(--muted);
+  margin: 0;
+}
+
+.ai-diff__row dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-diff__old {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.ai-diff__new {
+  color: var(--sheath-purple);
+  font-weight: 700;
+}
+
+.ai-idea--stale {
+  border-left-color: var(--hairline);
+}
+
+.ai-stale {
+  margin: 0;
+  padding: var(--s2);
+  border: var(--rule-hair) solid var(--caution);
+  background: var(--caution-wash);
+  font-size: var(--t-small);
+}
+
+.ai-uses {
+  font-size: var(--t-small);
+  border: var(--rule-hair) solid var(--caution);
+  padding: var(--s2);
+}
+
+.ai-uses--none {
+  border-color: var(--hairline);
+}
+
+.ai-uses__h {
+  font-weight: 700;
+}
+
+.ai-uses ul {
+  margin: var(--s1) 0 0;
+  padding-left: var(--s4);
+}
+
+.ai-uses__what {
+  font-size: var(--t-micro);
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ai-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  margin-right: var(--s2);
+  font-weight: 400;
+  font-size: var(--t-small);
+}
+
+.ai-batchbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  padding: var(--s2) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+
+.ai-group__h {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s2);
+  margin: var(--s2) 0;
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-head);
+  text-transform: uppercase;
+  color: var(--sheath-purple);
+}
+
+.ai-group > .ai-idea {
+  margin-bottom: var(--s2);
+}
+
+.ai-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.ai-review__h {
+  margin: 0;
+  font-size: var(--t-mast);
+}
+
+.ai-review__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.ai-review__line {
+  border: var(--rule-hair) solid var(--hairline);
+  border-left: var(--rule-accent) solid var(--sheath-purple);
+  padding: var(--s2) var(--s3);
+  font-size: var(--t-small);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.ai-review__line--stale,
+.ai-review__line--refused,
+.ai-review__line--clash,
+.ai-review__line--changed {
+  border-left-color: var(--danger);
+  background: var(--danger-wash);
+}
+
+.ai-review__top {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.ai-review__what {
+  font-weight: 700;
+}
+
+.ai-review__why {
+  color: var(--danger);
+}
+
+.ai-badge {
+  font-size: var(--t-micro);
+  letter-spacing: var(--control-track);
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--safe);
+}
+
+.ai-badge--stale,
+.ai-badge--refused,
+.ai-badge--clash,
+.ai-badge--changed {
+  color: var(--danger);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

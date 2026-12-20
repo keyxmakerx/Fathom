@@ -19,8 +19,8 @@
 //! - `POST /ai/v1/designs/{design}/recommendations`: recommend; canonical JSON body.
 //! - `GET  /ai/v1/ip-plan[/{kind}]`: the organisation's IP plan, at the addresses level.
 //! - `GET  /ai/v1/ip-plan/ideas`: what this key suggested for the IP plan.
-//! - `POST /ai/v1/ip-plan/ideas`: suggest one IP plan record, which a person accepts or
-//!   dismisses (`ai_ipam_ideas`).
+//! - `POST /ai/v1/ip-plan/ideas`: suggest adding, changing or releasing one IP plan record,
+//!   which a person accepts or dismisses (`ai_ipam_ideas`).
 //!
 //! With `FATHOM_AI_PUBLIC_URL` set, the connector's routes too (ADR-0072 decisions 13 to
 //! 20; `crate::oauth`, `crate::mcp`). None of them takes a session either:

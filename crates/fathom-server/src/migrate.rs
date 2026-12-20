@@ -690,6 +690,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0303_ai_work_docs.sql",
         sql: include_str!("../migrations/0303_ai_work_docs.sql"),
     },
+    // An AI's ideas for the IP plan can change or release a record (sign-off ai-ip-plan, 0305;
+    // 0304 belongs to the orders work).
+    Migration {
+        version: 305,
+        name: "0305_ai_ipam_idea_changes.sql",
+        sql: include_str!("../migrations/0305_ai_ipam_idea_changes.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.
