@@ -97,7 +97,41 @@ fn pastes() -> Vec<(&'static str, Reader, String, &'static [&'static str])> {
                 .to_owned(),
             &["Correct-Horse-Site-To-Site-Key-99"],
         ),
+        (
+            "bigip",
+            fathom_ingest::bigip::ingest_bigip,
+            "auth user ops1 {\n    encrypted-password Ops1Pass\n}\n\
+             auth radius-server r1 {\n    secret RadK3y\n}\n\
+             sys snmp {\n    communities {\n        c1 {\n            community-name Pub1ic\n        }\n    }\n}\n"
+                .to_owned(),
+            &["Ops1Pass", "RadK3y", "Pub1ic"],
+        ),
     ]
+}
+
+/// The server's own check (`looks_like_credential_bare`, which `find_credential` asks) refuses every
+/// BIG-IP credential line, as tmsh prints it, that reaches it un-gated: the second wall behind the
+/// browser's gate (CLAUDE.md rule 4).
+#[test]
+fn a_bigip_credential_that_arrives_ungated_is_refused() {
+    for line in [
+        "    encrypted-password $6$Rk3vQm1x$Y2l0aGlzaXNub3Rh.zJSGIy2z3SRqlAQDzojXYNoxz72gnbwWkEQ/sOvvap8SOq9bUPedUxvRqL4s0qWwlm63A",
+        // A Secure Vault cryptogram under a word that names nothing (2026-12-19 review).
+        "            value $M$Kd$U3ludGhWYXVsdE9ubHk=",
+        "            data $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==",
+        "    secret $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==",
+        "    bind-pw $M$Lp$U3ludGhMZGFwQmluZA==",
+        "            community-name Pub1ic",
+        "            auth-password Au12cd34",
+        "            privacy-password Pr12cd34",
+        "            community Pub1ic",
+        "            passphrase Ab12cd35",
+        "    preshared-key-encrypted $M$As$U3ludGhQc2s=",
+        "    password Ab12cd35",
+        "modify auth user ops1 password Ops1Clear",
+    ] {
+        assert!(looks_like_credential_bare(line), "{line}");
+    }
 }
 
 #[test]
@@ -293,6 +327,8 @@ fn every_fixture_reads_clean_after_the_gate() {
             ("junos-srx", fathom_ingest::ingest)
         } else if name.starts_with("opnsense") && name.ends_with(".csv") {
             ("opnsense", fathom_ingest::csv::ingest_csv)
+        } else if name.starts_with("bigip") {
+            ("bigip", fathom_ingest::bigip::ingest_bigip)
         } else {
             panic!("{name}: a fixture with no reader named here; add it");
         };
@@ -306,7 +342,7 @@ fn every_fixture_reads_clean_after_the_gate() {
         }
         seen += 1;
     }
-    assert!(seen >= 3, "{seen}");
+    assert!(seen >= 4, "{seen}");
 }
 
 /// Every marker form the gate's grammar reads: each label's, and `<REDACTED>`.

@@ -200,8 +200,8 @@ fn text_no_platform_understands_is_refused_before_storage() {
 #[test]
 fn an_unknown_platform_code_is_a_bad_frame() {
     let mut shell = common::all_booted_shell();
-    // Code 11 is one past the last platform; bit 5 is outside the platform field.
-    for flags in [0x16u8, 0x20, 0x22] {
+    // Code 12 is one past the last platform; bit 5 is outside the platform field.
+    for flags in [0x18u8, 0x20, 0x22] {
         let (code, _) = refusal(&shell.handle(OP_PASTE, &frame(flags, "set system host-name x\n")));
         assert_eq!(code, ERR_PASTE_FRAME, "flags {flags:#04x}");
     }
@@ -880,5 +880,131 @@ fn block_pack_secrets_go_through_the_note_door_and_a_junos_paste() {
         assert!(!contains(&note, s), "the note reply leaks {s}");
         assert!(!contains(&reply, s), "the junos-srx paste reply leaks {s}");
         assert!(!contains(&stored, s), "the junos-srx paste stores {s}");
+    }
+}
+
+/// The synthetic BIG-IP config the ingest tests read (`fathom-ingest/tests/fixtures`), with one
+/// command typed at the tmsh prompt in clear on top, as a person copying a session would.
+fn bigip_paste() -> String {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fathom-ingest/tests/fixtures/bigip-synthetic.conf");
+    format!(
+        "root@(bigip1)(cfg-sync Standalone)(Active)(/Common)(tmos)# modify auth user ops1 password Ops1Clear\n{}",
+        std::fs::read_to_string(fixture).expect("the sample ships")
+    )
+}
+
+const BIGIP_SECRETS: [&str; 6] = [
+    "Ops1Clear",
+    "$M$",
+    "$6$",
+    "Lab-RO-2026",
+    "Trap-C0mm",
+    "K3yFtpPw",
+];
+
+/// F5-4: a BIG-IP's `tmsh list` output is told by its own sniff, read by its own front end, and
+/// no credential reaches the reply or the stored design, by detection or with `bigip` named.
+#[test]
+fn a_bigip_config_is_detected_read_and_no_credential_survives() {
+    for flags in [0, named("bigip")] {
+        let mut shell = common::all_booted_shell();
+        let reply = shell.handle(OP_PASTE, &frame(flags, &bigip_paste()));
+        assert_eq!(platform_of(&reply), "bigip");
+        let stored = shell.handle(OP_EXPORT_PLAIN, &[]);
+        for k in BIGIP_SECRETS {
+            assert!(!contains(&reply, k), "reply leaks {k}");
+            assert!(!contains(&stored, k), "stored design leaks {k}");
+        }
+        for kept in [
+            "bigip-r4600-a.example.net",
+            "vs_web",
+            "web_pool",
+            "self_internal",
+        ] {
+            assert!(contains(&stored, kept), "{kept} was not stored");
+        }
+    }
+}
+
+/// ADR-0044 Rule 2 for BIG-IP: with its secrets file left out, the dictionary names no secret and
+/// the config is refused, nothing stored.
+#[test]
+fn a_bigip_config_with_no_named_secrets_is_refused() {
+    let mut shell = common::all_booted_shell();
+    let reply = shell.handle(
+        OP_DICT,
+        &common::platform_frame_without("bigip", "secrets.yaml"),
+    );
+    assert!(reply.is_empty(), "the stripped dictionary boots");
+    let before = shell.handle(OP_EXPORT_PLAIN, &[]);
+    for flags in [0, named("bigip")] {
+        let (code, detail) = refusal(&shell.handle(OP_PASTE, &frame(flags, &bigip_paste())));
+        assert_eq!(code, ERR_REDACTION_UNPROVEN, "{detail}");
+        assert_eq!(detail, "bigip");
+        assert_eq!(
+            shell.handle(OP_EXPORT_PLAIN, &[]),
+            before,
+            "a refusal stores nothing"
+        );
+    }
+}
+
+/// The same config in a note (`OP_REDACT_TEXT`), which no BIG-IP reader sees: the set-form gates'
+/// shared word rules alone destroy every credential in it.
+#[test]
+fn a_bigip_config_in_a_note_keeps_no_credential() {
+    // What only the BIG-IP reader destroys, by where it stands (the 2026-12-19 review, finding
+    // 7): an iRule's body and an iApp variable's value, which no keyword names.
+    let extra = "sys application service /Common/app1.app/app1 {\n    variables {\n        pool__note {\n            encrypted no\n            value VarPl41n\n        }\n    }\n}\n";
+    let note = common::all_booted_shell().handle(
+        OP_REDACT_TEXT,
+        format!("{}{extra}", bigip_paste()).as_bytes(),
+    );
+    for k in BIGIP_SECRETS
+        .iter()
+        .chain(&["YWRtaW46cGFzc3dvcmQ", "VarPl41n"])
+    {
+        assert!(!contains(&note, k), "the note reply leaks {k}");
+    }
+}
+
+/// The re-check at f4dd490, R2: a person pastes a piece of a config into a note, so its sniff
+/// may not take it: only an iRule and an iApp, the whole of it indented, or every line behind a
+/// list marker. Each still goes through the BIG-IP reader.
+#[test]
+fn a_piece_of_a_bigip_config_in_a_note_keeps_no_credential() {
+    let piece = "ltm rule /Common/r1 {\nwhen HTTP_REQUEST {\n    set tok \"TokN0te1\"\n}\n}\nsys application service /Common/a.app/a {\n    variables {\n        pool__note {\n            encrypted no\n            value VarN0te2\n        }\n    }\n}\n";
+    let indented: String = piece.lines().map(|l| format!("    {l}\n")).collect();
+    let bulleted: String = piece.lines().map(|l| format!("- {l}\n")).collect();
+    for (form, note) in [
+        (
+            "as pasted",
+            format!("Notes from the change window:\n{piece}"),
+        ),
+        ("indented", format!("Notes:\n\n{indented}")),
+        ("bulleted", format!("Notes:\n{bulleted}")),
+    ] {
+        let reply = common::all_booted_shell().handle(OP_REDACT_TEXT, note.as_bytes());
+        for k in ["TokN0te1", "VarN0te2"] {
+            assert!(!contains(&reply, k), "the note reply leaks {k}, {form}");
+        }
+    }
+    // The final re-check of #517: a whole object on one line ends in `}`, and a quoted reply
+    // marks its lines with `>> ` or `| `.
+    let monitor = r#"ltm monitor http /Common/m1 { defaults-from /Common/http send "POST /l\r\n\r\npassword=Zq93Ap" }"#;
+    for (form, note) in [
+        ("one line", format!("From the change window:\n{monitor}\n")),
+        ("quoted", format!(">> {monitor}\n")),
+        ("piped", format!("| {monitor}\n")),
+        (
+            "glued",
+            "ltm rule r1{\nwhen HTTP_REQUEST {\n    set tok \"TokN0te3\"\n}\n}\n".to_owned(),
+        ),
+    ] {
+        let reply = common::all_booted_shell().handle(OP_REDACT_TEXT, note.as_bytes());
+        for k in ["Zq93Ap", "TokN0te3"] {
+            assert!(!contains(&reply, k), "the note reply leaks {k}, {form}");
+        }
     }
 }

@@ -5999,3 +5999,234 @@ async fn my_work_is_what_is_assigned_to_the_person_who_signed_in_in_designs_they
     assert_eq!(someone_elses, nowhere);
     assert_eq!(unreadable, someone_elses);
 }
+
+/// Sign-off ai-drafts: drafting documents is a fifth kind of work. A row stored before it holds
+/// four entries and still passes the database's check and still reads (docs at Ideas); five
+/// pass; anything else does not; and the admin's ceiling, which holds documents at Ideas until
+/// raised, refuses an organisation that sets them higher.
+#[tokio::test]
+async fn drafting_documents_is_a_fifth_kind_of_work_old_rows_still_read_and_the_ceiling_binds() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let me = estate.steward.account.to_string();
+
+    // The database's own check, on the arrays a row may hold.
+    let su = support::superuser_client_on_test_database().await;
+    let ok = |entries: &[&str]| {
+        let su = &su;
+        let list: Vec<String> = entries.iter().map(|e| e.to_string()).collect();
+        async move {
+            su.query_one("SELECT fathom_ai_work_ok($1::text[])", &[&list])
+                .await
+                .expect("the check runs")
+                .get::<_, bool>(0)
+        }
+    };
+    let four = [
+        "design:propose",
+        "plans:propose",
+        "issues:ideas",
+        "doing:off",
+    ];
+    assert!(ok(&[]).await, "a row from before levels");
+    assert!(ok(&four).await, "a row from before documents");
+    let mut five = four.to_vec();
+    five.push("docs:ideas");
+    assert!(ok(&five).await, "a row with documents");
+    five[4] = "docs:propose";
+    assert!(ok(&five).await);
+    assert!(!ok(&four[..3]).await, "three entries");
+    five[4] = "docs:maybe";
+    assert!(!ok(&five).await, "an unknown level");
+    five[4] = "drafts:ideas";
+    assert!(!ok(&five).await, "an unknown kind");
+    five[4] = "docs:ideas";
+    five.push("docs:ideas");
+    assert!(!ok(&five).await, "six entries");
+
+    let path = format!("/organisations/{o}/ai/policy");
+    let policy = |version: i64, work: Json| {
+        canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&me])),
+            ("ceiling", strs(&["layout"])),
+            ("maxDays", Json::Int(90)),
+            ("mayChange", Json::Bool(true)),
+            ("work", work),
+            ("ifVersion", Json::Int(version)),
+        ])
+    };
+    let kinds = |docs: Option<&str>| {
+        let mut v = vec![
+            ("design", s("propose")),
+            ("plans", s("propose")),
+            ("issues", s("ideas")),
+            ("doing", s("off")),
+        ];
+        if let Some(d) = docs {
+            v.push(("docs", s(d)));
+        }
+        canon_obj(v)
+    };
+    // The ceiling holds documents at Ideas: an organisation may not set them to Propose.
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &path,
+        &policy(0, kinds(Some("propose"))),
+    )
+    .await;
+    assert_ne!(
+        status,
+        "200",
+        "documents above the ceiling were taken: {}",
+        text(&body)
+    );
+    // Four kinds, as an older client sends them: taken, and read back with documents at Ideas.
+    let (status, body) = browser(addr, &steward, "POST", &path, &policy(0, kinds(None))).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "GET",
+        &format!("/organisations/{o}/ai"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let overview = obj(&body);
+    let Json::Obj(policy) = &overview["policy"] else {
+        panic!("policy: {}", text(&body))
+    };
+    let Json::Obj(work) = &policy["work"] else {
+        panic!("work: {}", text(&body))
+    };
+    assert_eq!(work.get("docs"), Some(&s("ideas")), "{}", text(&body));
+    assert_eq!(work.get("plans"), Some(&s("propose")));
+    assert_eq!(work.len(), 5);
+    // The admin's ceiling is shown with documents at Ideas too.
+    let Json::Obj(server) = &overview["server"] else {
+        panic!("server: {}", text(&body))
+    };
+    let Json::Obj(ceiling) = &server["work"] else {
+        panic!("ceiling: {}", text(&body))
+    };
+    assert_eq!(ceiling.get("docs"), Some(&s("ideas")), "{}", text(&body));
+}
+
+/// Sign-off ai-drafts: out of the box a connection drafts documents at Ideas, so a proposal of
+/// a runbook is refused in words and nothing is kept; and `whoami` says so.
+#[tokio::test]
+async fn a_runbook_proposal_is_refused_until_the_admin_raises_documents_above_ideas() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let owner = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "drawer",
+        Some(place.network),
+        Capability::Draw,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 81).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses", "notes"])),
+            ("maxDays", Json::Int(90)),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let app_key = a_changing_key(addr, &owner_session, o, &["layout", "addresses", "notes"]).await;
+
+    let (status, body) = ai_call(addr, &app_key, "GET", "/ai/v1/whoami", b"").await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let Json::Obj(in_effect) = &obj(&body)["work"] else {
+        panic!("whoami says what it may do: {}", text(&body))
+    };
+    assert_eq!(in_effect.get("docs"), Some(&s("ideas")), "{}", text(&body));
+    assert_eq!(in_effect.get("plans"), Some(&s("propose")));
+
+    let a = place.design_a;
+    let (version, _, _) = read_for_change(addr, &app_key, a, "Device").await;
+    let runbook = canon(vec![
+        ("version", Json::Int(version)),
+        ("summary", s("Runbook: reload the core switch")),
+        (
+            "operations",
+            Json::Arr(vec![canon_obj(vec![
+                ("op", s("add_node")),
+                ("kind", s("Doc")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("title", s("Reload the core switch")),
+                        (
+                            "body",
+                            s("1. Back up the config.\n2. Reload.\n3. Check the uplinks."),
+                        ),
+                        ("how", s("typed")),
+                        ("kind", s("runbook")),
+                    ]),
+                ),
+            ])]),
+        ),
+    ]);
+    let (status, answer) = ai_call(
+        addr,
+        &app_key,
+        "POST",
+        &format!("/ai/v1/designs/{a}/changes"),
+        &runbook,
+    )
+    .await;
+    assert_ne!(
+        status,
+        "200",
+        "a runbook was proposed at Ideas: {}",
+        text(&answer)
+    );
+    assert!(
+        text(&answer).contains("drafting documents"),
+        "{}",
+        text(&answer)
+    );
+    // Nothing is kept: no idea of this connection's waits on the design.
+    let (status, ideas) = ai_call(
+        addr,
+        &app_key,
+        "GET",
+        &format!("/ai/v1/designs/{a}/recommendations"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&ideas));
+    assert!(
+        !text(&ideas).contains("reload the core switch"),
+        "{}",
+        text(&ideas)
+    );
+}

@@ -60,7 +60,7 @@ use crate::frame::{
 use crate::lex::{Token, TokenKind};
 use crate::redact;
 use crate::shape::{SegId, Stmt, StmtIdx, StmtNode, StmtTree, UnshapedLine};
-use crate::{CaptureScope, IngestOutput, IngestRefusal, ResidueEntry};
+use crate::{IngestOutput, IngestRefusal};
 
 /// Words after which the rest of a line is a credential. Sources for each, by
 /// vendor, are in `corpus/dict/README-omada-sw.md`.
@@ -386,11 +386,11 @@ fn pager_end(text: &str) -> Option<usize> {
 /// One word, located in the capture. A quoted word's `text` and `span` are
 /// what is inside its quotes; `raw` is where its first byte (the quote) is.
 #[derive(Debug, Clone)]
-struct Word {
-    span: ByteSpan,
-    raw: u32,
-    text: String,
-    quoted: bool,
+pub(crate) struct Word {
+    pub(crate) span: ByteSpan,
+    pub(crate) raw: u32,
+    pub(crate) text: String,
+    pub(crate) quoted: bool,
 }
 
 /// What separates words: any whitespace, `NBSP` included (a paste from a web
@@ -401,7 +401,7 @@ fn is_gap(c: char) -> bool {
     c.is_whitespace() || c.is_control()
 }
 
-fn words(capture: &str, span: ByteSpan) -> Vec<Word> {
+pub(crate) fn words(capture: &str, span: ByteSpan) -> Vec<Word> {
     let text = frame::slice(capture, span);
     let at = |i: usize| span.start + i as u32;
     let mut out = Vec::new();
@@ -464,7 +464,7 @@ fn words(capture: &str, span: ByteSpan) -> Vec<Word> {
 
 /// One physical line per logical line. Whether a terminal hard-wraps a long
 /// line is open (README-omada-sw.md); [`WRAP_WIDTH`] says what is assumed.
-fn logical_lines(capture: &str) -> Vec<LogicalLine> {
+pub(crate) fn logical_lines(capture: &str) -> Vec<LogicalLine> {
     let mut lines = Vec::new();
     let mut start = 0u32;
     let mut spans = Vec::new();
@@ -494,9 +494,9 @@ fn logical_lines(capture: &str) -> Vec<LogicalLine> {
 }
 
 /// A path segment: its text and the bytes it was read from.
-type Seg = (String, Token);
+pub(crate) type Seg = (String, Token);
 
-fn seg(w: &Word) -> Seg {
+pub(crate) fn seg(w: &Word) -> Seg {
     (w.text.clone(), bare(w.span))
 }
 
@@ -579,7 +579,7 @@ fn svi_parts(rest: &[Word], prefix: &str) -> Vec<Seg> {
 ///
 /// `snmp-server` matches at the end of a word too, so a prompt this reader did
 /// not recognise (`(SW#1) (Config)#snmp-server`) still leaves the rule in force.
-fn secret_from(ws: &[Word]) -> Option<usize> {
+pub(crate) fn secret_from(ws: &[Word]) -> Option<usize> {
     let host = ws.windows(2).position(|p| {
         matches!(p, [a, b] if a.text.to_ascii_lowercase().ends_with("snmp-server") && b.text.eq_ignore_ascii_case("host"))
     });
@@ -615,13 +615,13 @@ fn secret_from(ws: &[Word]) -> Option<usize> {
 /// itself this long carries the rule on to the line after it.
 const WRAP_WIDTH: usize = 79;
 
-fn wrappable(capture: &str, span: ByteSpan) -> bool {
+pub(crate) fn wrappable(capture: &str, span: ByteSpan) -> bool {
     frame::slice(capture, span).trim_end().chars().count() >= WRAP_WIDTH
 }
 
 /// Whether a long line and the line after it, read as one with or without a
 /// space at the break, carry a credential keyword.
-fn joined_secret(long: &str, next: &str) -> bool {
+pub(crate) fn joined_secret(long: &str, next: &str) -> bool {
     ["", " "].iter().any(|gap| {
         let joined = format!("{long}{gap}{next}");
         let all = ByteSpan {
@@ -731,21 +731,15 @@ fn ingest_dialect(
 
         if continues {
             // Possibly the wrapped rest of a credential: destroyed whole.
-            let lead = frame::slice(&capture, span).len()
-                - frame::slice(&capture, span).trim_start().len();
-            let whole = ByteSpan {
-                start: span.start + lead as u32,
-                end: span.start + (lead + text.len()) as u32,
-            };
-            let n = node(&mut tree, &mut intern, text, span, line.ordinal, true);
-            forced.push((stmts.len(), 0));
-            stmts.push(Stmt {
-                line: line.ordinal,
+            destroy_line(
+                &capture,
                 span,
-                path: vec![n],
-                tokens: vec![bare(whole)],
-                list_pos: 0,
-            });
+                line.ordinal,
+                &mut tree,
+                &mut intern,
+                &mut stmts,
+                &mut forced,
+            );
             may_continue = wrappable(&capture, span);
             outcomes.push(Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }));
             continue;
@@ -967,41 +961,9 @@ fn ingest_dialect(
     );
     let fragment = bind::bind(&tree, &stmts, &matches, dict, &mut outcomes);
 
-    let mut ledger = frame::LineLedger {
-        capture_len: 0,
-        lines: Vec::new(),
-    };
-    frame::build_ledger(&mut ledger, &capture, &lines, &gated.spans, &outcomes);
-    frame::assert_invariant_l(&ledger);
-
-    let residue = ledger
-        .lines
-        .iter()
-        .filter(|e| {
-            matches!(
-                e.outcome,
-                LineOutcome::Unmapped { .. }
-                    | LineOutcome::Unshaped { .. }
-                    | LineOutcome::Quarantined { .. }
-            )
-        })
-        .map(|e| ResidueEntry {
-            ordinal: e.ordinal,
-            span: e.span,
-            outcome: e.outcome.clone(),
-        })
-        .collect();
-
-    Ok(IngestOutput {
-        capture: redact::RedactedCapture::seal(capture),
-        ledger,
-        residue,
-        drops: gated.drops,
-        fragment,
-        scope: CaptureScope::Fragment,
-        uses_groups: false,
-        truncated: false,
-    })
+    Ok(crate::line_read(
+        capture, &lines, gated, &outcomes, fragment,
+    ))
 }
 
 /// A line whose last two words are `vlan` and what may be a VLAN list.
@@ -1056,17 +1018,46 @@ fn vlan_list(text: &str, span: ByteSpan) -> Option<Vec<(String, ByteSpan)>> {
     Some(out)
 }
 
-fn bare(span: ByteSpan) -> Token {
+pub(crate) fn bare(span: ByteSpan) -> Token {
     Token {
         kind: TokenKind::Bare,
         span,
     }
 }
 
+/// A line destroyed whole, whatever it says: one statement of one segment, the line without
+/// its surrounding whitespace, which the gate destroys whatever any detector says.
+pub(crate) fn destroy_line(
+    capture: &str,
+    span: ByteSpan,
+    line: LineOrdinal,
+    tree: &mut StmtTree,
+    intern: &mut BTreeMap<String, SegId>,
+    stmts: &mut Vec<Stmt>,
+    forced: &mut Vec<(usize, usize)>,
+) {
+    let all = frame::slice(capture, span);
+    let text = all.trim();
+    let lead = all.len() - all.trim_start().len();
+    let whole = ByteSpan {
+        start: span.start + lead as u32,
+        end: span.start + (lead + text.len()) as u32,
+    };
+    let n = node(tree, intern, text, span, line, true);
+    forced.push((stmts.len(), 0));
+    stmts.push(Stmt {
+        line,
+        span,
+        path: vec![n],
+        tokens: vec![bare(whole)],
+        list_pos: 0,
+    });
+}
+
 /// One fresh arena node per path position per statement, for the reason
 /// `csv.rs`'s `node` gives: the gate re-points a redacted node, and a shared
 /// node would redact every statement that shares it.
-fn node(
+pub(crate) fn node(
     tree: &mut StmtTree,
     intern: &mut BTreeMap<String, SegId>,
     text: &str,

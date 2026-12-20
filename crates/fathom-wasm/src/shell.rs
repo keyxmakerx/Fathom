@@ -231,6 +231,19 @@ impl Shell {
                 Some(p) => p == "eos",
                 None => fathom_ingest::blockcfg::looks_like_eos(text),
             };
+        // An F5 BIG-IP's `tmsh list` output or `bigip.conf`: `ltm virtual NAME {` and the
+        // other module-type-name openers only BIG-IP writes.
+        let bigip = !table
+            && !export
+            && !backup
+            && !host
+            && !switch
+            && !unifi
+            && !eos
+            && match hint {
+                Some(p) => p == "bigip",
+                None => fathom_ingest::bigip::looks_like_bigip(text),
+            };
         let (ingest, platform) = if opnsense_xml {
             let Some(dict) = self.dicts.get("opnsense") else {
                 return missing("OPNsense");
@@ -272,6 +285,12 @@ impl Shell {
                 return missing("Arista EOS");
             };
             let read = fathom_ingest::blockcfg::ingest_eos(text, dict).map_err(refuse)?;
+            (read, dict.platform().to_owned())
+        } else if bigip {
+            let Some(dict) = self.dicts.get("bigip") else {
+                return missing("F5 BIG-IP");
+            };
+            let read = fathom_ingest::bigip::ingest_bigip(text, dict).map_err(refuse)?;
             (read, dict.platform().to_owned())
         } else if export {
             let Some(dict) = self.dicts.get("routeros") else {
@@ -385,7 +404,9 @@ impl Shell {
     /// their readers also ask (`raw_walk`'s words, `Statement`, `sa_key`), proved entry by entry
     /// by `dict::tests::every_block_pack_secret_is_caught_by_every_gate`. Their readers are not
     /// run over a note: a later reader would sketch a whole line an earlier pass had already
-    /// redacted in place.
+    /// redacted in place. BIG-IP is the exception: a note holding any tmsh object line, indented
+    /// or behind a list marker, is read by its own reader first, because what it destroys by
+    /// place (scripts, iApp variables) has no word a set-form gate could catch it by.
     /// Writes nothing: `self.estate` is untouched on success or refusal.
     fn redact_text(&self, req: &[u8]) -> Vec<u8> {
         let mut dicts = self
@@ -401,6 +422,20 @@ impl Shell {
         }
         let mut text = req.to_vec();
         let mut drops = Vec::new();
+        // A BIG-IP config in a note goes through its own reader first: its scripts, its iApp
+        // variables and its other containers are destroyed by where they stand, which no
+        // set-form gate can see. The set-form gates then read what it left.
+        if let Some(bigip) = self.dicts.get("bigip") {
+            if fathom_ingest::bigip::looks_like_bigip_fragment(&text) {
+                match fathom_ingest::bigip::ingest_bigip(&text, bigip) {
+                    Ok(out) => {
+                        drops.extend(drop_rows(&out.drops));
+                        text = out.capture.text().as_bytes().to_vec();
+                    }
+                    Err(e) => return protocol::encode_error(ERR_INGEST_REFUSED, &refusal_text(e)),
+                }
+            }
+        }
         for (_, dict) in dicts {
             match fathom_ingest::redact_only(&text, dict) {
                 Ok(out) => {
@@ -3342,13 +3377,20 @@ fn field_name(key: fathom_ir::bag::FieldKey) -> &'static str {
 /// The comma-joined detectors that fired on one destroyed value (`14` §9.2:
 /// "redacted once and the manifest records both reasons").
 /// Platforms read by a front end of their own (the rules CSV, a RouterOS export,
-/// a pfSense backup, a Linux host's `ip` output, a TP-Link, UniFi or Arista config),
+/// a pfSense backup, a Linux host's `ip` output, a TP-Link, UniFi, Arista or BIG-IP config),
 /// never by the set-form shaper: detection, a named set-form platform and
 /// `OP_REDACT_TEXT` all skip them.
 fn is_own_front_end(platform: &str) -> bool {
     matches!(
         platform,
-        "opnsense" | "routeros" | "pfsense" | "linux-host" | "omada-sw" | "unifi-sw" | "eos"
+        "opnsense"
+            | "routeros"
+            | "pfsense"
+            | "linux-host"
+            | "omada-sw"
+            | "unifi-sw"
+            | "eos"
+            | "bigip"
     )
 }
 

@@ -1613,9 +1613,16 @@ async fn register(
     // Ticked, a new connection may do whatever the organisation and the server allow, and
     // follows them as they change; unticked, it sends ideas only. Its owner narrows it after.
     let work = if input.may_change {
-        Levels([ai_work::Level::Propose; 4])
+        // Drafting documents starts at Ideas whatever else is ticked (sign-off ai-drafts).
+        Levels([
+            ai_work::Level::Propose,
+            ai_work::Level::Propose,
+            ai_work::Level::Propose,
+            ai_work::Level::Propose,
+            ai_work::Level::Ideas,
+        ])
     } else {
-        Levels([ai_work::Level::Ideas; 4])
+        Levels([ai_work::Level::Ideas; 5])
     };
     if !DAYS.contains(&input.days) || input.days > policy.max_days {
         return Err(AiError::NotAllowed(
@@ -2700,7 +2707,7 @@ pub fn in_effect(key: &AiKey, policy: &Policy, site: &Levels) -> Json {
     let levels = if live {
         site.min(&policy.levels()).min(&key.levels())
     } else {
-        Levels([ai_work::Level::Off; 4])
+        Levels([ai_work::Level::Off; 5])
     };
     let sees: Vec<String> = tiers(key, policy)
         .iter()
@@ -4047,7 +4054,7 @@ mod tests {
         policy.allowed = true;
         policy.makers = vec!["a".into()];
         policy.ceiling = vec!["layout".into(), "addresses".into()];
-        policy.work = Levels([Ideas, Propose, Propose, Propose]).to_strs();
+        policy.work = Levels([Ideas, Propose, Propose, Propose, Propose]).to_strs();
         let key = AiKey {
             organisation: String::new(),
             id: String::new(),
@@ -4073,9 +4080,9 @@ mod tests {
             ai_account: None,
             owner_email: String::new(),
             may_change: false,
-            work: Levels([Propose, Propose, Ideas, Propose]).to_strs(),
+            work: Levels([Propose, Propose, Ideas, Propose, Propose]).to_strs(),
         };
-        let site = Levels([Propose, Propose, Propose, Off]);
+        let site = Levels([Propose, Propose, Propose, Off, Ideas]);
         let out = in_effect(&key, &policy, &site);
         assert_eq!(
             out.to_canonical_bytes(),
@@ -4089,7 +4096,8 @@ mod tests {
                             ("design", "ideas"),
                             ("plans", "propose"),
                             ("issues", "ideas"),
-                            ("doing", "off")
+                            ("doing", "off"),
+                            ("docs", "ideas")
                         ]
                         .iter()
                         .map(|(k, v)| (k.to_string(), s(v)))

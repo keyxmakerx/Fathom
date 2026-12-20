@@ -59,7 +59,7 @@ use crate::frame::{
 use crate::lex::{Token, TokenKind};
 use crate::redact;
 use crate::shape::{SegId, Stmt, StmtIdx, StmtNode, StmtTree, UnshapedLine};
-use crate::{CaptureScope, IngestOutput, IngestRefusal, ResidueEntry};
+use crate::{IngestOutput, IngestRefusal};
 
 /// The two verbs an export writes. Everything else (`remove`, `:if`, `print`)
 /// is a line this reader names on the residue list rather than guesses at.
@@ -745,41 +745,9 @@ pub fn ingest_routeros(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, 
     );
     let fragment = bind::bind(&tree, &stmts, &matches, dict, &mut outcomes);
 
-    let mut ledger = frame::LineLedger {
-        capture_len: 0,
-        lines: Vec::new(),
-    };
-    frame::build_ledger(&mut ledger, &capture, &lines, &gated.spans, &outcomes);
-    frame::assert_invariant_l(&ledger);
-
-    let residue = ledger
-        .lines
-        .iter()
-        .filter(|e| {
-            matches!(
-                e.outcome,
-                LineOutcome::Unmapped { .. }
-                    | LineOutcome::Unshaped { .. }
-                    | LineOutcome::Quarantined { .. }
-            )
-        })
-        .map(|e| ResidueEntry {
-            ordinal: e.ordinal,
-            span: e.span,
-            outcome: e.outcome.clone(),
-        })
-        .collect();
-
-    Ok(IngestOutput {
-        capture: redact::RedactedCapture::seal(capture),
-        ledger,
-        residue,
-        drops: gated.drops,
-        fragment,
-        scope: CaptureScope::Fragment,
-        uses_groups: false,
-        truncated: false,
-    })
+    Ok(crate::line_read(
+        capture, &lines, gated, &outcomes, fragment,
+    ))
 }
 
 fn section_tokens(section: &[(String, ByteSpan)]) -> Vec<(String, Token)> {

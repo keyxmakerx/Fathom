@@ -62,7 +62,7 @@ use crate::frame::{
 use crate::lex::{Token, TokenKind};
 use crate::redact;
 use crate::shape::{SegId, Stmt, StmtIdx, StmtNode, StmtTree, UnshapedLine};
-use crate::{CaptureScope, IngestOutput, IngestRefusal, ResidueEntry};
+use crate::{IngestOutput, IngestRefusal};
 
 /// Indented lines read as attributes. `link/…` (`link/ether`, `link/none`,
 /// `link/loopback`) is matched by its prefix.
@@ -462,41 +462,9 @@ pub fn ingest_iproute(paste: &[u8], dict: &Dictionary) -> Result<IngestOutput, I
     );
     let fragment = bind::bind(&tree, &stmts, &matches, dict, &mut outcomes);
 
-    let mut ledger = frame::LineLedger {
-        capture_len: 0,
-        lines: Vec::new(),
-    };
-    frame::build_ledger(&mut ledger, &capture, &lines, &gated.spans, &outcomes);
-    frame::assert_invariant_l(&ledger);
-
-    let residue = ledger
-        .lines
-        .iter()
-        .filter(|e| {
-            matches!(
-                e.outcome,
-                LineOutcome::Unmapped { .. }
-                    | LineOutcome::Unshaped { .. }
-                    | LineOutcome::Quarantined { .. }
-            )
-        })
-        .map(|e| ResidueEntry {
-            ordinal: e.ordinal,
-            span: e.span,
-            outcome: e.outcome.clone(),
-        })
-        .collect();
-
-    Ok(IngestOutput {
-        capture: redact::RedactedCapture::seal(capture),
-        ledger,
-        residue,
-        drops: gated.drops,
-        fragment,
-        scope: CaptureScope::Fragment,
-        uses_groups: false,
-        truncated: false,
-    })
+    Ok(crate::line_read(
+        capture, &lines, gated, &outcomes, fragment,
+    ))
 }
 
 /// `<BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP …`.

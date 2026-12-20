@@ -10,11 +10,13 @@
 //! - a connection's owner narrows their own connection, and a Steward may narrow it too
 //!   (`ai_keys.work`).
 //!
-//! The strictest of the three wins, at every request. Four kinds of work:
+//! The strictest of the three wins, at every request. Five kinds of work:
 //!
 //! - **design**: devices, ports, cables, racks, notes, stock: everything that is not below;
 //! - **plans**: drafting maintenance plans and their steps;
 //! - **issues**: troubleshooting, opening "It's down" issues and adding and answering steps;
+//! - **docs**: drafting documents, a runbook or an incident write-up (`Doc`), added in 2026-12 (sign-off
+//!   ai-drafts); a row written before it reads as Ideas;
 //! - **doing**: working through a plan, the record of what really happened: a plan's stage,
 //!   outcome and record, a step's state, when it was done and what it was before and after,
 //!   and an issue's stage and outcome. Off unless the admin and a Steward both allow it.
@@ -36,9 +38,31 @@ pub enum Work {
     Plans,
     Issues,
     Doing,
+    /// Drafting documents: a runbook, an incident write-up (sign-off ai-drafts, 2026-12).
+    Docs,
 }
 
-pub const WORKS: [Work; 4] = [Work::Design, Work::Plans, Work::Issues, Work::Doing];
+pub const WORKS: [Work; 5] = [
+    Work::Design,
+    Work::Plans,
+    Work::Issues,
+    Work::Doing,
+    Work::Docs,
+];
+
+/// What `docs` reads as in a row written before it: Ideas, but never more than the most the
+/// four it had allowed, so a row with everything Off still sends nothing.
+fn before_docs(four: &[Level; 5]) -> Level {
+    let most = four[..BEFORE_DOCS]
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(Level::Off);
+    Level::Ideas.min(most)
+}
+
+/// How many entries a row written before `docs` holds: those four read, `docs` as Ideas.
+const BEFORE_DOCS: usize = 4;
 
 impl Work {
     pub fn as_str(self) -> &'static str {
@@ -47,6 +71,7 @@ impl Work {
             Work::Plans => "plans",
             Work::Issues => "issues",
             Work::Doing => "doing",
+            Work::Docs => "docs",
         }
     }
 
@@ -61,6 +86,7 @@ impl Work {
             Work::Plans => "drafting maintenance plans",
             Work::Issues => "troubleshooting",
             Work::Doing => "working through a plan",
+            Work::Docs => "drafting documents",
         }
     }
 }
@@ -93,12 +119,17 @@ impl Level {
 
 /// One level for each kind of work, in [`WORKS`] order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Levels(pub [Level; 4]);
+pub struct Levels(pub [Level; 5]);
 
 impl Levels {
     /// What the server allows when its admin set nothing: proposals at all but `doing`.
-    pub const SITE_DEFAULT: Levels =
-        Levels([Level::Propose, Level::Propose, Level::Propose, Level::Off]);
+    pub const SITE_DEFAULT: Levels = Levels([
+        Level::Propose,
+        Level::Propose,
+        Level::Propose,
+        Level::Off,
+        Level::Ideas,
+    ]);
 
     /// A row written before levels existed, read from its one "may propose changes" tick.
     pub fn from_tick(may_change: bool) -> Levels {
@@ -107,7 +138,7 @@ impl Levels {
         } else {
             Level::Ideas
         };
-        Levels([l, l, l, Level::Off])
+        Levels([l, l, l, Level::Off, Level::Ideas.min(l)])
     }
 
     pub fn get(&self, w: Work) -> Level {
@@ -149,16 +180,20 @@ impl Levels {
     /// From a stored column; `None` when it is empty (a row from before levels) or not one
     /// spelling of four.
     pub fn from_strs(stored: &[String]) -> Option<Levels> {
-        if stored.len() != WORKS.len() {
+        if stored.len() != WORKS.len() && stored.len() != BEFORE_DOCS {
             return None;
         }
-        let mut out = [Level::Off; 4];
+        // A row from before `docs` has no entry for it: Ideas, the level a new connection gets.
+        let mut out = [Level::Ideas; 5];
         for (i, (s, w)) in stored.iter().zip(WORKS).enumerate() {
             let (k, l) = s.split_once(':')?;
             if k != w.as_str() {
                 return None;
             }
             out[i] = Level::parse(l)?;
+        }
+        if stored.len() == BEFORE_DOCS {
+            out[Work::Docs as usize] = before_docs(&out);
         }
         Some(Levels(out))
     }
@@ -181,15 +216,20 @@ impl Levels {
     /// From the API: every kind named once with a level.
     pub fn from_json(j: &Json) -> Option<Levels> {
         let Json::Obj(m) = j else { return None };
-        if m.len() != WORKS.len() {
+        // A client from before `docs` names four kinds; `docs` is then Ideas.
+        if m.len() != WORKS.len() && m.len() != BEFORE_DOCS {
             return None;
         }
-        let mut out = [Level::Off; 4];
+        let mut out = [Level::Ideas; 5];
         for (i, w) in WORKS.iter().enumerate() {
             match m.get(w.as_str()) {
                 Some(Json::Str(s)) => out[i] = Level::parse(s)?,
+                None if i == Work::Docs as usize && m.len() == BEFORE_DOCS => {}
                 _ => return None,
             }
+        }
+        if m.len() == BEFORE_DOCS {
+            out[Work::Docs as usize] = before_docs(&out);
         }
         Some(Levels(out))
     }
@@ -229,6 +269,7 @@ pub fn work_of_node(kind: NodeKind) -> Work {
     match kind {
         NodeKind::MaintenancePlan | NodeKind::PlanStep => Work::Plans,
         NodeKind::Issue | NodeKind::IssueStep => Work::Issues,
+        NodeKind::Doc => Work::Docs,
         _ => Work::Design,
     }
 }
@@ -238,6 +279,7 @@ pub fn work_of_edge(kind: EdgeKind) -> Work {
     match kind {
         EdgeKind::HasStep => Work::Plans,
         EdgeKind::HasIssueStep => Work::Issues,
+        EdgeKind::DocOn => Work::Docs,
         _ => Work::Design,
     }
 }
@@ -315,7 +357,7 @@ impl Rules {
     /// No narrowing beyond the tiers: every kind proposable, every kind and field, 20 removals.
     pub fn open() -> Rules {
         Rules {
-            levels: Levels([Level::Propose; 4]),
+            levels: Levels([Level::Propose; 5]),
             only: Only::default(),
             max_removals: MAX_REMOVALS as usize,
         }
@@ -329,20 +371,113 @@ mod tests {
     #[test]
     fn the_strictest_level_wins_kind_by_kind() {
         let site = Levels::SITE_DEFAULT;
-        let org = Levels([Level::Ideas, Level::Propose, Level::Propose, Level::Propose]);
-        let key = Levels([Level::Propose, Level::Off, Level::Propose, Level::Propose]);
+        let org = Levels([
+            Level::Ideas,
+            Level::Propose,
+            Level::Propose,
+            Level::Propose,
+            Level::Propose,
+        ]);
+        let key = Levels([
+            Level::Propose,
+            Level::Off,
+            Level::Propose,
+            Level::Propose,
+            Level::Propose,
+        ]);
         let eff = site.min(&org).min(&key);
         assert_eq!(
             eff,
-            Levels([Level::Ideas, Level::Off, Level::Propose, Level::Off])
+            Levels([
+                Level::Ideas,
+                Level::Off,
+                Level::Propose,
+                Level::Off,
+                Level::Ideas
+            ]),
+            "drafting documents is at most Ideas at the site until its admin raises it"
         );
-        assert!(!org.within(&site), "doing is off at the site");
+        assert!(
+            !org.within(&site),
+            "doing is off and docs is Ideas at the site"
+        );
         assert!(eff.within(&site));
+    }
+
+    /// A row stored before `docs` holds four entries: it still reads, with `docs` at Ideas
+    /// whatever the other four say, and the admin's ceiling is checked against all five.
+    #[test]
+    fn a_row_from_before_docs_reads_with_docs_at_ideas_and_the_ceiling_binds_it() {
+        let old: Vec<String> = [
+            "design:propose",
+            "plans:propose",
+            "issues:ideas",
+            "doing:off",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let read = Levels::from_strs(&old).expect("a four-entry row still reads");
+        assert_eq!(read.get(Work::Docs), Level::Ideas);
+        assert_eq!(read.get(Work::Plans), Level::Propose);
+        // Five entries as stored now, and four named by an older client.
+        assert_eq!(read.to_strs().len(), 5);
+        let older_client = Json::Obj(
+            [
+                ("design", "propose"),
+                ("plans", "propose"),
+                ("issues", "ideas"),
+                ("doing", "off"),
+            ]
+            .iter()
+            .map(|(k, v)| (k.to_string(), Json::Str(v.to_string())))
+            .collect(),
+        );
+        assert_eq!(Levels::from_json(&older_client), Some(read));
+        // A row that had everything Off still sends nothing: documents do not switch it on.
+        let off: Vec<String> = ["design:off", "plans:off", "issues:off", "doing:off"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let none = Levels::from_strs(&off).expect("an all-off row reads");
+        assert_eq!(none.get(Work::Docs), Level::Off);
+        assert!(!none.any_ideas());
+        // Three, six or a wrong order is nothing.
+        assert_eq!(Levels::from_strs(&old[..3]), None);
+        let mut six = read.to_strs();
+        six.push("docs:ideas".into());
+        assert_eq!(Levels::from_strs(&six), None);
+        // The default ceiling holds documents at Ideas: an organisation may not raise them.
+        let org = Levels([Level::Propose; 5]);
+        assert!(!org.within(&Levels::SITE_DEFAULT));
+        let raised = Levels([
+            Level::Propose,
+            Level::Propose,
+            Level::Propose,
+            Level::Off,
+            Level::Propose,
+        ]);
+        assert!(raised.within(&raised));
+        assert_eq!(
+            Levels::SITE_DEFAULT.min(&raised).get(Work::Docs),
+            Level::Ideas
+        );
+        // A document is its own kind of work, apart from the design.
+        assert_eq!(work_of_node(NodeKind::Doc), Work::Docs);
+        assert_eq!(work_of_node_field(NodeKind::Doc, "body"), Work::Docs);
+        assert_eq!(work_of_edge(EdgeKind::DocOn), Work::Docs);
+        assert_eq!(work_of_node(NodeKind::Device), Work::Design);
     }
 
     #[test]
     fn a_stored_spelling_round_trips_and_anything_else_reads_as_none() {
-        let l = Levels([Level::Propose, Level::Ideas, Level::Off, Level::Off]);
+        let l = Levels([
+            Level::Propose,
+            Level::Ideas,
+            Level::Off,
+            Level::Off,
+            Level::Ideas,
+        ]);
         assert_eq!(Levels::from_strs(&l.to_strs()), Some(l));
         assert_eq!(Levels::from_json(&l.to_json()), Some(l));
         assert_eq!(Levels::from_strs(&[]), None);

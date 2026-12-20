@@ -13,6 +13,7 @@ export const WORK_WORDS: Record<AiWork, { name: string; note: string }> = {
   plans: { name: 'Draft maintenance plans', note: 'a plan and its steps' },
   issues: { name: 'Troubleshoot', note: '“It’s down” issues, adding and answering steps' },
   doing: { name: 'Work through a plan', note: 'mark steps done or went differently, record how it went' },
+  docs: { name: 'Draft documents', note: 'a runbook or an incident write-up, shown as a draft for you to accept' },
 };
 
 export const LEVEL_WORDS: Record<AiLevel, string> = { off: 'Off', ideas: 'Ideas', propose: 'Proposes' };
@@ -24,7 +25,7 @@ export const lower = (a: AiLevel, b: AiLevel): AiLevel => (RANK[a] <= RANK[b] ? 
 
 /** Kind by kind, the stricter of the two. */
 export function lowerAll(a: WorkLevels, b: WorkLevels): WorkLevels {
-  return { design: lower(a.design, b.design), plans: lower(a.plans, b.plans), issues: lower(a.issues, b.issues), doing: lower(a.doing, b.doing) };
+  return { design: lower(a.design, b.design), plans: lower(a.plans, b.plans), issues: lower(a.issues, b.issues), doing: lower(a.doing, b.doing), docs: lower(a.docs, b.docs) };
 }
 
 /** One sentence: which kinds of work an AI may propose, which it may only send ideas for. */
