@@ -1063,6 +1063,137 @@ fn module_lines_in_a_quote_never_end_an_unsettled_stretch() {
     assert!(residual <= RESIDUAL, "the residual grew to {residual}");
 }
 
+/// #524's last check: a quote opened plainly is tracked through every line, a lone `}` read
+/// outside it included (A), and a quote opens a value only at the start of a word, one in the
+/// middle of a word holding the stretch to the end of the paste (B, and `\\"`). Every run of one
+/// to four of six lines that move the quote, after a plain opening, in four objects with a place
+/// rule and with two closings (12,432 pastes), then a monitor whose `args` is read in clear only
+/// if a quote is wrongly left open or wrongly closed: none leaves `Mf9y`.
+#[test]
+fn a_plain_quote_is_tracked_through_every_line_of_a_stretch() {
+    let objects = [
+        ("ltm monitor external /Common/e {", "    args \"ops Mf9y\""),
+        (
+            "ltm data-group internal /Common/dg {",
+            "    records { k1 { data Mf9y } }",
+        ),
+        (
+            "ltm monitor http /Common/m {",
+            "    send \"GET /\\r\\nX-Tok: Mf9y\\r\\n\"",
+        ),
+        (
+            "ltm policy /Common/p {",
+            "    rules { r1 { conditions { 0 { http-cookie name s values { Mf9y } } } } }",
+        ),
+    ];
+    let moves = [
+        "\"",
+        "}",
+        "net admin on-call {bob}",
+        "end\" 5\" \"cont",
+        "end\" {a\"b} \"cont",
+        "a \\\\\" b",
+    ];
+    let mut runs: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut all: Vec<Vec<&str>> = Vec::new();
+    for _ in 0..4 {
+        runs = runs
+            .iter()
+            .flat_map(|r| {
+                moves.iter().map(move |m| {
+                    let mut r = r.clone();
+                    r.push(*m);
+                    r
+                })
+            })
+            .collect();
+        all.extend(runs.iter().cloned());
+    }
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    // The check's own repros: A, B twice, and `\\"`; then A in a data group, where no quote
+    // after the stretch's wrong end would unsettle a line of its own.
+    for paste in [
+        "ltm data-group internal /Common/dg {\n    description \"Notes:\nnet admin on-call {bob}\n\"\n    rules {\n}\n\"\n}\nnet admin on-call {bob}\n\"\n    records { k1 { data Mf9y } }\n}\n",
+        "ltm monitor external /Common/e6 {\n    description \"Notes:\nnet admin on-call {bob}\n\"\n    rules {\n}\n\"\n}\nnet admin on-call {bob}\n\"\n    args \"ops Mf9y\"\n}\n",
+        "ltm monitor external /Common/e7 {\n    description \"Notes:\nnet admin on-call {bob}\nend\" 5\" \"cont\n}\nsys ops team contact {\ndone\"\n    args \"ops Mf9y\"\n}\n",
+        "ltm monitor external /Common/e8 {\n    description \"Notes:\nnet admin on-call {bob}\nend\" {a\"b} \"cont\n}\nsys ops team contact {\ndone\"\n    args \"ops Mf9y\"\n}\n",
+        "ltm monitor external /Common/e9 {\n    description \"Notes:\nnet admin on-call {bob}\n\"\n    rules {\na \\\\\" b\n\"\n}\nnet admin on-call {bob}\n\"\n    args \"ops Mf9y\"\n}\n",
+    ] {
+        let out = ingest_bigip(paste.as_bytes(), &dict).expect("within the caps");
+        let text = out.capture.text().to_owned();
+        assert!(!text.contains("Mf9y"), "`Mf9y` survives\n{paste}\n---\n{text}");
+    }
+    let mut read_count = 0;
+    for (head, secret) in objects {
+        for run in &all {
+            for closing in ["end\"", "\""] {
+                let paste = format!(
+                    "{head}\n    description \"Notes:\nnet admin on-call {{bob}}\n{}\n{closing}\n{secret}\n}}\nltm monitor external /Common/e2 {{\ndone\"\n    args \"ops Kq7z\"\n}}\n",
+                    run.join("\n")
+                );
+                let out = ingest_bigip(paste.as_bytes(), &dict).expect("within the caps");
+                let text = out.capture.text().to_owned();
+                let lines: Vec<&str> = paste.lines().collect();
+                let states = tmsh_reading(&lines);
+                for (at, line) in lines.iter().enumerate() {
+                    let Some(word) = ["Mf9y", "Kq7z"].into_iter().find(|w| line.contains(w)) else {
+                        continue;
+                    };
+                    // Inside an object by tmsh's own reading, or where nothing is known: the
+                    // place rule's value must not be read. Inside a quoted value it is that
+                    // value's text, and after its object closed it belongs to none.
+                    let owned = match states.get(at).copied().flatten() {
+                        None => true,
+                        Some((open, depth)) => !open && depth >= 1,
+                    };
+                    assert!(
+                        !(owned && text.contains(word)),
+                        "`{word}` survives\n{paste}\n---\n{text}"
+                    );
+                }
+                read_count += 1;
+            }
+        }
+    }
+    assert_eq!(read_count, 12_432);
+}
+
+/// tmsh's own reading of a paste, the truth the reader must not contradict: at the start of each
+/// line, whether a quoted value is open and how many braces deep it is. A quote not escaped by a
+/// backslash closes an open value, and opens one only at the start of a word; a brace counts only
+/// outside a value. `None` from the first quote in the middle of a word on, where nothing is known.
+fn tmsh_reading(lines: &[&str]) -> Vec<Option<(bool, i32)>> {
+    let mut states = Vec::with_capacity(lines.len());
+    let (mut open, mut depth, mut known) = (false, 0i32, true);
+    for line in lines {
+        states.push(known.then_some((open, depth)));
+        let mut escaped = false;
+        let mut word_start = true;
+        for c in line.chars() {
+            if !known {
+                break;
+            }
+            if escaped {
+                escaped = false;
+                word_start = false;
+                continue;
+            }
+            match c {
+                '\\' => escaped = true,
+                '"' if open => open = false,
+                '"' if word_start => open = true,
+                '"' => known = false,
+                '{' if !open => depth += 1,
+                '}' if !open => depth -= 1,
+                _ => {}
+            }
+            word_start = c.is_whitespace();
+        }
+    }
+    states
+}
+
 /// What the heuristic for a quote opened on a line holding `\"` reads in clear, measured
 /// 2026-12-20: it may only shrink.
 const RESIDUAL: usize = 600;

@@ -1187,11 +1187,20 @@ pub(crate) fn gate_with_decoded(
 
     // Every span recorded from here on is in post-redaction coordinates
     // (`14` §9.5).
+    let shifts = shifts_before(&kept);
     let spans: Vec<ByteSpan> = lines
         .iter()
         .map(|line| ByteSpan {
-            start: remap(line.pieces.first().map(|p| p.start).unwrap_or(0), &kept),
-            end: remap(line.pieces.last().map(|p| p.end).unwrap_or(0), &kept),
+            start: remap(
+                line.pieces.first().map(|p| p.start).unwrap_or(0),
+                &kept,
+                &shifts,
+            ),
+            end: remap(
+                line.pieces.last().map(|p| p.end).unwrap_or(0),
+                &kept,
+                &shifts,
+            ),
         })
         .collect();
 
@@ -1287,16 +1296,26 @@ fn gate_wrapped_tails(
     }
 }
 
-/// Old offset -> new offset. `kept` is sorted and non-overlapping, so the
-/// shift at `pos` is the sum of the length changes strictly before it.
-fn remap(pos: u32, kept: &[Edit]) -> u32 {
+/// The length change of every edit before each one: `shifts[i]` is the sum over `kept[..i]`, so
+/// [`remap`] finds a shift with a binary search, not a walk (a paste of many lines, each with an
+/// edit, cost the product of the two: 2 MiB took up to 49 s in the browser, #524's last check).
+fn shifts_before(kept: &[Edit]) -> Vec<i64> {
+    let mut shifts = Vec::with_capacity(kept.len() + 1);
     let mut delta: i64 = 0;
+    shifts.push(delta);
     for edit in kept {
-        if edit.end > pos {
-            break;
-        }
         delta += edit.text.len() as i64 - i64::from(edit.end - edit.start);
+        shifts.push(delta);
     }
+    shifts
+}
+
+/// Old offset -> new offset. `kept` is sorted and non-overlapping, so the
+/// shift at `pos` is the sum of the length changes of the edits that end at or
+/// before it: those are a prefix of `kept`, found by a binary search.
+fn remap(pos: u32, kept: &[Edit], shifts: &[i64]) -> u32 {
+    let before = kept.partition_point(|edit| edit.end <= pos);
+    let delta = shifts.get(before).copied().unwrap_or_default();
     (i64::from(pos) + delta).max(0) as u32
 }
 

@@ -429,16 +429,49 @@ fn unescaped_quote(text: &str) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
-/// How many quotes in `text` are not escaped by a backslash.
-fn unescaped_quotes(text: &str) -> usize {
-    let mut escaped = false;
-    text.chars()
-        .filter(|&c| {
-            let quote = !escaped && c == '"';
-            escaped = !escaped && c == '\\';
-            quote
-        })
-        .count()
+/// Where a quote opened plainly stands, read line by line inside a stretch ([`quote_unsettled`]
+/// has more on stretches).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plain {
+    Open,
+    Closed,
+    /// A quote stood in the middle of a word while none was open (`end" 5" "cont`): tmsh would
+    /// not open a value there, and no reading tells where the quote is from here, so the stretch
+    /// is held to the end of the paste (#524's last check, B).
+    Held,
+}
+
+impl Plain {
+    /// The state after `text`: a quote not escaped by a backslash closes an open value wherever
+    /// it is, and opens one only at the start of a word.
+    fn after(self, text: &str) -> Plain {
+        let mut state = self;
+        let mut escaped = false;
+        let mut word_start = true;
+        for c in text.chars() {
+            if state == Plain::Held {
+                break;
+            }
+            if escaped {
+                escaped = false;
+                word_start = false;
+                continue;
+            }
+            match c {
+                '\\' => escaped = true,
+                '"' => {
+                    state = match state {
+                        Plain::Open => Plain::Closed,
+                        Plain::Closed if word_start => Plain::Open,
+                        _ => Plain::Held,
+                    };
+                }
+                _ => {}
+            }
+            word_start = c.is_whitespace();
+        }
+        state
+    }
 }
 
 /// Whether a line leaves it unsettled whether a quote is open at its end: it holds `\"`, which
@@ -681,7 +714,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     let mut one_liner_began = false;
     // A stretch begun inside a quote opened plainly, with no `\"` on its line: whether that
     // quote is open, tracked exactly, and whether the last line was a lone `}` read outside it.
-    let mut plain_quote: Option<bool> = None;
+    let mut plain_quote: Option<Plain> = None;
     let mut closed_outside = false;
     // The margin of the last line read at the top level: the object it opens closes there.
     let mut margin = 0usize;
@@ -735,14 +768,17 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             // lone `}` followed by a module line at the margin, and what follows that is read
             // (#525).
             let closed = match plain_quote {
-                Some(open) => !open && after_close,
+                Some(state) => state == Plain::Closed && after_close,
                 None => last == "}" || after_one_liner,
             };
-            if let Some(open) = plain_quote.as_mut().filter(|_| !closed) {
-                closed_outside = !*open && text == "}";
-                *open ^= !unescaped_quotes(&text).is_multiple_of(2);
+            let ends = closed && indent <= at && opens_object(&raw_text, &ws);
+            if let Some(state) = plain_quote.as_mut().filter(|_| !ends) {
+                // Every line the stretch goes on through moves the tracker, a lone `}` read
+                // outside the quote included (#524's last check, A).
+                closed_outside = *state == Plain::Closed && text == "}";
+                *state = state.after(&text);
             }
-            if closed && indent <= at && opens_object(&raw_text, &ws) {
+            if ends {
                 unsettled = None;
                 plain_quote = None;
                 blocks.clear();
@@ -759,7 +795,16 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         if blocks.is_empty() && whole_depth == 0 && in_quote.is_none() {
             margin = indent;
         }
-        if !(whole_depth > 0 && whole_tcl) && quote_unsettled(&text) {
+        // A quote in the middle of a word where none is open (`end"`, `5"`) unsettles a line as
+        // `\"` does: tmsh opens a value only at a word's start (#524's last check, B).
+        let start = if in_quote.is_some() {
+            Plain::Open
+        } else {
+            Plain::Closed
+        };
+        if !(whole_depth > 0 && whole_tcl)
+            && (quote_unsettled(&text) || start.after(&text) == Plain::Held)
+        {
             one_liner_began = blocks.is_empty()
                 && whole_depth == 0
                 && in_quote.is_none()
@@ -828,7 +873,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 unsettled = Some(margin);
                 // The quote was opened plainly (a line holding `\"` is unsettled before this), so
                 // it is tracked exactly from here: open, less what this line closes.
-                plain_quote = Some(unescaped_quotes(&text).is_multiple_of(2));
+                plain_quote = Some(Plain::Open.after(&text));
                 whole_depth = 0;
                 in_quote = None;
                 outcomes.push(unmapped());
