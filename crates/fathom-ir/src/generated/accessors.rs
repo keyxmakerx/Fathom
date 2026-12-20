@@ -2773,7 +2773,7 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(582))
         }
         /// `IpamPrefix.name` — `Text`, card `0..1`, emit `—`.
-        /// What the block is called, such as Personal or IoT (0.54). Free text; none reads as unnamed.
+        /// What the block is called, such as Personal or IoT (0.53). Free text; none reads as unnamed.
         pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(890))
         }
@@ -2814,7 +2814,7 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(590))
         }
         /// `IpamRange.name` — `Text`, card `0..1`, emit `—`.
-        /// What the range is called, such as DHCP guests (0.54). Free text; none reads as unnamed.
+        /// What the range is called, such as DHCP guests (0.53). Free text; none reads as unnamed.
         pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(891))
         }
