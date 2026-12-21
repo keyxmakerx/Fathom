@@ -697,6 +697,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0305_ai_ipam_idea_changes.sql",
         sql: include_str!("../migrations/0305_ai_ipam_idea_changes.sql"),
     },
+    // A log server shipping no longer goes to still gets what waited for it, for a bounded time
+    // (security audit of 21 Dec 2026, finding 5; 0306 and 0307 belong to other threads).
+    Migration {
+        version: 308,
+        name: "0308_log_ship_leaving.sql",
+        sql: include_str!("../migrations/0308_log_ship_leaving.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

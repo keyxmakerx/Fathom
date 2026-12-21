@@ -166,7 +166,8 @@ Sources, all read 2026-10-25:
     their published client ids and exact redirects, pinned in the server, so Fathom fetches nothing
     from a client id it is shown. Any other app registers itself (RFC 7591, an `https` or loopback
     redirect only; deprecated in MCP 2026-07-28 but still what most apps without a pinned identity
-    can do, and it needs no fetch) and is shown by its redirect's host. The policy says which of Claude, Claude Code
+    can do, and it needs no fetch) and is shown by its redirect's host, which must be plain ASCII so
+    that it is the host the browser goes to. One address may register 30 apps in 15 minutes. The policy says which of Claude, Claude Code
     and other apps may connect; Claude is allowed when AI is turned on, the others are off until a
     Steward allows them.
 17. **Is it really Claude?** The sign-in result goes only to `https://claude.ai/api/mcp/auth_callback`

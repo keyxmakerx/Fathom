@@ -865,6 +865,15 @@ const TABLES: &[TableClaim] = &[
               `body_ct`; in the clear only the organisation id and when it was queued.",
     },
     TableClaim {
+        name: "log_ship_leaving",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "A log server shipping no longer goes to, for the day it is still sent what waited for \
+              it: the settings `organisation_log_shipping` held (host, port, path, level, the \
+              certificate's SHA-256, the vault login's id, who set it) and up to which spool \
+              number. No entry and no token.",
+    },
+    TableClaim {
         name: "scope_trail_reading",
         protection: Protection::NoKeyProtectedMaterial,
         why:

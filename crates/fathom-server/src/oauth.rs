@@ -401,10 +401,52 @@ pub fn redirect_host(uri: &str) -> String {
     host_of_authority(authority)
 }
 
-/// A redirect an app may register: `https` to a host, or loopback `http`. No fragment, no
-/// user, at most 300 characters.
+/// `host[:port]` where the host is plain ASCII: letters, digits and hyphens between dots, or an IP
+/// address. The sign-in page shows a person this host to judge the app by, so it is one a browser
+/// cannot read differently: no look-alike letters (an international name is registered, and so
+/// shown, as `xn--`), no text-direction marks, no `%` escape, no `\`, no user.
+fn plain_authority(authority: &str) -> bool {
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(rest) => {
+            let Some((ip, port)) = rest.split_once(']') else {
+                return false;
+            };
+            if ip.parse::<std::net::Ipv6Addr>().is_err() {
+                return false;
+            }
+            (None, port)
+        }
+        None => match authority.find(':') {
+            Some(i) => (Some(&authority[..i]), &authority[i..]),
+            None => (Some(authority), ""),
+        },
+    };
+    let port_ok = match port.strip_prefix(':') {
+        Some(p) => p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0),
+        None => port.is_empty(),
+    };
+    port_ok
+        && host.is_none_or(|h| {
+            h.len() <= 253
+                && h.split('.').all(|label| {
+                    (1..=63).contains(&label.len())
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+        })
+}
+
+/// A redirect an app may register: `https` to a plain host ([`plain_authority`]), or loopback
+/// `http`. Printable ASCII, no fragment, no user, no `\`, at most 300 characters.
 fn registrable_redirect(uri: &str) -> bool {
-    if uri.len() > 300 || uri.contains('#') || uri.chars().any(|c| c.is_control() || c == ' ') {
+    if uri.len() > 300
+        || !uri
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'#' && b != b'\\')
+    {
         return false;
     }
     if loopback(uri).is_some() {
@@ -414,7 +456,7 @@ fn registrable_redirect(uri: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?']).next().unwrap_or("");
-    !authority.is_empty() && !authority.contains('@')
+    plain_authority(authority)
 }
 
 // ---------------------------------------------------------------------------
@@ -603,7 +645,8 @@ pub async fn register(pool: &Pool, body: &[u8]) -> Result<Json, Refusal> {
                 Json::Str(s) if registrable_redirect(s) => Ok(s.clone()),
                 _ => Err(OAuthError::bad(
                     "invalid_redirect_uri",
-                    "redirects are https, or http to this computer",
+                    "redirects are https to a plain ASCII host name (xn-- for an international \
+                     one), or http to this computer",
                 )),
             })
             .collect::<Result<_, _>>()?,
@@ -774,7 +817,8 @@ impl Connector {
         let Some(redirect) = req.redirect_uri.clone() else {
             return Ok(Err(stop("The app did not say where to return to.")));
         };
-        if !redirect_matches(&found.redirects, &redirect) {
+        // The second test is for an app that registered before the host had to be plain.
+        if !redirect_matches(&found.redirects, &redirect) || !registrable_redirect(&redirect) {
             return Ok(Err(stop(
                 "The app asked to return somewhere it did not register, so the sign-in stops here.",
             )));
@@ -1297,6 +1341,44 @@ mod tests {
         assert!(!registrable_redirect("https://user@app.example/cb"));
         assert!(!registrable_redirect("javascript:alert(1)"));
         assert!(!registrable_redirect("https:///cb"));
+    }
+
+    /// Security audit of 21 Dec 2026, finding 6: the host the sign-in page shows is the one the
+    /// browser goes to.
+    #[test]
+    fn a_redirect_host_that_reads_as_another_does_not_register() {
+        for good in [
+            "https://app.example",
+            "https://App.example:8443/cb?x=%20y",
+            "https://xn--laude-6fg.ai/cb",
+            "https://192.0.2.7/cb",
+            "https://[2001:db8::1]:8443/cb",
+            "http://localhost:3118/callback",
+        ] {
+            assert!(registrable_redirect(good), "{good}");
+        }
+        for bad in [
+            // Cyrillic es for the c, a backslash browsers read as a slash, a right-to-left
+            // override, and an escaped letter.
+            "https://\u{0441}laude.ai/cb",
+            "https://evil.example\\.claude.ai/cb",
+            "https://\u{202E}ia.edualc/cb",
+            "https://%63laude.ai/cb",
+            "https://claude.ai\u{3002}evil.example/cb",
+            "https://claude_ai.example/cb",
+            "https://claude.ai./cb",
+            "https://.claude.ai/cb",
+            "https://-a.example/cb",
+            "https://app.example:/cb",
+            "https://app.example:0/cb",
+            "https://app.example:70000/cb",
+            "https://app.example:+1/cb",
+            "https://[::1/cb",
+            "https://[claude.ai]/cb",
+            "https://app.example/\u{202E}cb",
+        ] {
+            assert!(!registrable_redirect(bad), "{bad}");
+        }
     }
 
     #[test]

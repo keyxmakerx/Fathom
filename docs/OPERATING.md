@@ -391,8 +391,12 @@ it is off until you list where it may go.
 - **`FATHOM_LOG_SHIPPING_MAX_AGE_DAYS`** (default 7) and **`FATHOM_LOG_SHIPPING_MAX_ENTRIES`**
   (default 100000 per organisation): while a log server is down, entries wait, sealed, and are
   sent in order when it answers, each cut down to the level chosen at the time it is sent. Past
-  either bound the oldest are dropped and counted on the Steward's page; so are entries waiting
-  when a Steward points shipping at another host or turns it off, and the save says how many.
+  either bound the oldest are dropped and counted on the Steward's page. When a Steward points
+  shipping at another host or turns it off, the log server that is left is still sent what was
+  waiting for it, ending with a `log_shipping_set` entry whose `shipping` says `moved` or `off`;
+  what it has not taken after 24 hours (or the maximum age, if shorter) is dropped and counted.
+  Alert on that entry, and on silence: a changed port or certificate on the same host, or a host
+  taken off the list, also stops entries arriving, and no last entry says so.
 - The log server's certificate is **pinned**, not checked against a CA: the Steward fetches it,
   compares the fingerprint with the server's own, and accepts it. A renewed certificate stops
   shipping until a Steward accepts the new one; entries wait meanwhile. Fathom presents no client
@@ -864,7 +868,8 @@ the way they sign in to any remote MCP server. It exists only when this is set:
 `/oauth/register` from that range. The sign-in page, `/oauth/authorize`, is opened by the person's own
 browser and may stay internal (`FATHOM_AI_SIGN_IN_URL`). Claude Code and the helper run on the person's
 computer and reach Fathom wherever the person can. The source-address check needs the proxy named in
-`FATHOM_TRUSTED_PROXIES`, as the sign-in rate limit does.
+`FATHOM_TRUSTED_PROXIES`, as the sign-in rate limit does. So does the limit on `/oauth/register`, 30 apps
+from one address in 15 minutes: with no proxy named, everybody behind it counts as one address.
 
 **Without the connector.** AI access does not need `FATHOM_AI_PUBLIC_URL`. A person can still connect an
 app on their own computer with the Fathom AI helper, which Fathom serves at `/fathom-ai.mjs` and which

@@ -347,6 +347,7 @@ async fn app_with(
         } else {
             ClientAddress::peer()
         },
+        registrations: fathom_server::sessions::AppRegistrationBudget::new(Arc::clone(&sessions)),
         connector: connector.clone(),
     };
     let design_state = DesignApiState {
@@ -2563,6 +2564,36 @@ async fn a_refresh_token_works_once_and_the_steward_can_stop_any_app() {
 /// organisation's is a Steward's; a connection asks for its own and is refused without the
 /// organisation's; a Steward narrows it but never widens it; the organisation's tick off
 /// stops anyone widening.
+/// Security audit of 21 Dec 2026, finding 8: one address cannot fill the registrations everybody
+/// shares, and another address is not held to its count.
+#[tokio::test]
+async fn one_address_registers_only_so_many_apps() {
+    let pool = support::migrated_pool().await;
+    let addr = serve(app_with(&pool, ring(), Some(the_connector())).await).await;
+    // Refused for its redirect, so nothing is stored; counted all the same.
+    let register = |from: String| async move {
+        raw(
+            addr,
+            "POST",
+            "/oauth/register",
+            &[(TEST_SOURCE_HEADER, from)],
+            br#"{"redirect_uris": ["https://evil.example\\.claude.ai/cb"]}"#,
+        )
+        .await
+    };
+    let own = a_source_of_its_own();
+    for n in 0..fathom_server::sessions::APP_REGISTRATIONS_MAX_PER_SOURCE {
+        let (status, body) = register(own.clone()).await;
+        assert_eq!(status, "400", "{n}: {}", text(&body));
+        assert!(text(&body).contains("invalid_redirect_uri"));
+    }
+    let (status, body) = register(own).await;
+    assert_eq!(status, "429");
+    assert!(text(&body).contains("temporarily_unavailable"));
+    let (status, _) = register(a_source_of_its_own()).await;
+    assert_eq!(status, "400");
+}
+
 #[tokio::test]
 async fn changing_designs_takes_the_organisations_tick_and_the_connections() {
     let _site = support::lock_the_site_chain().await;
