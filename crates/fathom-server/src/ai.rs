@@ -3166,6 +3166,27 @@ impl Idea {
     }
 }
 
+impl Idea {
+    /// `to_json` and the operations Accept makes, in full, for a person who can read the design to read beside the
+    /// Accept button. Not for the connection: it sent them and has them (`ai_change::shown_operations`).
+    pub fn to_person_json(&self) -> Json {
+        let Json::Obj(mut m) = self.to_json() else {
+            return Json::Null;
+        };
+        m.insert(
+            "operations".into(),
+            self.change
+                .as_ref()
+                .filter(|_| self.state == "open")
+                .and_then(|c| c.asked(&self.title).ok())
+                .map_or(Json::Arr(Vec::new()), |a| {
+                    crate::ai_change::shown_operations(&a)
+                }),
+        );
+        Json::Obj(m)
+    }
+}
+
 fn step_json(s: &Step) -> Json {
     let mut m = BTreeMap::new();
     m.insert("action".into(), Json::Str(s.action.clone()));
