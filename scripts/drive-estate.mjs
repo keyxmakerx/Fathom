@@ -28,6 +28,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 /** #72's budgets (its issue body: select 0.2 s, a one-device edit 0.3 s, and a smooth wheel), median of 3, in ms. A
  * smooth wheel is taken as a tick drawn within 150 ms, inside a zoom band or across one. */
 const BUDGETS = { 'select a device': 200, 'edit (rename one device)': 300, 'wheel, inside a band': 150, 'wheel, across a band': 150 };
+/** A wheel tick's time is its own cost plus whatever else the shared runner was doing (#509: median 155-198 ms on
+ * five unrelated branches, 80-276 ms between ticks of one run, every one green on re-run). The noise only adds, so
+ * the cost of the tick is its lower quartile (the fastest tick when there are few), judged against the budget; a
+ * slowdown in the drawing moves every tick, and so this. A slowdown that hits most ticks hard shows in the median,
+ * which has to stay inside `WHEEL_MEDIAN_FACTOR` times the budget. */
+const WHEEL_MEDIAN_FACTOR = 1.5;
+const WHEELS = new Set(['wheel, inside a band', 'wheel, across a band']);
+const lowerQuartile = (xs) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 4)];
 mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 const check = (name, ok, detail = '') => {
@@ -361,7 +369,17 @@ try {
   const { summary } = JSON.parse(readFileSync(out, 'utf8'));
   for (const [what, budget] of Object.entries(BUDGETS)) {
     const ms = summary[what]?.median;
-    check(`one data hall: ${what} within ${budget} ms`, ms != null && ms <= budget, `median ${ms} ms of [${summary[what]?.all?.join(', ')}]`);
+    const all = summary[what]?.all ?? [];
+    if (WHEELS.has(what)) {
+      const cost = all.length > 0 ? lowerQuartile(all) : null;
+      check(
+        `one data hall: ${what} within ${budget} ms`,
+        cost != null && cost <= budget && ms <= budget * WHEEL_MEDIAN_FACTOR,
+        `lower quartile ${cost} ms, median ${ms} ms (at most ${budget * WHEEL_MEDIAN_FACTOR}) of [${all.join(', ')}]`,
+      );
+      continue;
+    }
+    check(`one data hall: ${what} within ${budget} ms`, ms != null && ms <= budget, `median ${ms} ms of [${all.join(', ')}]`);
   }
 }
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
