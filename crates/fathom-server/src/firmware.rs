@@ -1211,7 +1211,11 @@ fn parse_declaration(body: &[u8]) -> Result<Declaration, FirmwareError> {
 }
 
 const WARNINGS_SHAPE: &str = "warnings_passed (each of downgrade, not_chosen, wrong_model at \
-                              most once, sorted), or no body";
+                              most once, sorted) and/or allowed_sources (at most 64 addresses \
+                              or ranges, such as 10.0.0.5 or 10.1.0.0/24), or no body";
+
+/// Most addresses or ranges one fetch URL may be limited to.
+pub const MAX_ALLOWED_SOURCES: usize = 64;
 
 const MODELS_SHAPE: &str = "models (at most 16 distinct catalogue model ids, each 1 to 64 \
                             characters of letters, digits and - _ . / +)";
@@ -1717,7 +1721,7 @@ async fn issue_fetch_url_handler(
 ) -> Result<Response, FirmwareError> {
     let tenant = parse_organisation(&organisation)?;
     let image = parse_image(&image)?;
-    let warnings_passed = parse_warnings_body(&signed.body)?;
+    let (warnings_passed, allowed_sources) = parse_issue_body(&signed.body)?;
 
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
@@ -1774,6 +1778,7 @@ async fn issue_fetch_url_handler(
         token_id,
         expires,
         &warnings_passed,
+        &allowed_sources,
     );
     let appended = chains::append_org(
         &tx,
@@ -1787,8 +1792,9 @@ async fn issue_fetch_url_handler(
 
     tx.execute(
         "INSERT INTO firmware_fetch_tokens \
-             (id, image_id, organisation_id, token_hash, issued_by, issued_seq, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::bigint))",
+             (id, image_id, organisation_id, token_hash, issued_by, issued_seq, expires_at, \
+              allowed_sources) \
+         VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::bigint), $8::text[]::inet[])",
         &[
             &token_id.to_string(),
             &image.to_string(),
@@ -1797,6 +1803,7 @@ async fn issue_fetch_url_handler(
             &ctx.actor().to_string(),
             &appended.seq,
             &expires,
+            &allowed_sources,
         ],
     )
     .await?;
@@ -1830,6 +1837,7 @@ async fn issue_fetch_url_handler(
         Json::Str(token_id.to_string()),
     );
     map.insert("fetch_url_expires_at_unix".to_string(), Json::Int(expires));
+    map.insert("allowed_sources".to_string(), strings(&allowed_sources));
     map.insert("issued_seq".to_string(), Json::Int(appended.seq));
     map.insert(
         "commands".to_string(),
@@ -1905,6 +1913,15 @@ async fn fetch_handler(
         .ok_or(FirmwareError::TokenNotFresh)?;
 
     let source = source_of(&state, request.headers(), request.extensions());
+    // The address as an address, IPv4-mapped IPv6 read as the IPv4 it carries; `None`
+    // for `unknown` or anything else, which a limited URL then refuses.
+    let source_ip: Option<String> = source.parse::<std::net::IpAddr>().ok().map(|ip| match ip {
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(|v4| v4.to_string())
+            .unwrap_or_else(|| v6.to_string()),
+        v4 => v4.to_string(),
+    });
 
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
@@ -1914,8 +1931,11 @@ async fn fetch_handler(
         .query_opt(
             "UPDATE firmware_fetch_tokens SET redeemed_at = now(), redeemed_from = $2 \
              WHERE token_hash = $1 AND redeemed_at IS NULL AND expires_at > now() \
+               AND (cardinality(allowed_sources) = 0 \
+                    OR EXISTS (SELECT 1 FROM unnest(allowed_sources) AS s \
+                               WHERE $3::text::inet <<= s)) \
              RETURNING id, image_id, organisation_id, issued_by",
-            &[&token_hash(&token).to_vec(), &source],
+            &[&token_hash(&token).to_vec(), &source, &source_ip],
         )
         .await?
         .ok_or(FirmwareError::TokenNotFresh)?;
@@ -2868,31 +2888,64 @@ async fn retire_handler(
 /// client's; only the codes are sealed, so nothing a person typed reaches the chain.
 pub const LINK_WARNING_CODES: [&str; 3] = ["downgrade", "not_chosen", "wrong_model"];
 
+#[cfg(test)]
 fn parse_warnings_body(body: &[u8]) -> Result<Vec<String>, FirmwareError> {
+    Ok(parse_issue_body(body)?.0)
+}
+
+/// The body of an issue call: `warnings_passed` and `allowed_sources`, each
+/// optional, nothing else. `allowed_sources` is addresses or ranges, each
+/// written back in canonical form (`10.0.0.5/32`), sorted and unique after
+/// that, so what is sealed is what is enforced.
+fn parse_issue_body(body: &[u8]) -> Result<(Vec<String>, Vec<String>), FirmwareError> {
     if body.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let bad = || FirmwareError::Malformed(WARNINGS_SHAPE);
     let Ok(Json::Obj(mut object)) = Json::parse_canonical(body) else {
         return Err(bad());
     };
-    let Some(Json::Arr(items)) = object.remove("warnings_passed") else {
-        return Err(bad());
-    };
-    if !object.is_empty() {
+    let warnings = object.remove("warnings_passed");
+    let sources = object.remove("allowed_sources");
+    if !object.is_empty() || (warnings.is_none() && sources.is_none()) {
         return Err(bad());
     }
-    let codes = items
-        .into_iter()
-        .map(|item| match item {
-            Json::Str(s) if LINK_WARNING_CODES.contains(&s.as_str()) => Ok(s),
-            _ => Err(bad()),
-        })
-        .collect::<Result<Vec<String>, _>>()?;
+    let codes = match warnings {
+        None => Vec::new(),
+        Some(Json::Arr(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                Json::Str(s) if LINK_WARNING_CODES.contains(&s.as_str()) => Ok(s),
+                _ => Err(bad()),
+            })
+            .collect::<Result<Vec<String>, _>>()?,
+        Some(_) => return Err(bad()),
+    };
     if codes.windows(2).any(|w| w[0] >= w[1]) {
         return Err(bad());
     }
-    Ok(codes)
+    let allowed = match sources {
+        None => Vec::new(),
+        Some(Json::Arr(items)) => {
+            if items.is_empty() || items.len() > MAX_ALLOWED_SOURCES {
+                return Err(bad());
+            }
+            let mut out = items
+                .into_iter()
+                .map(|item| match item {
+                    Json::Str(s) => crate::client_address::Cidr::parse(&s)
+                        .map(|c| c.to_string())
+                        .ok_or_else(bad),
+                    _ => Err(bad()),
+                })
+                .collect::<Result<Vec<String>, _>>()?;
+            out.sort();
+            out.dedup();
+            out
+        }
+        Some(_) => return Err(bad()),
+    };
+    Ok((codes, allowed))
 }
 
 /// `{"models":[...]}` and nothing else: one key, an array of strings, each a
@@ -3023,8 +3076,13 @@ fn fetch_issued_metadata(
     token_id: FirmwareImageId,
     expires_at_unix: i64,
     warnings_passed: &[String],
+    allowed_sources: &[String],
 ) -> Vec<u8> {
     let mut map = BTreeMap::new();
+    // Only when the URL is limited, so an unlimited link's entry keeps its shape.
+    if !allowed_sources.is_empty() {
+        map.insert("allowed_sources".to_string(), strings(allowed_sources));
+    }
     // Only when there were any, so an ordinary link's entry keeps its shape.
     if !warnings_passed.is_empty() {
         map.insert("warnings_passed".to_string(), strings(warnings_passed));
@@ -3626,13 +3684,57 @@ mod tests {
     }
 
     #[test]
+    fn allowed_sources_are_addresses_or_ranges_written_canonically_sorted_and_unique() {
+        let (_, sources) = parse_issue_body(
+            br#"{"allowed_sources":["10.1.0.9/24","10.0.0.5","10.0.0.5/32","fd00::1"]}
+"#,
+        )
+        .unwrap();
+        assert_eq!(sources, vec!["10.0.0.5/32", "10.1.0.0/24", "fd00::1/128"]);
+        for refused in [
+            &br#"{"allowed_sources":[]}
+"#[..],
+            br#"{"allowed_sources":["not an address"]}
+"#,
+            br#"{"allowed_sources":["10.0.0.0/33"]}
+"#,
+            br#"{"allowed_sources":"10.0.0.5"}
+"#,
+            br#"{"allowed_sources":[5]}
+"#,
+            br#"{"allowed_sources":["10.0.0.5"],"note":"x"}
+"#,
+            br#"{}
+"#,
+        ] {
+            assert!(
+                parse_issue_body(refused).is_err(),
+                "{}",
+                String::from_utf8_lossy(refused)
+            );
+        }
+        let many: Vec<String> = (0..=MAX_ALLOWED_SOURCES)
+            .map(|i| format!("\"10.0.0.{i}\""))
+            .collect();
+        let body = format!("{{\"allowed_sources\":[{}]}}\n", many.join(","));
+        assert!(parse_issue_body(body.as_bytes()).is_err());
+    }
+
+    #[test]
     fn a_link_past_warnings_seals_their_codes_and_an_ordinary_one_keeps_its_shape() {
         let image = FirmwareImageId::new();
         let token = FirmwareImageId::new();
-        let plain = fetch_issued_metadata("org", "me", image, token, 5, &[]);
+        let plain = fetch_issued_metadata("org", "me", image, token, 5, &[], &[]);
         assert!(!String::from_utf8_lossy(&plain).contains("warnings_passed"));
-        let past =
-            fetch_issued_metadata("org", "me", image, token, 5, &["wrong_model".to_string()]);
+        let past = fetch_issued_metadata(
+            "org",
+            "me",
+            image,
+            token,
+            5,
+            &["wrong_model".to_string()],
+            &[],
+        );
         assert!(String::from_utf8_lossy(&past).contains(r#""warnings_passed":["wrong_model"]"#));
     }
 }

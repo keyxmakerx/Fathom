@@ -1062,6 +1062,108 @@ async fn a_fetch_url_serves_the_staged_bytes_once_and_then_never_again() {
     );
 }
 
+/// **A fetch URL limited to named addresses refuses every other address without
+/// spending the URL, and a right address still gets it exactly once.** Written
+/// against what the server really sees: the test router believes one header from
+/// loopback, so the test chooses the source address, IPv6 and IPv4-mapped included.
+#[tokio::test]
+async fn a_fetch_url_limited_to_addresses_refuses_others_without_spending_the_url() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let scope = a_scope(&pool, &estate).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+
+    let bytes = an_image(50_000);
+    let image = stage(
+        addr,
+        &estate.steward,
+        estate.organisation,
+        scope,
+        "junos-install-ex-x86-64-21.4R3-S5.5.tgz",
+        &bytes,
+    )
+    .await;
+
+    let issue = |body: &'static [u8]| {
+        let steward = &estate.steward;
+        let path = format!(
+            "/organisations/{}/firmware/{image}/fetch-urls",
+            estate.organisation
+        );
+        async move { call(addr, steward, "POST", &path, body).await }
+    };
+
+    // A limit that is not a list of addresses is refused, and nothing is issued.
+    let (status, _) = issue(b"{\"allowed_sources\":[\"the lab\"]}\n").await;
+    assert_eq!(status, "400");
+
+    let (status, body) = issue(b"{\"allowed_sources\":[\"10.20.0.0/24\",\"2001:db8::7\"]}\n").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("10.20.0.0/24"));
+    let url = json_str(&body, "fetch_url");
+    let path = url.strip_prefix("https://fathom.test.invalid").unwrap();
+
+    // Wrong addresses: a neighbouring range, a different v6 address, no address
+    // at all (the header is unparseable), each refused as an unusable URL.
+    for wrong in [
+        "10.21.0.5",
+        "2001:db8::8",
+        "not-an-address",
+        "::ffff:10.21.0.5",
+    ] {
+        let (status, _) = raw_request(
+            addr,
+            "GET",
+            path,
+            &[(TEST_SOURCE_HEADER, wrong.to_string())],
+            b"",
+        )
+        .await;
+        assert_eq!(status, "401", "from {wrong}");
+    }
+
+    // The right address still gets it: here an IPv4-mapped IPv6 form of one in range,
+    // which a dual-stack listener reports for a v4 peer.
+    let (status, served) = raw_request(
+        addr,
+        "GET",
+        path,
+        &[(TEST_SOURCE_HEADER, "::ffff:10.20.0.9".to_string())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200", "the refusals above did not spend the URL");
+    assert_eq!(served, bytes);
+
+    // And only once.
+    let (status, _) = raw_request(
+        addr,
+        "GET",
+        path,
+        &[(TEST_SOURCE_HEADER, "10.20.0.9".to_string())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, "401");
+
+    // A listed v6 address works on a fresh URL.
+    let (_, body) = issue(b"{\"allowed_sources\":[\"2001:db8::7\"]}\n").await;
+    let url = json_str(&body, "fetch_url");
+    let path = url.strip_prefix("https://fathom.test.invalid").unwrap();
+    let (status, _) = raw_request(
+        addr,
+        "GET",
+        path,
+        &[(TEST_SOURCE_HEADER, "2001:db8::7".to_string())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+}
+
 /// **The fetch streams.** The claim is not "the handler names a stream type" —
 /// a type is not a measurement — it is that a fetch costs the server a buffer
 /// and not an image, and that the bytes still arrive whole.

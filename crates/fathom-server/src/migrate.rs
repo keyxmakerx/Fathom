@@ -697,6 +697,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0305_ai_ipam_idea_changes.sql",
         sql: include_str!("../migrations/0305_ai_ipam_idea_changes.sql"),
     },
+    // A firmware fetch URL limited to the addresses a maintenance names.
+    Migration {
+        version: 307,
+        name: "0307_firmware_fetch_sources.sql",
+        sql: include_str!("../migrations/0307_firmware_fetch_sources.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.
