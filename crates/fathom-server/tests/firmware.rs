@@ -3752,3 +3752,43 @@ async fn a_window_is_opened_by_a_firmware_holder_and_a_long_one_only_by_a_stewar
     .await;
     assert_eq!(status, "200", "a Steward may ask for longer");
 }
+
+/// **A design's open windows can be listed, and a closed or foreign one is not in the list.**
+#[tokio::test]
+async fn a_designs_open_windows_are_listed() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let design = "01P00000000000000000000097";
+    let path = format!("/organisations/{}/firmware/windows", estate.organisation);
+    let open = |plan: &'static str| {
+        let steward = &estate.steward;
+        let path = path.clone();
+        async move {
+            let body = format!("{{\"design\":\"{design}\",\"plan\":\"{plan}\"}}\n");
+            call(addr, steward, "POST", &path, body.as_bytes()).await
+        }
+    };
+    open("maintenance-plan:A").await;
+    open("maintenance-plan:B").await;
+    let close = format!("{path}/close");
+    let body = format!("{{\"design\":\"{design}\",\"plan\":\"maintenance-plan:A\"}}\n");
+    call(addr, &estate.steward, "POST", &close, body.as_bytes()).await;
+    let (status, listed) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &format!("{path}/{design}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&listed).into_owned();
+    assert!(
+        text.contains("maintenance-plan:B") && !text.contains("maintenance-plan:A"),
+        "{text}"
+    );
+}

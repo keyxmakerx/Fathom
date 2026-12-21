@@ -366,3 +366,41 @@ pub(super) async fn status_handler(
     }
     Ok(json_response(Json::Obj(map)))
 }
+
+/// `GET /organisations/{organisation}/firmware/windows/{design}`: the windows open now in this
+/// design. **Requires `read` on the design's folder.** Lapsed windows are left out.
+pub(super) async fn list_handler(
+    State(state): State<FirmwareState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, FirmwareError> {
+    let tenant = parse_organisation(&organisation)?;
+    let design = parse_design(&design)?;
+
+    let mut client = state.sessions.pool().get().await?;
+    let tx = client.transaction().await?;
+    let (session, tx) = signed.verify_and_commit(&state, tx).await?;
+    let ctx = authorise_on_plan(&tx, &state, &session, tenant, &design, Capability::Read).await?;
+    let rows = tx
+        .query(
+            "SELECT id, plan_id, extract(epoch FROM expires_at)::bigint FROM firmware_windows \
+             WHERE organisation_id = $1 AND design_id = $2 AND closed_at IS NULL \
+               AND expires_at > now() ORDER BY opened_at",
+            &[&ctx.tenant().to_string(), &design],
+        )
+        .await?;
+    tx.commit().await?;
+    let windows = rows
+        .iter()
+        .map(|row| {
+            let mut map = BTreeMap::new();
+            map.insert("window".to_string(), Json::Str(row.get(0)));
+            map.insert("plan".to_string(), Json::Str(row.get(1)));
+            map.insert("expires_at_unix".to_string(), Json::Int(row.get(2)));
+            Json::Obj(map)
+        })
+        .collect();
+    let mut map = BTreeMap::new();
+    map.insert("windows".to_string(), Json::Arr(windows));
+    Ok(json_response(Json::Obj(map)))
+}

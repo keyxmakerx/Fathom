@@ -452,6 +452,10 @@ pub fn router(state: FirmwareState) -> Router {
             post(windows::close_handler),
         )
         .route(
+            "/organisations/{organisation}/firmware/windows/{design}",
+            get(windows::list_handler),
+        )
+        .route(
             "/organisations/{organisation}/firmware/windows/{design}/{plan}",
             get(windows::status_handler),
         )
