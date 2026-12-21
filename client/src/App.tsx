@@ -597,6 +597,7 @@ export default function App() {
   // and the next press carries on from it.
   const [ownBusy, setOwnBusy] = useState(false);
   const [ownError, setOwnError] = useState<string | null>(null);
+  const [ownNotice, setOwnNotice] = useState<string | null>(null);
   const ownProgress = useRef<{ prepared: PreparedOwnNetwork; progress: OwnNetworkProgress } | null>(null);
   const [codeAskedBy, setCodeAskedBy] = useState<'practice' | 'own'>('practice');
   async function makeOwn(name: string, prepared: PreparedOwnNetwork): Promise<boolean> {
@@ -605,11 +606,12 @@ export default function App() {
     setCodeAskedBy('own');
     setOwnBusy(true);
     setOwnError(null);
+    setOwnNotice(null);
     try {
       if (!getSessionOn(OPERATOR_PLANE)) {
         await enterConsole(() => {});
         if (!getSessionOn(OPERATOR_PLANE)) {
-          setOwnError('Fathom needs your verification code first. Type it below and press Check the code; the network is then made.');
+          setOwnNotice('Type the code above and press Check the code; your network is then made.');
           resumeAfterCode.current = () => void makeOwn(name, prepared);
           return false;
         }
@@ -1279,6 +1281,7 @@ export default function App() {
                   onMake: makeOwn,
                   busy: ownBusy || (enteringConsole && codeAskedBy === 'own'),
                   error: ownError,
+                  notice: ownNotice,
                   codePrompt:
                     operatorCodePending && codeAskedBy === 'own' ? (
                       <AdminCodePromptForm
