@@ -423,7 +423,7 @@ fn a_payload(seed: u128) -> Vec<u8> {
     fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
 }
 
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 52;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 53;
 
 fn save_body(payload: &[u8]) -> Vec<u8> {
     let mut out = CURRENT_SCHEMA_WIRE_VERSION.to_le_bytes().to_vec();
@@ -1511,7 +1511,7 @@ async fn a_recommendation_is_decided_by_a_person_and_a_second_one_where_asked() 
     let reader = a_member(&pool, &ring, &estate, "reader", None, Capability::Read).await;
     let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
     let steward = sign_in(addr, &estate.steward).await;
-    saved(addr, &steward, estate.organisation, place.design_a, 52).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 53).await;
     let o = estate.organisation;
     let owner_id = owner.account.to_string();
     let network = place.network.to_string();
@@ -2046,8 +2046,8 @@ async fn claude_signs_in_reads_through_the_same_rules_and_only_from_its_range() 
     .await;
     let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
     let steward = sign_in(addr, &estate.steward).await;
-    saved(addr, &steward, estate.organisation, place.design_a, 52).await;
-    saved(addr, &steward, estate.organisation, place.design_b, 52).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 53).await;
+    saved(addr, &steward, estate.organisation, place.design_b, 53).await;
     let o = estate.organisation;
 
     // Discovery: the 401 names the metadata, the metadata names the sign-in.
@@ -6643,7 +6643,12 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
             ("kind", s("IpamPrefix")),
             (
                 "fields",
-                canon_obj(prefix("10.0.30.0/31", Some("p2p"), None)),
+                canon_obj({
+                    // A prefix carries a name of its own (schema 0.53).
+                    let mut f = prefix("10.0.30.0/31", Some("p2p"), None);
+                    f.push(("name", s("Point to point")));
+                    f
+                }),
             ),
             ("group", s("tidy")),
         ]),
@@ -6704,7 +6709,10 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
     .await;
     let plan = text(&listed);
     assert!(
-        plan.contains("10.0.30.0/31") && plan.contains("10.0.30.9/32") && plan.contains("lab net"),
+        plan.contains("10.0.30.0/31")
+            && plan.contains("10.0.30.9/32")
+            && plan.contains("lab net")
+            && plan.contains("Point to point"),
         "{plan}"
     );
     assert!(
@@ -7281,4 +7289,220 @@ async fn a_person_dismisses_several_plan_ideas_at_once() {
         "a dismissed idea is not dismissed twice: {}",
         text(&body)
     );
+}
+
+/// A first fill's VLANs need a group, and only a Steward makes one (sign-off ai-ip-first-fill, Q1):
+/// an AI whose key belongs to a person with Draw sends the group as an idea (add only) with the
+/// VLANs naming it; a person without Steward cannot accept the group; a VLAN alone is refused until
+/// its group is made; accepted together, the group is made first and the VLANs land in it.
+#[tokio::test]
+async fn an_ai_sends_a_vlan_group_with_its_vlans_and_a_steward_accepts_them_together() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let owner = a_member(&pool, &ring, &estate, "owner", None, Capability::Draw).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let key = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+
+    let group = |name: &str| {
+        canon_obj(vec![
+            ("kind", s("IpamVlanGroup")),
+            (
+                "fields",
+                canon_obj(vec![("name", s(name)), ("vid_ranges", strs(&["10-50"]))]),
+            ),
+        ])
+    };
+    let vlan = |group_ref: &str, vid: i64, name: &str| {
+        canon_obj(vec![
+            ("kind", s("IpamVlan")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("group", s(group_ref)),
+                    ("vid", Json::Int(vid)),
+                    ("name", s(name)),
+                    ("status", s("active")),
+                ]),
+            ),
+        ])
+    };
+    let send = |ideas: Vec<Json>| {
+        let key = &key;
+        let body = canon(vec![("ideas", Json::Arr(ideas))]);
+        async move { ai_call(addr, key, "POST", "/ai/v1/ip-plan/ideas/batch", &body).await }
+    };
+    // A VLAN for a group nobody has made or sent is refused, whole.
+    let (status, body) = send(vec![vlan("idea:Bnuuy", 10, "Personal")]).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("no VLAN group named Bnuuy"),
+        "{}",
+        text(&body)
+    );
+    // The same group twice in a call is refused.
+    let (status, body) = send(vec![group("Bnuuy"), group("Bnuuy")]).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("twice"), "{}", text(&body));
+    // The group and its VLANs, in one call, in the order the AI wrote them (VLANs first).
+    let (status, body) = send(vec![
+        vlan("idea:Bnuuy", 10, "Personal"),
+        vlan("idea:Bnuuy", 20, "IoT"),
+        group("Bnuuy"),
+    ])
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let Json::Arr(made) = Json::parse_canonical(&body).expect("json") else {
+        panic!("a list: {}", text(&body))
+    };
+    let ids: Vec<String> = made
+        .iter()
+        .map(|m| match m {
+            Json::Obj(o) => str_of(o, "id"),
+            _ => panic!("an idea"),
+        })
+        .collect();
+    let (v10, v20, g) = (&ids[0], &ids[1], &ids[2]);
+    // A second group by that name is refused.
+    let (status, body) = send_idea(
+        addr,
+        &key,
+        canon(vec![
+            ("kind", s("IpamVlanGroup")),
+            (
+                "fields",
+                canon_obj(vec![("name", s("Bnuuy")), ("vid_ranges", strs(&["60-70"]))]),
+            ),
+        ]),
+    )
+    .await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("already exists or is waiting"),
+        "{}",
+        text(&body)
+    );
+
+    // The card says a person without Steward cannot accept the group; a Steward can.
+    let (_, listed) = browser(
+        addr,
+        &owner_session,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas"),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(
+        text(&listed).contains("\"needsSteward\":true"),
+        "{}",
+        text(&listed)
+    );
+    let (_, listed) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas"),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(
+        !text(&listed).contains("\"needsSteward\":true"),
+        "{}",
+        text(&listed)
+    );
+    // Accepting the group without being a Steward is refused; so is a VLAN before its group.
+    let (status, body) = accept_one(addr, &owner_session, o, g, 1).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("Steward"), "{}", text(&body));
+    let (status, body) = accept_one(addr, &steward, o, v10, 1).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("is not made yet"), "{}", text(&body));
+    // Together, the group is made first and the VLANs land in it; the preview changes nothing.
+    let (_, body) = batch_accept(addr, &steward, o, vec![(v10, 1), (v20, 1), (g, 1)], false).await;
+    assert!(
+        text(&body).contains("\"applied\":false") && text(&body).contains("\"ok\":true"),
+        "{}",
+        text(&body)
+    );
+    let (_, body) = batch_accept(
+        addr,
+        &owner_session,
+        o,
+        vec![(v10, 1), (v20, 1), (g, 1)],
+        true,
+    )
+    .await;
+    assert!(
+        text(&body).contains("\"applied\":false") && text(&body).contains("Steward"),
+        "{}",
+        text(&body)
+    );
+    let (status, batch_body) =
+        batch_accept(addr, &steward, o, vec![(v10, 1), (v20, 1), (g, 1)], true).await;
+    let body = batch_body.clone();
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("\"applied\":true"), "{}", text(&body));
+    let (_, listed) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/list"),
+        &canon(vec![]),
+    )
+    .await;
+    let listed = text(&listed);
+    assert!(
+        listed.contains("Bnuuy") && listed.contains("Personal") && listed.contains("IoT"),
+        "{listed}"
+    );
+    assert!(
+        !listed.contains("idea:"),
+        "the placeholder never reaches a record: {listed}"
+    );
+    // A made group is a Steward's to change: an AI may not send a change or release of one.
+    let Some(Json::Arr(accepted)) = obj(&batch_body).get("ideas").cloned() else {
+        panic!("ideas in {}", text(&batch_body))
+    };
+    let group_record = accepted
+        .iter()
+        .find_map(|i| match i {
+            Json::Obj(m) if str_of(m, "id") == *g => Some(str_of(m, "record")),
+            _ => None,
+        })
+        .expect("the group's record");
+    let (status, body) = send_idea(
+        addr,
+        &key,
+        canon(vec![
+            ("action", s("release")),
+            ("record", s(&group_record)),
+            ("version", Json::Int(1)),
+        ]),
+    )
+    .await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("Steward"), "{}", text(&body));
 }

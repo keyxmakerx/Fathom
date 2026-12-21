@@ -697,6 +697,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0305_ai_ipam_idea_changes.sql",
         sql: include_str!("../migrations/0305_ai_ipam_idea_changes.sql"),
     },
+    // An AI may suggest a VLAN group to add (sign-off ai-ip-first-fill, Q1).
+    Migration {
+        version: 306,
+        name: "0306_ai_ipam_idea_vlan_group.sql",
+        sql: include_str!("../migrations/0306_ai_ipam_idea_vlan_group.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.
