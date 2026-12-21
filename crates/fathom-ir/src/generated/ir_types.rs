@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.52";
+    pub const SCHEMA_VERSION: &str = "0.55";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53", "0.54"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -1409,9 +1409,9 @@ mod body {
         pub const fn fields(self) -> &'static [crate::bag::FieldKey] {
             match self {
                 NodeKind::Site => &[crate::bag::FieldKey(1), crate::bag::FieldKey(2), crate::bag::FieldKey(3), crate::bag::FieldKey(4), crate::bag::FieldKey(5)],
-                NodeKind::Device => &[crate::bag::FieldKey(6), crate::bag::FieldKey(7), crate::bag::FieldKey(8), crate::bag::FieldKey(9), crate::bag::FieldKey(10), crate::bag::FieldKey(11), crate::bag::FieldKey(12), crate::bag::FieldKey(13), crate::bag::FieldKey(14), crate::bag::FieldKey(15), crate::bag::FieldKey(16), crate::bag::FieldKey(17), crate::bag::FieldKey(411), crate::bag::FieldKey(542)],
-                NodeKind::Chassis => &[crate::bag::FieldKey(18), crate::bag::FieldKey(19), crate::bag::FieldKey(20), crate::bag::FieldKey(21), crate::bag::FieldKey(790), crate::bag::FieldKey(791)],
-                NodeKind::RedundancyGroup => &[crate::bag::FieldKey(22), crate::bag::FieldKey(23), crate::bag::FieldKey(24), crate::bag::FieldKey(25), crate::bag::FieldKey(26)],
+                NodeKind::Device => &[crate::bag::FieldKey(6), crate::bag::FieldKey(7), crate::bag::FieldKey(8), crate::bag::FieldKey(9), crate::bag::FieldKey(10), crate::bag::FieldKey(11), crate::bag::FieldKey(12), crate::bag::FieldKey(13), crate::bag::FieldKey(14), crate::bag::FieldKey(15), crate::bag::FieldKey(16), crate::bag::FieldKey(17), crate::bag::FieldKey(411), crate::bag::FieldKey(542), crate::bag::FieldKey(902)],
+                NodeKind::Chassis => &[crate::bag::FieldKey(18), crate::bag::FieldKey(19), crate::bag::FieldKey(20), crate::bag::FieldKey(21), crate::bag::FieldKey(790), crate::bag::FieldKey(791), crate::bag::FieldKey(901)],
+                NodeKind::RedundancyGroup => &[crate::bag::FieldKey(22), crate::bag::FieldKey(23), crate::bag::FieldKey(24), crate::bag::FieldKey(25), crate::bag::FieldKey(26), crate::bag::FieldKey(900)],
                 NodeKind::ExternalPeer => &[crate::bag::FieldKey(27), crate::bag::FieldKey(28), crate::bag::FieldKey(29), crate::bag::FieldKey(30), crate::bag::FieldKey(31), crate::bag::FieldKey(543), crate::bag::FieldKey(544)],
                 NodeKind::Interface => &[crate::bag::FieldKey(32), crate::bag::FieldKey(33), crate::bag::FieldKey(34), crate::bag::FieldKey(35), crate::bag::FieldKey(36), crate::bag::FieldKey(37), crate::bag::FieldKey(38), crate::bag::FieldKey(39), crate::bag::FieldKey(40), crate::bag::FieldKey(710)],
                 NodeKind::AggregateInterface => &[crate::bag::FieldKey(41), crate::bag::FieldKey(42), crate::bag::FieldKey(43), crate::bag::FieldKey(44), crate::bag::FieldKey(45), crate::bag::FieldKey(46), crate::bag::FieldKey(47), crate::bag::FieldKey(48)],
@@ -1904,6 +1904,18 @@ mod body {
         /// ADR-0073. Seats a Card in the chassis, or the card, whose slot it occupies. CONTAINMENT,
         /// FittedIn's reason: nothing else contains a card, and `[owner(CardHost), slot]` needs it.
         HasCard,
+        /// #444. A unit whose addresses float with a redundancy group: a BIG-IP floating self IP in
+        /// its traffic group (`net self S { traffic-group traffic-group-1 }`; "A self IP for a VLAN
+        /// that is shared by all devices in a BIG-IP traffic group", tmsh reference 17.0.0 net self,
+        /// read 2026-12-21). The address belongs to whichever unit is active, so to the Device, never
+        /// to one Chassis. A new edge rather than InRedundancyGroup's from widened, because that
+        /// edge is required (out "1") of every RethInterface and would be of every LogicalUnit.
+        FloatsIn,
+        /// #444. An interface that is one unit's own, not the Device's, where each unit of a Device
+        /// is configured on its own: a BIG-IP's static self IP (traffic group
+        /// traffic-group-local-only, which never fails over) in an HA pair. A reference edge because
+        /// the interface already has its containment parent, the Device.
+        OfUnit,
         /// ADR-0073. A port on a card's faceplate. A REFERENCE EDGE because the port already has
         /// its containment parent, the chassis (HasPort); see Card's doc for why it stays there.
         OnCard,
@@ -1982,9 +1994,9 @@ mod body {
     }
 
     impl EdgeKind {
-        pub const COUNT: usize = 154;
+        pub const COUNT: usize = 156;
         /// Every kind, declaration order.
-        pub const ALL: [EdgeKind; 154] = [
+        pub const ALL: [EdgeKind; 156] = [
             EdgeKind::HasDevice,
             EdgeKind::HasChassis,
             EdgeKind::HasRedundancyGroup,
@@ -2107,6 +2119,8 @@ mod body {
             EdgeKind::HasLesson,
             EdgeKind::HasLessonStep,
             EdgeKind::HasCard,
+            EdgeKind::FloatsIn,
+            EdgeKind::OfUnit,
             EdgeKind::OnCard,
             EdgeKind::HasFloorPlan,
             EdgeKind::HasRoom,
@@ -2267,6 +2281,8 @@ mod body {
                 EdgeKind::HasLesson => "HasLesson",
                 EdgeKind::HasLessonStep => "HasLessonStep",
                 EdgeKind::HasCard => "HasCard",
+                EdgeKind::FloatsIn => "FloatsIn",
+                EdgeKind::OfUnit => "OfUnit",
                 EdgeKind::OnCard => "OnCard",
                 EdgeKind::HasFloorPlan => "HasFloorPlan",
                 EdgeKind::HasRoom => "HasRoom",
@@ -2425,6 +2441,8 @@ mod body {
                 "HasLesson" => Some(EdgeKind::HasLesson),
                 "HasLessonStep" => Some(EdgeKind::HasLessonStep),
                 "HasCard" => Some(EdgeKind::HasCard),
+                "FloatsIn" => Some(EdgeKind::FloatsIn),
+                "OfUnit" => Some(EdgeKind::OfUnit),
                 "OnCard" => Some(EdgeKind::OnCard),
                 "HasFloorPlan" => Some(EdgeKind::HasFloorPlan),
                 "HasRoom" => Some(EdgeKind::HasRoom),
@@ -2585,6 +2603,8 @@ mod body {
                 EdgeKind::HasLesson => EdgeClass::Containment,
                 EdgeKind::HasLessonStep => EdgeClass::Containment,
                 EdgeKind::HasCard => EdgeClass::Containment,
+                EdgeKind::FloatsIn => EdgeClass::Reference,
+                EdgeKind::OfUnit => EdgeClass::Reference,
                 EdgeKind::OnCard => EdgeClass::Reference,
                 EdgeKind::HasFloorPlan => EdgeClass::Containment,
                 EdgeKind::HasRoom => EdgeClass::Containment,
@@ -2835,6 +2855,8 @@ mod body {
                 EdgeKind::HasLesson => &[],
                 EdgeKind::HasLessonStep => &[NodeKind::Lesson],
                 EdgeKind::HasCard => &[NodeKind::Chassis, NodeKind::Card],
+                EdgeKind::FloatsIn => &[NodeKind::LogicalUnit],
+                EdgeKind::OfUnit => &[NodeKind::Interface],
                 EdgeKind::OnCard => &[NodeKind::PhysicalPort],
                 EdgeKind::HasFloorPlan => &[NodeKind::Premises],
                 EdgeKind::HasRoom => &[NodeKind::Premises],
@@ -2994,6 +3016,8 @@ mod body {
                 EdgeKind::HasLesson => &[NodeKind::Lesson],
                 EdgeKind::HasLessonStep => &[NodeKind::LessonStep],
                 EdgeKind::HasCard => &[NodeKind::Card],
+                EdgeKind::FloatsIn => &[NodeKind::RedundancyGroup],
+                EdgeKind::OfUnit => &[NodeKind::Chassis],
                 EdgeKind::OnCard => &[NodeKind::Card],
                 EdgeKind::HasFloorPlan => &[NodeKind::FloorPlan],
                 EdgeKind::HasRoom => &[NodeKind::Room],
@@ -3153,6 +3177,8 @@ mod body {
                 EdgeKind::HasLesson => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasLessonStep => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasCard => EdgeCardBound { min: 0, max: None },
+                EdgeKind::FloatsIn => EdgeCardBound { min: 0, max: Some(1) },
+                EdgeKind::OfUnit => EdgeCardBound { min: 0, max: Some(1) },
                 EdgeKind::OnCard => EdgeCardBound { min: 0, max: Some(1) },
                 EdgeKind::HasFloorPlan => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasRoom => EdgeCardBound { min: 0, max: None },
@@ -3312,6 +3338,8 @@ mod body {
                 EdgeKind::HasLesson => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::HasLessonStep => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::HasCard => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::FloatsIn => EdgeCardBound { min: 0, max: None },
+                EdgeKind::OfUnit => EdgeCardBound { min: 0, max: None },
                 EdgeKind::OnCard => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasFloorPlan => EdgeCardBound { min: 1, max: Some(1) },
                 EdgeKind::HasRoom => EdgeCardBound { min: 1, max: Some(1) },
@@ -3471,6 +3499,8 @@ mod body {
                 EdgeKind::HasLesson => Some(27),
                 EdgeKind::HasLessonStep => Some(27),
                 EdgeKind::HasCard => Some(28),
+                EdgeKind::FloatsIn => Some(55),
+                EdgeKind::OfUnit => Some(55),
                 EdgeKind::OnCard => Some(28),
                 EdgeKind::HasFloorPlan => Some(29),
                 EdgeKind::HasRoom => Some(29),
@@ -3631,6 +3661,8 @@ mod body {
                 EdgeKind::HasLesson => false,
                 EdgeKind::HasLessonStep => false,
                 EdgeKind::HasCard => false,
+                EdgeKind::FloatsIn => false,
+                EdgeKind::OfUnit => false,
                 EdgeKind::OnCard => false,
                 EdgeKind::HasFloorPlan => false,
                 EdgeKind::HasRoom => false,
@@ -3791,6 +3823,8 @@ mod body {
                 EdgeKind::HasLesson => false,
                 EdgeKind::HasLessonStep => false,
                 EdgeKind::HasCard => false,
+                EdgeKind::FloatsIn => false,
+                EdgeKind::OfUnit => false,
                 EdgeKind::OnCard => false,
                 EdgeKind::HasFloorPlan => false,
                 EdgeKind::HasRoom => false,
@@ -3950,6 +3984,8 @@ mod body {
                 EdgeKind::HasLesson => true,
                 EdgeKind::HasLessonStep => false,
                 EdgeKind::HasCard => false,
+                EdgeKind::FloatsIn => false,
+                EdgeKind::OfUnit => false,
                 EdgeKind::OnCard => false,
                 EdgeKind::HasFloorPlan => false,
                 EdgeKind::HasRoom => false,
@@ -4109,6 +4145,8 @@ mod body {
                 EdgeKind::HasLesson => &[],
                 EdgeKind::HasLessonStep => &[],
                 EdgeKind::HasCard => &[],
+                EdgeKind::FloatsIn => &[],
+                EdgeKind::OfUnit => &[],
                 EdgeKind::OnCard => &[],
                 EdgeKind::HasFloorPlan => &[],
                 EdgeKind::HasRoom => &[],
@@ -9251,12 +9289,13 @@ mod body {
         NameConformance,
         FirmwareHold,
         FirmwareTarget,
+        HaGroup,
     }
 
     impl DeviceField {
-        pub const COUNT: usize = 14;
+        pub const COUNT: usize = 15;
         /// Every field, declaration order.
-        pub const ALL: [DeviceField; 14] = [
+        pub const ALL: [DeviceField; 15] = [
             DeviceField::Hostname,
             DeviceField::Platform,
             DeviceField::OsVersion,
@@ -9271,6 +9310,7 @@ mod body {
             DeviceField::NameConformance,
             DeviceField::FirmwareHold,
             DeviceField::FirmwareTarget,
+            DeviceField::HaGroup,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -9291,6 +9331,7 @@ mod body {
                 DeviceField::NameConformance => "name_conformance",
                 DeviceField::FirmwareHold => "firmware_hold",
                 DeviceField::FirmwareTarget => "firmware_target",
+                DeviceField::HaGroup => "ha_group",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -9310,6 +9351,7 @@ mod body {
                 DeviceField::NameConformance => crate::bag::FieldKey(17),
                 DeviceField::FirmwareHold => crate::bag::FieldKey(411),
                 DeviceField::FirmwareTarget => crate::bag::FieldKey(542),
+                DeviceField::HaGroup => crate::bag::FieldKey(902),
             }
         }
     }
@@ -9323,18 +9365,20 @@ mod body {
         Slots,
         DrawnModel,
         DrawnVersion,
+        Hostname,
     }
 
     impl ChassisField {
-        pub const COUNT: usize = 6;
+        pub const COUNT: usize = 7;
         /// Every field, declaration order.
-        pub const ALL: [ChassisField; 6] = [
+        pub const ALL: [ChassisField; 7] = [
             ChassisField::MemberIndex,
             ChassisField::Model,
             ChassisField::Serial,
             ChassisField::Slots,
             ChassisField::DrawnModel,
             ChassisField::DrawnVersion,
+            ChassisField::Hostname,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -9347,6 +9391,7 @@ mod body {
                 ChassisField::Slots => "slots",
                 ChassisField::DrawnModel => "drawn_model",
                 ChassisField::DrawnVersion => "drawn_version",
+                ChassisField::Hostname => "hostname",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -9358,6 +9403,7 @@ mod body {
                 ChassisField::Slots => crate::bag::FieldKey(21),
                 ChassisField::DrawnModel => crate::bag::FieldKey(790),
                 ChassisField::DrawnVersion => crate::bag::FieldKey(791),
+                ChassisField::Hostname => crate::bag::FieldKey(901),
             }
         }
     }
@@ -9370,17 +9416,19 @@ mod body {
         Preempt,
         HoldDownInterval,
         GratuitousArpCount,
+        Name,
     }
 
     impl RedundancyGroupField {
-        pub const COUNT: usize = 5;
+        pub const COUNT: usize = 6;
         /// Every field, declaration order.
-        pub const ALL: [RedundancyGroupField; 5] = [
+        pub const ALL: [RedundancyGroupField; 6] = [
             RedundancyGroupField::Number,
             RedundancyGroupField::NodePriority,
             RedundancyGroupField::Preempt,
             RedundancyGroupField::HoldDownInterval,
             RedundancyGroupField::GratuitousArpCount,
+            RedundancyGroupField::Name,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -9392,6 +9440,7 @@ mod body {
                 RedundancyGroupField::Preempt => "preempt",
                 RedundancyGroupField::HoldDownInterval => "hold_down_interval",
                 RedundancyGroupField::GratuitousArpCount => "gratuitous_arp_count",
+                RedundancyGroupField::Name => "name",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -9402,6 +9451,7 @@ mod body {
                 RedundancyGroupField::Preempt => crate::bag::FieldKey(24),
                 RedundancyGroupField::HoldDownInterval => crate::bag::FieldKey(25),
                 RedundancyGroupField::GratuitousArpCount => crate::bag::FieldKey(26),
+                RedundancyGroupField::Name => crate::bag::FieldKey(900),
             }
         }
     }
@@ -14785,7 +14835,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 642] = [
+    pub const FIELD_KEYS: [(&str, u32); 645] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -15428,19 +15478,23 @@ mod body {
         ("FaceMark.text", 799),
         ("VlanMember.native", 860),
         ("LessonStep.walk", 870),
+        ("RedundancyGroup.name", 900),
+        ("Chassis.hostname", 901),
+        ("Device.ha_group", 902),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 109] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 113] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x11, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
         0xc0, 0xe6, 0x64, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x41, 0x38, 0x00, 0x10,
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
         0x01, 0x86, 0x81, 0x03, 0x00, 0x41, 0x4c, 0x00, 0x80, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

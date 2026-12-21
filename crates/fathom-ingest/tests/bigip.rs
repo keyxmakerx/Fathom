@@ -485,6 +485,80 @@ fn only_an_ipv4_address_with_a_short_id_takes_a_route_domain() {
     assert!(names(&out, NodeKind::Address).is_empty());
 }
 
+/// #444: one unit of an HA pair, as `list cm device-group`, `list cm traffic-group` and `list net
+/// self` would print it. Synthetic, written from the tmsh reference 17.0.0 (`cm device-group`,
+/// `cm traffic-group`, `net self`) and DSC 14.0 "Managing Failover", read 2026-12-21.
+const HA_UNIT: &str = "\
+sys global-settings {
+    hostname bigip-a.example.net
+}
+cm device-group /Common/device_trust_group {
+    devices {
+        /Common/bigip-a.example.net { }
+    }
+}
+cm device-group /Common/lb-pair1 {
+    devices {
+        /Common/bigip-a.example.net { }
+        /Common/bigip-b.example.net { }
+    }
+    network-failover enabled
+    type sync-failover
+}
+cm traffic-group /Common/traffic-group-1 {
+    auto-failback-enabled disabled
+    ha-order { /Common/bigip-a.example.net /Common/bigip-b.example.net }
+    unit-id 1
+}
+cm traffic-group /Common/traffic-group-local-only {
+    unit-id 0
+}
+net vlan /Common/internal {
+    tag 20
+}
+net self /Common/self_a {
+    address 10.20.0.11/24
+    traffic-group /Common/traffic-group-local-only
+    vlan internal
+}
+net self /Common/self_float {
+    address 10.20.0.10/24
+    traffic-group /Common/traffic-group-1
+    vlan internal
+}
+";
+
+#[test]
+fn a_traffic_group_is_a_redundancy_group_and_a_floating_self_ip_floats_in_it() {
+    let out = read(HA_UNIT);
+    // The sync-failover group names the device; the trust group, sync-only, does not.
+    let device = names(&out, NodeKind::Device).join("\n");
+    assert!(device.contains("lb-pair1"), "{device}");
+    assert!(!device.contains("device_trust_group"), "{device}");
+
+    // traffic-group-1 is a group, numbered by its unit-id; traffic-group-local-only is none.
+    let groups = names(&out, NodeKind::RedundancyGroup);
+    assert_eq!(groups.len(), 1, "{groups:#?}");
+    let group = index_of(&out, NodeKind::RedundancyGroup, "traffic-group-1");
+    assert!(groups[0].contains("U8(1)"), "{groups:#?}");
+    assert!(
+        groups[0].contains("Bool(false)"),
+        "auto-failback disabled: {groups:#?}"
+    );
+
+    let floating = unit_of(&out, index_of(&out, NodeKind::Interface, "self_float"));
+    let fixed = unit_of(&out, index_of(&out, NodeKind::Interface, "self_a"));
+    assert!(edge(&out, EdgeKind::FloatsIn, floating, group));
+    assert!(!out
+        .fragment
+        .edges
+        .iter()
+        .any(|e| e.kind == EdgeKind::FloatsIn && e.from.0 == fixed));
+    // Which unit is active is state, not config: nothing reads it.
+    let addresses = names(&out, NodeKind::Address).join("\n");
+    assert!(addresses.contains("10.20.0.10") && addresses.contains("10.20.0.11"));
+}
+
 /// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
 /// read the same, and a name in another partition keeps its path.
 #[test]

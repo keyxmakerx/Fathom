@@ -200,3 +200,7 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.52
 
 0.52 is "Walk it" on a lesson's trace step (#446): LessonStep.walk, an optional bool (field key 870, from the block 870-879 set aside for this build). On a trace step it asks the learner to also step through the path; absent reads as not walked, so every older lesson means what it did. No new step kind. 62 §16.2: a new optional field is minor. Nothing removed, retyped or reordered. Whole change = MINOR. The reader still opens 0.10 to 0.51.
+
+## 0.55
+
+0.55 is BIG-IP HA pairs, part one (#444, option A on the Sign-offs page 2026-12-21: the pair is one Device, a Chassis per unit, and the trace never claims which unit is active). Three optional fields from the block 900-909 the director set aside: RedundancyGroup.name (900), a BIG-IP traffic group's name, whose unit-id is the group's number; Chassis.hostname (901), a unit's own name where each box of a Device is configured on its own; Device.ha_group (902), the sync-failover device group a config names, which a second unit's paste is matched by. Two reference edges: FloatsIn (LogicalUnit to RedundancyGroup), a floating self IP's unit in its traffic group, new rather than InRedundancyGroup widened because that edge is required of every RethInterface; and OfUnit (Interface to Chassis), a unit's own static self IP. 62 §16.2: optional fields and new edge kinds are minor. Nothing removed, retyped or reordered. Whole change = MINOR. The reader still opens 0.10 to 0.54. (0.53 and 0.54 were given to other builds.)

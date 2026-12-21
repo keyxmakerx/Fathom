@@ -588,6 +588,8 @@ pub(crate) enum ValueTy {
     /// clamp fields are `u16` in the schema, and a value over 65535 is a
     /// typo to diagnose rather than a number to truncate.
     U16,
+    /// `cm traffic-group … unit-id N` — `RedundancyGroup.number` is `u8` (#444).
+    U8,
     // --- the routing slice (2026-08-15) --------------------------------------
     // `RoutingProtocol` and `ProtocolAdjacency` had inventory rows and a place
     // in the diagram's layer model with nothing behind them, because no
@@ -684,6 +686,7 @@ impl ValueTy {
             "VlanId" => ValueTy::VlanId,
             "TzName" => ValueTy::TzName,
             "u16" => ValueTy::U16,
+            "u8" => ValueTy::U8,
             "Ip4Addr" => ValueTy::Ip4Addr,
             "IpAddr" => ValueTy::IpAddr,
             "Asn" => ValueTy::Asn,

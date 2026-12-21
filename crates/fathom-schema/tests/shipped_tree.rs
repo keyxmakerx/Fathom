@@ -107,8 +107,9 @@ fn shipped_tree_declaration_counts_hold() {
     // (`HasGuest`, `HasGuestNic`, `VNicOn`, `BridgePort`), +10 keys (710-719).
     // Drawn faces (schema 0.50, ADR-0101): +1 kind (`FaceMark`), +1 edge (`HasMark`), +10 keys
     // (790-799).
+    // BIG-IP HA pairs (schema 0.55, #444): +2 edges (`FloatsIn`, `OfUnit`), +3 keys (900-902).
     assert_eq!(tree.kinds.len(), 106, "kind count");
-    assert_eq!(tree.edges.len(), 162, "edge count (108 + 8 derived)");
+    assert_eq!(tree.edges.len(), 164, "edge count (108 + 8 derived)");
     // Custom-field values (2026-10-02, schema 0.16): +1 kind (`FieldValue`), +1 edge
     // (`HasFieldValue`), +1 CLASS (`Fieldable`), +2 field keys (380 -> 382).
     assert_eq!(tree.scalars.len(), 61, "scalar count");
@@ -143,8 +144,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 614 -> 620: connection points and ArrangementPin (660-665, schema 0.48).
     // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
     // 630 -> 640: drawn equipment faces (790-799, schema 0.50).
-    // 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
-    assert_eq!(fk.entries.len(), 642, "field-key registry entries");
+    // 642 -> 645: BIG-IP HA pairs (900-902), schema 0.55. 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
+    assert_eq!(fk.entries.len(), 645, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -258,7 +259,8 @@ fn shipped_tree_declaration_counts_hold() {
     // and drawn_version, `usb` on PhysicalPort.connector; field keys 790-799.
     // 0.51 -> 0.52: a lesson step's `walk` (870), an optional bool; MINOR.
     // 0.50 -> 0.51: a trunk's native VLAN, `VlanMember.native` (860), and `MountedIn.position_u` 1 -> 0..1.
-    assert_eq!(tree.version.as_deref(), Some("0.52"));
+    // 0.52 -> 0.55: BIG-IP HA pairs (#444): three optional fields and two reference edges; MINOR.
+    assert_eq!(tree.version.as_deref(), Some("0.55"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

@@ -770,3 +770,7 @@ fields:
   VlanMember.native: 860
   # 0.52: a lesson step the learner walks (#446); keys 870-879 were set aside for this build
   LessonStep.walk: 870
+  # 0.55: BIG-IP HA pairs (#444); keys 900-909 were set aside for this build
+  RedundancyGroup.name: 900
+  Chassis.hostname: 901
+  Device.ha_group: 902

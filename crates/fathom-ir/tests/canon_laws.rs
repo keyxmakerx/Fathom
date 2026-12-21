@@ -257,7 +257,9 @@ fn schema_version_is_the_trees() {
     // 0.51 -> 0.52: LessonStep.walk (870), an optional bool (#446); MINOR.
     // 0.50 -> 0.51: VlanMember.native (860) and MountedIn.position_u relaxed to 0..1 (#86,
     // #295); MINOR. (Built at 0.47, renumbered 0.51 in combined PR 7.)
-    assert_eq!(SCHEMA_VERSION, "0.52");
+    // 0.52 -> 0.55: BIG-IP HA pairs (#444): RedundancyGroup.name (900), Chassis.hostname (901),
+    // Device.ha_group (902), edges FloatsIn and OfUnit; MINOR. (0.53 and 0.54 are other builds'.)
+    assert_eq!(SCHEMA_VERSION, "0.55");
 }
 
 #[test]
@@ -819,8 +821,8 @@ fn dispatch_names_every_registry_key() {
     // 614 -> 620: connection points and ArrangementPin (660-665, schema 0.48).
     // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
     // 630 -> 640: drawn equipment faces (790-799, schema 0.50).
-    // 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
-    assert_eq!(FIELD_KEYS.len(), 642, "the registry grew or shrank");
+    // 642 -> 645: BIG-IP HA pairs (900-902), schema 0.55. 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
+    assert_eq!(FIELD_KEYS.len(), 645, "the registry grew or shrank");
     // `()` is no slot type, so every key must reach an arm and refuse on the
     // type — which proves the arm exists. A missing arm would answer
     // `UnknownKey` instead.

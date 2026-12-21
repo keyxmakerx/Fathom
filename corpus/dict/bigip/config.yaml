@@ -196,6 +196,109 @@ entries:
     versions: "*"
     reviewed_by: <named human>
 
+  # ---- HA pairs (#444): device groups, traffic groups, floating self IPs -----------------
+  # "A Sync-Failover device group contains devices that synchronize configuration data" (DSC
+  # 11.6); "a traffic group can float to another device in a device group", and "On each
+  # device, a particular floating traffic group is in either an active state or a standby
+  # state" (DSC 14.0, Managing Failover). Syntax from the tmsh reference 17.0.0: `cm
+  # device-group` (`type [ sync-only | sync-failover ]`), `cm traffic-group` (`unit-id`, which
+  # the page lists under `show running-config` and spells `unit_id` once; "The value is between
+  # 1 and 15"; `auto-failback-enabled [ enabled | disabled ]`) and `net self` (`traffic-group`,
+  # default traffic-group-local-only, "the non-floating traffic group"), all read 2026-12-21.
+  # A traffic group is a RedundancyGroup, as an SRX redundancy group is: its unit-id is the
+  # group's number. Which unit is active is never read: it is state, not config (sign-off,
+  # #444 option A). traffic-group-local-only never floats, so it is no RedundancyGroup.
+  - id: bigip/device-group.sync-failover
+    path: [cm, device-group, "$g", type, sync-failover]
+    binds:
+      nodes:
+        - { as: n0, kind: Device, fields: [ { field: ha_group, from: "$g", scalar: Identifier } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/traffic-group
+    path: [cm, traffic-group, "$t"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: RedundancyGroup, key: "$t", fields: [ { field: name, from: "$t", scalar: Identifier } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/traffic-group.unit-id
+    path: [cm, traffic-group, "$t", unit-id, "$u"]
+    binds:
+      nodes:
+        - { as: n0, kind: RedundancyGroup, key: "$t", fields: [ { field: name, from: "$t", scalar: Identifier }, { field: number, from: "$u", scalar: u8 } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/traffic-group.auto-failback-enabled
+    path: [cm, traffic-group, "$t", auto-failback-enabled, enabled]
+    binds:
+      nodes:
+        - { as: n0, kind: RedundancyGroup, key: "$t", fields: [ { field: name, from: "$t", scalar: Identifier }, { field: preempt, const_bool: true } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/traffic-group.auto-failback-disabled
+    path: [cm, traffic-group, "$t", auto-failback-enabled, disabled]
+    binds:
+      nodes:
+        - { as: n0, kind: RedundancyGroup, key: "$t", fields: [ { field: name, from: "$t", scalar: Identifier }, { field: preempt, const_bool: false } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # traffic-group-local-only is read as what it is, the device's own: no group. Its lines bind
+  # the device alone, and must reach as deep as the entries above, or the trie's walk would
+  # fall back to them.
+  - id: bigip/traffic-group-local-only
+    path: [cm, traffic-group, traffic-group-local-only]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: Device }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/traffic-group-local-only.unit-id
+    path: [cm, traffic-group, traffic-group-local-only, unit-id, "$u"]
+    binds:
+      nodes:
+        - { as: n0, kind: Device }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/traffic-group-local-only.auto-failback-enabled
+    path: [cm, traffic-group, traffic-group-local-only, auto-failback-enabled, "$v"]
+    binds:
+      nodes:
+        - { as: n0, kind: Device }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # A floating self IP: its unit floats with its traffic group (FloatsIn), so its address is
+  # the pair's, never one unit's. A static one (traffic-group-local-only) floats with nothing.
+  - id: bigip/self.traffic-group
+    path: [net, self, "$s", traffic-group, "$t"]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$s", fields: [ { field: name, from: "$s", scalar: InterfaceName } ] }
+        - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" } ] }
+      edges:
+        - { kind: FloatsIn, from: n1, to: { by_name: { kind: RedundancyGroup, from: "$t" } } }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/self.traffic-group-local-only
+    path: [net, self, "$s", traffic-group, traffic-group-local-only]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$s", fields: [ { field: name, from: "$s", scalar: InterfaceName } ] }
+        - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
   # ---- static routes: `net route NAME { gw 10.1.20.1 network 10.50.0.0/16 }` ------------
   # Two lines, one route: both key it by its name. `interface`, `pool` and `blackhole`
   # routes are not read.
