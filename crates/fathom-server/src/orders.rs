@@ -1411,11 +1411,28 @@ pub async fn held(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Vec<Held
     Ok(out)
 }
 
-/// How many open orders an AI's `my_work` replays. Each is a replay of its sealed history, so
-/// this is the cost cap; the orders are first narrowed in SQL to those the person has picked a
-/// job up on, so the cap never hides a held job behind unrelated orders (issue #513 is the
-/// estate-size follow-up).
-const AI_ORDERS: i64 = 200;
+/// The most open orders an AI's `my_work` replays. Each is a replay of its sealed history. The
+/// orders are first narrowed in SQL to those the person has picked a job up on, newest first.
+/// Whether the job is still held lives only inside the sealed history (a job's id is not a
+/// plain column), so it cannot be asked in SQL; the ceiling is wide enough that an ordinary
+/// person's held jobs are never hidden, and past it the reading says so with a notice rather
+/// than going quiet. A plain "who holds what" column is the real fix (issue #513).
+const AI_ORDERS: i64 = 1000;
+
+/// What an AI is shown of the order jobs: the jobs, and notices about what could not be read.
+pub struct AiJobs {
+    pub items: Vec<Json>,
+    pub notices: Vec<Json>,
+}
+
+fn notice(what: &str, extra: Vec<(&str, Json)>) -> Json {
+    let mut entries = vec![
+        ("kind", Json::Str("Notice".into())),
+        ("what", Json::Str(what.into())),
+    ];
+    entries.extend(extra);
+    obj(entries)
+}
 
 /// The order jobs picked up by `owner` and still in hand, as an AI may read them (ADR-0086
 /// decision 5; sign-off ai-drafts-2, tier A: the whole item is notes-tier, so the caller shows
@@ -1425,21 +1442,29 @@ const AI_ORDERS: i64 = 200;
 /// that carry no name, address or free text (number, yes/no, date, choice, choices). Every
 /// string is screened. Who picked up what, other people's names and every free-text answer stay
 /// out. `only` is one item's id (`order:<order>:<job>`): then just that order is read.
-/// A refused or corrupt order is an error, never a silent gap.
+/// An order that cannot be read is skipped, logged, and named in a notice, so one damaged order
+/// never takes the rest down and is never a silent gap; a database failure is still an error.
 pub async fn ai_jobs(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     owner: &str,
     only: Option<&str>,
-) -> Result<Vec<Json>, OrderError> {
+) -> Result<AiJobs, OrderError> {
+    let mut notices = Vec::new();
     if owner.is_empty() {
-        return Ok(Vec::new());
+        return Ok(AiJobs {
+            items: Vec::new(),
+            notices,
+        });
     }
     let tenant = auth.ctx.tenant().to_string();
     let ids: Vec<String> = match only {
         Some(w) => {
             let Some((order, _)) = w.strip_prefix("order:").and_then(|r| r.split_once(':')) else {
-                return Ok(Vec::new());
+                return Ok(AiJobs {
+                    items: Vec::new(),
+                    notices,
+                });
             };
             tx.query(
                 "SELECT id FROM orders WHERE organisation_id = $1 AND id = $2 AND status = 'open'",
@@ -1458,16 +1483,42 @@ pub async fn ai_jobs(
                                  AND e.order_id = o.id AND e.action = 'pick_up' \
                                  AND e.by_account = $2) \
                  ORDER BY o.number DESC LIMIT $3",
-                &[&tenant, &owner, &AI_ORDERS],
+                &[&tenant, &owner, &(AI_ORDERS + 1)],
             )
             .await?
             .iter()
             .map(|r| r.get(0))
             .collect(),
     };
+    let mut ids = ids;
+    if ids.len() as i64 > AI_ORDERS {
+        ids.truncate(AI_ORDERS as usize);
+        notices.push(notice(
+            "more_orders_than_read",
+            vec![("read", Json::Int(AI_ORDERS))],
+        ));
+    }
     let mut out = Vec::new();
     for order_id in ids {
-        let view = load(tx, auth, &order_id, false).await?;
+        let view = match load(tx, auth, &order_id, false).await {
+            Ok(v) => v,
+            // A database or pool failure cannot be stepped over: the transaction is gone.
+            Err(OrderError::Design(DesignError::Db(e))) => {
+                return Err(OrderError::Design(DesignError::Db(e)))
+            }
+            Err(OrderError::Design(DesignError::Pool(e))) => {
+                return Err(OrderError::Design(DesignError::Pool(e)))
+            }
+            Err(e) => {
+                tracing::error!(order = %order_id, "an order could not be read for an AI");
+                let _ = e;
+                notices.push(notice(
+                    "unreadable_order",
+                    vec![("order", Json::Str(order_id.clone()))],
+                ));
+                continue;
+            }
+        };
         let o = &view.order;
         let def = o.definition();
         for job in def.jobs() {
@@ -1570,7 +1621,10 @@ pub async fn ai_jobs(
             out.push(Json::Obj(m));
         }
     }
-    Ok(out)
+    Ok(AiJobs {
+        items: out,
+        notices,
+    })
 }
 
 // ---------------------------------------------------------------------------

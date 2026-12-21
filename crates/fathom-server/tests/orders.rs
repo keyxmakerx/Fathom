@@ -1500,6 +1500,7 @@ async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or
             )
             .await)
             .expect("reads")
+            .items
         }
     };
     // Nothing is picked up yet: nothing is shown, to anyone.
@@ -1562,6 +1563,7 @@ async fn seen(
     )
     .await)
     .expect("reads")
+    .items
 }
 
 #[tokio::test]
@@ -1664,20 +1666,103 @@ async fn a_job_held_on_the_oldest_order_is_not_hidden_behind_two_hundred_newer_o
     )
     .await
     .expect("picks up");
+    // Two hundred newer orders on which the person picked the job up and finished it: still
+    // open orders, so they are candidates, but nothing there is held.
     for _ in 0..201 {
-        open(&pool, &ring, org, desk, &ty.id, answers("1G"))
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("1G"))
             .await
             .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        finish(&pool, &ring, org, desk, &v.id, "check").await;
     }
     let owner = desk.to_string();
     let found = as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
         &tx, &auth, &owner, None
     )
     .await)
-    .expect("reads");
+    .expect("reads")
+    .items;
     assert_eq!(found.len(), 1);
     assert_eq!(
         field(&found[0], "id"),
         &Json::Str(format!("order:{}:check", first.id))
     );
+}
+
+#[tokio::test]
+async fn order_jobs_are_shown_only_to_every_folder_notes_connections_and_a_damaged_order_is_named()
+{
+    use fathom_server::ai::order_jobs_for;
+    use fathom_server::ai_reading::Tier;
+    use std::collections::BTreeSet;
+    let pool = support::migrated_pool().await;
+    let ring = keyring(52);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+            .await
+            .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        ids.push(v.id);
+    }
+    let tiers = |t: &[Tier]| -> BTreeSet<Tier> { t.iter().copied().collect() };
+    let read = |scopes: Vec<String>, tiers: BTreeSet<Tier>, no_ai: Vec<String>| {
+        let (pool, ring) = (&pool, &ring);
+        let owner = desk.to_string();
+        async move {
+            as_who!(pool, ring, org, desk, |tx, auth| order_jobs_for(
+                &tx, &auth, &owner, &scopes, &tiers, &no_ai, None
+            )
+            .await)
+            .expect("reads")
+        }
+    };
+    let notes = tiers(&[Tier::Layout, Tier::Notes]);
+    assert_eq!(read(vec![], notes.clone(), vec![]).await.items.len(), 2);
+    // A connection limited to some folders, one below the notes level, and one in an
+    // organisation with a no-AI folder are each shown nothing, and no notice.
+    for (scopes, t, no_ai) in [
+        (vec!["place:a".to_string()], notes.clone(), vec![]),
+        (vec![], tiers(&[Tier::Layout]), vec![]),
+        (vec![], tiers(&[Tier::Layout, Tier::Addresses]), vec![]),
+        (vec![], notes.clone(), vec!["place:b".to_string()]),
+    ] {
+        let none = read(scopes, t, no_ai).await;
+        assert!(none.items.is_empty() && none.notices.is_empty());
+    }
+    // One damaged order is named, logged and skipped; the other is still read.
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    su.execute(
+        "UPDATE order_events SET ciphertext = decode(repeat('00', 40), 'hex') \
+         WHERE organisation_id = $1 AND order_id = $2",
+        &[&org.id.to_string(), &ids[1]],
+    )
+    .await
+    .expect("damages one order");
+    let seen = read(vec![], notes, vec![]).await;
+    assert_eq!(seen.items.len(), 1);
+    assert_eq!(
+        field(&seen.items[0], "id"),
+        &Json::Str(format!("order:{}:check", ids[0]))
+    );
+    assert_eq!(seen.notices.len(), 1);
+    assert_eq!(
+        field(&seen.notices[0], "what"),
+        &Json::Str("unreadable_order".into())
+    );
+    assert_eq!(field(&seen.notices[0], "order"), &Json::Str(ids[1].clone()));
 }

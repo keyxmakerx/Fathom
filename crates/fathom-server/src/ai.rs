@@ -2996,27 +2996,37 @@ pub async fn ai_reading(
     Ok(Json::Obj(m))
 }
 
-/// Whether a connection may see order jobs at all: it reaches every folder (an order has none)
-/// and has the notes level (the whole item is notes-tier).
-pub fn order_jobs_allowed(scopes: &[String], tiers: &BTreeSet<Tier>) -> bool {
-    scopes.is_empty() && tiers.contains(&Tier::Notes)
+/// Whether a connection may see order jobs at all: it reaches every folder (an order has none),
+/// has the notes level (the whole item is notes-tier), and no folder is marked no-AI. A job's
+/// fields can name a device in any folder, so with any no-AI folder set the order jobs stay
+/// hidden from AI altogether (the director's call, 2026-12-21).
+pub fn order_jobs_allowed(
+    scopes: &[String],
+    tiers: &BTreeSet<Tier>,
+    no_ai_scopes: &[String],
+) -> bool {
+    scopes.is_empty() && no_ai_scopes.is_empty() && tiers.contains(&Tier::Notes)
 }
 
-/// The order jobs `session`'s person has picked up, for `my_work` and `read_work` (ADR-0086
-/// decision 5; sign-off ai-drafts-2, tier A). An order has no folder, so, like an IP plan
-/// record with none, only a connection that reaches every folder may see one; and the whole item
-/// is notes-tier, so a connection below the notes level is shown none. A failure reading an order
-/// is an error, never a quiet gap.
-pub async fn ai_order_jobs(
+/// The order jobs `owner` has picked up, for a connection with these folders, tiers and no-AI
+/// folders: none unless [`order_jobs_allowed`]. A damaged order is skipped and named in a notice;
+/// a database failure is an error.
+pub async fn order_jobs_for(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    session: &AiSession,
+    owner: &str,
+    scopes: &[String],
+    tiers: &BTreeSet<Tier>,
+    no_ai_scopes: &[String],
     only: Option<&str>,
-) -> Result<Vec<Json>, AiError> {
-    if !order_jobs_allowed(&session.key.scopes, &tiers(&session.key, &session.policy)) {
-        return Ok(Vec::new());
+) -> Result<crate::orders::AiJobs, AiError> {
+    if !order_jobs_allowed(scopes, tiers, no_ai_scopes) {
+        return Ok(crate::orders::AiJobs {
+            items: Vec::new(),
+            notices: Vec::new(),
+        });
     }
-    crate::orders::ai_jobs(tx, auth, &session.key.owner, only)
+    crate::orders::ai_jobs(tx, auth, owner, only)
         .await
         .map_err(|e| match e {
             crate::orders::OrderError::NotFound => AiError::NotFound,
@@ -3024,6 +3034,26 @@ pub async fn ai_order_jobs(
             crate::orders::OrderError::Authority(a) => AiError::Authority(a),
             _ => AiError::Unverifiable("an order"),
         })
+}
+
+/// [`order_jobs_for`] for a signed-in connection, for `my_work` and `read_work` (ADR-0086
+/// decision 5; sign-off ai-drafts-2, tier A).
+pub async fn ai_order_jobs(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    session: &AiSession,
+    only: Option<&str>,
+) -> Result<crate::orders::AiJobs, AiError> {
+    order_jobs_for(
+        tx,
+        auth,
+        &session.key.owner,
+        &session.key.scopes,
+        &tiers(&session.key, &session.policy),
+        &session.policy.no_ai_scopes,
+        only,
+    )
+    .await
 }
 
 /// The owner's assigned work across every design this key may read (ADR-0086 decision 1): the
@@ -3082,7 +3112,9 @@ pub async fn ai_my_work(
     // Order jobs picked up by this person belong to the organisation, not a design: listed with
     // the rest only when no single design was asked for (ADR-0086 decision 5).
     if design.is_none() {
-        items.extend(ai_order_jobs(tx, auth, session, only).await?);
+        let jobs = ai_order_jobs(tx, auth, session, only).await?;
+        items.extend(jobs.items);
+        items.extend(jobs.notices);
     }
     Ok(Json::Arr(items))
 }
@@ -3950,10 +3982,11 @@ mod tests {
         let notes: BTreeSet<Tier> = [Tier::Layout, Tier::Notes].into_iter().collect();
         let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
         let addresses: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
-        assert!(order_jobs_allowed(&[], &notes));
-        assert!(!order_jobs_allowed(&["place:a".to_string()], &notes));
-        assert!(!order_jobs_allowed(&[], &layout));
-        assert!(!order_jobs_allowed(&[], &addresses));
+        assert!(order_jobs_allowed(&[], &notes, &[]));
+        assert!(!order_jobs_allowed(&["place:a".to_string()], &notes, &[]));
+        assert!(!order_jobs_allowed(&[], &layout, &[]));
+        assert!(!order_jobs_allowed(&[], &addresses, &[]));
+        assert!(!order_jobs_allowed(&[], &notes, &["place:b".to_string()]));
     }
 
     use super::*;
