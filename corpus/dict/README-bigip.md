@@ -37,6 +37,9 @@ reader does not take.
 | `net self`: `address ip/netmask`, `vlan NAME` (required), `traffic-group`, `allow-service` | …/modules/net/net_self/ |
 | `net vlan`: `interfaces { NAME { tagged \| untagged } }`, `tag`; "a list of tagged or untagged interfaces and trunks" | …/modules/net/net_vlan/ |
 | `net route`: `gw`, `network ip/netmask \| default \| default-inet6`, `interface`, `pool`, `blackhole` | …/modules/net/net_route/ |
+| `net route-domain`: "Using route domains, you can assign the same IP address to more than one device on a network"; `id` "required during creation", `parent`, `strict`, `vlans` (read 2026-12-21) | …/modules/net/net_route-domain/ |
+| An address names its route domain as `A.B.C.D%ID` (`10.10.10.30%2`, `10.10.10.30%2:80`); "The BIG-IP system includes a default route domain with an ID of 0" (read 2026-12-21) | F5 techdocs, BIG-IP TMOS: Routing Administration 14.1.0, "About route domain IDs", techdocs.f5.com/en-us/bigip-14-1-0/big-ip-tmos-routing-administration-14-1-0/route-domains/about-route-domain-ids.html |
+| Route domain 0 is partition Common's default; an address with no `%ID` takes its partition's default route domain (read 2026-12-21, from the fetcher's stored copy of 2026-10-09) | F5 techdocs, BIG-IP TMOS: Routing Administration 14.0.0, "Route Domains", techdocs.f5.com/kb/en-us/products/big-ip_ltm/manuals/product/big-ip-tmos-routing-administration-14-0-0/09.html |
 | Secrets: `auth user` (`encrypted-password`, `password`), `auth radius-server` and `auth tacacs` (`secret`), `auth ldap` (`bind-pw`), `sys snmp` (`community-name`, `auth-password`, `privacy-password`, trap `community`, `trap-community`), `sys smtp-server` (`password`), `sys file ssl-key` (`passphrase`, and a `source-path` URL that can hold a user and password), `ltm profile client-ssl` (`cert-key-chain … passphrase`, `passphrase`, `proxy-ca-passphrase`), `ltm profile server-ssl` (`passphrase`, `c3d-ca-passphrase`), `ltm monitor http` and `radius` (`password`, `secret`), `net ipsec ike-peer` (`preshared-key`, `preshared-key-encrypted`, `my-cert-key-passphrase`), `net routing bgp` (neighbor `password`: no entry, because where it nests is not established; the keyword rule destroys it under `unknown`) | the module pages under docs.f5.com/cli/tmsh-reference/17.0.0/modules/ |
 | SNMP `auth-password-encrypted` and `privacy-password-encrypted`, displayed beside the plain forms, deprecated since 14.1.0 | F5 bug 532181, cdn.f5.com/product/bugtracker/ID532181.html |
 | tmsh shows a master-key-encrypted value as `$M$…` (`secret $M$Ti$Jh/EsK9GLFOp02s5m8kgjg==`) | F5 community thread "Hashing passwords/passphrases", community.f5.com/discussions/technicalforum/hashing-passwordspassphrases/208456 (a forum, not F5's documentation) |
@@ -57,6 +60,8 @@ reader does not take.
 | `ltm pool P { members { NAME:PORT { address A } } }` | a pool, and a member at A and PORT (a service name read by the dictionary's port map; `:any` is no port) |
 | `ltm virtual V { destination A:PORT ip-protocol tcp pool P source-address-translation { type automap } }` | a virtual server: address, port, protocol, enabled, source translation, its pool (`UsesPool`) |
 | `source-address-translation { type snat pool S }`, `ltm snatpool S` | source translation `snat_pool` and `SnatFrom` to a NAT pool named S |
+| `net route-domain R { id 2 }` (#445) | a routing instance named R, as an EOS VRF; route domain 0 is the default table |
+| `net self S { address 10.1.20.2%2/24 }`, `net route T { gw 10.1.20.1%2 network 0.0.0.0%2/0 }` | the self IP's unit, and the route, in route domain 2's table (named by its block, or `2` when the paste has none); `%0` is the default table |
 
 The F5-3 trace runs on what this reads: a trace to a pasted virtual address lists each member of its
 pool and walks to it out of the self IP on the member's subnet, stopping where the paste stops
@@ -64,7 +69,12 @@ pool and walks to it out of the self IP on the member's subnet, stopping where t
 
 ## What is not read (each line stays on the residue list, or is destroyed)
 
-- **Route domains** (`10.1.20.11%2`): an address with `%` is not split or read (#445).
+- **In a route domain** (#445): a virtual server's destination or a pool member's address with a
+  non-zero `%ID` (neither kind can say which table it is in yet, and its address alone could meet
+  another table's); a route domain's `parent`, `strict`, `vlans` and `routing-protocol` (the trace
+  never falls back to a parent's table); an IPv6 address with `%` (F5's pages give `A.B.C.D%ID`
+  only, and an IPv6 `%` is also a zone); a partition's default route domain other than 0 (only
+  `/Common` is read, and its default is 0).
 - **HA**: traffic groups, floating self IPs (read as any self IP), device groups, config sync (#444).
 - **Trunks** (`net trunk`): a VLAN's member that is a trunk is read as an interface of the trunk's
   name, not as an aggregate of its links.

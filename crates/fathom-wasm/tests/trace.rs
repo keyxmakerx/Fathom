@@ -346,3 +346,45 @@ fn a_trace_to_a_pasted_bigip_virtual_server_walks_each_member() {
         && r.strings[3].contains("connected: 10.1.20.11 is on 10.1.20.0/24")
         && r.strings[3].contains("out on self_internal.0")));
 }
+
+/// #445: a route domain is a VRF, so a BIG-IP that has one still walks a default-table virtual
+/// server's members out of the default table's self IP, never out of the route domain's.
+#[test]
+fn a_bigip_route_domain_keeps_its_own_table() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fathom-ingest/tests/fixtures/bigip-synthetic.conf");
+    let paste = std::fs::read_to_string(path).expect("the sample ships")
+        + "net route-domain /Common/tenant-a {\n    id 2\n    vlans {\n        v120\n    }\n}\n\
+           net vlan /Common/v120 {\n    tag 120\n}\n\
+           net self /Common/self_tenant {\n    address 10.1.20.2%2/24\n    vlan v120\n}\n";
+    let mut shell = common::all_booted_shell();
+    let rows = face(&shell.handle(OP_PASTE, &frame(&paste)));
+    assert_eq!(rows[0].role, FACE_PASTE);
+    let device = rows[0].strings[5].clone();
+    // From the device itself, a device with VRFs asks which table the members are walked in;
+    // the default is picked here.
+    let asked = trace(&mut shell, &device, "203.0.113.10", "6 80");
+    assert!(
+        asked.iter().any(|r| r
+            .strings
+            .iter()
+            .any(|s| s.contains("which table this flow uses could not be established"))),
+        "{asked:#?}"
+    );
+    let rows = face(&shell.handle(
+        OP_TRACE,
+        format!("{device}\n203.0.113.10\n6 80\ndefault").as_bytes(),
+    ));
+    assert!(
+        rows.iter().any(|r| r.role == FACE_TR_HOP
+            && r.strings[3].contains("connected: 10.1.20.11 is on 10.1.20.0/24")
+            && r.strings[3].contains("out on self_internal.0")),
+        "{rows:#?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.strings.iter().any(|s| s.contains("self_tenant"))),
+        "{rows:#?}"
+    );
+}

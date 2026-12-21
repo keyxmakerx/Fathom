@@ -352,14 +352,137 @@ fn pools_members_and_virtual_servers_are_read() {
 }
 
 /// A route domain (`%2`) is not read yet (#445): the member is not made up from half its address.
+/// #445: a route domain is a routing instance (an EOS VRF's shape), named by its block; a self IP
+/// and a route whose addresses say `%ID` are in it; `%0` is the default table. Written from F5's
+/// tmsh reference 17.0.0 (`net route-domain`, `net self`, `net route`) and TMOS Routing
+/// Administration 14.1.0 ("About route domain IDs"), read 2026-12-21: synthetic, as the README says.
+const ROUTE_DOMAINS: &str = "\
+net route-domain /Common/0 {
+    id 0
+    vlans {
+        external
+    }
+}
+net route-domain /Common/tenant-a {
+    description \"Tenant A\"
+    id 2
+    strict enabled
+    vlans {
+        v20
+    }
+}
+net self /Common/self-ext {
+    address 203.0.113.2%0/24
+    vlan external
+}
+net self /Common/self-v20 {
+    address 10.1.20.2%2/24
+    vlan v20
+}
+net self /Common/self-v30 {
+    address 10.1.30.2%3/24
+    vlan v30
+}
+net route /Common/tenant-a-default {
+    gw 10.1.20.1%2
+    network 0.0.0.0%2/0
+}
+net route /Common/default {
+    gw 203.0.113.1
+    network default
+}
+";
+
+fn instance(out: &IngestOutput, has: &str) -> u32 {
+    index_of(out, NodeKind::RoutingInstance, has)
+}
+
 #[test]
-fn a_route_domain_address_is_left_unread() {
+fn a_route_domain_is_a_routing_instance_and_its_addresses_are_in_it() {
+    let out = read(ROUTE_DOMAINS);
+    let instances = names(&out, NodeKind::RoutingInstance);
+    // The default table (route domain 0, and every route with no `%`), tenant-a by its block's
+    // name, and route domain 3, which no block names, by its id.
+    assert_eq!(instances.len(), 3, "{instances:#?}");
+    let tenant = instance(&out, "tenant-a");
+    let three = instance(&out, "\"3\"");
+    assert!(
+        !instances.iter().any(|i| i.contains("\"0\"")),
+        "{instances:#?}"
+    );
+
+    let v20 = unit_of(&out, index_of(&out, NodeKind::Interface, "self-v20"));
+    let v30 = unit_of(&out, index_of(&out, NodeKind::Interface, "self-v30"));
+    let ext = unit_of(&out, index_of(&out, NodeKind::Interface, "self-ext"));
+    assert!(edge(&out, EdgeKind::InRoutingInstance, v20, tenant));
+    assert!(edge(&out, EdgeKind::InRoutingInstance, v30, three));
+    assert!(!out
+        .fragment
+        .edges
+        .iter()
+        .any(|e| e.kind == EdgeKind::InRoutingInstance && e.from.0 == ext));
+
+    // Every address is read without its `%ID`.
+    let addresses = names(&out, NodeKind::Address).join("\n");
+    for a in ["10.1.20.2", "10.1.30.2", "203.0.113.2"] {
+        assert!(addresses.contains(a), "{a} in {addresses}");
+    }
+    assert!(!addresses.contains('%'), "{addresses}");
+
+    // Tenant A's default route is tenant A's; the other is the default table's.
+    let routes: Vec<_> = out
+        .fragment
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::StaticRoute)
+        .collect();
+    assert_eq!(routes.len(), 2, "{routes:#?}");
+    let in_tenant: Vec<_> = routes
+        .iter()
+        .filter(|n| n.owner.map(|o| o.0) == Some(tenant))
+        .collect();
+    assert_eq!(in_tenant.len(), 1, "{routes:#?}");
+    let route = format!("{:?}", in_tenant[0].fields);
+    assert!(
+        route.contains("10.1.20.1") && route.contains("len: 0"),
+        "{route}"
+    );
+}
+
+/// A pool member or a virtual server in a route domain is not read: neither kind can say which
+/// table it is in yet, and an address read without its route domain could meet another table's
+/// same address. Route domain 0 is the default table, so `%0` reads as no `%` at all.
+#[test]
+fn a_member_in_a_route_domain_is_left_unread_and_route_domain_0_is_read() {
     let out = read("ltm pool p {\n    members {\n        10.1.20.11%2:80 {\n            address 10.1.20.11%2\n        }\n    }\n}\n");
     assert!(names(&out, NodeKind::LbPoolMember).is_empty());
     assert!(out.ledger.lines.iter().any(|l| !matches!(
         l.outcome,
         LineOutcome::Bound { .. } | LineOutcome::Header { .. } | LineOutcome::Blank
     )));
+    let out = read("ltm virtual vs2 {\n    destination 203.0.113.10%2:443\n}\n");
+    assert!(!names(&out, NodeKind::VirtualServer)
+        .join("")
+        .contains("203.0.113.10"));
+
+    let out = read("ltm pool p {\n    members {\n        10.1.20.11%0:80 {\n            address 10.1.20.11%0\n        }\n    }\n}\nltm virtual vs0 {\n    destination 203.0.113.10%0:443\n}\n");
+    let member = names(&out, NodeKind::LbPoolMember).join("");
+    assert!(
+        member.contains("10.1.20.11") && member.contains("80"),
+        "{member}"
+    );
+    assert!(names(&out, NodeKind::VirtualServer)
+        .join("")
+        .contains("203.0.113.10"));
+}
+
+/// Only an IPv4 address and a short id are split: an IPv6 `%` is also a zone, and F5's pages
+/// give the form for IPv4 alone.
+#[test]
+fn only_an_ipv4_address_with_a_short_id_takes_a_route_domain() {
+    let out = read("net self s6 {\n    address 2001:db8::2%2/64\n    vlan v20\n}\nnet self s9 {\n    address 10.1.20.9%123456/24\n    vlan v20\n}\n");
+    assert!(names(&out, NodeKind::RoutingInstance).is_empty());
+    assert!(names(&out, NodeKind::Address).is_empty());
 }
 
 /// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both

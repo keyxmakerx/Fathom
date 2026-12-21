@@ -13,7 +13,7 @@
 # a page says nothing (that `list` prints a member's `address` line, the order of
 # properties) the README says so. Sources and what is not read: corpus/dict/README-bigip.md.
 platform: bigip
-source: { cite: "F5 tmsh reference 17.0.0 (docs.f5.com/cli/tmsh-reference/17.0.0/modules: ltm virtual, ltm pool, ltm snatpool, net self, net vlan, net route, net interface, sys global-settings); see corpus/dict/README-bigip.md", read_on: "2026-12-19" }
+source: { cite: "F5 tmsh reference 17.0.0 (docs.f5.com/cli/tmsh-reference/17.0.0/modules: ltm virtual, ltm pool, ltm snatpool, net self, net vlan, net route, net route-domain, net interface, sys global-settings; TMOS Routing Administration 14.1.0, About route domain IDs, read 2026-12-21); see corpus/dict/README-bigip.md", read_on: "2026-12-19" }
 reviewed_by: <named human>
 
 token_maps:
@@ -134,6 +134,7 @@ entries:
 
   - id: bigip/self.address
     path: [net, self, "$s", address, "$a"]
+    partial: true
     binds:
       nodes:
         - { as: n0, kind: Interface, key: "$s", fields: [ { field: name, from: "$s", scalar: InterfaceName } ] }
@@ -154,11 +155,53 @@ entries:
     versions: "*"
     reviewed_by: <named human>
 
+  # ---- route domains (#445): `net route-domain NAME { id 2 vlans { … } }` ----------------
+  # "Using route domains, you can assign the same IP address to more than one device on a
+  # network" (net route-domain, tmsh reference 17.0.0); an object's address names its route
+  # domain as `A.B.C.D%ID` (TMOS Routing Administration 14.1.0, "About route domain IDs"; both
+  # read 2026-12-21). A route domain is read as a routing instance, as an EOS VRF is: the path
+  # trace keeps each table apart. bigip.rs gives a `%ID` the name of the route domain whose `id`
+  # it is, so the block and the addresses meet on one name. Route domain 0 is the default table
+  # ("The BIG-IP system includes a default route domain with an ID of 0"): bigip.rs reads `%0`
+  # as no route domain, and its block names no instance. `parent`, `strict`, `vlans` and
+  # `routing-protocol` are not read (README).
+  - id: bigip/route-domain.id
+    path: [net, route-domain, "$n", id, "$id"]
+    binds:
+      nodes:
+        - { as: n0, kind: RoutingInstance, key: "$n", fields: [ { field: name, from: "$n", scalar: Identifier } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/route-domain.id-0
+    path: [net, route-domain, "$n", id, "0"]
+    binds:
+      nodes:
+        - { as: ri, kind: RoutingInstance }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # A self IP in a route domain: `address 10.1.20.2%2/24`, read as the address and
+  # `%` and the route domain's name. Its unit is in that table.
+  - id: bigip/self.address-route-domain
+    path: [net, self, "$s", address, "$a", "%", "$rd"]
+    binds:
+      nodes:
+        - { as: n0, kind: Interface, key: "$s", fields: [ { field: name, from: "$s", scalar: InterfaceName } ] }
+        - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" } ] }
+        - { as: n2, kind: Address, owner: n1, key: "$a", fields: [ { field: value, from: "$a", scalar: InterfaceAddress }, { field: family, from: "$a", scalar: FamilyOfAddress } ] }
+        - { as: n3, kind: RoutingInstance, key: "$rd", fields: [ { field: name, from: "$rd", scalar: Identifier } ] }
+      edges:
+        - { kind: InRoutingInstance, from: n1, to: { node: n3 } }
+    versions: "*"
+    reviewed_by: <named human>
+
   # ---- static routes: `net route NAME { gw 10.1.20.1 network 10.50.0.0/16 }` ------------
   # Two lines, one route: both key it by its name. `interface`, `pool` and `blackhole`
   # routes are not read.
   - id: bigip/route.gw
     path: [net, route, "$r", gw, "$g"]
+    partial: true
     binds:
       nodes:
         - { as: ri, kind: RoutingInstance }
@@ -173,9 +216,40 @@ entries:
 
   - id: bigip/route.network
     path: [net, route, "$r", network, "$n"]
+    partial: true
     binds:
       nodes:
         - { as: ri, kind: RoutingInstance }
+        - as: route
+          kind: StaticRoute
+          owner: ri
+          key: "$r"
+          fields:
+            - { field: destination, from: "$n", scalar: IpPrefix }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # A route in a route domain: `gw 10.1.20.1%2`, `network 10.50.0.0%2/16`. The route is
+  # that table's; a route whose two lines name different route domains is two partial routes.
+  - id: bigip/route.gw-route-domain
+    path: [net, route, "$r", gw, "$g", "%", "$rd"]
+    binds:
+      nodes:
+        - { as: ri, kind: RoutingInstance, key: "$rd", fields: [ { field: name, from: "$rd", scalar: Identifier } ] }
+        - as: route
+          kind: StaticRoute
+          owner: ri
+          key: "$r"
+          fields:
+            - { field: next_hop, next_hop: "$g" }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: bigip/route.network-route-domain
+    path: [net, route, "$r", network, "$n", "%", "$rd"]
+    binds:
+      nodes:
+        - { as: ri, kind: RoutingInstance, key: "$rd", fields: [ { field: name, from: "$rd", scalar: Identifier } ] }
         - as: route
           kind: StaticRoute
           owner: ri
@@ -273,6 +347,19 @@ entries:
     binds:
       nodes:
         - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: destination, from: "$a", scalar: IpAddr }, { field: port, from: "$port", scalar: L4Port } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  # `destination 203.0.113.10%2:443`, a virtual server in a route domain (#445): not read yet,
+  # because a VirtualServer cannot say which table it is in, and its address read alone could
+  # meet another table's. This entry is here so the `%` never reaches the port's capture: the
+  # name binds and the line stays on the residue list.
+  - id: bigip/virtual.destination-route-domain
+    path: [ltm, virtual, "$v", destination, "$a", "%"]
+    partial: true
+    binds:
+      nodes:
+        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier } ] }
     versions: "*"
     reviewed_by: <named human>
 
