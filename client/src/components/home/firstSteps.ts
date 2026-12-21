@@ -46,7 +46,9 @@ export const FIRST_STEPS: readonly FirstStep[] = [
 ];
 
 /** How to do `step`. The first one names the button this Home really has, so nobody looks for one that is not there. */
-export function howTo(step: FirstStep, startsWith: StartsWith = 'new-design'): string {
+export function howTo(step: FirstStep, startsWith: StartsWith = 'new-design', phone = false): string {
+  // A phone's Canvas is to look at (hintWords `phoneCanvas`), so the drag steps are not for it.
+  if (phone && (step.id === 'device' || step.id === 'place')) return 'Drawing is done on a computer or a tablet. On a phone, use Find to look things up and Scan to open a label.';
   return step.id === 'device' ? deviceHow(startsWith) : step.how;
 }
 

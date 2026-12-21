@@ -98,6 +98,7 @@ export function Shell({
   onShowAllHiddenCables,
   sideTabs,
   mainView,
+  pageName,
   work,
   designExtra,
   doing,
@@ -286,6 +287,17 @@ export function Shell({
 
   return (
     <div className="shell">
+      {/* The first Tab stop: past the bar to the page, for a keyboard user who would otherwise walk it each time. */}
+      <a
+        className="shell__skip"
+        href="#shell-main"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById('shell-main')?.focus();
+        }}
+      >
+        Skip to the page
+      </a>
       {announce !== undefined && (
         <div className="shell__sr-only" role="status" aria-live="polite">
           {announce}
@@ -323,9 +335,10 @@ export function Shell({
       {offlineStrip}
       {band}
       <div className="shell__body" ref={bodyRef} data-resizing={resizing ? '' : undefined}>
-        <main className="shell__drawing" aria-label="Drawing">
+        <main className="shell__drawing" id="shell-main" tabIndex={-1} aria-label={pageName ?? 'Drawing'}>
           {/* UI/UX audit 9: every screen has one heading, for a screen reader's headings list. */}
-          <h1 className="shell__sr-only">{pageHeading(place, mainView?.value ?? null)}</h1>
+          {/* Home draws its own visible h1. */}
+          {pageName !== 'Home' && <h1 className="shell__sr-only">{pageName ?? pageHeading(place, mainView?.value ?? null)}</h1>}
           <DetailsOpenContext.Provider value={pick === 'details' && sideActive == null}>
             <SideSlots.Provider value={slots}>{children}</SideSlots.Provider>
           </DetailsOpenContext.Provider>

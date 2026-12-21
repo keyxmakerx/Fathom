@@ -199,7 +199,7 @@ export function Bar({
   const pathItems = pathFolded ? allPathItems.slice(switcherAt >= 0 ? switcherAt : Math.max(0, allPathItems.length - 2)) : allPathItems;
 
   return (
-    <div className={(task != null ? 'shell-bar shell-bar--task' : 'shell-bar') + (shortTitle ? ' shell-bar--short-title' : '')} data-tone={task?.tone} ref={containerRef}>
+    <header className={(task != null ? 'shell-bar shell-bar--task' : 'shell-bar') + (shortTitle ? ' shell-bar--short-title' : '')} data-tone={task?.tone} ref={containerRef}>
       <div className="shell-bar__leading" ref={leadingRef}>
         {onHome ? (
           <button type="button" className="shell-bar__brand" onClick={onHome} {...hint('Home', BAR_HINT.home)}>
@@ -418,7 +418,7 @@ export function Bar({
               ref={(node) => {
                 triggerRef.current = node;
               }}
-              aria-label="Account menu"
+              aria-label={`${account.initials}, account menu`}
               {...hint('Your account', BAR_HINT.account)}
               title="Account menu"
               aria-haspopup={triggerProps['aria-haspopup']}
@@ -452,7 +452,7 @@ export function Bar({
         </Popover>
       </div>
       {aboutOpen && <AboutSheet onClose={() => setAboutOpen(false)} />}
-    </div>
+    </header>
   );
 }
 

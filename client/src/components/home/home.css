@@ -261,6 +261,10 @@
    under the page instead of taking a third column, and shows only on the Designs tab; the page and the
    panel scroll as one beside the organisations. At 1024 the page kept 470px beside a 300px panel. */
 @media (max-width: 1199px) {
+  /* Home scrolls itself here; the shell's pane around it would add a second scrollbar beside it. */
+  .shell__drawing:has(> .home, > .arriving > .home) {
+    overflow: hidden;
+  }
   .home {
     display: grid;
     grid-template-columns: 224px minmax(0, 1fr);
@@ -368,6 +372,20 @@
   display: flex;
   gap: var(--s1);
   border-bottom: var(--rule-hair) solid var(--hairline);
+}
+
+/* A phone's row is wider than the screen: it scrolls sideways, so the last tab is reachable instead of being cut. */
+@media (max-width: 720px) {
+  .home-tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .home-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .home-tabs__tab {
+    flex: none;
+  }
 }
 
 .home-tabs__tab {

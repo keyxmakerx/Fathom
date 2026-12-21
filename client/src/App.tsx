@@ -115,6 +115,9 @@ type OperatorSignInPending =
 
 /** Under Admin's code field: where the code comes from, and why it is asked for. */
 const ADMIN_CODE_HINT = 'Six digits from your authenticator app. Admin asks for them before it opens.';
+/** The same prompt when it comes from making a network or the practice space, which Fathom carries on with itself. */
+const MAKE_CODE_HINT =
+  'Six digits from your authenticator app. Making your own space is an Admin step, so Fathom asks once and then carries on.';
 
 /** ADR-0057 decision 2's step-up code prompt, drawn in Home's Admin tab
  * (ADR-0060 decision 7). Outside a popover `usePopoverClose` closes nothing,
@@ -124,11 +127,15 @@ function AdminCodePromptForm({
   operatorCode,
   onCodeChange,
   onSubmit,
+  hint = ADMIN_CODE_HINT,
+  submitLabel = 'Continue',
 }: {
   enteringConsole: boolean;
   operatorCode: string;
   onCodeChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>, close: () => void) => void;
+  hint?: string;
+  submitLabel?: string;
 }) {
   const close = usePopoverClose();
   return (
@@ -164,12 +171,12 @@ function AdminCodePromptForm({
           className="btn btn-main"
           disabled={enteringConsole || operatorCode.trim().length === 0}
         >
-          {enteringConsole ? 'Checking…' : 'Continue'}
+          {enteringConsole ? 'Checking…' : submitLabel}
         </button>
       </div>
       {/* Says where the code comes from. Outside the input's box, as on the sign-in card. */}
       <p id="console-verification-code-hint" className="admin-code__hint">
-        {ADMIN_CODE_HINT}
+        {hint}
       </p>
     </form>
   );
@@ -434,6 +441,9 @@ export default function App() {
   // here so the inline prompt below can retry with the SAME challenge —
   // `SecondFactorNeeded` is a rollback, and the nonce it left is still good.
   const [operatorCodePending, setOperatorCodePending] = useState<OperatorSignInPending | null>(null);
+  // What to carry on with once the code just asked for is accepted (making a network or the practice space), so one
+  // press of the code's own button finishes the job instead of sending the person back to press Continue again.
+  const resumeAfterCode = useRef<(() => void) | null>(null);
   const [operatorCode, setOperatorCode] = useState('');
 
   /** Answers 'refused' when the server says this account holds no operator custody (or the host has no console).
@@ -452,6 +462,7 @@ export default function App() {
     setEnteringConsole(true);
     setConsoleRefusal(null);
     setOperatorCodePending(null);
+    resumeAfterCode.current = null;
     try {
       // **A key this browser already holds for an operator is the way in.**
       // The operator plane is still a key sign-in (decision 10's last line),
@@ -544,6 +555,9 @@ export default function App() {
       setOperatorCodePending(null);
       setOperatorCode('');
       close();
+      const resume = resumeAfterCode.current;
+      resumeAfterCode.current = null;
+      resume?.();
     } catch (error) {
       console.error(error);
       setConsoleRefusal(error instanceof ApiRefusal ? error.message : 'That code was not accepted.');
@@ -595,7 +609,8 @@ export default function App() {
       if (!getSessionOn(OPERATOR_PLANE)) {
         await enterConsole(() => {});
         if (!getSessionOn(OPERATOR_PLANE)) {
-          setOwnError('Admin needs your verification code first. Type it above, then press Continue again.');
+          setOwnError('Fathom needs your verification code first. Type it below and press Check the code; the network is then made.');
+          resumeAfterCode.current = () => void makeOwn(name, prepared);
           return false;
         }
       }
@@ -643,7 +658,7 @@ export default function App() {
           return 'refused';
         }
         if (!getSessionOn(OPERATOR_PLANE)) {
-          setPracticeError(`Admin needs your verification code first. Type it above, then press ${FIRST_SAMPLE_WORDS.open} again.`);
+          setPracticeError(`Admin needs your verification code first. Type it below, then press ${FIRST_SAMPLE_WORDS.open} again.`);
           return null;
         }
       }
@@ -1141,7 +1156,7 @@ export default function App() {
     // the bar. No design is reachable from an operator session at all
     // (`admin.rs`'s module header), so neither place is marked.
     return (
-      <Shell {...common} place={null} path={[{ label: 'Admin' }]} tree={null} onPlaceChange={() => {}}>
+      <Shell {...common} pageName="Admin" place={null} path={[{ label: 'Admin' }]} tree={null} onPlaceChange={() => {}}>
         <Arriving>
           <Console operatorId={session.address} />
         </Arriving>
@@ -1164,6 +1179,7 @@ export default function App() {
     return (
       <Shell
         {...common}
+        pageName="Your account"
         place={null}
         path={[{ label: 'Your account' }]}
         tree={null}
@@ -1197,6 +1213,7 @@ export default function App() {
     return (
       <Shell
         {...common}
+        pageName="Home"
         place={null}
         path={[]}
         tree={null}
@@ -1269,6 +1286,8 @@ export default function App() {
                         operatorCode={operatorCode}
                         onCodeChange={setOperatorCode}
                         onSubmit={(event, close) => void submitOperatorCode(event, close)}
+                        hint={MAKE_CODE_HINT}
+                        submitLabel="Check the code"
                       />
                     ) : null,
                 }
