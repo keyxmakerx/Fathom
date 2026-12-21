@@ -15,7 +15,8 @@
 //! What it may send:
 //!
 //! - the kinds [`crate::ai_reading::IP_PLAN_KINDS`] names, minus the ones only a Steward makes
-//!   (VRFs, VLAN groups, ASN ranges): prefixes, ranges, addresses, reservations, VLANs and ASNs;
+//!   (VRFs, ASN ranges): prefixes, ranges, addresses, reservations, VLANs and ASNs, and a VLAN
+//!   group to add (add only; accepting it needs a Steward);
 //! - every field the store takes except a reservation's `holder` (a person; the one who accepts
 //!   holds it) and `work`; `note` and `reason` only with the notes level;
 //! - no text that reads as a password or key: the redaction gate's bare check refuses the whole
@@ -48,16 +49,28 @@ pub const MAX_OPEN: i64 = 100;
 /// left it, so the bound keeps a batch's time to what a person will wait for.
 pub const MAX_BATCH: usize = 50;
 
-/// The kinds an AI may suggest: what Draw plans. VRFs, VLAN groups and ASN ranges are a
-/// Steward's to make.
-pub const SUGGESTABLE: [Kind; 6] = [
+/// The kinds an AI may suggest: what Draw plans, and a VLAN group to add (a first fill's VLANs
+/// need one). VRFs and ASN ranges are a Steward's to make.
+pub const SUGGESTABLE: [Kind; 7] = [
     Kind::Prefix,
     Kind::Range,
     Kind::Address,
     Kind::Reservation,
     Kind::Vlan,
     Kind::Asn,
+    Kind::VlanGroup,
 ];
+
+/// Kinds an AI may only add: a VLAN group is a Steward's to make, so accepting its add still
+/// needs a Steward in the person who accepts, and changing or releasing one is not offered.
+const ADD_ONLY: [Kind; 1] = [Kind::VlanGroup];
+
+/// What a VLAN idea writes in `group` to name a VLAN group idea that is still waiting: `idea:`
+/// then the group's name. Accepting makes the group first and puts its record's id there.
+const GROUP_IDEA: &str = "idea:";
+
+/// A canonical id that stands for the group while an idea is only checked for shape.
+const SHAPE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
 /// Fields an AI never fills: who holds a reservation is the person who accepts it.
 const NEVER_SENT: [&str; 2] = ["holder", "work"];
@@ -147,6 +160,9 @@ pub struct PlanIdea {
     pub stale: bool,
     /// Worked out when listed: what still uses what a release would remove.
     pub uses: Vec<InUse>,
+    /// Worked out when listed: a waiting VLAN group idea the person looking is not a Steward
+    /// for, so they cannot accept it (a Steward makes groups).
+    pub needs_steward: bool,
 }
 
 impl PlanIdea {
@@ -182,6 +198,7 @@ impl PlanIdea {
         m.insert("why".into(), Json::Str(self.why.clone()));
         m.insert("state".into(), Json::Str(self.state.clone()));
         m.insert("stale".into(), Json::Bool(self.stale));
+        m.insert("needsSteward".into(), Json::Bool(self.needs_steward));
         m.insert(
             "uses".into(),
             Json::Arr(
@@ -224,7 +241,7 @@ fn kind_of(text: &str) -> Option<Kind> {
 }
 
 const KIND_WORDS: &str = "kind is one of IpamPrefix, IpamRange, IpamAddress, IpamReservation, \
-     IpamVlan or IpamAsn; VRFs, VLAN groups and ASN ranges are a Steward's to make";
+     IpamVlan, IpamAsn or IpamVlanGroup (add only); VRFs and ASN ranges are a Steward's to make";
 
 /// A number as the store spells it: the store keeps every scalar as its canonical text, and an
 /// AI writes a VLAN ID or an ASN as a number (MOD-5). The store's parser still checks it.
@@ -601,6 +618,7 @@ async fn open_row(
         decided_unix: row.get(13),
         stale: false,
         uses: Vec::new(),
+        needs_steward: false,
     })
 }
 
@@ -782,6 +800,50 @@ fn plan_tiers(session: &AiSession) -> Result<BTreeSet<Tier>, AiError> {
     Ok(tiers)
 }
 
+/// The text of a field, or nothing.
+fn text_of(fields: &ipam::Fields, name: &str) -> String {
+    match fields.get(name) {
+        Some(Json::Str(s)) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The group a VLAN idea names by idea (`group: "idea:Bnuuy"` is "the group named Bnuuy"), if it
+/// does.
+fn group_idea_name(kind: Kind, fields: &ipam::Fields) -> Option<String> {
+    if kind != Kind::Vlan {
+        return None;
+    }
+    match fields.get("group") {
+        Some(Json::Str(g)) => g.strip_prefix(GROUP_IDEA).map(|n| n.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// The names of VLAN groups that waiting ideas would make.
+async fn waiting_group_names(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+) -> Result<BTreeSet<String>, AiError> {
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM ai_ipam_ideas i \
+                 WHERE i.organisation_id = $1 AND i.state = 'open' AND i.kind = 'vlan_group' \
+                   AND i.action = 'add' LIMIT $2"
+            ),
+            &[&auth.ctx.tenant().to_string(), &MAX_OPEN],
+        )
+        .await?;
+    let mut keys_at = BTreeMap::new();
+    let mut out = BTreeSet::new();
+    for row in &rows {
+        let idea = open_row(tx, auth, &mut keys_at, row).await?;
+        out.insert(text_of(&idea.fields, "name"));
+    }
+    Ok(out)
+}
+
 /// One idea checked now, as the plan would check it, and not yet kept.
 struct Checked {
     asked: Asked,
@@ -799,6 +861,7 @@ async fn check_idea(
     session: &AiSession,
     tiers: &BTreeSet<Tier>,
     body_bytes: &[u8],
+    sent_together: &BTreeSet<String>,
 ) -> Result<Checked, AiError> {
     let asked = read_asked(body_bytes, tiers)?;
     let organisation = auth.ctx.tenant().to_string();
@@ -813,15 +876,51 @@ async fn check_idea(
                 Some(_) => return Err(AiError::Malformed("folder is a folder id")),
             };
             check_folder(tx, session, &organisation, &folder).await?;
-            try_it(
-                tx,
-                ipam::create(tx, auth, &keys_now, kind, &asked.fields, &ipam::today()),
-            )
-            .await
-            .map_err(refusal)?;
             let records = ipam::all_records(tx, &keys_now, &organisation)
                 .await
                 .map_err(refusal)?;
+            if kind == Kind::VlanGroup {
+                // A group is a Steward's to make, and the key's owner need not be one: the
+                // shape and the name are checked now, the rest when a Steward accepts.
+                ipam::validate(kind, &asked.fields).map_err(refusal)?;
+                let name = text_of(&asked.fields, "name");
+                let mut taken: BTreeSet<String> = records
+                    .iter()
+                    .filter(|r| r.kind == Kind::VlanGroup)
+                    .map(|r| text_of(&r.fields, "name"))
+                    .collect();
+                taken.extend(waiting_group_names(tx, auth).await?);
+                if taken.contains(&name) {
+                    return Err(AiError::ChangeRefused(format!(
+                        "The IP plan would refuse it: a VLAN group named {name} already exists or is waiting"
+                    )));
+                }
+            } else if let Some(named) = group_idea_name(kind, &asked.fields) {
+                // A VLAN for a group that is only an idea so far: its shape is checked with a
+                // stand-in id, and its group must be one that is, or is waiting to be, made.
+                let mut known: BTreeSet<String> = records
+                    .iter()
+                    .filter(|r| r.kind == Kind::VlanGroup)
+                    .map(|r| text_of(&r.fields, "name"))
+                    .collect();
+                known.extend(waiting_group_names(tx, auth).await?);
+                known.extend(sent_together.iter().cloned());
+                if !known.contains(&named) {
+                    return Err(AiError::ChangeRefused(format!(
+                        "The IP plan would refuse it: group is idea:{named}, but no VLAN group named {named} exists or is waiting; send that group first, in the same call or before"
+                    )));
+                }
+                let mut shaped = asked.fields.clone();
+                shaped.insert("group".into(), Json::Str(SHAPE_ID.into()));
+                ipam::validate(kind, &shaped).map_err(refusal)?;
+            } else {
+                try_it(
+                    tx,
+                    ipam::create(tx, auth, &keys_now, kind, &asked.fields, &ipam::today()),
+                )
+                .await
+                .map_err(refusal)?;
+            }
             let mut reader = ipam::Reader::new(tx, auth).await.map_err(refusal)?;
             let candidate = ipam::Record {
                 id: String::new(),
@@ -879,7 +978,7 @@ async fn check_idea(
                 return Err(unreachable_record());
             }
             check_folder(tx, session, &organisation, &folder).await?;
-            if !SUGGESTABLE.contains(&current.kind) {
+            if !SUGGESTABLE.contains(&current.kind) || ADD_ONLY.contains(&current.kind) {
                 return Err(AiError::NotAllowed(
                     "VRFs, VLAN groups and ASN ranges are a Steward's to change",
                 ));
@@ -1134,7 +1233,7 @@ pub async fn suggest(
     }
     let tiers = plan_tiers(session)?;
     let organisation = auth.ctx.tenant().to_string();
-    let checked = check_idea(tx, auth, session, &tiers, body_bytes).await?;
+    let checked = check_idea(tx, auth, session, &tiers, body_bytes, &BTreeSet::new()).await?;
     check_limits(tx, session, &organisation, 1).await?;
     store_idea(tx, auth, session, checked).await
 }
@@ -1166,10 +1265,35 @@ pub async fn suggest_many(
         ));
     }
     check_limits(tx, session, &organisation, items.len() as i64).await?;
+    // The VLAN groups this call would make, so a VLAN in it can name one.
+    let mut groups_sent: BTreeSet<String> = BTreeSet::new();
+    for (n, item) in items.iter().enumerate() {
+        if let Json::Obj(o) = item {
+            let add = match o.get("action") {
+                None | Some(Json::Null) => true,
+                Some(Json::Str(a)) => a == "add",
+                _ => false,
+            };
+            let is_group = add
+                && matches!(o.get("kind"), Some(Json::Str(k)) if kind_of(k) == Some(Kind::VlanGroup));
+            if let (true, Some(Json::Obj(f))) = (is_group, o.get("fields")) {
+                if let Some(Json::Str(name)) = f.get("name") {
+                    if !groups_sent.insert(name.clone()) {
+                        return Err(at_place(
+                            n,
+                            AiError::ChangeRefused(format!(
+                                "a VLAN group named {name} is in this call twice"
+                            )),
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let mut checked = Vec::with_capacity(items.len());
     for (n, item) in items.iter().enumerate() {
         let one = item.to_canonical_bytes();
-        match check_idea(tx, auth, session, &tiers, &one).await {
+        match check_idea(tx, auth, session, &tiers, &one, &groups_sent).await {
             Ok(c) => checked.push(c),
             Err(e) => return Err(at_place(n, e)),
         }
@@ -1299,6 +1423,14 @@ pub async fn list(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Vec<Plan
         out.push(open_row(tx, auth, &mut keys_at, row).await?);
     }
     mark_stale_and_uses(tx, auth, &mut reader, &mut out).await?;
+    for idea in out.iter_mut() {
+        if idea.state == "open" && idea.kind == Kind::VlanGroup {
+            idea.needs_steward = !reader
+                .holds(tx, idea.folder.as_deref(), Capability::Steward)
+                .await
+                .map_err(refusal)?;
+        }
+    }
     Ok(out)
 }
 
@@ -1477,14 +1609,37 @@ async fn apply(
 ) -> Result<Outcome, AiError> {
     let organisation = auth.ctx.tenant().to_string();
     if idea.action == Action::Add {
-        return match ipam::create(tx, auth, keys_now, idea.kind, &idea.fields, &ipam::today()).await
-        {
+        let mut fields = idea.fields.clone();
+        if let Some(named) = group_idea_name(idea.kind, &fields) {
+            // The group this VLAN waits for: made first when they are accepted together.
+            let records = ipam::all_records(tx, keys_now, &organisation)
+                .await
+                .map_err(refusal_person)?;
+            match records
+                .iter()
+                .find(|r| r.kind == Kind::VlanGroup && text_of(&r.fields, "name") == named)
+            {
+                Some(g) => {
+                    fields.insert("group".into(), Json::Str(g.id.clone()));
+                }
+                None => {
+                    return Ok(Outcome::Refused {
+                        why: format!(
+                            "The VLAN group {named} is not made yet: accept that idea first, or \
+                             together with this one"
+                        ),
+                        candidate: None,
+                    })
+                }
+            }
+        }
+        return match ipam::create(tx, auth, keys_now, idea.kind, &fields, &ipam::today()).await {
             Ok(made) => Ok(Outcome::Applied {
                 record_id: made.id.clone(),
                 record: Some(made),
                 moved: true,
             }),
-            Err(e) => classify(e, Some((idea.kind, idea.fields.clone()))),
+            Err(e) => classify(e, Some((idea.kind, fields))),
         };
     }
     let target = idea
@@ -1561,6 +1716,17 @@ async fn gate(
     }
     if !accept {
         return Ok(());
+    }
+    // A VLAN group is a Steward's to make, so accepting its idea is too.
+    if idea.kind == Kind::VlanGroup
+        && !reader
+            .holds(tx, idea.folder.as_deref(), Capability::Steward)
+            .await
+            .map_err(refusal_person)?
+    {
+        return Err(AiError::NotAllowed(
+            "a VLAN group is a Steward's to make; ask a Steward to accept this idea",
+        ));
     }
     let live = match cache.key_live.get(&idea.key_id) {
         Some(l) => *l,
@@ -1889,7 +2055,8 @@ impl BatchReport {
     }
 }
 
-/// The order a batch applies in: a change that clears a reference first (it unlinks what a
+/// The order a batch applies in: VLAN groups first (the VLANs sent with them need them), then a
+/// change that clears a reference (it unlinks what a
 /// release then frees), then releases (they free space), then the other changes, then adds
 /// (which may need that space), each oldest first. The same order whether it is a preview or the
 /// real thing, so the preview says what the real one will do.
@@ -1906,11 +2073,13 @@ fn order_key(idea: &PlanIdea) -> (u8, i64, String) {
         ]
         .iter()
         .any(|f| ipam::clears(&idea.fields, f));
+    // A VLAN group an idea makes goes before everything, so the VLANs sent with it find it.
     let rank = match (idea.action, unlinks) {
-        (Action::Change, true) => 0,
-        (Action::Release, _) => 1,
-        (Action::Change, false) => 2,
-        (Action::Add, _) => 3,
+        (Action::Add, _) if idea.kind == Kind::VlanGroup => 0,
+        (Action::Change, true) => 1,
+        (Action::Release, _) => 2,
+        (Action::Change, false) => 3,
+        (Action::Add, _) => 4,
     };
     (rank, idea.created_unix, idea.id.clone())
 }
@@ -2236,13 +2405,36 @@ mod tests {
             panic!("reads")
         };
         assert_eq!(by_token.fields.get("vid"), Some(&Json::Str("30".into())));
-        for steward in ["IpamVrf", "vlan_group", "IpamAsnRange", "IpamAggregate"] {
+        for steward in ["IpamVrf", "IpamAsnRange", "IpamAggregate"] {
             let body = format!(r#"{{"kind":"{steward}","fields":{{"name":"x"}}}}"#);
             assert!(matches!(
                 read_asked(body.as_bytes(), &tiers(true)),
                 Err(AiError::Malformed(_))
             ));
         }
+    }
+
+    #[test]
+    fn a_vlan_group_is_read_as_an_add_and_named_by_a_vlan_as_an_idea() {
+        let Ok(group) = read_asked(
+            br#"{"kind":"IpamVlanGroup","fields":{"name":"Bnuuy","vid_ranges":["10-50"]}}"#,
+            &tiers(false),
+        ) else {
+            panic!("a group idea reads")
+        };
+        assert_eq!(group.kind, Some(Kind::VlanGroup));
+        // The placeholder group a VLAN names is not mistaken for a secret, and reads as a name.
+        let Ok(vlan) = read_asked(
+            br#"{"kind":"IpamVlan","fields":{"group":"idea:Bnuuy","vid":10,"name":"Personal","status":"active"}}"#,
+            &tiers(false),
+        ) else {
+            panic!("a VLAN naming a group idea reads")
+        };
+        assert_eq!(
+            group_idea_name(Kind::Vlan, &vlan.fields).as_deref(),
+            Some("Bnuuy")
+        );
+        assert_eq!(group_idea_name(Kind::Prefix, &vlan.fields), None);
     }
 
     #[test]
@@ -2294,7 +2486,13 @@ mod tests {
     fn the_suggestable_kinds_are_on_the_reading_list() {
         for k in SUGGESTABLE {
             assert!(crate::ai_reading::IP_PLAN_KINDS.contains(&k.node_kind()));
-            assert_eq!(k.to_change(), Capability::Draw, "{k:?}");
+            // A VLAN group is the one Steward kind an AI may send, and add only.
+            let want = if ADD_ONLY.contains(&k) {
+                Capability::Steward
+            } else {
+                Capability::Draw
+            };
+            assert_eq!(k.to_change(), want, "{k:?}");
         }
     }
 
@@ -2411,6 +2609,7 @@ mod tests {
             decided_unix: None,
             stale: false,
             uses: Vec::new(),
+            needs_steward: false,
         };
         let mut ideas = [
             mk(Action::Add, "a", 1),

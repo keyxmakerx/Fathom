@@ -218,7 +218,7 @@ impl Kind {
             f("folder", Optional),
             f("note", Optional),
         ];
-        static PREFIX: [FieldSpec; 9] = [
+        static PREFIX: [FieldSpec; 10] = [
             f("prefix", One),
             f("vrf", Optional),
             e("status", One, PREFIX_STATUS),
@@ -228,8 +228,9 @@ impl Kind {
             f("folder", Optional),
             f("vlan", Optional),
             f("note", Optional),
+            f("name", Optional),
         ];
-        static RANGE: [FieldSpec; 8] = [
+        static RANGE: [FieldSpec; 9] = [
             f("range", One),
             f("vrf", Optional),
             e("status", One, STATUS),
@@ -238,6 +239,7 @@ impl Kind {
             f("role", Optional),
             f("folder", Optional),
             f("note", Optional),
+            f("name", Optional),
         ];
         static ADDRESS: [FieldSpec; 9] = [
             f("address", One),

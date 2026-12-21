@@ -697,8 +697,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0305_ai_ipam_idea_changes.sql",
         sql: include_str!("../migrations/0305_ai_ipam_idea_changes.sql"),
     },
+    // An AI may suggest a VLAN group to add (sign-off ai-ip-first-fill, Q1).
+    Migration {
+        version: 306,
+        name: "0306_ai_ipam_idea_vlan_group.sql",
+        sql: include_str!("../migrations/0306_ai_ipam_idea_vlan_group.sql"),
+    },
     // A log server shipping no longer goes to still gets what waited for it, for a bounded time
-    // (security audit of 21 Dec 2026, finding 5; 0306 and 0307 belong to other threads).
+    // (security audit of 21 Dec 2026, finding 5; 0307 belongs to the firmware work).
     Migration {
         version: 308,
         name: "0308_log_ship_leaving.sql",

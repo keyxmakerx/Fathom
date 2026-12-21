@@ -3,7 +3,7 @@
 
 /** `schema.yaml`'s declared `schema.version`, verbatim (62 §16.1). Mirrors
  * `fathom_ir::generated::SCHEMA_VERSION` — same source, both emitters. */
-export const SCHEMA_VERSION = "0.52";
+export const SCHEMA_VERSION = "0.53";
 
 /** Node kinds, declaration order (62 §2.3). */
 export type NodeKind =
@@ -559,7 +559,7 @@ export const DERIVED_EDGE_KINDS: readonly DerivedEdgeKind[] = [
 /** `schema.oldest_readable`. Mirrors `fathom_ir::generated::OLDEST_READABLE_SCHEMA_VERSION`. */
 export const OLDEST_READABLE_SCHEMA_VERSION = "0.10";
 /** The older headers a reader accepts. Mirrors `fathom_ir::generated::ACCEPTED_OLDER_SCHEMA_VERSIONS`. */
-export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51"];
+export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52"];
 /** The minor that first declared a node kind (`since:`); absent when as old as the oldest readable. */
 export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   NatPool: 39,
@@ -843,8 +843,8 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   IpamVrf: ["name", "route_distinguisher", "enforce_unique", "import_targets", "export_targets", "note"],
   IpamRouteTarget: ["value", "note"],
   IpamAggregate: ["prefix", "rir", "folder", "note"],
-  IpamPrefix: ["prefix", "vrf", "status", "is_pool", "mark_utilised", "role", "folder", "vlan", "note"],
-  IpamRange: ["range", "vrf", "status", "populated", "mark_utilised", "role", "folder", "note"],
+  IpamPrefix: ["prefix", "vrf", "status", "is_pool", "mark_utilised", "role", "folder", "vlan", "note", "name"],
+  IpamRange: ["range", "vrf", "status", "populated", "mark_utilised", "role", "folder", "note", "name"],
   IpamAddress: ["address", "vrf", "status", "role", "dns_name", "nat_outside", "meant_for", "folder", "note"],
   IpamReservation: ["prefix", "range", "address", "vrf", "holder", "work", "reason", "ends", "allocation_key", "parent", "dns_name", "nat_outside", "folder", "note"],
   IpamVlanGroup: ["name", "vid_ranges", "folder", "note"],
@@ -1509,4 +1509,6 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "FaceMark.text": 799,
   "VlanMember.native": 860,
   "LessonStep.walk": 870,
+  "IpamPrefix.name": 890,
+  "IpamRange.name": 891,
 };
