@@ -702,7 +702,7 @@ async fn a_window(addr: SocketAddr, person: &Person, organisation: OrganisationI
         person,
         "POST",
         &format!("/organisations/{organisation}/firmware/windows"),
-        format!("{{\"plan\":\"{plan}\"}}\n").as_bytes(),
+        format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n").as_bytes(),
     )
     .await;
     assert_eq!(
@@ -3609,14 +3609,15 @@ async fn a_fetch_url_needs_an_open_window_and_closing_it_voids_the_unused_urls()
     let open = |hours: &'static str| {
         let steward = &estate.steward;
         let path = format!("/organisations/{}/firmware/windows", estate.organisation);
-        let body = format!("{{{hours}\"plan\":\"{plan}\"}}\n");
+        let body =
+            format!("{{\"design\":\"{plan}\",{hours}\"plan\":\"maintenance-plan:{plan}\"}}\n");
         async move { call(addr, steward, "POST", &path, body.as_bytes()).await }
     };
     let (status, opened) = open("").await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&opened));
     let window = json_str(&opened, "window");
     let status_path = format!(
-        "/organisations/{}/firmware/windows/{plan}",
+        "/organisations/{}/firmware/windows/{plan}/maintenance-plan:{plan}",
         estate.organisation
     );
     let (_, state) = call(addr, &estate.steward, "GET", &status_path, b"").await;
@@ -3640,7 +3641,7 @@ async fn a_fetch_url_needs_an_open_window_and_closing_it_voids_the_unused_urls()
         "/organisations/{}/firmware/windows/close",
         estate.organisation
     );
-    let close_body = format!("{{\"plan\":\"{plan}\"}}\n");
+    let close_body = format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n");
     let (status, closed) = call(addr, &estate.steward, "POST", &close, close_body.as_bytes()).await;
     assert_eq!(status, "200");
     let closed = String::from_utf8_lossy(&closed).into_owned();
@@ -3710,7 +3711,9 @@ async fn a_window_is_opened_by_a_firmware_holder_and_a_long_one_only_by_a_stewar
     let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
     let path = format!("/organisations/{}/firmware/windows", estate.organisation);
     let plan = "01P00000000000000000000098";
-    let body = |extra: &str| format!("{{{extra}\"plan\":\"{plan}\"}}\n");
+    let body = |extra: &str| {
+        format!("{{\"design\":\"{plan}\",{extra}\"plan\":\"maintenance-plan:{plan}\"}}\n")
+    };
 
     let (status, _) = call(addr, &reader, "POST", &path, body("").as_bytes()).await;
     assert_eq!(status, "403", "a reader cannot open a window");

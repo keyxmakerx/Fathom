@@ -34,10 +34,12 @@ pub const DEFAULT_WINDOW_HOURS: i64 = 24;
 pub const MAX_WINDOW_HOURS: i64 = 24 * 7;
 
 const OPEN_SHAPE: &str =
-    "window request ({\"plan\": a design id} and optionally {\"hours\": 1 to 168})";
-const CLOSE_SHAPE: &str = "window close request ({\"plan\": a design id})";
+    "window request ({\"design\": a design id, \"plan\": the plan's id in it} \
+                          and optionally {\"hours\": 1 to 168})";
+const CLOSE_SHAPE: &str =
+    "window close request ({\"design\": a design id, \"plan\": the plan's id in it})";
 
-fn parse_plan(text: &str) -> Result<String, FirmwareError> {
+fn parse_design(text: &str) -> Result<String, FirmwareError> {
     let ok = text.len() == 26
         && text
             .bytes()
@@ -45,14 +47,35 @@ fn parse_plan(text: &str) -> Result<String, FirmwareError> {
     if ok {
         Ok(text.to_string())
     } else {
+        Err(FirmwareError::Malformed("design id"))
+    }
+}
+
+/// A plan's id inside its design (`maintenance-plan:` and a ULID today): plain characters only,
+/// since it is stored and sealed.
+fn parse_plan(text: &str) -> Result<String, FirmwareError> {
+    let ok = !text.is_empty()
+        && text.len() <= 80
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:.".contains(&b));
+    if ok {
+        Ok(text.to_string())
+    } else {
         Err(FirmwareError::Malformed("plan id"))
     }
 }
 
-/// `{"plan": id}` plus, when `allow_hours`, `{"hours": n}`.
-fn parse_body(body: &[u8], allow_hours: bool) -> Result<(String, Option<i64>), FirmwareError> {
+/// `{"design": id, "plan": id}` plus, when `allow_hours`, `{"hours": n}`.
+fn parse_body(
+    body: &[u8],
+    allow_hours: bool,
+) -> Result<(String, String, Option<i64>), FirmwareError> {
     let bad = || FirmwareError::Malformed(if allow_hours { OPEN_SHAPE } else { CLOSE_SHAPE });
     let Ok(Json::Obj(mut object)) = Json::parse_canonical(body) else {
+        return Err(bad());
+    };
+    let Some(Json::Str(design)) = object.remove("design") else {
         return Err(bad());
     };
     let Some(Json::Str(plan)) = object.remove("plan") else {
@@ -66,10 +89,10 @@ fn parse_body(body: &[u8], allow_hours: bool) -> Result<(String, Option<i64>), F
     if !object.is_empty() {
         return Err(bad());
     }
-    Ok((parse_plan(&plan)?, hours))
+    Ok((parse_design(&design)?, parse_plan(&plan)?, hours))
 }
 
-/// Open a tenant context, find the plan's own folder, and check `needed` there. A plan the
+/// Open a tenant context, find the design's own folder, and check `needed` there. A design the
 /// caller cannot see is authorised against the organisation instead (the stricter check), so
 /// the answer does not say whether it exists.
 async fn authorise_on_plan(
@@ -77,7 +100,7 @@ async fn authorise_on_plan(
     state: &FirmwareState,
     session: &sessions::VerifiedSession,
     tenant: OrganisationId,
-    plan: &str,
+    design: &str,
     needed: Capability,
 ) -> Result<repo::TenantContext, FirmwareError> {
     let ctx = sessions::open_tenant_context(tx, tenant, session).await?;
@@ -85,7 +108,7 @@ async fn authorise_on_plan(
     let scope: Option<ScopeId> = match tx
         .query_opt(
             "SELECT scope_id FROM designs WHERE id = $1 AND organisation_id = $2",
-            &[&plan, &ctx.tenant().to_string()],
+            &[&design, &ctx.tenant().to_string()],
         )
         .await?
     {
@@ -111,6 +134,7 @@ fn window_metadata(
     kind: EntryType,
     organisation: &str,
     actor: &str,
+    design: &str,
     plan: &str,
     window: &str,
     extra: Vec<(&str, Json)>,
@@ -125,6 +149,7 @@ fn window_metadata(
         "organisation".to_string(),
         Json::Str(organisation.to_string()),
     );
+    map.insert("design".to_string(), Json::Str(design.to_string()));
     map.insert("plan".to_string(), Json::Str(plan.to_string()));
     map.insert("window".to_string(), Json::Str(window.to_string()));
     for (k, v) in extra {
@@ -138,6 +163,7 @@ async fn close_window(
     tx: &Transaction<'_>,
     state: &FirmwareState,
     ctx: &repo::TenantContext,
+    design: &str,
     plan: &str,
     window: &str,
     reason: &str,
@@ -154,6 +180,7 @@ async fn close_window(
         EntryType::FirmwareWindowClosed,
         &ctx.tenant().to_string(),
         &ctx.actor().to_string(),
+        design,
         plan,
         window,
         vec![
@@ -188,7 +215,7 @@ pub(super) async fn open_handler(
     signed: Signed,
 ) -> Result<Response, FirmwareError> {
     let tenant = parse_organisation(&organisation)?;
-    let (plan, hours) = parse_body(&signed.body, true)?;
+    let (design, plan, hours) = parse_body(&signed.body, true)?;
     let hours = hours.unwrap_or(DEFAULT_WINDOW_HOURS);
 
     let mut client = state.sessions.pool().get().await?;
@@ -199,7 +226,7 @@ pub(super) async fn open_handler(
     } else {
         Capability::Firmware
     };
-    let ctx = authorise_on_plan(&tx, &state, &session, tenant, &plan, needed).await?;
+    let ctx = authorise_on_plan(&tx, &state, &session, tenant, &design, needed).await?;
 
     let earlier: Option<String> = tx
         .query_opt(
@@ -210,7 +237,7 @@ pub(super) async fn open_handler(
         .await?
         .map(|r| r.get(0));
     if let Some(earlier) = earlier {
-        close_window(&tx, &state, &ctx, &plan, &earlier, "replaced").await?;
+        close_window(&tx, &state, &ctx, &design, &plan, &earlier, "replaced").await?;
     }
 
     let window = FirmwareImageId::new().to_string();
@@ -220,6 +247,7 @@ pub(super) async fn open_handler(
         EntryType::FirmwareWindowOpened,
         &ctx.tenant().to_string(),
         &ctx.actor().to_string(),
+        &design,
         &plan,
         &window,
         vec![("expires_at_unix", Json::Int(expires))],
@@ -235,11 +263,12 @@ pub(super) async fn open_handler(
     .await?;
     tx.execute(
         "INSERT INTO firmware_windows \
-             (id, organisation_id, plan_id, opened_by, opened_seq, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, to_timestamp($6::bigint))",
+             (id, organisation_id, design_id, plan_id, opened_by, opened_seq, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::bigint))",
         &[
             &window,
             &ctx.tenant().to_string(),
+            &design,
             &plan,
             &ctx.actor().to_string(),
             &appended.seq,
@@ -252,6 +281,7 @@ pub(super) async fn open_handler(
 
     let mut map = BTreeMap::new();
     map.insert("window".to_string(), Json::Str(window));
+    map.insert("design".to_string(), Json::Str(design));
     map.insert("plan".to_string(), Json::Str(plan));
     map.insert("expires_at_unix".to_string(), Json::Int(expires));
     map.insert("opened_seq".to_string(), Json::Int(appended.seq));
@@ -266,12 +296,13 @@ pub(super) async fn close_handler(
     signed: Signed,
 ) -> Result<Response, FirmwareError> {
     let tenant = parse_organisation(&organisation)?;
-    let (plan, _) = parse_body(&signed.body, false)?;
+    let (design, plan, _) = parse_body(&signed.body, false)?;
 
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
-    let ctx = authorise_on_plan(&tx, &state, &session, tenant, &plan, Capability::Firmware).await?;
+    let ctx =
+        authorise_on_plan(&tx, &state, &session, tenant, &design, Capability::Firmware).await?;
 
     let open: Option<String> = tx
         .query_opt(
@@ -284,7 +315,7 @@ pub(super) async fn close_handler(
     let mut map = BTreeMap::new();
     match open {
         Some(window) => {
-            let voided = close_window(&tx, &state, &ctx, &plan, &window, "done").await?;
+            let voided = close_window(&tx, &state, &ctx, &design, &plan, &window, "done").await?;
             map.insert("closed".to_string(), Json::Bool(true));
             map.insert("urls_voided".to_string(), Json::Int(voided));
             tracing::info!(plan = %plan, window = %window, voided, "firmware window closed");
@@ -298,20 +329,21 @@ pub(super) async fn close_handler(
     Ok(json_response(Json::Obj(map)))
 }
 
-/// `GET /organisations/{organisation}/firmware/windows/{plan}`: is this plan's window open, and
+/// `GET /organisations/{organisation}/firmware/windows/{design}/{plan}`: is this plan's window open, and
 /// until when. **Requires `read` on the plan's folder.** A lapsed window reads as not open.
 pub(super) async fn status_handler(
     State(state): State<FirmwareState>,
-    PathExtractor((organisation, plan)): PathExtractor<(String, String)>,
+    PathExtractor((organisation, design, plan)): PathExtractor<(String, String, String)>,
     signed: Signed,
 ) -> Result<Response, FirmwareError> {
     let tenant = parse_organisation(&organisation)?;
+    let design = parse_design(&design)?;
     let plan = parse_plan(&plan)?;
 
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
-    let ctx = authorise_on_plan(&tx, &state, &session, tenant, &plan, Capability::Read).await?;
+    let ctx = authorise_on_plan(&tx, &state, &session, tenant, &design, Capability::Read).await?;
     let row = tx
         .query_opt(
             "SELECT id, extract(epoch FROM expires_at)::bigint FROM firmware_windows \

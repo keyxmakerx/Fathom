@@ -20,9 +20,11 @@ ALTER TABLE firmware_fetch_tokens
 CREATE TABLE IF NOT EXISTS firmware_windows (
     id              text        PRIMARY KEY CHECK (id ~ '^[0-9A-HJKMNP-TV-Z]{26}$'),
     organisation_id text        NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
-    -- The maintenance plan's design id. Not checked against the design: the server reads no
-    -- design payload here, and the capability is checked against the design's own folder.
-    plan_id         text        NOT NULL CHECK (char_length(plan_id) = 26),
+    -- The design the maintenance plan is in, and the plan's id inside it. Neither is checked
+    -- against the design's contents: the server reads no design payload here, and the capability
+    -- is checked against the design's own folder.
+    design_id       text        NOT NULL CHECK (char_length(design_id) = 26),
+    plan_id         text        NOT NULL CHECK (char_length(plan_id) BETWEEN 1 AND 80),
     opened_by       text        NOT NULL REFERENCES accounts(id),
     opened_seq      bigint      NOT NULL CHECK (opened_seq >= 1),
     opened_at       timestamptz NOT NULL DEFAULT now(),
