@@ -1194,9 +1194,21 @@ fn tmsh_reading(lines: &[&str]) -> Vec<Option<(bool, i32)>> {
     states
 }
 
-/// What the heuristic for a quote opened on a line holding `\"` reads in clear, measured
-/// 2026-12-20: it may only shrink.
-const RESIDUAL: usize = 600;
+/// #524's re-check at 0c18fea8: a quote in the middle of a word on a line that opens no stretch
+/// held as one (a plain quote left open by a description, then `end" 5"`) must hold the stretch
+/// to the end of the paste too; the `}` heuristic let a lone `}` and a module line end it, and the
+/// record after them was read in clear.
+#[test]
+fn a_mid_word_quote_outside_a_stretch_holds_it_too() {
+    let paste = "ltm data-group internal /Common/dg {\n    description \"Notes:\nend\" 5\" \"cont\n}\nsys ops team contact {\n\"\n    records { k1 { data Mf9y } }\n}\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    assert!(!text.contains("Mf9y"), "{text}");
+}
+
+/// What the heuristic for a quote opened on a line holding `\"` reads in clear: 150 of the
+/// 1,120 such pastes, read off the run at 0c18fea8's re-check fix (2026-12-21). It may only shrink.
+const RESIDUAL: usize = 150;
 
 /// #525, L5: a paste nested far deeper than tmsh prints is read in linear time, and what is
 /// past the depth cap is destroyed, not read. 16,000 levels took 31 s in a release build when
