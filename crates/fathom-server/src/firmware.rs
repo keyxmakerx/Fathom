@@ -2937,13 +2937,14 @@ fn parse_warnings_body(body: &[u8]) -> Result<Vec<String>, FirmwareError> {
     Ok(parse_issue_body(body)?.0)
 }
 
+/// What an issue call asked for: warning codes passed, allowed sources, the window.
+type IssueBody = (Vec<String>, Vec<String>, Option<String>);
+
 /// The body of an issue call: `warnings_passed` and `allowed_sources`, each
 /// optional, nothing else. `allowed_sources` is addresses or ranges, each
 /// written back in canonical form (`10.0.0.5/32`), sorted and unique after
 /// that, so what is sealed is what is enforced.
-fn parse_issue_body(
-    body: &[u8],
-) -> Result<(Vec<String>, Vec<String>, Option<String>), FirmwareError> {
+fn parse_issue_body(body: &[u8]) -> Result<IssueBody, FirmwareError> {
     if body.is_empty() {
         return Ok((Vec::new(), Vec::new(), None));
     }
@@ -3120,6 +3121,7 @@ fn staged_metadata(
     Json::Obj(map).to_canonical_bytes()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fetch_issued_metadata(
     organisation: &str,
     actor: &str,
@@ -3787,6 +3789,7 @@ mod tests {
             5,
             &["wrong_model".to_string()],
             &[],
+            "W",
         );
         assert!(String::from_utf8_lossy(&past).contains(r#""warnings_passed":["wrong_model"]"#));
     }
