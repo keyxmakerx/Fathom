@@ -549,7 +549,14 @@ async fn call(
         };
         // `ideas` sends up to 50 together, for a first fill: one call, one tick of the limit.
         if args_sent_together {
-            let made = crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &body).await?;
+            let made = match crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &body).await {
+                Ok(made) => made,
+                Err(refused) => {
+                    drop(tx);
+                    drop(client);
+                    return Err(ai::charge_refused(&state.pool, verified.key_id(), refused).await);
+                }
+            };
             tx.commit().await?;
             return Ok(Json::Arr(made.iter().map(|i| i.to_json()).collect()));
         }

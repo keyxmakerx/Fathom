@@ -630,9 +630,14 @@ async fn check_folder(
     folder: &Option<String>,
 ) -> Result<(), AiError> {
     match folder {
-        None if !session.key.scopes.is_empty() => Err(AiError::NotAllowed(
-            "this connection reaches only some folders, so its idea names one of them as folder",
-        )),
+        None if !session.key.scopes.is_empty() || !session.policy.no_ai_scopes.is_empty() => {
+            // A record with no folder is hidden while any folder is: it follows the strictest
+            // rule in force, and the words do not say which rule it was.
+            Err(AiError::NotAllowed(
+                "this connection reaches only some folders, so its idea names one of them as \
+                 folder",
+            ))
+        }
         // A record with no folder belongs to the whole organisation, so it follows the strictest
         // rule in force in any folder (director, 12 Dec 2026).
         None if !session.policy.ideas_only_scopes.is_empty() => Err(AiError::NotAllowed(
@@ -643,19 +648,27 @@ async fn check_folder(
         Some(f) => {
             let outside =
                 AiError::NotAllowed("that folder is outside the folders this connection reaches");
-            let Some(path) = crate::repo::scope_path(tx, organisation, f).await? else {
-                // A folder-bound key is told the same thing whether the folder is missing or
-                // someone else's, so it cannot find out which folders exist.
-                return Err(if session.key.scopes.is_empty() {
+            // A folder that is missing, outside the key's folders or one the AI sees nothing in
+            // answer alike, so none of them can be told from another.
+            let missing = || {
+                if session.key.scopes.is_empty() {
                     AiError::ChangeRefused(
                         "The IP plan would refuse it: folder names no folder in this \
                          organisation"
                             .into(),
                     )
                 } else {
-                    outside
-                });
+                    AiError::NotAllowed(
+                        "that folder is outside the folders this connection reaches",
+                    )
+                }
             };
+            let Some(path) = crate::repo::scope_path(tx, organisation, f).await? else {
+                return Err(missing());
+            };
+            if session.policy.hides(&path) {
+                return Err(missing());
+            }
             if !covers(&session.key.scopes, &path) {
                 return Err(outside);
             }
@@ -685,12 +698,12 @@ async fn in_reach(
     folder: &Option<String>,
 ) -> Result<bool, AiError> {
     match folder {
-        None => Ok(session.key.scopes.is_empty()),
+        None => Ok(session.key.scopes.is_empty() && !session.policy.hides_record(None)),
         Some(f) => {
             let Some(path) = crate::repo::scope_path(tx, organisation, f).await? else {
                 return Ok(false);
             };
-            Ok(covers(&session.key.scopes, &path))
+            Ok(covers(&session.key.scopes, &path) && !session.policy.hides(&path))
         }
     }
 }
@@ -862,6 +875,7 @@ async fn check_idea(
     tiers: &BTreeSet<Tier>,
     body_bytes: &[u8],
     sent_together: &BTreeSet<String>,
+    plan: Option<&[ipam::Record]>,
 ) -> Result<Checked, AiError> {
     let asked = read_asked(body_bytes, tiers)?;
     let organisation = auth.ctx.tenant().to_string();
@@ -876,9 +890,16 @@ async fn check_idea(
                 Some(_) => return Err(AiError::Malformed("folder is a folder id")),
             };
             check_folder(tx, session, &organisation, &folder).await?;
-            let records = ipam::all_records(tx, &keys_now, &organisation)
-                .await
-                .map_err(refusal)?;
+            let owned;
+            let records: &[ipam::Record] = match plan {
+                Some(p) => p,
+                None => {
+                    owned = ipam::all_records(tx, &keys_now, &organisation)
+                        .await
+                        .map_err(refusal)?;
+                    &owned
+                }
+            };
             if kind == Kind::VlanGroup {
                 // A group is a Steward's to make, and the key's owner need not be one: the
                 // shape and the name are checked now, the rest when a Steward accepts.
@@ -916,7 +937,15 @@ async fn check_idea(
             } else {
                 try_it(
                     tx,
-                    ipam::create(tx, auth, &keys_now, kind, &asked.fields, &ipam::today()),
+                    ipam::create_with(
+                        tx,
+                        auth,
+                        &keys_now,
+                        kind,
+                        &asked.fields,
+                        &ipam::today(),
+                        Some(records),
+                    ),
                 )
                 .await
                 .map_err(refusal)?;
@@ -1021,9 +1050,16 @@ async fn check_idea(
                     .map(|(n, v)| (n.clone(), v.clone()))
                     .collect()
             };
-            let records = ipam::all_records(tx, &keys_now, &organisation)
-                .await
-                .map_err(refusal)?;
+            let owned;
+            let records: &[ipam::Record] = match plan {
+                Some(p) => p,
+                None => {
+                    owned = ipam::all_records(tx, &keys_now, &organisation)
+                        .await
+                        .map_err(refusal)?;
+                    &owned
+                }
+            };
             if asked.action == Action::Change {
                 let after = merged(&current.fields, &asked.fields);
                 if after == current.fields {
@@ -1033,7 +1069,15 @@ async fn check_idea(
                 }
                 try_it(
                     tx,
-                    ipam::update(tx, auth, &keys_now, &current.id, current.version, &after),
+                    ipam::update_with(
+                        tx,
+                        auth,
+                        &keys_now,
+                        &current.id,
+                        current.version,
+                        &after,
+                        Some(records),
+                    ),
                 )
                 .await
                 .map_err(refusal)?;
@@ -1058,11 +1102,14 @@ async fn check_idea(
             } else {
                 // A record another still names can go once ideas waiting for a person unlink
                 // it: it is held back only while something names it that nothing waiting clears.
-                let namers = ipam::namers(&records, &current.id);
+                let namers = ipam::namers(records, &current.id);
                 if namers.is_empty() {
-                    try_it(tx, ipam::delete(tx, auth, &keys_now, &current.id))
-                        .await
-                        .map_err(refusal)?;
+                    try_it(
+                        tx,
+                        ipam::delete_with(tx, auth, &keys_now, &current.id, Some(records)),
+                    )
+                    .await
+                    .map_err(refusal)?;
                 } else {
                     let pending = pending_unlinks(tx, auth).await?;
                     if let Some((_, field)) = namers
@@ -1233,7 +1280,16 @@ pub async fn suggest(
     }
     let tiers = plan_tiers(session)?;
     let organisation = auth.ctx.tenant().to_string();
-    let checked = check_idea(tx, auth, session, &tiers, body_bytes, &BTreeSet::new()).await?;
+    let checked = check_idea(
+        tx,
+        auth,
+        session,
+        &tiers,
+        body_bytes,
+        &BTreeSet::new(),
+        None,
+    )
+    .await?;
     check_limits(tx, session, &organisation, 1).await?;
     store_idea(tx, auth, session, checked).await
 }
@@ -1248,6 +1304,19 @@ pub async fn suggest_many(
     auth: &Authority<'_>,
     session: &AiSession,
     body_bytes: &[u8],
+) -> Result<Vec<PlanIdea>, BatchRefused> {
+    let mut weight = 0;
+    suggest_many_weighed(tx, auth, session, body_bytes, &mut weight)
+        .await
+        .map_err(|error| BatchRefused { error, weight })
+}
+
+async fn suggest_many_weighed(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    session: &AiSession,
+    body_bytes: &[u8],
+    weight: &mut usize,
 ) -> Result<Vec<PlanIdea>, AiError> {
     let tiers = plan_tiers(session)?;
     let organisation = auth.ctx.tenant().to_string();
@@ -1290,12 +1359,26 @@ pub async fn suggest_many(
             }
         }
     }
+    // The plan is read and opened once for the whole call: every idea is checked against it as it
+    // stands, and a dry run leaves it as it was (audit 2026-12-21, item 9).
+    let plan = ipam::all_records(
+        tx,
+        &IpamKeys::derive(&session.tenant_key, &organisation),
+        &organisation,
+    )
+    .await
+    .map_err(refusal)?;
     let mut checked = Vec::with_capacity(items.len());
     for (n, item) in items.iter().enumerate() {
         let one = item.to_canonical_bytes();
-        match check_idea(tx, auth, session, &tiers, &one, &groups_sent).await {
+        match check_idea(tx, auth, session, &tiers, &one, &groups_sent, Some(&plan)).await {
             Ok(c) => checked.push(c),
-            Err(e) => return Err(at_place(n, e)),
+            // The ideas checked before this one each cost the server a check, and none is kept:
+            // they count toward the key's request window as if they had been sent alone.
+            Err(e) => {
+                *weight = n;
+                return Err(at_place(n, e));
+            }
         }
     }
     let mut out = Vec::with_capacity(checked.len());
@@ -1303,6 +1386,20 @@ pub async fn suggest_many(
         out.push(store_idea(tx, auth, session, c).await?);
     }
     Ok(out)
+}
+
+/// A refused batch: why, and how many extra checks it cost (the ideas looked at before the one
+/// that was refused), to be counted against the key's request window (audit 2026-12-21, item 9).
+#[derive(Debug)]
+pub struct BatchRefused {
+    pub error: AiError,
+    pub weight: usize,
+}
+
+impl From<AiError> for BatchRefused {
+    fn from(error: AiError) -> Self {
+        Self { error, weight: 0 }
+    }
 }
 
 /// The most ideas one send-together call holds.
@@ -1372,6 +1469,16 @@ pub async fn own(
     auth: &Authority<'_>,
     session: &AiSession,
 ) -> Result<Vec<PlanIdea>, AiError> {
+    // What a connection wrote about the plan is plan detail: it needs the addresses level, as
+    // reading the plan does, and leaves out ideas in folders now out of its reach or hidden from
+    // it (audit 2026-12-21, item 7).
+    if !ai::tiers(&session.key, &session.policy).contains(&Tier::Addresses) {
+        return Err(AiError::NotAllowed(
+            "the IP plan needs the addresses access level, which this connection was not \
+             given; whoami lists what each level opens",
+        ));
+    }
+    let organisation = auth.ctx.tenant().to_string();
     let rows = tx
         .query(
             &format!(
@@ -1384,8 +1491,20 @@ pub async fn own(
         .await?;
     let mut keys_at = BTreeMap::new();
     let mut out = Vec::with_capacity(rows.len());
+    let mut reach: BTreeMap<Option<String>, bool> = BTreeMap::new();
     for row in &rows {
-        out.push(open_row(tx, auth, &mut keys_at, row).await?);
+        let folder: Option<String> = row.get(4);
+        let seen = match reach.get(&folder) {
+            Some(r) => *r,
+            None => {
+                let r = in_reach(tx, session, &organisation, &folder).await?;
+                reach.insert(folder.clone(), r);
+                r
+            }
+        };
+        if seen {
+            out.push(open_row(tx, auth, &mut keys_at, row).await?);
+        }
     }
     Ok(out)
 }
@@ -1682,7 +1801,7 @@ async fn apply(
 #[derive(Default)]
 struct GateCache {
     second_person: Option<Vec<String>>,
-    key_live: BTreeMap<String, bool>,
+    rules: BTreeMap<(String, Option<String>), Option<&'static str>>,
 }
 
 /// Whether the person may decide this idea at all: Read and Draw where it would go, and on
@@ -1728,22 +1847,28 @@ async fn gate(
             "a VLAN group is a Steward's to make; ask a Steward to accept this idea",
         ));
     }
-    let live = match cache.key_live.get(&idea.key_id) {
-        Some(l) => *l,
-        None => {
-            let l = ai::read_key(tx, auth.ring, &organisation, &idea.key_id, false)
-                .await?
-                .filter(|k| k.is_live(crypto::now_unix()))
-                .is_some();
-            cache.key_live.insert(idea.key_id.clone(), l);
-            l
-        }
-    };
-    if !live {
-        return Err(AiError::NotAllowed(
-            "the AI connection that sent this idea is switched off, so it can't be accepted; \
-             make the change on the IP plan yourself",
-        ));
+    // Today's AI rules, as a design idea is held to them: connection live, AI on, the level and
+    // the folder still open to it (audit 2026-12-21, item 4). Asked once per connection and folder
+    // in a batch.
+    let rules_key = (idea.key_id.clone(), idea.folder.clone());
+    if !cache.rules.contains_key(&rules_key) {
+        let path = match &idea.folder {
+            None => None,
+            Some(f) => Some(
+                crate::repo::scope_path(tx, &organisation, f)
+                    .await?
+                    .unwrap_or_default(),
+            ),
+        };
+        let verdict = match ai::plan_rules_now(tx, auth, &idea.key_id, path.as_deref()).await {
+            Ok(()) => None,
+            Err(AiError::NotAllowed(why)) => Some(why),
+            Err(e) => return Err(e),
+        };
+        cache.rules.insert(rules_key.clone(), verdict);
+    }
+    if let Some(why) = cache.rules[&rules_key] {
+        return Err(AiError::NotAllowed(why));
     }
     if idea.owner == me {
         if cache.second_person.is_none() {

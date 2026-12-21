@@ -333,7 +333,14 @@ async fn suggest_plan_many_handler(
         tenant_key: &session.tenant_key,
         watch: &state.watch,
     };
-    let made = crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &signed.body).await?;
+    let made = match crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &signed.body).await {
+        Ok(made) => made,
+        Err(refused) => {
+            drop(tx);
+            drop(client);
+            return Err(ai::charge_refused(&state.pool, signed.verified.key_id(), refused).await);
+        }
+    };
     tx.commit().await?;
     Ok(json(Json::Arr(made.iter().map(|i| i.to_json()).collect())))
 }

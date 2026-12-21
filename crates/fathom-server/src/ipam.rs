@@ -1370,6 +1370,20 @@ pub async fn create(
     fields: &Fields,
     today: &ir::Date,
 ) -> Result<Record, IpamError> {
+    create_with(tx, auth, keys, kind, fields, today, None).await
+}
+
+/// As [`create`], reading the plan from `preloaded` when given (a dry run that is rolled back
+/// leaves the plan as it was, so a caller checking many ideas reads it once).
+pub async fn create_with(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    keys: &IpamKeys,
+    kind: Kind,
+    fields: &Fields,
+    today: &ir::Date,
+    preloaded: Option<&[Record]>,
+) -> Result<Record, IpamError> {
     let organisation = auth.ctx.tenant().to_string();
     let fields = with_defaults(kind, fields.clone(), &auth.ctx.actor().to_string(), today);
     let fields = validate(kind, &fields)?;
@@ -1377,12 +1391,19 @@ pub async fn create(
     reader
         .require(tx, text(&fields, "folder"), kind.to_change())
         .await?;
-    let records = all_records(tx, keys, &organisation).await?;
+    let owned;
+    let records: &[Record] = match preloaded {
+        Some(r) => r,
+        None => {
+            owned = all_records(tx, keys, &organisation).await?;
+            &owned
+        }
+    };
     if records.len() as i64 >= MAX_RECORDS {
         return Err(invalid("this organisation's plan is full"));
     }
-    check_references(tx, &organisation, &records, kind, &fields).await?;
-    check_unique_names(&records, None, kind, &fields)?;
+    check_references(tx, &organisation, records, kind, &fields).await?;
+    check_unique_names(records, None, kind, &fields)?;
     let record = Record {
         id: crate::ids::new_ulid().to_string(),
         kind,
@@ -1390,7 +1411,7 @@ pub async fn create(
         fields,
     };
     write_row(tx, keys, &organisation, &record, true).await?;
-    hold_space(tx, keys, &organisation, &records, &record, false).await?;
+    hold_space(tx, keys, &organisation, records, &record, false).await?;
     record_change(tx, auth, EntryType::IpamRecordCreated, &record).await?;
     Ok(record)
 }
@@ -1441,6 +1462,20 @@ pub async fn update(
     version: i64,
     fields: &Fields,
 ) -> Result<Record, IpamError> {
+    update_with(tx, auth, keys, id, version, fields, None).await
+}
+
+/// As [`update`], reading the plan from `preloaded` when given (a dry run that is rolled back
+/// leaves the plan as it was, so a caller checking many ideas reads it once).
+pub async fn update_with(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    keys: &IpamKeys,
+    id: &str,
+    version: i64,
+    fields: &Fields,
+    preloaded: Option<&[Record]>,
+) -> Result<Record, IpamError> {
     let organisation = auth.ctx.tenant().to_string();
     let old = one_record(tx, keys, &organisation, id, true).await?;
     let mut reader = Reader::new(tx, auth).await?;
@@ -1462,9 +1497,16 @@ pub async fn update(
             .require(tx, old.folder(), Capability::Steward)
             .await?;
     }
-    let records = all_records(tx, keys, &organisation).await?;
-    check_references(tx, &organisation, &records, old.kind, &fields).await?;
-    check_unique_names(&records, Some(id), old.kind, &fields)?;
+    let owned;
+    let records: &[Record] = match preloaded {
+        Some(r) => r,
+        None => {
+            owned = all_records(tx, keys, &organisation).await?;
+            &owned
+        }
+    };
+    check_references(tx, &organisation, records, old.kind, &fields).await?;
+    check_unique_names(records, Some(id), old.kind, &fields)?;
     let allocated = text(&old.fields, "allocation_key").is_some();
     let record = Record {
         id: old.id.clone(),
@@ -1473,7 +1515,7 @@ pub async fn update(
         fields,
     };
     write_row(tx, keys, &organisation, &record, false).await?;
-    hold_space(tx, keys, &organisation, &records, &record, allocated).await?;
+    hold_space(tx, keys, &organisation, records, &record, allocated).await?;
     record_change(tx, auth, EntryType::IpamRecordChanged, &record).await?;
     Ok(record)
 }
@@ -1491,6 +1533,18 @@ pub async fn delete(
     keys: &IpamKeys,
     id: &str,
 ) -> Result<Record, IpamError> {
+    delete_with(tx, auth, keys, id, None).await
+}
+
+/// As [`delete`], reading the plan from `preloaded` when given (a dry run that is rolled back
+/// leaves the plan as it was, so a caller checking many ideas reads it once).
+pub async fn delete_with(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    keys: &IpamKeys,
+    id: &str,
+    preloaded: Option<&[Record]>,
+) -> Result<Record, IpamError> {
     let organisation = auth.ctx.tenant().to_string();
     let old = one_record(tx, keys, &organisation, id, true).await?;
     let mut reader = Reader::new(tx, auth).await?;
@@ -1505,7 +1559,14 @@ pub async fn delete(
             .require(tx, old.folder(), Capability::Steward)
             .await?;
     }
-    let records = all_records(tx, keys, &organisation).await?;
+    let owned;
+    let records: &[Record] = match preloaded {
+        Some(r) => r,
+        None => {
+            owned = all_records(tx, keys, &organisation).await?;
+            &owned
+        }
+    };
     if let Some(user) = records.iter().find(|r| r.id != old.id && names(r, &old.id)) {
         return Err(IpamError::InUse(format!(
             "a {} still names it",
