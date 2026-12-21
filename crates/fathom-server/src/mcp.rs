@@ -538,6 +538,15 @@ async fn call(
         // `ai_ipam_ideas::read_asked` refuses anything else in them.
         let args_sent_together = args.contains_key("ideas");
         let body = Json::Obj(args).to_canonical_bytes();
+        if args_sent_together {
+            // Charged now, before any work, so a refusal or a hang-up costs the same.
+            ai::charge_batch(
+                &state.pool,
+                verified.key_id(),
+                crate::ai_ipam_ideas::batch_size(&body),
+            )
+            .await?;
+        }
         let mut client = state.pool.get().await?;
         let tx = client.transaction().await?;
         let session = ai::open(&tx, &state.ring, verified).await?;
@@ -549,14 +558,7 @@ async fn call(
         };
         // `ideas` sends up to 50 together, for a first fill: one call, one tick of the limit.
         if args_sent_together {
-            let made = match crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &body).await {
-                Ok(made) => made,
-                Err(refused) => {
-                    drop(tx);
-                    drop(client);
-                    return Err(ai::charge_refused(&state.pool, verified.key_id(), refused).await);
-                }
-            };
+            let made = crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &body).await?;
             tx.commit().await?;
             return Ok(Json::Arr(made.iter().map(|i| i.to_json()).collect()));
         }

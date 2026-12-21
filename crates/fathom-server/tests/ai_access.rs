@@ -7088,7 +7088,7 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
 /// number waiting still caps at 100.
 #[tokio::test]
 async fn an_ai_sends_many_plan_ideas_in_one_call() {
-    let _site = support::lock_the_site_chain().await;
+    let site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
     let ring = ring();
     let estate = bootstrap(&pool, &ring).await;
@@ -7144,7 +7144,15 @@ async fn an_ai_sends_many_plan_ideas_in_one_call() {
     };
     let send = |body: Vec<u8>| {
         let key = &key;
-        async move { ai_call(addr, key, "POST", "/ai/v1/ip-plan/ideas/batch", &body).await }
+        let site = &site;
+        async move {
+            // This test is about the idea limits, so the request window starts empty each time;
+            // the window's own charge for a batch is tested by its own test.
+            site.execute("DELETE FROM ai_request_nonces", &[])
+                .await
+                .unwrap();
+            ai_call(addr, key, "POST", "/ai/v1/ip-plan/ideas/batch", &body).await
+        }
     };
     let (status, body) = send(many(0, 40)).await;
     assert_eq!(status, "200", "{}", text(&body));
@@ -7516,6 +7524,7 @@ struct Audit {
     key: AiApp,
     o: OrganisationId,
     folder: String,
+    other_folder: String,
     design: DesignId,
     version: std::cell::Cell<i64>,
 }
@@ -7586,6 +7595,7 @@ impl Audit {
             key,
             o,
             folder: place.building_a.to_string(),
+            other_folder: place.network.to_string(),
             design: place.design_a,
             version: std::cell::Cell::new(1),
         };
@@ -7773,7 +7783,7 @@ async fn a_refused_batch_of_plan_ideas_counts_toward_the_keys_request_window() {
     // Fifty ideas, the last one refused (a network the plan would not take twice is not what
     // refuses it; a folder that does not exist is).
     let batch = || {
-        let mut ideas: Vec<Json> = (0..49)
+        let ideas: Vec<Json> = (0..49)
             .map(|i| {
                 canon_obj(vec![
                     ("kind", s("IpamPrefix")),
@@ -7789,7 +7799,10 @@ async fn a_refused_batch_of_plan_ideas_counts_toward_the_keys_request_window() {
                 ])
             })
             .collect();
-        ideas.push(canon_obj(vec![
+        // The refused idea comes first: the call fails at once, having checked nothing else. It
+        // is charged the same as one that got to the end, and as a client that hangs up, because
+        // the batch's size is charged when it starts.
+        let mut all = vec![canon_obj(vec![
             ("kind", s("IpamPrefix")),
             (
                 "fields",
@@ -7799,8 +7812,9 @@ async fn a_refused_batch_of_plan_ideas_counts_toward_the_keys_request_window() {
                     ("folder", s("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
                 ]),
             ),
-        ]));
-        canon(vec![("ideas", Json::Arr(ideas))])
+        ])];
+        all.extend(ideas);
+        canon(vec![("ideas", Json::Arr(all))])
     };
     let mut statuses = Vec::new();
     for _ in 0..4 {
@@ -7814,11 +7828,66 @@ async fn a_refused_batch_of_plan_ideas_counts_toward_the_keys_request_window() {
         .await;
         statuses.push(st);
     }
-    // Each refused call costs the 49 checks it made as well as itself: three fill the 120-request
-    // window, so the fourth is limited before it is looked at.
+    // Each call is charged its fifty ideas when it starts, however far it got: three fill the
+    // 120-request window, so the fourth is limited before it is looked at.
     assert!(
         statuses[..3].iter().all(|s| s != "200" && s != "429"),
         "{statuses:?}"
     );
     assert_eq!(statuses[3], "429", "{statuses:?}");
+}
+
+#[tokio::test]
+async fn a_vlan_group_name_in_a_hidden_folder_is_not_said_to_exist() {
+    let (a, _site) = Audit::new().await;
+    let group = |name: &str, folder: &str| {
+        canon(vec![
+            ("kind", s("vlan_group")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("name", s(name)),
+                    ("vid_ranges", strs(&["10-50"])),
+                    ("folder", s(folder)),
+                ]),
+            ),
+        ])
+    };
+    for (name, folder) in [("Hidden", &a.folder), ("Visible", &a.other_folder)] {
+        let (st, b) = browser(
+            a.addr,
+            &a.steward,
+            "POST",
+            &format!("/organisations/{}/ipam/create", a.o),
+            &group(name, folder),
+        )
+        .await;
+        assert_eq!(st, "200", "{}", text(&b));
+    }
+    a.policy(true, &[&a.folder], &["layout", "addresses"]).await;
+    let idea = |name: &str| {
+        canon(vec![
+            ("kind", s("IpamVlanGroup")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("name", s(name)),
+                    ("vid_ranges", strs(&["10-50"])),
+                    ("folder", s(&a.other_folder)),
+                ]),
+            ),
+        ])
+    };
+    // A name that clashes with a group the AI can see is refused, and says so.
+    let (st, b) = send_idea(a.addr, &a.key, idea("Visible")).await;
+    assert_ne!(st, "200", "{}", text(&b));
+    assert!(text(&b).contains("already exists"), "{}", text(&b));
+    // A name that clashes only with a group in a folder hidden from it is kept as any other
+    // idea, so the answer tells it nothing; the Steward who accepts meets the clash then.
+    let (st, b) = send_idea(a.addr, &a.key, idea("Hidden")).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let id = idea_id_of(&b);
+    let (st, b) = accept_one(a.addr, &a.steward, a.o, &id, 1).await;
+    assert_ne!(st, "200", "{}", text(&b));
+    assert!(text(&b).contains("already has that name"), "{}", text(&b));
 }

@@ -2506,42 +2506,34 @@ pub(crate) async fn spend(
     Ok(())
 }
 
-/// Count the work a refused batch cost against the key's [`REQUESTS_PER_WINDOW`]: `weight` more
-/// requests in the window, committed on their own because the refused call's own transaction is
-/// rolled back (audit 2026-12-21, item 9). The window is the same one every request is counted
-/// in, so a looping AI sending refused batches meets `Limited` after a few. Returns the refusal
-/// to send back. A fault here is not worth hiding the refusal for, so it is ignored.
-pub(crate) async fn charge_refused(
-    pool: &Pool,
-    key_id: &str,
-    refused: crate::ai_ipam_ideas::BatchRefused,
-) -> AiError {
-    let weight = refused.weight.min(REQUESTS_PER_WINDOW as usize);
-    let counted = async {
-        if weight == 0 {
-            return Ok::<(), AiError>(());
-        }
-        let mut client = pool.get().await?;
-        let tx = client.transaction().await?;
-        tx.execute("SELECT set_config('app.ai_custody', 'yes', true)", &[])
-            .await?;
-        let forget = now_unix() + WINDOW_SECS + 1;
-        for _ in 0..weight {
-            let mut nonce = [0u8; 32];
-            getrandom::fill(&mut nonce)
-                .map_err(|_| AiError::Crypto(crypto::CryptoError::NoRandomness))?;
-            tx.execute(
-                "INSERT INTO ai_request_nonces (key_id, nonce_hash, expires_at) \
-                 VALUES ($1, $2, to_timestamp($3::bigint)) ON CONFLICT DO NOTHING",
-                &[&key_id, &nonce_hash(key_id, &nonce), &forget],
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    };
-    let _ = counted.await;
-    refused.error
+/// Charge a batch of `ideas` ideas to the key's [`REQUESTS_PER_WINDOW`] when it starts: `ideas - 1`
+/// more requests in the window (the request itself is already one), committed on their own so a
+/// refused call, or a client that sends fifty and hangs up, is charged the same as one that waits
+/// (audit 2026-12-21, item 9). The window is the one every request is counted in, so a looping AI
+/// meets `Limited` after a few batches. Under `app.ai_custody`.
+pub(crate) async fn charge_batch(pool: &Pool, key_id: &str, ideas: usize) -> Result<(), AiError> {
+    let weight = ideas.saturating_sub(1).min(REQUESTS_PER_WINDOW as usize);
+    if weight == 0 {
+        return Ok(());
+    }
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    tx.execute("SELECT set_config('app.ai_custody', 'yes', true)", &[])
+        .await?;
+    let forget = now_unix() + WINDOW_SECS + 1;
+    for _ in 0..weight {
+        let mut nonce = [0u8; 32];
+        getrandom::fill(&mut nonce)
+            .map_err(|_| AiError::Crypto(crypto::CryptoError::NoRandomness))?;
+        tx.execute(
+            "INSERT INTO ai_request_nonces (key_id, nonce_hash, expires_at) \
+             VALUES ($1, $2, to_timestamp($3::bigint)) ON CONFLICT DO NOTHING",
+            &[&key_id, &nonce_hash(key_id, &nonce), &forget],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// What a handler on the AI router works with: the owner's tenant context and the key and

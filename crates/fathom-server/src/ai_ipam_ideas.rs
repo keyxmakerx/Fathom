@@ -833,11 +833,23 @@ fn group_idea_name(kind: Kind, fields: &ipam::Fields) -> Option<String> {
     }
 }
 
-/// The names of VLAN groups that waiting ideas would make.
-async fn waiting_group_names(
+/// The names of VLAN groups this connection may know of: groups in the plan, and groups waiting
+/// ideas would make, in folders it reaches and is not hidden from.
+async fn reachable_group_names(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
+    session: &AiSession,
+    organisation: &str,
+    records: &[ipam::Record],
 ) -> Result<BTreeSet<String>, AiError> {
+    let mut reach: BTreeMap<Option<String>, bool> = BTreeMap::new();
+    let mut out = BTreeSet::new();
+    for r in records.iter().filter(|r| r.kind == Kind::VlanGroup) {
+        let folder = r.folder().map(str::to_string);
+        if reaches(tx, session, organisation, &mut reach, &folder).await? {
+            out.insert(text_of(&r.fields, "name"));
+        }
+    }
     let rows = tx
         .query(
             &format!(
@@ -849,12 +861,30 @@ async fn waiting_group_names(
         )
         .await?;
     let mut keys_at = BTreeMap::new();
-    let mut out = BTreeSet::new();
     for row in &rows {
-        let idea = open_row(tx, auth, &mut keys_at, row).await?;
-        out.insert(text_of(&idea.fields, "name"));
+        let folder: Option<String> = row.get(4);
+        if reaches(tx, session, organisation, &mut reach, &folder).await? {
+            let idea = open_row(tx, auth, &mut keys_at, row).await?;
+            out.insert(text_of(&idea.fields, "name"));
+        }
     }
     Ok(out)
+}
+
+/// [`in_reach`], asked once per folder.
+async fn reaches(
+    tx: &Transaction<'_>,
+    session: &AiSession,
+    organisation: &str,
+    cache: &mut BTreeMap<Option<String>, bool>,
+    folder: &Option<String>,
+) -> Result<bool, AiError> {
+    if let Some(r) = cache.get(folder) {
+        return Ok(*r);
+    }
+    let r = in_reach(tx, session, organisation, folder).await?;
+    cache.insert(folder.clone(), r);
+    Ok(r)
 }
 
 /// One idea checked now, as the plan would check it, and not yet kept.
@@ -905,12 +935,11 @@ async fn check_idea(
                 // shape and the name are checked now, the rest when a Steward accepts.
                 ipam::validate(kind, &asked.fields).map_err(refusal)?;
                 let name = text_of(&asked.fields, "name");
-                let mut taken: BTreeSet<String> = records
-                    .iter()
-                    .filter(|r| r.kind == Kind::VlanGroup)
-                    .map(|r| text_of(&r.fields, "name"))
-                    .collect();
-                taken.extend(waiting_group_names(tx, auth).await?);
+                // Only groups this connection may reach count: a group in a folder hidden from it
+                // is not said to exist, so a name clash there is for the Steward who accepts to
+                // meet (the store refuses it then), never an answer the AI can probe.
+                let taken =
+                    reachable_group_names(tx, auth, session, &organisation, records).await?;
                 if taken.contains(&name) {
                     return Err(AiError::ChangeRefused(format!(
                         "The IP plan would refuse it: a VLAN group named {name} already exists or is waiting"
@@ -919,12 +948,8 @@ async fn check_idea(
             } else if let Some(named) = group_idea_name(kind, &asked.fields) {
                 // A VLAN for a group that is only an idea so far: its shape is checked with a
                 // stand-in id, and its group must be one that is, or is waiting to be, made.
-                let mut known: BTreeSet<String> = records
-                    .iter()
-                    .filter(|r| r.kind == Kind::VlanGroup)
-                    .map(|r| text_of(&r.fields, "name"))
-                    .collect();
-                known.extend(waiting_group_names(tx, auth).await?);
+                let mut known =
+                    reachable_group_names(tx, auth, session, &organisation, records).await?;
                 known.extend(sent_together.iter().cloned());
                 if !known.contains(&named) {
                     return Err(AiError::ChangeRefused(format!(
@@ -1304,19 +1329,6 @@ pub async fn suggest_many(
     auth: &Authority<'_>,
     session: &AiSession,
     body_bytes: &[u8],
-) -> Result<Vec<PlanIdea>, BatchRefused> {
-    let mut weight = 0;
-    suggest_many_weighed(tx, auth, session, body_bytes, &mut weight)
-        .await
-        .map_err(|error| BatchRefused { error, weight })
-}
-
-async fn suggest_many_weighed(
-    tx: &Transaction<'_>,
-    auth: &Authority<'_>,
-    session: &AiSession,
-    body_bytes: &[u8],
-    weight: &mut usize,
 ) -> Result<Vec<PlanIdea>, AiError> {
     let tiers = plan_tiers(session)?;
     let organisation = auth.ctx.tenant().to_string();
@@ -1373,12 +1385,7 @@ async fn suggest_many_weighed(
         let one = item.to_canonical_bytes();
         match check_idea(tx, auth, session, &tiers, &one, &groups_sent, Some(&plan)).await {
             Ok(c) => checked.push(c),
-            // The ideas checked before this one each cost the server a check, and none is kept:
-            // they count toward the key's request window as if they had been sent alone.
-            Err(e) => {
-                *weight = n;
-                return Err(at_place(n, e));
-            }
+            Err(e) => return Err(at_place(n, e)),
         }
     }
     let mut out = Vec::with_capacity(checked.len());
@@ -1388,17 +1395,17 @@ async fn suggest_many_weighed(
     Ok(out)
 }
 
-/// A refused batch: why, and how many extra checks it cost (the ideas looked at before the one
-/// that was refused), to be counted against the key's request window (audit 2026-12-21, item 9).
-#[derive(Debug)]
-pub struct BatchRefused {
-    pub error: AiError,
-    pub weight: usize,
-}
-
-impl From<AiError> for BatchRefused {
-    fn from(error: AiError) -> Self {
-        Self { error, weight: 0 }
+/// How many ideas a body holds when it is a batch (`{"ideas": [..]}`) the server will check:
+/// none when it is not one or holds more than [`MAX_SENT_TOGETHER`]. Read before any work is done, so the cost of a
+/// call is charged up front (audit 2026-12-21, item 9).
+pub fn batch_size(body: &[u8]) -> usize {
+    match Json::parse_canonical(body) {
+        Ok(Json::Obj(m)) => match m.get("ideas") {
+            // A call that holds none or too many is refused before any work, so it costs one.
+            Some(Json::Arr(items)) if items.len() <= MAX_SENT_TOGETHER => items.len(),
+            _ => 0,
+        },
+        _ => 0,
     }
 }
 

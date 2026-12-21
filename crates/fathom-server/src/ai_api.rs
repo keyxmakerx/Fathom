@@ -324,6 +324,13 @@ async fn suggest_plan_many_handler(
     State(state): State<AiApiState>,
     signed: AiSigned,
 ) -> Result<Response, AiError> {
+    // The batch's size is charged now, before any work, so a refusal or a hang-up costs the same.
+    ai::charge_batch(
+        &state.pool,
+        signed.verified.key_id(),
+        crate::ai_ipam_ideas::batch_size(&signed.body),
+    )
+    .await?;
     let mut client = state.pool.get().await?;
     let tx = client.transaction().await?;
     let session = ai::open(&tx, &state.ring, &signed.verified).await?;
@@ -333,14 +340,7 @@ async fn suggest_plan_many_handler(
         tenant_key: &session.tenant_key,
         watch: &state.watch,
     };
-    let made = match crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &signed.body).await {
-        Ok(made) => made,
-        Err(refused) => {
-            drop(tx);
-            drop(client);
-            return Err(ai::charge_refused(&state.pool, signed.verified.key_id(), refused).await);
-        }
-    };
+    let made = crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &signed.body).await?;
     tx.commit().await?;
     Ok(json(Json::Arr(made.iter().map(|i| i.to_json()).collect())))
 }
