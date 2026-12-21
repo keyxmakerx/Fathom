@@ -82,6 +82,7 @@ interface FieldSpec {
 }
 
 const NOTE: FieldSpec = { name: 'note', label: 'Note', type: 'text' };
+const NAME: FieldSpec = { name: 'name', label: 'Name', type: 'text', placeholder: 'Personal' };
 const FOLDER: FieldSpec = { name: 'folder', label: 'Folder', type: 'folder', hint: 'The site, building or closet it belongs to. None is the whole organisation.' };
 const VRF: FieldSpec = { name: 'vrf', label: 'VRF', type: 'vrf' };
 
@@ -97,6 +98,7 @@ export const FORMS: Record<PlanKind, readonly FieldSpec[]> = {
   ],
   prefix: [
     { name: 'prefix', label: 'Prefix', type: 'text', required: true, placeholder: '10.20.1.0/24' },
+    NAME,
     VRF,
     { name: 'status', label: 'Status', type: 'choice', required: true, choices: ['container', 'active', 'reserved', 'deprecated'], start: 'active' },
     { name: 'role', label: 'Role', type: 'text', placeholder: 'Users' },
@@ -108,6 +110,7 @@ export const FORMS: Record<PlanKind, readonly FieldSpec[]> = {
   ],
   range: [
     { name: 'range', label: 'Range', type: 'text', required: true, placeholder: '10.20.1.100-10.20.1.199' },
+    NAME,
     VRF,
     { name: 'status', label: 'Status', type: 'choice', required: true, choices: ['active', 'reserved', 'deprecated'], start: 'active' },
     { name: 'role', label: 'Role', type: 'text', placeholder: 'DHCP' },

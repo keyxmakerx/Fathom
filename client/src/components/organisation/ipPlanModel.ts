@@ -370,12 +370,14 @@ export function subline(r: PlanRecord, names: ReadonlyMap<string, string>, you: 
       if (text(f, 'rir')) bits.push(text(f, 'rir') as string);
       break;
     case 'prefix':
+      if (text(f, 'name')) bits.push(text(f, 'name') as string);
       bits.push(cap(text(f, 'status') ?? 'prefix'));
       if (text(f, 'role')) bits.push(text(f, 'role') as string);
       if (flag(f, 'is_pool')) bits.push('pool');
       if (text(f, 'vlan')) bits.push(`VLAN ${text(f, 'vlan')}`);
       break;
     case 'range':
+      if (text(f, 'name')) bits.push(text(f, 'name') as string);
       bits.push(`Range, ${text(f, 'status') ?? ''}`);
       if (text(f, 'role')) bits.push(text(f, 'role') as string);
       if (flag(f, 'populated')) bits.push('populated');

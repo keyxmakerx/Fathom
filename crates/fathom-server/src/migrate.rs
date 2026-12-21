@@ -697,7 +697,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0305_ai_ipam_idea_changes.sql",
         sql: include_str!("../migrations/0305_ai_ipam_idea_changes.sql"),
     },
-    // A firmware fetch URL limited to the addresses a maintenance names.
+    // An AI may suggest a VLAN group to add (sign-off ai-ip-first-fill, Q1).
+    Migration {
+        version: 306,
+        name: "0306_ai_ipam_idea_vlan_group.sql",
+        sql: include_str!("../migrations/0306_ai_ipam_idea_vlan_group.sql"),
+    },
+    // Firmware downloads belong to a started maintenance: windows, and URLs limited to listed addresses.
     Migration {
         version: 307,
         name: "0307_firmware_windows.sql",
