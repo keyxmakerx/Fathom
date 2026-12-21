@@ -12,7 +12,8 @@
 //!    "keys": A). Something nobody confirmed is only asked who it is, and sent no login.
 //! 3. **Which login.** A vault login Fathom may use (Mode B), ticked read-only: for SNMP an SNMP
 //!    login that names its authentication, for SSH a login; marked on the device, or the login
-//!    the Steward set for the range (r90 "logins": A). Opening it files `vault_read` with purpose
+//!    the Steward set for the range (r90 "logins": A), unless the address is also drawn in a
+//!    design the person cannot read ([`withhold_range_login`]). Opening it files `vault_read` with purpose
 //!    `read`.
 //! 4. **The reader reads**, outside the database transaction, and answers.
 //! 5. **Through the gate, then sealed.** Every string the device answered passes the redaction
@@ -36,7 +37,9 @@ use crate::chain::EntryType;
 use crate::chains;
 use crate::crypto::{self, Key32, NONCE_LEN};
 use crate::device_read::{Range, Settings, Transport, PROTOCOL};
+use crate::estate;
 use crate::grants::{self, Authority, AuthorityError};
+use crate::heads::HeadStore;
 use crate::keys::DataKey;
 use crate::repo::{DesignId, ScopeId};
 use crate::vault::{entry_metadata, VaultError};
@@ -961,6 +964,125 @@ pub async fn approve_batch(
 // ---------------------------------------------------------------------------
 // 3. Which login
 // ---------------------------------------------------------------------------
+
+/// The most designs [`withhold_range_login`] reads itself because the index is behind them.
+/// Beyond it the range's login is withheld, never assumed safe.
+const READ_BEHIND_MOST: usize = 64;
+
+/// Take the range's login off `target` when its address is already drawn in a design this person
+/// cannot read (security audit 2026-12-21, finding 3; Key Maker's option A). Without this, anyone
+/// with Draw on one design could draw a device at another team's address and read theirs with the
+/// Steward's login. Every later step then answers as it does for a range with no login, so the
+/// refusal never says the address is drawn elsewhere. A login marked on the device is untouched.
+pub async fn withhold_range_login(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    heads: Option<&HeadStore>,
+    target: &mut Target,
+) -> Result<(), VaultError> {
+    if target.range.login.is_some() && drawn_out_of_sight(tx, auth, heads, target.address).await? {
+        target.range.login = None;
+    }
+    Ok(())
+}
+
+/// Whether `address` belongs to a device in a design the person cannot read. The estate index
+/// answers for every design it is up to date with; the rest are read as they stand, so an
+/// address drawn a moment ago counts too.
+async fn drawn_out_of_sight(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    heads: Option<&HeadStore>,
+    address: IpAddr,
+) -> Result<bool, VaultError> {
+    let organisation = auth.ctx.tenant().to_string();
+    let rows = tx
+        .query(
+            "SELECT d.id, d.scope_id, \
+                    greatest( \
+                        coalesce((SELECT max(p.design_version) FROM design_payload p \
+                                   WHERE p.design_id = d.id \
+                                     AND p.organisation_id = d.organisation_id), 0), \
+                        coalesce((SELECT max(c.design_version) FROM design_change c \
+                                   WHERE c.design_id = d.id \
+                                     AND c.organisation_id = d.organisation_id), 0)) \
+             FROM designs d WHERE d.organisation_id = $1",
+            &[&organisation],
+        )
+        .await?;
+    let mut designs: Vec<(String, ScopeId, i64)> = Vec::with_capacity(rows.len());
+    for r in rows {
+        let scope = r
+            .get::<_, String>(1)
+            .parse()
+            .map_err(|_| VaultError::Corrupt("design scope id"))?;
+        designs.push((r.get(0), scope, r.get(2)));
+    }
+    let scopes: Vec<ScopeId> = designs.iter().map(|d| d.1).collect();
+    let held = grants::holding(tx, auth, &scopes, Capability::Read).await?;
+    let hidden: BTreeMap<String, i64> = designs
+        .into_iter()
+        .filter(|(_, scope, version)| !held.contains(scope) && *version > 0)
+        .map(|(id, _, version)| (id, version))
+        .collect();
+    if hidden.is_empty() {
+        return Ok(false);
+    }
+
+    let wanted = canonical_ip(address);
+    let is_it = |text: &String| {
+        text.split('/')
+            .next()
+            .and_then(|bare| bare.trim().parse::<IpAddr>().ok())
+            .is_some_and(|ip| canonical_ip(ip) == wanted)
+    };
+    let index = estate::IndexKeys::derive(auth.tenant_key, &organisation);
+    let unread = |why: String| {
+        tracing::warn!(%why, "the estate index could not be read for a range login");
+        VaultError::Corrupt("the estate index")
+    };
+    let drawn = estate::drawn_devices(tx, &index, &organisation)
+        .await
+        .map_err(unread)?;
+    if drawn
+        .iter()
+        .any(|d| hidden.contains_key(&d.design) && d.addresses.iter().any(is_it))
+    {
+        return Ok(true);
+    }
+
+    let ids: Vec<String> = hidden.keys().cloned().collect();
+    let built = estate::built_versions(tx, &organisation, &ids)
+        .await
+        .map_err(unread)?;
+    let behind: Vec<&String> = hidden
+        .iter()
+        .filter(|(id, version)| built.get(*id).is_none_or(|b| b < *version))
+        .map(|(id, _)| id)
+        .collect();
+    if behind.len() > READ_BEHIND_MOST {
+        tracing::warn!(
+            designs = behind.len(),
+            "a range login was withheld: the estate index is behind too many designs to check"
+        );
+        return Ok(true);
+    }
+    for id in behind {
+        let design: DesignId = id.parse().map_err(|_| VaultError::Corrupt("design id"))?;
+        let head = crate::designs::read_head_for_the_server(tx, auth, heads, design)
+            .await
+            .map_err(|_| VaultError::Corrupt("a design's head"))?;
+        let payload = head.payload;
+        let (rows, _) = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
+            .await
+            .map_err(|_| VaultError::Corrupt("a design's head"))?
+            .map_err(VaultError::Corrupt)?;
+        if rows.iter().any(|r| r.addresses.iter().any(is_it)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// The login for this read: the one asked for, which the vault then checks; `by_range` when it
 /// is the login the Steward set for the device's range. Answers, over SNMP, its authentication.

@@ -428,6 +428,11 @@ FATHOM_DEVICE_READ=on docker compose --profile reader up -d
   range is /8 or narrower for IPv4 and /32 or narrower for IPv6; loopback, link-local, multicast,
   reserved and unspecified addresses are refused whatever is listed. Each change is on the
   organisation's history as `device_read_set`.
+- **A login set for a range** serves anyone with Draw on a design, for a device drawn there with an
+  address in that range. It is refused where the same address is drawn in a design they cannot read, and
+  the answer is the one a range with no login gives. Someone who already knows the range has a login
+  can still infer that much from being refused. If the search index is behind more than 64 designs
+  they cannot read, the range's login is refused too; a search by people who can read them catches it up.
 - Admin › Settings › Device reading shows whether this server reads and whether its reader is
   answering. It cannot change either: change the variable and restart.
 - This part carries the switches and the socket only. The reader answers a ping and nothing else

@@ -136,7 +136,11 @@ export function DeviceReadingView({
       <div className="org-field__label">Management ranges</div>
       <p className="org-field__hint">
         Such as 10.20.0.0/24. Ports are 161 for SNMP and 22 for SSH unless you change them. This machine’s own addresses, link-local and
-        multicast are never read, whatever is listed. A login set for a range can read every device in it; only SNMP logins ticked
+        multicast are never read, whatever is listed.
+      </p>
+      <p className="org-field__hint" data-testid="range-login-who">
+        <strong>Who can use a range’s login:</strong> anyone with Draw on a design, for a device drawn there with an address in the range.
+        They never see the login. It is refused when the same address is also drawn in a design they can’t open. Only SNMP logins ticked
         read-only and copied for Fathom to use are offered.
       </p>
       <table className="org-table" data-testid="device-reading-ranges">

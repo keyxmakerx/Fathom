@@ -1107,6 +1107,43 @@ async fn authorise_design(
     Ok(())
 }
 
+/// Whether `credential` is marked as used on `(design, element)`. Opens its description only.
+pub async fn marked_on(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    credential: &str,
+    design: &str,
+    element: &str,
+) -> Result<bool, VaultError> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT meta_ct, meta_nonce, meta_key_epoch FROM vault.entries \
+              WHERE organisation_id = $1 AND id = $2 AND deleted_at IS NULL",
+            &[&auth.ctx.tenant().to_string(), &credential],
+        )
+        .await?
+    else {
+        return Ok(false);
+    };
+    let mut opener = MetaOpener {
+        auth,
+        keys: Default::default(),
+    };
+    let meta = opener
+        .open(
+            tx,
+            credential,
+            &row.get::<_, Vec<u8>>(0),
+            &row.get::<_, Vec<u8>>(1),
+            row.get(2),
+        )
+        .await?;
+    Ok(meta
+        .used_on
+        .iter()
+        .any(|(d, e)| d == design && e == element))
+}
+
 /// The login opened, once the caller is authorised: its copy must be on, current and under this
 /// server's key, and `accept` must pass. Filed on the chain before the copy is opened.
 #[allow(clippy::too_many_arguments)]

@@ -15971,3 +15971,151 @@ async fn a_rename_reaches_a_design_indexed_before_the_tag_list_existed() {
     assert_eq!(names, vec!["card-scope".to_string()]);
     assert_eq!(label, fathom_workspace::tags::RENAME_LABEL);
 }
+
+/// A design with one device at `address`.
+fn a_payload_with_a_device_at(seed: u128, address: &str) -> (Vec<u8>, String) {
+    use fathom_ir::generated::ir_types::DeviceField;
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 10)), "management address")
+        .expect("open batch");
+    let device = g
+        .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov.clone())
+        .expect("device");
+    g.set_field(
+        device.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier(format!("sw-{seed}")),
+        prov.clone(),
+    )
+    .expect("hostname");
+    g.set_field(
+        device.into(),
+        DeviceField::ManagementAddress.key(),
+        scalar::IpAddr(address.parse().expect("an address")),
+        prov,
+    )
+    .expect("management address");
+    g.end_batch().expect("close batch");
+    (
+        fathom_workspace::write_plain(&g).expect("writes"),
+        device.to_string(),
+    )
+}
+
+/// **A range's login is not offered to someone who draws a device at an address already drawn in
+/// a design they cannot read, and the refusal is the one a range with no login gives** (security
+/// audit 2026-12-21, finding 3; Key Maker's option A). Asked over SSH, where the route answers a
+/// range's login and any other login differently before a vault login is even opened.
+#[tokio::test]
+async fn a_range_login_is_refused_where_the_address_is_drawn_out_of_the_persons_sight() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let steward = &estate.steward;
+    let (_, building_a, building_b, _) = a_scope_tree(&pool, &estate).await;
+    let mut made = Vec::new();
+    for scope in [building_a, building_b] {
+        made.push(
+            designs::create_design(&pool, org, steward.account, scope)
+                .await
+                .expect("design"),
+        );
+    }
+    let (own, theirs) = (made[0], made[1]);
+    // Draw on one folder and nothing on the other; and someone who draws on both.
+    let drawer = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "drawer",
+        building_a,
+        Capability::Draw,
+    )
+    .await;
+    let both = a_member_with(&pool, &ring, &estate, "both", Some(Capability::Draw)).await;
+    let addr = serve(
+        app_with_reader(
+            &pool,
+            Arc::clone(&ring),
+            Vec::new(),
+            Some(Arc::new(Sweeping)),
+        )
+        .await,
+    )
+    .await;
+
+    let login = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
+    let set_range = |login: Option<&str>| match login {
+        Some(l) => format!(r#"{{"on":true,"ranges":[{{"cidr":"10.20.0.0/16","login":"{l}"}}]}}"#),
+        None => r#"{"on":true,"ranges":[{"cidr":"10.20.0.0/16"}]}"#.to_string(),
+    };
+    let settings = format!("/organisations/{org}/device-read");
+    let (status, body) = post(addr, steward, &settings, set_range(Some(login)).as_bytes()).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    let (mine, element) = a_payload_with_a_device_at(9_301, "10.20.0.9");
+    let save = |design: DesignId, base: i64| {
+        format!("/organisations/{org}/designs/{design}/versions?base={base}")
+    };
+    let wire = |p: &[u8]| save_body(CURRENT_SCHEMA_WIRE_VERSION, p);
+    let (status, body) = call(addr, &drawer, "POST", &save(own, 0), &wire(&mine)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    let read = format!("/organisations/{org}/designs/{own}/device-read");
+    let ask = format!(
+        r#"{{"confirm":"abcdefgh","element":"{element}","kind":"config","login":"{login}","platform":"junos-srx"}}"#
+    );
+    let text = |(status, body): (String, Vec<u8>)| (status, String::from_utf8(body).unwrap());
+
+    // Drawn nowhere else: the range's login is used, so a Steward must confirm the host key.
+    let as_range = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert!(as_range.1.contains("Steward"), "{as_range:?}");
+
+    // What a range with no login answers.
+    post(addr, steward, &settings, set_range(None).as_bytes()).await;
+    let as_none = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_ne!(as_none, as_range);
+    post(addr, steward, &settings, set_range(Some(login)).as_bytes()).await;
+
+    // The same address in a design the drawer cannot read, at first before the index has it.
+    let (other, _) = a_payload_with_a_device_at(9_302, "10.20.0.9");
+    let (status, body) = call(addr, steward, "POST", &save(theirs, 0), &wire(&other)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let refused = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_eq!(refused, as_none, "the same words as a range with no login");
+
+    // And once the index has it.
+    let mut built = false;
+    for _ in 0..40 {
+        let su = support::superuser_client_on_test_database().await;
+        built = su
+            .query_opt(
+                "SELECT 1 FROM estate_built WHERE design_id = $1",
+                &[&theirs.to_string()],
+            )
+            .await
+            .unwrap()
+            .is_some();
+        if built {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(built, "the index was built");
+    let refused = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_eq!(refused, as_none);
+
+    // Someone who can read both designs still uses the range's login.
+    let allowed = text(post(addr, &both, &read, ask.as_bytes()).await);
+    assert_eq!(allowed, as_range);
+}
