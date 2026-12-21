@@ -692,6 +692,57 @@ async fn stage_labelled(
 /// signed route allows: the signature cannot be checked until the body is read, so the cap is what
 /// an unauthenticated caller can make the server hold. (It was lost once, when the extractor was
 /// made one shared module; code structure review, H2.)
+/// Open a firmware window for a fresh plan and return its id.
+async fn a_window(addr: SocketAddr, person: &Person, organisation: OrganisationId) -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let plan = format!("01P{:011}{:012}", now_ms() % 100_000_000_000, n);
+    let (status, opened) = call(
+        addr,
+        person,
+        "POST",
+        &format!("/organisations/{organisation}/firmware/windows"),
+        format!("{{\"plan\":\"{plan}\"}}\n").as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        "200",
+        "open a window: {}",
+        String::from_utf8_lossy(&opened)
+    );
+    json_str(&opened, "window")
+}
+
+/// Open a firmware window for a fresh plan, then issue a fetch URL for `image` inside it.
+async fn issue_url(
+    addr: SocketAddr,
+    person: &Person,
+    organisation: OrganisationId,
+    image: &impl std::fmt::Display,
+) -> (String, Vec<u8>) {
+    issue_url_with(addr, person, organisation, image, "").await
+}
+
+/// [`issue_url`] with extra members for the body (`"allowed_sources":[...]`).
+async fn issue_url_with(
+    addr: SocketAddr,
+    person: &Person,
+    organisation: OrganisationId,
+    image: &impl std::fmt::Display,
+    extra: &str,
+) -> (String, Vec<u8>) {
+    let window = a_window(addr, person, organisation).await;
+    call(
+        addr,
+        person,
+        "POST",
+        &format!("/organisations/{organisation}/firmware/{image}/fetch-urls"),
+        format!("{{{extra}\"window\":\"{window}\"}}\n").as_bytes(),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn a_signed_firmware_body_over_its_own_cap_is_refused_before_anything_else() {
     let _site = support::lock_the_site_chain().await;
@@ -1006,17 +1057,7 @@ async fn a_fetch_url_serves_the_staged_bytes_once_and_then_never_again() {
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(
         status,
         "200",
@@ -1087,20 +1128,18 @@ async fn a_fetch_url_limited_to_addresses_refuses_others_without_spending_the_ur
     )
     .await;
 
-    let issue = |body: &'static [u8]| {
+    let issue = |extra: &'static str| {
         let steward = &estate.steward;
-        let path = format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        );
-        async move { call(addr, steward, "POST", &path, body).await }
+        let organisation = estate.organisation;
+        let image = image.clone();
+        async move { issue_url_with(addr, steward, organisation, &image, extra).await }
     };
 
     // A limit that is not a list of addresses is refused, and nothing is issued.
-    let (status, _) = issue(b"{\"allowed_sources\":[\"the lab\"]}\n").await;
+    let (status, _) = issue("\"allowed_sources\":[\"the lab\"],").await;
     assert_eq!(status, "400");
 
-    let (status, body) = issue(b"{\"allowed_sources\":[\"10.20.0.0/24\",\"2001:db8::7\"]}\n").await;
+    let (status, body) = issue("\"allowed_sources\":[\"10.20.0.0/24\",\"2001:db8::7\"],").await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
     assert!(String::from_utf8_lossy(&body).contains("10.20.0.0/24"));
     let url = json_str(&body, "fetch_url");
@@ -1150,7 +1189,7 @@ async fn a_fetch_url_limited_to_addresses_refuses_others_without_spending_the_ur
     assert_eq!(status, "401");
 
     // A listed v6 address works on a fresh URL.
-    let (_, body) = issue(b"{\"allowed_sources\":[\"2001:db8::7\"]}\n").await;
+    let (_, body) = issue("\"allowed_sources\":[\"2001:db8::7\"],").await;
     let url = json_str(&body, "fetch_url");
     let path = url.strip_prefix("https://fathom.test.invalid").unwrap();
     let (status, _) = raw_request(
@@ -1216,17 +1255,7 @@ async fn a_large_image_streams_back_whole_and_the_server_never_holds_it() {
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(
         status,
         "200",
@@ -1373,17 +1402,7 @@ async fn a_device_that_hangs_up_mid_transfer_leaves_no_open_file_behind() {
     .await;
 
     for attempt in 0..12 {
-        let (status, body) = call(
-            addr,
-            &estate.steward,
-            "POST",
-            &format!(
-                "/organisations/{}/firmware/{image}/fetch-urls",
-                estate.organisation
-            ),
-            b"",
-        )
-        .await;
+        let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
         assert_eq!(
             status,
             "200",
@@ -1490,17 +1509,7 @@ async fn an_expired_fetch_url_is_refused() {
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(status, "200", "issue a fetch url");
     let url = json_str(&body, "fetch_url");
     let token_id = json_str(&body, "fetch_token_id");
@@ -1637,17 +1646,7 @@ async fn the_fetch_token_never_appears_in_a_log_line() {
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(status, "200");
     let url = json_str(&body, "fetch_url");
     let token_id = json_str(&body, "fetch_token_id");
@@ -1713,17 +1712,7 @@ async fn issuing_and_redeeming_a_fetch_url_both_land_on_the_organisations_chain(
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(status, "200");
     let url = json_str(&body, "fetch_url");
     let path = url.strip_prefix("https://fathom.test.invalid").unwrap();
@@ -1748,10 +1737,11 @@ async fn issuing_and_redeeming_a_fetch_url_both_land_on_the_organisations_chain(
         types,
         vec![
             "firmware_staged".to_string(),
+            "firmware_window_opened".to_string(),
             "firmware_fetch_issued".to_string(),
             "firmware_fetch_redeemed".to_string(),
         ],
-        "staging, issuing and redeeming each leave one sealed entry, in that order"
+        "staging, opening a window, issuing and redeeming each leave one sealed entry, in that order"
     );
 
     // The redemption's own row records which entry it is, so an auditor can
@@ -1907,6 +1897,7 @@ async fn a_read_caller_sees_the_staged_image_and_its_real_hash_and_can_publish_n
         "a GET must not mint or reveal a fetch URL: {text}"
     );
 
+    let window = a_window(addr, &estate.steward, estate.organisation).await;
     let (status, _) = call(
         addr,
         &reader,
@@ -1915,7 +1906,7 @@ async fn a_read_caller_sees_the_staged_image_and_its_real_hash_and_can_publish_n
             "/organisations/{}/firmware/{image}/fetch-urls",
             estate.organisation
         ),
-        b"",
+        format!("{{\"window\":\"{window}\"}}\n").as_bytes(),
     )
     .await;
     assert_eq!(status, "403", "a read caller may not publish the bytes");
@@ -1945,14 +1936,7 @@ async fn issue_fetch_url(
     organisation: OrganisationId,
     image: &str,
 ) -> String {
-    let (status, body) = call(
-        addr,
-        person,
-        "POST",
-        &format!("/organisations/{organisation}/firmware/{image}/fetch-urls"),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, person, organisation, &image).await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
     String::from_utf8(body).expect("JSON is UTF-8")
 }
@@ -3080,17 +3064,7 @@ async fn a_steward_retires_an_image_its_file_goes_its_record_stays_and_links_sto
 
     let (status, _) = raw_request(addr, "GET", &path, &[], b"").await;
     assert_eq!(status, "409", "a link issued before retiring is refused");
-    let (status, _) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, _) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(status, "409", "no new link for a retired image");
     let (status, _) = call(addr, &estate.steward, "POST", &retire, b"").await;
     assert_eq!(status, "409", "retiring twice is refused");
@@ -3131,12 +3105,16 @@ async fn a_link_can_be_asked_for_past_warnings_and_an_unknown_warning_is_refused
         estate.organisation
     );
 
+    let window = a_window(addr, &estate.steward, estate.organisation).await;
     let (status, body) = call(
         addr,
         &estate.steward,
         "POST",
         &path,
-        b"{\"warnings_passed\":[\"downgrade\",\"wrong_model\"]}\n",
+        format!(
+            "{{\"warnings_passed\":[\"downgrade\",\"wrong_model\"],\"window\":\"{window}\"}}\n"
+        )
+        .as_bytes(),
     )
     .await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
@@ -3185,6 +3163,7 @@ async fn a_steward_reads_the_firmware_activity_from_the_sealed_chain_and_a_reade
     )
     .await;
 
+    let window2 = a_window(addr, &estate.steward, estate.organisation).await;
     let (status, body) = call(
         addr,
         &estate.steward,
@@ -3193,7 +3172,7 @@ async fn a_steward_reads_the_firmware_activity_from_the_sealed_chain_and_a_reade
             "/organisations/{}/firmware/{image}/fetch-urls",
             estate.organisation
         ),
-        b"{\"warnings_passed\":[\"wrong_model\"]}\n",
+        format!("{{\"warnings_passed\":[\"wrong_model\"],\"window\":\"{window2}\"}}\n").as_bytes(),
     )
     .await;
     assert_eq!(status, "200");
@@ -3370,17 +3349,7 @@ async fn with_no_address_in_the_file_a_link_waits_for_one_set_on_the_page() {
         &an_image(200_000),
     )
     .await;
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     let text = String::from_utf8_lossy(&body).into_owned();
     assert_eq!(status, "409", "{text}");
     assert!(text.contains("Admin › Firmware"), "{text}");
@@ -3593,4 +3562,190 @@ async fn a_cleaned_file_name_keeps_the_original_in_the_sealed_history() {
             && text.contains("\"renamed_from\":\"junos install (1).tgz\""),
         "the sealed upload names both: {text}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Firmware windows (migration 0307)
+// ---------------------------------------------------------------------------
+
+/// **A URL needs an open window, closing the window spends it, and a window ends by itself.**
+/// Each claim is checked from the device's side (the fetch) or the sealed chain, not from the
+/// answer to the call that made it so.
+#[tokio::test]
+async fn a_fetch_url_needs_an_open_window_and_closing_it_voids_the_unused_urls() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let scope = a_scope(&pool, &estate).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let image = stage(
+        addr,
+        &estate.steward,
+        estate.organisation,
+        scope,
+        "junos-install-ex-x86-64-21.4R3-S5.5.tgz",
+        &an_image(20_000),
+    )
+    .await;
+    let issue_path = format!(
+        "/organisations/{}/firmware/{image}/fetch-urls",
+        estate.organisation
+    );
+
+    // No window named, or one that does not exist: refused, nothing issued.
+    for body in [
+        &b""[..],
+        b"{\"warnings_passed\":[]}\n",
+        b"{\"window\":\"01P00000000000000000000000\"}\n",
+    ] {
+        let (status, _) = call(addr, &estate.steward, "POST", &issue_path, body).await;
+        assert_eq!(status, "409", "{}", String::from_utf8_lossy(body));
+    }
+
+    // Open, then issue two URLs inside it.
+    let plan = "01P00000000000000000000099";
+    let open = |hours: &'static str| {
+        let steward = &estate.steward;
+        let path = format!("/organisations/{}/firmware/windows", estate.organisation);
+        let body = format!("{{{hours}\"plan\":\"{plan}\"}}\n");
+        async move { call(addr, steward, "POST", &path, body.as_bytes()).await }
+    };
+    let (status, opened) = open("").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&opened));
+    let window = json_str(&opened, "window");
+    let status_path = format!(
+        "/organisations/{}/firmware/windows/{plan}",
+        estate.organisation
+    );
+    let (_, state) = call(addr, &estate.steward, "GET", &status_path, b"").await;
+    assert!(String::from_utf8_lossy(&state).contains("\"open\":true"));
+
+    let body = format!("{{\"window\":\"{window}\"}}\n");
+    let (status, first) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
+    assert_eq!(status, "200");
+    let (_, second) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
+    let first = json_str(&first, "fetch_url");
+    let second = json_str(&second, "fetch_url");
+    let first = first.strip_prefix("https://fathom.test.invalid").unwrap();
+    let second = second.strip_prefix("https://fathom.test.invalid").unwrap();
+
+    // One is used inside the window.
+    let (status, _) = raw_request(addr, "GET", first, &[], b"").await;
+    assert_eq!(status, "200");
+
+    // Done: the unused one is spent.
+    let close = format!(
+        "/organisations/{}/firmware/windows/close",
+        estate.organisation
+    );
+    let close_body = format!("{{\"plan\":\"{plan}\"}}\n");
+    let (status, closed) = call(addr, &estate.steward, "POST", &close, close_body.as_bytes()).await;
+    assert_eq!(status, "200");
+    let closed = String::from_utf8_lossy(&closed).into_owned();
+    assert!(
+        closed.contains("\"closed\":true") && closed.contains("\"urls_voided\":1"),
+        "{closed}"
+    );
+    let (status, _) = raw_request(addr, "GET", second, &[], b"").await;
+    assert_eq!(status, "401", "a URL from a closed window is spent");
+    let (status, _) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
+    assert_eq!(status, "409", "a closed window issues nothing");
+    let (_, again) = call(addr, &estate.steward, "POST", &close, close_body.as_bytes()).await;
+    assert!(String::from_utf8_lossy(&again).contains("\"closed\":false"));
+
+    // A window that lapses on its own issues nothing, and reads as not open.
+    let (_, opened) = open("").await;
+    let window = json_str(&opened, "window");
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "UPDATE firmware_windows SET opened_at = now() - interval '2 hours', \
+                expires_at = now() - interval '1 hour' WHERE id = $1",
+        &[&window],
+    )
+    .await
+    .expect("lapse the window");
+    let body = format!("{{\"window\":\"{window}\"}}\n");
+    let (status, _) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
+    assert_eq!(status, "409", "a lapsed window issues nothing");
+    let (_, state) = call(addr, &estate.steward, "GET", &status_path, b"").await;
+    assert!(String::from_utf8_lossy(&state).contains("\"open\":false"));
+
+    // Opening again replaces the lapsed one, and the chain has the whole story.
+    let (status, _) = open("").await;
+    assert_eq!(status, "200");
+    let rows = su
+        .query(
+            "SELECT entry_type FROM chain_entries \
+             WHERE chain_kind = 'org' AND organisation_id = $1 \
+               AND entry_type LIKE 'firmware_window%' ORDER BY seq",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("read the chain");
+    let types: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    assert_eq!(
+        types,
+        [
+            "firmware_window_opened",
+            "firmware_window_closed",
+            "firmware_window_opened",
+            "firmware_window_closed",
+            "firmware_window_opened"
+        ]
+    );
+}
+
+/// **Opening a window is for a firmware holder, and only a Steward may make it longer than a day.**
+#[tokio::test]
+async fn a_window_is_opened_by_a_firmware_holder_and_a_long_one_only_by_a_steward() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let holder = a_member_with(&pool, &ring, &estate, "holder", Some(Capability::Firmware)).await;
+    let reader = a_member_with(&pool, &ring, &estate, "reader", Some(Capability::Read)).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let path = format!("/organisations/{}/firmware/windows", estate.organisation);
+    let plan = "01P00000000000000000000098";
+    let body = |extra: &str| format!("{{{extra}\"plan\":\"{plan}\"}}\n");
+
+    let (status, _) = call(addr, &reader, "POST", &path, body("").as_bytes()).await;
+    assert_eq!(status, "403", "a reader cannot open a window");
+    let (status, _) = call(
+        addr,
+        &holder,
+        "POST",
+        &path,
+        body("\"hours\":48,").as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status, "403",
+        "a firmware holder cannot ask for longer than a day"
+    );
+    for bad in ["\"hours\":0,", "\"hours\":169,", "\"hours\":\"3\","] {
+        let (status, _) = call(addr, &estate.steward, "POST", &path, body(bad).as_bytes()).await;
+        assert_eq!(status, "400", "{bad}");
+    }
+    let (status, _) = call(
+        addr,
+        &holder,
+        "POST",
+        &path,
+        body("\"hours\":24,").as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &path,
+        body("\"hours\":72,").as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200", "a Steward may ask for longer");
 }

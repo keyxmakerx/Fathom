@@ -700,8 +700,8 @@ pub const MIGRATIONS: &[Migration] = &[
     // A firmware fetch URL limited to the addresses a maintenance names.
     Migration {
         version: 307,
-        name: "0307_firmware_fetch_sources.sql",
-        sql: include_str!("../migrations/0307_firmware_fetch_sources.sql"),
+        name: "0307_firmware_windows.sql",
+        sql: include_str!("../migrations/0307_firmware_windows.sql"),
     },
 ];
 
