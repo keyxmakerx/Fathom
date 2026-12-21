@@ -253,8 +253,8 @@ keeps ciphertext it cannot open. What that means for you:
 A login's owner can let Fathom use it, so that Auto-populate can sign in to the device. Fathom then
 keeps a second copy, sealed by the server under a key derived from **`vault.key`**, a root key file
 of its own beside `master.key` and `chain.key` (`FATHOM_VAULT_KEY`, default
-`file:///var/lib/fathom/keys/vault.key`; the `db` container's start makes it, and a server started
-without one makes it). The server refuses to start (exit code 10) if it is the same key as either
+`file:///var/lib/fathom/keys/vault.key`; the `db` container's start makes it; a server started
+without one does not make it, and logins Fathom can use and outside vaults stay off). The server refuses to start (exit code 10) if it is the same key as either
 of the other two.
 
 - **This copy is readable by the server.** It protects a stolen database or backup, not a
@@ -1086,6 +1086,13 @@ docker image ls --digests ghcr.io/keyxmakerx/fathom-server   # a row with sha256
   first one have no binding either; they cannot sign in, the start lists them, and they should be
   disabled from the console. `recover-operator` refuses an unbound operator, so run the server once
   on the new build before reaching for it.
+- **Upgrading an install whose compose file is older than `vault.key` (2026-12):** the new server
+  starts, but the log warns `vault.key does not exist and this server cannot create it` and logins
+  Fathom can use and outside vaults stay off; everything else works. Replace your compose file with
+  the current `compose.yaml` and redeploy: the `db` container's start makes `vault.key` in the
+  `keys` volume. Then copy it off the machine with the other keys, and make a new keys file
+  (`backup-keys`), since an older one does not hold it. Seen in a rehearsal on 2026-12-21: a
+  database from 2026-11-12 upgraded to main with this one warning.
 - The startup log line naming `master_key_id` and `chain_key_id` — the same ids as before the
   upgrade. If the server exits instead with a wrong-key error, see Restore above; it did not start.
 - The migration count in the startup log — it should match what you expect for the version you
