@@ -797,7 +797,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         }
         // A quote in the middle of a word where none is open (`end"`, `5"`) unsettles a line as
         // `\"` does: tmsh opens a value only at a word's start (#524's last check, B).
-        let start = if in_quote.is_some() {
+        let start = if in_quote.is_some() || (whole_depth > 0 && whole_quote) {
             Plain::Open
         } else {
             Plain::Closed
@@ -812,7 +812,10 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 && text.ends_with('}');
             out.destroy(&capture, span, line.ordinal);
             unsettled = Some(margin);
-            plain_quote = None;
+            // A quote in the middle of a word holds the stretch to the end of the paste, as it
+            // does inside one; only a line holding `\"` gets the `}` heuristic (#524's re-check
+            // at 0c18fea8).
+            plain_quote = (!quote_unsettled(&text)).then_some(Plain::Held);
             whole_depth = 0;
             in_quote = None;
             outcomes.push(unmapped());
