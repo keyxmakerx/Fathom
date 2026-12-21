@@ -1489,14 +1489,13 @@ async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or
         .await
         .expect("opens");
     let who = |a: AccountId| a.to_string();
-    let jobs = |owner: String, notes: bool, only: Option<String>| {
+    let jobs = |owner: String, only: Option<String>| {
         let (pool, ring) = (&pool, &ring);
         async move {
             as_who!(pool, ring, org, desk, |tx, auth| orders::ai_jobs(
                 &tx,
                 &auth,
                 &owner,
-                notes,
                 only.as_deref()
             )
             .await)
@@ -1504,7 +1503,7 @@ async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or
         }
     };
     // Nothing is picked up yet: nothing is shown, to anyone.
-    assert!(jobs(who(desk), true, None).await.is_empty());
+    assert!(jobs(who(desk), None).await.is_empty());
 
     doing(
         &pool,
@@ -1517,7 +1516,7 @@ async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or
     )
     .await
     .expect("picks up");
-    let mine = jobs(who(desk), true, None).await;
+    let mine = jobs(who(desk), None).await;
     assert_eq!(mine.len(), 1);
     let text = String::from_utf8(mine[0].to_canonical_bytes()).unwrap();
     // The customer's name, contact and site are free text or a reference: none of them leave.
@@ -1533,18 +1532,152 @@ async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or
         field(&mine[0], "id"),
         &Json::Str(format!("order:{}:check", view.id))
     );
-    // Without the notes level there are no answers at all.
-    let bare = jobs(who(desk), false, None).await;
-    assert_eq!(field(&bare[0], "answers"), &Json::Obj(BTreeMap::new()));
     // Someone else sees nothing of it, and one item is found by its id alone.
-    assert!(jobs(who(steward), true, None).await.is_empty());
+    assert!(jobs(who(steward), None).await.is_empty());
     assert_eq!(
-        jobs(who(desk), true, Some(format!("order:{}:check", view.id)))
+        jobs(who(desk), Some(format!("order:{}:check", view.id)))
             .await
             .len(),
         1
     );
-    assert!(jobs(who(desk), true, Some("order:nothing:check".into()))
+    assert!(jobs(who(desk), Some("order:nothing:check".into()))
         .await
         .is_empty());
+}
+
+async fn seen(
+    pool: &Pool,
+    ring: &KeyRing,
+    org: &Org,
+    acting_as: AccountId,
+    owner: AccountId,
+    only: Option<String>,
+) -> Vec<Json> {
+    let owner = owner.to_string();
+    as_who!(pool, ring, org, acting_as, |tx, auth| orders::ai_jobs(
+        &tx,
+        &auth,
+        &owner,
+        only.as_deref()
+    )
+    .await)
+    .expect("reads")
+}
+
+#[tokio::test]
+async fn an_ai_sees_a_job_only_while_its_person_holds_it_in_their_own_organisation() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(50);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let view = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    let id = format!("order:{}:check", view.id);
+    assert_eq!(seen(&pool, &ring, org, desk, desk, None).await.len(), 1);
+
+    // Another organisation, asking for the first one's person and the first one's order by id,
+    // reads nothing of it.
+    let other = an_org(&pool, &ring, 2).await;
+    let outsider = other.stewards[0].account;
+    assert!(seen(&pool, &ring, &other, outsider, desk, None)
+        .await
+        .is_empty());
+    assert!(seen(&pool, &ring, &other, outsider, desk, Some(id.clone()))
+        .await
+        .is_empty());
+
+    // A colleague on the same team takes the job over: it leaves the first person's reading.
+    let desk2 = a_member(&pool, &ring, org, "desk-two").await;
+    add(
+        &pool,
+        &ring,
+        org,
+        &org.stewards[0],
+        teams::BY_STEWARD,
+        &e.teams["order-desk"],
+        desk2.account,
+    )
+    .await
+    .expect("a steward adds a member");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk2.account,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("takes it over");
+    assert!(seen(&pool, &ring, org, desk, desk, None).await.is_empty());
+    assert!(seen(&pool, &ring, org, desk, desk, Some(id.clone()))
+        .await
+        .is_empty());
+    assert_eq!(
+        seen(&pool, &ring, org, desk, desk2.account, None)
+            .await
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_job_held_on_the_oldest_order_is_not_hidden_behind_two_hundred_newer_ones() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(51);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let first = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &first.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    for _ in 0..201 {
+        open(&pool, &ring, org, desk, &ty.id, answers("1G"))
+            .await
+            .expect("opens");
+    }
+    let owner = desk.to_string();
+    let found = as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+        &tx, &auth, &owner, None
+    )
+    .await)
+    .expect("reads");
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        field(&found[0], "id"),
+        &Json::Str(format!("order:{}:check", first.id))
+    );
 }

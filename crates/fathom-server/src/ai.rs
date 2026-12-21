@@ -2996,6 +2996,36 @@ pub async fn ai_reading(
     Ok(Json::Obj(m))
 }
 
+/// Whether a connection may see order jobs at all: it reaches every folder (an order has none)
+/// and has the notes level (the whole item is notes-tier).
+pub fn order_jobs_allowed(scopes: &[String], tiers: &BTreeSet<Tier>) -> bool {
+    scopes.is_empty() && tiers.contains(&Tier::Notes)
+}
+
+/// The order jobs `session`'s person has picked up, for `my_work` and `read_work` (ADR-0086
+/// decision 5; sign-off ai-drafts-2, tier A). An order has no folder, so, like an IP plan
+/// record with none, only a connection that reaches every folder may see one; and the whole item
+/// is notes-tier, so a connection below the notes level is shown none. A failure reading an order
+/// is an error, never a quiet gap.
+pub async fn ai_order_jobs(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    session: &AiSession,
+    only: Option<&str>,
+) -> Result<Vec<Json>, AiError> {
+    if !order_jobs_allowed(&session.key.scopes, &tiers(&session.key, &session.policy)) {
+        return Ok(Vec::new());
+    }
+    crate::orders::ai_jobs(tx, auth, &session.key.owner, only)
+        .await
+        .map_err(|e| match e {
+            crate::orders::OrderError::NotFound => AiError::NotFound,
+            crate::orders::OrderError::Design(d) => AiError::Design(d),
+            crate::orders::OrderError::Authority(a) => AiError::Authority(a),
+            _ => AiError::Unverifiable("an order"),
+        })
+}
+
 /// The owner's assigned work across every design this key may read (ADR-0086 decision 1): the
 /// maintenance plans and issues whose `assigned_to` is the person the connection acts for, with
 /// their steps. `only` is one item's id (`read_work`). Checked against the live assignment at
@@ -3052,10 +3082,7 @@ pub async fn ai_my_work(
     // Order jobs picked up by this person belong to the organisation, not a design: listed with
     // the rest only when no single design was asked for (ADR-0086 decision 5).
     if design.is_none() {
-        let notes = tiers.contains(&Tier::Notes);
-        if let Ok(jobs) = crate::orders::ai_jobs(tx, auth, &session.key.owner, notes, only).await {
-            items.extend(jobs);
-        }
+        items.extend(ai_order_jobs(tx, auth, session, only).await?);
     }
     Ok(Json::Arr(items))
 }
@@ -3918,6 +3945,17 @@ pub async fn decide_idea(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn order_jobs_need_every_folder_and_the_notes_level() {
+        let notes: BTreeSet<Tier> = [Tier::Layout, Tier::Notes].into_iter().collect();
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let addresses: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+        assert!(order_jobs_allowed(&[], &notes));
+        assert!(!order_jobs_allowed(&["place:a".to_string()], &notes));
+        assert!(!order_jobs_allowed(&[], &layout));
+        assert!(!order_jobs_allowed(&[], &addresses));
+    }
+
     use super::*;
 
     #[test]

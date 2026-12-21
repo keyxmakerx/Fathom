@@ -1412,30 +1412,62 @@ pub async fn held(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Vec<Held
 }
 
 /// How many open orders an AI's `my_work` replays. Each is a replay of its sealed history, so
-/// this is the cost cap (issue #513 is the estate-size follow-up).
+/// this is the cost cap; the orders are first narrowed in SQL to those the person has picked a
+/// job up on, so the cap never hides a held job behind unrelated orders (issue #513 is the
+/// estate-size follow-up).
 const AI_ORDERS: i64 = 200;
 
 /// The order jobs picked up by `owner` and still in hand, as an AI may read them (ADR-0086
-/// decision 5). One item per job: the order's number, type and the job's name, status, due time,
-/// steps, ticks and the keys it asks for, the order's stage track (names and states only), and,
-/// when `notes` is allowed, the order's answers of the kinds that carry no name, address or
-/// free text (number, yes/no, date, choice, choices). Every string is screened. Who picked up
-/// what, other people's names and every free-text answer stay out. `only` narrows to one item.
+/// decision 5; sign-off ai-drafts-2, tier A: the whole item is notes-tier, so the caller shows
+/// it only to a connection with the notes level and every folder). One item per job: the
+/// order's number, type and the job's name, status, due time, steps, ticks, the keys it asks
+/// for, the order's stage track (names and states only) and the order's answers of the kinds
+/// that carry no name, address or free text (number, yes/no, date, choice, choices). Every
+/// string is screened. Who picked up what, other people's names and every free-text answer stay
+/// out. `only` is one item's id (`order:<order>:<job>`): then just that order is read.
+/// A refused or corrupt order is an error, never a silent gap.
 pub async fn ai_jobs(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     owner: &str,
-    notes: bool,
     only: Option<&str>,
 ) -> Result<Vec<Json>, OrderError> {
     if owner.is_empty() {
         return Ok(Vec::new());
     }
+    let tenant = auth.ctx.tenant().to_string();
+    let ids: Vec<String> = match only {
+        Some(w) => {
+            let Some((order, _)) = w.strip_prefix("order:").and_then(|r| r.split_once(':')) else {
+                return Ok(Vec::new());
+            };
+            tx.query(
+                "SELECT id FROM orders WHERE organisation_id = $1 AND id = $2 AND status = 'open'",
+                &[&tenant, &order],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+        }
+        None => tx
+            .query(
+                "SELECT o.id FROM orders o WHERE o.organisation_id = $1 AND o.status = 'open' \
+                   AND EXISTS (SELECT 1 FROM order_events e \
+                               WHERE e.organisation_id = o.organisation_id \
+                                 AND e.order_id = o.id AND e.action = 'pick_up' \
+                                 AND e.by_account = $2) \
+                 ORDER BY o.number DESC LIMIT $3",
+                &[&tenant, &owner, &AI_ORDERS],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect(),
+    };
     let mut out = Vec::new();
-    for line in list_orders(tx, auth, false, AI_ORDERS).await? {
-        let Ok(view) = load(tx, auth, &line.id, false).await else {
-            continue;
-        };
+    for order_id in ids {
+        let view = load(tx, auth, &order_id, false).await?;
         let o = &view.order;
         let def = o.definition();
         for job in def.jobs() {
@@ -1450,22 +1482,20 @@ pub async fn ai_jobs(
             let mut withheld = 0usize;
             let mut left_out = 0i64;
             let mut answers = std::collections::BTreeMap::new();
-            if notes {
-                for f in &def.fields {
-                    let plain = matches!(
-                        f.kind,
-                        FieldKind::Number
-                            | FieldKind::YesNo
-                            | FieldKind::Date
-                            | FieldKind::Choice
-                            | FieldKind::Choices
-                    );
-                    let Some(v) = o.answer(&f.key) else { continue };
-                    if plain {
-                        answers.insert(f.key.clone(), value_to_json(v));
-                    } else {
-                        left_out += 1;
-                    }
+            for f in &def.fields {
+                let plain = matches!(
+                    f.kind,
+                    FieldKind::Number
+                        | FieldKind::YesNo
+                        | FieldKind::Date
+                        | FieldKind::Choice
+                        | FieldKind::Choices
+                );
+                let Some(v) = o.answer(&f.key) else { continue };
+                if plain {
+                    answers.insert(f.key.clone(), value_to_json(v));
+                } else {
+                    left_out += 1;
                 }
             }
             let track = def
