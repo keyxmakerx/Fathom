@@ -9,6 +9,7 @@ import {
   declareImage,
   firmwareRefusalWords,
   issueFetchLink,
+  listFirmwareWindows,
   listFirmware,
   listFirmwareActivity,
   modelsProblem,
@@ -34,6 +35,8 @@ import type { FirmwareApi, FirmwareServer, Refused } from './context';
 
 export interface FirmwareInputs {
   organisationId: string;
+  /** The design this page shows: its open firmware windows are what a link can be issued in. */
+  designId: string;
   scopeId: string;
   doc: Document | null;
   /** Draw or steward. */
@@ -52,7 +55,7 @@ export interface FirmwareInputs {
 const refusal = (e: unknown): Refused => ({ refused: e instanceof FirmwareRefusal ? e.message : e instanceof Error ? e.message : 'That was refused.' });
 
 export function useFirmwareApi(inputs: FirmwareInputs): FirmwareApi | null {
-  const { organisationId, scopeId, doc, canDraw, canStage, isSteward, applyDocChange, actor, requestUpgrade, openModel, openPlan } = inputs;
+  const { organisationId, designId, scopeId, doc, canDraw, canStage, isSteward, applyDocChange, actor, requestUpgrade, openModel, openPlan } = inputs;
   const [server, setServer] = useState<FirmwareServer>({ status: 'loading', images: [], error: null });
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((n) => n + 1), []);
@@ -151,9 +154,14 @@ export function useFirmwareApi(inputs: FirmwareInputs): FirmwareApi | null {
           return { refused: firmwareRefusalWords(e) };
         }
       },
-      issueLink: async (imageId, warningsPassed = []) => {
+      issueLink: async (imageId, warningsPassed = [], planId) => {
         try {
-          return await issueFetchLink(organisationId, imageId, warningsPassed);
+          // A link is only given inside a maintenance that has been started.
+          const open = await listFirmwareWindows(organisationId, designId);
+          const mine = planId === undefined ? open : open.filter((w) => w.plan === planId);
+          if (mine.length === 0) return { refused: planId === undefined ? 'Start a maintenance first. A firmware link only works while one is under way.' : 'Start this maintenance first. A firmware link only works while it is under way.' };
+          if (mine.length > 1 || mine[0] === undefined) return { refused: 'More than one maintenance is under way. Get the link from the plan it is for.' };
+          return await issueFetchLink(organisationId, imageId, mine[0].window, warningsPassed);
         } catch (e) {
           return { refused: firmwareRefusalWords(e, 'link') };
         }
@@ -184,5 +192,5 @@ export function useFirmwareApi(inputs: FirmwareInputs): FirmwareApi | null {
       openModel: (model) => latest.current.openModel(model),
       openPlan: (id) => latest.current.openPlan(id),
     };
-  }, [doc, canDraw, canStage, isSteward, server, reload, edit, organisationId, scopeId]);
+  }, [doc, canDraw, canStage, isSteward, server, reload, edit, organisationId, designId, scopeId]);
 }

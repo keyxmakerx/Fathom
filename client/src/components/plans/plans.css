@@ -111,6 +111,25 @@
   color: var(--ink);
 }
 
+/* The maintenance's firmware window (migration 0307): one line, calm until it is open. */
+.plans-fwwin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s1) var(--s3);
+  margin: var(--s2) 0;
+  padding: var(--s1) var(--s2);
+  border: var(--rule-hair) solid var(--line, var(--muted));
+  border-left: var(--rule-mast) solid var(--muted);
+  color: var(--muted);
+}
+
+.plans-fwwin--open {
+  border-left-color: var(--ink);
+  color: var(--ink);
+}
+
 /* ---- the band ------------------------------------------------------- */
 
 .plans-band {
