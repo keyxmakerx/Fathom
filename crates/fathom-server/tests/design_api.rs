@@ -2967,7 +2967,7 @@ async fn a_two_mebibyte_body_with_an_invented_signature_on_a_large_body_route_is
     // run of 24+ base64-alphabet characters) trips on it, which would make
     // this test measure a credential-detector false positive instead of the
     // signature-check residual it is for. In lines of about 1 KiB, because a
-    // line longer than `MAX_CHECKED_LINE` (256 KiB) is refused unread (#525):
+    // line longer than `MAX_CHECKED_LINE` (1 MiB) is refused unread (#525):
     // the residual is about the body's size, not one line's.
     let line = format!("{}\n", "filler ".repeat(1024 / "filler ".len()));
     let big_line = line.repeat(2 * 1024 * 1024 / line.len());
@@ -4232,6 +4232,30 @@ async fn a_capture_or_note_carrying_a_junos_psk_refuses_the_write_naming_the_kin
     assert_eq!(status, "422", "{text}");
     assert!(text.contains("Capture"), "{text}");
     assert!(text.contains("line 1"), "{text}");
+
+    // #525: a line one byte longer than the checks read is refused unread, named as too long.
+    let long = format!(
+        "show configuration\n{}",
+        "filler ".repeat(fathom_workspace::MAX_CHECKED_LINE / 7 + 1)
+    );
+    let long = &long[.."show configuration\n".len() + fathom_workspace::MAX_CHECKED_LINE + 1];
+    let long_payload = a_payload_with_capture_text(203, long);
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &versions_path,
+        &save_body(CURRENT_SCHEMA_WIRE_VERSION, &long_payload),
+    )
+    .await;
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(status, "422", "{text}");
+    assert!(
+        text.contains(
+            "Capture text, line 2: this line is too long to check; break it into shorter lines"
+        ),
+        "{text}"
+    );
 
     let note_payload = a_payload_with_note_text(202, psk_line);
     let (status, body) = call(

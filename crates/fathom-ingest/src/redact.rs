@@ -4900,10 +4900,22 @@ mod tests {
     /// after its own timings, not as a test of its own: run beside them, its seconds of work
     /// slowed theirs past their bound on CI.
     fn a_line_of_shell_openers_costs_its_length_in_every_check() {
-        let time = |check: fn(&str) -> bool, text: &str| {
+        let once = |check: fn(&str) -> bool, text: &str| {
             let started = std::time::Instant::now();
             let _ = check(text);
             started.elapsed()
+        };
+        // The fastest of three runs of each, taken in turn: on a machine running other tests,
+        // load that arrives during one run slowed it alone (the 2 MiB run once took 8.2 times the
+        // 512 KB one in the parallel suite, and 4.0 times alone), and the fastest run is the
+        // check's own cost.
+        let time = |check: fn(&str) -> bool, short: &str, long: &str| {
+            let (mut a, mut b) = (std::time::Duration::MAX, std::time::Duration::MAX);
+            for _ in 0..3 {
+                a = a.min(once(check, short));
+                b = b.min(once(check, long));
+            }
+            (a, b)
         };
         let short = "PGPASSWORD=$( ".repeat(40_000 / 14);
         let long = "PGPASSWORD=$( ".repeat(160_000 / 14);
@@ -4912,7 +4924,7 @@ mod tests {
             ("bare", looks_like_credential_bare),
             ("after_gate", looks_like_credential_after_gate),
         ] {
-            let (a, b) = (time(check, &short), time(check, &long));
+            let (a, b) = time(check, &short, &long);
             assert!(
                 b < a * 8,
                 "{name}: 40 KB took {a:?} and 160 KB took {b:?}, more than linear"
@@ -4922,10 +4934,7 @@ mod tests {
         // byte scan runs shows its square: 512 KB and 2 MiB.
         let short = "PGPASSWORD=$( ".repeat(512 * 1024 / 14);
         let long = "PGPASSWORD=$( ".repeat(2 * 1024 * 1024 / 14);
-        let (a, b) = (
-            time(keyed_credential, &short),
-            time(keyed_credential, &long),
-        );
+        let (a, b) = time(keyed_credential, &short, &long);
         assert!(
             b < a * 8,
             "keyed: 512 KB took {a:?} and 2 MiB took {b:?}, more than linear"
