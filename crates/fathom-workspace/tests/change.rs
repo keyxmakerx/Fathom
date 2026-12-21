@@ -1346,3 +1346,30 @@ fn only_a_capture_reads_a_marker_as_a_filled_value() {
         Some(2)
     );
 }
+
+/// #525: a name/value pair over two lines is refused at its value's line by every line check,
+/// a pasted capture's included, and a Kubernetes `env` entry that names no credential is not.
+#[test]
+fn a_name_value_pair_over_two_lines_is_refused_at_its_value() {
+    let env = "env:\n  - name: DB_HOST\n    value: db.example.net\n  - name: DB_PASSWORD\n    value: Hunter22\n";
+    assert_eq!(fathom_workspace::credential_line(env, false), Some(5));
+    assert_eq!(fathom_workspace::credential_line(env, true), Some(5));
+    assert_eq!(fathom_workspace::capture_credential_line(env), Some(5));
+    let plain = "env:\n  - name: DEMO_GREETING\n    value: \"Hello from the environment\"\n";
+    assert_eq!(fathom_workspace::credential_line(plain, false), None);
+    assert_eq!(fathom_workspace::credential_line(plain, true), None);
+}
+
+/// #525: a line longer than the checks read is refused unread, in time, and one at the limit
+/// is read as any other.
+#[test]
+fn a_line_longer_than_the_checks_read_is_refused() {
+    let limit = fathom_workspace::MAX_CHECKED_LINE;
+    let at_limit = "the rack ".repeat(limit / 9);
+    assert_eq!(fathom_workspace::credential_line(&at_limit, true), None);
+    let over = format!("note\n{}", "PGPASSWORD=$( ".repeat(4 * 1024 * 1024 / 14));
+    let started = std::time::Instant::now();
+    assert_eq!(fathom_workspace::credential_line(&over, true), Some(2));
+    assert_eq!(fathom_workspace::capture_credential_line(&over), Some(2));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}

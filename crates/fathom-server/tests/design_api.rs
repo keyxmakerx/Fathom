@@ -2966,8 +2966,11 @@ async fn a_two_mebibyte_body_with_an_invented_signature_on_a_large_body_route_is
     // `looks_like_credential_bare`'s own `base64ish` shape detector (any
     // run of 24+ base64-alphabet characters) trips on it, which would make
     // this test measure a credential-detector false positive instead of the
-    // signature-check residual it is for.
-    let big_line = "filler ".repeat(2 * 1024 * 1024 / "filler ".len());
+    // signature-check residual it is for. In lines of about 1 KiB, because a
+    // line longer than `MAX_CHECKED_LINE` (256 KiB) is refused unread (#525):
+    // the residual is about the body's size, not one line's.
+    let line = format!("{}\n", "filler ".repeat(1024 / "filler ".len()));
+    let big_line = line.repeat(2 * 1024 * 1024 / line.len());
     let capture_payload = a_payload_with_capture_text(310, &big_line);
     let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &capture_payload);
     let (status, _response) =

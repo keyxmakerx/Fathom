@@ -1197,3 +1197,38 @@ fn tmsh_reading(lines: &[&str]) -> Vec<Option<(bool, i32)>> {
 /// What the heuristic for a quote opened on a line holding `\"` reads in clear, measured
 /// 2026-12-20: it may only shrink.
 const RESIDUAL: usize = 600;
+
+/// #525, L5: a paste nested far deeper than tmsh prints is read in linear time, and what is
+/// past the depth cap is destroyed, not read. 16,000 levels took 31 s in a release build when
+/// each level carried its whole path.
+#[test]
+fn a_paste_nested_past_any_real_depth_is_destroyed_and_read_quickly() {
+    let mut paste = String::from("ltm virtual /Common/vs1 {\n");
+    for _ in 0..40 {
+        paste.push_str("    a {\n");
+    }
+    paste.push_str("    description \"Dp4q9z\"\n");
+    for _ in 0..40 {
+        paste.push_str("    }\n");
+    }
+    paste.push_str("}\nnet vlan /Common/v20 {\n    tag 20\n}\n");
+    let out = read(&paste);
+    let text = out.capture.text();
+    assert!(
+        !text.contains("Dp4q9z"),
+        "a value past the depth cap is read\n{text}"
+    );
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1, "{text}");
+
+    let mut deep = String::from("ltm virtual /Common/vs1 {\n");
+    for _ in 0..16_000 {
+        deep.push_str("a {\n");
+    }
+    let started = std::time::Instant::now();
+    let _ = read(&deep);
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(10),
+        "16,000 levels took {took:?}"
+    );
+}

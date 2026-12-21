@@ -792,16 +792,38 @@ pub fn credential_in_node(graph: &Graph, id: NodeId) -> Option<(&'static str, us
 /// The 1-based line in `text` that first looks like a credential. `bare`
 /// selects `looks_like_credential_bare` over `looks_like_credential`.
 pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
-    text.lines()
-        .enumerate()
-        .find(|(_, line)| {
-            if bare {
-                fathom_ingest::redact::looks_like_credential_bare(line)
-            } else {
-                fathom_ingest::redact::looks_like_credential(line)
-            }
+    first_line(text, |line| {
+        if bare {
+            fathom_ingest::redact::looks_like_credential_bare(line)
+        } else {
+            fathom_ingest::redact::looks_like_credential(line)
+        }
+    })
+}
+
+/// The longest line the checks read, in bytes. A longer one is refused unread (fail closed):
+/// every check is linear in a line's length, but on one 4 MiB line dense with keys the server
+/// spent 5.6 s in a release build (#525). Text a person writes or pastes as config wraps long
+/// before this; a field holding a longer line is not one the gate can vouch for.
+pub const MAX_CHECKED_LINE: usize = 256 * 1024;
+
+/// The 1-based line in `text` that first reads as a credential by `check`, is longer than
+/// [`MAX_CHECKED_LINE`], or holds the value of a name/value pair whose name, on the line before
+/// or after it, names a credential (`- name: DB_PASSWORD` then `value: Hunter22`, #525).
+pub fn first_line(text: &str, check: impl Fn(&str) -> bool) -> Option<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    (0..lines.len())
+        .find(|&at| {
+            let line = lines.get(at).copied().unwrap_or_default();
+            line.len() > MAX_CHECKED_LINE
+                || check(line)
+                || fathom_ingest::redact::named_value_across(
+                    at.checked_sub(1).and_then(|i| lines.get(i)).copied(),
+                    line,
+                    lines.get(at + 1).copied(),
+                )
         })
-        .map(|(idx, _)| idx + 1)
+        .map(|idx| idx + 1)
 }
 
 /// [`credential_line`] for a `Capture`, the one field the ingest gate has been through. Its
@@ -810,9 +832,10 @@ pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
 /// <REDACTED:password>` is what arrives, and reading the marker as text refused every redacted
 /// paste. A word typed beside a marker is still read as the value.
 pub fn capture_credential_line(text: &str) -> Option<usize> {
-    text.lines()
-        .position(fathom_ingest::redact::looks_like_credential_after_gate)
-        .map(|idx| idx + 1)
+    first_line(
+        text,
+        fathom_ingest::redact::looks_like_credential_after_gate,
+    )
 }
 
 fn read_line(graph: &Graph, text: &str, read: Read) -> Option<usize> {

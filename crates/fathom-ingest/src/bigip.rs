@@ -653,6 +653,12 @@ fn brace_delta_quoted(text: &str, in_quote: &mut bool) -> i64 {
     depth
 }
 
+/// How deep blocks are read; a block opened deeper is read whole and destroyed. The deepest
+/// object in the synthetic fixture and the reader's tests nests seven levels (an `ltm policy`'s
+/// rules, conditions and values), so 32 leaves room for deeper real ones, which no real config
+/// shared with this project could confirm: past it, a block fails closed, not open.
+const MAX_BLOCK_DEPTH: usize = 32;
+
 /// Whether a run opens a script object.
 fn is_script(run: &[Word]) -> bool {
     SCRIPT_OBJECTS.iter().any(|obj| {
@@ -966,6 +972,11 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             if w.text.starts_with('{') {
                 let (segs, secret) = run_segs(&capture, &ctx, &run, Place::Opener);
                 let script = is_script(&run);
+                // A block deeper than any tmsh prints is read whole and destroyed (fail closed):
+                // each level carries its whole path, so a paste nested 16,000 deep cost the
+                // square of its depth, 31 s in a release build (#525, L5).
+                let deep = blocks.len() >= MAX_BLOCK_DEPTH;
+                let secret = secret || deep;
                 if secret || script {
                     // A block read whole: what is left of this line counts toward its depth.
                     let mut path = ctx.clone();
