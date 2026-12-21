@@ -61,7 +61,7 @@ describe('what accepting an AI design idea changes', () => {
       createElement(AiIdeasPanel, {
         organisationId: 'O',
         designId: 'D',
-        state: { ideas: [idea], open: [idea], targets: new Set(), plan: [], planOpen: [], reload: () => undefined },
+        state: { ideas: [idea], open: [idea], targets: new Set<string>(), plan: [], planOpen: [], reload: () => undefined },
         nameOf: readers.nameOf,
         oldValueOf: readers.oldValueOf,
         canDraw: true,
