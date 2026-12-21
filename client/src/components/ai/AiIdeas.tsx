@@ -11,6 +11,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { decideIdea, fetchIdeas, type AiIdea, type IdeaPreview } from '../../api/ai';
 import { fetchPlanIdeas, type PlanIdea } from '../../api/aiPlanIdeas';
 import { PlanIdeas } from './PlanIdeas';
+import { IdeaChanges } from './IdeaChanges';
+import type { ChangeReaders } from './ideaChangeRows';
 import { useAiPreview } from './aiPreview';
 import type { SideTab } from '../shell/sideSlot';
 import { ago } from '../../time';
@@ -104,6 +106,8 @@ export interface AiIdeasPanelProps {
   state: AiIdeasState;
   /** The name a step's target has in this design, or null when it is not there. */
   nameOf: (id: string) => string | null;
+  /** What a field holds now, as text ('' unset, null when the thing is not in the design), for the old values beside Accept. */
+  oldValueOf?: (element: string, field: string) => string | null;
   /** Show a target where the person is (select it on the canvas or in the list). */
   onShow?: (id: string) => void;
   canDraw: boolean;
@@ -128,7 +132,8 @@ export function addsPlan(idea: AiIdea): boolean {
   return idea.preview?.adds.some((a) => a.kind === 'MaintenancePlan') ?? false;
 }
 
-export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, canDraw, onPlan, onPreview }: AiIdeasPanelProps) {
+export function AiIdeasPanel({ organisationId, designId, state, nameOf, oldValueOf, onShow, canDraw, onPlan, onPreview }: AiIdeasPanelProps) {
+  const readers: ChangeReaders = { nameOf, oldValueOf: oldValueOf ?? (() => null) };
   const preview = useAiPreview();
   const shown = preview.ideaId;
   const [busy, setBusy] = useState<string | null>(null);
@@ -240,6 +245,7 @@ export function AiIdeasPanel({ organisationId, designId, state, nameOf, onShow, 
               );
             })}
           </ul>
+          <IdeaChanges idea={idea} readers={readers} />
           {canDraw ? (
             <div className="ai-actions">
               <button type="button" className="btn btn-main" disabled={busy !== null} onClick={() => void decide(idea, 'accept')}>

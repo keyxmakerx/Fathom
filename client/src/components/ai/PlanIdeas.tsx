@@ -21,7 +21,7 @@ import {
 } from '../../api/aiPlanIdeas';
 import { ago } from '../../time';
 import { plural } from '../../util/words.ts';
-import { aiError, Info } from './parts';
+import { aiError, DiffRows, Info } from './parts';
 import type { PlanIdeasState } from './AiIdeas';
 
 /** The button that accepts an idea, in the words of what it does. */
@@ -62,28 +62,12 @@ export function groupIdeas(open: readonly PlanIdea[]): { label: string; ideas: P
 }
 
 function Diff({ idea }: { idea: PlanIdea }) {
-  const rows = planIdeaDiff(idea);
-  if (rows.length === 0) return null;
+  const release = idea.action === 'release';
   return (
-    <dl className="ai-diff" data-testid="ai-plan-diff">
-      {rows.map((r) => (
-        <div key={r.field} className="ai-diff__row">
-          <dt>{r.label}</dt>
-          <dd>
-            {idea.action === 'release' ? (
-              <span className="ai-diff__old">{r.before || '(empty)'}</span>
-            ) : (
-              <>
-                <span className="ai-diff__old">{r.before || '(empty)'}</span>
-                <span aria-hidden="true"> → </span>
-                <span className="sr-only"> becomes </span>
-                <span className="ai-diff__new">{r.after || '(cleared)'}</span>
-              </>
-            )}
-          </dd>
-        </div>
-      ))}
-    </dl>
+    <DiffRows
+      testId="ai-plan-diff"
+      rows={planIdeaDiff(idea).map((r) => ({ key: r.field, label: r.label, before: r.before, after: release ? null : r.after }))}
+    />
   );
 }
 

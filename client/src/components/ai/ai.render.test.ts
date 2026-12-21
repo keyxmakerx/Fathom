@@ -22,6 +22,7 @@ const idea = (over: Partial<AiIdea> = {}): AiIdea => ({
   steps: [{ action: 'connect', target: 'D1', text: 'Connect core-sw-02 to edge-fw-01' }],
   changes: null,
   preview: null,
+  operations: [],
   createdAt: 0,
   state: 'open',
   decidedBy: null,
