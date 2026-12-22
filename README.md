@@ -20,7 +20,7 @@ learning how networks work, from a home lab to many sites.
 
 ## What it does
 
-| | |
+| You can | How it works |
 |---|---|
 | **Draw** | Racks, shelves, walls, devices, ports and cables on one canvas that shows more detail as you zoom in. Switch to a plain diagram at any time, and edit with others live. |
 | **Keep an inventory** | Every device, port, cable, part and spare in filterable tables, with an IP plan, tags, docs and printable labels. Import from CSV, NetBox, Proxmox or nmap. |
